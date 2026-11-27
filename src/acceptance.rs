@@ -6081,13 +6081,223 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
 }
 
+pub fn footsteps() -> Result<serde_json::Value, String> {
+    let mut reports = Vec::new();
+    for tcp in [false, true] {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let mut c = Core::open(
+            Config {
+                seed: 42,
+                flat: true,
+                survival: true,
+                save: dir.path().join("world.server.json"),
+                legacy: None,
+                source: None,
+            },
+            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+        )?;
+        crate::footsteps_ui::prepare_course(&mut c)?;
+        let mut tokens = Vec::new();
+        for (i, x) in [0.5, 3.5].into_iter().enumerate() {
+            let (id, token) = c.join(format!("Footsteps {i}"), None)?;
+            c.players.get_mut(&id).unwrap().view.position = [x, 65. + crate::locomotion::EYE, 8.5];
+            c.disconnect(id);
+            tokens.push(token);
+        }
+        let runtime = Runtime::new(
+            c,
+            Some("127.0.0.1:0".parse().unwrap()),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )?;
+        let mut h = Harness {
+            runtime,
+            peers: Vec::new(),
+            _dir: dir,
+        };
+        let owner = h
+            .add(tcp, Some(tokens[0].clone()))
+            .map_err(|e| format!("footstep owner join: {e}"))?;
+        let observer = h
+            .add(!tcp, Some(tokens[1].clone()))
+            .map_err(|e| format!("footstep observer join: {e}"))?;
+        for peer in [owner, observer] {
+            let seq = h.peers[peer].send(Intent::Input(Input {
+                yaw: 0.,
+                ..Default::default()
+            }))?;
+            h.wait(|h| h.peers[peer].accepted(seq) == Some(true))?;
+        }
+        let id = h.peers[owner].id;
+        let other = h.peers[observer].id;
+        let mut phase = crate::footsteps::Phase::default();
+        let mut random = crate::material_audio::State::new(42 ^ 0x534d5049, 42 ^ 0x534d434c);
+        let mut wanted = [Vec::new(), Vec::new()];
+        let mut clock = h.runtime.core.calendar.game_time;
+        let mut crossed = false;
+        let mut coast = 0;
+        let mut frames = 0;
+        for _ in 0..800 {
+            let active = !crossed || coast < 25;
+            h.peers[owner].send(Intent::Input(Input {
+                active,
+                axes: if crossed { [0.; 3] } else { [0., 0., -1.] },
+                yaw: 0.,
+                ..Default::default()
+            }))?;
+            h.pump()?;
+            let a = &h.runtime.core.players[&id];
+            let now = h.runtime.core.calendar.game_time;
+            if now > clock {
+                clock = now;
+                frames += 1;
+                let b = a.body.as_ref().unwrap();
+                if phase.advance(crate::footsteps::Motion {
+                    velocity: Vec3::from_array(b.velocity),
+                    standing_velocity: Vec3::from_array(b.standing_velocity),
+                    ladder: false,
+                    flying: a.view.flying,
+                    slip: None,
+                    speed: 0.48,
+                    dt: DT,
+                }) {
+                    let position = Vec3::from_array(b.position);
+                    let cell = h
+                        .runtime
+                        .core
+                        .world
+                        .value((position + Vec3::Y * 0.1).floor().as_ivec3());
+                    let name = crate::footsteps::material(
+                        cell,
+                        b.standing,
+                        b.immersion_depth,
+                        b.immersion_fluid == Some(18),
+                        None,
+                    );
+                    let (accepted, sounds) = random.footstep(crate::material_audio::Footstep {
+                        material: name,
+                        custom: None,
+                        wetness: Some(a.vitals.wetness),
+                        position,
+                        loudness: 1.,
+                        clock: now,
+                    });
+                    phase.completed(accepted);
+                    for sound in sounds {
+                        for (slot, player) in [(0, id), (1, other)] {
+                            wanted[slot].push(sound.for_listeners(std::iter::once(
+                                Vec3::from_array(h.runtime.core.players[&player].view.position),
+                            )));
+                        }
+                    }
+                }
+                require(
+                    phase.phase == a.footsteps.phase && phase.movement == a.footsteps.movement,
+                    "Authority step phase differs from original-backed phase replay",
+                )?;
+            }
+            if a.view.position[2] < -26. {
+                crossed = true;
+            }
+            if crossed {
+                coast += 1;
+            }
+            if crossed && coast > 32 {
+                break;
+            }
+        }
+        require(crossed, "Footstep normal-input route did not finish")?;
+        h.wait(|h| {
+            h.peers[owner].material_sounds.len() == wanted[0].len()
+                && h.peers[observer].material_sounds.len() == wanted[1].len()
+        })
+        .map_err(|e| {
+            format!(
+                "footstep stream wait {e}: actual {}/{} expected {}/{}",
+                h.peers[owner].material_sounds.len(),
+                h.peers[observer].material_sounds.len(),
+                wanted[0].len(),
+                wanted[1].len()
+            )
+        })?;
+        for (slot, peer) in [(0, owner), (1, observer)] {
+            require(
+                h.peers[peer].material_sounds == wanted[slot],
+                "Footstep local/TCP stream differs in material/pitch/position/volume/delay",
+            )?;
+        }
+        for name in ["Wood", "Sand", "Stone", "Water", "Squishy"] {
+            require(
+                wanted[0]
+                    .iter()
+                    .any(|s| s.name.contains(&format!("/{name}/"))),
+                &format!("Missing authority footstep {name}"),
+            )?;
+        }
+        let before = h.runtime.core.blast.material_audio.as_ref().unwrap();
+        require(
+            before.next == random.next
+                && before.pitch.state() == random.pitch.state()
+                && before.clips.state() == random.clips.state(),
+            "Footstep shared cosmetic stream diverged",
+        )?;
+        let frozen = (clock, phase.phase, random.next);
+        for _ in 0..20 {
+            h.pump()?;
+        }
+        require(
+            frozen
+                == (
+                    h.runtime.core.calendar.game_time,
+                    h.runtime.core.players[&id].footsteps.phase,
+                    h.runtime.core.blast.material_audio.as_ref().unwrap().next,
+                ),
+            "Paused footsteps advanced",
+        )?;
+        h.peers[owner].saved = false;
+        let save = h.peers[owner].send(Intent::Save)?;
+        h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(save) == Some(true))
+            .map_err(|e| format!("footstep save wait: {e}"))?;
+        let loaded = Core::open(
+            h.runtime.core.config.clone(),
+            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+        )?;
+        let restored = loaded.blast.material_audio.as_ref().unwrap();
+        require(
+            restored.next == random.next
+                && restored.pitch.state() == random.pitch.state()
+                && restored.clips.state() == random.clips.state()
+                && loaded.players[&id].footsteps.phase == 0.,
+            "Reload failed to retain cosmetic RNG/reset transient gait",
+        )?;
+        let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
+        forged["Input"]["footstep_phase"] = serde_json::json!(5.);
+        require(
+            serde_json::from_value::<Intent>(forged).is_err(),
+            "Client can forge gait phase",
+        )?;
+        reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"post_transfer_actions":"normal Input and acknowledged Save only","source_backed_frames":frames,"sounds_each":wanted[0].len(),"materials":["Wood","Sand","Stone","Water","Squishy"],"authoritative_body_position":true,"shared_clip_and_pitch":true,"per_listener_distance_and_delay":true,"pause_freezes_phase":true,"rng_saved":true,"reload_resets_transient_phase":true,"forged_phase_rejected":true,"next_sound":random.next}));
+    }
+    Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
+}
+
 pub fn run() -> Result<(), String> {
-    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"material_impacts":material_impacts()?,"creative":creative()?});
+    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"material_impacts":material_impacts()?,"footsteps":footsteps()?,"creative":creative()?});
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires original imported metadata"]
+    fn authority_original_footsteps_local_tcp_water_wetness_pause_reload() {
+        let report = super::footsteps().unwrap();
+        std::fs::write(
+            "validation/footsteps-authority-report.json",
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
     #[test]
     #[ignore = "requires original imported metadata"]
     fn authority_source_material_audio_local_tcp_distances_and_save() {

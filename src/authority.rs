@@ -43,7 +43,9 @@ pub struct Actor {
     #[serde(skip)]
     miner: crate::miner::State,
     #[serde(default)]
-    step_distance: f32,
+    step_distance: f32, // Retained legacy save field; original phase below replaces it.
+    #[serde(skip)]
+    pub(crate) footsteps: crate::footsteps::Phase,
     #[serde(skip)]
     pub open_bench: Option<[i32; 3]>,
     #[serde(default)]
@@ -462,6 +464,7 @@ impl Core {
             last_input: self.tick,
             miner: Default::default(),
             step_distance: 0.,
+            footsteps: Default::default(),
             open_bench: None,
             clothing: Some(clothing),
             clothing_motion: false,
@@ -1126,6 +1129,13 @@ impl Core {
             self.players.insert(id, a);
         }
         self.move_creatures(&creature_controls);
+        // Original CreatureModels (10) follows every Body (2), including collision
+        // responses that later bodies apply to earlier players.
+        for &id in &ids {
+            let mut a = self.players.remove(&id).unwrap();
+            self.footstep_sound(&mut a);
+            self.players.insert(id, a);
+        }
         for id in ids {
             let mut a = self.players.remove(&id).unwrap();
             // Stable server phase order replaces original Default-order ties.
@@ -1263,26 +1273,7 @@ impl Core {
         if self.config.survival && result.landing_speed > 7.5 && body.immersion_factor <= 0. {
             a.view.health = (a.view.health - (result.landing_speed - 7.5).powi(2) / 15.).max(0.);
         }
-        let feet = Vec3::from_array(body.position);
-        let floor = (body.standing.unwrap_or(0) & 1023) as u16;
         a.body = Some(body);
-        if a.grounded && !a.view.flying {
-            a.step_distance += (feet - initial).xz().length();
-            if a.step_distance >= 1.8 {
-                a.step_distance = 0.;
-                self.events.push((
-                    a.view.id,
-                    ServerMessage::Effect(
-                        if matches!(floor, 2 | 7 | 8) {
-                            "step_dirt"
-                        } else {
-                            "step_stone"
-                        }
-                        .into(),
-                    ),
-                ));
-            }
-        }
         if self.config.survival {
             a.view.food = (a.view.food - DT * (1. + local.length() * 2.) / 2880.).max(0.);
             a.view.air =

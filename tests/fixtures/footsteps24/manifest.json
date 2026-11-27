@@ -1,0 +1,13 @@
+{
+  "format": "FOOTSTEPS24/1",
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71",
+    "Database.xml": "df5bbe274c56f1baa080654ea0b0461237b72f50f8a85ce5e225f6c00659f278"
+  },
+  "cases": 4584,
+  "traces": 12,
+  "frames": 1440.0,
+  "sha256": "6ebc748657b0e243f686b63d49ed282a8077178358c0bb390de4fbcc84caf443"
+}

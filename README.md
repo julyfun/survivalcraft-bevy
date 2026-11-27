@@ -8,6 +8,14 @@ Current protocol is **21**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 
+Player footsteps now follow original gait phase, relative platform velocity,
+terrain/water material and wet-feet layers through the authoritative sound path.
+4,584 original calls / 7,896 sounds and 1,440 model-update frames match. 108 tests,
+strict Clippy and 38 authority groups pass; real TCP restart/continuation and 25
+native AudioSinks cover the walking/wading route. Ladder/SlipSpeed callers,
+animal gait, noise recipients and full human animation remain unfinished.
+[Evidence and limits](validation/footsteps-2026-11-28.md).
+
 Mining impacts now use original material names, clip order, pitch, distance/delay
 and queue admission. The server selects and persists cosmetic sound sequences;
 clients only play read-only events. 36,120 original calls, 67,633,152 material

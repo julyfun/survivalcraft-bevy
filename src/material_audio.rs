@@ -12,6 +12,7 @@ struct Profile {
 struct Data {
     blocks: Vec<Profile>,
     impacts: BTreeMap<String, String>,
+    footsteps: BTreeMap<String, String>,
     directories: BTreeMap<String, Vec<String>>,
 }
 fn data() -> &'static Data {
@@ -81,6 +82,14 @@ pub struct State {
     pub clips: Random,
     pub next: u64,
 }
+pub struct Footstep<'a> {
+    pub material: &'a str,
+    pub custom: Option<&'a str>,
+    pub wetness: Option<f32>,
+    pub position: Vec3,
+    pub loudness: f32,
+    pub clock: f64,
+}
 impl State {
     pub fn new(pitch: u32, clips: u32) -> Self {
         Self {
@@ -99,6 +108,70 @@ impl State {
         let name = material(value);
         let directory = data().impacts.get(name).filter(|s| !s.is_empty())?;
         let pitch = -0.2 + 0.4 * self.pitch.unit();
+        self.select(
+            directory,
+            0.5 * loudness,
+            pitch,
+            position,
+            5. * loudness,
+            clock,
+        )
+    }
+    pub fn footstep(&mut self, input: Footstep<'_>) -> (bool, Vec<Sound>) {
+        let Footstep {
+            material,
+            custom,
+            wetness,
+            position,
+            loudness,
+            clock,
+        } = input;
+        if material.is_empty() {
+            return (false, Vec::new());
+        }
+        let directory = custom
+            .filter(|s| !s.is_empty())
+            .or_else(|| data().footsteps.get(material).map(String::as_str))
+            .filter(|s| !s.is_empty());
+        let Some(directory) = directory else {
+            return (false, Vec::new());
+        };
+        let pitch = -0.2 + 0.4 * self.pitch.unit();
+        let mut sounds = Vec::new();
+        if let Some(sound) = self.select(
+            directory,
+            0.75 * loudness,
+            pitch,
+            position,
+            2. * loudness,
+            clock,
+        ) {
+            sounds.push(sound);
+        }
+        if let Some(wetness) = wetness.filter(|&w| w > 0.)
+            && let Some(directory) = data().footsteps.get("Squishy").filter(|s| !s.is_empty())
+            && let Some(sound) = self.select(
+                directory,
+                0.7 * loudness * (f64::from(wetness).powf(4.) as f32),
+                pitch,
+                position,
+                2. * loudness,
+                clock,
+            )
+        {
+            sounds.push(sound);
+        }
+        (true, sounds)
+    }
+    fn select(
+        &mut self,
+        directory: &str,
+        volume: f32,
+        pitch: f32,
+        position: Vec3,
+        minimum: f32,
+        clock: f64,
+    ) -> Option<Sound> {
         let paths = data().directories.get(directory)?;
         if paths.is_empty() {
             return None;
@@ -109,12 +182,12 @@ impl State {
         Some(Sound {
             id,
             name,
-            volume: 0.5 * loudness,
+            volume,
             pitch,
             pan: 0.,
             at: clock,
             position: position.to_array(),
-            minimum: 5. * loudness,
+            minimum,
         })
     }
 }

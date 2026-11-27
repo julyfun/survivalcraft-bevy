@@ -54,6 +54,8 @@ mod fire_sound;
 mod first_person;
 mod fluid_parity;
 mod fluids;
+mod footsteps;
+mod footsteps_ui;
 mod furnace;
 mod furnace_parity;
 mod furnace_ui;
@@ -262,6 +264,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut block_debris_course = false;
     let mut capture_block_debris_world = false;
     let mut capture_miner_world = false;
+    let mut footsteps_course = false;
+    let mut capture_footsteps = false;
     let mut material_audio_course = false;
     let mut capture_material_audio = false;
     let mut capture_lightning = false;
@@ -353,6 +357,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     capture_material_audio = true;
                     play = true;
                 }
+            }
+            "--footsteps-course" | "--capture-footsteps" => {
+                footsteps_course = true;
+                movement_course = true;
+                if arg == "--capture-footsteps" {
+                    capture_footsteps = true;
+                    play = true;
+                }
+            }
+            "--verify-footsteps" => {
+                let report = footsteps::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Original footsteps mismatch".into());
+                }
+                return Ok(());
             }
             "--verify-material-audio" => {
                 let impact = material_audio::verify()?;
@@ -1161,6 +1181,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             block_debris_course,
             capture_lightning,
             material_audio_course,
+            footsteps_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1194,6 +1215,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if footsteps_course {
+        String::from("footsteps-course-42")
     } else if material_audio_course {
         String::from("material-audio-course-42")
     } else if block_debris_course {
@@ -1277,7 +1300,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if material_audio_course || block_debris_course {
+            if footsteps_course {
+                if !core.config.save.exists() {
+                    footsteps_ui::prepare_course(&mut core)?;
+                }
+            } else if material_audio_course || block_debris_course {
                 if !core.config.save.exists() {
                     block_debris_ui::prepare_course(&mut core)?;
                 }
@@ -1475,6 +1502,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(block_debris_ui::Audit::new(capture_block_debris_world))
         .insert_resource(miner_ui::Audit::new(capture_miner_world))
         .insert_resource(material_audio_ui::Audit::new(capture_material_audio))
+        .insert_resource(footsteps_ui::Audit::new(capture_footsteps))
         .init_resource::<on_fire_view::Presentation>()
         .init_resource::<campfire_view::Presentation>()
         .init_resource::<thermometer_view::Presentation>()
@@ -1602,6 +1630,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     block_debris_ui::audit,
                     miner_ui::audit,
                     material_audio_ui::audit,
+                    footsteps_ui::audit,
                 )
                     .chain(),
                 client::send_input,

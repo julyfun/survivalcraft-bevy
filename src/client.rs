@@ -401,9 +401,6 @@ pub fn receive(
                 &mut commands,
                 &assets,
                 match kind.as_str() {
-                    "dig" => "imported/Audio/Impacts/Stone/ImpactStone1.wav",
-                    "step_dirt" => "imported/Audio/Footsteps/Dirt/FootstepDirt1.wav",
-                    "step_stone" => "imported/Audio/Footsteps/Stone/FootstepStone1.wav",
                     "crushed" => "imported/Audio/Crushed.wav",
                     "pickup" => "imported/Audio/PickableCollected.wav",
                     "experience" => "imported/Audio/ExperienceCollected.wav",
