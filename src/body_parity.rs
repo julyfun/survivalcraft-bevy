@@ -50,6 +50,7 @@ fn profile(p: &Profile) -> Result<BodyProfile, String> {
         can_crouch: b("CanCrouch")?.eq_ignore_ascii_case("true"),
         walk: l("WalkSpeed")?,
         jump: l("JumpSpeed")?,
+        ladder: l("LadderSpeed")?,
         acceleration: l("AccelerationFactor")?,
         air_walk: l("InAirWalkFactor")?,
         min_friction: l("MinFrictionFactor")?,

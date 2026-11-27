@@ -46,6 +46,12 @@ pub fn attenuation(distance: f32, minimum: f32, rolloff: f32) -> f32 {
 pub fn delay(distance: f32) -> f32 {
     (distance / 120.).min(3.)
 }
+pub fn engine_volume(volume: f32) -> f32 {
+    volume.clamp(0., 1.)
+}
+pub fn engine_pitch(speed: f32) -> f32 {
+    speed.clamp(0.5, 2.)
+}
 pub fn pitch_multiplier(pitch: f32) -> f32 {
     2f64.powf(f64::from(pitch)) as f32
 }

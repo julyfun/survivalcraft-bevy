@@ -22,6 +22,8 @@ pub struct Neighbor {
 }
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct Body {
+    #[serde(skip)]
+    pub motion: crate::locomotion_state::State,
     pub position: [f32; 3], // Feet, not camera position.
     pub velocity: [f32; 3],
     #[serde(default)]
@@ -56,9 +58,11 @@ pub struct Control {
     pub pitch: f32,
     pub jump: bool,
     pub flying: bool,
+    pub horizontal_flight: bool,
     pub toggle_crouch: bool,
     pub walk_order: bool,
     pub fluid_phase: f64,
+    pub game_time: f64,
 }
 impl Default for Control {
     fn default() -> Self {
@@ -68,9 +72,11 @@ impl Default for Control {
             pitch: 0.,
             jump: false,
             flying: false,
+            horizontal_flight: true,
             toggle_crouch: false,
             walk_order: true,
             fluid_phase: 0.,
+            game_time: 0.,
         }
     }
 }
@@ -194,8 +200,13 @@ impl Body {
         self.integrate(world, input, dt, &mut [], &mut Fluids::default(), 0.)
     }
     pub fn drive(&mut self, world: &Terrain, input: &Control, dt: f32) {
+        self.motion.slip = None;
+        self.motion.footfalls.clear();
         self.stun_time = (self.stun_time - dt).max(0.);
         if self.stun_time > 0. {
+            self.motion.gravity = true;
+            self.motion.ground_drag = true;
+            self.motion.water_drag = true;
             return;
         }
         let mut velocity = Vec3::from_array(self.velocity);
@@ -216,42 +227,68 @@ impl Body {
         let axes = Vec3::from_array(input.axes).clamp_length_max(1.);
         let local = Vec3::new(axes.x, 0., axes.z) * if self.crouch > 0. { 0.66 } else { 1. };
         let basis = Quat::from_rotation_y(input.yaw);
-        if flying {
-            // Horizontal creative-flight preset; view-directed flight is not yet exposed.
-            let target = basis * local * 16. + Vec3::Y * axes.y * 16.;
-            let rate = if local == Vec3::ZERO && input.axes[1] == 0. {
-                5.
-            } else {
-                3.
-            };
-            velocity += (rate * dt).min(1.) * (target - velocity);
+        if self.drive_ladder(world, input, local, dt, flying) {
+            velocity = Vec3::from_array(self.velocity);
         } else {
-            if input.walk_order && self.profile.walk > 0. {
-                let mut speed = self.profile.walk;
-                if self.immersion_factor > 0.2 {
-                    speed *= 0.66;
-                }
-                if local.z > 0. {
-                    speed *= 0.6;
-                }
-                let target = basis * local * speed + Vec3::from_array(self.standing_velocity);
-                let factor = if let Some(v) = self.standing {
-                    world.friction[(v & 1023) as usize].max(self.profile.min_friction)
+            self.motion.gravity = !flying;
+            self.motion.ground_drag = !flying && (!input.walk_order || self.profile.walk <= 0.);
+            self.motion.water_drag = true;
+            if flying {
+                // Original desktop horizontal preset, or the source creature/touch
+                // view-directed branch with its explicit 0.1 upward bias.
+                let forward = if input.horizontal_flight {
+                    basis * Vec3::NEG_Z
                 } else {
-                    self.profile.air_walk
+                    crate::explosions::normalized(
+                        Quat::from_euler(bevy::math::EulerRot::YXZ, input.yaw, input.pitch, 0.)
+                            * Vec3::NEG_Z
+                            + Vec3::Y * 0.1,
+                    )
                 };
-                let accel = (dt * 6. * self.profile.acceleration * factor).clamp(0., 1.);
-                velocity.x += accel * (target.x - velocity.x);
-                velocity.z += accel * (target.z - velocity.z);
-                velocity.y += 10.
-                    * self.profile.acceleration
-                    * (-local.z * input.pitch.sin())
-                    * self.immersion_factor
-                    * dt;
+                let target =
+                    16. * (basis * Vec3::X * local.x + Vec3::Y * axes.y - forward * local.z);
+                let rate = if local == Vec3::ZERO && input.axes[1] == 0. {
+                    5.
+                } else {
+                    3.
+                };
+                velocity += (rate * dt).min(1.) * (target - velocity);
+            } else {
+                if input.walk_order && self.profile.walk > 0. {
+                    let mut speed = self.profile.walk;
+                    if self.immersion_factor > 0.2 {
+                        speed *= 0.66;
+                    }
+                    if local.z > 0. {
+                        speed *= 0.6;
+                    }
+                    let target = basis * local * speed + Vec3::from_array(self.standing_velocity);
+                    let factor = if let Some(v) = self.standing {
+                        world.friction[(v & 1023) as usize].max(self.profile.min_friction)
+                    } else {
+                        self.profile.air_walk
+                    };
+                    if self.standing.is_some() && factor < 0.25 {
+                        let length = f64::from(local.x * local.x + local.z * local.z).sqrt() as f32;
+                        self.motion.slip = Some(speed * length);
+                    }
+                    let accel = (dt * 6. * self.profile.acceleration * factor).clamp(0., 1.);
+                    velocity.x += accel * (target.x - velocity.x);
+                    velocity.z += accel * (target.z - velocity.z);
+                    velocity.y += 10.
+                        * self.profile.acceleration
+                        * (-local.z * input.pitch.sin())
+                        * self.immersion_factor
+                        * dt;
+                }
             }
             if input.jump && (self.standing.is_some() || self.immersion_factor > 0.5) {
                 self.target_crouch = 0.;
                 velocity.y = (velocity.y + self.profile.jump).min(self.profile.jump);
+                self.record_footfall(2.);
+            }
+            if self.motion.collision[1].abs() > 3. {
+                self.record_footfall(2.);
             }
         }
         // The original Velocity setter caps speed before ComponentBody applies gravity/drag.
@@ -269,6 +306,7 @@ impl Body {
         fluids: &mut Fluids,
         game_time: f64,
     ) -> Outcome {
+        self.motion.collision = [0.; 3];
         let mut pos = Vec3::from_array(self.position);
         let mut velocity = Vec3::from_array(self.velocity);
         if self.shaking > 1. {
@@ -294,12 +332,36 @@ impl Body {
         if velocity.length_squared() > 625. {
             velocity = 25. * velocity.normalize();
         }
-        let flying = input.flying && self.target_crouch == 0.;
+        if velocity.length_squared() > 9.9999994E-11
+            || self.target_crouch != self.crouch
+            || self.crushed > 0.
+        {
+            self.motion.stopped = 0.;
+        } else {
+            self.motion.stopped += dt;
+            // Original wall-clock periodic work uses shared server time here.
+            let periodic =
+                (game_time / 0.25).floor() != ((game_time - f64::from(dt)) / 0.25).floor();
+            if self.motion.stopped > 0.5 && !periodic {
+                self.velocity = velocity.to_array();
+                return Outcome::default();
+            }
+        }
         if self.target_crouch > self.crouch {
             self.crouch = (self.crouch + 2. * dt).min(self.target_crouch);
         }
         if self.target_crouch < self.crouch {
             self.crouch = (self.crouch - 2. * dt).max(self.target_crouch);
+        }
+        // Original Body.Update stops at an absent/not-yet-valid terrain chunk.
+        // Server chunks are constructed valid; normal actor preparation loads
+        // the surrounding area before driving any client-owned movement.
+        if !world
+            .chunks
+            .contains_key(&crate::terrain::key(pos.floor().as_ivec3()))
+        {
+            self.velocity = [0.; 3];
+            return Outcome::default();
         }
         let body_boxes: Vec<_> = neighbors
             .iter()
@@ -311,7 +373,7 @@ impl Body {
             .collect();
         let crushed_sound = self.recover(world, &mut pos, dt, &body_boxes);
         let size = self.size();
-        if !flying {
+        if self.motion.gravity {
             velocity.y -= 10. * dt;
             if self.immersion_factor > 0. {
                 let phase = ((2. * game_time) % 6.2831854820251465) as f32;
@@ -324,7 +386,8 @@ impl Body {
         velocity.x *= horizontal;
         velocity.y *= vertical;
         velocity.z *= horizontal;
-        if self.immersion_factor > 0.
+        if self.motion.water_drag
+            && self.immersion_factor > 0.
             && let Some(fluid) = self.immersion_fluid
         {
             // Replace the original wall clock/object hash with simulation time/stable entity ID.
@@ -359,6 +422,7 @@ impl Body {
         if pos.to_array() != self.position {
             outcome.positions.push(pos.to_array());
         }
+        let before_collision = velocity;
         let speed = velocity.length();
         if speed > 0. && self.crushed == 0. {
             let max_dt = 0.45 * size.min_element() / speed;
@@ -453,7 +517,8 @@ impl Body {
             }
         }
         self.position = pos.to_array();
-        if !flying && (!input.walk_order || self.profile.walk <= 0.) && self.standing.is_some() {
+        self.motion.collision = (velocity - before_collision).to_array();
+        if self.motion.ground_drag && self.standing.is_some() {
             velocity += (6. * dt) * (Vec3::from_array(self.standing_velocity) - velocity);
         }
         self.velocity = velocity.to_array();

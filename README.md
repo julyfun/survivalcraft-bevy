@@ -8,6 +8,15 @@ Current protocol is **21**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 
+Wood/iron ladders now use original thin meshes/collision, side placement,
+support removal, attachment/cooldowns, climb/down/jump and authoritative sounds.
+Thirty original movement cases and 1,440 full body/model frames match within a
+2e-6 vector tolerance; 405,798,912 original face calls preserve valid results and
+invalid-index outcomes. 112 tests, strict Clippy and 39 authority groups pass,
+including real mid-climb server restart and 15 native AudioSinks. Original device
+volume/pitch clipping also replaces unchecked playback amplification.
+[Evidence and remaining scope](validation/ladders-2026-11-28.md).
+
 Player footsteps now follow original gait phase, relative platform velocity,
 terrain/water material and wet-feet layers through the authoritative sound path.
 4,584 original calls / 7,896 sounds and 1,440 model-update frames match. 108 tests,

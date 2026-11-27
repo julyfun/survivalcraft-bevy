@@ -1,0 +1,18 @@
+{
+  "format": "LADDERS24/1",
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71",
+    "Database.xml": "df5bbe274c56f1baa080654ea0b0461237b72f50f8a85ce5e225f6c00659f278",
+    "Models/WoodenLadder.bin": "f8835c1d8a4120054cc55e65c8d71caf2deb2a06436f283aeb02d66064065cdc",
+    "Models/IronLadder.bin": "0e8276ddd2cf95913db7ed51899e15b835f820f9b5be59ddab647a3701d98127"
+  },
+  "cases": 30,
+  "frames": 492.0,
+  "face_getter_calls": 405798912,
+  "placements": 60,
+  "shapes_sha256": "f6270a6151c6d95285d8f8867567c4f485735986d00bad1259d4a50a9ecb748e",
+  "faces_sha256": "b16c6041b72fe924faec2b3b7c56e35c93631c8284934c4357a2b6f0e5034b0c",
+  "sha256": "1cbdd6f92fda1ca1c1dda1caed0e7958218f7381927af4c6557f79f37577ff7f"
+}

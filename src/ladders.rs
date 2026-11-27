@@ -1,0 +1,129 @@
+//! Original ladder geometry and exact packed-value face transparency tables.
+use crate::shapes::BlockShape;
+use serde::Deserialize;
+use std::sync::OnceLock;
+pub fn block(id: u16) -> Option<&'static BlockShape> {
+    if !matches!(id, 59 | 213) {
+        return None;
+    }
+    static DATA: OnceLock<Vec<BlockShape>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        serde_json::from_str(include_str!("data/ladder-shapes24.json")).expect("original ladders")
+    })
+    .iter()
+    .find(|b| b.id == id)
+}
+#[derive(Deserialize, PartialEq)]
+pub struct Faces {
+    pub id: u16,
+    pub period: u32,
+    pub runs: Vec<[u32; 2]>,
+}
+fn profiles() -> &'static [Faces] {
+    static DATA: OnceLock<Vec<Faces>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        serde_json::from_str(include_str!("data/face-transparency24.json"))
+            .expect("original face getters")
+    })
+}
+pub fn face_transparent(value: u32, face: usize) -> Option<bool> {
+    let id = (value & 1023) as u16;
+    let Some(p) = profiles().iter().find(|p| p.id == id) else {
+        return Some(true);
+    };
+    let data = (value >> 14) % p.period;
+    let i = p.runs.partition_point(|r| r[0] <= data);
+    let mask = p.runs[i][1];
+    if mask & (1 << (face + 6)) != 0 {
+        return None;
+    }
+    Some(mask & (1 << face) != 0)
+}
+
+pub fn verify_faces() -> Result<serde_json::Value, String> {
+    #[derive(Deserialize)]
+    struct Reference {
+        face_profiles: Vec<Faces>,
+    }
+    let source: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!("../tests/fixtures/ladders24/reference.json.gz")[..],
+    ))
+    .map_err(|e| e.to_string())?;
+    let mut differences = Vec::new();
+    let mut queries = 0;
+    let mut invalid = 0u64;
+    if profiles() != source.face_profiles {
+        differences.push("Source transparency table differs".to_string());
+    }
+    for p in &source.face_profiles {
+        let mut run = 0;
+        for data in 0..p.period {
+            if data >= p.runs[run][0] {
+                run += 1;
+            }
+            let mask = p.runs[run][1];
+            for face in 0..6 {
+                let wanted = if mask & (1 << (face + 6)) != 0 {
+                    invalid += u64::from(262144 / p.period);
+                    None
+                } else {
+                    Some(mask & (1 << face) != 0)
+                };
+                let actual = face_transparent(u32::from(p.id) | (data << 14), face);
+                if actual != wanted && differences.len() < 20 {
+                    differences.push(format!("face {} data {data} face {face}", p.id));
+                }
+                queries += 1;
+            }
+        }
+        for face in 0..6 {
+            let wanted = face_transparent(u32::from(p.id) | ((262143 % p.period) << 14), face);
+            if face_transparent(u32::from(p.id) | (262143 << 14), face) != wanted {
+                differences.push(format!("high data {}", p.id));
+            }
+        }
+    }
+    Ok(
+        serde_json::json!({"registered_blocks":source.face_profiles.len(),"source_calls":source.face_profiles.len()*262144*6,"source_invalid_index_exceptions":invalid,"replayed_period_queries":queries,"differences":differences}),
+    )
+}
+pub fn verify_device() -> Result<serde_json::Value, String> {
+    #[derive(Deserialize)]
+    struct Sample {
+        input: f32,
+        volume: f32,
+        pitch: f32,
+    }
+    #[derive(Deserialize)]
+    struct Reference {
+        cases: Vec<Sample>,
+    }
+    let source: Reference =
+        serde_json::from_str(include_str!("../tests/fixtures/ladders24/device.json"))
+            .map_err(|e| e.to_string())?;
+    let mut differences = Vec::new();
+    for (i, s) in source.cases.iter().enumerate() {
+        if crate::material_audio::engine_volume(s.input) != s.volume
+            || crate::material_audio::engine_pitch(s.input) != s.pitch
+        {
+            differences.push(i);
+        }
+    }
+    Ok(
+        serde_json::json!({"setter_pairs":source.cases.len(),"differences":differences,"original_device_playback":false}),
+    )
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn original_audio_device_volume_and_pitch_setters() {
+        let report = super::verify_device().unwrap();
+        assert_eq!(report["differences"], serde_json::json!([]), "{report}");
+    }
+
+    #[test]
+    fn original_packed_face_transparency_periods() {
+        let report = super::verify_faces().unwrap();
+        assert_eq!(report["differences"], serde_json::json!([]), "{report}");
+    }
+}

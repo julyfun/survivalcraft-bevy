@@ -1227,13 +1227,19 @@ impl Core {
             pitch: input.pitch,
             jump: input.jump,
             flying: a.view.flying,
+            horizontal_flight: true,
             toggle_crouch: input.toggle_crouch && !input.toggle_flight,
             walk_order: true,
             fluid_phase: (a.view.id % 1000) as f64,
+            game_time: self.calendar.game_time,
         };
         body.drive(&self.world, &control, DT);
+        let footfalls = std::mem::take(&mut body.motion.footfalls);
         a.clothing_motion = input.axes[0] != 0. || input.axes[2] != 0. || input.jump;
         a.body = Some(body);
+        for footfall in footfalls {
+            self.play_body_footfall(a, footfall.ladder, footfall.loudness);
+        }
         control
     }
     fn move_actor(&mut self, a: &mut Actor, control: &Control) {
@@ -1640,8 +1646,10 @@ impl Core {
             IVec3::Y,
             IVec3::NEG_Y,
         ];
-        let mut pending: VecDeque<_> = std::iter::once(p).chain(NEIGHBORS.map(|d| p + d)).collect();
-        while let Some(cell) = pending.pop_front() {
+        let mut pending: VecDeque<_> = std::iter::once((p, false))
+            .chain(NEIGHBORS.map(|d| (p + d, true)))
+            .collect();
+        while let Some((cell, neighbor_changed)) = pending.pop_front() {
             let value = self.world.value(cell);
             if let Some(direction) = crate::shapes::stair_direction(value) {
                 let next = crate::shapes::corner(
@@ -1651,7 +1659,16 @@ impl Core {
                 );
                 if next != value {
                     self.write_edit(cell, next);
-                    pending.extend(NEIGHBORS.map(|d| cell + d));
+                    pending.extend(NEIGHBORS.map(|d| (cell + d, true)));
+                }
+            } else if neighbor_changed && crate::locomotion_state::is_ladder(value) {
+                let face = (value >> 14 & 3) as usize;
+                let support = self.world.value(cell - NEIGHBORS[face]);
+                if crate::ladders::face_transparent(support, face).unwrap_or(true) {
+                    self.spread.destroy(&mut self.world, &self.catalog, cell, 0);
+                    for changed in self.flush_spread_writes() {
+                        pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
+                    }
                 }
             }
         }
@@ -1974,6 +1991,7 @@ impl Core {
                 yaw: a.view.yaw,
                 walk_order: speed > 0.,
                 fluid_phase: (a.view.id % 1000) as f64,
+                game_time: self.calendar.game_time,
                 ..Default::default()
             };
             if a.view.health > 0. {

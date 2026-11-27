@@ -30,14 +30,25 @@ impl Core {
         if !actor.footsteps.advance(crate::footsteps::Motion {
             velocity: Vec3::from_array(body.velocity),
             standing_velocity: Vec3::from_array(body.standing_velocity),
-            ladder: false, // The production locomotion has no ladder state yet.
+            ladder: body.motion.ladder.is_some(),
             flying: actor.view.flying,
-            slip: None,  // SlipSpeed integration remains part of locomotion work.
+            slip: body.motion.slip,
             speed: 0.48, // Original Player HumanModel template, cycles per metre.
             dt: crate::protocol::DT,
         }) {
             return;
         }
+        let ladder = body.motion.ladder;
+        let accepted = self.play_body_footfall(actor, ladder, 1.);
+        actor.footsteps.completed(accepted);
+    }
+    pub(crate) fn play_body_footfall(
+        &mut self,
+        actor: &Actor,
+        ladder: Option<u32>,
+        loudness: f32,
+    ) -> bool {
+        let body = actor.body.as_ref().expect("authoritative body");
         let position = Vec3::from_array(body.position);
         let sample = (position + Vec3::Y * 0.1).floor().as_ivec3();
         let name = crate::footsteps::material(
@@ -45,11 +56,10 @@ impl Core {
             body.standing,
             body.immersion_depth,
             body.immersion_fluid == Some(18),
-            None,
+            ladder,
         );
         if name.is_empty() {
-            actor.footsteps.completed(false);
-            return;
+            return false;
         }
         let seed = self.config.seed;
         let audio = self
@@ -61,14 +71,14 @@ impl Core {
             custom: None,
             wetness: Some(actor.vitals.wetness),
             position,
-            loudness: 1.,
+            loudness,
             clock: self.calendar.game_time,
         });
-        actor.footsteps.completed(accepted);
         self.save_requested = true;
         for sound in sounds {
             self.deliver_material_sound(actor, sound);
         }
+        accepted
     }
     fn deliver_material_sound(&mut self, actor: &Actor, sound: crate::material_audio::Sound) {
         for &id in &self.connected {

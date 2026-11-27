@@ -3,7 +3,7 @@ use bevy::math::{IVec3, Vec3};
 use serde::Deserialize;
 use std::{collections::HashMap, sync::OnceLock};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub struct Variant {
     pub boxes: Vec<[f32; 6]>,
     pub vertices: Vec<[f32; 6]>, // xyz, atlas uv, original face
@@ -11,7 +11,7 @@ pub struct Variant {
     pub indices: Vec<u32>,
     pub transparent_faces: [bool; 6],
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub struct BlockShape {
     pub id: u16,
     pub kind: String,
@@ -44,6 +44,9 @@ fn registry() -> &'static Registry {
     })
 }
 pub fn block(id: u16) -> Option<&'static BlockShape> {
+    if matches!(id, 59 | 213) {
+        return crate::ladders::block(id);
+    }
     if id == 209 {
         static CAMPFIRE: OnceLock<BlockShape> = OnceLock::new();
         return Some(CAMPFIRE.get_or_init(|| {
@@ -67,18 +70,19 @@ pub fn block(id: u16) -> Option<&'static BlockShape> {
 pub fn variant(value: u32) -> Option<&'static Variant> {
     let b = block((value & 1023) as u16)?;
     let data = value >> 14;
-    b.variants
-        .get(if matches!(b.kind.as_str(), "furnace" | "campfire") {
-            data
-        } else if b.kind == "slab" {
-            data & 1
-        } else {
-            data & 31
-        } as usize)
+    b.variants.get(if b.kind == "ladder" {
+        data.min(4)
+    } else if matches!(b.kind.as_str(), "furnace" | "campfire") {
+        data
+    } else if b.kind == "slab" {
+        data & 1
+    } else {
+        data & 31
+    } as usize)
 }
 pub fn paint(value: u32) -> Option<[f32; 4]> {
     let b = block((value & 1023) as u16)?;
-    if matches!(b.kind.as_str(), "furnace" | "campfire") {
+    if matches!(b.kind.as_str(), "furnace" | "campfire" | "ladder") {
         return None;
     }
     let data = value >> 14;
@@ -170,6 +174,16 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
     let Some(b) = block((item & 1023) as u16) else {
         return (item, false);
     };
+    if b.kind == "ladder" {
+        return (
+            if face < 4 {
+                item & 1023 | ((face as u32) << 14)
+            } else {
+                0
+            },
+            false,
+        );
+    }
     let data = item >> 14;
     if b.kind == "slab" {
         if item & 1023 == target & 1023

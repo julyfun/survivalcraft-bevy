@@ -62,17 +62,19 @@ pub fn update(
         .update(game.game_time, settings, true, |_| time.elapsed_secs_f64());
     display.dropped += before - display.queue.sounds.len() - played.len();
     for sound in played {
-        let speed = pitch_multiplier(sound.pitch);
+        let speed = crate::material_audio::engine_pitch(pitch_multiplier(sound.pitch));
+        let queued_volume = sound.volume * settings;
+        let volume = crate::material_audio::engine_volume(queued_volume);
         let path = format!("imported/{}.wav", sound.name);
         commands.spawn((
             MaterialSoundEntity(sound.id),
             AudioPlayer::new(assets.load(path.clone())),
             PlaybackSettings::DESPAWN
-                .with_volume(bevy::audio::Volume::Linear(sound.volume * settings))
+                .with_volume(bevy::audio::Volume::Linear(volume))
                 .with_speed(speed),
         ));
         display.played += 1;
-        let report = serde_json::json!({"id":sound.id,"path":path,"volume":sound.volume*settings,"pitch":sound.pitch,"speed":speed,"scheduled":sound.at,"played":game.game_time,"position":sound.position,"minimum":sound.minimum});
+        let report = serde_json::json!({"id":sound.id,"path":path,"volume":volume,"queued_volume":queued_volume,"pitch":sound.pitch,"speed":speed,"scheduled":sound.at,"played":game.game_time,"position":sound.position,"minimum":sound.minimum});
         display.recent.push_back(report);
         if display.recent.len() > 32 {
             display.recent.pop_front();

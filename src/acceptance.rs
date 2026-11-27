@@ -6281,13 +6281,293 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
 }
 
+pub fn ladders() -> Result<serde_json::Value, String> {
+    let mut reports = Vec::new();
+    let original: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!("../tests/fixtures/ladders24/body.json.gz")[..],
+    ))
+    .map_err(|e| e.to_string())?;
+    for tcp in [false, true] {
+        for material in [59, 213] {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let mut c = Core::open(
+                Config {
+                    seed: 42,
+                    flat: true,
+                    survival: true,
+                    save: dir.path().join("world.server.json"),
+                    legacy: None,
+                    source: None,
+                },
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            )?;
+            // Original numeric course uses SpeedFactor=1 and no garments.
+            // This initial state is prepared before Runtime takes ownership.
+            c.naked_spawn = true;
+            crate::ladder_ui::prepare_course(&mut c)?;
+            let x = if material == 59 { 0.5 } else { 3.5 };
+            let mut tokens = Vec::new();
+            for (i, p) in [
+                [x, 65. + crate::locomotion::EYE, 1.1],
+                [9.5, 65. + crate::locomotion::EYE, 1.1],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (id, token) = c.join(format!("Ladder {i}"), None)?;
+                let a = c.players.get_mut(&id).unwrap();
+                a.view.position = p;
+                a.body = Some(crate::locomotion::Body {
+                    position: [p[0], 65., p[2]],
+                    standing: Some(3),
+                    ..Default::default()
+                });
+                c.disconnect(id);
+                tokens.push(token);
+            }
+            let runtime = Runtime::new(
+                c,
+                Some("127.0.0.1:0".parse().unwrap()),
+                Arc::new(AtomicBool::new(false)),
+                None,
+            )?;
+            let mut h = Harness {
+                runtime,
+                peers: Vec::new(),
+                _dir: dir,
+            };
+            let owner = h.add(tcp, Some(tokens[0].clone()))?;
+            let observer = h.add(!tcp, Some(tokens[1].clone()))?;
+            for peer in [owner, observer] {
+                let seq = h.peers[peer].send(Intent::Input(Input {
+                    yaw: 0.,
+                    ..Default::default()
+                }))?;
+                h.wait(|h| h.peers[peer].accepted(seq) == Some(true))?;
+            }
+            let trace = original["traces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == material && t["name"].as_str().unwrap().ends_with("-up"))
+                .unwrap();
+            let mut checked = 0;
+            let mut clock = 0.;
+            for _ in 0..125 {
+                h.peers[owner].send(Intent::Input(Input {
+                    active: true,
+                    axes: [0., 0., -1.],
+                    yaw: 0.,
+                    ..Default::default()
+                }))?;
+                h.pump()?;
+                let now = h.runtime.core.calendar.game_time;
+                if now == clock {
+                    continue;
+                }
+                clock = now;
+                let f = &trace["frames"][checked];
+                let a = &h.runtime.core.players[&h.peers[owner].id];
+                let b = a.body.as_ref().unwrap();
+                for axis in 0..3 {
+                    let offset = if axis == 0 { x - 0.5 } else { 0. };
+                    require(
+                        (b.position[axis] - offset - f["position"][axis].as_f64().unwrap() as f32)
+                            .abs()
+                            < 0.000003,
+                        &format!(
+                            "Ladder {} owner_tcp={} frame {} axis {} actual {:?} expected {} clock {} profile {:?}",
+                            material,
+                            tcp,
+                            checked + 1,
+                            axis,
+                            b.position,
+                            f["position"],
+                            now,
+                            b.profile
+                        ),
+                    )?;
+                    require(
+                        (b.velocity[axis] - f["velocity"][axis].as_f64().unwrap() as f32).abs()
+                            < 0.000003,
+                        "Production local/TCP ladder velocity differs from original",
+                    )?;
+                }
+                require(
+                    b.motion.ladder == f["ladder"].as_u64().map(|v| v as u32)
+                        && b.motion.activation == f["activation"].as_f64().unwrap(),
+                    "Authority ladder state/cooldown differs from original",
+                )?;
+                checked += 1;
+                if checked == 120 {
+                    break;
+                }
+            }
+            require(checked == 120, "Ladder source replay missing frames")?;
+            let seq = h.peers[owner].send(Intent::Input(Input {
+                yaw: 0.,
+                ..Default::default()
+            }))?;
+            h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
+            h.wait(|h| {
+                h.peers[owner].material_sounds.len() == h.peers[observer].material_sounds.len()
+            })?;
+            let a = h.peers[owner].material_sounds.clone();
+            let b = &h.peers[observer].material_sounds;
+            require(
+                !a.is_empty()
+                    && a.iter()
+                        .zip(b)
+                        .all(|(a, b)| a.id == b.id && a.name == b.name && a.pitch == b.pitch),
+                "Ladder material sound identity differs across peers",
+            )?;
+            require(
+                a.iter().any(|s| {
+                    s.name.contains(if material == 59 {
+                        "/WoodenLadder/"
+                    } else {
+                        "/MetalLadder/"
+                    })
+                }),
+                "Ladder material not selected by authority",
+            )?;
+            h.peers[owner].saved = false;
+            let seq = h.peers[owner].send(Intent::Save)?;
+            h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(seq) == Some(true))?;
+            let loaded = Core::open(
+                h.runtime.core.config.clone(),
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            )?;
+            require(
+                loaded.players[&h.peers[owner].id]
+                    .body
+                    .as_ref()
+                    .unwrap()
+                    .motion
+                    .ladder
+                    .is_none(),
+                "Transient ladder value persisted",
+            )?;
+            let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
+            forged["Input"]["ladder"] = serde_json::json!(59);
+            require(
+                serde_json::from_value::<Intent>(forged).is_err(),
+                "Client can set ladder attachment",
+            )?;
+            reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"ladder":material,"original_full_body_frames":checked,"shared_sound_identity":true,"normal_inputs_only":true,"reload_resets_transient_attachment":true,"forged_attachment_rejected":true}));
+        }
+    }
+    for tcp in [false, true] {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let mut c = Core::open(
+            Config {
+                seed: 42,
+                flat: true,
+                survival: true,
+                save: dir.path().join("world.server.json"),
+                legacy: None,
+                source: None,
+            },
+            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+        )?;
+        crate::ladder_ui::prepare_course(&mut c)?;
+        let (id, token) = c.join("Ladder builder".into(), None)?;
+        let p = [7.5, 65. + crate::locomotion::EYE, 3.5];
+        let a = c.players.get_mut(&id).unwrap();
+        a.view.position = p;
+        a.view.inventory.add_slot(0, 59, 1);
+        c.disconnect(id);
+        let runtime = Runtime::new(
+            c,
+            Some("127.0.0.1:0".parse().unwrap()),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )?;
+        let mut h = Harness {
+            runtime,
+            peers: Vec::new(),
+            _dir: dir,
+        };
+        let owner = h.add(tcp, Some(token))?;
+        let seq = h.peers[owner].send(Intent::Input(Input {
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..Default::default()
+        }))?;
+        h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
+        let wall = IVec3::new(6, 66, 3);
+        let placed = IVec3::new(7, 66, 3);
+        h.wait(|h| h.peers[owner].chunks.contains_key(&key(wall)))?;
+        let observed = Target {
+            cell: wall.to_array(),
+            value: 2,
+            revision: h.peers[owner].chunks[&key(wall)].revision,
+        };
+        h.peers[owner].send(Intent::Input(Input {
+            active: true,
+            yaw: std::f32::consts::FRAC_PI_2,
+            use_item: true,
+            target: Some(observed),
+            ..Default::default()
+        }))?;
+        h.wait(|h| h.runtime.core.world.value(placed) == 59 | (1 << 14))?;
+        for target in [placed, wall] {
+            for _ in 0..180 {
+                if h.runtime.core.world.value(target) == 0 {
+                    break;
+                }
+                let observed = Target {
+                    cell: target.to_array(),
+                    value: if target == wall { 2 } else { 59 | (1 << 14) },
+                    revision: h.peers[owner].chunks[&key(target)].revision,
+                };
+                h.peers[owner].send(Intent::Input(Input {
+                    active: true,
+                    yaw: std::f32::consts::FRAC_PI_2,
+                    dig: true,
+                    target: Some(observed),
+                    ..Default::default()
+                }))?;
+                h.pump()?;
+            }
+            require(
+                h.runtime.core.world.value(target) == 0,
+                "Normal input failed to break placed ladder/support",
+            )?;
+        }
+        require(
+            h.runtime.core.world.value(IVec3::new(6, 66, 4)) == 0,
+            "Unsupported ladder did not drop after neighbor changed",
+        )?;
+        let seq = h.peers[owner].send(Intent::Input(Input {
+            yaw: 0.,
+            ..Default::default()
+        }))?;
+        h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
+        h.peers[owner].saved = false;
+        let seq = h.peers[owner].send(Intent::Save)?;
+        h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(seq) == Some(true))?;
+        reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"normal_inputs_only":true,"thin_shape_placement_next_to_player":true,"side_orientation":1,"placed_ladder_mined":true,"support_mined":true,"neighbor_ladder_destroyed":true,"save_acknowledged":true}));
+    }
+    Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
+}
+
 pub fn run() -> Result<(), String> {
-    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"material_impacts":material_impacts()?,"footsteps":footsteps()?,"creative":creative()?});
+    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"material_impacts":material_impacts()?,"footsteps":footsteps()?,"ladders":ladders()?,"creative":creative()?});
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires original imported metadata"]
+    fn authority_ladders_original_bodies_local_tcp_placement_and_support() {
+        let report = super::ladders().unwrap();
+        std::fs::write(
+            "validation/ladders-authority-report.json",
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
     #[test]
     #[ignore = "requires original imported metadata"]
     fn authority_original_footsteps_local_tcp_water_wetness_pause_reload() {

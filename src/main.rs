@@ -67,6 +67,9 @@ mod inventory_ui;
 mod item_damage;
 mod item_icons;
 mod item_models;
+mod ladder_parity;
+mod ladder_ui;
+mod ladders;
 mod lightning;
 mod lightning_draw;
 mod lightning_server;
@@ -75,6 +78,7 @@ mod lightning_view;
 mod liquid_fog;
 mod liquid_fog_ui;
 mod locomotion;
+mod locomotion_state;
 mod material_audio;
 mod material_audio_server;
 mod material_audio_ui;
@@ -264,6 +268,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut block_debris_course = false;
     let mut capture_block_debris_world = false;
     let mut capture_miner_world = false;
+    let mut ladders_course = false;
+    let mut capture_ladders = false;
     let mut footsteps_course = false;
     let mut capture_footsteps = false;
     let mut material_audio_course = false;
@@ -365,6 +371,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     capture_footsteps = true;
                     play = true;
                 }
+            }
+            "--ladders-course" | "--capture-ladders" => {
+                movement_course = true;
+                ladders_course = true;
+                if arg == "--capture-ladders" {
+                    capture_ladders = true;
+                    play = true;
+                }
+            }
+            "--verify-ladders" => {
+                let mut report = ladder_parity::verify()?;
+                report["faces"] = ladders::verify_faces()?;
+                report["device"] = ladders::verify_device()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([])
+                    || report["faces"]["differences"] != serde_json::json!([])
+                    || report["device"]["differences"] != serde_json::json!([])
+                    || report["body"]["differences"] != serde_json::json!([])
+                {
+                    return Err("Original ladder mismatch".into());
+                }
+                return Ok(());
             }
             "--verify-footsteps" => {
                 let report = footsteps::verify()?;
@@ -1182,6 +1210,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_lightning,
             material_audio_course,
             footsteps_course,
+            ladders_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1215,6 +1244,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if ladders_course {
+        String::from("ladders-course-42")
     } else if footsteps_course {
         String::from("footsteps-course-42")
     } else if material_audio_course {
@@ -1300,7 +1331,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if footsteps_course {
+            if ladders_course {
+                if !core.config.save.exists() {
+                    ladder_ui::prepare_course(&mut core)?;
+                }
+            } else if footsteps_course {
                 if !core.config.save.exists() {
                     footsteps_ui::prepare_course(&mut core)?;
                 }
@@ -1503,6 +1538,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(miner_ui::Audit::new(capture_miner_world))
         .insert_resource(material_audio_ui::Audit::new(capture_material_audio))
         .insert_resource(footsteps_ui::Audit::new(capture_footsteps))
+        .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .init_resource::<on_fire_view::Presentation>()
         .init_resource::<campfire_view::Presentation>()
         .init_resource::<thermometer_view::Presentation>()
@@ -1631,6 +1667,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     miner_ui::audit,
                     material_audio_ui::audit,
                     footsteps_ui::audit,
+                    ladder_ui::audit,
                 )
                     .chain(),
                 client::send_input,
