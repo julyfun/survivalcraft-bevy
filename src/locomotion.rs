@@ -1,0 +1,697 @@
+//! 2.4.40.8 ComponentLocomotion + ComponentBody.
+//! Static terrain, stance, ledge guards and embedded-body recovery from 2.4.40.8.
+use crate::body_profile::BodyProfile;
+use crate::fluids::Fluids;
+use crate::terrain::Terrain;
+use bevy::math::{IVec3, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+pub const WIDTH: f32 = 0.5;
+pub const HEIGHT: f32 = 1.77;
+pub const EYE: f32 = 0.875 * HEIGHT;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum BodyId {
+    Player(u64),
+    Creature(u64),
+}
+pub struct Neighbor {
+    pub id: BodyId,
+    pub min: Vec3,
+    pub max: Vec3,
+    pub mass: f32,
+    pub velocity: Vec3,
+}
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+pub struct Body {
+    pub position: [f32; 3], // Feet, not camera position.
+    pub velocity: [f32; 3],
+    #[serde(default)]
+    pub total_impulse: [f32; 3],
+    #[serde(default)]
+    pub shaking: f32,
+    #[serde(default)]
+    pub stun_time: f32,
+    pub standing: Option<u32>,
+    #[serde(default)]
+    pub crouch: f32,
+    #[serde(default)]
+    pub target_crouch: f32,
+    #[serde(default)]
+    pub crushed: f32,
+    #[serde(default)]
+    pub profile: BodyProfile,
+    #[serde(default)]
+    pub standing_body: Option<BodyId>,
+    #[serde(default)]
+    pub standing_velocity: [f32; 3],
+    #[serde(default)]
+    pub immersion_depth: f32,
+    #[serde(default)]
+    pub immersion_factor: f32,
+    #[serde(default)]
+    pub immersion_fluid: Option<u16>,
+}
+pub struct Control {
+    pub axes: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub jump: bool,
+    pub flying: bool,
+    pub toggle_crouch: bool,
+    pub walk_order: bool,
+    pub fluid_phase: f64,
+}
+impl Default for Control {
+    fn default() -> Self {
+        Self {
+            axes: [0.; 3],
+            yaw: 0.,
+            pitch: 0.,
+            jump: false,
+            flying: false,
+            toggle_crouch: false,
+            walk_order: true,
+            fluid_phase: 0.,
+        }
+    }
+}
+#[derive(Default)]
+pub struct Outcome {
+    pub landing_speed: f32,
+    pub crushed_sound: bool,
+    pub contacts: Vec<BodyId>,
+    pub positions: Vec<[f32; 3]>,
+}
+#[derive(Clone, Copy)]
+struct Box3 {
+    min: Vec3,
+    max: Vec3,
+    value: u32,
+}
+impl Body {
+    pub fn valid(&self) -> bool {
+        Vec3::from_array(self.position).is_finite()
+            && Vec3::from_array(self.total_impulse).is_finite()
+            && self.shaking.is_finite()
+            && self.shaking >= 0.
+            && self.stun_time.is_finite()
+            && self.stun_time >= 0.
+            && Vec3::from_array(self.velocity).is_finite()
+            && Vec3::from_array(self.standing_velocity).is_finite()
+            && self.profile.valid()
+            && self.crouch.is_finite()
+            && (0. ..=1.).contains(&self.crouch)
+            && self.target_crouch.is_finite()
+            && (0. ..=1.).contains(&self.target_crouch)
+            && self.crushed.is_finite()
+            && self.crushed >= 0.
+            && self.immersion_depth.is_finite()
+            && self.immersion_depth >= 0.
+            && self.immersion_factor.is_finite()
+            && (0. ..=1.).contains(&self.immersion_factor)
+            && self
+                .immersion_fluid
+                .is_none_or(|id| crate::fluids::max_level(id).is_some())
+    }
+    pub fn from_eye(eye: Vec3) -> Self {
+        Self {
+            position: (eye - Vec3::Y * EYE).to_array(),
+            velocity: [0.; 3],
+            standing: None,
+            ..Default::default()
+        }
+    }
+    pub fn eye_with_yaw(&self, yaw: f32) -> Vec3 {
+        Vec3::from_array(self.position) + eye_offset(self.crouch, yaw)
+    }
+    pub fn height(&self) -> f32 {
+        if self.crouch >= 0.8 {
+            0.5 * self.profile.size[1]
+        } else {
+            self.profile.size[1]
+        }
+    }
+    fn size(&self) -> Vec3 {
+        Vec3::new(self.profile.size[0], self.height(), self.profile.size[2])
+    }
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let b = body_box(Vec3::from_array(self.position), Vec3::ZERO, self.size());
+        (b.min, b.max)
+    }
+    pub fn neighbor(&self, id: BodyId) -> Neighbor {
+        let (min, max) = self.bounds();
+        Neighbor {
+            id,
+            min,
+            max,
+            mass: self.profile.mass,
+            velocity: Vec3::from_array(self.velocity),
+        }
+    }
+    fn recover(&mut self, world: &Terrain, pos: &mut Vec3, dt: f32, bodies: &[Box3]) -> bool {
+        if let Some(p) =
+            move_to_free_space(world, *pos, self.size(), self.profile.rise, 0.5, bodies)
+        {
+            *pos = p;
+            self.crushed = 0.;
+            return false;
+        }
+        let sound = self.crushed == 0.;
+        let old = (self.target_crouch, self.crouch);
+        if self.profile.can_crouch && old != (1., 1.) {
+            self.target_crouch = 1.;
+            self.crouch = 1.;
+            if let Some(p) =
+                move_to_free_space(world, *pos, self.size(), self.profile.rise, 0.5, bodies)
+            {
+                *pos = p;
+                self.crushed = 0.;
+                return sound;
+            }
+        }
+        (self.target_crouch, self.crouch) = old;
+        if let Some(p) = move_to_free_space(world, *pos, self.size(), self.profile.rise, 1., bodies)
+        {
+            *pos = p;
+            self.crushed = 0.;
+            return sound;
+        }
+        if self.profile.can_crouch && old != (1., 1.) {
+            self.target_crouch = 1.;
+            self.crouch = 1.;
+            if let Some(p) =
+                move_to_free_space(world, *pos, self.size(), self.profile.rise, 1., bodies)
+            {
+                *pos = p;
+                self.crushed = 0.;
+                return sound;
+            }
+        }
+        self.crushed += dt;
+        sound
+    }
+    pub fn step(&mut self, world: &Terrain, input: &Control, dt: f32) -> Outcome {
+        self.drive(world, input, dt);
+        self.integrate(world, input, dt, &mut [], &mut Fluids::default(), 0.)
+    }
+    pub fn drive(&mut self, world: &Terrain, input: &Control, dt: f32) {
+        self.stun_time = (self.stun_time - dt).max(0.);
+        if self.stun_time > 0. {
+            return;
+        }
+        let mut velocity = Vec3::from_array(self.velocity);
+        if !self.profile.can_crouch {
+            self.crouch = 0.;
+            self.target_crouch = 0.;
+        }
+        if input.toggle_crouch && self.profile.can_crouch {
+            if self.target_crouch == 0. {
+                if self.standing.is_some() {
+                    self.target_crouch = 1.;
+                }
+            } else {
+                self.target_crouch = 0.;
+            }
+        }
+        let flying = input.flying && self.target_crouch == 0.;
+        let axes = Vec3::from_array(input.axes).clamp_length_max(1.);
+        let local = Vec3::new(axes.x, 0., axes.z) * if self.crouch > 0. { 0.66 } else { 1. };
+        let basis = Quat::from_rotation_y(input.yaw);
+        if flying {
+            // Horizontal creative-flight preset; view-directed flight is not yet exposed.
+            let target = basis * local * 16. + Vec3::Y * axes.y * 16.;
+            let rate = if local == Vec3::ZERO && input.axes[1] == 0. {
+                5.
+            } else {
+                3.
+            };
+            velocity += (rate * dt).min(1.) * (target - velocity);
+        } else {
+            if input.walk_order && self.profile.walk > 0. {
+                let mut speed = self.profile.walk;
+                if self.immersion_factor > 0.2 {
+                    speed *= 0.66;
+                }
+                if local.z > 0. {
+                    speed *= 0.6;
+                }
+                let target = basis * local * speed + Vec3::from_array(self.standing_velocity);
+                let factor = if let Some(v) = self.standing {
+                    world.friction[(v & 1023) as usize].max(self.profile.min_friction)
+                } else {
+                    self.profile.air_walk
+                };
+                let accel = (dt * 6. * self.profile.acceleration * factor).clamp(0., 1.);
+                velocity.x += accel * (target.x - velocity.x);
+                velocity.z += accel * (target.z - velocity.z);
+                velocity.y += 10.
+                    * self.profile.acceleration
+                    * (-local.z * input.pitch.sin())
+                    * self.immersion_factor
+                    * dt;
+            }
+            if input.jump && (self.standing.is_some() || self.immersion_factor > 0.5) {
+                self.target_crouch = 0.;
+                velocity.y = (velocity.y + self.profile.jump).min(self.profile.jump);
+            }
+        }
+        // The original Velocity setter caps speed before ComponentBody applies gravity/drag.
+        if velocity.length_squared() > 625. {
+            velocity = 25. * velocity.normalize();
+        }
+        self.velocity = velocity.to_array();
+    }
+    pub fn integrate(
+        &mut self,
+        world: &Terrain,
+        input: &Control,
+        dt: f32,
+        neighbors: &mut [Neighbor],
+        fluids: &mut Fluids,
+        game_time: f64,
+    ) -> Outcome {
+        let mut pos = Vec3::from_array(self.position);
+        let mut velocity = Vec3::from_array(self.velocity);
+        if self.shaking > 1. {
+            let phase = |rate: f64| {
+                f64::from(((rate * game_time) % 6.2831854820251465) as f32).sin() as f32
+            };
+            let shake = Vec3::new(
+                self.shaking * phase(33.),
+                0.3 * self.shaking * phase(25.299999237060547),
+                self.shaking * phase(29.600000381469727),
+            );
+            velocity += shake * dt;
+            if velocity.length_squared() > 625. {
+                velocity = 25. * crate::explosions::normalized(velocity);
+            }
+            self.shaking *= (1. - 4.5 * dt).clamp(0., 1.);
+        } else {
+            self.shaking = 0.;
+        }
+        velocity += Vec3::from_array(std::mem::take(&mut self.total_impulse));
+        // Body.Update invokes the capped Velocity setter again when adding its impulse,
+        // even when that impulse is zero. Earlier bodies may have changed our velocity.
+        if velocity.length_squared() > 625. {
+            velocity = 25. * velocity.normalize();
+        }
+        let flying = input.flying && self.target_crouch == 0.;
+        if self.target_crouch > self.crouch {
+            self.crouch = (self.crouch + 2. * dt).min(self.target_crouch);
+        }
+        if self.target_crouch < self.crouch {
+            self.crouch = (self.crouch - 2. * dt).max(self.target_crouch);
+        }
+        let body_boxes: Vec<_> = neighbors
+            .iter()
+            .map(|n| Box3 {
+                min: n.min,
+                max: n.max,
+                value: 0,
+            })
+            .collect();
+        let crushed_sound = self.recover(world, &mut pos, dt, &body_boxes);
+        let size = self.size();
+        if !flying {
+            velocity.y -= 10. * dt;
+            if self.immersion_factor > 0. {
+                let phase = ((2. * game_time) % 6.2831854820251465) as f32;
+                let displaced = self.immersion_factor * (1. + 0.03 * phase.sin());
+                velocity.y += 10. * (1. / self.profile.density * displaced) * dt;
+            }
+        }
+        let horizontal = 1. - (self.profile.air_drag[0] * dt).clamp(0., 1.);
+        let vertical = 1. - (self.profile.air_drag[1] * dt).clamp(0., 1.);
+        velocity.x *= horizontal;
+        velocity.y *= vertical;
+        velocity.z *= horizontal;
+        if self.immersion_factor > 0.
+            && let Some(fluid) = self.immersion_fluid
+        {
+            // Replace the original wall clock/object hash with simulation time/stable entity ID.
+            let friction = world.friction[fluid as usize];
+            let mult = if friction != 1.
+                && crate::noise::noise1(((6. * game_time + input.fluid_phase) % 1000.) as f32) > 0.5
+            {
+                friction
+            } else {
+                1.
+            };
+            let flow = fluids
+                .flow(
+                    world,
+                    Vec3::from_array(self.position).floor().as_ivec3(),
+                    game_time,
+                )
+                .unwrap_or_default();
+            let f = (self.profile.water_drag[0] * mult * self.immersion_factor * dt).clamp(0., 1.);
+            let fy = (self.profile.water_drag[1] * mult * dt).clamp(0., 1.);
+            velocity.x += f * (flow.x - velocity.x);
+            velocity.y += fy * (0. - velocity.y);
+            velocity.z += f * (flow.y - velocity.z);
+        }
+        self.standing = None;
+        self.standing_body = None;
+        self.standing_velocity = [0.; 3];
+        let mut outcome = Outcome {
+            crushed_sound,
+            ..Default::default()
+        };
+        if pos.to_array() != self.position {
+            outcome.positions.push(pos.to_array());
+        }
+        let speed = velocity.length();
+        if speed > 0. && self.crushed == 0. {
+            let max_dt = 0.45 * size.min_element() / speed;
+            let mut remaining = dt;
+            while remaining > 0. {
+                let sub_dt = remaining.min(max_dt);
+                let mut movement = velocity * sub_dt;
+                let rising = handle_smooth_rise(
+                    world,
+                    pos,
+                    &mut velocity,
+                    &mut movement,
+                    sub_dt,
+                    size,
+                    self.profile.rise,
+                );
+                if let Some(value) = rising {
+                    self.standing = Some(value);
+                }
+                let smooth = rising.is_some();
+                // Original order is Y, X, Z. Axis collision snaps to the surface instead of discarding movement.
+                for axis in [1, 0, 2] {
+                    let amount = movement[axis];
+                    let mut candidates = if self.crouch >= 1. && axis != 1 {
+                        crouch_boxes(world, pos, size)
+                    } else {
+                        Vec::new()
+                    };
+                    pos[axis] += amount;
+                    let inset = match axis {
+                        0 => Vec3::new(0., 0.04, 0.04),
+                        1 => Vec3::new(0.04, 0., 0.04),
+                        _ => Vec3::new(0.04, 0.04, 0.),
+                    };
+                    let normal = body_box(pos, inset, size);
+                    let mut raised = normal;
+                    raised.min.y += self.profile.rise;
+                    candidates.extend(terrain_boxes(world, normal));
+                    let (push, value) = push_back(
+                        world,
+                        normal,
+                        if axis != 1 || smooth {
+                            Some(raised)
+                        } else {
+                            None
+                        },
+                        axis,
+                        &candidates,
+                    );
+                    let mut body_push = 0f32;
+                    let mut hit = None;
+                    for (i, &b) in body_boxes.iter().enumerate() {
+                        let p = overlap(normal, b, axis);
+                        if p.abs() > body_push.abs() {
+                            body_push = p;
+                            hit = Some(i);
+                        }
+                    }
+                    if push.abs() > body_push.abs() {
+                        if axis == 1 && amount < 0. {
+                            self.standing = Some(value);
+                            outcome.landing_speed = outcome.landing_speed.max(-velocity.y);
+                        }
+                        pos[axis] += push;
+                        velocity[axis] = 0.;
+                    } else if let Some(i) = hit {
+                        let other = &mut neighbors[i];
+                        let before = velocity[axis];
+                        let their = other.velocity[axis];
+                        let inverse = 1. / (self.profile.mass + other.mass);
+                        velocity[axis] = (0.5 * other.mass * (their - before)
+                            + self.profile.mass * before
+                            + other.mass * their)
+                            * inverse;
+                        other.velocity[axis] = (0.5 * self.profile.mass * (before - their)
+                            + self.profile.mass * before
+                            + other.mass * their)
+                            * inverse;
+                        pos[axis] += body_push;
+                        if axis == 1 && amount < 0. {
+                            self.standing = Some(0);
+                            self.standing_body = Some(other.id);
+                            self.standing_velocity = [other.velocity.x, 0., other.velocity.z];
+                            outcome.landing_speed =
+                                outcome.landing_speed.max((velocity.y - before).abs());
+                        }
+                        outcome.contacts.push(other.id);
+                    }
+                }
+                outcome.positions.push(pos.to_array());
+                remaining -= sub_dt;
+            }
+        }
+        self.position = pos.to_array();
+        if !flying && (!input.walk_order || self.profile.walk <= 0.) && self.standing.is_some() {
+            velocity += (6. * dt) * (Vec3::from_array(self.standing_velocity) - velocity);
+        }
+        self.velocity = velocity.to_array();
+        self.update_immersion(world);
+        outcome
+    }
+    pub fn update_immersion(&mut self, world: &Terrain) {
+        let p = Vec3::from_array(self.position);
+        let cell = (p + Vec3::Y * 0.01).floor().as_ivec3();
+        if let Some((surface, _)) = crate::fluids::surface(world, cell) {
+            self.immersion_depth = (surface - p.y).max(0.);
+            self.immersion_factor = (self.immersion_depth / self.height())
+                .powf(0.7)
+                .clamp(0., 1.);
+            let id = world.get(cell);
+            self.immersion_fluid = crate::fluids::max_level(id).map(|_| id);
+        } else {
+            self.immersion_depth = 0.;
+            self.immersion_factor = 0.;
+            self.immersion_fluid = None;
+        }
+    }
+}
+fn body_box(position: Vec3, inset: Vec3, size: Vec3) -> Box3 {
+    Box3 {
+        min: position - Vec3::new(size.x / 2., 0., size.z / 2.) + inset,
+        max: position + Vec3::new(size.x / 2., size.y, size.z / 2.) - inset,
+        value: 0,
+    }
+}
+fn terrain_boxes(world: &Terrain, b: Box3) -> Vec<Box3> {
+    let lo = b.min.floor().as_ivec3();
+    let hi = b.max.floor().as_ivec3();
+    let mut result = Vec::new();
+    for x in lo.x..=hi.x {
+        for z in lo.z..=hi.z {
+            for y in lo.y.max(0)..=hi.y.min(255) {
+                let p = IVec3::new(x, y, z);
+                let id = world.get(p);
+                if id != 0 && world.collidable[id as usize] {
+                    let value = world.value(p);
+                    for b in crate::shapes::boxes(value) {
+                        result.push(Box3 {
+                            min: p.as_vec3() + Vec3::new(b[0], b[1], b[2]),
+                            max: p.as_vec3() + Vec3::new(b[3], b[4], b[5]),
+                            value,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+fn intersects(a: Box3, b: Box3) -> bool {
+    a.max.cmpge(b.min).all() && a.min.cmple(b.max).all()
+}
+fn move_to_free_space(
+    world: &Terrain,
+    position: Vec3,
+    size: Vec3,
+    rise: f32,
+    fraction: f32,
+    bodies: &[Box3],
+) -> Option<Vec3> {
+    static OFFSETS: std::sync::OnceLock<Vec<[f32; 3]>> = std::sync::OnceLock::new();
+    let offsets = OFFSETS.get_or_init(|| {
+        serde_json::from_slice(include_bytes!("data/free-space-offsets24.json"))
+            .expect("original recovery offsets")
+    });
+    let recovery_box = |p, epsilon| {
+        let mut b = body_box(p, Vec3::ZERO, size);
+        b.min += Vec3::new(epsilon, rise + epsilon, epsilon);
+        b.max -= Vec3::splat(epsilon);
+        b
+    };
+    for &offset in offsets {
+        let candidate = position + Vec3::from_array(offset);
+        if candidate.floor().as_ivec3() != position.floor().as_ivec3() {
+            continue;
+        }
+        let b = recovery_box(candidate, 0.01);
+        let mut boxes = terrain_boxes(world, b);
+        boxes.extend_from_slice(bodies);
+        if !boxes.iter().any(|&other| intersects(b, other)) {
+            return Some(candidate);
+        }
+        let pushes: [f32; 3] =
+            std::array::from_fn(|axis| push_back(world, b, None, axis, &boxes).0);
+        let mut axes = [0, 1, 2];
+        axes.sort_by(|&a, &b| (pushes[a] * pushes[a]).total_cmp(&(pushes[b] * pushes[b])));
+        for axis in axes {
+            let mut next = candidate;
+            next[axis] += pushes[axis];
+            if (next - position).abs().cmpgt(size * fraction).any() {
+                continue;
+            }
+            let b = recovery_box(next, 0.02);
+            if !terrain_boxes(world, b)
+                .iter()
+                .chain(bodies.iter())
+                .any(|&other| intersects(b, other))
+            {
+                return Some(next);
+            }
+        }
+    }
+    None
+}
+fn crouch_boxes(world: &Terrain, position: Vec3, size: Vec3) -> Vec<Box3> {
+    let cell = position.floor().as_ivec3();
+    let collidable = |p| world.collidable[world.get(p) as usize];
+    if collidable(cell - IVec3::Y) {
+        return Vec::new();
+    }
+    let dx = if position.x < cell.x as f32 + 0.5 {
+        -1
+    } else {
+        1
+    };
+    let dz = if position.z < cell.z as f32 + 0.5 {
+        -1
+    } else {
+        1
+    };
+    let a = collidable(cell + IVec3::new(0, -1, dz));
+    let b = collidable(cell + IVec3::new(dx, -1, 0));
+    let c = collidable(cell + IVec3::new(dx, -1, dz));
+    let barrier = |x: bool, z: bool| {
+        let mut min = cell.as_vec3();
+        let mut max = min + Vec3::ONE;
+        if x {
+            if dx < 0 {
+                min.x += size.x - 0.08;
+            } else {
+                max.x -= size.x - 0.08;
+            }
+        }
+        if z {
+            if dz < 0 {
+                min.z += size.z - 0.08;
+            } else {
+                max.z -= size.z - 0.08;
+            }
+        }
+        Box3 { min, max, value: 0 }
+    };
+    let mut boxes = Vec::new();
+    if (a && !b) || (!a && !b && c) {
+        boxes.push(barrier(false, true));
+    }
+    if (!a && b) || (!a && !b && c) {
+        boxes.push(barrier(true, false));
+    }
+    if a && b {
+        boxes.push(barrier(true, true));
+    }
+    boxes
+}
+pub fn eye_offset(crouch: f32, yaw: f32) -> Vec3 {
+    let sigmoid = if crouch <= 0. {
+        0.
+    } else if crouch >= 1. {
+        1.
+    } else {
+        let a = 4f64.exp() as f32;
+        let b = (2. * 4. * crouch) as f64;
+        let b = b.exp() as f32;
+        a * (b - 1.) / ((a - 1.) * (b + a))
+    };
+    let height = EYE + (0.45 * EYE - EYE) * sigmoid;
+    Vec3::Y * height + (Quat::from_rotation_y(yaw) * Vec3::NEG_Z) * (-0.09 * sigmoid)
+}
+fn overlap(a: Box3, b: Box3, axis: usize) -> f32 {
+    if a.max.x <= b.min.x
+        || a.min.x >= b.max.x
+        || a.max.y <= b.min.y
+        || a.min.y >= b.max.y
+        || a.max.z <= b.min.z
+        || a.min.z >= b.max.z
+    {
+        return 0.;
+    }
+    // Keep Engine's operation order, including cancellation at large coordinates.
+    let a_center = a.min[axis] + a.max[axis];
+    let b_center = b.min[axis] + b.max[axis];
+    let a_size = a.max[axis] - a.min[axis];
+    let b_size = b.max[axis] - b.min[axis];
+    let delta = b_center - a_center;
+    let total = a_size + b_size;
+    0.5 * if delta > 0. {
+        delta - total
+    } else {
+        delta + total
+    }
+}
+fn push_back(
+    world: &Terrain,
+    normal: Box3,
+    raised: Option<Box3>,
+    axis: usize,
+    boxes: &[Box3],
+) -> (f32, u32) {
+    let mut push = 0f32;
+    let mut value = 0;
+    for &b in boxes {
+        let shape = if world.no_smooth_rise[(b.value & 1023) as usize] {
+            normal
+        } else {
+            raised.unwrap_or(normal)
+        };
+        let n = overlap(shape, b, axis);
+        if n.abs() > push.abs() {
+            push = n;
+            value = b.value;
+        }
+    }
+    (push, value)
+}
+fn handle_smooth_rise(
+    world: &Terrain,
+    pos: Vec3,
+    velocity: &mut Vec3,
+    movement: &mut Vec3,
+    dt: f32,
+    size: Vec3,
+    rise: f32,
+) -> Option<u32> {
+    if rise <= 0. {
+        return None;
+    }
+    let normal = body_box(pos, Vec3::new(0.04, 0., 0.04), size);
+    let (n, value) = push_back(world, normal, None, 1, &terrain_boxes(world, normal));
+    let n = n.max(0.);
+    if !world.no_smooth_rise[(value & 1023) as usize] && n > 0.04 {
+        movement.y = movement.y.max((4.5 * dt).min(n));
+        velocity.y = velocity.y.max(0.);
+        return Some(value);
+    }
+    None
+}

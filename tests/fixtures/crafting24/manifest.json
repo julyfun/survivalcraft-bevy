@@ -1,0 +1,20 @@
+{
+  "format": "CT24/1",
+  "recipes": 594,
+  "probes": 6534,
+  "cases": 9,
+  "operations": 2022.0,
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71",
+    "Database.xml": "df5bbe274c56f1baa080654ea0b0461237b72f50f8a85ce5e225f6c00659f278",
+    "Clothes.xml": "d36e6e536d4ebc198e92e23e9d6127eb36961897607714a32adbc7b6b3f82e15",
+    "CraftingRecipes.xml": "84753b3fabd994e6f84aa695b56a1b2da9eb020a029523b4bbc518789955ed60",
+    "BlocksData.txt": "3b7c5d88bd7c90432dc5ec15bd5883d298db122e83f655936cfc95f57f97a695",
+    "Models/Egg.bin": "ca76b245c6fa00b7bf57624f0d23dbed4b2daab0c694e4aa7d8e8469c6ca19a7",
+    "Models/HumanMale.bin": "d05943c06009e6c635ead6c5ef6de84eb2ebbcf5baf1eed9702fc55e68c01c02",
+    "Models/OuterClothingMale.bin": "872e46b7eaa3da1066ab69eb5906e6a6b3f7b8c543c4e211aec6fa38caf3de2a"
+  },
+  "sha256": "0d5ae55792570732f8dca448c4283fda2567a2cd3a55f2cfc883063616947fa6"
+}

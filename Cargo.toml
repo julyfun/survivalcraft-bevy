@@ -1,0 +1,27 @@
+[package]
+name = "survivalcraft-bevy"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+
+[features]
+# Use `cargo dev` for fast iteration. Release builds keep Bevy statically linked.
+dev = ["bevy/dynamic_linking"]
+
+[dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = ["std", "default_app", "3d_bevy_render", "ui_bevy_render", "bevy_ui_widgets", "bevy_winit", "default_font", "multi_threaded", "x11", "keyboard", "mouse", "bevy_audio", "wav", "vorbis", "bevy_world_serialization", "bevy_picking", "ui_picking"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+directories = "6"
+tempfile = "3"
+roxmltree = "0.20"
+flate2 = "1"
+getrandom = "0.4"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 3

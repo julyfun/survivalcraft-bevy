@@ -1,0 +1,1514 @@
+mod acceptance;
+mod authority;
+mod blast;
+mod blast_view;
+mod block_drops;
+mod body_parity;
+mod body_profile;
+mod body_space;
+mod brush;
+mod bucket;
+mod bucket_parity;
+mod burnt_debris;
+mod burnt_view;
+mod calendar;
+mod calendar_ui;
+mod campfire;
+mod campfire_parity;
+mod campfire_particles;
+mod campfire_view;
+mod catalog;
+mod client;
+mod clothing;
+mod clothing_parity;
+mod clothing_server;
+mod clothing_ui;
+mod clothing_view;
+mod craft;
+mod crafting_parity;
+mod crafting_table;
+mod crafting_ui;
+mod creative;
+mod creative_parity;
+mod creative_ui;
+mod decoration;
+mod draw_models;
+mod dropped;
+mod explosion_parity;
+mod explosion_particles;
+mod explosions;
+mod fire;
+mod fire_atlas;
+mod fire_geometry;
+mod fire_parity;
+mod fire_sound;
+mod first_person;
+mod fluid_parity;
+mod fluids;
+mod furnace;
+mod furnace_parity;
+mod furnace_ui;
+mod generation;
+mod intro;
+mod inventory;
+mod inventory_parity;
+mod inventory_ui;
+mod item_damage;
+mod item_icons;
+mod item_models;
+mod liquid_fog;
+mod liquid_fog_ui;
+mod locomotion;
+mod messages_ui;
+mod meters;
+mod meters_parity;
+mod meters_server;
+mod movement_parity;
+mod noise;
+mod on_fire;
+mod on_fire_parity;
+mod on_fire_particles;
+mod on_fire_view;
+mod parity;
+mod pickable_parity;
+mod pickables;
+mod player;
+mod precipitation;
+mod projectile_parity;
+mod projectiles;
+mod protocol;
+mod rain_sound;
+mod raycast;
+mod regions;
+mod render;
+mod save;
+mod screen_overlays;
+mod screen_overlays_ui;
+mod server;
+mod shape_parity;
+mod shapes;
+mod sky;
+mod spread;
+mod spread_parity;
+mod stance_parity;
+mod terrain;
+mod thermal;
+mod thermal_parity;
+mod thermometer;
+mod thermometer_view;
+mod ui;
+mod underground;
+mod vitals;
+mod vitals_parity;
+mod vitals_server;
+mod vitals_ui;
+mod water_view;
+mod water_view_ui;
+mod weather;
+mod weather_blend_ui;
+mod weather_splash;
+mod weather_splash_view;
+mod weather_ui;
+mod weather_view;
+mod wildlife;
+mod wire;
+mod world_fire_effects;
+mod world_fire_parity;
+
+use bevy::{
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
+    prelude::*,
+    window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+};
+use directories::ProjectDirs;
+use player::Player;
+use std::path::PathBuf;
+use terrain::Terrain;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Home,
+    Craft,
+    Content,
+    Settings,
+    Help,
+}
+#[derive(Resource)]
+struct Session {
+    weather: weather::View,
+    environment: calendar::View,
+    survival: bool,
+    inventory: craft::Inventory,
+    bench: craft::Bench,
+    personal_crafting: crafting_table::Table,
+    clothes: clothing::View,
+    vitals: vitals::View,
+    clothing_open: bool,
+    crafting: crafting_table::Table,
+    furnace: furnace::Furnace,
+    health: f32,
+    food: f32,
+    air: f32,
+    intro: Option<intro::CameraMove>,
+    allow_intro: bool,
+    mining: Option<(IVec3, f32)>,
+    playing: bool,
+    started: bool,
+    just_entered: bool,
+    page: Page,
+    selected: usize,
+    elapsed: f64,
+    save_now: bool,
+    sensitivity: f32,
+    sound: bool,
+    notice: String,
+}
+impl Session {
+    fn held(&self) -> Option<u32> {
+        self.inventory.item(self.selected)
+    }
+    fn resume(&mut self) {
+        self.clothing_open = false;
+        self.playing = true;
+        self.started = true;
+        self.just_entered = true;
+        self.page = Page::Home;
+    }
+}
+#[derive(Resource)]
+struct InitialView(Vec3, Option<Player>);
+#[derive(Resource)]
+struct CourseInteraction {
+    pending: bool,
+    fire: bool,
+    body_fire: bool,
+    campfire: bool,
+}
+#[derive(Component)]
+struct Sun;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut seed = 9217;
+    let mut flat = false;
+    let mut survival = true;
+    let mut play = false;
+    let mut source = None;
+    let mut server_address = None;
+    let mut host_address = None;
+    let mut connect_address = None;
+    let mut server_ticks = None;
+    let mut player_name = String::from("Player");
+    let mut movement_course = false;
+    let mut shape_course = false;
+    let mut stance_course = false;
+    let mut body_course = false;
+    let mut fluid_course = false;
+    let mut spread_course = false;
+    let mut bucket_course = false;
+    let mut pickable_course = false;
+    let mut inventory_course = false;
+    let mut crafting_course = false;
+    let mut blast_course = false;
+    let mut fire_course = false;
+    let mut light_fire = false;
+    let mut on_fire_course = false;
+    let mut light_body = false;
+    let mut campfire_course = false;
+    let mut world_fire_course = false;
+    let mut thermal_course = false;
+    let mut clothing_course = false;
+    let mut vitals_course = false;
+    let mut calendar_course = false;
+    let mut weather_course = false;
+    let mut capture_weather = false;
+    let mut capture_weather_effects = false;
+    let mut capture_weather_blending = false;
+    let mut calendar_year = None;
+    let mut calendar_mode = None;
+    let mut capture_calendar = false;
+    let mut vitals_in_water = false;
+    let mut capture_vitals = false;
+    let mut capture_overlays = false;
+    let mut capture_splash = false;
+    let mut capture_liquid_fog = false;
+    let mut capture_liquid_fog_route = false;
+    let mut capture_splash_route = false;
+    let mut capture_cold_overlay = false;
+    let mut open_clothing = false;
+    let mut add_campfire_fuel = false;
+    let mut furnace_course = false;
+    let mut open_furnace = false;
+    let mut open_workbench = false;
+    let mut precache_icons = false;
+    let mut save_directory = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--verify-weather-effects" => {
+                let sound = rain_sound::verify()?;
+                let impacts = weather_splash::verify()?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"sound":sound,"impacts":impacts})
+                    )?
+                );
+                if sound["differences"] != serde_json::json!([])
+                    || impacts["differences"] != serde_json::json!([])
+                {
+                    return Err("Weather effects differences".into());
+                }
+                return Ok(());
+            }
+            "--capture-weather-blending" => {
+                capture_weather_blending = true;
+                calendar_course = true;
+                movement_course = true;
+                play = true;
+            }
+            "--capture-weather-effects" => {
+                capture_weather_effects = true;
+                capture_weather = true;
+                weather_course = true;
+                movement_course = true;
+                play = true;
+            }
+            "--verify-weather" => {
+                let report = weather::verify()?;
+                let particles = precipitation::verify()?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"weather":report,"particles":particles,"authority":acceptance::weather()?})
+                    )?
+                );
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Weather differences".into());
+                }
+                if particles["differences"] != serde_json::json!([]) {
+                    return Err("Precipitation differences".into());
+                }
+                return Ok(());
+            }
+            "--weather-course" | "--capture-weather" => {
+                weather_course = true;
+                movement_course = true;
+                if arg == "--capture-weather" {
+                    capture_weather = true;
+                    play = true;
+                }
+            }
+            "--verify-calendar" => {
+                let report = calendar::verify()?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference":report,"authority":acceptance::calendar()?})
+                    )?
+                );
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Calendar differences".into());
+                }
+                return Ok(());
+            }
+            "--calendar-course" | "--capture-calendar" => {
+                calendar_course = true;
+                movement_course = true;
+                if arg == "--capture-calendar" {
+                    capture_calendar = true;
+                    play = true;
+                }
+            }
+            "--time-of-year" => {
+                let year: f32 = args.next().ok_or("Missing time of year")?.parse()?;
+                if !year.is_finite() || !(0. ..1.).contains(&year) {
+                    return Err("Time of year must be in [0, 1)".into());
+                }
+                calendar_year = Some(year);
+            }
+            "--calendar-mode" => {
+                calendar_mode = Some(match args.next().as_deref() {
+                    Some("changing") => 0,
+                    Some("day") => 1,
+                    Some("night") => 2,
+                    Some("sunrise") => 3,
+                    Some("sunset") => 4,
+                    _ => return Err("Calendar mode: changing/day/night/sunrise/sunset".into()),
+                });
+            }
+            "--capture-liquid-fog" | "--capture-liquid-fog-route" => {
+                capture_liquid_fog = arg == "--capture-liquid-fog";
+                capture_liquid_fog_route = arg == "--capture-liquid-fog-route";
+                movement_course = true;
+                vitals_course = true;
+                play = true;
+            }
+            "--verify-liquid-fog" => {
+                let report = liquid_fog::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Liquid fog differences".into());
+                }
+                return Ok(());
+            }
+            "--capture-splash" | "--capture-splash-route" => {
+                capture_splash = arg == "--capture-splash";
+                capture_splash_route = arg == "--capture-splash-route";
+                movement_course = true;
+                vitals_course = true;
+                play = true;
+            }
+            "--verify-splash" => {
+                let report = water_view::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Water crossing differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-overlays" => {
+                let report = screen_overlays::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Screen overlay parity differences".into());
+                }
+                return Ok(());
+            }
+            "--capture-overlays" => {
+                capture_overlays = true;
+                vitals_course = true;
+                movement_course = true;
+                play = true;
+            }
+            "--capture-cold-overlay" => {
+                capture_cold_overlay = true;
+                vitals_course = true;
+                movement_course = true;
+                play = true;
+            }
+            "--precache-item-icons" => precache_icons = true,
+            "--verify-item-models" => {
+                println!("{}", serde_json::to_string_pretty(&draw_models::verify()?)?);
+                return Ok(());
+            }
+            "--world" => {
+                source = Some(regions::SourceWorld::open(std::path::Path::new(
+                    &args.next().ok_or("Missing world directory")?,
+                ))?)
+            }
+            "--server" => {
+                server_address = Some(
+                    args.next()
+                        .ok_or("Missing bind address")?
+                        .parse::<std::net::SocketAddr>()?,
+                )
+            }
+            "--host" => {
+                host_address = Some(
+                    args.next()
+                        .ok_or("Missing bind address")?
+                        .parse::<std::net::SocketAddr>()?,
+                )
+            }
+            "--connect" => {
+                connect_address = Some(
+                    args.next()
+                        .ok_or("Missing server address")?
+                        .parse::<std::net::SocketAddr>()?,
+                )
+            }
+            "--name" => player_name = args.next().ok_or("Missing player name")?,
+            "--server-ticks" => {
+                server_ticks = Some(args.next().ok_or("Missing tick count")?.parse::<u64>()?)
+            }
+            "--verify-movement" => {
+                let mut reports = movement_parity::verify()?;
+                reports.extend(movement_parity::verify_shapes()?);
+                let stance_reports = stance_parity::verify()?;
+                let body_reports = body_parity::verify()?;
+                let fluid_reports = fluid_parity::verify()?;
+                let spread_reports = spread_parity::verify()?;
+                let passed = reports.iter().all(|r| r.matches())
+                    && stance_reports.iter().all(|r| r.matches())
+                    && body_reports.iter().all(|r| r.matches())
+                    && fluid_reports.iter().all(|r| r.matches())
+                    && spread_reports.iter().all(|r| r.matches());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference_cases":reports,"stance_cases":stance_reports,"body_cases":body_reports,"fluid_cases":fluid_reports,"spread_cases":spread_reports,"shapes":shape_parity::verify()?,"authority":acceptance::movement()?,"authority_shapes":acceptance::shapes()?,"authority_stance":acceptance::stance()?,"authority_bodies":acceptance::body_dynamics()?,"authority_fluids":acceptance::fluids()?,"authority_spreading":acceptance::spreading()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Movement parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-stance" => {
+                let reports = stance_parity::verify()?;
+                let passed = reports.iter().all(|r| r.matches());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference_cases":reports,"authority":acceptance::stance()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Stance parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-bodies" => {
+                let reports = body_parity::verify()?;
+                let passed = reports.iter().all(|r| r.matches());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference_cases":reports,"authority":acceptance::body_dynamics()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Dynamic body parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-fluids" => {
+                let reports = fluid_parity::verify()?;
+                let passed = reports.iter().all(|r| r.matches());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference_cases":reports,"authority":acceptance::fluids()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Fluid body parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-creative" => {
+                let report = creative_parity::verify()?;
+                let passed = report.matches();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference":report,"authority":acceptance::creative()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Creative inventory parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-crafting" => {
+                let report = crafting_parity::verify()?;
+                let passed = report.matches();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference":report,"authority":acceptance::crafting()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Crafting parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-furnace" => {
+                let report = furnace_parity::verify()?;
+                let passed = report.matches();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference":report,"authority":acceptance::furnaces()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Furnace parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-projectiles" => {
+                let report = projectile_parity::verify()?;
+                let passed = report.differences.is_empty();
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if !passed {
+                    return Err("Projectile parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-explosions" => {
+                let report = explosion_parity::verify()?;
+                let dynamics = explosion_parity::verify_dynamics()?;
+                let batches = explosion_parity::verify_batches()?;
+                let particles = explosion_particles::verify()?;
+                let drop_authority = acceptance::drop_overrides()?;
+                let authority = acceptance::explosions()?;
+                let passed = report.matches()
+                    && dynamics.differences.is_empty()
+                    && batches.differences.is_empty()
+                    && particles.differences.is_empty();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"static": report, "dynamics": dynamics, "batches": batches,"particles":particles, "drop_authority": drop_authority,"authority":authority})
+                    )?
+                );
+                if !passed {
+                    return Err("Explosion parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-inventory" => {
+                let report = inventory_parity::verify()?;
+                let passed = report.matches();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference":report,"authority":acceptance::inventory()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Inventory parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-pickables" => {
+                let report = pickable_parity::verify()?;
+                let passed = report.matches();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference":report,"authority":acceptance::pickables()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Pickable parity differences".into());
+                }
+                return Ok(());
+            }
+            "--blast-course" => {
+                blast_course = true;
+                movement_course = true;
+            }
+            "--fire-course" => {
+                fire_course = true;
+                movement_course = true;
+                play = true;
+            }
+            "--on-fire-course" => {
+                on_fire_course = true;
+                movement_course = true;
+            }
+            "--light-body" => light_body = true,
+            "--verify-on-fire" => {
+                let component = on_fire_parity::verify()?;
+                let particles = on_fire_particles::verify()?;
+                let matches = on_fire_parity::verify_matches()?;
+                let passed = component.differences.is_empty()
+                    && particles.differences.is_empty()
+                    && matches.differences.is_empty();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"component":component,"particles":particles,"matches":matches,"authority":acceptance::body_fire()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Body fire parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-campfire" => {
+                let behavior = campfire_parity::verify()?;
+                let particles = campfire_particles::verify()?;
+                let passed = behavior.differences.is_empty() && particles.differences.is_empty();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"behavior":behavior,"particles":particles,"authority":acceptance::campfires()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Campfire parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-world-fire-effects" => {
+                let world = world_fire_parity::verify()?;
+                let debris = burnt_debris::verify()?;
+                let passed = world.differences.is_empty() && debris.differences.is_empty();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"world":world,"debris":debris,"authority":acceptance::world_fire_effects()?})
+                    )?
+                );
+                if !passed {
+                    return Err("World fire effects differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-thermal" => {
+                let r = thermal_parity::verify()?;
+                let meters = meters_parity::verify()?;
+                let geometry = thermal_parity::verify_geometry()?;
+                let ok = r.differences.is_empty()
+                    && meters.differences.is_empty()
+                    && geometry.differences.is_empty();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"thermal":r,"meters":meters,"geometry":geometry,"authority":acceptance::thermal()?})
+                    )?
+                );
+                if !ok {
+                    return Err("Thermal differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-vitals" => {
+                let report = vitals_parity::verify()?;
+                let messages = messages_ui::verify()?;
+                let authority = acceptance::vitals()?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference":report,"authority":authority,"messages":messages})
+                    )?
+                );
+                if !report.differences.is_empty() || !messages.differences.is_empty() {
+                    return Err("Body temperature / wetness differences".into());
+                }
+                return Ok(());
+            }
+            "--vitals-course" => {
+                vitals_course = true;
+                movement_course = true;
+            }
+            "--vitals-in-water" => vitals_in_water = true,
+            "--capture-vitals" => {
+                capture_vitals = true;
+                vitals_in_water = true;
+            }
+            "--verify-clothing" => {
+                let report = clothing_parity::verify()?;
+                let dynamics = clothing_parity::verify_dynamics()?;
+                let transfers = clothing_parity::verify_transfers()?;
+                let authority = acceptance::clothing()?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"inventory":report,"dynamics":dynamics,"transfers":transfers,"authority":authority})
+                    )?
+                );
+                if !report.differences.is_empty()
+                    || !dynamics.differences.is_empty()
+                    || !transfers.differences.is_empty()
+                {
+                    return Err("Clothing differences".into());
+                }
+                return Ok(());
+            }
+            "--clothing-course" => {
+                clothing_course = true;
+                movement_course = true;
+            }
+            "--open-clothing" => {
+                open_clothing = true;
+            }
+            "--world-fire-course" => {
+                world_fire_course = true;
+                movement_course = true;
+            }
+            "--thermal-course" => {
+                thermal_course = true;
+                movement_course = true;
+            }
+            "--campfire-course" => {
+                campfire_course = true;
+                movement_course = true;
+            }
+            "--add-campfire-fuel" => add_campfire_fuel = true,
+            "--light-fire" => {
+                light_fire = true;
+                play = true;
+            }
+            "--verify-fire" => {
+                let report = fire_parity::verify()?;
+                let geometry = fire_geometry::verify()?;
+                let atlas = fire_atlas::verify()?;
+                let passed = report.differences.is_empty()
+                    && geometry.differences.is_empty()
+                    && atlas.differences.is_empty();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference":report,"geometry":geometry,"atlas":atlas,"authority":acceptance::fires()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Fire parity differences".into());
+                }
+                return Ok(());
+            }
+            "--open-furnace" => {
+                open_furnace = true;
+                play = true;
+            }
+            "--furnace-course" => {
+                furnace_course = true;
+                movement_course = true;
+            }
+            "--open-workbench" => {
+                open_workbench = true;
+                play = true;
+            }
+            "--crafting-course" => {
+                crafting_course = true;
+                movement_course = true;
+            }
+            "--inventory-course" => {
+                inventory_course = true;
+                movement_course = true;
+            }
+            "--pickable-course" => {
+                pickable_course = true;
+                movement_course = true;
+            }
+            "--verify-buckets" => {
+                let report = bucket_parity::verify()?;
+                let passed = report.matches();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference":report,"authority":acceptance::buckets()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Bucket/ray parity differences".into());
+                }
+                return Ok(());
+            }
+            "--bucket-course" => {
+                bucket_course = true;
+                movement_course = true;
+            }
+            "--verify-spread" => {
+                let reports = spread_parity::verify()?;
+                let passed = reports.iter().all(|r| r.matches());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"reference_cases":reports,"authority":acceptance::spreading()?})
+                    )?
+                );
+                if !passed {
+                    return Err("Liquid propagation parity differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-multiplayer" => {
+                acceptance::run()?;
+                return Ok(());
+            }
+            "--movement-course" => movement_course = true,
+            "--shape-course" => {
+                shape_course = true;
+                movement_course = true;
+            }
+            "--stance-course" => {
+                stance_course = true;
+                movement_course = true;
+            }
+            "--body-course" => {
+                body_course = true;
+                movement_course = true;
+            }
+            "--fluid-course" => {
+                fluid_course = true;
+                movement_course = true;
+            }
+            "--spread-course" => {
+                spread_course = true;
+                movement_course = true;
+            }
+            "--creative" => survival = false,
+            "--flat" => flat = true,
+            "--play" => play = true,
+            "--seed" => seed = args.next().ok_or("Missing world seed")?.parse()?,
+            "--save-dir" => {
+                save_directory = Some(PathBuf::from(args.next().ok_or("Missing save directory")?))
+            }
+            "--verify-terrain" => {
+                let mut path = parity::fixture_path();
+                let mut through = 4u8;
+                let mut path_seen = false;
+                while let Some(option) = args.next() {
+                    if option == "--through-pass" {
+                        through = args.next().ok_or("Missing generation pass")?.parse()?;
+                        if !(1..=4).contains(&through) {
+                            return Err("Generation pass must be 1..4".into());
+                        }
+                    } else if !option.starts_with('-') && !path_seen {
+                        path = PathBuf::from(option);
+                        path_seen = true;
+                    } else {
+                        return Err(format!("Unknown terrain verification option {option}").into());
+                    }
+                }
+                let reports: Vec<_> = parity::verify(&path)?
+                    .into_iter()
+                    .filter(|r| r.pass <= through)
+                    .collect();
+                if reports.is_empty() {
+                    return Err("No terrain snapshots selected".into());
+                }
+                println!("{}", serde_json::to_string_pretty(&reports)?);
+                if reports.iter().any(|r| !r.matches()) {
+                    return Err(
+                        "Terrain parity differences found (see per-pass JSON report)".into(),
+                    );
+                }
+                return Ok(());
+            }
+            "--help" | "-h" => {
+                println!(
+                    "  --verify-liquid-fog  Original liquid haze and palette\n  --capture-liquid-fog  Actual 3D distance-fog pixel audit\n  --capture-liquid-fog-route  Isolated deep water input route"
+                );
+                println!(
+                    "  --verify-splash  Original camera-fluid depths and crossing overlay\n  --capture-splash  Isolated render/resize pixel audit\n  --capture-splash-route  Ordinary walk/dive/swim route, capture and exit"
+                );
+                println!(
+                    "  --verify-overlays  Original frost geometry and blackout byte colors\n  --capture-overlays  Isolated render/resize pixel audit, then exit\n  --capture-cold-overlay  Isolated authoritative cold-body scene, then exit"
+                );
+                println!(
+                    "survivalcraft-bevy [--play] [--creative] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY]\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --verify-multiplayer  Headless authority/transport acceptance\n  --verify-movement  Original movement/shapes/interaction and authority acceptance\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --verify-creative  Original catalog/inventory and authority acceptance\n  --verify-crafting  Original recipes and persistent container acceptance\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --verify-explosions  Original explosion replay and authoritative blast acceptance\n  --verify-vitals  Original body temperature/wetness, messages and authority acceptance\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --verify-clothing  Original clothing inventory, armor and wear\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --verify-thermal  Original temperature, thermometer lifecycle and authority acceptance\n  --thermal-course  Isolated cool/warm wall gauges\n  --verify-world-fire-effects  Original furnace flames, fire sound and burnt debris\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --verify-campfire  Original campfire fuel, decay, particles and authority acceptance\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --verify-on-fire  Original body burning, particles, match and authority acceptance\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --verify-fire  Original fire scanning/geometry and authority acceptance\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --verify-furnace  Original furnace replay and shared authority acceptance\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --verify-inventory  Original slots and item damage plus authority acceptance\n  --inventory-course  Reset and open the inventory and durability course\n  --verify-pickables  Original pickable trajectories and authority acceptance\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --verify-buckets  Original bucket/ray and authority acceptance\n  --bucket-course  Reset and open the isolated bucket pools\n  --verify-spread  Original water/magma grids, queues and authority acceptance\n  --spread-course  Reset and open the water/magma waterfall course\n  --verify-fluids  Original buoyancy/flow and authority acceptance\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --verify-bodies  Original dynamic body/contact and authority acceptance\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --verify-stance  Original stance/camera/recovery and authority acceptance\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
+                );
+                return Ok(());
+            }
+            _ => return Err(format!("Unknown argument {arg}").into()),
+        }
+    }
+    if light_body && !on_fire_course {
+        return Err("--light-body requires --on-fire-course".into());
+    }
+    if open_clothing && !clothing_course {
+        return Err("--open-clothing requires --clothing-course".into());
+    }
+    if vitals_in_water && !vitals_course {
+        return Err("--vitals-in-water requires --vitals-course".into());
+    }
+    if add_campfire_fuel && !campfire_course {
+        return Err("--add-campfire-fuel requires --campfire-course".into());
+    }
+    if light_fire && !fire_course {
+        return Err("--light-fire requires --fire-course".into());
+    }
+    if open_furnace && !furnace_course && !blast_course {
+        return Err("--open-furnace requires --furnace-course or --blast-course".into());
+    }
+    if open_workbench && !crafting_course {
+        return Err("--open-workbench requires --crafting-course".into());
+    }
+    if (calendar_year.is_some() || calendar_mode.is_some()) && !calendar_course && !weather_course {
+        return Err("Calendar overrides require --calendar-course".into());
+    }
+    if movement_course {
+        if [
+            shape_course,
+            stance_course,
+            body_course,
+            fluid_course,
+            spread_course,
+            bucket_course,
+            pickable_course,
+            inventory_course,
+            crafting_course,
+            furnace_course,
+            blast_course,
+            fire_course,
+            on_fire_course,
+            campfire_course,
+            world_fire_course,
+            thermal_course,
+            clothing_course,
+            vitals_course,
+            calendar_course,
+            weather_course,
+        ]
+        .into_iter()
+        .filter(|v| *v)
+        .count()
+            > 1
+        {
+            return Err("Choose one test course".into());
+        }
+        if source.is_some() || connect_address.is_some() {
+            return Err("--movement-course creates a local/server test world".into());
+        }
+        flat = true;
+        seed = 42;
+        survival = true;
+    }
+    let mut locations = vec![std::env::current_dir()?.join("assets")];
+    if let Some(path) = std::env::current_exe()?.parent() {
+        locations.push(path.join("assets"));
+    }
+    locations.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets"));
+    let assets=locations.into_iter().find(|p|p.join("imported/BlocksData.txt").is_file()).ok_or("Missing original game assets. Run tools/import_content.py on Survivalcraft.exe (see README).")?;
+    let dirs = ProjectDirs::from("", "julyfun", "SurvivalcraftBevy")
+        .ok_or("Cannot locate user data directory")?;
+    let catalog = catalog::Catalog::load(&assets)?;
+    let save_name = if let Some(ref src) = source {
+        seed = src.seed;
+        flat = src.flat;
+        let identity = src
+            .path
+            .to_string_lossy()
+            .bytes()
+            .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+        format!("import-{identity:08x}-{seed}")
+    } else if weather_course {
+        String::from("weather-course-42")
+    } else if calendar_course {
+        String::from("calendar-course-42")
+    } else if vitals_course {
+        String::from("vitals-course-42")
+    } else if clothing_course {
+        String::from("clothing-course-42")
+    } else if thermal_course {
+        String::from("thermal-course-42")
+    } else if world_fire_course {
+        String::from("world-fire-course-42")
+    } else if campfire_course {
+        String::from("campfire-course-42")
+    } else if on_fire_course {
+        String::from("on-fire-course-42")
+    } else if fire_course {
+        String::from("fire-course-42")
+    } else if blast_course {
+        String::from("blast-course-42")
+    } else if furnace_course {
+        String::from("furnace-course-42")
+    } else if crafting_course {
+        String::from("crafting-course-42")
+    } else if inventory_course {
+        String::from("inventory-course-42")
+    } else if pickable_course {
+        String::from("pickable-course-42")
+    } else if bucket_course {
+        String::from("bucket-course-42")
+    } else if spread_course {
+        String::from("spread-course-42")
+    } else if fluid_course {
+        String::from("fluid-course-42")
+    } else if body_course {
+        String::from("body-course-42")
+    } else if stance_course {
+        String::from("stance-course-42")
+    } else if shape_course {
+        String::from("shape-course-42")
+    } else if movement_course {
+        String::from("movement-course-42")
+    } else {
+        format!("{}-{seed}", if flat { "flat" } else { "continent" })
+    };
+    let save_path = save_directory
+        .as_deref()
+        .unwrap_or_else(|| dirs.data_local_dir())
+        .join(format!(
+            "{}-{save_name}.json",
+            if survival { "survival" } else { "creative" }
+        ));
+    if [
+        server_address.is_some(),
+        host_address.is_some(),
+        connect_address.is_some(),
+    ]
+    .into_iter()
+    .filter(|v| *v)
+    .count()
+        > 1
+    {
+        return Err("Choose only one of --server, --host or --connect".into());
+    }
+    let make_core = || {
+        let mut core = authority::Core::open(
+            authority::Config {
+                seed,
+                flat,
+                survival,
+                save: save_path.with_extension("server.json"),
+                legacy: Some(save_path.clone()),
+                source: source.as_ref().map(|s| s.path.clone()),
+            },
+            catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
+        )?;
+        if movement_course {
+            if weather_course {
+                weather_ui::prepare_course(
+                    &mut core,
+                    calendar_year.unwrap_or(0.125),
+                    calendar_mode.unwrap_or(1),
+                )?;
+                if capture_weather_effects {
+                    for x in 5..=21 {
+                        for z in -4..=14 {
+                            core.edit(IVec3::new(x, 69, z), 3);
+                        }
+                    }
+                    for a in core.players.values_mut() {
+                        a.view.yaw = 0.5;
+                        a.view.pitch = -0.35;
+                    }
+                    core.save()?;
+                }
+            } else if calendar_course {
+                calendar_ui::prepare_course(
+                    &mut core,
+                    calendar_year.unwrap_or(0.125),
+                    calendar_mode.unwrap_or(if capture_calendar { 1 } else { 0 }),
+                )?;
+            } else if vitals_course {
+                if capture_liquid_fog_route {
+                    liquid_fog_ui::prepare_course(&mut core)?;
+                } else {
+                    vitals_server::prepare_course(&mut core)?;
+                }
+                if capture_cold_overlay {
+                    for actor in core.players.values_mut() {
+                        actor.vitals.temperature = 0.5;
+                        actor.vitals.last_temperature = 0.5;
+                        actor.view.vitals = (&actor.vitals).into();
+                    }
+                }
+                if vitals_in_water {
+                    for actor in core.players.values_mut() {
+                        actor.view.position = [0.5, 67.5 + locomotion::EYE, 0.5];
+                        actor.body = None;
+                    }
+                }
+            } else if clothing_course {
+                clothing_parity::prepare_course(&mut core)?;
+            } else if thermal_course {
+                thermometer::prepare_course(&mut core)?;
+            } else if world_fire_course {
+                world_fire_effects::prepare_course(&mut core)?;
+            } else if campfire_course {
+                campfire_parity::prepare_course(&mut core)?;
+            } else if on_fire_course {
+                on_fire_parity::prepare_course(&mut core)?;
+            } else if fire_course {
+                fire_parity::prepare_course(&mut core)?;
+            } else if blast_course {
+                blast::prepare_course(&mut core)?;
+            } else if furnace_course {
+                furnace_parity::prepare_course(&mut core)?;
+            } else if crafting_course {
+                crafting_parity::prepare_course(&mut core)?;
+            } else if inventory_course {
+                inventory_parity::prepare_course(&mut core)?;
+            } else if pickable_course {
+                pickable_parity::prepare_course(&mut core)?;
+            } else if bucket_course {
+                bucket_parity::prepare_course(&mut core)?;
+            } else if spread_course {
+                spread_parity::prepare_course(&mut core);
+            } else if fluid_course {
+                fluid_parity::prepare_course(&mut core);
+            } else if body_course {
+                body_parity::prepare_course(&mut core);
+            } else if stance_course {
+                stance_parity::prepare_course(&mut core);
+            } else if shape_course {
+                shape_parity::prepare_course(&mut core);
+            } else {
+                movement_parity::prepare_course(&mut core);
+            }
+        }
+        Ok::<_, String>(core)
+    };
+    if let Some(address) = server_address {
+        let core = make_core()?;
+        let runtime = server::Runtime::new(
+            core,
+            Some(address),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            server_ticks,
+        )?;
+        server::run(runtime, true)?;
+        return Ok(());
+    }
+    if server_ticks.is_some() {
+        return Err("--server-ticks requires --server".into());
+    }
+    let (connection, welcome) = if let Some(address) = connect_address {
+        let identity = format!("{address}-{player_name}")
+            .bytes()
+            .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+        let credential = save_directory
+            .as_deref()
+            .unwrap_or_else(|| dirs.data_local_dir())
+            .join(format!("client-{identity:08x}.json"));
+        client::Client::remote(address, player_name, &credential)?
+    } else {
+        client::Client::local(make_core()?, host_address)?
+    };
+    let mut game = Session {
+        weather: welcome.weather.clone(),
+        environment: welcome.environment.clone(),
+        survival: welcome.survival,
+        inventory: welcome.you.inventory.clone(),
+        bench: default(),
+        personal_crafting: welcome.you.personal_crafting.clone(),
+        clothes: welcome.you.clothes.clone(),
+        vitals: welcome.you.vitals.clone(),
+        clothing_open: false,
+        crafting: welcome.you.personal_crafting.clone(),
+        furnace: Default::default(),
+        health: welcome.you.health,
+        food: welcome.you.food,
+        air: welcome.you.air,
+        intro: None,
+        allow_intro: !movement_course && connect_address.is_none() && source.is_none(),
+        mining: None,
+        playing: false,
+        started: false,
+        just_entered: false,
+        page: Page::Home,
+        selected: welcome.you.selected as usize,
+        elapsed: welcome.elapsed,
+        save_now: false,
+        sensitivity: 1.,
+        sound: true,
+        notice: String::new(),
+    };
+    let mut world = Terrain::new(welcome.seed, welcome.flat);
+    world.set_environment(welcome.environment.clone());
+    world.weather = welcome.weather.clone();
+    world.replica = true;
+    for (&id, b) in &catalog.blocks {
+        world.tiles[id as usize] = b.tile;
+        world.collidable[id as usize] = b.collidable;
+        world.ray_flags[id as usize] = b.ray_flags;
+    }
+    let player = Player {
+        yaw: welcome.you.yaw,
+        pitch: welcome.you.pitch,
+    };
+    let position = Vec3::from_array(welcome.you.position);
+    if play {
+        game.resume();
+    }
+    if open_clothing {
+        game.open_bench(2);
+        game.clothing_open = true;
+    }
+    App::new()
+        .insert_resource(connection)
+        .insert_resource(game)
+        .insert_resource(CourseInteraction {
+            pending: open_workbench
+                || open_furnace
+                || light_fire
+                || light_body
+                || add_campfire_fuel,
+            fire: light_fire,
+            body_fire: light_body,
+            campfire: add_campfire_fuel,
+        })
+        .insert_resource(item_icons::Precache(precache_icons))
+        .insert_resource(world)
+        .insert_resource(catalog)
+        .init_resource::<dropped::DropMeshes>()
+        .init_resource::<blast_view::Presentation>()
+        .init_resource::<burnt_view::Presentation>()
+        .init_resource::<on_fire_view::Presentation>()
+        .init_resource::<campfire_view::Presentation>()
+        .init_resource::<thermometer_view::Presentation>()
+        .insert_resource(clothing_view::Presentation::audited(clothing_course))
+        .insert_resource(vitals_ui::Audit::new(capture_vitals))
+        .insert_resource(calendar_ui::Audit::new(capture_calendar))
+        .insert_resource(weather_ui::Audit::new(
+            capture_weather,
+            capture_weather_effects,
+        ))
+        .insert_resource(weather_blend_ui::Audit::new(capture_weather_blending))
+        .init_resource::<weather_view::Presentation>()
+        .init_resource::<weather_splash_view::Presentation>()
+        .insert_resource(screen_overlays_ui::Audit::new(
+            capture_overlays,
+            capture_cold_overlay,
+        ))
+        .init_resource::<messages_ui::Queue>()
+        .init_resource::<water_view_ui::Presentation>()
+        .init_resource::<liquid_fog_ui::Presentation>()
+        .insert_resource(liquid_fog_ui::Audit::new(capture_liquid_fog))
+        .insert_resource(water_view_ui::Audit::new(
+            capture_splash,
+            capture_splash_route,
+            capture_liquid_fog_route,
+        ))
+        .insert_resource(InitialView(position, Some(player)))
+        .insert_resource(ClearColor(Color::srgb(0.46, 0.68, 0.91)))
+        .insert_resource(GlobalAmbientLight {
+            color: Color::WHITE,
+            brightness: 450.,
+            ..default()
+        })
+        .add_plugins(
+            DefaultPlugins
+                .set(AssetPlugin {
+                    file_path: assets.to_string_lossy().into_owned(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: format!("Survivalcraft 2 · Bevy 0.20.1 · {}", welcome.you.name),
+                        resolution: (1180, 720).into(),
+                        ..default()
+                    }),
+                    ..default()
+                })
+                .set(ImagePlugin::default_nearest()),
+        )
+        .add_plugins(MaterialPlugin::<clothing_view::ClothingMaterial>::default())
+        .add_plugins(MaterialPlugin::<weather_splash_view::SplashMaterial>::default())
+        .add_plugins(UiMaterialPlugin::<screen_overlays_ui::OverlayMaterial>::default())
+        .add_plugins(UiMaterialPlugin::<water_view_ui::SplashMaterial>::default())
+        .add_systems(
+            Startup,
+            (
+                setup,
+                render::setup,
+                ui::setup,
+                inventory_ui::setup,
+                clothing_ui::setup,
+                vitals_ui::setup,
+                screen_overlays_ui::setup,
+                water_view_ui::setup,
+                liquid_fog_ui::setup,
+                weather_blend_ui::setup,
+                messages_ui::setup,
+                creative_ui::setup,
+                sky::setup,
+                intro::setup,
+                item_icons::setup,
+            ),
+        )
+        .add_systems(PostStartup, first_person::setup)
+        .add_systems(
+            Update,
+            (
+                (client::receive, item_icons::request, item_icons::render).chain(),
+                ui::buttons,
+                (
+                    creative_ui::input,
+                    inventory_ui::input,
+                    inventory_ui::display,
+                    inventory_ui::crafting_labels,
+                    furnace_ui::update,
+                    creative_ui::update,
+                    clothing_ui::update,
+                )
+                    .chain(),
+                wildlife::bind_legs,
+                wildlife::update,
+                input,
+                intro::update,
+                (
+                    player::move_player,
+                    course_interaction,
+                    vitals_ui::audit,
+                    screen_overlays_ui::audit,
+                    water_view_ui::audit,
+                    calendar_ui::audit,
+                    weather_ui::audit,
+                )
+                    .chain(),
+                client::send_input,
+                (client::avatars, clothing_view::update).chain(),
+                first_person::update,
+                dropped::update,
+                (
+                    blast_view::update,
+                    fire_atlas::update,
+                    campfire_view::update,
+                    on_fire_view::update,
+                    burnt_view::update,
+                    thermometer_view::update,
+                    weather_view::update,
+                    weather_splash_view::update,
+                )
+                    .chain(),
+                render::stream,
+                (sun, sky::update, liquid_fog_ui::update).chain(),
+                (
+                    ui::refresh,
+                    ui::inventory_counts,
+                    vitals_ui::update,
+                    messages_ui::update,
+                    screen_overlays_ui::update,
+                    water_view_ui::update,
+                    liquid_fog_ui::audit,
+                    weather_blend_ui::audit,
+                )
+                    .chain(),
+                cursor,
+                client::checkpoint,
+            )
+                .chain(),
+        )
+        .run();
+    Ok(())
+}
+// Acceptance courses may issue one ordinary use input once replicated terrain is ready.
+// This still goes through ClientIo, observed targets and the production authority raycast.
+fn course_interaction(
+    mut course: ResMut<CourseInteraction>,
+    game: Res<Session>,
+    mut client: ResMut<client::Client>,
+) {
+    if course.pending
+        && game.playing
+        && (if course.body_fire {
+            client.input.target.is_none() && client.creatures.iter().any(|c| c.id == 900)
+        } else {
+            client.input.target.as_ref().is_some_and(|t| {
+                if course.campfire {
+                    t.value & 1023 == 209
+                } else if course.fire {
+                    t.value & 1023 == 9
+                } else {
+                    matches!(t.value & 1023, 27 | 64 | 65)
+                }
+            })
+        })
+    {
+        client.input.use_item = true;
+        course.pending = false;
+    }
+}
+
+fn setup(mut commands: Commands, mut view: ResMut<InitialView>) {
+    let body = view.1.take().unwrap();
+    let rotation = Quat::from_euler(EulerRot::YXZ, body.yaw, body.pitch, 0.);
+    commands.spawn((
+        body,
+        Camera3d::default(),
+        IsDefaultUiCamera,
+        Visibility::Visible,
+        Tonemapping::None,
+        DebandDither::Disabled,
+        Projection::Perspective(PerspectiveProjection {
+            fov: 75f32.to_radians(),
+            far: 2400.,
+            ..default()
+        }),
+        Transform::from_translation(view.0).with_rotation(rotation),
+        DistanceFog {
+            color: Color::srgb(0.46, 0.68, 0.91),
+            falloff: FogFalloff::Linear {
+                start: 41.,
+                end: 67.,
+            },
+            ..default()
+        },
+    ));
+    commands.spawn((
+        Sun,
+        DirectionalLight {
+            illuminance: 8000.,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::default(),
+    ));
+}
+fn input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut client: ResMut<client::Client>,
+    mut game: ResMut<Session>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut dialog: ResMut<creative_ui::CategoryDialog>,
+) {
+    if dialog.open && keys.just_pressed(KeyCode::Escape) {
+        dialog.open = false;
+        return;
+    }
+    if game.playing && game.intro.is_none() && keys.just_pressed(KeyCode::KeyE) {
+        game.open_bench(2);
+        client.queue(protocol::Intent::CloseCrafting);
+        return;
+    }
+    if game.playing && game.intro.is_none() && keys.just_pressed(KeyCode::KeyC) {
+        game.open_bench(2);
+        game.clothing_open = true;
+        client.queue(protocol::Intent::CloseCrafting);
+        return;
+    }
+    if game.page == Page::Craft
+        && (keys.just_pressed(KeyCode::KeyE)
+            || keys.just_pressed(KeyCode::Escape)
+            || (game.clothing_open && keys.just_pressed(KeyCode::KeyC)))
+    {
+        game.resume();
+        client.queue(protocol::Intent::CloseCrafting);
+        return;
+    }
+    if game.playing && (keys.just_pressed(KeyCode::Escape) || !window.focused) {
+        game.playing = false;
+        game.save_now = true;
+        game.page = Page::Home;
+    } else if !game.playing && client.connected && keys.just_pressed(KeyCode::Enter) {
+        game.resume();
+    } else if !game.playing && game.page == Page::Settings {
+        if keys.just_pressed(KeyCode::Minus) {
+            game.sensitivity = (game.sensitivity - 0.1).max(0.2);
+        }
+        if keys.just_pressed(KeyCode::Equal) {
+            game.sensitivity = (game.sensitivity + 0.1).min(3.);
+        }
+        if keys.just_pressed(KeyCode::KeyM) {
+            game.sound = !game.sound;
+        }
+    }
+}
+fn cursor(mut game: ResMut<Session>, mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>) {
+    let lock = if game.playing {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    if cursor.grab_mode != lock {
+        cursor.grab_mode = lock;
+    }
+    if cursor.visible == game.playing {
+        cursor.visible = !game.playing;
+    }
+    game.just_entered = false;
+}
+fn sun(
+    game: Res<Session>,
+    mut sun: Single<(&mut DirectionalLight, &mut Transform), With<Sun>>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    mut clear: ResMut<ClearColor>,
+    mut fog: Single<&mut DistanceFog, With<Player>>,
+) {
+    let phase = game.environment.time_of_day * std::f32::consts::TAU;
+    let elevation = -phase.cos();
+    let day = game.environment.sky;
+    sun.0.illuminance = 3900. * elevation.max(0.) * (1. - game.weather.precipitation);
+    sun.1.rotation = Transform::from_xyz(phase.cos(), elevation, 0.4)
+        .looking_at(Vec3::ZERO, Vec3::Y)
+        .rotation;
+    ambient.brightness = 45. + 235. * day;
+    let clear_sky = Vec3::new(0.035 + 0.425 * day, 0.05 + 0.63 * day, 0.105 + 0.805 * day);
+    // Original overcast sky endpoint; the existing enhanced clear-sky palette
+    // remains the baseline until the complete directional sky dome is ported.
+    let rgb = clear_sky.lerp(Vec3::new(0.65, 0.68, 0.7) * day, game.weather.precipitation);
+    let sky = Color::srgb(rgb.x, rgb.y, rgb.z);
+    clear.0 = sky;
+    fog.color = sky;
+}

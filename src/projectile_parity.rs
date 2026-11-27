@@ -1,0 +1,469 @@
+//! Actual original projectile trajectories; required callbacks are explicit empty oracle adapters.
+use crate::{
+    explosions,
+    inventory::Slot,
+    projectiles::{self, BodyHit, Effect, Projectile},
+    terrain::{Chunk, RayHit, Terrain, key},
+};
+use bevy::math::{IVec2, IVec3, Vec3};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+#[derive(Deserialize)]
+struct Data {
+    dt: f32,
+    audio_choices: BTreeMap<String, Vec<String>>,
+    cases: Vec<Case>,
+}
+#[derive(Deserialize)]
+struct Case {
+    name: String,
+    unloaded: bool,
+    invalid: bool,
+    boxes: Vec<[i32; 7]>,
+    initial: Vec<Projectile>,
+    frames: Vec<Frame>,
+    body: Option<Body>,
+}
+#[derive(Deserialize)]
+struct Body {
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    fire: Option<f32>,
+}
+#[derive(Deserialize)]
+struct Frame {
+    time: f64,
+    items: Vec<Projectile>,
+    pickables: Vec<Pickable>,
+    changes: Vec<(i32, i32, i32, u32)>,
+    queued: Vec<explosions::Request>,
+    random: u64,
+    particle_types: Vec<String>,
+    body_fire: Option<f32>,
+    audio: Vec<Sound>,
+    removed_ids: Vec<u64>,
+    audio_random: u64,
+    reload: Option<Reload>,
+}
+#[derive(Deserialize)]
+struct Reload {
+    before: Vec<Projectile>,
+    saved: Vec<projectiles::SavedProjectile>,
+    after: Vec<Projectile>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+struct Sound {
+    name: String,
+    pitch: f32,
+    time: f64,
+    volume: f32,
+    pan: f32,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct Pickable {
+    value: u32,
+    count: u32,
+    position: [f32; 3],
+    velocity: [f32; 3],
+    creation_time: f64,
+    stuck: Option<[f32; 16]>,
+}
+struct Space {
+    world: Terrain,
+    invalid: bool,
+    changed: Vec<IVec3>,
+    pickables: Vec<Pickable>,
+    queued: Vec<explosions::Request>,
+    particles: Vec<String>,
+    trails: BTreeSet<u64>,
+    time: f64,
+    body: Option<Body>,
+    audio_choices: BTreeMap<String, Vec<String>>,
+    audio_random: crate::noise::Random,
+    audio: Vec<Sound>,
+    removed_ids: Vec<u64>,
+}
+impl explosions::World for Space {
+    fn refresh_dynamics(&mut self, _dynamics: &mut explosions::Dynamics) {
+        panic!("projectile oracle does not process explosions")
+    }
+    fn value(&self, p: IVec3) -> u32 {
+        self.world.value(p)
+    }
+    fn change(&mut self, p: IVec3, value: u32) {
+        if !(0..256).contains(&p.y)
+            || !self.world.chunks.contains_key(&key(p))
+            || self.world.value(p) == value
+        {
+            return;
+        }
+        self.world.edit(p, value);
+        if !self.changed.contains(&p) {
+            self.changed.push(p);
+        }
+    }
+    fn drops(&mut self, _value: u32, _next: u32, _tool: u32) -> Vec<Slot> {
+        panic!("projectile oracle never harvests")
+    }
+    fn on_explosion(&mut self, _p: IVec3, _pressure: f32) {
+        panic!("projectile oracle never processes queued explosions")
+    }
+    fn ignite(&mut self, p: IVec3, _expand: f32) {
+        if explosions::properties(self.world.value(p)).fire_duration == 0. {
+            return;
+        }
+        for (d, opposite) in [
+            (IVec3::Z, 2),
+            (IVec3::X, 3),
+            (IVec3::NEG_Z, 0),
+            (IVec3::NEG_X, 1),
+            (IVec3::Y, 5),
+        ] {
+            let q = p + d;
+            let value = self.world.value(q);
+            if matches!(value & 1023, 0 | 104 | 61) {
+                let data = if value & 1023 == 104 { value >> 14 } else { 0 };
+                self.change(q, 104 | ((data | ((1 << opposite) & 15)) << 14));
+            }
+        }
+    }
+}
+impl projectiles::World for Space {
+    fn ready(&self, p: IVec3) -> bool {
+        !self.invalid && self.world.chunks.contains_key(&key(p))
+    }
+    fn ray(&self, start: Vec3, end: Vec3, collidable: bool) -> Option<RayHit> {
+        crate::raycast::segment_matching(&self.world, start, end, |v| {
+            !collidable || self.world.collidable[(v & 1023) as usize]
+        })
+    }
+    fn body_ray(&self, start: Vec3, end: Vec3) -> Option<BodyHit> {
+        let body = self.body.as_ref()?;
+        let distance = explosions::length(end - start);
+        let direction = if distance > 0. {
+            (end - start) * (1. / distance)
+        } else {
+            Vec3::X
+        };
+        let min = Vec3::from_array(body.bounds_min) - Vec3::splat(0.2);
+        let max = Vec3::from_array(body.bounds_max) + Vec3::splat(0.2);
+        let hit = crate::raycast::box_distance(start, direction, min, max)?;
+        (hit <= distance).then_some(BodyHit {
+            id: 1,
+            distance: hit,
+            point: start + direction * hit,
+        })
+    }
+    fn on_hit_as(
+        &mut self,
+        _terrain: Option<&RayHit>,
+        _body: Option<&BodyHit>,
+        _p: &mut Projectile,
+    ) -> bool {
+        false
+    }
+    fn on_hit_by(&mut self, _hit: &RayHit, _p: &mut Projectile) {}
+    fn attack(&mut self, _id: u64, _point: Vec3, _dir: Vec3, _power: f32, _owner: Option<u64>) {
+        panic!("oracle bodies have no high-speed attack encounters")
+    }
+    fn can_burn_body(&self, _id: u64) -> bool {
+        self.body.as_ref().is_some_and(|b| b.fire.is_some())
+    }
+    fn burn_body(&mut self, _id: u64, duration: f32, _owner: Option<u64>) {
+        let fire = self.body.as_mut().unwrap().fire.as_mut().unwrap();
+        *fire = fire.max(duration);
+    }
+    fn destroy(&mut self, p: IVec3) {
+        use explosions::World;
+        self.change(p, 0);
+    }
+    fn water_surface(&self, p: IVec3) -> Option<f32> {
+        crate::fluids::surface(&self.world, p).map(|v| v.0)
+    }
+    fn on_fire(&self, p: IVec3) -> bool {
+        for (face, d) in [IVec3::Z, IVec3::X, IVec3::NEG_Z, IVec3::NEG_X]
+            .into_iter()
+            .enumerate()
+        {
+            let value = self.world.value(p + d);
+            if value & 1023 == 104 && (value >> 14) & (1 << ((face + 2) % 4)) != 0 {
+                return true;
+            }
+        }
+        let above = self.world.value(p + IVec3::Y);
+        above & 1023 == 104 && above >> 14 == 0
+    }
+    fn pickable(&mut self, value: u32, position: [f32; 3], stuck: Option<[f32; 16]>) {
+        self.pickables.push(Pickable {
+            value,
+            count: 1,
+            position,
+            velocity: [0.; 3],
+            creation_time: self.time,
+            stuck,
+        });
+    }
+    fn effect(&mut self, effect: Effect) {
+        match effect {
+            Effect::Removed { id } => self.removed_ids.push(id),
+            Effect::Debris { value, position } => {
+                let _ = (value, position);
+                self.particles.push("BlockDebrisParticleSystem".into());
+            }
+            Effect::Splash { magma, position } => {
+                let _ = position;
+                self.particles.push(
+                    if magma {
+                        "MagmaSplashParticleSystem"
+                    } else {
+                        "WaterSplashParticleSystem"
+                    }
+                    .into(),
+                );
+            }
+            Effect::Explosion(r) => self.queued.push(r),
+            Effect::Trail { id, stopped } => {
+                if !stopped && self.trails.insert(id) {
+                    self.particles.push("SmokeTrailParticleSystem".into());
+                }
+            }
+            Effect::Impact { value, position } => {
+                let _ = (value, position);
+            }
+            Effect::Sound {
+                kind,
+                pitch,
+                position,
+            } => {
+                let choices = &self.audio_choices[kind];
+                let name =
+                    choices[self.audio_random.range(0, choices.len() as i32 - 1) as usize].clone();
+                let distance = explosions::length(position - Vec3::new(17., 73., -11.));
+                let minimum = if kind == "splash" { 6. } else { 3. };
+                let volume = if distance > minimum {
+                    minimum / (minimum + (2. * (distance - minimum)).max(0.))
+                } else {
+                    1.
+                };
+                let delay = (distance / 120.).min(3.);
+                self.audio.push(Sound {
+                    name,
+                    pitch,
+                    time: self.time + f64::from(delay),
+                    volume,
+                    pan: 0.,
+                });
+            }
+            Effect::Noise { position } => {
+                let _ = position;
+            }
+        }
+    }
+}
+#[derive(Default, Serialize)]
+pub struct Report {
+    pub cases: usize,
+    pub frames: usize,
+    pub projectile_states: usize,
+    pub max_vector_error: f32,
+    pub differences: Vec<String>,
+}
+pub fn verify() -> Result<Report, String> {
+    let data: Data = serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!("../tests/fixtures/projectiles24/reference.json.gz")[..],
+    ))
+    .map_err(|e| e.to_string())?;
+    let catalog =
+        crate::catalog::Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+    let mut report = Report::default();
+    for case in data.cases {
+        report.cases += 1;
+        let mut world = Terrain::new(42, true);
+        if !case.unloaded {
+            for x in -2..=2 {
+                for z in -2..=2 {
+                    world.chunks.insert(IVec2::new(x, z), Chunk::empty());
+                }
+            }
+        }
+        for (&id, b) in &catalog.blocks {
+            world.collidable[id as usize] = b.collidable;
+        }
+        for [x0, y0, z0, x1, y1, z1, v] in case.boxes {
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    for z in z0..=z1 {
+                        let p = IVec3::new(x, y, z);
+                        if world.chunks.contains_key(&key(p)) {
+                            world.edit(p, v as u32);
+                        }
+                    }
+                }
+            }
+        }
+        let mut space = Space {
+            world,
+            invalid: case.invalid,
+            changed: Vec::new(),
+            pickables: Vec::new(),
+            queued: Vec::new(),
+            particles: Vec::new(),
+            trails: BTreeSet::new(),
+            time: 0.,
+            body: case.body,
+            audio_choices: data.audio_choices.clone(),
+            audio_random: crate::noise::Random::new(31415),
+            audio: Vec::new(),
+            removed_ids: Vec::new(),
+        };
+        let mut state = projectiles::State::new(42);
+        for item in case.initial {
+            state.add(
+                &space,
+                item.id,
+                explosions::Debris {
+                    value: item.value,
+                    position: item.position,
+                    velocity: item.velocity,
+                    angular: item.angular,
+                    stop: item.stop,
+                    incendiary: item.incendiary,
+                    trail: item.trail.as_ref().map(|_| explosions::Trail {
+                        size: 1.,
+                        duration: 2.,
+                    }),
+                },
+                item.creation_time,
+                item.owner,
+            );
+            state.items.last_mut().unwrap().trail = item.trail.clone();
+            if state.items.last() != Some(&item) {
+                return Err(format!("{}: AddProjectile differs", case.name));
+            }
+        }
+        for (i, expected) in case.frames.into_iter().enumerate() {
+            report.frames += 1;
+            if let Some(reload) = &expected.reload {
+                if state.items != reload.before || state.save_entities() != reload.saved {
+                    return Err(format!(
+                        "{} tick {}: original Save differs",
+                        case.name,
+                        i + 1
+                    ));
+                }
+                state = projectiles::State::load_entities(42, state.save_entities());
+                if state.items != reload.after {
+                    return Err(format!(
+                        "{} tick {}: original Load reset differs",
+                        case.name,
+                        i + 1
+                    ));
+                }
+            }
+            space.time = expected.time;
+            state.update(&mut space, expected.time, data.dt);
+            let mut differences = Vec::new();
+            if state.items != expected.items {
+                differences.push(format!(
+                    "items {}/{} first {:?}",
+                    state.items.len(),
+                    expected.items.len(),
+                    state
+                        .items
+                        .iter()
+                        .zip(&expected.items)
+                        .enumerate()
+                        .find(|(_, (a, b))| a != b)
+                ));
+            }
+            for (a, b) in state.items.iter().zip(&expected.items) {
+                for (x, y) in a
+                    .position
+                    .iter()
+                    .zip(&b.position)
+                    .chain(a.velocity.iter().zip(&b.velocity))
+                    .chain(a.angular.iter().zip(&b.angular))
+                {
+                    report.max_vector_error = report.max_vector_error.max((x - y).abs());
+                }
+            }
+            if space.pickables != expected.pickables {
+                differences.push(format!(
+                    "pickables {:?} vs {:?}",
+                    space.pickables, expected.pickables
+                ));
+            }
+            if space.body.as_ref().and_then(|b| b.fire) != expected.body_fire {
+                differences.push("body fire duration".into());
+            }
+            if space.audio != expected.audio {
+                differences.push(format!(
+                    "queued audio {:?} vs {:?}",
+                    space.audio, expected.audio
+                ));
+            }
+            if space.audio_random.state() != expected.audio_random {
+                differences.push("audio RNG".into());
+            }
+            if space.removed_ids != expected.removed_ids {
+                differences.push("deferred removal events/order".into());
+            }
+            let changes: Vec<_> = space
+                .changed
+                .iter()
+                .map(|&p| (p.x, p.y, p.z, space.world.value(p)))
+                .collect();
+            if changes != expected.changes {
+                differences.push(format!(
+                    "terrain changes {changes:?} vs {:?}",
+                    expected.changes
+                ));
+            }
+            if space.queued != expected.queued {
+                differences.push("queued explosion requests".into());
+            }
+            if state.random.state() != expected.random {
+                differences.push(format!(
+                    "RNG {} vs {}",
+                    state.random.state(),
+                    expected.random
+                ));
+            }
+            if space.particles != expected.particle_types {
+                differences.push(format!(
+                    "particle systems {:?} vs {:?}",
+                    space.particles, expected.particle_types
+                ));
+            }
+            report.projectile_states += expected.items.len();
+            for d in differences {
+                if report.differences.len() < 25 {
+                    report
+                        .differences
+                        .push(format!("{} tick {}: {d}", case.name, i + 1));
+                }
+            }
+            if !report.differences.is_empty() {
+                break;
+            }
+        }
+        if !report.differences.is_empty() {
+            break;
+        }
+    }
+    Ok(report)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore = "requires original imported block metadata"]
+    fn original_projectile_trajectories_collision_and_stop() {
+        let report = super::verify().unwrap();
+        std::fs::write(
+            "validation/projectile24-reference-report.json",
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+        assert!(report.differences.is_empty(), "{:?}", report.differences);
+    }
+}

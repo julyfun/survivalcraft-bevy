@@ -1,0 +1,13 @@
+{
+  "format": "PJ24/1",
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71",
+    "BlocksData.txt": "3b7c5d88bd7c90432dc5ec15bd5883d298db122e83f655936cfc95f57f97a695"
+  },
+  "cases": 39,
+  "frames": 2225.0,
+  "metadata_sha256": "f9f40b3b072d23576fa09b4b416855d98a7c9cff845093c8755dc5540f6ecd52",
+  "sha256": "26bbe7a3035db6b5dc79afd6a2ee431b51b4a2e70debb95467d01c9a43b510a8"
+}

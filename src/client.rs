@@ -1,0 +1,474 @@
+//! Client presentation replica and input sender. The server is the only save/world writer.
+use crate::{
+    Page, Player, Session,
+    authority::Core,
+    player::sound,
+    protocol::*,
+    server::{ClientIo, LocalHost},
+    terrain::{Chunk, Terrain},
+};
+use bevy::prelude::*;
+use std::{
+    collections::{HashMap, VecDeque},
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+#[derive(Resource)]
+pub struct Client {
+    io: ClientIo,
+    _host: Option<LocalHost>,
+    pub id: PlayerId,
+    pub sequence: u64,
+    pub tick: u64,
+    pub input: Input,
+    pub others: Vec<PlayerView>,
+    pub creatures: Vec<CreatureView>,
+    pub burning: Vec<crate::on_fire::View>,
+    pub thermometers: Vec<crate::meters::View>,
+    pub pickables: Vec<crate::pickables::Pickable>,
+    pub projectiles: Vec<crate::projectiles::Projectile>,
+    pub blast_effects: Vec<crate::blast::Effect>,
+    incoming: Vec<ServerMessage>,
+    pending: VecDeque<Intent>,
+    revisions: HashMap<IVec2, u64>,
+    send_elapsed: f32,
+    received: Instant,
+    pub connected: bool,
+}
+pub struct Welcome {
+    pub weather: crate::weather::View,
+    pub environment: crate::calendar::View,
+    pub seed: u32,
+    pub flat: bool,
+    pub survival: bool,
+    pub elapsed: f64,
+    pub you: PlayerView,
+}
+impl Client {
+    pub fn revision(&self, key: IVec2) -> u64 {
+        self.revisions.get(&key).copied().unwrap_or(0)
+    }
+    pub fn local(
+        core: Core,
+        bind: Option<std::net::SocketAddr>,
+    ) -> Result<(Self, Welcome), String> {
+        let (host, io, resume) = LocalHost::start(core, bind)?;
+        Self::handshake(io, Some(host), "Player".into(), resume, None)
+    }
+    pub fn remote(
+        address: std::net::SocketAddr,
+        name: String,
+        credentials: &Path,
+    ) -> Result<(Self, Welcome), String> {
+        let token = match fs::read(credentials) {
+            Ok(b) => Some(serde_json::from_slice::<String>(&b).map_err(|e| e.to_string())?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        Self::handshake(
+            ClientIo::connect(address)?,
+            None,
+            name,
+            token,
+            Some(credentials),
+        )
+    }
+    fn handshake(
+        mut io: ClientIo,
+        host: Option<LocalHost>,
+        name: String,
+        token: Option<String>,
+        credentials: Option<&Path>,
+    ) -> Result<(Self, Welcome), String> {
+        io.send(&ClientMessage::Hello {
+            version: VERSION,
+            name,
+            token,
+        })?;
+        let start = Instant::now();
+        let mut incoming = Vec::new();
+        while start.elapsed() < Duration::from_secs(10) {
+            let mut messages = io.receive()?.into_iter();
+            while let Some(m) = messages.next() {
+                match m {
+                    ServerMessage::Welcome {
+                        weather,
+                        environment,
+                        version,
+                        player,
+                        token,
+                        seed,
+                        flat,
+                        survival,
+                        tick,
+                        elapsed,
+                        you,
+                    } => {
+                        if version != VERSION {
+                            return Err("Protocol version mismatch".into());
+                        }
+                        if let Some(path) = credentials {
+                            if let Some(dir) = path.parent() {
+                                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                            }
+                            crate::save::write_atomic(path, &token)?;
+                        }
+                        let sequence = you.acknowledged;
+                        let input = Input {
+                            yaw: you.yaw,
+                            pitch: you.pitch,
+                            selected: you.selected,
+                            ..Default::default()
+                        };
+                        let welcome = Welcome {
+                            weather,
+                            environment,
+                            seed,
+                            flat,
+                            survival,
+                            elapsed,
+                            you,
+                        };
+                        incoming.extend(messages);
+                        return Ok((
+                            Self {
+                                io,
+                                _host: host,
+                                id: player,
+                                sequence,
+                                tick,
+                                input,
+                                others: Vec::new(),
+                                creatures: Vec::new(),
+                                burning: Vec::new(),
+                                thermometers: Vec::new(),
+                                pickables: Vec::new(),
+                                projectiles: Vec::new(),
+                                blast_effects: Vec::new(),
+                                incoming,
+                                pending: VecDeque::new(),
+                                revisions: HashMap::new(),
+                                send_elapsed: 0.,
+                                received: Instant::now(),
+                                connected: true,
+                            },
+                            welcome,
+                        ));
+                    }
+                    ServerMessage::Error(e) => return Err(e),
+                    _ => incoming.push(m),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        Err("Server handshake timed out".into())
+    }
+    pub fn queue(&mut self, intent: Intent) {
+        if self.pending.len() < 64 {
+            self.pending.push_back(intent);
+        }
+    }
+    fn send(&mut self, intent: Intent) -> Result<(), String> {
+        self.sequence += 1;
+        self.io.send(&ClientMessage::Command {
+            sequence: self.sequence,
+            tick: self.tick,
+            intent,
+        })
+    }
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.io.send(&ClientMessage::Goodbye);
+    }
+}
+pub(crate) fn apply_chunk(world: &mut Terrain, data: ChunkData) -> Result<(), String> {
+    if data.climate.len() != 256 || data.climate.iter().any(|(t, h)| *t > 15 || *h > 15) {
+        return Err("Invalid chunk climate".into());
+    }
+    let total = data
+        .runs
+        .iter()
+        .try_fold(0usize, |n, (length, value)| {
+            if *length == 0 || value & 0x3c00 != 0 {
+                None
+            } else {
+                n.checked_add(*length as usize)
+            }
+        })
+        .ok_or("Invalid chunk run")?;
+    if total != 65536 {
+        return Err("Invalid chunk size".into());
+    }
+    let k = IVec2::from_array(data.key);
+    let mut chunk = Chunk::empty();
+    let mut i = 0;
+    for (length, value) in data.runs {
+        for _ in 0..length {
+            chunk.set_value((i / 256) % 16, i % 256, i / 4096, value);
+            i += 1;
+        }
+    }
+    chunk.climate.copy_from_slice(&data.climate);
+    world.chunks.insert(k, chunk);
+    for d in [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
+        world.dirty.insert(k + d);
+    }
+    Ok(())
+}
+pub fn receive(
+    mut client: ResMut<Client>,
+    mut game: ResMut<Session>,
+    mut world: ResMut<Terrain>,
+    mut camera: Single<(&mut Transform, &mut Player)>,
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    mut notices: crate::messages_ui::Incoming,
+) {
+    if !client.connected {
+        return;
+    }
+    let mut messages = std::mem::take(&mut client.incoming);
+    match client.io.receive() {
+        Ok(m) => {
+            if !m.is_empty() {
+                client.received = Instant::now();
+            }
+            messages.extend(m)
+        }
+        Err(e) => {
+            client.connected = false;
+            game.playing = false;
+            game.page = Page::Home;
+            game.notice = format!("Disconnected: {e}");
+            return;
+        }
+    }
+    if client.received.elapsed() > Duration::from_secs(15) {
+        client.connected = false;
+        game.playing = false;
+        game.page = Page::Home;
+        game.notice = "Server timed out".into();
+        return;
+    }
+    for m in messages {
+        match m {
+            ServerMessage::Snapshot {
+                weather,
+                environment,
+                tick,
+                elapsed,
+                you,
+                others,
+                creatures,
+                burning,
+                thermometers,
+                pickables,
+                projectiles,
+                workbench,
+                furnace,
+                ..
+            } => {
+                if you.id != client.id {
+                    continue;
+                }
+                if tick < client.tick {
+                    continue;
+                }
+                client.tick = tick;
+                game.elapsed = elapsed;
+                game.environment = environment.clone();
+                world.set_environment(environment);
+                world.weather = weather.clone();
+                game.weather = weather;
+                game.inventory = you.inventory;
+                game.personal_crafting = you.personal_crafting;
+                game.clothes = you.clothes;
+                game.vitals = you.vitals;
+                if let Some(position) = game.bench.position {
+                    if let Some(furnace) =
+                        furnace.filter(|v| v.target.cell == position && game.bench.furnace)
+                    {
+                        game.bench.target = Some(furnace.target);
+                        game.furnace = furnace.furnace;
+                    } else if let Some(workbench) =
+                        workbench.filter(|v| v.target.cell == position && !game.bench.furnace)
+                    {
+                        game.bench.target = Some(workbench.target);
+                        game.crafting = workbench.table;
+                    } else if game.page == Page::Craft {
+                        game.resume();
+                    }
+                } else {
+                    game.crafting = game.personal_crafting.clone();
+                }
+                game.health = you.health;
+                game.food = you.food;
+                game.air = you.air;
+                game.mining = you.mining.map(|(p, n)| (IVec3::from_array(p), n));
+                if game.intro.is_none() {
+                    camera.0.translation = Vec3::from_array(you.position);
+                }
+                client.others = others;
+                client.creatures = creatures;
+                client.burning = burning;
+                client.thermometers = thermometers;
+                client.pickables = pickables;
+                client.projectiles = projectiles;
+            }
+            ServerMessage::Chunk(data) => {
+                let k = IVec2::from_array(data.key);
+                let revision = data.revision;
+                if client.revisions.get(&k).is_some_and(|r| *r > revision) {
+                    continue;
+                }
+                if let Err(e) = apply_chunk(&mut world, data) {
+                    game.notice = e;
+                    client.connected = false;
+                    game.playing = false;
+                    break;
+                }
+                client.revisions.insert(k, revision);
+            }
+            ServerMessage::Result {
+                sequence: _,
+                accepted,
+                reason,
+            } => {
+                if !accepted {
+                    game.notice = format!("Server rejected action: {reason}");
+                }
+            }
+            ServerMessage::OpenBench(p) => {
+                game.open_bench(3);
+                game.bench.position = Some(p);
+            }
+            ServerMessage::OpenFurnace(p) => {
+                game.open_bench(3);
+                game.bench.position = Some(p);
+                game.bench.furnace = true;
+            }
+            ServerMessage::BlastEffect(effect) => client.blast_effects.push(effect),
+            ServerMessage::Notification(text) => {
+                notices
+                    .queue
+                    .display(notices.time.elapsed_secs_f64(), text.clone(), true);
+                game.notice = text;
+                if game.sound {
+                    sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
+                }
+            }
+            ServerMessage::VitalNotice {
+                text,
+                notify,
+                blinking,
+            } => {
+                notices
+                    .queue
+                    .display(notices.time.elapsed_secs_f64(), text.clone(), blinking);
+                game.notice = text;
+                if notify && game.sound {
+                    sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
+                }
+            }
+            ServerMessage::Effect(kind) if game.sound => sound(
+                &mut commands,
+                &assets,
+                match kind.as_str() {
+                    "dig" => "imported/Audio/Impacts/Stone/ImpactStone1.wav",
+                    "step_dirt" => "imported/Audio/Footsteps/Dirt/FootstepDirt1.wav",
+                    "step_stone" => "imported/Audio/Footsteps/Stone/FootstepStone1.wav",
+                    "crushed" => "imported/Audio/Crushed.wav",
+                    "pickup" => "imported/Audio/PickableCollected.wav",
+                    "experience" => "imported/Audio/ExperienceCollected.wav",
+                    "water_splash" => "imported/Audio/Splashes/Splash1.wav",
+                    "magma_splash" | "sizzle" => "imported/Audio/Sizzles/Sizzle1.wav",
+                    _ => "imported/Audio/BlockPlaced.wav",
+                },
+            ),
+            ServerMessage::Error(e) => {
+                game.notice = e;
+                game.playing = false;
+            }
+            _ => {}
+        }
+    }
+}
+pub fn send_input(time: Res<Time>, game: Res<Session>, mut client: ResMut<Client>) {
+    if !client.connected {
+        return;
+    }
+    client.send_elapsed += time.delta_secs();
+    if client.send_elapsed < DT {
+        return;
+    }
+    client.send_elapsed = client.send_elapsed.rem_euclid(DT);
+    let input = client.input.clone();
+    let result = (|| -> Result<(), String> {
+        client.send(Intent::Input(input))?;
+        while let Some(intent) = client.pending.pop_front() {
+            client.send(intent)?;
+        }
+        Ok(())
+    })();
+    client.input.jump = false;
+    client.input.toggle_flight = false;
+    client.input.toggle_crouch = false;
+    client.input.use_item = false;
+    if !game.survival || !client.input.active {
+        client.input.dig = false;
+    }
+    // Let receive report a transport failure and release the cursor on the next frame.
+    if result.is_err() {
+        client.received = Instant::now() - Duration::from_secs(16);
+    }
+}
+pub fn checkpoint(
+    mut client: ResMut<Client>,
+    mut game: ResMut<Session>,
+    mut closes: MessageReader<bevy::window::WindowCloseRequested>,
+    mut exits: MessageReader<AppExit>,
+) {
+    if game.save_now || closes.read().count() > 0 || exits.read().count() > 0 {
+        client.queue(Intent::Save);
+        game.save_now = false;
+    }
+}
+#[derive(Component)]
+pub struct RemotePlayer(pub PlayerId);
+pub fn avatars(
+    mut commands: Commands,
+    client: Res<Client>,
+    time: Res<Time>,
+    mut avatars: Query<(Entity, &RemotePlayer, &mut Transform)>,
+) {
+    for (entity, id, mut t) in &mut avatars {
+        if let Some(v) = client.others.iter().find(|v| v.id == id.0) {
+            let target =
+                Vec3::from_array(v.position) - crate::locomotion::eye_offset(v.crouch, v.yaw);
+            t.translation = t
+                .translation
+                .lerp(target, (time.delta_secs() * 15.).min(1.));
+            t.rotation = t.rotation.slerp(
+                Quat::from_rotation_y(v.yaw),
+                (time.delta_secs() * 15.).min(1.),
+            );
+        } else {
+            commands.entity(entity).despawn();
+        }
+    }
+    for v in &client.others {
+        if avatars.iter().any(|(_, id, _)| id.0 == v.id) {
+            continue;
+        }
+        commands.spawn((
+            RemotePlayer(v.id),
+            Visibility::Visible,
+            Transform::from_translation(
+                Vec3::from_array(v.position) - crate::locomotion::eye_offset(v.crouch, v.yaw),
+            ),
+        ));
+    }
+}

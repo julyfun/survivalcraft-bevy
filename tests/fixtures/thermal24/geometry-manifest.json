@@ -1,0 +1,12 @@
+{
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71",
+    "Models/Thermometer.bin": "5856b59532c97d05748edd386da13b9fa69a1ce552e6c23be90b2efdaed490aa",
+    "Textures/Blocks.png": "df6af94d54f3e5fe22916f1174796010bc3df26c993f42e42e9a841aa2369f55"
+  },
+  "sha256": "e2e776a6962c9edd53605c04650cf8889d9c592cb80307bec22ce0d3c6da4926",
+  "cases": 84,
+  "placements": 6
+}

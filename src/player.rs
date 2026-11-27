@@ -1,0 +1,114 @@
+//! Local input/camera only. Movement, collisions, survival and block actions run on ServerApp.
+use crate::{Page, Session, client::Client};
+use bevy::{
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+    prelude::*,
+};
+#[derive(Component)]
+pub struct Player {
+    pub yaw: f32,
+    pub pitch: f32,
+}
+impl Default for Player {
+    fn default() -> Self {
+        Self {
+            yaw: -1.8,
+            pitch: -0.12,
+        }
+    }
+}
+type Controls<'w> = (
+    Res<'w, ButtonInput<KeyCode>>,
+    Res<'w, AccumulatedMouseMotion>,
+    Res<'w, AccumulatedMouseScroll>,
+    Res<'w, ButtonInput<MouseButton>>,
+);
+pub fn move_player(
+    controls: Controls,
+    mut game: ResMut<Session>,
+    mut client: ResMut<Client>,
+    world: Res<crate::terrain::Terrain>,
+    mut camera: Single<(&mut Transform, &mut Player)>,
+) {
+    let (keys, motion, scroll, mouse) = controls;
+    let (pos, p) = &mut *camera;
+    let control = game.playing && game.intro.is_none() && !game.just_entered;
+    if control {
+        p.yaw =
+            (p.yaw - motion.delta.x * 0.002 * game.sensitivity).rem_euclid(std::f32::consts::TAU);
+        p.pitch = (p.pitch - motion.delta.y * 0.002 * game.sensitivity).clamp(-1.553, 1.553);
+        pos.rotation = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.);
+        for (i, k) in [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit7,
+            KeyCode::Digit8,
+            KeyCode::Digit9,
+            KeyCode::Digit0,
+        ]
+        .iter()
+        .enumerate()
+        {
+            if keys.just_pressed(*k) {
+                game.selected = i;
+            }
+        }
+        if scroll.delta.y != 0. {
+            game.selected =
+                (game.selected as i32 - scroll.delta.y.signum() as i32).rem_euclid(10) as usize;
+        }
+    }
+    let dir = |plus, minus| (keys.pressed(plus) as i8 - keys.pressed(minus) as i8) as f32;
+    client.input.axes = if control {
+        [
+            dir(KeyCode::KeyD, KeyCode::KeyA),
+            dir(KeyCode::Space, KeyCode::ShiftLeft),
+            dir(KeyCode::KeyS, KeyCode::KeyW),
+        ]
+    } else {
+        [0.; 3]
+    };
+    client.input.yaw = p.yaw;
+    client.input.pitch = p.pitch;
+    client.input.selected = game.selected as u8;
+    if control && keys.just_pressed(KeyCode::KeyQ) {
+        client.queue(crate::protocol::Intent::Drop {
+            slot: game.selected as u8,
+            expected: game.inventory.slot(game.selected),
+        });
+    }
+    client.input.active = client.connected && (game.playing || game.page == Page::Craft);
+    client.input.dig = control
+        && if game.survival {
+            mouse.pressed(MouseButton::Left)
+        } else {
+            mouse.just_pressed(MouseButton::Left) || client.input.dig
+        };
+    client.input.jump |= control && keys.just_pressed(KeyCode::Space);
+    client.input.toggle_flight |= control && !game.survival && keys.just_pressed(KeyCode::KeyF);
+    client.input.toggle_crouch |= control && keys.just_pressed(KeyCode::ShiftLeft);
+    client.input.use_item |= control && mouse.just_pressed(MouseButton::Right);
+    client.input.target = crate::raycast::action(
+        &world,
+        pos.translation,
+        *pos.forward(),
+        game.held(),
+        client.input.dig,
+        game.survival,
+    )
+    .map(|h| crate::protocol::Target {
+        cell: h.cell.to_array(),
+        value: world.value(h.cell),
+        revision: client.revision(crate::terrain::key(h.cell)),
+    });
+}
+pub fn sound(commands: &mut Commands, assets: &AssetServer, path: &'static str) {
+    commands.spawn((
+        AudioPlayer::new(assets.load(path)),
+        PlaybackSettings::DESPAWN,
+    ));
+}

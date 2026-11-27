@@ -1,0 +1,466 @@
+//! Headless Bevy ServerApp and transports. No window, renderer, audio or assets plugin.
+use crate::{authority::Core, protocol::*, terrain::key, wire::Wire};
+use bevy::{
+    app::{ScheduleRunnerPlugin, TerminalCtrlCHandlerPlugin},
+    prelude::*,
+};
+use std::{
+    collections::HashMap,
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+pub enum ServerIo {
+    Tcp(Wire),
+    Local {
+        tx: SyncSender<ServerMessage>,
+        rx: Mutex<Receiver<ClientMessage>>,
+    },
+}
+impl ServerIo {
+    fn receive(&mut self) -> Result<Vec<ClientMessage>, String> {
+        match self {
+            Self::Tcp(w) => w.receive().map_err(|e| e.to_string()),
+            Self::Local { rx, .. } => {
+                let rx = rx.get_mut().unwrap();
+                let mut result = Vec::new();
+                for _ in 0..256 {
+                    match rx.try_recv() {
+                        Ok(m) => result.push(m),
+                        Err(TryRecvError::Empty) => break,
+                        Err(_) => return Err("Disconnected".into()),
+                    }
+                }
+                Ok(result)
+            }
+        }
+    }
+    fn send(&mut self, m: &ServerMessage) -> Result<(), String> {
+        match self {
+            Self::Tcp(w) => w.send(m).map_err(|e| e.to_string()),
+            Self::Local { tx, .. } => tx.try_send(m.clone()).map_err(|e| e.to_string()),
+        }
+    }
+}
+struct Peer {
+    io: ServerIo,
+    id: Option<PlayerId>,
+    known: HashMap<IVec2, u64>,
+    born: Instant,
+    last: Instant,
+    ready: bool,
+}
+impl Peer {
+    fn new(io: ServerIo) -> Self {
+        Self {
+            io,
+            id: None,
+            known: HashMap::new(),
+            born: Instant::now(),
+            last: Instant::now(),
+            ready: false,
+        }
+    }
+}
+#[derive(Resource)]
+pub struct Runtime {
+    pub core: Core,
+    listener: Option<TcpListener>,
+    peers: Vec<Peer>,
+    stop: Arc<AtomicBool>,
+    ticks_left: Option<u64>,
+    pub error: Option<String>,
+    _world_lock: std::fs::File,
+}
+impl Runtime {
+    pub fn attach_local(&mut self) -> ClientIo {
+        let (c_tx, s_rx) = mpsc::sync_channel(256);
+        let (s_tx, c_rx) = mpsc::sync_channel(256);
+        self.peers.push(Peer::new(ServerIo::Local {
+            tx: s_tx,
+            rx: Mutex::new(s_rx),
+        }));
+        ClientIo::Local {
+            tx: c_tx,
+            rx: Mutex::new(c_rx),
+        }
+    }
+    pub fn new(
+        core: Core,
+        bind: Option<SocketAddr>,
+        stop: Arc<AtomicBool>,
+        ticks: Option<u64>,
+    ) -> Result<Self, String> {
+        let parent = core.config.save.parent().ok_or("Missing save directory")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let world_lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(core.config.save.with_extension("lock"))
+            .map_err(|e| e.to_string())?;
+        world_lock
+            .try_lock()
+            .map_err(|e| format!("World is already open by another server: {e}"))?;
+        let listener = bind
+            .map(TcpListener::bind)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if let Some(l) = &listener {
+            l.set_nonblocking(true).map_err(|e| e.to_string())?;
+            eprintln!(
+                "Authoritative server listening on {} (protocol {VERSION}, {HZ} Hz)",
+                l.local_addr().unwrap()
+            );
+        }
+        Ok(Self {
+            core,
+            listener,
+            peers: Vec::new(),
+            stop,
+            ticks_left: ticks,
+            error: None,
+            _world_lock: world_lock,
+        })
+    }
+    pub fn address(&self) -> Option<SocketAddr> {
+        self.listener.as_ref().and_then(|l| l.local_addr().ok())
+    }
+    pub fn cycle(&mut self) {
+        if let Some(listener) = &self.listener {
+            for _ in 0..16 {
+                match listener.accept() {
+                    Ok((s, _)) if self.peers.len() < 32 => {
+                        if let Ok(w) = Wire::new(s) {
+                            self.peers.push(Peer::new(ServerIo::Tcp(w)));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => {
+                        self.error = Some(e.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        let mut dead = Vec::new();
+        let mut commands = Vec::new();
+        for (i, peer) in self.peers.iter_mut().enumerate() {
+            if (peer.id.is_none() && peer.born.elapsed() > Duration::from_secs(5))
+                || peer.last.elapsed() > Duration::from_secs(if peer.ready { 15 } else { 60 })
+            {
+                dead.push(i);
+                continue;
+            }
+            let messages = match peer.io.receive() {
+                Ok(m) => m,
+                Err(_) => {
+                    dead.push(i);
+                    continue;
+                }
+            };
+            if messages.len() > 64 {
+                dead.push(i);
+                continue;
+            }
+            if !messages.is_empty() {
+                peer.last = Instant::now();
+            }
+            for m in messages {
+                match m {
+                    ClientMessage::Hello {
+                        version,
+                        name,
+                        token,
+                    } if peer.id.is_none() => {
+                        let joined = if version == VERSION {
+                            self.core.join(name, token.as_deref())
+                        } else {
+                            Err("Protocol version mismatch".into())
+                        };
+                        match joined {
+                            Ok((id, token)) => {
+                                if matches!(peer.io, ServerIo::Local { .. })
+                                    && self.core.local_owner.is_none()
+                                {
+                                    self.core.local_owner = Some(id);
+                                }
+                                peer.id = Some(id);
+                                let m = ServerMessage::Welcome {
+                                    weather: self.core.weather.view(),
+                                    environment: self.core.calendar.view(self.core.elapsed),
+                                    version: VERSION,
+                                    player: id,
+                                    token,
+                                    seed: self.core.config.seed,
+                                    flat: self.core.config.flat,
+                                    survival: self.core.config.survival,
+                                    tick: self.core.tick,
+                                    elapsed: self.core.elapsed,
+                                    you: self.core.players[&id].view.clone(),
+                                };
+                                if peer.io.send(&m).is_err() {
+                                    dead.push(i);
+                                }
+                            }
+                            Err(reason) => {
+                                let _ = peer.io.send(&ServerMessage::Error(reason));
+                                dead.push(i);
+                            }
+                        }
+                    }
+                    ClientMessage::Command {
+                        sequence,
+                        tick,
+                        intent,
+                    } => {
+                        if let Some(id) = peer.id {
+                            if matches!(intent, Intent::Input(_)) {
+                                peer.ready = true;
+                            }
+                            commands.push((id, sequence, tick, intent, i));
+                        } else {
+                            dead.push(i);
+                        }
+                    }
+                    ClientMessage::Goodbye => {
+                        dead.push(i);
+                        break;
+                    }
+                    _ => {
+                        dead.push(i);
+                        break;
+                    }
+                }
+            }
+        }
+        commands.sort_by_key(|(id, seq, _, _, _)| (*id, *seq));
+        for (id, sequence, tick, intent, i) in commands {
+            if dead.contains(&i) {
+                continue;
+            }
+            let result = self.core.command(id, sequence, tick, intent);
+            let reply = ServerMessage::Result {
+                sequence,
+                accepted: result.is_ok(),
+                reason: result.err().unwrap_or_default(),
+            };
+            if self.peers[i].io.send(&reply).is_err() {
+                dead.push(i);
+            }
+        }
+        dead.sort_unstable();
+        dead.dedup();
+        for i in dead.into_iter().rev() {
+            if let Some(id) = self.peers[i].id {
+                self.core.disconnect(id);
+            }
+            self.peers.remove(i);
+        }
+        self.core.step();
+        let events = std::mem::take(&mut self.core.events);
+        let mut dead = Vec::new();
+        for (i, peer) in self.peers.iter_mut().enumerate() {
+            let Some(id) = peer.id else { continue };
+            if !peer.ready {
+                continue;
+            }
+            let sent = (|| -> Result<(), String> {
+                for (_, m) in events.iter().filter(|(target, _)| *target == id) {
+                    peer.io.send(m)?;
+                }
+                peer.io.send(&self.core.snapshot(id))?;
+                let center = key(Vec3::from_array(self.core.players[&id].view.position)
+                    .floor()
+                    .as_ivec3());
+                peer.known
+                    .retain(|k, _| (*k - center).abs().max_element() <= VIEW_RADIUS);
+                let mut missing = Vec::new();
+                for x in -VIEW_RADIUS..=VIEW_RADIUS {
+                    for z in -VIEW_RADIUS..=VIEW_RADIUS {
+                        let k = center + IVec2::new(x, z);
+                        let revision = self.core.chunk_revisions.get(&k).copied().unwrap_or(0);
+                        if peer.known.get(&k) != Some(&revision) {
+                            missing.push((x * x + z * z, k, revision));
+                        }
+                    }
+                }
+                missing.sort_unstable_by_key(|(d, k, _)| (*d, k.x, k.y));
+                for (_, k, revision) in missing.into_iter().take(3) {
+                    peer.io.send(&ServerMessage::Chunk(self.core.chunk(k)))?;
+                    peer.known.insert(k, revision);
+                }
+                Ok(())
+            })();
+            if sent.is_err() {
+                dead.push(i);
+            }
+        }
+        for i in dead.into_iter().rev() {
+            if let Some(id) = self.peers[i].id {
+                self.core.disconnect(id);
+            }
+            self.peers.remove(i);
+        }
+        if self.core.save_requested || self.core.tick.is_multiple_of(450) {
+            match self.core.save() {
+                Ok(()) => {
+                    self.core.save_requested = false;
+                    for p in &mut self.peers {
+                        let _ = p.io.send(&ServerMessage::Saved {
+                            tick: self.core.tick,
+                        });
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Authoritative save failed: {e}");
+                    for p in &mut self.peers {
+                        let _ =
+                            p.io.send(&ServerMessage::Error(format!("Server save failed: {e}")));
+                    }
+                    self.error = Some(e);
+                }
+            }
+        }
+        if let Some(left) = &mut self.ticks_left {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                self.stop.store(true, Ordering::Release);
+            }
+        }
+    }
+}
+fn update(mut runtime: ResMut<Runtime>, mut exit: MessageWriter<AppExit>) {
+    if runtime.stop.load(Ordering::Acquire) {
+        exit.write(AppExit::Success);
+        return;
+    }
+    runtime.cycle();
+}
+#[derive(Resource)]
+struct ShutdownResult(Arc<Mutex<Option<Result<(), String>>>>);
+fn save_on_exit(
+    runtime: Res<Runtime>,
+    mut exits: MessageReader<AppExit>,
+    result: Res<ShutdownResult>,
+) {
+    if exits.read().next().is_none() {
+        return;
+    }
+    let saved = runtime
+        .core
+        .save()
+        .and_then(|_| runtime.error.clone().map_or(Ok(()), Err));
+    *result.0.lock().unwrap() = Some(saved);
+}
+pub fn run(runtime: Runtime, dedicated: bool) -> Result<(), String> {
+    let result = Arc::new(Mutex::new(None));
+    let mut app = App::new();
+    app.add_plugins(
+        MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
+            1. / HZ,
+        ))),
+    )
+    .insert_resource(Time::<Fixed>::from_hz(HZ))
+    .insert_resource(runtime)
+    .insert_resource(ShutdownResult(result.clone()))
+    .add_systems(FixedUpdate, update)
+    .add_systems(Last, save_on_exit);
+    if dedicated {
+        app.add_plugins(TerminalCtrlCHandlerPlugin);
+    }
+    app.run();
+    result
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap_or_else(|| Err("Server exited before final save".into()))
+}
+
+pub enum ClientIo {
+    Tcp(Wire),
+    Local {
+        tx: SyncSender<ClientMessage>,
+        rx: Mutex<Receiver<ServerMessage>>,
+    },
+}
+impl ClientIo {
+    pub fn connect(address: SocketAddr) -> Result<Self, String> {
+        let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
+        Ok(Self::Tcp(Wire::new(socket).map_err(|e| e.to_string())?))
+    }
+    pub fn send(&mut self, m: &ClientMessage) -> Result<(), String> {
+        match self {
+            Self::Tcp(w) => w.send(m).map_err(|e| e.to_string()),
+            Self::Local { tx, .. } => tx.try_send(m.clone()).map_err(|e| e.to_string()),
+        }
+    }
+    pub fn receive(&mut self) -> Result<Vec<ServerMessage>, String> {
+        match self {
+            Self::Tcp(w) => w.receive().map_err(|e| e.to_string()),
+            Self::Local { rx, .. } => {
+                let rx = rx.get_mut().unwrap();
+                let mut result = Vec::new();
+                for _ in 0..256 {
+                    match rx.try_recv() {
+                        Ok(m) => result.push(m),
+                        Err(TryRecvError::Empty) => break,
+                        Err(_) => return Err("Server disconnected".into()),
+                    }
+                }
+                Ok(result)
+            }
+        }
+    }
+}
+pub struct LocalHost {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<Result<(), String>>>,
+}
+impl LocalHost {
+    pub fn start(
+        core: Core,
+        bind: Option<SocketAddr>,
+    ) -> Result<(Self, ClientIo, Option<String>), String> {
+        let resume = core
+            .local_owner
+            .and_then(|id| core.players.get(&id))
+            .map(|a| a.token.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut runtime = Runtime::new(core, bind, stop.clone(), None)?;
+        let io = runtime.attach_local();
+        let thread = thread::Builder::new()
+            .name("Survivalcraft ServerApp".into())
+            .spawn(move || run(runtime, false))
+            .map_err(|e| e.to_string())?;
+        Ok((
+            Self {
+                stop,
+                thread: Some(thread),
+            },
+            io,
+            resume,
+        ))
+    }
+}
+impl Drop for LocalHost {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(t) = self.thread.take() {
+            match t.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => eprintln!("Server shutdown: {e}"),
+                Err(_) => eprintln!("Server thread panicked"),
+            }
+        }
+    }
+}

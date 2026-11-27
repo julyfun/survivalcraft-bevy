@@ -1,0 +1,202 @@
+//! Isolated weather integration course and native captures.
+use bevy::{
+    prelude::*,
+    render::view::screenshot::{Screenshot, ScreenshotCaptured},
+};
+pub fn prepare_course(
+    core: &mut crate::authority::Core,
+    year: f32,
+    mode: u8,
+) -> Result<(), String> {
+    crate::calendar_ui::prepare_course(core, year, mode)?;
+    core.blast = crate::blast::State::new(core.config.seed);
+    for x in -4..=18 {
+        for z in -4..=14 {
+            for y in 65..=76 {
+                core.edit(IVec3::new(x, y, z), 0);
+            }
+        }
+    }
+    for x in 5..=9 {
+        for z in 2..=8 {
+            core.edit(IVec3::new(x, 69, z), 3);
+        }
+    }
+    for (x, z) in [(5, 2), (9, 2), (5, 8), (9, 8)] {
+        for y in 65..69 {
+            core.edit(IVec3::new(x, y, z), 9);
+        }
+    }
+    for (x, z) in [(-2, 1), (7, 4)] {
+        core.edit(IVec3::new(x, 64, z), 3);
+        core.edit(IVec3::new(x, 65, z), 209 | (15 << 14));
+    }
+    core.spawn = [0.5, 65. + crate::locomotion::EYE, 6.5];
+    for a in core.players.values_mut() {
+        a.view.position = core.spawn;
+        a.view.yaw = 0.;
+        a.view.pitch = -0.12;
+        a.body = None;
+    }
+    core.weather = crate::weather::State::new(core.config.seed);
+    core.weather.manual_precipitation_start(core.elapsed - 1.);
+    core.weather
+        .update(core.elapsed, 1., core.calendar.view(core.elapsed).season);
+    core.world.weather = core.weather.view();
+    core.save()
+}
+#[derive(Resource, Default)]
+pub struct Audit {
+    enabled: bool,
+    effects: bool,
+    pending: bool,
+    phase: u8,
+    roof_until: f64,
+    finish: Option<f64>,
+}
+impl Audit {
+    pub fn new(enabled: bool, effects: bool) -> Self {
+        Self {
+            enabled,
+            effects,
+            ..default()
+        }
+    }
+}
+#[derive(Component)]
+struct Shot(bool);
+pub fn audit(
+    mut commands: Commands,
+    mut audit: ResMut<Audit>,
+    time: Res<Time<Real>>,
+    view: AuditView,
+    mut client: ResMut<crate::client::Client>,
+    mut exit: MessageWriter<AppExit>,
+    camera: Single<&Transform, With<crate::Player>>,
+) {
+    let AuditView {
+        game,
+        display,
+        effects,
+    } = view;
+    if !audit.enabled {
+        return;
+    }
+    client.input.active = true;
+    client.input.axes = [0.; 3];
+    client.input.yaw = if audit.effects { 0.5 } else { 0. };
+    client.input.pitch = if audit.effects { -0.35 } else { -0.12 };
+    if audit.effects && audit.phase == 1 {
+        if camera.translation.x < 13.3 {
+            client.input.axes = [0.5_f32.cos(), 0., 0.5_f32.sin()];
+        } else {
+            audit.phase = 2;
+            audit.roof_until = time.elapsed_secs_f64() + 2.2;
+        }
+    }
+    let impacts_ready = !audit.effects
+        || effects
+            .pools
+            .iter()
+            .any(|p| p.particles.iter().any(|p| p.active && p.billboard == 2));
+    if !audit.pending
+        && game.elapsed > 308.25
+        && display.vertices.iter().sum::<usize>() > 30
+        && impacts_ready
+    {
+        audit.pending = true;
+        commands
+            .spawn((Screenshot::primary_window(), Shot(false)))
+            .observe(captured);
+    }
+    if audit.effects
+        && audit.phase == 2
+        && time.elapsed_secs_f64() >= audit.roof_until
+        && display.sound.volume < 0.7
+    {
+        audit.phase = 3;
+        commands
+            .spawn((Screenshot::primary_window(), Shot(true)))
+            .observe(captured);
+    }
+    if audit.finish.is_some_and(|t| time.elapsed_secs_f64() > t) {
+        exit.write(AppExit::Success);
+        audit.enabled = false;
+    }
+    assert!(time.elapsed_secs_f64() < 60., "Weather capture timed out");
+}
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct AuditView<'w> {
+    game: Res<'w, crate::Session>,
+    display: Res<'w, crate::weather_view::Presentation>,
+    effects: Res<'w, crate::weather_splash_view::Presentation>,
+}
+#[derive(bevy::ecs::system::SystemParam)]
+struct CaptureState<'w, 's> {
+    shots: Query<'w, 's, &'static Shot>,
+    game: Res<'w, crate::Session>,
+    world: Res<'w, crate::terrain::Terrain>,
+    display: Res<'w, crate::weather_view::Presentation>,
+    effects: Res<'w, crate::weather_splash_view::Presentation>,
+    sound: Query<'w, 's, &'static AudioSink, With<crate::weather_view::RainLoop>>,
+    camera: Single<'w, 's, &'static Transform, With<crate::Player>>,
+}
+fn captured(
+    capture: On<ScreenshotCaptured>,
+    state: CaptureState,
+    mut audit: ResMut<Audit>,
+    time: Res<Time<Real>>,
+    mut client: ResMut<crate::client::Client>,
+) {
+    let CaptureState {
+        shots,
+        game,
+        world,
+        display,
+        effects,
+        sound,
+        camera,
+    } = state;
+    let Ok(shot) = shots.get(capture.entity) else {
+        return;
+    };
+    let stem = format!(
+        "validation/weather-{}-{}{}",
+        if audit.effects {
+            "effects-native"
+        } else {
+            "native"
+        },
+        game.environment.season,
+        if shot.0 { "-roof" } else { "" }
+    );
+    let image = capture
+        .image
+        .clone()
+        .try_into_dynamic()
+        .expect("Native weather image");
+    image
+        .save(format!("{stem}.png"))
+        .expect("Save weather screenshot");
+    let sinks: Vec<_> = sound
+        .iter()
+        .map(|s| serde_json::json!({"volume":s.volume().to_linear(),"paused":s.is_paused()}))
+        .collect();
+    let camera_shaft = crate::weather::column(
+        &world,
+        camera.translation.x.floor() as i32,
+        camera.translation.z.floor() as i32,
+    );
+    let report = serde_json::json!({"production_authority":true,"native_gpu_capture":true,"weather":game.weather,"environment":game.environment,"elapsed":game.elapsed,"vitals":game.vitals,"presentation":display.report(),"impacts":effects.report(),"audio_sinks":sinks,"camera":camera.translation.to_array(),"camera_shaft":camera_shaft,"ordinary_input_roof_route":shot.0,"open_campfire":world.value(IVec3::new(-2,65,1)),"roof_campfire":world.value(IVec3::new(7,65,4)),"open_shaft":crate::weather::column(&world,0,6),"roof_shaft":crate::weather::column(&world,7,6)});
+    std::fs::write(
+        format!("{stem}.json"),
+        serde_json::to_vec_pretty(&report).unwrap(),
+    )
+    .expect("Save native weather report");
+    client.queue(crate::protocol::Intent::Save);
+    if audit.effects && !shot.0 {
+        audit.phase = 1;
+    } else {
+        audit.finish = Some(time.elapsed_secs_f64() + 0.8);
+    }
+}

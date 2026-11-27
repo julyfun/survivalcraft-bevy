@@ -1,0 +1,223 @@
+//! Versioned intent/snapshot protocol. No client message can set position, inventory or a block.
+use crate::craft::Inventory;
+use serde::{Deserialize, Serialize};
+
+pub const VERSION: u32 = 16;
+pub const HZ: f64 = 30.;
+pub const DT: f32 = 1. / HZ as f32;
+pub const VIEW_RADIUS: i32 = 5;
+pub type PlayerId = u64;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub cell: [i32; 3],
+    pub value: u32,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    pub target: Option<Target>,
+    pub axes: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub jump: bool,
+    pub toggle_flight: bool,
+    pub toggle_crouch: bool,
+    pub dig: bool,
+    pub use_item: bool,
+    pub selected: u8,
+    pub active: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Intent {
+    Input(Input),
+    Equip {
+        slot: u8,
+        item: u32,
+    },
+    InventoryMove {
+        from: u8,
+        to: u8,
+        source: crate::inventory::Slot,
+        target: crate::inventory::Slot,
+        single: bool,
+        split: bool,
+    },
+    ClothingMove {
+        from: u8,
+        to: u8,
+        source: crate::inventory::Slot,
+        target: crate::inventory::Slot,
+        single: bool,
+        split: bool,
+    },
+    ContainerMove {
+        bench: Option<BenchTarget>,
+        from: u8,
+        to: u8,
+        source: crate::inventory::Slot,
+        target: crate::inventory::Slot,
+        single: bool,
+        split: bool,
+    },
+    CloseCrafting,
+    CreativeMove {
+        from: u16,
+        to: u16,
+        source: crate::inventory::Slot,
+        target: crate::inventory::Slot,
+        single: bool,
+        split: bool,
+    },
+    CreativePage {
+        category: u16,
+        page: u16,
+    },
+    Drop {
+        slot: u8,
+        expected: crate::inventory::Slot,
+    },
+    Save,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum ClientMessage {
+    Hello {
+        version: u32,
+        name: String,
+        token: Option<String>,
+    },
+    Command {
+        sequence: u64,
+        tick: u64,
+        intent: Intent,
+    },
+    Goodbye,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayerView {
+    pub id: PlayerId,
+    pub name: String,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flying: bool,
+    #[serde(default)]
+    pub crouch: f32,
+    pub health: f32,
+    pub food: f32,
+    #[serde(default = "initial_level")]
+    pub level: f32,
+    pub air: f32,
+    pub selected: u8,
+    pub inventory: Inventory,
+    #[serde(default)]
+    pub personal_crafting: crate::crafting_table::Table,
+    #[serde(default)]
+    pub clothes: crate::clothing::View,
+    #[serde(default)]
+    pub vitals: crate::vitals::View,
+    pub mining: Option<([i32; 3], f32)>,
+    pub acknowledged: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BenchTarget {
+    pub cell: [i32; 3],
+    pub identity: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchView {
+    pub target: BenchTarget,
+    pub table: crate::crafting_table::Table,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FurnaceView {
+    pub target: BenchTarget,
+    pub furnace: crate::furnace::Furnace,
+}
+pub fn initial_level() -> f32 {
+    1.
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatureView {
+    pub id: u64,
+    pub model: String,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub phase: f32,
+    pub speed: f32,
+    #[serde(default = "initial_level")]
+    pub health: f32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChunkData {
+    pub key: [i32; 2],
+    pub revision: u64,
+    // Runs are (length, packed block value), in native shaft order.
+    pub runs: Vec<(u32, u32)>,
+    pub climate: Vec<(u8, u8)>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
+pub enum ServerMessage {
+    Welcome {
+        weather: crate::weather::View,
+        environment: crate::calendar::View,
+        version: u32,
+        player: PlayerId,
+        token: String,
+        seed: u32,
+        flat: bool,
+        survival: bool,
+        tick: u64,
+        elapsed: f64,
+        you: PlayerView,
+    },
+    Snapshot {
+        weather: crate::weather::View,
+        environment: crate::calendar::View,
+        tick: u64,
+        elapsed: f64,
+        revision: u64,
+        you: PlayerView,
+        others: Vec<PlayerView>,
+        creatures: Vec<CreatureView>,
+        #[serde(default)]
+        burning: Vec<crate::on_fire::View>,
+        #[serde(default)]
+        thermometers: Vec<crate::meters::View>,
+        #[serde(default)]
+        pickables: Vec<crate::pickables::Pickable>,
+        #[serde(default)]
+        projectiles: Vec<crate::projectiles::Projectile>,
+        #[serde(default)]
+        workbench: Option<BenchView>,
+        #[serde(default)]
+        furnace: Option<FurnaceView>,
+    },
+    Chunk(ChunkData),
+    Result {
+        sequence: u64,
+        accepted: bool,
+        reason: String,
+    },
+    Saved {
+        tick: u64,
+    },
+    OpenBench([i32; 3]),
+    OpenFurnace([i32; 3]),
+    Effect(String),
+    Notification(String),
+    VitalNotice {
+        text: String,
+        blinking: bool,
+        notify: bool,
+    },
+    BlastEffect(crate::blast::Effect),
+    Error(String),
+}

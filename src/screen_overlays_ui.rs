@@ -1,0 +1,355 @@
+//! Original frost coverage and blackout gradient over the enhanced Bevy scene.
+use crate::{
+    Page, Session,
+    screen_overlays::{Ice, blackout},
+};
+use bevy::{
+    asset::RenderAssetUsages,
+    image::ImageLoaderSettings,
+    prelude::*,
+    render::{
+        render_resource::{
+            AsBindGroup, BlendState, Extent3d, RenderPipelineDescriptor, TextureDimension,
+            TextureFormat,
+        },
+        view::screenshot::{Screenshot, ScreenshotCaptured},
+    },
+    shader::ShaderRef,
+    ui_render::ui_material::UiMaterialKey,
+};
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub struct OverlayMaterial {
+    #[uniform(0)]
+    factors: Vec4,
+    #[texture(1, filterable = false)]
+    field: Handle<Image>,
+    #[texture(2)]
+    ice: Handle<Image>,
+}
+impl UiMaterial for OverlayMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/screen_overlays.wesl".into()
+    }
+    fn specialize(descriptor: &mut RenderPipelineDescriptor, _: UiMaterialKey<Self>) {
+        if let Some(fragment) = &mut descriptor.fragment {
+            for target in fragment.targets.iter_mut().flatten() {
+                target.blend = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+            }
+        }
+    }
+}
+#[derive(Component)]
+pub struct Panel {
+    size: [u32; 2],
+}
+fn field_image(width: u32, height: u32, field: Vec<f32>) -> Image {
+    Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        field.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        TextureFormat::R32Float,
+        RenderAssetUsages::default(),
+    )
+}
+pub fn setup(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<OverlayMaterial>>,
+    audit: Res<Audit>,
+) {
+    if audit.enabled && !audit.natural {
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.),
+                height: Val::Percent(100.),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(128. / 255., 128. / 255., 128. / 255.)),
+            ZIndex(99),
+            Pickable::IGNORE,
+        ));
+    }
+    let material = materials.add(OverlayMaterial {
+        factors: Vec4::ZERO,
+        field: images.add(field_image(1, 1, vec![2.])),
+        ice: assets
+            .load_builder()
+            .with_settings(|s: &mut ImageLoaderSettings| {
+                s.is_srgb = false;
+            })
+            .load("imported/Textures/IceOverlay.png"),
+    });
+    commands.spawn((
+        Panel { size: [1, 1] },
+        MaterialNode(material),
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.),
+            height: Val::Percent(100.),
+            ..default()
+        },
+        // Original ViewWidget (including overlays) precedes GameWidget.Gui.
+        ZIndex(if audit.enabled && !audit.natural {
+            100
+        } else {
+            -1
+        }),
+        Visibility::Hidden,
+        Pickable::IGNORE,
+    ));
+}
+pub fn update(
+    game: Res<Session>,
+    window: Single<&Window>,
+    audit: Res<Audit>,
+    mut panel: Single<(&mut Panel, &MaterialNode<OverlayMaterial>, &mut Visibility)>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<OverlayMaterial>>,
+) {
+    let (ref mut state, handle, ref mut visibility) = *panel;
+    let (ice, black) = if let Some(case) = audit.case() {
+        (case.ice, case.black)
+    } else {
+        (game.vitals.ice, game.vitals.blackout)
+    };
+    let show = audit.enabled || (game.started && matches!(game.page, Page::Home | Page::Craft));
+    **visibility = if show && (ice > 0. || black > 0.01) {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    let Some(mut material) = materials.get_mut(&handle.0) else {
+        return;
+    };
+    let size = [
+        window.physical_width().max(1),
+        window.physical_height().max(1),
+    ];
+    if ice > 0. && state.size != size {
+        let field = Ice::new(size[0] as f32, size[1] as f32).field(size[0], size[1]);
+        images
+            .insert(material.field.id(), field_image(size[0], size[1], field))
+            .expect("Replace frost activation field");
+        state.size = size;
+    }
+    let [inner, outer] = if black > 0.01 {
+        blackout(black)
+    } else {
+        [0.; 2]
+    };
+    material.factors = Vec4::new(ice, inner, outer, 1.);
+}
+struct Case {
+    name: &'static str,
+    ice: f32,
+    black: f32,
+    size: [u32; 2],
+}
+const CASES: [Case; 7] = [
+    Case {
+        name: "clear",
+        ice: 0.,
+        black: 0.,
+        size: [1180, 720],
+    },
+    Case {
+        name: "frost",
+        ice: 0.5,
+        black: 0.,
+        size: [1180, 720],
+    },
+    Case {
+        name: "blackout",
+        ice: 0.,
+        black: 0.75,
+        size: [1180, 720],
+    },
+    Case {
+        name: "combined",
+        ice: 0.5,
+        black: 0.75,
+        size: [1180, 720],
+    },
+    Case {
+        name: "black",
+        ice: 0.,
+        black: 1.,
+        size: [1180, 720],
+    },
+    Case {
+        name: "portrait",
+        ice: 0.5,
+        black: 0.,
+        size: [720, 1180],
+    },
+    Case {
+        name: "restored",
+        ice: 0.5,
+        black: 0.,
+        size: [1180, 720],
+    },
+];
+#[derive(Resource, Default)]
+pub struct Audit {
+    enabled: bool,
+    natural: bool,
+    done: bool,
+    phase: usize,
+    frames: u32,
+    pending: bool,
+    reports: Vec<serde_json::Value>,
+}
+impl Audit {
+    pub fn new(enabled: bool, natural: bool) -> Self {
+        Self {
+            enabled: enabled || natural,
+            natural,
+            ..default()
+        }
+    }
+    fn case(&self) -> Option<&'static Case> {
+        if self.enabled && !self.natural {
+            CASES.get(self.phase)
+        } else {
+            None
+        }
+    }
+}
+#[derive(Component)]
+struct Shot;
+pub fn audit(
+    mut commands: Commands,
+    mut audit: ResMut<Audit>,
+    game: Res<Session>,
+    mut client: ResMut<crate::client::Client>,
+    mut exit: MessageWriter<AppExit>,
+    time: Res<Time<Real>>,
+) {
+    if !audit.enabled || audit.pending {
+        return;
+    }
+    assert!(
+        time.elapsed_secs() < 30.,
+        "Overlay native capture timed out"
+    );
+    audit.frames += 1;
+    if audit.frames < 45 {
+        return;
+    }
+    if audit.natural {
+        if audit.done {
+            exit.write(AppExit::Success);
+        } else {
+            client.input.active = true;
+            client.input.axes = [0.; 3];
+            if game.vitals.ice < 0.1 || time.elapsed_secs() < 3. {
+                return;
+            }
+            commands
+                .spawn((Screenshot::primary_window(), Shot))
+                .observe(natural_captured);
+        }
+        audit.pending = true;
+        return;
+    }
+    if audit.case().is_none() {
+        exit.write(AppExit::Success);
+        audit.pending = true;
+        return;
+    }
+    audit.pending = true;
+    commands
+        .spawn((Screenshot::primary_window(), Shot))
+        .observe(captured);
+}
+fn natural_captured(
+    capture: On<ScreenshotCaptured>,
+    shots: Query<(), With<Shot>>,
+    mut audit: ResMut<Audit>,
+    game: Res<Session>,
+    panel: Single<&MaterialNode<OverlayMaterial>, With<Panel>>,
+    materials: Res<Assets<OverlayMaterial>>,
+    mut client: ResMut<crate::client::Client>,
+) {
+    if !shots.contains(capture.entity) {
+        return;
+    }
+    let image = capture
+        .image
+        .clone()
+        .try_into_dynamic()
+        .expect("Cold gameplay screenshot");
+    if image
+        .to_rgba8()
+        .get_pixel(image.width() / 2, image.height() / 2)
+        .0[3]
+        == 0
+    {
+        audit.pending = false;
+        audit.frames = 0;
+        return;
+    }
+    image
+        .save("validation/overlays-native-cold.png")
+        .expect("Save cold gameplay screenshot");
+    let factors = materials
+        .get(&panel.0)
+        .expect("Production overlay material")
+        .factors;
+    assert_eq!(factors.x, game.vitals.ice);
+    assert!(game.vitals.temperature < 6. && game.vitals.ice > 0.1);
+    std::fs::write("validation/overlays-native-cold-report.json",serde_json::to_vec_pretty(&serde_json::json!({"isolated_initial_temperature":0.5,"authoritative_vitals":game.vitals,"material_factors":factors.to_array(),"render_uniform_injection":false,"native_gpu_capture":true,"input":"Production client active=true, axes zero"})).unwrap()).expect("Save cold gameplay report");
+    client.queue(crate::protocol::Intent::Save);
+    audit.done = true;
+    audit.pending = false;
+    audit.frames = 0;
+}
+fn captured(
+    capture: On<ScreenshotCaptured>,
+    shots: Query<(), With<Shot>>,
+    mut audit: ResMut<Audit>,
+    mut window: Single<&mut Window>,
+    game: Res<Session>,
+    mut client: ResMut<crate::client::Client>,
+) {
+    if !shots.contains(capture.entity) {
+        return;
+    }
+    let case = audit.case().unwrap();
+    let image = capture
+        .image
+        .clone()
+        .try_into_dynamic()
+        .expect("Overlay screenshot");
+    if image
+        .to_rgba8()
+        .get_pixel(image.width() / 2, image.height() / 2)
+        .0[3]
+        == 0
+    {
+        audit.pending = false;
+        audit.frames = 0;
+        return;
+    }
+    image
+        .save(format!("validation/overlays-native-{}.png", case.name))
+        .expect("Save overlay screenshot");
+    audit.reports.push(serde_json::json!({"name":case.name,"ice":case.ice,"blackout":case.black,"size":[image.width(),image.height()]}));
+    audit.phase += 1;
+    audit.frames = 0;
+    audit.pending = false;
+    if let Some(next) = audit.case() {
+        window
+            .resolution
+            .set(next.size[0] as f32, next.size[1] as f32);
+    } else {
+        std::fs::write("validation/overlays-native-report.json",serde_json::to_vec_pretty(&serde_json::json!({"scope":"Render-only uniform injection over a controlled gray background, production UI material; not authority or original GPU capture.","cases":audit.reports,"authoritative_vitals_unchanged":game.vitals,"native_gpu_capture":true})).unwrap()).expect("Save overlay audit");
+        client.queue(crate::protocol::Intent::Save);
+    }
+}

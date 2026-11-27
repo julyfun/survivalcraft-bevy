@@ -1,0 +1,15 @@
+* text=auto eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.ps1 text eol=lf
+*.wesl text eol=lf
+
+# Original-program fixtures and embedded data carry byte-level hash evidence.
+# Keep their exact bytes across Windows and Unix checkouts.
+tests/fixtures/** -text -whitespace
+src/data/** -text -whitespace
+*.gz binary
+*.png binary

@@ -1,0 +1,16 @@
+{
+  "format": "M24/1",
+  "version": "2.4.40.8",
+  "file": "reference.json",
+  "sha256": "f466a1e1b93f0dfe4cc9f01aef6c3c1ffec4d6f2d6909ddeeebf95d90a0fcba2",
+  "cases": 27,
+  "frames": 3180.0,
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71",
+    "BlocksData.txt": "3b7c5d88bd7c90432dc5ec15bd5883d298db122e83f655936cfc95f57f97a695",
+    "Database.xml": "df5bbe274c56f1baa080654ea0b0461237b72f50f8a85ce5e225f6c00659f278"
+  },
+  "shapes_sha256": "f1e35bab566b99625a1906c8d2355cce5b6178b348dab1d7409869fa31019c4f"
+}

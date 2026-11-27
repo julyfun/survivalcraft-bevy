@@ -1,0 +1,209 @@
+use crate::{
+    Player, Session,
+    catalog::Catalog,
+    render::{CORNERS, tile},
+};
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+
+#[derive(Component)]
+pub struct Hand;
+#[derive(Component)]
+pub struct Held;
+#[derive(Resource)]
+pub struct MiningOverlay {
+    entity: Entity,
+    stages: [Handle<StandardMaterial>; 8],
+}
+pub fn setup(
+    mut commands: Commands,
+    camera: Single<Entity, With<Player>>,
+    assets: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let hand_material = materials.add(StandardMaterial {
+        fog_enabled: false,
+        base_color_texture: Some(assets.load("imported/Textures/Creatures/HumanMale1.png")),
+        cull_mode: None,
+        ..default()
+    });
+    commands.spawn((
+        ChildOf(*camera),
+        Hand,
+        Mesh3d(assets.load("imported/Models/FirstPersonHand.glb#Mesh0/Primitive0")),
+        MeshMaterial3d(hand_material),
+        Transform::default(),
+    ));
+    let atlas = materials.add(StandardMaterial {
+        fog_enabled: false,
+        base_color_texture: Some(assets.load("imported/Textures/Blocks.png")),
+        alpha_mode: AlphaMode::Mask(0.35),
+        ..default()
+    });
+    commands.spawn((
+        ChildOf(*camera),
+        Held,
+        Mesh3d::default(),
+        MeshMaterial3d(atlas),
+        Visibility::Hidden,
+    ));
+    let stages = std::array::from_fn(|i| {
+        materials.add(StandardMaterial {
+            base_color_texture: Some(assets.load(format!("imported/Textures/Cracks{}.png", i + 1))),
+            unlit: true,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        })
+    });
+    let entity = commands
+        .spawn((
+            Mesh3d(meshes.add(Cuboid::from_length(1.003))),
+            MeshMaterial3d(stages[0].clone()),
+            Visibility::Hidden,
+        ))
+        .id();
+    commands.insert_resource(MiningOverlay { entity, stages });
+}
+pub(crate) fn held_mesh(value: u32, catalog: &Catalog) -> Mesh {
+    if let Some(mesh) = crate::draw_models::mesh(value, crate::draw_models::Mode::First) {
+        return mesh;
+    }
+    if let Some(mesh) = crate::item_models::mesh(value) {
+        return mesh;
+    }
+    if let Some(mesh) = crate::render::standalone_shape(value) {
+        return mesh;
+    }
+    let id = (value & 1023) as u16;
+    let mut vertices = Vec::new();
+    let mut normals = Vec::new();
+    let mut uv = Vec::new();
+    let mut indices = Vec::new();
+    for (face, quad) in CORNERS.iter().enumerate() {
+        let slot = if id == 8 || id == 9 {
+            tile(id, face)
+        } else {
+            catalog.blocks.get(&id).map_or(0, |b| u32::from(b.tile))
+        };
+        let n = [
+            Vec3::Z,
+            Vec3::X,
+            Vec3::NEG_Z,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+        ][face];
+        let offset = vertices.len() as u32;
+        for (i, &p) in quad.iter().enumerate() {
+            vertices.push(p.map(|n| n as f32 - 0.5));
+            normals.push(n.to_array());
+            let u = if i == 0 || i == 3 { 0.01 } else { 0.99 };
+            let v = if i < 2 { 0.99 } else { 0.01 };
+            uv.push([
+                ((slot % 16) as f32 + u) / 16.,
+                ((slot / 16) as f32 + v) / 16.,
+            ]);
+        }
+        indices.extend([
+            offset,
+            offset + 1,
+            offset + 2,
+            offset,
+            offset + 2,
+            offset + 3,
+        ]);
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+    .with_inserted_indices(Indices::U32(indices))
+}
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // Bevy system parameters.
+pub fn update(
+    mut commands: Commands,
+    game: Res<Session>,
+    catalog: Res<Catalog>,
+    assets: Res<AssetServer>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut previous: Local<Option<u32>>,
+    mut hand: Single<(&mut Transform, &mut Visibility), With<Hand>>,
+    mut held: Single<
+        (
+            &mut Transform,
+            &mut Visibility,
+            &mut Mesh3d,
+            &mut MeshMaterial3d<StandardMaterial>,
+        ),
+        (With<Held>, Without<Hand>),
+    >,
+    overlay: Res<MiningOverlay>,
+) {
+    let value = game.held();
+    let swing = if game.mining.is_some() {
+        (game.elapsed as f32 * 11.).sin() * 0.16
+    } else {
+        0.
+    };
+    if game.playing && game.intro.is_none() && value.is_none() {
+        *hand.1 = Visibility::Visible;
+        *hand.0 = Transform::from_xyz(0.25, -0.3, -0.05)
+            .with_rotation(Quat::from_rotation_y(0.4) * Quat::from_rotation_x(0.8 + swing))
+            .with_scale(Vec3::splat(0.01));
+    } else {
+        *hand.1 = Visibility::Hidden;
+    }
+    if let Some(v) = value.filter(|_| game.playing && game.intro.is_none()) {
+        let key = crate::draw_models::model(v).map_or(v, |m| m.value);
+        if *previous != Some(key) {
+            *held.2 = Mesh3d(meshes.add(held_mesh(v, &catalog)));
+            let texture = crate::draw_models::model(v).map_or("Textures/Blocks.png", |m| {
+                m.geometry(crate::draw_models::Mode::First).texture.as_str()
+            });
+            *held.3 = MeshMaterial3d(materials.add(StandardMaterial {
+                fog_enabled: false,
+                base_color_texture: Some(assets.load(format!("imported/{texture}"))),
+                alpha_mode: AlphaMode::Mask(0.001),
+                perceptual_roughness: 1.,
+                ..default()
+            }));
+            *previous = Some(key);
+        }
+        *held.1 = Visibility::Visible;
+        *held.0 = if crate::draw_models::model(v).is_some() {
+            // Resting scale, yaw/pitch/roll and offset are already applied by original DrawBlock.
+            Transform::from_rotation(Quat::from_rotation_x(swing))
+        } else if let Some(model) = crate::item_models::originals()
+            .iter()
+            .find(|m| m.id == v & 1023)
+        {
+            let r = model.first_person_rotation.map(f32::to_radians);
+            Transform::from_translation(Vec3::from_array(model.first_person_offset))
+                .with_rotation(Quat::from_euler(EulerRot::YXZ, r[1], r[0] + swing, r[2]))
+                .with_scale(Vec3::splat(model.first_person_scale))
+        } else {
+            Transform::from_xyz(0.31, -0.25, -0.43)
+                .with_rotation(Quat::from_euler(EulerRot::YXZ, -0.65, 0.14 + swing, 0.))
+                .with_scale(Vec3::splat(0.22))
+        };
+    } else {
+        *held.1 = Visibility::Hidden;
+    }
+    if let Some((cell, progress)) = game.mining.filter(|_| game.playing) {
+        commands.entity(overlay.entity).insert((
+            Visibility::Visible,
+            Transform::from_translation(cell.as_vec3() + Vec3::splat(0.5)),
+            MeshMaterial3d(overlay.stages[((progress * 8.) as usize).min(7)].clone()),
+        ));
+    } else {
+        commands.entity(overlay.entity).insert(Visibility::Hidden);
+    }
+}

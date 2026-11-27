@@ -1,0 +1,12 @@
+{
+  "format": "FS24/1",
+  "cases": 19,
+  "snapshots": 683.0,
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71",
+    "BlocksData.txt": "3b7c5d88bd7c90432dc5ec15bd5883d298db122e83f655936cfc95f57f97a695"
+  },
+  "sha256": "a36f842ed54054b0f6942467ad9fb3d2171996a8f7cf8ef992b6eee1534c536d"
+}

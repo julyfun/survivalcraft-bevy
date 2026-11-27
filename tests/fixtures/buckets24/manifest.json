@@ -1,0 +1,17 @@
+{
+  "format": "BK24/1",
+  "cases": 27,
+  "rays": 1260,
+  "attached_boxes": 48,
+  "assemblies": {
+    "BlocksData.txt": "3b7c5d88bd7c90432dc5ec15bd5883d298db122e83f655936cfc95f57f97a695",
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Models/EmptyBucket.bin": "cf9fe53a24337024616bdf6b3c35c842af647e3cca3a5e2771357ede5bd10764",
+    "Models/FullBucket.bin": "b72ca4edb4b231497d79930ed4957797e75c4a02e27e6f5e5de43a73c5a061f5",
+    "Models/SeaUrchin.bin": "964ee0be164c9a867354fd5d2dc689c3d0b7bf1f28bd51d2b3e5397d3e11feb6",
+    "Models/Starfish.bin": "c41b5b1aa388674353c83697f82df23c104a85c795d46fa4fc4ec74fd91e2800",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71"
+  },
+  "sha256": "42228f5f73849ece8a2f82cccd556b0b7e54904a5d3a5a0d1cf42801a9a4ce79"
+}

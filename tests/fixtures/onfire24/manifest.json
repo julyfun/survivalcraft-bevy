@@ -1,0 +1,13 @@
+{
+  "format": "ONFIRE24/1",
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71",
+    "BlocksData.txt": "3b7c5d88bd7c90432dc5ec15bd5883d298db122e83f655936cfc95f57f97a695"
+  },
+  "cases": 15,
+  "contacts": 5320,
+  "frames": 2548.0,
+  "sha256": "9e7f0a29133559c1be782b161d92052dea0d9c6c5b59ebd2335544f0822322a1"
+}

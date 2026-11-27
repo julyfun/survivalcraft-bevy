@@ -1,0 +1,13 @@
+{
+  "format": "FP24/1",
+  "meshes": 4,
+  "placements": 420,
+  "fire_frames": 240,
+  "fire_particle_states": 24000,
+  "egg_aliases": 212,
+  "sha256": {
+    "presentation.json": "6b1611436f7cdb35120d376b4b1933b4f679f78ab6ea1336593ab2f0b2ee8eaa",
+    "fire.json.gz": "c541fbec0929bb694b064c554e67311cb0e7aa6cb8b177378b334132636fd78e",
+    "egg-aliases.json": "4050dc6012d068daf447a02dd84a0f20797166344e0456d44c3a9c88a3fadc4a"
+  }
+}

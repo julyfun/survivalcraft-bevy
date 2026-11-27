@@ -1,0 +1,14 @@
+{
+  "format": "BD24/1",
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71",
+    "BlocksData.txt": "3b7c5d88bd7c90432dc5ec15bd5883d298db122e83f655936cfc95f57f97a695"
+  },
+  "metadata_sha256": "867f95a1b915cf91d8a9779ce9299a4994fe6f513af032194102f10c9dc14748",
+  "mask_types": 47,
+  "mask_data_probes": 12320768,
+  "operations": 104370.0,
+  "sha256": "0c476e078b861461a77cfbcbb3ae3ef7e0343e0361fce64ca326b755c8a9f6ff"
+}

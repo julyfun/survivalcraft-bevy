@@ -1,0 +1,102 @@
+//! Source world flame lifecycle: campfires drain old pools, furnaces remove immediately.
+use crate::campfire_particles::Pool;
+use bevy::math::{IVec3, Vec3};
+use std::collections::BTreeMap;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Campfire(u32),
+    Furnace,
+}
+pub struct Emitter {
+    pub point: [i32; 3],
+    pub kind: Kind,
+    pub serial: u64,
+    pub pool: Pool,
+    pub drawable: bool,
+}
+#[derive(Default)]
+pub struct Emitters {
+    pub items: Vec<Emitter>,
+    next: u64,
+}
+impl Emitters {
+    pub fn sync(&mut self, cells: &BTreeMap<[i32; 3], Kind>) {
+        self.items.retain_mut(|e| {
+            if cells.get(&e.point) != Some(&e.kind) {
+                if e.kind == Kind::Furnace {
+                    return false;
+                }
+                e.pool.stopped = true;
+            }
+            true
+        });
+        for (&point, &kind) in cells {
+            if self
+                .items
+                .iter()
+                .any(|e| e.point == point && e.kind == kind && !e.pool.stopped)
+            {
+                continue;
+            }
+            let serial = self.next;
+            self.next += 1;
+            let (offset, size, distance) = match kind {
+                Kind::Campfire(data) => (
+                    Vec3::new(0.5, 0.15, 0.5),
+                    0.2 + (0.5 - 0.2) * (data as f32 / 15.),
+                    256.,
+                ),
+                Kind::Furnace => (Vec3::new(0.5, 0.2, 0.5), 0.15, 16.),
+            };
+            let mut pool = Pool::new(
+                9217 ^ serial as u32,
+                IVec3::from_array(point).as_vec3() + offset,
+                size,
+            );
+            pool.distance = distance;
+            self.items.push(Emitter {
+                point,
+                kind,
+                serial,
+                pool,
+                drawable: false,
+            });
+        }
+    }
+}
+pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
+    crate::fire_parity::prepare_course(core)?;
+    for x in -1..=1 {
+        core.edit(IVec3::new(x, 65, 1), 0);
+    }
+    core.tables.clear();
+    core.spawn = [-0.5, 65. + crate::locomotion::EYE, 4.5];
+    for a in core.players.values_mut() {
+        a.view.position = core.spawn;
+        a.view.yaw = 0.;
+        a.view.pitch = -0.3;
+        a.body = None;
+    }
+    for (x, rotation, hot) in [(-4, 0, false), (-1, 0, true), (2, 1, true), (5, 2, true)] {
+        let p = IVec3::new(x, 65, 0);
+        core.edit(p, 64 | (rotation << 14));
+        if hot {
+            let f = core.furnaces.get_mut(&p.to_array()).unwrap();
+            assert!(f.add(0, 249, 16));
+            assert!(f.add(f.fuel_index(), 22, 3));
+        }
+    }
+    let wood = IVec3::new(-1, 65, 2);
+    core.edit(wood, 9);
+    core.edit(wood + IVec3::Y, 104);
+    // Isolated nearly-burnt fixture: its already queued burn-away executes through
+    // the normal five-second fire phase; no client-only terrain writes or effects.
+    core.blast
+        .fire
+        .as_mut()
+        .unwrap()
+        .burn
+        .push((wood.to_array(), 0.));
+    core.elapsed = 4.;
+    core.save()
+}

@@ -1,0 +1,12 @@
+{
+  "format": "ONFIREPART24/1",
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71"
+  },
+  "frames": 240,
+  "particle_states": 6000,
+  "sha256": "9fefb292f0a365791719e8cbfbc4640a8d07fd60c872acfeb88e8d6281b1270c",
+  "texture_sha256": "253b025a1857b919557f0ca30ace02c3f5eaec760f658a8461af8a690a486941"
+}

@@ -1,0 +1,5 @@
+/target/
+/assets/imported/
+/reference/
+/build/
+__pycache__/

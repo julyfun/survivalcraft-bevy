@@ -1,0 +1,296 @@
+use bevy::prelude::*;
+use std::{collections::HashMap, fs, path::Path};
+
+pub struct Block {
+    pub name: String,
+    pub drop_id: u16,
+    pub crafting: String,
+    pub tile: u8,
+    pub collidable: bool,
+    pub friction: f32,
+    pub no_smooth_rise: bool,
+    pub fluid_blocker: bool,
+    pub drop_count: f32,
+    pub experience_count: f32,
+    pub required_tool: u32,
+    pub tool_level: u32,
+    pub ray_flags: u8,
+    pub placeable: bool,
+    pub nutrition: f32,
+    pub dig: usize,
+    pub resilience: f32,
+    pub power: [f32; 3],
+}
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Recipe {
+    /// Stable manager entry; ad-hoc recipes are new objects on every lookup.
+    pub identity: Option<usize>,
+    pub pattern: Vec<Vec<String>>,
+    pub result: u32,
+    pub count: u32,
+    pub message: Option<String>,
+    pub remains: Option<(u32, u32)>,
+    pub heat: f32,
+    pub level: f32,
+}
+#[derive(Resource)]
+pub struct Catalog {
+    pub blocks: HashMap<u16, Block>,
+    pub recipes: Vec<Recipe>,
+    pub bodies: std::collections::BTreeMap<String, crate::body_profile::BodyProfile>,
+}
+impl Catalog {
+    pub fn icon_tint(&self, value: u32) -> Color {
+        crate::creative::catalog()
+            .entries
+            .iter()
+            .find(|e| e.value == value)
+            .map_or(Color::WHITE, |e| {
+                Color::srgba_u8(e.tint[0], e.tint[1], e.tint[2], e.tint[3])
+            })
+    }
+    pub fn icon_slot(&self, value: u32) -> u32 {
+        crate::creative::catalog()
+            .entries
+            .iter()
+            .find(|e| e.value == value)
+            .map_or_else(
+                || {
+                    self.blocks
+                        .get(&((value & 1023) as u16))
+                        .map_or(0, |b| u32::from(b.tile))
+                },
+                |e| e.texture_slot,
+            )
+    }
+    pub fn load(assets: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let classes: HashMap<_, _> = include_str!("block_ids.txt")
+            .lines()
+            .map(|row| {
+                let (id, class) = row.split_once(' ').expect("block index table");
+                (class, id.parse::<u16>().expect("block index"))
+            })
+            .collect();
+        let data = fs::read_to_string(assets.join("imported/BlocksData.txt"))?;
+        let mut lines = data.lines();
+        let names: Vec<_> = lines.next().ok_or("Empty BlocksData")?.split(';').collect();
+        let mut blocks = HashMap::new();
+        for row in lines {
+            let cols: Vec<_> = row.split(';').collect();
+            let get = |key: &str| {
+                names
+                    .iter()
+                    .position(|&n| n == key)
+                    .and_then(|i| cols.get(i))
+                    .copied()
+                    .unwrap_or("")
+            };
+            let class = get("Class Name");
+            let Some(&id) = classes.get(class) else {
+                continue;
+            };
+            blocks.insert(
+                id,
+                Block {
+                    name: get("DefaultDisplayName").into(),
+                    drop_id: get("DefaultDropContent")
+                        .parse()
+                        .ok()
+                        .or_else(|| {
+                            classes
+                                .get(get("DefaultDropContent").trim_start_matches('#'))
+                                .copied()
+                        })
+                        .unwrap_or(if get("DefaultDropContent") == "#" {
+                            id
+                        } else {
+                            0
+                        }),
+                    crafting: get("CraftingId").into(),
+                    tile: get("DefaultTextureSlot").parse().unwrap_or(0),
+                    collidable: get("IsCollidable") != "FALSE",
+                    friction: get("FrictionFactor").parse().unwrap_or(1.),
+                    no_smooth_rise: get("NoSmoothRise") == "TRUE",
+                    fluid_blocker: get("IsFluidBlocker") != "FALSE",
+                    drop_count: get("DefaultDropCount").parse().unwrap_or(1.),
+                    experience_count: get("DefaultExperienceCount").parse().unwrap_or(0.),
+                    required_tool: get("RequiredToolLevel").parse().unwrap_or(0),
+                    tool_level: get("ToolLevel").parse().unwrap_or(0),
+                    ray_flags: u8::from(get("IsDiggingTransparent") != "TRUE")
+                        | (u8::from(
+                            get("IsPlacementTransparent") != "TRUE"
+                                || get("DefaultIsInteractive") == "TRUE",
+                        ) << 1)
+                        | (u8::from(get("IsGatherable") == "TRUE") << 2),
+                    placeable: get("IsPlaceable") != "FALSE",
+                    dig: match get("DigMethod") {
+                        "Quarry" => 1,
+                        "Hack" => 2,
+                        _ => 0,
+                    },
+                    resilience: get("DigResilience").parse().unwrap_or(1.),
+                    power: ["ShovelPower", "QuarryPower", "HackPower"]
+                        .map(|key| get(key).parse().unwrap_or(1.)),
+                    nutrition: get("DefaultNutritionalValue").parse().unwrap_or(0.),
+                },
+            );
+        }
+        #[derive(serde::Deserialize)]
+        struct OriginalRecipe {
+            ingredients: Vec<Option<String>>,
+            result: u32,
+            count: u32,
+            remains: u32,
+            remains_count: u32,
+            heat: f32,
+            level: f32,
+            message: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
+        struct OriginalRecipes {
+            recipes: Vec<OriginalRecipe>,
+        }
+        let original: OriginalRecipes =
+            serde_json::from_str(include_str!("data/crafting-recipes24.json"))?;
+        let recipes = original
+            .recipes
+            .into_iter()
+            .enumerate()
+            .map(|(identity, r)| Recipe {
+                identity: Some(identity),
+                pattern: r
+                    .ingredients
+                    .chunks(3)
+                    .map(|row| row.iter().map(|s| s.clone().unwrap_or_default()).collect())
+                    .collect(),
+                result: r.result,
+                count: r.count,
+                remains: (r.remains != 0).then_some((r.remains, r.remains_count)),
+                heat: r.heat,
+                level: r.level,
+                message: r.message,
+            })
+            .collect();
+        let bodies =
+            crate::body_profile::load(&fs::read_to_string(assets.join("imported/Database.xml"))?)?;
+        Ok(Self {
+            blocks,
+            recipes,
+            bodies,
+        })
+    }
+    pub fn name(&self, value: u32) -> &str {
+        if let Some(e) = crate::creative::catalog()
+            .entries
+            .iter()
+            .find(|e| e.value == value)
+        {
+            return &e.name;
+        }
+        self.blocks
+            .get(&((value & 1023) as u16))
+            .map_or("Unknown", |b| &b.name)
+    }
+    pub fn matching_recipe(
+        &self,
+        grid: &[Option<u32>; 9],
+        heat: f32,
+        level: f32,
+    ) -> Option<Recipe> {
+        if let Some(recipe) = crate::furnace::dye_recipe(self, grid, heat) {
+            return Some(recipe);
+        }
+        let xs: Vec<_> = (0..9).filter(|&i| grid[i].is_some()).collect();
+        let minx = xs.iter().map(|i| i % 3).min()?;
+        let miny = xs[0] / 3;
+        let recipe = self.recipes.iter().find(|r| {
+            let mut used = Vec::new();
+            for (y, row) in r.pattern.iter().enumerate() {
+                for (x, ingredient) in row.iter().enumerate() {
+                    if !ingredient.is_empty() {
+                        used.push((x, y, ingredient));
+                    }
+                }
+            }
+            if used.len() != xs.len() {
+                return false;
+            }
+            let min = used.iter().map(|(x, _, _)| *x).min().unwrap();
+            let max = used.iter().map(|(x, _, _)| *x).max().unwrap();
+            let top = used.iter().map(|(_, y, _)| *y).min().unwrap();
+            [false, true].into_iter().any(|flip| {
+                used.iter().all(|(x, y, s)| {
+                    let col = minx + if flip { max - x } else { x - min };
+                    let row = miny + y - top;
+                    if col >= 3 || row >= 3 {
+                        return false;
+                    }
+                    let Some(value) = grid[row * 3 + col] else {
+                        return false;
+                    };
+                    let (id, data) = s
+                        .split_once(':')
+                        .map_or((s.as_str(), None), |(a, b)| (a, b.parse::<u32>().ok()));
+                    self.blocks
+                        .get(&((value & 1023) as u16))
+                        .is_some_and(|b| b.crafting == id)
+                        && data.is_none_or(|d| d == value >> 14)
+                })
+            })
+        })?;
+        if heat < recipe.heat {
+            return Some(Recipe {
+                message: Some(
+                    if heat > 0. {
+                        "Need more heat to smelt this item, use better fuel"
+                    } else {
+                        "Use a furnace to smelt this item"
+                    }
+                    .into(),
+                ),
+                ..Recipe::default()
+            });
+        }
+        if level < recipe.level {
+            return Some(Recipe {
+                message: Some(format!(
+                    "You must be level {} to {} this item",
+                    recipe.level,
+                    if recipe.heat > 0. { "smelt" } else { "craft" }
+                )),
+                ..Recipe::default()
+            });
+        }
+        Some(recipe.clone())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires the original package assets"]
+    fn shipped_24_recipes() {
+        let catalog = Catalog::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")).unwrap();
+        assert_eq!(catalog.recipes.len(), 594);
+        assert_eq!(catalog.blocks[&8].drop_id, 2);
+        assert_eq!(catalog.blocks[&131].nutrition, 0.15);
+        for (name, expected) in crate::body_parity::reference_profiles() {
+            assert_eq!(
+                &catalog.bodies[name], expected,
+                "Original {name} physical profile inheritance"
+            );
+        }
+        let mut grid = [None; 9];
+        grid[7] = Some(9);
+        let recipe = catalog.matching_recipe(&grid, 0., 1.).unwrap();
+        assert_eq!((recipe.result, recipe.count), (21, 4));
+        grid[4] = Some(21);
+        grid[7] = Some(21);
+        assert_eq!(catalog.matching_recipe(&grid, 0., 1.).unwrap().result, 23);
+        grid[5] = Some(21);
+        grid[8] = Some(21);
+        assert_eq!(catalog.matching_recipe(&grid, 0., 1.).unwrap().result, 27);
+        grid[0] = Some(9);
+        assert!(catalog.matching_recipe(&grid, 0., 1.).is_none());
+    }
+}

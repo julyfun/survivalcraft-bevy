@@ -1,0 +1,547 @@
+use crate::{
+    Player,
+    terrain::{Terrain, key},
+};
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use std::collections::HashMap;
+
+#[derive(Resource)]
+pub struct Landscape {
+    material: Handle<StandardMaterial>,
+    fire_material: Handle<StandardMaterial>,
+    fire_meshes: HashMap<IVec2, Entity>,
+    pub meshes: HashMap<IVec2, Entity>,
+}
+pub fn setup(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let fire_texture = crate::fire_atlas::setup(
+        &mut commands,
+        &assets,
+        &mut images,
+        &mut meshes,
+        &mut materials,
+    );
+    let material = materials.add(StandardMaterial {
+        base_color_texture: Some(assets.load("imported/Textures/Blocks.png")),
+        perceptual_roughness: 1.,
+        reflectance: 0.,
+        cull_mode: None,
+        alpha_mode: AlphaMode::Mask(0.35),
+        ..default()
+    });
+    commands.insert_resource(Landscape {
+        material,
+        fire_material: materials.add(StandardMaterial {
+            base_color_texture: Some(fire_texture),
+            unlit: true,
+            cull_mode: None,
+            alpha_mode: AlphaMode::Mask(0.35),
+            ..default()
+        }),
+        fire_meshes: default(),
+        meshes: default(),
+    });
+}
+pub fn tile(id: u16, face: usize) -> u32 {
+    match id {
+        1 => 17,
+        2 => 2,
+        3 => 1,
+        4 => 176,
+        5 => 16,
+        7 => 18,
+        8 => match face {
+            4 => 0,
+            5 => 2,
+            _ => 3,
+        },
+        9 => {
+            if face >= 4 {
+                21
+            } else {
+                20
+            }
+        }
+        12 => 52,
+        18 => 189,
+        21 => 4,
+        73 => 70,
+        _ => 0,
+    }
+}
+const NORMALS: [IVec3; 6] = [
+    IVec3::Z,
+    IVec3::X,
+    IVec3::NEG_Z,
+    IVec3::NEG_X,
+    IVec3::Y,
+    IVec3::NEG_Y,
+];
+fn occludes(value: u32, face: usize, current: u16) -> bool {
+    if let Some(shape) = crate::shapes::variant(value) {
+        return !shape.transparent_faces[face];
+    }
+    let next = (value & 1023) as u16;
+    if crate::fluids::max_level(next).is_some() {
+        if crate::fluids::same_family(next, current) {
+            return true;
+        }
+        return next == 92 && ((value >> 14) & 16 == 0 || face == 5);
+    }
+    if next == 61 {
+        return face == 5;
+    }
+    next == current
+        || (next != 0
+            && next != 18
+            && !matches!(
+                next,
+                12 | 13
+                    | 14
+                    | 19
+                    | 20
+                    | 24
+                    | 25
+                    | 28
+                    | 99
+                    | 104
+                    | 120
+                    | 174
+                    | 204
+                    | 225
+                    | 256
+                    | 263
+            ))
+}
+const OPPOSITE: [usize; 6] = [2, 3, 0, 1, 5, 4];
+pub(crate) fn standalone_shape(value: u32) -> Option<Mesh> {
+    let shape = crate::shapes::block((value & 1023) as u16)?
+        .variants
+        .first()?;
+    let paint = crate::shapes::paint(value);
+    let positions: Vec<_> = shape
+        .vertices
+        .iter()
+        .map(|v| [v[0] - 0.5, v[1] - 0.5, v[2] - 0.5])
+        .collect();
+    let normals: Vec<_> = shape
+        .vertices
+        .iter()
+        .map(|v| NORMALS[v[5] as usize].as_vec3().to_array())
+        .collect();
+    let uvs: Vec<_> = shape
+        .vertices
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            if paint.is_some() {
+                shape.painted_uv[i]
+            } else {
+                [v[3], v[4]]
+            }
+        })
+        .collect();
+    let mut indices = Vec::new();
+    for tri in shape.indices.chunks_exact(3) {
+        let a = Vec3::from_array(positions[tri[0] as usize]);
+        let b = Vec3::from_array(positions[tri[1] as usize]);
+        let c = Vec3::from_array(positions[tri[2] as usize]);
+        let reverse = (b - a)
+            .cross(c - a)
+            .dot(Vec3::from_array(normals[tri[0] as usize]))
+            < 0.;
+        indices.extend(if reverse {
+            [tri[0], tri[2], tri[1]]
+        } else {
+            [tri[0], tri[1], tri[2]]
+        });
+    }
+    Some(
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_COLOR,
+            vec![paint.unwrap_or([1.; 4]); shape.vertices.len()],
+        )
+        .with_inserted_indices(Indices::U32(indices)),
+    )
+}
+pub(crate) const CORNERS: [[[i32; 3]; 4]; 6] = [
+    [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
+    [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]],
+    [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]],
+    [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]],
+    [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]],
+    [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
+];
+fn chunk_mesh(world: &Terrain, k: IVec2) -> Mesh {
+    let mut pos = Vec::new();
+    let mut normals = Vec::new();
+    let mut uv = Vec::new();
+    let mut colors = Vec::new();
+    let mut indices = Vec::new();
+    for z in 0..16 {
+        for x in 0..16 {
+            let col = world.column(k, x, z);
+            // Borrow the neighboring columns once per shaft; the mesher has a one-chunk halo.
+            let neighbors: [&[u16]; 4] = std::array::from_fn(|i| {
+                let d = NORMALS[i];
+                let p = IVec3::new(k.x * 16 + x + d.x, 0, k.y * 16 + z + d.z);
+                world.column(key(p), p.x & 15, p.z & 15)
+            });
+            for (y, &id) in col.iter().enumerate() {
+                if matches!(id, 0 | 104 | 120) {
+                    continue;
+                }
+                let data = world.chunks[&k].data(x, y as i32, z);
+                let value = u32::from(id) | (data << 14);
+                let fluid_surface = if crate::fluids::max_level(id).is_some() {
+                    let p = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
+                    Some(
+                        crate::fluids::surface_shape(std::array::from_fn(|i| {
+                            world.value(p + IVec3::new((i % 3) as i32 - 1, 0, (i / 3) as i32 - 1))
+                        }))
+                        .expect("fluid shape"),
+                    )
+                } else {
+                    None
+                };
+                if let Some(shape) = crate::shapes::variant(value) {
+                    let offset = pos.len() as u32;
+                    let paint = crate::shapes::paint(value);
+                    let origin = Vec3::new(x as f32, y as f32, z as f32);
+                    for (i, v) in shape.vertices.iter().enumerate() {
+                        pos.push((origin + Vec3::new(v[0], v[1], v[2])).to_array());
+                        normals.push(NORMALS[v[5] as usize].as_vec3().to_array());
+                        uv.push(if paint.is_some() {
+                            shape.painted_uv[i]
+                        } else {
+                            [v[3], v[4]]
+                        });
+                        colors.push(paint.unwrap_or([1.; 4]));
+                    }
+                    for tri in shape.indices.chunks_exact(3) {
+                        let a = shape.vertices[tri[0] as usize];
+                        let b = shape.vertices[tri[1] as usize];
+                        let c = shape.vertices[tri[2] as usize];
+                        let face = a[5] as usize;
+                        let axis = [2, 0, 2, 0, 1, 1][face];
+                        let plane = if matches!(face, 0 | 1 | 4) { 1. } else { 0. };
+                        let boundary = [a, b, c].iter().all(|v| (v[axis] - plane).abs() < 0.00001);
+                        let p = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
+                        if boundary && occludes(world.value(p + NORMALS[face]), OPPOSITE[face], id)
+                        {
+                            continue;
+                        }
+                        let pa = Vec3::new(a[0], a[1], a[2]);
+                        let pb = Vec3::new(b[0], b[1], b[2]);
+                        let pc = Vec3::new(c[0], c[1], c[2]);
+                        let reverse = (pb - pa).cross(pc - pa).dot(NORMALS[face].as_vec3()) < 0.;
+                        indices.extend(if reverse {
+                            [offset + tri[0], offset + tri[2], offset + tri[1]]
+                        } else {
+                            [offset + tri[0], offset + tri[1], offset + tri[2]]
+                        });
+                    }
+                    continue;
+                }
+                let plant = matches!(id, 19 | 20 | 24 | 25 | 28 | 99 | 174 | 204);
+                let water_plant = matches!(id, 232 | 233);
+                for part in 0..if water_plant {
+                    8
+                } else if plant {
+                    2
+                } else {
+                    6
+                } {
+                    let face = if water_plant && part >= 6 {
+                        part - 6
+                    } else {
+                        part
+                    };
+                    let plant = plant || (water_plant && part >= 6);
+                    let fluid_surface = if plant { None } else { fluid_surface.as_ref() };
+                    let next = match face {
+                        4 => *col.get(y + 1).unwrap_or(&0),
+                        5 => {
+                            if y == 0 {
+                                1
+                            } else {
+                                col[y - 1]
+                            }
+                        }
+                        i => neighbors[i][y],
+                    };
+                    let neighbor_value = if crate::shapes::block(next).is_some()
+                        || crate::fluids::max_level(next).is_some()
+                    {
+                        world
+                            .value(IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z) + NORMALS[face])
+                    } else {
+                        u32::from(next)
+                    };
+                    let lowered_top = face == 4
+                        && fluid_surface
+                            .as_ref()
+                            .is_some_and(|s| s.heights.iter().any(|h| *h < 1.));
+                    if !plant && !lowered_top && occludes(neighbor_value, OPPOSITE[face], id) {
+                        continue;
+                    }
+                    let offset = pos.len() as u32;
+                    let slot = match id {
+                        8 if data != 0 && face < 4 => 68,
+                        9 | 10 | 11 | 255 | 262 => {
+                            let cut = match data & 3 {
+                                0 => face >= 4,
+                                1 => face == 0 || face == 2,
+                                _ => face == 1 || face == 3,
+                            };
+                            if cut {
+                                21
+                            } else {
+                                match id {
+                                    9 => 20,
+                                    10 => 117,
+                                    11 | 255 => 116,
+                                    262 => 109,
+                                    _ => unreachable!(),
+                                }
+                            }
+                        }
+                        19 => 85,
+                        174 => 87,
+                        204 => 30,
+                        232 if plant => 104,
+                        233 if plant => 105,
+                        8 => tile(id, face),
+                        _ => {
+                            let base = world.tiles[id as usize] as i32;
+                            if let Some(s) = &fluid_surface {
+                                (base
+                                    + if face == 4 {
+                                        s.texture_offset
+                                    } else if face < 4 {
+                                        16
+                                    } else {
+                                        0
+                                    }) as u32
+                            } else {
+                                base as u32
+                            }
+                        }
+                    };
+                    let tint_id = if fluid_surface.is_some() && crate::fluids::is_water(id) {
+                        18
+                    } else {
+                        id
+                    };
+                    let tint = world.tint_at(
+                        IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z),
+                        tint_id,
+                        face == 4,
+                    );
+                    for (i, vertex) in CORNERS[face].iter().enumerate() {
+                        let [dx, dy, dz] = if plant {
+                            let u = if i == 1 || i == 2 { 1 } else { 0 };
+                            [
+                                u,
+                                if i >= 2 { 1 } else { 0 },
+                                if face == 0 { u } else { 1 - u },
+                            ]
+                        } else {
+                            *vertex
+                        };
+                        let height =
+                            fluid_surface
+                                .as_ref()
+                                .map_or(if id == 61 { 0.125 } else { 1. }, |s| {
+                                    s.heights[match (dx, dz) {
+                                        (0, 0) => 0,
+                                        (1, 0) => 1,
+                                        (1, 1) => 2,
+                                        _ => 3,
+                                    }]
+                                });
+                        pos.push([
+                            (x + dx) as f32,
+                            y as f32 + dy as f32 * height,
+                            (z + dz) as f32,
+                        ]);
+                        normals.push(NORMALS[face].as_vec3().to_array());
+                        let padding = if fluid_surface.is_some() { 0.001 } else { 0.01 };
+                        let u = if i == 0 || i == 3 {
+                            padding
+                        } else {
+                            1. - padding
+                        };
+                        let mut v = if i < 2 { 1. - padding } else { padding };
+                        if fluid_surface.is_some() && face < 4 && dy == 1 {
+                            v += 1. - height;
+                        }
+                        uv.push(crate::fluids::atlas_uv(slot, u, v, fluid_surface.is_some()));
+                        colors.push(tint);
+                    }
+                    if fluid_surface.is_some() && face == 4 {
+                        // Original height11 -> height22 diagonal; the other diagonal
+                        // changes the geometry of a non-planar fluid surface.
+                        indices.extend(crate::fluids::TOP_TRIANGLES.map(|i| offset + i));
+                    } else {
+                        indices.extend([
+                            offset,
+                            offset + 1,
+                            offset + 2,
+                            offset,
+                            offset + 2,
+                            offset + 3,
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
+}
+fn fire_mesh(world: &Terrain, k: IVec2) -> Option<Mesh> {
+    let points = world.chunks[&k].positions_of(104);
+    if points.is_empty() {
+        return None;
+    }
+    let origin = IVec3::new(k.x * 16, 0, k.y * 16);
+    let mut pos = Vec::new();
+    let mut normals = Vec::new();
+    let mut uv = Vec::new();
+    let mut indices = Vec::new();
+    for p in points {
+        let p = p + origin;
+        for face in
+            crate::fire_geometry::geometry(p, world.value(p), u32::from(world.tiles[104]), |q| {
+                world.value(q)
+            })
+        {
+            let offset = pos.len() as u32;
+            for v in face.vertices {
+                pos.push([v[0] - origin.x as f32, v[1], v[2] - origin.z as f32]);
+                normals.push(NORMALS[face.face].as_vec3().to_array());
+                let base = u32::from(world.tiles[104]);
+                uv.push([
+                    v[3] / 32767. * 16. - (base % 16) as f32,
+                    (v[4] / 32767. * 16. - (base / 16) as f32) / 3.,
+                ]);
+            }
+            indices.extend(face.indices.into_iter().map(|i| i + offset));
+        }
+    }
+    Some(
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_indices(Indices::U32(indices)),
+    )
+}
+pub fn stream(
+    mut commands: Commands,
+    player: Single<&Transform, With<Player>>,
+    mut world: ResMut<Terrain>,
+    mut scene: ResMut<Landscape>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let center = key(player.translation.floor().as_ivec3());
+    let radius = 4;
+    scene.meshes.retain(|k, e| {
+        if (*k - center).abs().max_element() <= radius {
+            true
+        } else {
+            commands.entity(*e).despawn();
+            false
+        }
+    });
+    scene.fire_meshes.retain(|k, e| {
+        if (*k - center).abs().max_element() <= radius {
+            true
+        } else {
+            commands.entity(*e).despawn();
+            false
+        }
+    });
+    world
+        .chunks
+        .retain(|k, _| (*k - center).abs().max_element() <= radius + 1);
+    let mut needed = Vec::new();
+    for z in -radius..=radius {
+        for x in -radius..=radius {
+            let k = center + IVec2::new(x, z);
+            if !scene.meshes.contains_key(&k) || world.dirty.contains(&k) {
+                needed.push((x * x + z * z, k));
+            }
+        }
+    }
+    needed.sort_unstable_by_key(|entry| entry.0);
+    for (_, k) in needed.into_iter().take(3) {
+        for d in [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
+            world.ensure(k + d);
+        }
+        if [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y]
+            .iter()
+            .any(|d| !world.chunks.contains_key(&(k + *d)))
+        {
+            continue;
+        }
+        let mesh = Mesh3d(meshes.add(chunk_mesh(&world, k)));
+        if let Some(mesh) = fire_mesh(&world, k) {
+            let mesh = Mesh3d(meshes.add(mesh));
+            if let Some(&entity) = scene.fire_meshes.get(&k) {
+                commands.entity(entity).insert(mesh);
+            } else {
+                let entity = commands
+                    .spawn((
+                        mesh,
+                        MeshMaterial3d(scene.fire_material.clone()),
+                        Transform::from_xyz((k.x * 16) as f32, 0., (k.y * 16) as f32),
+                    ))
+                    .id();
+                scene.fire_meshes.insert(k, entity);
+            }
+        } else if let Some(entity) = scene.fire_meshes.remove(&k) {
+            commands.entity(entity).despawn();
+        }
+        if let Some(&entity) = scene.meshes.get(&k) {
+            commands.entity(entity).insert(mesh);
+        } else {
+            let entity = commands
+                .spawn((
+                    mesh,
+                    MeshMaterial3d(scene.material.clone()),
+                    Transform::from_xyz((k.x * 16) as f32, 0., (k.y * 16) as f32),
+                ))
+                .id();
+            scene.meshes.insert(k, entity);
+        }
+        world.dirty.remove(&k);
+    }
+}

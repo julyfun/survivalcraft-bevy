@@ -1,0 +1,2055 @@
+//! Authoritative fixed-step game state. Used unchanged by local and TCP servers.
+use crate::{
+    body_space::BodySpace,
+    catalog::Catalog,
+    craft::Inventory,
+    fluids::Fluids,
+    locomotion::{Body, BodyId, Control, EYE, HEIGHT, Neighbor, WIDTH},
+    pickables::Pickables,
+    protocol::*,
+    regions::SourceWorld,
+    spread::Spread,
+    terrain::{Terrain, key, solid},
+};
+use bevy::math::{IVec2, IVec3, Quat, Vec2, Vec3, Vec3Swizzles};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fs,
+    path::PathBuf,
+};
+
+#[derive(Clone)]
+pub struct Config {
+    pub seed: u32,
+    pub flat: bool,
+    pub survival: bool,
+    pub save: PathBuf,
+    pub legacy: Option<PathBuf>,
+    pub source: Option<PathBuf>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Actor {
+    pub view: PlayerView,
+    pub token: String,
+    #[serde(default)]
+    pub body: Option<Body>,
+    #[serde(default)]
+    pub grounded: bool,
+    #[serde(skip)]
+    pub input: Input,
+    #[serde(skip)]
+    pub last_input: u64,
+    #[serde(skip)]
+    mining_value: u32,
+    #[serde(default)]
+    step_distance: f32,
+    #[serde(skip)]
+    pub open_bench: Option<[i32; 3]>,
+    #[serde(default)]
+    pub clothing: Option<crate::clothing::State>,
+    #[serde(default)]
+    pub clothing_motion: bool,
+    #[serde(default)]
+    pub vitals: crate::vitals::State,
+    #[serde(default)]
+    pub vital_sounds: Option<(f64, crate::noise::Random)>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Creature {
+    pub view: CreatureView,
+    pub home: [f32; 2],
+    #[serde(default)]
+    pub body: Option<Body>,
+}
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    version: u32,
+    #[serde(default)]
+    physics_version: u32,
+    seed: u32,
+    flat: bool,
+    survival: bool,
+    tick: u64,
+    elapsed: f64,
+    revision: u64,
+    spawn: [f32; 3],
+    players: BTreeMap<PlayerId, Actor>,
+    edits: Vec<([i32; 3], u32)>,
+    creatures: Vec<Creature>,
+    #[serde(default)]
+    local_owner: Option<PlayerId>,
+    #[serde(default)]
+    body_space: BodySpace,
+    #[serde(default)]
+    fluids: Fluids,
+    #[serde(default)]
+    spread: Spread,
+    #[serde(default)]
+    loaded_chunks: Option<Vec<[i32; 2]>>,
+    #[serde(default)]
+    tables: Vec<([i32; 3], crate::crafting_table::Table)>,
+    #[serde(default)]
+    furnaces: Vec<([i32; 3], crate::furnace::SavedFurnace)>,
+    #[serde(default)]
+    pending_explosions: Vec<crate::furnace::ExplosionRequest>,
+    #[serde(default)]
+    pickables: Option<Pickables>,
+    #[serde(default)]
+    blast: Option<crate::blast::Saved>,
+    #[serde(default)]
+    meters: Option<crate::meters::State>,
+    #[serde(default)]
+    calendar: Option<crate::calendar::State>,
+    #[serde(default)]
+    weather: Option<crate::weather::State>,
+}
+pub struct Core {
+    pub weather: crate::weather::State,
+    pub calendar: crate::calendar::State,
+    pub blast: crate::blast::State,
+    pub config: Config,
+    pub world: Terrain,
+    pub catalog: Catalog,
+    pub players: BTreeMap<PlayerId, Actor>,
+    pub connected: BTreeSet<PlayerId>,
+    pub tick: u64,
+    pub elapsed: f64,
+    pub revision: u64,
+    pub spawn: [f32; 3],
+    pub chunk_revisions: HashMap<IVec2, u64>,
+    pub creatures: Vec<Creature>,
+    pub events: Vec<(PlayerId, ServerMessage)>,
+    pub save_requested: bool,
+    pub local_owner: Option<PlayerId>,
+    pub body_space: BodySpace,
+    pub body_contacts: Vec<(BodyId, BodyId)>,
+    pub fluids: Fluids,
+    pub spread: Spread,
+    pub pickables: Pickables,
+    pub tables: BTreeMap<[i32; 3], crate::crafting_table::Table>,
+    pub furnaces: BTreeMap<[i32; 3], crate::furnace::Furnace>,
+    pub pending_explosions: Vec<crate::furnace::ExplosionRequest>,
+    pub(crate) furnace_chunks: BTreeSet<[i32; 2]>,
+    pub meters: Option<crate::meters::State>,
+    pub(crate) meter_chunks: BTreeSet<[i32; 2]>,
+    pub(crate) naked_spawn: bool,
+}
+fn token() -> Result<String, String> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+impl Core {
+    pub fn open(config: Config, catalog: Catalog) -> Result<Self, String> {
+        let mut world = Terrain::new(config.seed, config.flat);
+        if let Some(path) = &config.source {
+            world.source = Some(SourceWorld::open(path).map_err(|e| e.to_string())?);
+        }
+        for (&id, b) in &catalog.blocks {
+            world.tiles[id as usize] = b.tile;
+            world.collidable[id as usize] = b.collidable;
+            world.friction[id as usize] = b.friction;
+            world.no_smooth_rise[id as usize] = b.no_smooth_rise;
+            world.ray_flags[id as usize] = b.ray_flags;
+        }
+        let saved = match fs::read(&config.save) {
+            Ok(b) => Some(serde_json::from_slice::<Stored>(&b).map_err(|e| e.to_string())?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        let pickables = Pickables::new(config.seed);
+        let blast = crate::blast::State::new(config.seed);
+        let mut core = Self {
+            calendar: crate::calendar::State::default(),
+            weather: crate::weather::State::new(config.seed),
+            blast,
+            config,
+            world,
+            catalog,
+            players: BTreeMap::new(),
+            connected: BTreeSet::new(),
+            tick: 0,
+            elapsed: 0.,
+            revision: 0,
+            spawn: [0.; 3],
+            chunk_revisions: HashMap::new(),
+            creatures: Vec::new(),
+            events: Vec::new(),
+            save_requested: false,
+            local_owner: None,
+            body_space: BodySpace::default(),
+            body_contacts: Vec::new(),
+            fluids: Fluids::default(),
+            spread: Spread::default(),
+            pickables,
+            tables: BTreeMap::new(),
+            furnaces: BTreeMap::new(),
+            pending_explosions: Vec::new(),
+            furnace_chunks: BTreeSet::new(),
+            meters: Some(crate::meters::State::default()),
+            meter_chunks: BTreeSet::new(),
+            naked_spawn: false,
+        };
+        if let Some(saved) = saved {
+            if saved.version != 2
+                || saved.physics_version > 1
+                || (saved.seed, saved.flat, saved.survival)
+                    != (core.config.seed, core.config.flat, core.config.survival)
+                || !saved.elapsed.is_finite()
+                || !Vec3::from_array(saved.spawn).is_finite()
+            {
+                return Err("Server save settings/version mismatch".into());
+            }
+            core.spawn = saved.spawn;
+            if saved.physics_version == 0 {
+                core.spawn[1] += EYE - 1.62;
+            }
+            core.tick = saved.tick;
+            core.elapsed = saved.elapsed;
+            core.calendar = saved.calendar.unwrap_or_default();
+            if !core.calendar.valid() {
+                return Err("Invalid saved calendar".into());
+            }
+            core.calendar.reload();
+            core.weather = saved
+                .weather
+                .unwrap_or_else(|| crate::weather::State::new(core.config.seed));
+            if !core.weather.valid() {
+                return Err("Invalid saved weather".into());
+            }
+            core.weather.reload();
+            core.revision = saved.revision;
+            core.players = saved.players;
+            core.local_owner = saved.local_owner;
+            core.creatures = saved.creatures;
+            core.body_space = saved.body_space;
+            core.fluids = saved.fluids;
+            core.spread = saved.spread;
+            if let Some(blast) = saved.blast {
+                core.blast = crate::blast::State::load(blast)?;
+            }
+            core.pickables = saved
+                .pickables
+                .unwrap_or_else(|| Pickables::new(core.config.seed));
+            if !core.pickables.valid() {
+                return Err("Invalid saved pickables".into());
+            }
+            if !core.spread.valid() {
+                return Err("Invalid saved liquid updates".into());
+            }
+            if !core.fluids.valid() {
+                return Err("Invalid saved fluid flow".into());
+            }
+            if !core.body_space.valid() {
+                return Err("Invalid saved body areas".into());
+            }
+            let mut creature_ids = BTreeSet::new();
+            for a in &core.creatures {
+                if !creature_ids.insert(a.view.id)
+                    || !Vec3::from_array(a.view.position).is_finite()
+                    || !Vec2::from_array(a.home).is_finite()
+                    || a.body.as_ref().is_some_and(|b| !b.valid())
+                {
+                    return Err("Invalid saved creature body".into());
+                }
+            }
+            for actor in core.players.values_mut() {
+                if actor.clothing.is_none() {
+                    let mut state = crate::clothing::State::new(actor.view.id as u32);
+                    if let Some(random) = core.blast.clothing_random.get(&actor.view.id) {
+                        state.random = random.clone();
+                    }
+                    actor.clothing = Some(state);
+                }
+                let clothing = actor.clothing.as_ref().unwrap();
+                if !clothing.valid() {
+                    return Err("Invalid saved clothing".into());
+                }
+                actor.view.clothes = clothing.into();
+                if !actor.vitals.valid() {
+                    return Err("Invalid saved body temperature/wetness".into());
+                }
+                actor.view.vitals = (&actor.vitals).into();
+                if core.config.survival && actor.view.inventory.creative {
+                    return Err("Creative inventory in survival save".into());
+                }
+                if !Vec3::from_array(actor.view.position).is_finite()
+                    || !actor.view.crouch.is_finite()
+                    || !(0. ..=1.).contains(&actor.view.crouch)
+                    || actor.view.selected >= 10
+                    || !actor.view.inventory.valid()
+                    || actor.token.len() != 64
+                    || !actor.view.level.is_finite()
+                    || actor.view.level < 1.
+                {
+                    return Err("Invalid saved player".into());
+                }
+                if !core.config.survival {
+                    actor.view.inventory.enable_creative();
+                }
+                if saved.physics_version == 0 {
+                    actor.view.position[1] += EYE - 1.62;
+                    actor.body = None;
+                }
+                if actor.body.as_ref().is_some_and(|b| !b.valid()) {
+                    return Err("Invalid saved body".into());
+                }
+                for extra in std::mem::take(&mut actor.view.inventory.overflow) {
+                    let position = Vec3::from_array(actor.view.position) - Vec3::Y * (EYE - 0.5);
+                    core.pickables.add(
+                        extra.value,
+                        extra.count,
+                        position.to_array(),
+                        None,
+                        None,
+                        core.elapsed,
+                    );
+                }
+                if !actor.view.personal_crafting.valid() || actor.view.personal_crafting.size != 2 {
+                    return Err("Invalid personal crafting slots".into());
+                }
+                actor
+                    .view
+                    .personal_crafting
+                    .refresh(&core.catalog, actor.view.personal_crafting.level);
+                actor.input = Input::default();
+                actor.view.mining = None;
+            }
+            for (p, v) in saved.edits {
+                let p = IVec3::from_array(p);
+                if !(0..256).contains(&p.y)
+                    || p.x.abs() > 1_000_000
+                    || p.z.abs() > 1_000_000
+                    || v & 0x3c00 != 0
+                {
+                    return Err("Invalid saved edit".into());
+                }
+                core.world.edits.entry(key(p)).or_default().insert(p, v);
+                core.chunk_revisions.insert(key(p), core.revision);
+            }
+            for (position, mut table) in saved.tables {
+                if !table.valid()
+                    || table.size != 3
+                    || !(1..255).contains(&position[1])
+                    || core.tables.contains_key(&position)
+                {
+                    return Err("Invalid saved workbench".into());
+                }
+                core.world.ensure(key(IVec3::from_array(position)));
+                if core.world.get(IVec3::from_array(position)) != 27 {
+                    return Err("Workbench block missing".into());
+                }
+                table.refresh(&core.catalog, table.level);
+                core.tables.insert(position, table);
+            }
+            for (position, saved_furnace) in saved.furnaces {
+                let furnace = crate::furnace::Furnace::load(saved_furnace);
+                if !furnace.valid()
+                    || furnace.size != 2
+                    || !(0..256).contains(&position[1])
+                    || position[0].unsigned_abs() > 1_000_000
+                    || position[2].unsigned_abs() > 1_000_000
+                    || core.furnaces.contains_key(&position)
+                {
+                    return Err("Invalid saved furnace".into());
+                }
+                core.world.ensure(key(IVec3::from_array(position)));
+                if !matches!(core.world.get(IVec3::from_array(position)), 64 | 65) {
+                    return Err("Furnace block missing".into());
+                }
+                core.furnaces.insert(position, furnace);
+            }
+            for request in saved.pending_explosions {
+                if !(0..256).contains(&request.cell[1])
+                    || request.cell[0].unsigned_abs() > 1_000_000
+                    || request.cell[2].unsigned_abs() > 1_000_000
+                    || !request.pressure.is_finite()
+                    || request.pressure <= 0.
+                {
+                    return Err("Invalid saved explosion request".into());
+                }
+                core.pending_explosions.push(request);
+            }
+            if let Some(meters) = saved.meters {
+                if !meters.valid() {
+                    return Err("Invalid saved thermometer state".into());
+                }
+                core.meters = Some(meters);
+            }
+            // Notifications read terrain before locomotion can request nearby chunks.
+            // A saved in-progress propagation must see the same loaded boundaries.
+            if (core.spread.has_work()
+                || !core.pickables.items.is_empty()
+                || core.blast.has_work()
+                || core
+                    .meters
+                    .as_ref()
+                    .is_some_and(crate::meters::State::has_work))
+                && let Some(chunks) = saved.loaded_chunks
+            {
+                for [x, z] in chunks {
+                    if x.abs() > 62500 || z.abs() > 62500 {
+                        return Err("Invalid saved loaded chunk".into());
+                    }
+                    core.world.ensure(IVec2::new(x, z));
+                }
+            }
+        } else {
+            core.spawn = core.world.spawn().to_array();
+            core.migrate_legacy()?;
+            core.create_creatures();
+        }
+        core.world.set_environment(core.calendar.view(core.elapsed));
+        core.world.weather = core.weather.view();
+        Ok(core)
+    }
+    fn new_actor(&self, id: PlayerId, name: String) -> Result<Actor, String> {
+        let clothing = if !self.naked_spawn && self.catalog.blocks.contains_key(&203) {
+            crate::clothing::State::starter(id as u32)
+        } else {
+            crate::clothing::State::new(id as u32)
+        };
+        Ok(Actor {
+            view: PlayerView {
+                id,
+                name,
+                position: self.spawn,
+                yaw: -1.8,
+                pitch: -0.12,
+                flying: false,
+                crouch: 0.,
+                health: 1.,
+                food: 0.9,
+                level: 1.,
+                air: 1.,
+                selected: 0,
+                inventory: if self.config.survival {
+                    Inventory::default()
+                } else {
+                    Inventory::creative()
+                },
+                personal_crafting: crate::crafting_table::Table::new(
+                    2,
+                    id,
+                    self.config.seed ^ id as u32,
+                ),
+                mining: None,
+                clothes: (&clothing).into(),
+                vitals: Default::default(),
+                acknowledged: 0,
+            },
+            token: token()?,
+            body: None,
+            grounded: false,
+            input: Input::default(),
+            last_input: self.tick,
+            mining_value: 0,
+            step_distance: 0.,
+            open_bench: None,
+            clothing: Some(clothing),
+            clothing_motion: false,
+            vitals: Default::default(),
+            vital_sounds: None,
+        })
+    }
+    fn migrate_legacy(&mut self) -> Result<(), String> {
+        let Some(path) = &self.config.legacy else {
+            return Ok(());
+        };
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let s: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if s["version"] != 1 {
+            return Err("Unsupported legacy save".into());
+        }
+        let mut actor = self.new_actor(1, "Player".into())?;
+        actor.view.position =
+            serde_json::from_value(s["position"].clone()).map_err(|e| e.to_string())?;
+        if !Vec3::from_array(actor.view.position).is_finite() {
+            return Err("Invalid legacy position".into());
+        }
+        actor.view.position[1] += EYE - 1.62;
+        actor.view.yaw = s["yaw"].as_f64().unwrap_or(-1.8) as f32;
+        actor.view.pitch = s["pitch"].as_f64().unwrap_or(-0.12) as f32;
+        actor.view.selected = s["selected"].as_u64().unwrap_or(0).min(8) as u8;
+        actor.view.inventory = serde_json::from_value(s["inventory"].clone()).unwrap_or_default();
+        if !self.config.survival {
+            actor.view.inventory.enable_creative();
+        }
+        actor.view.health = s["health"].as_f64().unwrap_or(1.) as f32;
+        actor.view.food = s["food"].as_f64().unwrap_or(0.9) as f32;
+        self.elapsed = s["elapsed"].as_f64().unwrap_or(0.);
+        for extra in std::mem::take(&mut actor.view.inventory.overflow) {
+            let position = Vec3::from_array(actor.view.position) - Vec3::Y * (EYE - 0.5);
+            self.pickables.add(
+                extra.value,
+                extra.count,
+                position.to_array(),
+                None,
+                None,
+                self.elapsed,
+            );
+        }
+        self.players.insert(1, actor);
+        self.local_owner = Some(1);
+        let edits: Vec<([i32; 3], u32)> =
+            serde_json::from_value(s["edits"].clone()).map_err(|e| e.to_string())?;
+        for (p, v) in edits {
+            self.edit(IVec3::from_array(p), v);
+        }
+        // The original v1 file remains untouched; v2 has a separate filename.
+        Ok(())
+    }
+    fn free_spawn(&mut self) -> [f32; 3] {
+        let origin = Vec3::from_array(self.spawn);
+        for (dx, dz) in [
+            (0, 0),
+            (2, 0),
+            (-2, 0),
+            (0, 2),
+            (0, -2),
+            (2, 2),
+            (-2, -2),
+            (4, 0),
+            (0, 4),
+            (4, 4),
+            (-4, 0),
+            (0, -4),
+            (-4, -4),
+            (6, 0),
+            (0, 6),
+            (6, 6),
+        ] {
+            let x = origin.x + dx as f32;
+            let z = origin.z + dz as f32;
+            if self.connected.iter().any(|id| {
+                let p = Vec3::from_array(self.players[id].view.position);
+                (p.x - x).abs() < 0.9 && (p.z - z).abs() < 0.9
+            }) {
+                continue;
+            }
+            let foot = (origin.y - EYE).floor() as i32;
+            self.world
+                .ensure(key(Vec3::new(x, 0., z).floor().as_ivec3()));
+            for y in ((foot - 4).max(1)..=(foot + 4).min(252)).rev() {
+                let p = IVec3::new(x.floor() as i32, y, z.floor() as i32);
+                let id = self.world.get(p);
+                if id != 0 && id != 18 && self.world.collidable[id as usize] {
+                    let eye = Vec3::new(x, y as f32 + 1. + EYE + 0.01, z);
+                    if !blocked(eye, &self.world) {
+                        return eye.to_array();
+                    }
+                }
+            }
+        }
+        self.spawn
+    }
+    pub fn join(
+        &mut self,
+        name: String,
+        resume: Option<&str>,
+    ) -> Result<(PlayerId, String), String> {
+        if self.connected.len() >= 16 || (resume.is_none() && self.players.len() >= 1024) {
+            return Err("Server is full".into());
+        }
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 32 || name.chars().any(char::is_control) {
+            return Err("Invalid player name".into());
+        }
+        let id = if let Some(resume) = resume {
+            self.players
+                .iter()
+                .find_map(|(&id, a)| (a.token == resume).then_some(id))
+                .ok_or("Invalid resume credential")?
+        } else {
+            let id = self.players.keys().next_back().copied().unwrap_or(0) + 1;
+            let mut actor = self.new_actor(id, name.to_owned())?;
+            actor.view.position = self.free_spawn();
+            self.players.insert(id, actor);
+            id
+        };
+        if !self.connected.insert(id) {
+            return Err("Player is already connected".into());
+        }
+        let a = self.players.get_mut(&id).unwrap();
+        a.input = Input::default();
+        a.last_input = self.tick;
+        self.save_requested = true;
+        Ok((id, a.token.clone()))
+    }
+    pub fn disconnect(&mut self, id: PlayerId) {
+        self.connected.remove(&id);
+        self.body_space.remove(BodyId::Player(id));
+        if let Some(a) = self.players.get_mut(&id) {
+            a.input = Input::default();
+            a.view.mining = None;
+        }
+        self.save_requested = true;
+    }
+    pub fn command(
+        &mut self,
+        id: PlayerId,
+        sequence: u64,
+        tick: u64,
+        intent: Intent,
+    ) -> Result<(), String> {
+        if !self.connected.contains(&id) {
+            return Err("Disconnected player".into());
+        }
+        let a = self.players.get_mut(&id).ok_or("Unknown player")?;
+        if sequence != a.view.acknowledged + 1 {
+            return Err("Duplicate or out-of-order sequence".into());
+        }
+        a.view.acknowledged = sequence;
+        if tick > self.tick + 120 || tick.saturating_add(120) < self.tick {
+            return Err("Stale or future tick".into());
+        }
+        if let Intent::ContainerMove {
+            bench,
+            from,
+            to,
+            source,
+            target,
+            single,
+            split,
+        } = intent
+        {
+            return self.container_move(id, bench, from, to, source, target, single, split);
+        }
+        match intent {
+            Intent::ClothingMove {
+                from,
+                to,
+                source,
+                target,
+                single,
+                split,
+            } => {
+                if a.open_bench.is_some() {
+                    return Err("Close the container before changing clothes".into());
+                }
+                let state = a.clothing.as_mut().expect("clothing initialized");
+                if !crate::clothing_server::transfer(
+                    state,
+                    &mut a.view.inventory,
+                    from as usize,
+                    to as usize,
+                    source,
+                    target,
+                    single,
+                    split,
+                ) {
+                    return Err("Clothing slots changed or layering is invalid".into());
+                }
+                a.view.clothes = (&*state).into();
+                self.save_requested = true;
+            }
+            Intent::CreativePage { category, page } => {
+                if self.config.survival || a.open_bench.is_some() {
+                    return Err("Creative inventory is unavailable".into());
+                }
+                let category =
+                    (category as usize).min(crate::creative::catalog().categories.len() - 1);
+                let page = if category != a.view.inventory.category {
+                    0
+                } else {
+                    (page as usize).min(crate::creative::pages(category).saturating_sub(1))
+                };
+                a.view.inventory.category = category;
+                a.view.inventory.page = page;
+                self.save_requested = true;
+            }
+            Intent::CreativeMove {
+                from,
+                to,
+                source,
+                target,
+                single,
+                split,
+            } => {
+                let inv = &mut a.view.inventory;
+                if self.config.survival || !inv.creative || a.open_bench.is_some() {
+                    return Err("Creative inventory is unavailable".into());
+                }
+                let (from, to) = (from as usize, to as usize);
+                if from == to
+                    || from >= inv.slots_count()
+                    || to >= inv.slots_count()
+                    || source.count == 0
+                    || inv.slot(from) != source
+                    || inv.slot(to) != target
+                {
+                    return Err("Creative inventory slots changed".into());
+                }
+                let moved = if split {
+                    inv.move_items(from, to, if single { 1 } else { u32::MAX })
+                } else {
+                    inv.drag(from, to, single)
+                };
+                if !moved {
+                    return Err("Cannot move creative item".into());
+                }
+                self.save_requested = true;
+            }
+            Intent::Input(mut input) => {
+                if input.axes.iter().any(|v| !v.is_finite() || v.abs() > 1.)
+                    || !input.yaw.is_finite()
+                    || !input.pitch.is_finite()
+                    || input.selected >= 10
+                {
+                    return Err("Invalid input".into());
+                }
+                if input.toggle_flight && self.config.survival {
+                    return Err("Flight is not allowed in survival".into());
+                }
+                input.yaw = input.yaw.rem_euclid(std::f32::consts::TAU);
+                input.pitch = input.pitch.clamp(-1.553, 1.553);
+                // Keep rising edges if multiple inputs arrive before the same simulation tick.
+                input.jump |= a.input.jump;
+                input.use_item |= a.input.use_item;
+                input.toggle_flight |= a.input.toggle_flight;
+                input.toggle_crouch |= a.input.toggle_crouch;
+                a.input = input;
+                a.last_input = self.tick;
+            }
+            Intent::Equip { slot, item } => {
+                if slot >= 10 || !a.view.inventory.counts().contains_key(&item) {
+                    return Err("Item is not owned".into());
+                }
+                if !a.view.inventory.equip(slot as usize, item) {
+                    return Err("Cannot equip item".into());
+                }
+            }
+            Intent::InventoryMove {
+                from,
+                to,
+                source,
+                target,
+                single,
+                split,
+            } => {
+                let from = from as usize;
+                let to = to as usize;
+                if from >= crate::inventory::SLOTS
+                    || to >= crate::inventory::SLOTS
+                    || from == to
+                    || a.view.inventory.slot(from) != source
+                    || a.view.inventory.slot(to) != target
+                {
+                    return Err("Inventory changed; refresh slots".into());
+                }
+                let moved = if split {
+                    a.view.inventory.move_items(from, to, 1)
+                } else {
+                    a.view.inventory.drag(from, to, single)
+                };
+                if !moved {
+                    return Err("Cannot move inventory items".into());
+                }
+                self.save_requested = true;
+            }
+            Intent::Drop { slot, expected } => {
+                let slot = slot as usize;
+                if slot >= crate::inventory::HOT_SLOTS
+                    || slot != a.input.selected as usize
+                    || expected.count == 0
+                    || a.view.inventory.slot(slot) != expected
+                {
+                    return Err("Active inventory slot changed".into());
+                }
+                let (feet, height) = a.body.as_ref().map_or(
+                    (Vec3::from_array(a.view.position) - Vec3::Y * EYE, HEIGHT),
+                    |b| (Vec3::from_array(b.position), b.height()),
+                );
+                let forward = Quat::from_rotation_y(a.view.yaw) * Vec3::NEG_Z;
+                let position = feet + Vec3::Y * (height * 0.66) + forward * 0.25;
+                let velocity =
+                    Quat::from_euler(bevy::math::EulerRot::YXZ, a.view.yaw, a.view.pitch, 0.)
+                        * Vec3::NEG_Z
+                        * 8.;
+                let count = a.view.inventory.remove_slot(slot, expected.count);
+                self.pickables.add(
+                    expected.value,
+                    count,
+                    position.to_array(),
+                    Some(velocity.to_array()),
+                    None,
+                    self.elapsed,
+                );
+                self.save_requested = true;
+            }
+            Intent::ContainerMove { .. } => unreachable!(),
+            Intent::CloseCrafting => a.open_bench = None,
+            Intent::Save => self.save_requested = true,
+        }
+        Ok(())
+    }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the observed-slot intent envelope"
+    )]
+    fn container_move(
+        &mut self,
+        id: PlayerId,
+        bench: Option<BenchTarget>,
+        from: u8,
+        to: u8,
+        source: crate::inventory::Slot,
+        target: crate::inventory::Slot,
+        single: bool,
+        split: bool,
+    ) -> Result<(), String> {
+        let actor = self.players.get(&id).ok_or("Unknown player")?;
+        let level = if let Some(ref bench) = bench {
+            let p = IVec3::from_array(bench.cell);
+            let eye = Vec3::from_array(actor.view.position);
+            let forward = Quat::from_euler(
+                bevy::math::EulerRot::YXZ,
+                actor.view.yaw,
+                actor.view.pitch,
+                0.,
+            ) * Vec3::NEG_Z;
+            let visible = crate::raycast::cast(
+                &self.world,
+                eye,
+                forward,
+                crate::raycast::Mode::Interaction,
+                crate::raycast::reach(self.config.survival),
+            )
+            .is_some_and(|hit| hit.cell == p);
+            if !visible
+                || actor.open_bench != Some(bench.cell)
+                || Vec3::from_array(actor.view.position).distance(p.as_vec3() + Vec3::splat(0.5))
+                    > 6.
+                || !(self.world.get(p) == 27
+                    && self
+                        .tables
+                        .get(&bench.cell)
+                        .is_some_and(|t| t.identity == bench.identity)
+                    || matches!(self.world.get(p), 64 | 65)
+                        && self
+                            .furnaces
+                            .get(&bench.cell)
+                            .is_some_and(|t| t.identity == bench.identity))
+            {
+                return Err("Container closed, removed or out of reach".into());
+            }
+            self.interacting_level(bench.cell)
+        } else {
+            actor.view.level
+        };
+        let a = self.players.get_mut(&id).unwrap();
+        let table: &mut dyn crate::crafting_table::Container = if let Some(ref bench) = bench {
+            if let Some(furnace) = self.furnaces.get_mut(&bench.cell) {
+                furnace
+            } else {
+                self.tables.get_mut(&bench.cell).unwrap()
+            }
+        } else {
+            &mut a.view.personal_crafting
+        };
+        let mut stores = crate::crafting_table::Stores {
+            bag: &mut a.view.inventory,
+            table,
+            catalog: &self.catalog,
+            level,
+        };
+        if from == to
+            || !stores.valid(from as usize)
+            || !stores.valid(to as usize)
+            || stores.slot(from as usize) != source
+            || stores.slot(to as usize) != target
+        {
+            return Err("Crafting slots changed; refresh the container".into());
+        }
+        if !stores.transfer(from as usize, to as usize, single, split) {
+            return Err("Cannot move container items".into());
+        }
+        if bench.is_none() {
+            a.open_bench = None;
+        }
+        self.save_requested = true;
+        Ok(())
+    }
+    fn interacting_level(&self, cell: [i32; 3]) -> f32 {
+        let point = IVec3::from_array(cell).as_vec3();
+        self.connected
+            .iter()
+            .filter_map(|id| self.players.get(id))
+            .min_by(|a, b| {
+                let feet = |a: &Actor| {
+                    a.body
+                        .as_ref()
+                        .map_or(Vec3::from_array(a.view.position) - Vec3::Y * EYE, |b| {
+                            Vec3::from_array(b.position)
+                        })
+                };
+                feet(a)
+                    .distance_squared(point)
+                    .total_cmp(&feet(b).distance_squared(point))
+            })
+            .map_or(1., |a| a.view.level)
+    }
+    fn discover_furnaces(&mut self) {
+        let keys: Vec<_> = self
+            .world
+            .chunks
+            .keys()
+            .copied()
+            .filter(|k| !self.furnace_chunks.contains(&k.to_array()))
+            .collect();
+        for k in keys {
+            for p in self.world.furnace_cells(k) {
+                self.add_furnace(p);
+            }
+            self.furnace_chunks.insert(k.to_array());
+        }
+    }
+    fn add_furnace(&mut self, p: IVec3) {
+        self.furnaces.entry(p.to_array()).or_insert_with(|| {
+            crate::furnace::Furnace::new(
+                2,
+                self.revision,
+                self.config.seed ^ (p.x as u32).wrapping_mul(397) ^ p.z as u32,
+            )
+        });
+    }
+    fn update_furnaces(&mut self) {
+        let cells: Vec<_> = self.furnaces.keys().copied().collect();
+        for cell in cells {
+            let level = self.interacting_level(cell);
+            let furnace = self.furnaces.get_mut(&cell).unwrap();
+            let before = furnace.slots.clone();
+            let previous_heat = furnace.heat;
+            let explosion = furnace.tick(&self.catalog, level, DT);
+            if before != furnace.slots || previous_heat != furnace.heat {
+                self.save_requested = true;
+            }
+            if let Some(fuel) = explosion {
+                self.pending_explosions
+                    .push(crate::furnace::ExplosionRequest {
+                        cell,
+                        pressure: fuel.pressure,
+                        incendiary: fuel.incendiary,
+                    });
+            }
+            let p = IVec3::from_array(cell);
+            let value = (self.world.value(p) & !1023) | if furnace.heat > 0. { 65 } else { 64 };
+            // Both contents share one entity, including during these terrain notifications.
+            if self.world.chunks.contains_key(&key(p)) {
+                self.spread.change(&mut self.world, p, value);
+            }
+        }
+    }
+    pub fn step(&mut self) {
+        self.tick += 1;
+        self.body_contacts.clear();
+        self.update_vital_notices();
+        let active = self.connected.iter().any(|id| {
+            self.players[id].input.active && self.tick - self.players[id].last_input <= 15
+        });
+        if !active {
+            return;
+        }
+        self.elapsed += f64::from(DT);
+        self.calendar.advance(DT);
+        let environment = self.calendar.view(self.elapsed);
+        self.weather.update(self.elapsed, DT, environment.season);
+        self.world.weather = self.weather.view();
+        self.world.set_environment(environment);
+        for &id in &self.connected {
+            let center = key(Vec3::from_array(self.players[&id].view.position)
+                .floor()
+                .as_ivec3());
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    self.world.ensure(center + IVec2::new(dx, dz));
+                }
+            }
+        }
+        self.discover_furnaces();
+        self.update_furnaces();
+        self.update_blasts();
+        self.update_fire();
+        self.update_campfires();
+        self.update_on_fire();
+        self.spread
+            .update(&mut self.world, &self.catalog, self.elapsed, DT);
+        let modified = self.flush_spread_writes();
+        for p in modified {
+            self.update_shapes(p);
+        }
+        self.update_meters();
+        self.update_vitals();
+        self.update_clothing();
+        let mut campfire = self
+            .blast
+            .campfire
+            .take()
+            .expect("campfire initialized before pickables");
+        let mut campfire_requests = Vec::new();
+        let mut campfire_effects = Vec::new();
+        {
+            let mut collectors: Vec<_> = self
+                .players
+                .iter_mut()
+                .filter(|(id, _)| self.connected.contains(id))
+                .map(|(&id, a)| {
+                    let position = a.body.as_ref().map_or_else(
+                        || Vec3::from_array(a.view.position) - Vec3::Y * EYE,
+                        |b| Vec3::from_array(b.position),
+                    );
+                    let velocity = a
+                        .body
+                        .as_ref()
+                        .map_or(Vec3::ZERO, |b| Vec3::from_array(b.velocity));
+                    crate::pickables::Collector {
+                        id,
+                        position,
+                        velocity,
+                        alive: a.view.health > 0.,
+                        inventory: &mut a.view.inventory,
+                        level: &mut a.view.level,
+                    }
+                })
+                .collect();
+            self.pickables.update_with(
+                &mut self.world,
+                &mut self.fluids,
+                &mut collectors,
+                self.elapsed,
+                DT,
+                |world, hit, item| {
+                    if world.get(hit.cell) == 209 && !item.removed {
+                        item.removed = campfire.fuel(
+                            &mut crate::campfire::PickableWorld {
+                                terrain: world,
+                                spread: &mut self.spread,
+                                catalog: &self.catalog,
+                                requests: &mut campfire_requests,
+                                effects: &mut campfire_effects,
+                            },
+                            hit.cell,
+                            item.value,
+                            item.count as i32,
+                        );
+                    }
+                },
+            );
+        }
+        self.blast.campfire = Some(campfire);
+        for request in campfire_requests {
+            self.queue_explosion(request);
+        }
+        for effect in campfire_effects {
+            self.emit_blast(effect);
+        }
+        for p in self.flush_spread_writes() {
+            self.update_shapes(p);
+        }
+        for effect in std::mem::take(&mut self.pickables.effects) {
+            if let Some(id) = effect.player {
+                self.events
+                    .push((id, ServerMessage::Effect(effect.kind.into())));
+            } else {
+                for &id in &self.connected {
+                    if Vec3::from_array(self.players[&id].view.position)
+                        .distance_squared(Vec3::from_array(effect.position))
+                        < 36.
+                    {
+                        self.events
+                            .push((id, ServerMessage::Effect(effect.kind.into())));
+                    }
+                }
+            }
+        }
+        let ids: Vec<_> = self.connected.iter().copied().collect();
+        let mut controls = BTreeMap::new();
+        // Original phase order: all locomotion (1), then all body integration (2).
+        for &id in &ids {
+            let mut a = self.players.remove(&id).unwrap();
+            if self.tick - a.last_input > 15 || !a.input.active {
+                a.input = Input {
+                    yaw: a.view.yaw,
+                    pitch: a.view.pitch,
+                    selected: a.view.selected,
+                    ..Default::default()
+                };
+                a.view.mining = None;
+            }
+            controls.insert(id, self.prepare_actor(&mut a));
+            self.players.insert(id, a);
+        }
+        let creature_controls = self.prepare_creatures();
+        let alive: BTreeSet<_> = ids
+            .iter()
+            .map(|id| BodyId::Player(*id))
+            .chain(self.creatures.iter().map(|a| BodyId::Creature(a.view.id)))
+            .collect();
+        self.body_space.retain(|id| alive.contains(&id));
+        for id in alive {
+            if let Some(body) = self.body(id) {
+                let position = Vec3::from_array(body.position);
+                self.body_space.update(id, position);
+            }
+        }
+        // Stable player IDs, then creature IDs, replace the original hash-code tie order.
+        for &id in &ids {
+            let mut a = self.players.remove(&id).unwrap();
+            self.move_actor(&mut a, &controls[&id]);
+            self.players.insert(id, a);
+        }
+        self.move_creatures(&creature_controls);
+        for id in ids {
+            let mut a = self.players.remove(&id).unwrap();
+            if a.input.active {
+                self.interact(&mut a);
+            }
+            a.input.jump = false;
+            a.input.use_item = false;
+            a.input.toggle_flight = false;
+            a.input.toggle_crouch = false;
+            if !self.config.survival {
+                a.input.dig = false;
+            }
+            self.players.insert(id, a);
+        }
+        self.queue_pending_blasts();
+        self.blast_modified();
+        self.fire_modified();
+        self.campfires_modified();
+        self.meters_modified();
+        // Keep only terrain near connected players; immutable generation can be rerun.
+        if self.tick.is_multiple_of(300) {
+            let centers: Vec<_> = self
+                .connected
+                .iter()
+                .map(|id| {
+                    key(Vec3::from_array(self.players[id].view.position)
+                        .floor()
+                        .as_ivec3())
+                })
+                .collect();
+            let retained = self
+                .world
+                .chunks
+                .keys()
+                .filter(|k| {
+                    centers
+                        .iter()
+                        .any(|c| (**k - *c).abs().max_element() <= VIEW_RADIUS + 1)
+                })
+                .map(|k| k.to_array())
+                .collect();
+            self.discard_campfires(&retained);
+            self.discard_meters(&retained);
+            self.world
+                .chunks
+                .retain(|k, _| retained.contains(&k.to_array()));
+            self.sync_fire_chunks();
+        }
+    }
+    fn held(&self, a: &Actor) -> Option<u32> {
+        a.view.inventory.item(a.view.selected as usize)
+    }
+    fn prepare_actor(&mut self, a: &mut Actor) -> Control {
+        let pos = Vec3::from_array(a.view.position);
+        let input = &a.input;
+        a.view.yaw = input.yaw;
+        a.view.pitch = input.pitch;
+        a.view.selected = input.selected;
+        if input.toggle_flight && !self.config.survival {
+            a.view.flying = !a.view.flying;
+        }
+        let center = key(pos.floor().as_ivec3());
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                self.world.ensure(center + IVec2::new(dx, dz));
+            }
+        }
+        let mut body = a.body.take().unwrap_or_else(|| Body::from_eye(pos));
+        body.profile = self
+            .catalog
+            .bodies
+            .get("Player")
+            .copied()
+            .unwrap_or_default();
+        let clothing = a.clothing.as_ref().expect("clothing initialized");
+        body.profile.density = clothing.density;
+        body.profile.walk *= clothing.movement_factor();
+        if input.toggle_flight && a.view.flying {
+            body.target_crouch = 0.;
+        }
+        let control = Control {
+            axes: input.axes,
+            yaw: input.yaw,
+            pitch: input.pitch,
+            jump: input.jump,
+            flying: a.view.flying,
+            toggle_crouch: input.toggle_crouch && !input.toggle_flight,
+            walk_order: true,
+            fluid_phase: (a.view.id % 1000) as f64,
+        };
+        body.drive(&self.world, &control, DT);
+        a.clothing_motion = input.axes[0] != 0. || input.axes[2] != 0. || input.jump;
+        a.body = Some(body);
+        control
+    }
+    fn move_actor(&mut self, a: &mut Actor, control: &Control) {
+        let input = &a.input;
+        let local = Vec3::new(input.axes[0], 0., input.axes[2]).clamp_length_max(1.);
+        let mut body = a.body.take().expect("prepared player body");
+        let initial = Vec3::from_array(body.position);
+        let id = BodyId::Player(a.view.id);
+        let mut neighbors = self.neighbors(id, initial);
+        let result = body.integrate(
+            &self.world,
+            control,
+            DT,
+            &mut neighbors,
+            &mut self.fluids,
+            self.elapsed,
+        );
+        self.apply_neighbors(neighbors);
+        self.apply_body_result(id, &result);
+        let mut pos;
+        pos = body.eye_with_yaw(input.yaw);
+        a.view.crouch = body.crouch;
+        if body.target_crouch > 0. {
+            a.view.flying = false;
+        }
+        if result.crushed_sound {
+            self.events
+                .push((a.view.id, ServerMessage::Effect("crushed".into())));
+        }
+        if self.config.survival
+            && body.crushed > 0.2
+            && self.elapsed.floor() > (self.elapsed - f64::from(DT)).floor()
+        {
+            a.view.health = (a.view.health - 0.2).max(0.);
+        }
+        a.grounded = body.standing.is_some();
+        if self.config.survival && result.landing_speed > 7.5 && body.immersion_factor <= 0. {
+            a.view.health = (a.view.health - (result.landing_speed - 7.5).powi(2) / 15.).max(0.);
+        }
+        let feet = Vec3::from_array(body.position);
+        let floor = (body.standing.unwrap_or(0) & 1023) as u16;
+        a.body = Some(body);
+        if a.grounded && !a.view.flying {
+            a.step_distance += (feet - initial).xz().length();
+            if a.step_distance >= 1.8 {
+                a.step_distance = 0.;
+                self.events.push((
+                    a.view.id,
+                    ServerMessage::Effect(
+                        if matches!(floor, 2 | 7 | 8) {
+                            "step_dirt"
+                        } else {
+                            "step_stone"
+                        }
+                        .into(),
+                    ),
+                ));
+            }
+        }
+        if self.config.survival {
+            a.view.food = (a.view.food - DT * (1. + local.length() * 2.) / 2880.).max(0.);
+            a.view.air =
+                if crate::fluids::max_level(self.world.get(pos.floor().as_ivec3())).is_some() {
+                    (a.view.air - DT / 15.).max(0.)
+                } else {
+                    1.
+                };
+            if a.view.air == 0. || a.view.food == 0. {
+                a.view.health = (a.view.health - DT * 0.12).max(0.);
+            }
+        }
+        if a.view.health <= 0. || pos.y < -10. {
+            a.vitals = Default::default();
+            a.view.vitals = (&a.vitals).into();
+            self.blast.on_fire.remove(&(a.view.id << 1));
+            self.blast.player_fire.remove(&a.view.id);
+            pos = Vec3::from_array(self.spawn);
+            a.body = Some(Body::from_eye(pos));
+            a.view.health = 1.;
+            a.view.food = 0.9;
+            a.view.air = 1.;
+            a.view.crouch = 0.;
+        }
+        a.view.position = pos.to_array();
+        self.body_space
+            .update(id, Vec3::from_array(a.body.as_ref().unwrap().position));
+    }
+    fn interact(&mut self, a: &mut Actor) {
+        if !a.input.dig && !a.input.use_item {
+            a.view.mining = None;
+            return;
+        }
+        let held = self.held(a);
+        if a.input.use_item
+            && self.config.survival
+            && let Some(item) = held
+        {
+            let nutrition = self
+                .catalog
+                .blocks
+                .get(&((item & 1023) as u16))
+                .map_or(0., |b| b.nutrition);
+            if nutrition > 0.
+                && a.view.food < 0.99
+                && a.view.inventory.remove_slot(a.view.selected as usize, 1) == 1
+            {
+                a.view.food = (a.view.food + nutrition).min(1.);
+                return;
+            }
+        }
+        let eye = Vec3::from_array(a.view.position);
+        let dir =
+            Quat::from_euler(bevy::math::EulerRot::YXZ, a.view.yaw, a.view.pitch, 0.) * Vec3::NEG_Z;
+        let reach = crate::raycast::reach(self.config.survival);
+        let nearest = self.nearest_body(a.view.id, eye, dir, reach);
+        if !a.input.dig
+            && a.input.use_item
+            && let Some(item) = held
+            && matches!(item & 1023, 90 | 91 | 93)
+        {
+            let (gather, body_gather) = crate::raycast::select(
+                self.world_cast(eye, dir, crate::raycast::Mode::Gathering, reach),
+                nearest,
+            );
+            let (interaction, body_interaction) = crate::raycast::select(
+                self.world_cast(eye, dir, crate::raycast::Mode::Interaction, reach),
+                nearest,
+            );
+            let observed = if item & 1023 == 90 {
+                gather
+                    .as_ref()
+                    .filter(|h| crate::raycast::source(self.world.value(h.cell)).is_some())
+            } else {
+                interaction.as_ref()
+            };
+            if observed.is_some_and(|h| !self.observed_target(a, h)) {
+                return;
+            }
+            let result = crate::bucket::apply(
+                &mut self.world,
+                &self.catalog,
+                &mut self.spread,
+                &mut a.view.inventory,
+                crate::bucket::Request {
+                    slot: a.view.selected as usize,
+                    item,
+                    gather: gather.as_ref(),
+                    interaction: interaction.as_ref(),
+                    body_gather,
+                    body_interaction,
+                },
+            );
+            for p in self.flush_spread_writes() {
+                self.update_shapes(p);
+            }
+            if result.changed && item & 1023 != 90 {
+                self.events
+                    .push((a.view.id, ServerMessage::Effect("place".into())));
+            }
+            if result.handled {
+                return;
+            }
+        }
+        let mode = if a.input.dig || held.is_some_and(|v| v & 1023 == 108) {
+            crate::raycast::Mode::Digging
+        } else {
+            crate::raycast::Mode::Interaction
+        };
+        let (hit, body_hit) =
+            crate::raycast::select(self.world_cast(eye, dir, mode, reach), nearest);
+        if body_hit
+            && a.input.use_item
+            && !a.input.dig
+            && held.is_some_and(|v| v & 1023 == 108)
+            && let Some((id, _)) = self.nearest_body_hit(a.view.id, eye, dir, reach)
+            && let Some(pitch) = self.match_body(id, a.view.id)
+        {
+            self.finish_match(a, Some(pitch));
+            return;
+        }
+        let Some(hit) = hit else {
+            a.view.mining = None;
+            return;
+        };
+        let (block, adjacent) = (hit.cell, hit.adjacent);
+        let id = self.world.get(block);
+        // Validate the client's observed target as well as recasting on the server.
+        // A concurrent edit invalidates the old action instead of retargeting behind it.
+        if !self.observed_target(a, &hit) {
+            a.view.mining = None;
+            return;
+        }
+        if a.input.dig {
+            if id == 1 {
+                a.view.mining = None;
+                return;
+            }
+            let value = self.world.value(block);
+            if self.config.survival {
+                let Some(target) = self.catalog.blocks.get(&id) else {
+                    return;
+                };
+                let tool = (held.unwrap_or(0) & 1023) as u16;
+                let power = self
+                    .catalog
+                    .blocks
+                    .get(&tool)
+                    .map_or(1., |b| b.power[target.dig]);
+                let previous = a
+                    .view
+                    .mining
+                    .filter(|(p, _)| *p == block.to_array() && a.mining_value == value)
+                    .map_or(0., |(_, n)| n);
+                let progress = previous + DT * power / target.resilience.max(0.001);
+                a.mining_value = value;
+                if progress < 1. {
+                    a.view.mining = Some((block.to_array(), progress));
+                    return;
+                }
+            }
+            a.view.mining = None;
+            let tool_level = self
+                .catalog
+                .blocks
+                .get(&((held.unwrap_or(0) & 1023) as u16))
+                .map_or(0, |b| b.tool_level);
+            self.spread
+                .destroy_with_tool(&mut self.world, &self.catalog, block, 0, tool_level);
+            for p in self.flush_spread_writes() {
+                self.update_shapes(p);
+            }
+            if self.config.survival {
+                crate::item_damage::active(&mut a.view.inventory, a.view.selected as usize, 1);
+            }
+            self.events
+                .push((a.view.id, ServerMessage::Effect("dig".into())));
+        } else {
+            if id == 209 {
+                let previous = self.world.value(block);
+                if let Some(item) = held
+                    && self.campfire_fuel(block, item, 1)
+                {
+                    a.view.inventory.remove_slot(a.view.selected as usize, 1);
+                    let value = self.world.value(block);
+                    if value != previous {
+                        self.events.push((
+                            a.view.id,
+                            ServerMessage::BlastEffect(crate::blast::campfire_sound(
+                                block,
+                                value > previous,
+                            )),
+                        ));
+                    }
+                }
+                return;
+            }
+            if held.is_some_and(|v| v & 1023 == 108) && self.light_match(block) {
+                self.finish_match(a, None);
+                return;
+            }
+            if matches!(id, 64 | 65) {
+                self.add_furnace(block);
+                a.open_bench = Some(block.to_array());
+                self.events
+                    .push((a.view.id, ServerMessage::OpenFurnace(block.to_array())));
+                return;
+            }
+            if id == 27 {
+                let cell = block.to_array();
+                self.tables.entry(cell).or_insert_with(|| {
+                    crate::crafting_table::Table::new(
+                        3,
+                        self.revision,
+                        self.config.seed ^ (block.x as u32).wrapping_mul(397) ^ block.z as u32,
+                    )
+                });
+                a.open_bench = Some(cell);
+                self.events
+                    .push((a.view.id, ServerMessage::OpenBench(block.to_array())));
+                return;
+            }
+            let Some(item) = held else { return };
+            let (placed, merge) = crate::shapes::placement(
+                item,
+                self.world.value(block),
+                hit.face,
+                hit.point.y - block.y as f32,
+                dir,
+            );
+            if placed & 1023 == 0 {
+                return;
+            }
+            let destination = if merge { block } else { adjacent };
+            let overlaps_placed = |actor: &Actor| {
+                if !self.world.collidable[(placed & 1023) as usize] {
+                    return false;
+                }
+                let (min, max) = actor_bounds(actor, 0.2);
+                crate::shapes::intersects(placed, destination, min, max)
+            };
+            if !(1..255).contains(&destination.y)
+                || overlaps_placed(a)
+                || self
+                    .connected
+                    .iter()
+                    .filter_map(|id| self.players.get(id))
+                    .any(overlaps_placed)
+            {
+                return;
+            }
+            if !self
+                .catalog
+                .blocks
+                .get(&((item & 1023) as u16))
+                .is_some_and(|b| b.placeable)
+            {
+                return;
+            }
+            if self.config.survival
+                && a.view.inventory.remove_slot(a.view.selected as usize, 1) != 1
+            {
+                return;
+            }
+            self.destroy(destination, placed);
+            self.events
+                .push((a.view.id, ServerMessage::Effect("place".into())));
+        }
+    }
+    fn observed_target(&self, a: &Actor, hit: &crate::terrain::RayHit) -> bool {
+        a.input.target.as_ref().is_some_and(|t| {
+            t.cell == hit.cell.to_array()
+                && t.value == self.world.value(hit.cell)
+                && t.revision
+                    == self
+                        .chunk_revisions
+                        .get(&key(hit.cell))
+                        .copied()
+                        .unwrap_or(0)
+        })
+    }
+    fn world_cast(
+        &self,
+        eye: Vec3,
+        dir: Vec3,
+        mode: crate::raycast::Mode,
+        reach: f32,
+    ) -> Option<crate::terrain::RayHit> {
+        crate::raycast::cast(&self.world, eye, dir, mode, reach)
+    }
+    fn finish_match(&mut self, a: &mut Actor, pitch: Option<f32>) {
+        a.view.inventory.remove_slot(a.view.selected as usize, 1);
+        let pitch = pitch.unwrap_or_else(|| -0.1 + 0.2 * self.blast.match_random.unit());
+        let sound = crate::blast::Effect::Sound {
+            directory: "Audio/Match".into(),
+            pitch,
+            position: a.view.position,
+            minimum: 1.,
+        };
+        self.emit_blast(sound.clone());
+        self.events
+            .push((a.view.id, ServerMessage::BlastEffect(sound)));
+    }
+    fn nearest_body(&self, own: PlayerId, eye: Vec3, dir: Vec3, reach: f32) -> Option<f32> {
+        self.nearest_body_hit(own, eye, dir, reach).map(|(_, d)| d)
+    }
+    fn nearest_body_hit(
+        &self,
+        own: PlayerId,
+        eye: Vec3,
+        dir: Vec3,
+        reach: f32,
+    ) -> Option<(BodyId, f32)> {
+        self.connected
+            .iter()
+            .filter(|&&id| id != own)
+            .filter_map(|id| {
+                self.players[id]
+                    .body
+                    .as_ref()
+                    .map(|b| (BodyId::Player(*id), b))
+            })
+            .chain(
+                self.creatures
+                    .iter()
+                    .filter_map(|c| c.body.as_ref().map(|b| (BodyId::Creature(c.view.id), b))),
+            )
+            .filter_map(|(id, b)| {
+                let (min, max) = b.bounds();
+                crate::raycast::body_distance(eye, dir, min, max, reach).map(|d| (id, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+    pub fn destroy(&mut self, p: IVec3, value: u32) {
+        self.world.ensure(key(p));
+        self.spread
+            .destroy(&mut self.world, &self.catalog, p, value);
+        for cell in self.flush_spread_writes() {
+            self.update_shapes(cell);
+        }
+    }
+    pub fn edit(&mut self, p: IVec3, value: u32) {
+        if !(0..256).contains(&p.y) || self.world.value(p) == value {
+            return;
+        }
+        self.write_edit(p, value);
+        self.update_shapes(p);
+    }
+    pub(crate) fn update_shapes(&mut self, p: IVec3) {
+        use std::collections::VecDeque;
+        const NEIGHBORS: [IVec3; 6] = [
+            IVec3::Z,
+            IVec3::X,
+            IVec3::NEG_Z,
+            IVec3::NEG_X,
+            IVec3::Y,
+            IVec3::NEG_Y,
+        ];
+        let mut pending: VecDeque<_> = std::iter::once(p).chain(NEIGHBORS.map(|d| p + d)).collect();
+        while let Some(cell) = pending.pop_front() {
+            let value = self.world.value(cell);
+            if let Some(direction) = crate::shapes::stair_direction(value) {
+                let next = crate::shapes::corner(
+                    value,
+                    self.world.value(cell + direction),
+                    self.world.value(cell - direction),
+                );
+                if next != value {
+                    self.write_edit(cell, next);
+                    pending.extend(NEIGHBORS.map(|d| cell + d));
+                }
+            }
+        }
+    }
+    fn write_edit(&mut self, p: IVec3, value: u32) {
+        self.world.ensure(key(p));
+        self.spread.change(&mut self.world, p, value);
+        self.flush_spread_writes();
+    }
+    pub(crate) fn flush_spread_writes(&mut self) -> Vec<IVec3> {
+        for drop in std::mem::take(&mut self.spread.drops) {
+            self.pickables.add(
+                drop.value,
+                drop.count,
+                drop.position,
+                None,
+                None,
+                self.elapsed,
+            );
+        }
+        let writes = self.spread.take_writes();
+        let mut cells = Vec::with_capacity(writes.len());
+        for p in writes {
+            let p = IVec3::from_array(p);
+            self.fire_changed(p);
+            self.campfire_changed(p);
+            self.meters_changed(p);
+            if !self.blast.modified.contains(&p.to_array()) {
+                self.blast.modified.push(p.to_array());
+            }
+            let props = crate::explosions::properties(self.world.value(p));
+            if !props.keg && !props.detonator {
+                self.blast.fuses.retain(|f| f.cell != p.to_array());
+            }
+            if self.world.get(p) != 104 {
+                self.blast.fires.retain(|(q, _)| *q != p.to_array());
+            }
+            if self.world.get(p) != 27
+                && let Some(mut table) = self.tables.remove(&p.to_array())
+            {
+                for (s, v) in table.drop_all(&self.catalog) {
+                    self.pickables.add(
+                        s.value,
+                        s.count,
+                        (p.as_vec3() + Vec3::splat(0.5)).to_array(),
+                        Some(v),
+                        None,
+                        self.elapsed,
+                    );
+                }
+                for actor in self.players.values_mut() {
+                    if actor.open_bench == Some(p.to_array()) {
+                        actor.open_bench = None;
+                    }
+                }
+                self.save_requested = true;
+            }
+            if !matches!(self.world.get(p), 64 | 65)
+                && let Some(mut furnace) = self.furnaces.remove(&p.to_array())
+            {
+                for (s, v) in furnace.drop_all() {
+                    self.pickables.add(
+                        s.value,
+                        s.count,
+                        (p.as_vec3() + Vec3::splat(0.5)).to_array(),
+                        Some(v),
+                        None,
+                        self.elapsed,
+                    );
+                }
+                for actor in self.players.values_mut() {
+                    if actor.open_bench == Some(p.to_array()) {
+                        actor.open_bench = None;
+                    }
+                }
+                self.save_requested = true;
+            }
+            self.revision += 1;
+            self.chunk_revisions.insert(key(p), self.revision);
+            if matches!(self.world.get(p), 64 | 65) {
+                self.add_furnace(p);
+            }
+            cells.push(p);
+        }
+        cells
+    }
+    pub fn chunk(&mut self, k: IVec2) -> ChunkData {
+        self.world.ensure(k);
+        let c = &self.world.chunks[&k];
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for z in 0..16 {
+            for x in 0..16 {
+                for y in 0..256 {
+                    let value = u32::from(c.id(x, y, z)) | (c.data(x, y, z) << 14);
+                    if let Some((length, last)) = runs.last_mut().filter(|(_, v)| *v == value) {
+                        let _ = last;
+                        *length += 1;
+                    } else {
+                        runs.push((1, value));
+                    }
+                }
+            }
+        }
+        ChunkData {
+            key: k.to_array(),
+            revision: self.chunk_revisions.get(&k).copied().unwrap_or(0),
+            runs,
+            climate: c.climate.to_vec(),
+        }
+    }
+    pub fn snapshot(&self, id: PlayerId) -> ServerMessage {
+        let center = Vec3::from_array(self.players[&id].view.position);
+        ServerMessage::Snapshot {
+            weather: self.weather.view(),
+            environment: self.calendar.view(self.elapsed),
+            tick: self.tick,
+            elapsed: self.elapsed,
+            revision: self.revision,
+            you: self.players[&id].view.clone(),
+            others: self
+                .connected
+                .iter()
+                .filter(|&&other| other != id)
+                .filter_map(|other| {
+                    let mut v = self.players[other].view.clone();
+                    if center.distance_squared(Vec3::from_array(v.position)) > 128f32.powi(2) {
+                        return None;
+                    }
+                    v.inventory = Inventory::default();
+                    v.personal_crafting = Default::default();
+                    Some(v)
+                })
+                .collect(),
+            workbench: self.players[&id].open_bench.and_then(|cell| {
+                self.tables.get(&cell).map(|table| BenchView {
+                    target: BenchTarget {
+                        cell,
+                        identity: table.identity,
+                    },
+                    table: table.clone(),
+                })
+            }),
+            furnace: self.players[&id].open_bench.and_then(|cell| {
+                self.furnaces.get(&cell).map(|furnace| FurnaceView {
+                    target: BenchTarget {
+                        cell,
+                        identity: furnace.identity,
+                    },
+                    furnace: furnace.clone(),
+                })
+            }),
+            creatures: self.creatures.iter().map(|a| a.view.clone()).collect(),
+            burning: self.burning_views(center),
+            thermometers: self.meter_views(center.to_array()),
+            pickables: self
+                .pickables
+                .items
+                .iter()
+                .filter(|p| center.distance_squared(Vec3::from_array(p.position)) <= 128f32.powi(2))
+                .cloned()
+                .collect(),
+            projectiles: self
+                .blast
+                .projectiles
+                .items
+                .iter()
+                .filter(|p| center.distance_squared(Vec3::from_array(p.position)) <= 128f32.powi(2))
+                .cloned()
+                .collect(),
+        }
+    }
+    pub fn save(&self) -> Result<(), String> {
+        let mut edits: Vec<_> = self
+            .world
+            .edits
+            .values()
+            .flat_map(|c| c.iter().map(|(p, v)| (p.to_array(), *v)))
+            .collect();
+        edits.sort_unstable();
+        let data = Stored {
+            weather: Some(self.weather.clone()),
+            calendar: Some(self.calendar.clone()),
+            version: 2,
+            physics_version: 1,
+            seed: self.config.seed,
+            flat: self.config.flat,
+            survival: self.config.survival,
+            tick: self.tick,
+            elapsed: self.elapsed,
+            revision: self.revision,
+            spawn: self.spawn,
+            players: self.players.clone(),
+            edits,
+            creatures: self.creatures.clone(),
+            local_owner: self.local_owner,
+            body_space: self.body_space.clone(),
+            fluids: self.fluids.clone(),
+            spread: self.spread.clone(),
+            pickables: Some(self.pickables.clone()),
+            blast: Some(self.blast.save()),
+            meters: self.meters.clone(),
+            tables: self.tables.iter().map(|(&p, t)| (p, t.clone())).collect(),
+            furnaces: self.furnaces.iter().map(|(&p, f)| (p, f.save())).collect(),
+            pending_explosions: self.pending_explosions.clone(),
+            loaded_chunks: Some({
+                let mut chunks: Vec<_> = self.world.chunks.keys().map(|k| k.to_array()).collect();
+                chunks.sort_unstable();
+                chunks
+            }),
+        };
+        crate::save::write_atomic(&self.config.save, &data)
+    }
+
+    fn create_creatures(&mut self) {
+        if self.config.flat || self.config.source.is_some() {
+            return;
+        }
+        let origin = Vec3::from_array(self.spawn).xz();
+        for (i, (model, offset, phase)) in [
+            ("Cow", Vec2::new(12., -4.), 0.),
+            ("Cow", Vec2::new(18., 2.), 1.7),
+            ("Horse", Vec2::new(26., -7.), 3.1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut home = origin + offset;
+            for _ in 0..32 {
+                if self.world.height(home.x as i32, home.y as i32) > 65 {
+                    break;
+                }
+                home.x += 1.;
+            }
+            let h = self.world.height(home.x as i32, home.y as i32);
+            if h <= 65 {
+                continue;
+            }
+            self.creatures.push(Creature {
+                home: home.to_array(),
+                body: None,
+                view: CreatureView {
+                    id: i as u64,
+                    model: model.into(),
+                    position: [home.x, (h + 1) as f32, home.y],
+                    yaw: phase,
+                    phase,
+                    speed: 0.,
+                    health: 1.,
+                },
+            });
+        }
+    }
+    fn prepare_creatures(&mut self) -> Vec<Control> {
+        self.creatures.sort_by_key(|a| a.view.id);
+        let mut controls = Vec::new();
+        for a in &mut self.creatures {
+            let home = Vec2::from_array(a.home);
+            let mut body = a.body.take().unwrap_or_else(|| Body {
+                position: a.view.position,
+                ..Default::default()
+            });
+            body.profile = self
+                .catalog
+                .bodies
+                .get(&a.view.model)
+                .copied()
+                .unwrap_or(body.profile);
+            let pos = Vec3::from_array(body.position);
+            let center = key(pos.floor().as_ivec3());
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    self.world.ensure(center + IVec2::new(dx, dz));
+                }
+            }
+            let beat = self.elapsed as f32 * 0.31 + home.x;
+            let mut speed = if beat.sin() > -0.3 { 0.9 } else { 0. };
+            let delta = home + Vec2::new(beat.cos() * 3., (beat * 0.68).sin() * 3.) - pos.xz();
+            if delta.length() > 0.15 && speed > 0. {
+                let d = delta.normalize();
+                let next = pos.xz() + d * speed * DT;
+                let below = self
+                    .world
+                    .height(next.x.floor() as i32, next.y.floor() as i32);
+                if below > 64 && ((below + 1) as f32 - pos.y).abs() < 1.1 {
+                    let target = Quat::from_rotation_y((-d.x).atan2(-d.y));
+                    a.view.yaw = Quat::from_rotation_y(a.view.yaw)
+                        .slerp(target, DT * 2.)
+                        .to_euler(bevy::math::EulerRot::YXZ)
+                        .0;
+                } else {
+                    speed = 0.;
+                }
+            } else {
+                speed = 0.;
+            }
+            // Existing simple grazing intent now drives the real body, never a direct pose write.
+            let control = Control {
+                axes: [
+                    0.,
+                    0.,
+                    if body.profile.walk > 0. {
+                        -speed / body.profile.walk
+                    } else {
+                        0.
+                    },
+                ],
+                yaw: a.view.yaw,
+                walk_order: speed > 0.,
+                fluid_phase: (a.view.id % 1000) as f64,
+                ..Default::default()
+            };
+            if a.view.health > 0. {
+                body.drive(&self.world, &control, DT);
+            }
+            a.body = Some(body);
+            controls.push(control);
+        }
+        controls
+    }
+    fn move_creatures(&mut self, controls: &[Control]) {
+        for (i, control) in controls.iter().enumerate() {
+            let id = BodyId::Creature(self.creatures[i].view.id);
+            let mut body = self.creatures[i]
+                .body
+                .take()
+                .expect("prepared creature body");
+            let initial = Vec3::from_array(body.position);
+            let mut neighbors = self.neighbors(id, initial);
+            let result = body.integrate(
+                &self.world,
+                control,
+                DT,
+                &mut neighbors,
+                &mut self.fluids,
+                self.elapsed,
+            );
+            self.apply_neighbors(neighbors);
+            self.apply_body_result(id, &result);
+            let speed = (Vec3::from_array(body.position) - initial).xz().length() / DT;
+            let a = &mut self.creatures[i];
+            a.view.position = body.position;
+            a.view.speed = speed;
+            a.view.phase += speed * DT * (1.05 / 0.9);
+            a.body = Some(body);
+        }
+    }
+    pub(crate) fn body(&self, id: BodyId) -> Option<&Body> {
+        match id {
+            BodyId::Player(id) => self.players.get(&id)?.body.as_ref(),
+            BodyId::Creature(id) => self
+                .creatures
+                .iter()
+                .find(|a| a.view.id == id)?
+                .body
+                .as_ref(),
+        }
+    }
+    fn neighbors(&self, id: BodyId, position: Vec3) -> Vec<Neighbor> {
+        self.body_space
+            .nearby(position)
+            .into_iter()
+            .filter(|other| *other != id)
+            .filter_map(|other| self.body(other).map(|b| b.neighbor(other)))
+            .collect()
+    }
+    fn apply_neighbors(&mut self, neighbors: Vec<Neighbor>) {
+        for n in neighbors {
+            let body = match n.id {
+                BodyId::Player(id) => self.players.get_mut(&id).and_then(|a| a.body.as_mut()),
+                BodyId::Creature(id) => self
+                    .creatures
+                    .iter_mut()
+                    .find(|a| a.view.id == id)
+                    .and_then(|a| a.body.as_mut()),
+            };
+            if let Some(body) = body {
+                body.velocity = n.velocity.to_array();
+            }
+        }
+    }
+    fn apply_body_result(&mut self, id: BodyId, result: &crate::locomotion::Outcome) {
+        self.body_contacts
+            .extend(result.contacts.iter().map(|other| (id, *other)));
+        for &position in &result.positions {
+            self.body_space.update(id, Vec3::from_array(position));
+        }
+    }
+}
+fn actor_bounds(actor: &Actor, inset: f32) -> (Vec3, Vec3) {
+    let feet = actor.body.as_ref().map_or_else(
+        || Vec3::from_array(actor.view.position) - Vec3::Y * EYE,
+        |b| Vec3::from_array(b.position),
+    );
+    let height = actor.body.as_ref().map_or(HEIGHT, Body::height);
+    (
+        feet - Vec3::new(WIDTH / 2., 0., WIDTH / 2.) + Vec3::splat(inset),
+        feet + Vec3::new(WIDTH / 2., height, WIDTH / 2.) - Vec3::splat(inset),
+    )
+}
+fn blocked(eye: Vec3, world: &Terrain) -> bool {
+    let lo = (eye - Vec3::new(WIDTH / 2., EYE, WIDTH / 2.))
+        .floor()
+        .as_ivec3();
+    let hi = (eye + Vec3::new(WIDTH / 2., HEIGHT - EYE, WIDTH / 2.))
+        .floor()
+        .as_ivec3();
+    for x in lo.x..=hi.x {
+        for y in lo.y..=hi.y {
+            for z in lo.z..=hi.z {
+                let p = IVec3::new(x, y, z);
+                let id = world.get(p);
+                if solid(id)
+                    && world.collidable[id as usize]
+                    && crate::shapes::intersects(
+                        world.value(p),
+                        p,
+                        eye - Vec3::new(WIDTH / 2., EYE, WIDTH / 2.),
+                        eye + Vec3::new(WIDTH / 2., HEIGHT - EYE, WIDTH / 2.),
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
