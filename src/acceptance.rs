@@ -80,6 +80,7 @@ fn core(dir: &std::path::Path, survival: bool) -> Result<Core, String> {
     Ok(c)
 }
 struct Peer {
+    game_time: f64,
     io: ClientIo,
     id: u64,
     token: String,
@@ -110,6 +111,7 @@ impl Peer {
             token,
         })?;
         Ok(Self {
+            game_time: 0.,
             io,
             id: 0,
             token: String::new(),
@@ -137,6 +139,7 @@ impl Peer {
         for m in self.io.receive()? {
             match m {
                 ServerMessage::Welcome {
+                    game_time,
                     weather,
                     environment,
                     player,
@@ -146,6 +149,7 @@ impl Peer {
                     ..
                 } => {
                     self.id = player;
+                    self.game_time = game_time;
                     self.environment = Some(environment);
                     self.weather = Some(weather);
                     self.token = token;
@@ -154,6 +158,7 @@ impl Peer {
                     self.you = Some(you);
                 }
                 ServerMessage::Snapshot {
+                    game_time,
                     weather,
                     environment,
                     tick,
@@ -168,6 +173,7 @@ impl Peer {
                     ..
                 } => {
                     self.tick = tick;
+                    self.game_time = game_time;
                     self.environment = Some(environment);
                     self.weather = Some(weather);
                     self.you = Some(you);
@@ -5298,13 +5304,102 @@ pub fn calendar() -> Result<serde_json::Value, String> {
     }
     Ok(serde_json::json!({"protocol":VERSION,"cohorts":reports}))
 }
+pub fn sky_clock() -> Result<serde_json::Value, String> {
+    let mut h = Harness::new()?;
+    let owner = h.add(false, None)?;
+    for _ in 0..35 {
+        h.peers[owner].send(Intent::Input(Input {
+            active: true,
+            ..Default::default()
+        }))?;
+        h.pump()?;
+    }
+    let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
+    h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
+    let clock = h.runtime.core.calendar.game_time;
+    require(clock > 0., "Session clock did not advance")?;
+    let late = h.add(true, None)?;
+    require(
+        h.peers[late].game_time == clock,
+        "Late TCP Welcome uses a client clock",
+    )?;
+    let ready = h.peers[late].send(Intent::Input(Input::default()))?;
+    h.wait(|h| {
+        h.peers[late].accepted(ready) == Some(true)
+            && h.peers[owner].game_time == clock
+            && h.peers[late].game_time == clock
+    })?;
+    let before_tick = h.runtime.core.tick;
+    for _ in 0..20 {
+        h.pump()?;
+    }
+    require(
+        h.runtime.core.tick > before_tick && h.runtime.core.calendar.game_time == clock,
+        "Paused sky clock follows transport tick",
+    )?;
+    for _ in 0..35 {
+        h.peers[late].send(Intent::Input(Input {
+            active: true,
+            ..Default::default()
+        }))?;
+        h.pump()?;
+    }
+    let stop = h.peers[late].send(Intent::Input(Input::default()))?;
+    h.wait(|h| h.peers[late].accepted(stop) == Some(true))?;
+    h.wait(|h| {
+        h.peers[owner].game_time == h.runtime.core.calendar.game_time
+            && h.peers[late].game_time == h.runtime.core.calendar.game_time
+    })?;
+    require(
+        h.runtime.core.calendar.game_time > clock,
+        "Active late peer does not advance shared sky clock",
+    )?;
+    let mut forged =
+        serde_json::to_value(Intent::Input(Input::default())).map_err(|e| e.to_string())?;
+    require(
+        serde_json::from_value::<Intent>(forged.clone()).is_ok(),
+        "Clock forgery control Input is invalid",
+    )?;
+    forged["Input"]["game_time"] = serde_json::json!(0.);
+    require(
+        serde_json::from_value::<Intent>(forged).is_err(),
+        "Client can forge sky clock",
+    )?;
+    h.runtime.core.save()?;
+    let elapsed = h.runtime.core.elapsed;
+    let loaded = Core::open(h.runtime.core.config.clone(), catalog())?;
+    require(
+        loaded.elapsed == elapsed && loaded.calendar.game_time == 0.,
+        "Load does not preserve age/reset session clock",
+    )?;
+    let id = h.peers[owner].id;
+    require(
+        matches!(
+            loaded.snapshot(id),
+            ServerMessage::Snapshot { game_time: 0., .. }
+        ),
+        "Loaded snapshot sky clock is not zero",
+    )?;
+    Ok(
+        serde_json::json!({"protocol":VERSION,"local_owner_and_late_tcp":true,"welcome_clock_matches_authority":true,"paused_transport_ticks_preserve_cloud_phase":true,"late_active_peer_advances_shared_clock":true,"both_snapshots_match_authority":true,"forged_clock_rejected":true,"load_preserves_age_and_resets_session_clock":true}),
+    )
+}
 pub fn run() -> Result<(), String> {
-    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"weather":weather()?,"creative":creative()?});
+    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"creative":creative()?});
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn authority_sky_clock_late_tcp_pause_and_load() {
+        let r = super::sky_clock().unwrap();
+        std::fs::write(
+            "validation/sky-clock-authority-report.json",
+            serde_json::to_vec_pretty(&r).unwrap(),
+        )
+        .unwrap();
+    }
     #[test]
     #[ignore = "requires original imported block metadata"]
     fn authority_weather_rain_roof_snow_pause_and_reload() {

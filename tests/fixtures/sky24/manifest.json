@@ -1,0 +1,22 @@
+{
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71",
+    "Textures/Sun.png": "077013eb5408aabbc6d3338c4807d3ec1b01881905f18caa5ca304a339c12658",
+    "Textures/SkyGlow.png": "3014ee46efdb69c838ba6413d7bbe1ef88b3b570cb0776971f72fa13e2025f05",
+    "Textures/Clouds.png": "74d01d17ee1d9ebefd0d6bc0e94a62a6dd00c5ae071640cc4d6a65dcadc278ed",
+    "Textures/Moon1.png": "2e8077e13cd32a75412ce8e1d761078fec743a47f6429ede4b9cfa306551355e",
+    "Textures/Moon2.png": "3d0a03e8539b6ed74a3e71e3edfa5bbb6f643166aca8857826f0601560d86f18",
+    "Textures/Moon3.png": "eae09aed0e14d9a214bf53ad1e606076aa8aab7acc27d8fefdf47d84fd60d940",
+    "Textures/Moon4.png": "1ca3e29b9aed6c2792544a0c8bf0f8f2f6160c7e81f62a2c39b02c6875a735a2",
+    "Textures/Moon5.png": "f488632b369f8666385ed8a99d14e53980853e4c2b91e86afe3266130bab7845",
+    "Textures/Moon6.png": "ddeaadff6e545a6cf84092e41ae335774c99ca435ee8d21a8e4845f253df7afb",
+    "Textures/Moon7.png": "aff7fec5562daf6a3ebd02ba0c93fba3cd1e12dc224e52c152d1dcca60012df1",
+    "Textures/Moon8.png": "08f3d5b8f67614e5cd7045e96004b651378eb70ed6b5752b0a6e0d77b08ad274"
+  },
+  "sha256": "b36f3cd89423152625b7c1ecf195c3bf082e4d1112ba322595e5574cab93d67b",
+  "samples": 352,
+  "sky_vertices": 45056,
+  "indices": 714
+}

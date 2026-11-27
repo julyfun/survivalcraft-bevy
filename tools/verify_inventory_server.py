@@ -54,7 +54,7 @@ def receive():
         buffer = buffer[4+n:]
         if 'Welcome' in value:
             w = value['Welcome']
-            assert w['version'] == 16 and w['flat'] and w['survival'] and w['seed'] == 42
+            assert w['version'] == 17 and w['flat'] and w['survival'] and w['seed'] == 42
             you, tick = w['you'], w['tick']
         elif 'Snapshot' in value:
             snap = value['Snapshot']

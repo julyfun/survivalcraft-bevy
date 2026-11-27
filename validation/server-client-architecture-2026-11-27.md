@@ -1,0 +1,34 @@
+# 服务端权威架构与调试边界核对
+
+正式运行仍使用服务器权威 server-client 架构，目标覆盖单人本地服务端、局域网与未来公网连接。当前协议为 17。调试不能成为绕开该架构的正式玩法路径。
+
+## 代码中的实际边界
+
+| 入口/状态 | 当前实现 |
+| --- | --- |
+| 单人 | main 创建 Core 后移交 Client.local → LocalHost.start。Core 被移动进独立线程的 Runtime，使用无窗口 Bevy MinimalPlugins ServerApp；客户端持有传输队列和线程退出句柄 |
+| 独立服务器 | `--server ADDRESS` 运行相同 Runtime/Core 并提前返回，不构造图形 DefaultPlugins、窗口或音频 |
+| 远程客户端 | `--connect ADDRESS` 走 Client.remote，连接服务器并接收 Welcome；不调用创建本地 Core 的分支 |
+| 操作 | 客户端发送带序号/tick 的 Input/Intent，Runtime 绑定连接身份，Core 验证距离、权限、修订、碰撞和消耗并执行固定 30 Hz 模拟 |
+| 复制 | Welcome/Snapshot/Chunk 提供只读状态。客户端 Terrain 是复制缓存，相机位置取权威快照，UI 数值由快照更新 |
+| 存档 | Core/Runtime 写世界存档；客户端 checkpoint 只排队 Save 意图。远程客户端本地仅写重连凭证 |
+| 本轮云时钟 | Core.calendar.game_time → Welcome/Snapshot.game_time → Session.game_time → 天空/云层表现。客户端无设置该时钟的意图字段 |
+
+核对入口为 src/main.rs、src/server.rs、src/authority.rs、src/client.rs、src/protocol.rs 和 src/sky.rs。客户端自己更新的网格、插值、粒子、音频、相机朝向和 UI 属于表现；不能因此增加权威玩法或世界存档写入。
+
+## 调试入口如何隔离
+
+`--capture-sky` 明确开启只渲染原版几何的固定场景，对照 Bevy 材质/投影/混合。这些输入进入 sky::Override，不进入 Core、协议意图或正式存档。默认 Override 为 None，唯一写入入口由显式验收开关控制。该采集同时标注 source_geometry_injection=true，不当作生产玩法或联网完成证据。
+
+`--capture-sky-world` 不开启该 override，使用生产本地 ServerApp 和快照。测试只提交静止移动与正常视角输入，未传送位置。课程的固定初始世界在服务器启动前创建；其后正常操作继续走原有服务器规则。课程与采集采用 target 下的隔离目录，不替换普通世界。
+
+movement/capture 课程与 `--connect` 同用会被 main 拒绝。用于渲染验收的固定输入、用于原版纯函数回放的样本，以及真实服务器进程的联机验收分别保留证据。
+
+## 实际运行证据
+
+- 88 项全量测试及严格 Clippy 通过，33 组完整权威回归见 sky-multiplayer-report.json。新增 sky_clock 组覆盖本地拥有者、晚加入的真实 TCP 观察者、暂停、非法时钟输入及读档。
+- tools/verify_sky_server.py 连接单独启动的生产 `--server --flat --seed 42` 进程，未使用 capture/course 开关。两个独立 Python TCP 客户端通过普通意图推进/暂停，晚加入 Welcome 和两端快照都使用共享时钟。完整合法 Input 附加 game_time 字段后被拒绝。见 sky-server-session-probe.json。
+- 原服务端退出保存后，再启动同一目录的真实服务端，两端观察到累计世界时间保留、会话时钟归零。没有用课程重置冒充读档。见 sky-server-reload-probe.json。
+- 独立服务端进程的窗口句柄为零，见 sky-headless-process.json。四个生产天空截图未注入原版几何，48 项检查见 sky-world-checks.json。
+
+这些证明当前链路的权威边界及本轮时钟接入；没有声称完整原版玩法或公网产品能力已经完成。公网鉴权/加密、服务器发现与网络适配、断线自动恢复、弱网整形和跨平台实测仍须继续完善。后续新增机制必须继续落在同一 Core 权威边界中。

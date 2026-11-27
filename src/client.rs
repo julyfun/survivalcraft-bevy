@@ -38,6 +38,7 @@ pub struct Client {
     pub connected: bool,
 }
 pub struct Welcome {
+    pub game_time: f64,
     pub weather: crate::weather::View,
     pub environment: crate::calendar::View,
     pub seed: u32,
@@ -94,6 +95,7 @@ impl Client {
             while let Some(m) = messages.next() {
                 match m {
                     ServerMessage::Welcome {
+                        game_time,
                         weather,
                         environment,
                         version,
@@ -123,6 +125,7 @@ impl Client {
                             ..Default::default()
                         };
                         let welcome = Welcome {
+                            game_time,
                             weather,
                             environment,
                             seed,
@@ -256,6 +259,7 @@ pub fn receive(
     for m in messages {
         match m {
             ServerMessage::Snapshot {
+                game_time,
                 weather,
                 environment,
                 tick,
@@ -279,6 +283,7 @@ pub fn receive(
                 }
                 client.tick = tick;
                 game.elapsed = elapsed;
+                game.game_time = game_time;
                 game.environment = environment.clone();
                 world.set_environment(environment);
                 world.weather = weather.clone();

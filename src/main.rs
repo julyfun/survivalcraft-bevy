@@ -91,6 +91,9 @@ mod server;
 mod shape_parity;
 mod shapes;
 mod sky;
+mod sky_material;
+mod sky_parity;
+mod sky_ui;
 mod spread;
 mod spread_parity;
 mod stance_parity;
@@ -138,6 +141,7 @@ enum Page {
 }
 #[derive(Resource)]
 struct Session {
+    game_time: f64,
     weather: weather::View,
     environment: calendar::View,
     survival: bool,
@@ -228,6 +232,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_weather_blending = false;
     let mut calendar_year = None;
     let mut calendar_mode = None;
+    let mut capture_sky = false;
+    let mut capture_sky_world = false;
     let mut capture_calendar = false;
     let mut vitals_in_water = false;
     let mut capture_vitals = false;
@@ -358,6 +364,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 calendar_course = true;
                 play = true;
+            }
+            "--capture-sky" | "--capture-sky-world" => {
+                capture_sky = arg == "--capture-sky";
+                capture_sky_world = arg == "--capture-sky-world";
+                calendar_course = true;
+                movement_course = true;
+                play = true;
+            }
+            "--verify-sky" => {
+                let report = sky_parity::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["difference_count"] != 0 {
+                    return Err("Sky differences".into());
+                }
+                return Ok(());
             }
             "--verify-air-fog" => {
                 let report = air_fog::verify()?;
@@ -1183,6 +1204,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         client::Client::local(make_core()?, host_address)?
     };
     let mut game = Session {
+        game_time: welcome.game_time,
         weather: welcome.weather.clone(),
         environment: welcome.environment.clone(),
         survival: welcome.survival,
@@ -1306,6 +1328,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .set(ImagePlugin::default_nearest()),
         )
         .add_plugins(MaterialPlugin::<air_fog_view::FogMaterial>::default())
+        .add_plugins(MaterialPlugin::<sky_material::SkyMaterial>::default())
+        .init_resource::<sky::Override>()
+        .insert_resource(sky_ui::Audit::new(capture_sky, capture_sky_world))
         .add_plugins(MaterialPlugin::<clothing_view::ClothingMaterial>::default())
         .add_plugins(MaterialPlugin::<weather_splash_view::SplashMaterial>::default())
         .add_plugins(UiMaterialPlugin::<screen_overlays_ui::OverlayMaterial>::default())
@@ -1327,6 +1352,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 messages_ui::setup,
                 creative_ui::setup,
                 sky::setup,
+                sky_ui::setup,
                 intro::setup,
                 item_icons::setup,
             ),
@@ -1381,6 +1407,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     sun,
                     liquid_fog_ui::update,
                     air_fog_view::update,
+                    sky_ui::audit,
                     sky::update,
                 )
                     .chain(),
@@ -1395,6 +1422,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     air_fog_ui::audit,
                     air_fog_ui::world_audit,
                     weather_blend_ui::audit,
+                    sky_ui::world_audit,
                 )
                     .chain(),
                 cursor,

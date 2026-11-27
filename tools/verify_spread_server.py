@@ -40,7 +40,7 @@ def receive():
         buf = buf[4+n:]
         if 'Welcome' in value:
             w = value['Welcome']
-            assert w['version'] == 16 and w['flat'] and w['seed'] == 42
+            assert w['version'] == 17 and w['flat'] and w['seed'] == 42
             you, tick = w['you'], w['tick']
         elif 'Snapshot' in value:
             you, tick = value['Snapshot']['you'], value['Snapshot']['tick']
@@ -105,7 +105,7 @@ while time.monotonic() < end and (cell(downstream) or 0) & 1023 != 18:
     cycle(yaw=math.pi, pitch=-.3)
 after = cell(downstream)
 assert after & 1023 == 18, after
-report = dict(protocol=16, inputs_only=True, transport='external TCP -> visible ServerApp',
+report = dict(protocol=17, inputs_only=True, transport='external TCP -> visible ServerApp',
               downstream_before=before, downstream_after=after, level=(after >> 14) & 15,
               top=bool((after >> 14) & 16), gate_opened_by_normal_digging=True, jump_max_eye_y=jump_max, crossed_one_metre_wall=True,
               water_propagated_after_gate_opened=True, revision=chunks[(0, -1)]['revision'])

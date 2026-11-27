@@ -26,7 +26,7 @@ class Peer:
         self.tick = self.seq = 0
         self.results = {}
         self.saved = False
-        self.send({'Hello': dict(version=16, name='Calendar probe', token=token)})
+        self.send({'Hello': dict(version=17, name='Calendar probe', token=token)})
 
     def send(self, message):
         raw = json.dumps(message, separators=(',', ':')).encode()
@@ -49,7 +49,7 @@ class Peer:
             if 'Welcome' in message or 'Snapshot' in message:
                 view = message.get('Welcome', message.get('Snapshot'))
                 if 'Welcome' in message:
-                    assert view['version'] == 16 and view['seed'] == 42 and view['flat']
+                    assert view['version'] == 17 and view['seed'] == 42 and view['flat']
                     self.seq = view['you']['acknowledged']
                 self.you = view['you']
                 self.tick = view['tick']
@@ -128,7 +128,7 @@ rogue = socket.create_connection((host, int(port)), timeout=3)
 rogue.settimeout(3)
 bad = first.input()
 bad['Input']['environment'] = dict(year=.625, mode=2)
-for message in [{'Hello': dict(version=16, name='Invalid calendar input', token=None)},
+for message in [{'Hello': dict(version=17, name='Invalid calendar input', token=None)},
                 {'Command': dict(sequence=1, tick=first.tick, intent=bad)}]:
     raw = json.dumps(message).encode()
     rogue.sendall(len(raw).to_bytes(4, 'little') + raw)
@@ -149,7 +149,7 @@ assert f32(saved['calendar']['year']) == f32(final['year'])
 assert saved['calendar']['mode'] == 0 and saved['calendar']['year_days'] == 24
 assert 'game_time' not in saved['calendar'] and 'starts' not in saved['calendar']
 assert first.environment == second.environment == final
-report = dict(protocol=16, production_server_app=True, two_tcp_peers=True,
+report = dict(protocol=17, production_server_app=True, two_tcp_peers=True,
               initial=initial, final=final, original_five_second_event=True,
               readonly_equal_snapshots=True, paused_transport_ticks=first.tick-paused_ticks,
               paused_calendar_unchanged=True, forged_calendar_disconnected=rejected,

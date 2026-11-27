@@ -129,7 +129,7 @@ wait(lambda: value_at(placed) == 3, 'selected catalog stone placed')
 assert slot(0) == dict(value=3, count=9999)
 command('Save')
 wait(lambda: args.save.exists() and json.loads(args.save.read_bytes())['players'][str(you['id'])]['view']['inventory'] == you['inventory'], 'saved inventory equality')
-report = dict(protocol=16, transport='independent TCP -> production ServerApp',
+report = dict(protocol=17, transport='independent TCP -> production ServerApp',
               empty_initial_open_slots=True, stale_request_rejected=True,
               single_copy_whole_move_catalog_disposal=True,
               wide_catalog_index=last, packed_variant_equal=True,

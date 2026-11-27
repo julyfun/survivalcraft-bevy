@@ -20,7 +20,7 @@ class Peer:
         self.s=socket.create_connection((host,int(port)),timeout=4)
         self.s.settimeout(.003)
         self.buffer=b'';self.you=None;self.tick=self.seq=0;self.others=[];self.results={};self.notices=[];self.saved=False
-        self.send({'Hello':dict(version=16,name='Physiology probe',token=token)})
+        self.send({'Hello':dict(version=17,name='Physiology probe',token=token)})
     def send(self,m):
         raw=json.dumps(m,separators=(',',':')).encode();self.s.sendall(len(raw).to_bytes(4,'little')+raw)
     def receive(self):
@@ -32,7 +32,7 @@ class Peer:
             if len(self.buffer)<n+4:break
             m=json.loads(self.buffer[4:n+4]);self.buffer=self.buffer[n+4:]
             if 'Welcome' in m:
-                w=m['Welcome'];assert w['version']==16 and w['survival'] and w['flat'] and w['seed']==42
+                w=m['Welcome'];assert w['version']==17 and w['survival'] and w['flat'] and w['seed']==42
                 self.you=w['you'];self.tick=w['tick'];self.seq=self.you['acknowledged']
             elif 'Snapshot' in m:
                 s=m['Snapshot'];self.you=s['you'];self.tick=s['tick'];self.others=s['others']
@@ -98,7 +98,7 @@ saved=json.loads(a.save.read_bytes())['players'][str(first.you['id'])]
 assert saved['vitals']['wetness']==final['wetness']
 assert saved['vitals']['temperature']==final['temperature']
 assert saved['view']['vitals']==final
-report=dict(protocol=16,production_server_app=True,two_tcp_peers=True,
+report=dict(protocol=17,production_server_app=True,two_tcp_peers=True,
             ordinary_walk_enters_water=True,wet_state=wet,ordinary_swim_jump_leaves_water=True,
             wetness_after_exit=after_exit,drying_state=drying,delayed_wet_notice=True,
             readonly_observer_matches=True,body_vitals_saved=True)

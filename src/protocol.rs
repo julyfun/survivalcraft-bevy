@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -166,6 +166,7 @@ pub struct ChunkData {
 #[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
 pub enum ServerMessage {
     Welcome {
+        game_time: f64,
         weather: crate::weather::View,
         environment: crate::calendar::View,
         version: u32,
@@ -179,6 +180,7 @@ pub enum ServerMessage {
         you: PlayerView,
     },
     Snapshot {
+        game_time: f64,
         weather: crate::weather::View,
         environment: crate::calendar::View,
         tick: u64,

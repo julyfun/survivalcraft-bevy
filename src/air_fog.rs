@@ -71,7 +71,7 @@ impl Fog {
         self.factor(eye, [eye[0] + 1000., eye[1] + 150., eye[2]], false)
     }
 }
-fn glow(input: &Input, dusk: bool) -> f32 {
+pub(crate) fn glow(input: &Input, dusk: bool) -> f32 {
     let winter = distance(input.year, 0.625) - 0.125;
     let scale = if dusk {
         lerp(0.2, 1., ((winter + 0.05) / 0.2).clamp(0., 1.))

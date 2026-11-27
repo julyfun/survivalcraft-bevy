@@ -56,7 +56,7 @@ def receive():
         buffer = buffer[4+n:]
         if 'Welcome' in value:
             w = value['Welcome']
-            assert w['version'] == 16 and w['flat'] and w['survival'] and w['seed'] == 42
+            assert w['version'] == 17 and w['flat'] and w['survival'] and w['seed'] == 42
             you, tick = w['you'], w['tick']
         elif 'Snapshot' in value:
             snap = value['Snapshot']
@@ -184,7 +184,7 @@ normalize=lambda slots:[dict(value=v['value'],count=v['count']) if v['count'] el
 assert normalize(f['slots'])==normalize(furnace['furnace']['slots']) and 'progress' not in f
 assert f['identity']==identity
 assert container_slot(37)['count']==1, 'Removing all ore empties the recipe and discards its remaining burn time'
-report=dict(protocol=16,transport='independent TCP -> production ServerApp',
+report=dict(protocol=17,transport='independent TCP -> production ServerApp',
     observed_input_opens_furnace=True,iron_and_glass_smelted=True,one_coal_for_two_iron_batches=True,new_coal_after_empty_recipe_discards_remaining_burn=True,
     stale_material_and_result_requests_rejected=True,lit_transition_preserves_identity=True,
     saved_real_slots_and_burn_without_progress=True,output=dict(iron=slot(0),glass=slot(2)))

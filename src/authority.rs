@@ -1739,6 +1739,7 @@ impl Core {
     pub fn snapshot(&self, id: PlayerId) -> ServerMessage {
         let center = Vec3::from_array(self.players[&id].view.position);
         ServerMessage::Snapshot {
+            game_time: self.calendar.game_time,
             weather: self.weather.view(),
             environment: self.calendar.view(self.elapsed),
             tick: self.tick,

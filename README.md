@@ -4,7 +4,20 @@ A playable, partial desktop port of the Windows Store game **Survivalcraft 2.4.4
 
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
-Current protocol is **16**. The server now schedules precipitation/fog and owns
+Current protocol is **17**. Single-player, hosting and dedicated TCP servers
+share the authoritative Core; debug scene/geometry injection is confined to
+explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+Original directional sky geometry, cloud topology/UVs, seasonal sun/moon orbits,
+twilight sizes/colors, moon phases and glows now render with height-fog masking.
+352 original scenes match 45,056 dome and 20,588 batch vertices exactly.
+The server supplies the read-only session clock used by cloud drift, including
+late joins, pause and load reset. 88 tests, strict Clippy, 33 authority groups,
+two independent TCP peers across a real server restart, 12 GPU scenes and four
+production sky captures pass. Stars, lightning, height fog on other models and
+complete enhanced lighting remain unfinished. [Sky evidence and scope](validation/sky-2026-11-27.md).
+
+The server now schedules precipitation/fog and owns
 rain/snow exposure, wetness, temperature and campfire weather decay. Clients draw
 the original four-particle shafts with imported rain/snow textures. 28 original
 weather cases / 13,200 updates and 12 particle traces / 2,880 frames / 19,624 vertices

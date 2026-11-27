@@ -23,7 +23,7 @@ class Peer:
     def __init__(self,token=None):
         self.s=socket.create_connection((host,int(port)),timeout=4);self.s.settimeout(.004)
         self.buffer=b'';self.you=None;self.tick=0;self.seq=0;self.chunks={};self.results={};self.pickables=[];self.burning=[];self.creatures=[];self.saved=False
-        self.send({'Hello':dict(version=16,name='Fire probe',token=token)})
+        self.send({'Hello':dict(version=17,name='Fire probe',token=token)})
     def send(self,value):
         raw=json.dumps(value,separators=(',',':')).encode();self.s.sendall(len(raw).to_bytes(4,'little')+raw)
     def receive(self):
@@ -37,7 +37,7 @@ class Peer:
             if len(self.buffer)<n+4:break
             m=json.loads(self.buffer[4:4+n]);self.buffer=self.buffer[4+n:]
             if 'Welcome' in m:
-                w=m['Welcome'];assert w['version']==16 and w['flat'] and w['survival'] and w['seed']==42
+                w=m['Welcome'];assert w['version']==17 and w['flat'] and w['survival'] and w['seed']==42
                 self.you=w['you'];self.tick=w['tick'];self.seq=self.you['acknowledged']
             elif 'Snapshot' in m:
                 q=m['Snapshot'];self.you=q['you'];self.tick=q['tick'];self.pickables=q['pickables'];self.burning=q['burning'];self.creatures=q['creatures']
@@ -85,6 +85,6 @@ while cow_burn(first) is not None and (cow_burn(first)['duration']>0 or cow_burn
     time.sleep(.05)
 assert hurt,'Burning cow did not take damage'
 wait(lambda:cow_burn(second) is None or not cow_burn(second)['emitting'])
-report=dict(protocol=16,transport='two independent TCP peers -> production ServerApp',normal_body_match=True,one_match_consumed=True,attacker_and_cadence_saved=True,burning_view_replicated=True,creature_fire_damage=True,natural_expiry_replicated=True)
+report=dict(protocol=17,transport='two independent TCP peers -> production ServerApp',normal_body_match=True,one_match_consumed=True,attacker_and_cadence_saved=True,burning_view_replicated=True,creature_fire_damage=True,natural_expiry_replicated=True)
 args.output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
 first.close();second.close();print(json.dumps(report,indent=2))

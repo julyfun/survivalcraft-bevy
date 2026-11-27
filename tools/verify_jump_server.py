@@ -23,7 +23,7 @@ def receive():
         if len(buf)<size+4:break
         m=json.loads(buf[4:4+size]);buf=buf[4+size:]
         if 'Welcome' in m:
-            w=m['Welcome'];assert w['version']==16 and w['flat'] and w['survival'] and w['seed']==42
+            w=m['Welcome'];assert w['version']==17 and w['flat'] and w['survival'] and w['seed']==42
             you=w['you'];tick=w['tick']
         elif 'Snapshot' in m:
             you=m['Snapshot']['you'];tick=m['Snapshot']['tick']

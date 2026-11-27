@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([string]$PackageDirectory,[string]$OutputDirectory=(Join-Path $PSScriptRoot '../tests/fixtures/airfog24'))
+param([string]$PackageDirectory,[string]$OutputDirectory=(Join-Path $PSScriptRoot '../tests/fixtures/airfog24'),[switch]$SetupOnly)
+$airFogSetupOnly=$SetupOnly
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'export_splash_reference.ps1') -PackageDirectory $PackageDirectory -OutputDirectory $OutputDirectory -SetupOnly
 $info=New-ObjectOf 'Game.SubsystemGameInfo';$settings=New-ObjectOf 'Game.WorldSettings';$tod=New-ObjectOf 'Game.SubsystemTimeOfDay'
@@ -15,6 +16,7 @@ function Sky-Field([string]$name){
   if($field.FieldType.IsValueType){$il.Emit([Reflection.Emit.OpCodes]::Box,$field.FieldType)};$il.Emit([Reflection.Emit.OpCodes]::Ret);$getters[$name]=$method.CreateDelegate([Func[object,object]])
  };return $getters[$name].Invoke($viewSky)
 }
+if($airFogSetupOnly){return}
 $samples=[Collections.Generic.List[object]]::new();$chunk=$exTerrain.GetChunkAtCell(0,0)
 # The actual air branch requires no fluid at the eye; every queried column is air.
 foreach($y in 0..254){$exTerrain.SetCellValueFast(0,$y,0,0)}

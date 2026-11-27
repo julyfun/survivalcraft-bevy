@@ -18,7 +18,7 @@ def receive():
         if len(buf)<size+4:break
         msg=json.loads(buf[4:4+size]);buf=buf[4+size:]
         if 'Welcome' in msg:
-            w=msg['Welcome'];assert w['version']==16 and w['flat'] and w['survival'] and w['seed']==42;you=w['you'];tick=w['tick']
+            w=msg['Welcome'];assert w['version']==17 and w['flat'] and w['survival'] and w['seed']==42;you=w['you'];tick=w['tick']
         elif 'Snapshot' in msg:
             snap=msg['Snapshot'];you=snap['you'];tick=snap['tick'];others=snap['others'];creatures=snap['creatures']
             if others:gaps.append(you['position'][1])
@@ -59,7 +59,7 @@ assert dived[1] < 68. and air < .98, (dived, air)
 hold(4., z=-1., pitch=1.1)
 resurfaced = you['position'][:]
 assert resurfaced[1] > dived[1] + 1. and you['air'] == 1., (dived, resurfaced, you['air'])
-report = dict(protocol=16, inputs_only=True, transport='external TCP -> visible host ServerApp', start=start, floating=floating, jumped=jumped, dived=dived, submerged_air=air, resurfaced=resurfaced, surface_air=you['air'])
+report = dict(protocol=17, inputs_only=True, transport='external TCP -> visible host ServerApp', start=start, floating=floating, jumped=jumped, dived=dived, submerged_air=air, resurfaced=resurfaced, surface_air=you['air'])
 Path(args.output).write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
 print(json.dumps(report), flush=True)
 hold(args.linger)
