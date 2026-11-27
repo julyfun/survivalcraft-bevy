@@ -14,9 +14,17 @@ Try `cargo dev -- --weather-course --play --save-dir target/weather-playtest`.
 Listener-aware rain audio and rain/snow impacts now follow original-program
 traces, including roof attenuation, particle lifetime, blending and depth rules.
 Four native walking-route captures and five GPU material probes pass.
-Thunder, outdoor fog rendering and snow/ice changes remain unfinished.
+Thunder, complete outdoor fog coverage and snow/ice changes remain unfinished.
 [Weather evidence](validation/weather-2026-11-27.md),
 [rain audio and impact evidence](validation/weather-effects-2026-11-27.md).
+
+Terrain now uses the original moving height-fog layer and anisotropic distance
+haze, driven by authoritative weather. 1,440 original air samples and 10,080
+point pairs match; native GPU probes and a production world capture verify the
+terrain material. Liquid entry restores the existing underwater fog path.
+86 tests including ignored tests pass. Height fog on other world materials,
+fogged sky bodies and the full directional sky dome remain unfinished.
+[Air fog evidence and presentation adaptations](validation/air-fog-2026-11-27.md).
 
 The server now owns year progression, seasons, daylight modes and moon phase
 (protocol **15**). Seasonal climate drives terrain/water tints, body temperature,

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 #[derive(Resource)]
 pub struct Landscape {
-    material: Handle<StandardMaterial>,
+    material: Handle<crate::air_fog_view::FogMaterial>,
     fire_material: Handle<StandardMaterial>,
     fire_meshes: HashMap<IVec2, Entity>,
     pub meshes: HashMap<IVec2, Entity>,
@@ -20,6 +20,7 @@ pub fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut fog_materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -30,14 +31,14 @@ pub fn setup(
         &mut meshes,
         &mut materials,
     );
-    let material = materials.add(StandardMaterial {
+    let material = fog_materials.add(crate::air_fog_view::material(StandardMaterial {
         base_color_texture: Some(assets.load("imported/Textures/Blocks.png")),
         perceptual_roughness: 1.,
         reflectance: 0.,
         cull_mode: None,
         alpha_mode: AlphaMode::Mask(0.35),
         ..default()
-    });
+    }));
     commands.insert_resource(Landscape {
         material,
         fire_material: materials.add(StandardMaterial {

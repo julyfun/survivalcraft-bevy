@@ -1,4 +1,7 @@
 mod acceptance;
+mod air_fog;
+mod air_fog_ui;
+mod air_fog_view;
 mod authority;
 mod blast;
 mod blast_view;
@@ -230,6 +233,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_vitals = false;
     let mut capture_overlays = false;
     let mut capture_splash = false;
+    let mut capture_air_fog = false;
+    let mut capture_air_fog_world = false;
     let mut capture_liquid_fog = false;
     let mut capture_liquid_fog_route = false;
     let mut capture_splash_route = false;
@@ -342,6 +347,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 vitals_course = true;
                 play = true;
+            }
+            "--capture-air-fog" => {
+                capture_air_fog = true;
+                movement_course = true;
+                play = true;
+            }
+            "--capture-air-fog-world" => {
+                capture_air_fog_world = true;
+                movement_course = true;
+                calendar_course = true;
+                play = true;
+            }
+            "--verify-air-fog" => {
+                let report = air_fog::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if !report["differences"].as_array().unwrap().is_empty() {
+                    return Err("Air fog differences".into());
+                }
+                return Ok(());
             }
             "--verify-liquid-fog" => {
                 let report = liquid_fog::verify()?;
@@ -1070,6 +1094,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     calendar_year.unwrap_or(0.125),
                     calendar_mode.unwrap_or(if capture_calendar { 1 } else { 0 }),
                 )?;
+                if capture_air_fog_world {
+                    air_fog_ui::prepare_course(&mut core)?;
+                }
             } else if vitals_course {
                 if capture_liquid_fog_route {
                     liquid_fog_ui::prepare_course(&mut core)?;
@@ -1244,6 +1271,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init_resource::<messages_ui::Queue>()
         .init_resource::<water_view_ui::Presentation>()
         .init_resource::<liquid_fog_ui::Presentation>()
+        .init_resource::<air_fog_view::Presentation>()
+        .insert_resource(air_fog_ui::Audit::new(
+            capture_air_fog,
+            capture_air_fog_world,
+        ))
         .insert_resource(liquid_fog_ui::Audit::new(capture_liquid_fog))
         .insert_resource(water_view_ui::Audit::new(
             capture_splash,
@@ -1273,6 +1305,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .set(ImagePlugin::default_nearest()),
         )
+        .add_plugins(MaterialPlugin::<air_fog_view::FogMaterial>::default())
         .add_plugins(MaterialPlugin::<clothing_view::ClothingMaterial>::default())
         .add_plugins(MaterialPlugin::<weather_splash_view::SplashMaterial>::default())
         .add_plugins(UiMaterialPlugin::<screen_overlays_ui::OverlayMaterial>::default())
@@ -1289,6 +1322,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 screen_overlays_ui::setup,
                 water_view_ui::setup,
                 liquid_fog_ui::setup,
+                air_fog_ui::setup,
                 weather_blend_ui::setup,
                 messages_ui::setup,
                 creative_ui::setup,
@@ -1343,7 +1377,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                     .chain(),
                 render::stream,
-                (sun, sky::update, liquid_fog_ui::update).chain(),
+                (
+                    sun,
+                    liquid_fog_ui::update,
+                    air_fog_view::update,
+                    sky::update,
+                )
+                    .chain(),
                 (
                     ui::refresh,
                     ui::inventory_counts,
@@ -1352,6 +1392,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     screen_overlays_ui::update,
                     water_view_ui::update,
                     liquid_fog_ui::audit,
+                    air_fog_ui::audit,
+                    air_fog_ui::world_audit,
                     weather_blend_ui::audit,
                 )
                     .chain(),

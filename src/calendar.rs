@@ -84,7 +84,7 @@ fn day_time(elapsed: f64, bounds: [f32; 4], offset: f64, mode: u8, enabled: bool
     };
     (age, time)
 }
-fn light(time: f32, bounds: [f32; 4]) -> f32 {
+pub(crate) fn light(time: f32, bounds: [f32; 4]) -> f32 {
     let [dawn, day, dusk, night] = bounds;
     if interval(night, time) < interval(night, dawn) {
         0.

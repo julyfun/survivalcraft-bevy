@@ -370,6 +370,7 @@ pub struct CaptureEnvironment<'w> {
     display: Res<'w, Presentation>,
     game: Res<'w, Session>,
     fog: Res<'w, crate::liquid_fog_ui::Presentation>,
+    air: Res<'w, crate::air_fog_view::Presentation>,
 }
 fn captured(
     capture: On<ScreenshotCaptured>,
@@ -419,7 +420,7 @@ fn captured(
         image
             .save(format!("validation/{prefix}-{name}.png"))
             .expect("Save splash route capture");
-        audit.reports.push(serde_json::json!({"name":name,"eye":display.eye.to_array(),"depths":display.depths,"underwater":display.crossing.underwater,"cross_time":display.crossing.cross_time,"time":game.elapsed,"frame":display.frame,"fog":environment.fog.active,"visible_sky":environment.fog.visible_sky,"applied_falloff":environment.fog.applied_falloff,"applied_color":environment.fog.applied_color,"size":[image.width(),image.height()]}));
+        audit.reports.push(serde_json::json!({"name":name,"eye":display.eye.to_array(),"depths":display.depths,"underwater":display.crossing.underwater,"cross_time":display.crossing.cross_time,"time":game.elapsed,"frame":display.frame,"fog":environment.fog.active,"visible_sky":environment.fog.visible_sky,"applied_falloff":environment.fog.applied_falloff,"applied_color":environment.fog.applied_color,"air_fog":environment.air.fog,"height_fog_enabled":environment.air.height_enabled,"terrain_fog_materials":environment.air.terrain_materials,"size":[image.width(),image.height()]}));
     }
     audit.phase += 1;
     audit.frames = 0;

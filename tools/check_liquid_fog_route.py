@@ -25,7 +25,9 @@ for case in data["cases"]:
         f = case["fog"]
         checks[f"{case['name']}_actual_camera_matches_parameters"] = bool(np.allclose(case["applied_falloff"], [f["start"],f["start"]+1/f["density"]], rtol=1e-6, atol=1e-6) and np.allclose(case["applied_color"],np.array(f["color"])/255,atol=1e-7,rtol=0))
     else:
-        checks[f"{case['name']}_actual_air_falloff_restored"] = case["applied_falloff"] == [41.,67.]
+        f = case["air_fog"]
+        checks[f"{case['name']}_actual_air_falloff_restored"] = bool(np.allclose(case["applied_falloff"], [f["start"], f["start"] + 1/f["density"]], rtol=1e-6))
+    checks[f"{case['name']}_terrain_height_fog_switches_with_liquid"] = case["height_fog_enabled"] == (case["fog"] is None) and case["terrain_fog_materials"] > 0
 deep_image = np.asarray(Image.open(ROOT / "validation/liquid-fog-route-deep.png").convert("RGB"),dtype=np.int16)
 sky_error = abs(deep_image[40:160,500:680] - np.array(deep["fog"]["color"][:3])).max()
 checks["deep_upward_view_has_fog_background"] = bool(sky_error <= 1)
