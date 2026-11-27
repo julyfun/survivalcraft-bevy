@@ -1445,6 +1445,7 @@ impl Core {
             ) {
                 crate::miner::Action::None => return,
                 crate::miner::Action::Tap => {
+                    self.impact_sound(a, value, block.as_vec3(), 1.);
                     let normal = (hit.adjacent - hit.cell).as_vec3();
                     let point = hit.point + normal * 0.1;
                     self.emit_debris(value, point, 0.35, point, 16.);
@@ -1466,8 +1467,7 @@ impl Core {
             if self.config.survival {
                 crate::item_damage::active(&mut a.view.inventory, a.view.selected as usize, 1);
             }
-            self.events
-                .push((a.view.id, ServerMessage::Effect("dig".into())));
+            self.impact_sound(a, value, block.as_vec3(), 2.);
         } else {
             if id == 209 {
                 let previous = self.world.value(block);

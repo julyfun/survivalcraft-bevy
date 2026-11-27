@@ -2,6 +2,7 @@ mod acceptance;
 mod air_fog;
 mod air_fog_ui;
 mod air_fog_view;
+mod audio_queue;
 mod authority;
 mod blast;
 mod blast_view;
@@ -72,6 +73,10 @@ mod lightning_view;
 mod liquid_fog;
 mod liquid_fog_ui;
 mod locomotion;
+mod material_audio;
+mod material_audio_server;
+mod material_audio_ui;
+mod material_audio_view;
 mod messages_ui;
 mod meters;
 mod meters_parity;
@@ -257,6 +262,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut block_debris_course = false;
     let mut capture_block_debris_world = false;
     let mut capture_miner_world = false;
+    let mut material_audio_course = false;
+    let mut capture_material_audio = false;
     let mut capture_lightning = false;
     let mut lightning_course = false;
     let mut capture_lightning_world = false;
@@ -338,6 +345,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 capture_miner_world = true;
                 play = true;
+            }
+            "--material-audio-course" | "--capture-material-audio" => {
+                material_audio_course = true;
+                movement_course = true;
+                if arg == "--capture-material-audio" {
+                    capture_material_audio = true;
+                    play = true;
+                }
+            }
+            "--verify-material-audio" => {
+                let impact = material_audio::verify()?;
+                let queue = audio_queue::verify()?;
+                let pitch = material_audio::verify_pitch()?;
+                let report = serde_json::json!({"impact":impact,"queue":queue,"pitch":pitch});
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["impact"]["difference_count"] != 0
+                    || !report["pitch"]["differences"]
+                        .as_array()
+                        .unwrap()
+                        .is_empty()
+                    || !report["queue"]["differences"]
+                        .as_array()
+                        .unwrap()
+                        .is_empty()
+                {
+                    return Err("Original material audio mismatch".into());
+                }
+                return Ok(());
             }
             "--verify-block-debris" => {
                 let report = block_debris::verify()?;
@@ -1125,6 +1160,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             lightning_course,
             block_debris_course,
             capture_lightning,
+            material_audio_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1158,6 +1194,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if material_audio_course {
+        String::from("material-audio-course-42")
     } else if block_debris_course {
         String::from("block-debris-course-42")
     } else if lightning_course {
@@ -1239,7 +1277,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if block_debris_course {
+            if material_audio_course || block_debris_course {
                 if !core.config.save.exists() {
                     block_debris_ui::prepare_course(&mut core)?;
                 }
@@ -1433,8 +1471,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init_resource::<blast_view::Presentation>()
         .init_resource::<burnt_view::Presentation>()
         .init_resource::<block_debris_view::Presentation>()
+        .init_resource::<material_audio_view::Presentation>()
         .insert_resource(block_debris_ui::Audit::new(capture_block_debris_world))
         .insert_resource(miner_ui::Audit::new(capture_miner_world))
+        .insert_resource(material_audio_ui::Audit::new(capture_material_audio))
         .init_resource::<on_fire_view::Presentation>()
         .init_resource::<campfire_view::Presentation>()
         .init_resource::<thermometer_view::Presentation>()
@@ -1561,11 +1601,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     weather_ui::audit,
                     block_debris_ui::audit,
                     miner_ui::audit,
+                    material_audio_ui::audit,
                 )
                     .chain(),
                 client::send_input,
                 (client::avatars, clothing_view::update).chain(),
-                (first_person::update, miner_ui::observe_gate).chain(),
+                (
+                    first_person::update,
+                    miner_ui::observe_gate,
+                    material_audio_view::update,
+                )
+                    .chain(),
                 dropped::update,
                 (
                     blast_view::update,

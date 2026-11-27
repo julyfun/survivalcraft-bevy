@@ -59,6 +59,8 @@ pub struct Fuse {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default)]
+    pub material_audio: Option<crate::material_audio::State>,
     #[serde(default = "first_debris")]
     pub next_debris: u64,
     pub explosions: explosions::State,
@@ -104,6 +106,7 @@ fn first_debris() -> u64 {
 impl State {
     pub fn new(seed: u32) -> Self {
         Self {
+            material_audio: None,
             next_debris: 1,
             explosions: explosions::State::new(seed ^ 0x455850),
             projectiles: projectiles::State::new(seed ^ 0x50524a),
@@ -140,7 +143,8 @@ impl State {
         let mut state = saved.state;
         let random = state.projectiles.random.clone();
         let mut ids = BTreeSet::new();
-        if state.next_debris == 0
+        if state.material_audio.as_ref().is_some_and(|s| s.next == 0)
+            || state.next_debris == 0
             || state.on_fire.values().any(|f| !f.valid())
             || state.campfire.as_ref().is_some_and(|f| !f.valid())
             || state.fire.as_ref().is_some_and(|f| !f.valid())

@@ -1,0 +1,15 @@
+{
+  "format": "AUDIO-QUEUE24/1",
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71"
+  },
+  "queue_traces": 7,
+  "queue_frames": 126,
+  "congestion_traces": 7,
+  "congestion_calls": 210,
+  "observed_realtime_inputs": true,
+  "byte_repeatable": false,
+  "sha256": "e545733a23c32f29a29461a3b35f564597688a37af9cd90b8d936e14db40fbfb"
+}

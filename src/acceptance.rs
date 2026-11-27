@@ -83,6 +83,7 @@ struct Peer {
     game_time: f64,
     lightning: Option<crate::lightning::View>,
     strikes: Vec<crate::lightning::View>,
+    material_sounds: Vec<crate::material_audio::Sound>,
     io: ClientIo,
     id: u64,
     token: String,
@@ -116,6 +117,7 @@ impl Peer {
             game_time: 0.,
             lightning: None,
             strikes: Vec::new(),
+            material_sounds: Vec::new(),
             io,
             id: 0,
             token: String::new(),
@@ -203,6 +205,7 @@ impl Peer {
                 }
                 ServerMessage::Saved { .. } => self.saved = true,
                 ServerMessage::Lightning(view) => self.strikes.push(view),
+                ServerMessage::MaterialSound(sound) => self.material_sounds.push(sound),
                 ServerMessage::BlastEffect(effect) => self.blasts.push(effect),
                 ServerMessage::DebrisBatch(events) => self
                     .blasts
@@ -5923,13 +5926,178 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
 }
 
+pub fn material_impacts() -> Result<serde_json::Value, String> {
+    let mut reports = Vec::new();
+    let original: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!("../tests/fixtures/miner24/reference.json.gz")[..],
+    ))
+    .map_err(|e| e.to_string())?;
+    let glass = original["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "glass-bare-30hz")
+        .unwrap();
+    let times: Vec<_> = glass["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["result"] == true || !f["created_counts"].as_array().unwrap().is_empty())
+        .map(|f| f["time"].as_f64().unwrap())
+        .collect();
+    for tcp in [false, true] {
+        for x in [3.5, 10.5, 400.5] {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let mut c = core(dir.path(), true)?;
+            c.catalog = Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+            crate::block_debris_ui::prepare_course(&mut c)?;
+            let listeners = [
+                [0.5, 65. + crate::locomotion::EYE, 4.5],
+                [x, 65. + crate::locomotion::EYE, 4.5],
+            ];
+            let mut tokens = Vec::new();
+            for (i, p) in listeners.into_iter().enumerate() {
+                let (id, token) = c.join(format!("Material audio {i}"), None)?;
+                c.players.get_mut(&id).unwrap().view.position = p;
+                c.disconnect(id);
+                tokens.push(token);
+            }
+            let runtime = Runtime::new(
+                c,
+                Some("127.0.0.1:0".parse().unwrap()),
+                Arc::new(AtomicBool::new(false)),
+                None,
+            )?;
+            let mut h = Harness {
+                runtime,
+                peers: Vec::new(),
+                _dir: dir,
+            };
+            let owner = h.add(tcp, Some(tokens[0].clone()))?;
+            let observer = h.add(!tcp, Some(tokens[1].clone()))?;
+            for peer in [owner, observer] {
+                let seq = h.peers[peer].send(Intent::Input(Input {
+                    yaw: 0.,
+                    ..Default::default()
+                }))?;
+                h.wait(|h| h.peers[peer].accepted(seq) == Some(true))?;
+            }
+            let target = IVec3::new(0, 66, 1);
+            h.wait(|h| h.peers[owner].chunks.contains_key(&key(target)))?;
+            let observed = Target {
+                cell: target.to_array(),
+                value: 15,
+                revision: h.peers[owner].chunks[&key(target)].revision,
+            };
+            for _ in 0..120 {
+                h.peers[owner].send(Intent::Input(Input {
+                    active: true,
+                    dig: true,
+                    yaw: 0.,
+                    pitch: 0.,
+                    target: Some(observed.clone()),
+                    ..Default::default()
+                }))?;
+                h.pump()?;
+                if h.runtime.core.world.value(target) == 0 {
+                    break;
+                }
+            }
+            let stop = h.peers[owner].send(Intent::Input(Input {
+                yaw: 0.,
+                ..Default::default()
+            }))?;
+            h.wait(|h| {
+                h.peers[owner].accepted(stop) == Some(true)
+                    && h.peers[owner].material_sounds.len() == 13
+                    && h.peers[observer].material_sounds.len() == 13
+            })?;
+            let mut expected = crate::material_audio::State::new(42 ^ 0x534d5049, 42 ^ 0x534d434c);
+            for (i, &time) in times.iter().enumerate() {
+                let common = expected
+                    .impact(15, target.as_vec3(), if i < 12 { 1. } else { 2. }, time)
+                    .unwrap();
+                for (peer, p) in [(owner, listeners[0]), (observer, listeners[1])] {
+                    let actual = &h.peers[peer].material_sounds[i];
+                    let wanted = common.for_listeners(std::iter::once(Vec3::from_array(p)));
+                    require(
+                        *actual == wanted,
+                        "Local/TCP sound is not source selection/volume/delay for authoritative listener",
+                    )?;
+                }
+            }
+            let a = h.peers[owner].material_sounds.clone();
+            let b = h.peers[observer].material_sounds.clone();
+            require(
+                a.iter()
+                    .zip(&b)
+                    .all(|(a, b)| a.name == b.name && a.pitch == b.pitch && a.id == b.id),
+                "Peers do not share server clip/pitch identity",
+            )?;
+            let d =
+                crate::material_audio::distance(Vec3::from_array(listeners[1]), target.as_vec3());
+            require(
+                b[0].volume == 0.5 * crate::material_audio::attenuation(d, 5., 2.),
+                "Observer attenuation is not original 3D formula",
+            )?;
+            if x > 100. {
+                require(
+                    b.iter().all(|s| s.volume <= 0.05),
+                    "Far sounds should be below source audible gate",
+                )?;
+            }
+            let before = h.runtime.core.blast.material_audio.as_ref().unwrap();
+            require(
+                before.next == 14
+                    && before.pitch.state() == expected.pitch.state()
+                    && before.clips.state() == expected.clips.state(),
+                "Server sound RNG differs from source stream",
+            )?;
+            let pitch = before.pitch.state();
+            let clips = before.clips.state();
+            h.peers[owner].saved = false;
+            let seq = h.peers[owner].send(Intent::Save)?;
+            h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(seq) == Some(true))?;
+            let loaded = Core::open(
+                h.runtime.core.config.clone(),
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            )?;
+            let state = loaded.blast.material_audio.as_ref().unwrap();
+            require(
+                state.next == 14 && state.pitch.state() == pitch && state.clips.state() == clips,
+                "Sound sequence or RNG not saved",
+            )?;
+            let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
+            forged["Input"]["material_sound"] =
+                serde_json::json!({"volume":5,"name":"Audio/Impacts/Glass/ImpactGlass1"});
+            require(
+                serde_json::from_value::<Intent>(forged).is_err()
+                    && serde_json::from_str::<Intent>(r#"{"MaterialSound":{"name":"x"}}"#).is_err(),
+                "Client can forge material sound",
+            )?;
+            reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"observer_x":x,"normal_inputs_only":true,"sounds_each":13,"source_partial_volume":a[0].volume,"source_completion_volume":a[12].volume,"observer_first_volume":b[0].volume,"observer_distance":d,"shared_clip_and_pitch":true,"integer_cell_position":true,"original_hit_times_and_delay":true,"sound_rng_and_sequence_saved":true,"forgery_rejected":true,"post_transfer_actions":"normal Input/Save only"}));
+        }
+    }
+    Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
+}
+
 pub fn run() -> Result<(), String> {
-    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"creative":creative()?});
+    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"material_impacts":material_impacts()?,"creative":creative()?});
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires original imported metadata"]
+    fn authority_source_material_audio_local_tcp_distances_and_save() {
+        let report = super::material_impacts().unwrap();
+        std::fs::write(
+            "validation/material-audio-authority-report.json",
+            serde_json::to_vec_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
     #[test]
     #[ignore = "requires original imported block metadata"]
     fn authority_original_miner_phase_hits_local_tcp_and_reload() {

@@ -31,6 +31,8 @@ pub struct Client {
     pub projectiles: Vec<crate::projectiles::Projectile>,
     pub blast_effects: Vec<crate::blast::Effect>,
     pub lightning_events: Vec<crate::lightning::View>,
+    pub material_sounds: Vec<crate::material_audio::Sound>,
+    pub saves_received: u64,
     incoming: Vec<ServerMessage>,
     pending: VecDeque<Intent>,
     revisions: HashMap<IVec2, u64>,
@@ -155,6 +157,8 @@ impl Client {
                                 projectiles: Vec::new(),
                                 blast_effects: Vec::new(),
                                 lightning_events: Vec::new(),
+                                material_sounds: Vec::new(),
+                                saves_received: 0,
                                 incoming,
                                 pending: VecDeque::new(),
                                 revisions: HashMap::new(),
@@ -365,6 +369,8 @@ pub fn receive(
                 game.bench.furnace = true;
             }
             ServerMessage::Lightning(view) => client.lightning_events.push(view),
+            ServerMessage::MaterialSound(sound) => client.material_sounds.push(sound),
+            ServerMessage::Saved { .. } => client.saves_received += 1,
             ServerMessage::BlastEffect(effect) => client.blast_effects.push(effect),
             ServerMessage::DebrisBatch(events) => client
                 .blast_effects
