@@ -53,6 +53,7 @@ pub struct Body {
     pub immersion_fluid: Option<u16>,
 }
 pub struct Control {
+    pub speed_factor: f32,
     pub axes: [f32; 3],
     pub yaw: f32,
     pub pitch: f32,
@@ -67,6 +68,7 @@ pub struct Control {
 impl Default for Control {
     fn default() -> Self {
         Self {
+            speed_factor: 1.,
             axes: [0.; 3],
             yaw: 0.,
             pitch: 0.,
@@ -262,6 +264,7 @@ impl Body {
                     if local.z > 0. {
                         speed *= 0.6;
                     }
+                    speed *= input.speed_factor;
                     let target = basis * local * speed + Vec3::from_array(self.standing_velocity);
                     let factor = if let Some(v) = self.standing {
                         world.friction[(v & 1023) as usize].max(self.profile.min_friction)
@@ -277,14 +280,15 @@ impl Body {
                     velocity.z += accel * (target.z - velocity.z);
                     velocity.y += 10.
                         * self.profile.acceleration
-                        * (-local.z * input.pitch.sin())
+                        * ((-local.z * input.pitch.sin()) * input.speed_factor)
                         * self.immersion_factor
                         * dt;
                 }
             }
             if input.jump && (self.standing.is_some() || self.immersion_factor > 0.5) {
                 self.target_crouch = 0.;
-                velocity.y = (velocity.y + self.profile.jump).min(self.profile.jump);
+                let speed = self.profile.jump * (0.25 * (input.speed_factor - 1.) + 1.);
+                velocity.y = (velocity.y + speed).min(speed);
                 self.record_footfall(2.);
             }
             if self.motion.collision[1].abs() > 3. {

@@ -4704,9 +4704,9 @@ pub fn clothing() -> Result<serde_json::Value, String> {
             .ok_or("No authoritative body")?;
         require(
             body.profile.density == worn.density
-                && body.profile.walk
-                    == h.runtime.core.catalog.bodies["Player"].walk * worn.movement,
-            "Clothing did not change movement body profile",
+                && body.profile.walk == h.runtime.core.catalog.bodies["Player"].walk
+                && h.runtime.core.players[&id].level_factors(true).speed == worn.movement,
+            "Clothing density / separate authoritative speed factor diverged",
         )?;
         // Original empty-source drag swaps out the outer layer.
         let op = intent(&h.runtime.core, 16, 49, false);
@@ -6281,6 +6281,261 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
 }
 
+pub fn levels() -> Result<serde_json::Value, String> {
+    use crate::locomotion::{Body, EYE};
+    let source: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!("../tests/fixtures/level24/movement.json.gz")[..],
+    ))
+    .map_err(|e| e.to_string())?;
+    let mut reports = Vec::new();
+    for tcp in [false, true] {
+        for preset in ["bare", "starter", "fur", "level21-starter"] {
+            for scene in ["flat-jump", "one-metre"] {
+                let trace = source["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|c| c["name"] == format!("{preset}-{scene}"))
+                    .unwrap();
+                let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+                let mut c = Core::open(
+                    Config {
+                        seed: 42,
+                        flat: true,
+                        survival: true,
+                        save: dir.path().join("world.server.json"),
+                        legacy: None,
+                        source: None,
+                    },
+                    Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+                )?;
+                crate::level_ui::prepare_course(&mut c)?;
+                let (id, token) = c.join("Level owner".into(), None)?;
+                let a = c.players.get_mut(&id).unwrap();
+                a.view.level = trace["level"].as_f64().unwrap() as f32;
+                let layers: [Vec<u32>; 4] =
+                    serde_json::from_value(trace["layers"].clone()).unwrap();
+                let mut clothes = crate::clothing::State::new(42);
+                for (s, v) in layers.into_iter().enumerate() {
+                    clothes.set(s, v);
+                }
+                a.view.clothes = (&clothes).into();
+                a.clothing = Some(clothes);
+                let z = if scene == "flat-jump" { 4.5 } else { 0.5 };
+                a.view.position = [0.5, 65. + EYE, z];
+                a.body = Some(Body {
+                    position: [0.5, 65., z],
+                    standing: Some(3),
+                    ..Default::default()
+                });
+                c.disconnect(id);
+                let (observer_id, observer_token) = c.join("Level observer".into(), None)?;
+                let observer = c.players.get_mut(&observer_id).unwrap();
+                observer.view.position = [-5.5, 65. + EYE, -5.5];
+                observer.body = Some(Body {
+                    position: [-5.5, 65., -5.5],
+                    standing: Some(3),
+                    ..Default::default()
+                });
+                c.disconnect(observer_id);
+                // All fixture poses, stats and garments above precede Runtime ownership.
+                let runtime = Runtime::new(
+                    c,
+                    Some("127.0.0.1:0".parse().unwrap()),
+                    Arc::new(AtomicBool::new(false)),
+                    None,
+                )?;
+                let mut h = Harness {
+                    runtime,
+                    peers: Vec::new(),
+                    _dir: dir,
+                };
+                let owner = h.add(tcp, Some(token))?;
+                let observer = h.add(!tcp, Some(observer_token))?;
+                for peer in [owner, observer] {
+                    let seq = h.peers[peer].send(Intent::Input(Input::default()))?;
+                    h.wait(|h| h.peers[peer].accepted(seq) == Some(true))?;
+                }
+                let peak = std::cell::Cell::new(65f32);
+                let climbed = std::cell::Cell::new(false);
+                let mut jumped = false;
+                for frame in 0..95 {
+                    let b = h.runtime.core.players[&id].body.as_ref().unwrap();
+                    if b.position[1] > 65.1 {
+                        jumped = true;
+                    }
+                    let seq = h.peers[owner].send(Intent::Input(Input {
+                        active: true,
+                        axes: if scene == "one-metre" {
+                            [1., 0., 0.]
+                        } else {
+                            [0.; 3]
+                        },
+                        jump: frame >= 9 && !jumped,
+                        ..Default::default()
+                    }))?;
+                    h.wait(|h| {
+                        let b = h.runtime.core.players[&id].body.as_ref().unwrap();
+                        peak.set(peak.get().max(b.position[1]));
+                        climbed.set(
+                            climbed.get()
+                                || b.position[0] >= 2.
+                                    && (b.position[1] - 66.).abs() < 0.00002
+                                    && b.standing.is_some(),
+                        );
+                        h.peers[owner].accepted(seq) == Some(true)
+                    })?;
+                }
+                let expected_peak = trace["frames"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| f["position"][1].as_f64().unwrap() as f32)
+                    .fold(65., f32::max);
+                require(
+                    (peak.get() - expected_peak).abs() < 0.00003,
+                    "Server jump peak differs from actual original trajectory",
+                )?;
+                if scene == "one-metre" {
+                    let expected = trace["frames"].as_array().unwrap().iter().any(|f| {
+                        f["position"][0].as_f64().unwrap() >= 2.
+                            && (f["position"][1].as_f64().unwrap() - 66.).abs() < 0.00002
+                            && f["standing"].is_number()
+                    });
+                    require(
+                        climbed.get() == expected,
+                        "One-metre platform outcome differs from original",
+                    )?;
+                }
+                let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
+                h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
+                h.wait(|h| {
+                    h.peers[observer].others.iter().any(|v| {
+                        v.id == id && v.position == h.runtime.core.players[&id].view.position
+                    })
+                })?;
+                let seq = h.peers[owner].send(Intent::Save)?;
+                h.wait(|h| h.peers[owner].accepted(seq) == Some(true) && h.peers[owner].saved)?;
+                let loaded = Core::open(
+                    h.runtime.core.config.clone(),
+                    Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+                )?;
+                require(
+                    loaded.players[&id].view.level == h.runtime.core.players[&id].view.level
+                        && loaded.players[&id].view.clothes
+                            == h.runtime.core.players[&id].view.clothes,
+                    "Level/clothes save lost state",
+                )?;
+                reports.push(serde_json::json!({"transport":if tcp{"TCP owner + local observer"}else{"local owner + TCP observer"},"preset":preset,"scene":scene,"source_speed_factor":trace["factors"][2],"peak_feet_y":peak.get(),"source_peak_feet_y":expected_peak,"climbed_one_metre":climbed.get(),"initial_state_before_runtime":true,"input_only_after_transfer":true,"observer_matches":true,"acknowledged_save":true}));
+            }
+        }
+    }
+    let dig_source: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!("../tests/fixtures/level24/reference.json.gz")[..],
+    ))
+    .map_err(|e| e.to_string())?;
+    let mut mining = Vec::new();
+    for tcp in [false, true] {
+        for lv in [1., 5., 10., 21.] {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let mut c = Core::open(
+                Config {
+                    seed: 42,
+                    flat: true,
+                    survival: true,
+                    save: dir.path().join("mining.server.json"),
+                    legacy: None,
+                    source: None,
+                },
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            )?;
+            crate::level_ui::prepare_course(&mut c)?;
+            let (id, token) = c.join("Level miner".into(), None)?;
+            c.players.get_mut(&id).unwrap().view.level = lv;
+            c.disconnect(id);
+            let runtime = Runtime::new(
+                c,
+                Some("127.0.0.1:0".parse().unwrap()),
+                Arc::new(AtomicBool::new(false)),
+                None,
+            )?;
+            let mut h = Harness {
+                runtime,
+                peers: Vec::new(),
+                _dir: dir,
+            };
+            let owner = h.add(tcp, Some(token))?;
+            let ready = h.peers[owner].send(Intent::Input(Input::default()))?;
+            h.wait(|h| h.peers[owner].accepted(ready) == Some(true))?;
+            let cell = IVec3::new(0, 66, -2);
+            h.wait(|h| h.peers[owner].chunks.contains_key(&key(cell)))?;
+            let mut replica = Terrain::new(42, true);
+            apply_chunk(&mut replica, h.peers[owner].chunks[&key(cell)].clone())?;
+            let observed = Target {
+                cell: cell.to_array(),
+                value: replica.value(cell),
+                revision: h.peers[owner].chunks[&key(cell)].revision,
+            };
+            require(observed.value == 15, "Observed mining target is not glass")?;
+            let duration = dig_source["dig"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r[0].as_f64() == Some(lv as f64) && r[1] == 15 && r[2] == 0)
+                .unwrap()[3]
+                .as_f64()
+                .unwrap() as f32;
+            let mut checks = 0;
+            let mut last_progress = 0.;
+            let mut broken = false;
+            for _ in 0..160 {
+                let seq = h.peers[owner].send(Intent::Input(Input {
+                    active: true,
+                    dig: true,
+                    target: Some(observed.clone()),
+                    ..Default::default()
+                }))?;
+                h.wait(|h| h.peers[owner].accepted(seq).is_some())?;
+                let v = h.peers[owner].you.as_ref().unwrap();
+                if let Some((_, progress)) = v.mining {
+                    require(
+                        progress == ((v.dig_time / duration).clamp(0., 1.)),
+                        "Replicated dig progress did not use actual original level-dependent duration",
+                    )?;
+                    checks += 1;
+                    last_progress = progress;
+                }
+                if h.runtime.core.world.value(cell) == 0 {
+                    broken = true;
+                    break;
+                }
+            }
+            require(
+                checks > 30 && last_progress > 0.95 && broken,
+                "Level-dependent mining did not progress to a normal completed break",
+            )?;
+            let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
+            h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
+            mining.push(serde_json::json!({"transport":if tcp{"TCP"}else{"local"},"level":lv,"source_dig_seconds":duration,"replica_progress_checks":checks,"completed_normal_break":broken,"client_observed_chunk_target":true,"initial_level_before_runtime":true}));
+        }
+    }
+    let valid = serde_json::to_value(Input::default()).unwrap();
+    require(
+        serde_json::from_value::<Input>(valid.clone()).is_ok(),
+        "Baseline Input invalid",
+    )?;
+    for key in ["speed_factor", "strength", "stamina", "level", "position"] {
+        let mut forged = valid.clone();
+        forged[key] = serde_json::json!(10);
+        require(
+            serde_json::from_value::<Input>(forged).is_err(),
+            "Client can forge level/movement factor",
+        )?;
+    }
+    Ok(
+        serde_json::json!({"cases":reports,"mining":mining,"forged_factor_fields_rejected":true,"protocol_unchanged":VERSION}),
+    )
+}
 pub fn ladders() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     let original: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(
@@ -6552,12 +6807,22 @@ pub fn ladders() -> Result<serde_json::Value, String> {
 }
 
 pub fn run() -> Result<(), String> {
-    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"material_impacts":material_impacts()?,"footsteps":footsteps()?,"ladders":ladders()?,"creative":creative()?});
+    let mut report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"material_impacts":material_impacts()?,"footsteps":footsteps()?,"ladders":ladders()?,"creative":creative()?});
+    report["levels"] = levels()?;
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn authority_level_clothes_jump_original_peaks_and_one_metre() {
+        let report = super::levels().unwrap();
+        std::fs::write(
+            "validation/level-authority-report.json",
+            serde_json::to_string_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
     #[test]
     #[ignore = "requires original imported metadata"]
     fn authority_ladders_original_bodies_local_tcp_placement_and_support() {

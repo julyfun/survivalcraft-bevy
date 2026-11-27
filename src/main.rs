@@ -70,6 +70,10 @@ mod item_models;
 mod ladder_parity;
 mod ladder_ui;
 mod ladders;
+mod level;
+mod level_movement;
+mod level_parity;
+mod level_ui;
 mod lightning;
 mod lightning_draw;
 mod lightning_server;
@@ -270,6 +274,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_miner_world = false;
     let mut ladders_course = false;
     let mut capture_ladders = false;
+    let mut levels_course = false;
+    let mut capture_levels = false;
     let mut footsteps_course = false;
     let mut capture_footsteps = false;
     let mut material_audio_course = false;
@@ -393,6 +399,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Original ladder mismatch".into());
                 }
                 return Ok(());
+            }
+            "--verify-levels" => {
+                let mut report = level_parity::verify()?;
+                report["movement"] = level_movement::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([])
+                    || report["movement"]["differences"] != serde_json::json!([])
+                {
+                    return Err("Original level factor mismatch".into());
+                }
+                return Ok(());
+            }
+            "--levels-course" | "--capture-levels" => {
+                movement_course = true;
+                levels_course = true;
+                if arg == "--capture-levels" {
+                    capture_levels = true;
+                    play = true;
+                }
             }
             "--verify-footsteps" => {
                 let report = footsteps::verify()?;
@@ -1211,6 +1236,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             material_audio_course,
             footsteps_course,
             ladders_course,
+            levels_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1244,6 +1270,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if levels_course {
+        String::from("levels-course-42")
     } else if ladders_course {
         String::from("ladders-course-42")
     } else if footsteps_course {
@@ -1331,7 +1359,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if ladders_course {
+            if levels_course {
+                if !core.config.save.exists() {
+                    level_ui::prepare_course(&mut core)?;
+                }
+            } else if ladders_course {
                 if !core.config.save.exists() {
                     ladder_ui::prepare_course(&mut core)?;
                 }
@@ -1539,6 +1571,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(material_audio_ui::Audit::new(capture_material_audio))
         .insert_resource(footsteps_ui::Audit::new(capture_footsteps))
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
+        .insert_resource(level_ui::Audit::new(capture_levels))
         .init_resource::<on_fire_view::Presentation>()
         .init_resource::<campfire_view::Presentation>()
         .init_resource::<thermometer_view::Presentation>()
@@ -1668,6 +1701,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     material_audio_ui::audit,
                     footsteps_ui::audit,
                     ladder_ui::audit,
+                    level_ui::audit,
                 )
                     .chain(),
                 client::send_input,

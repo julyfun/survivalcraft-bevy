@@ -8,6 +8,14 @@ Current protocol is **21**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 
+Server-owned level/clothing factors now drive walking, pitched water movement,
+ordinary jump height and digging strength. Ladders keep their original base jump
+speed. 78,984 original factor comparisons, 60 dig-time calls and 3,600 movement
+frames pass; 115 tests, strict Clippy and 40 authority groups pass. Real dual TCP
+and native routes cover taking shoes off/on, jump height, a one-metre wall and
+server restart. Full stamina/disease progression and hunger/health integration
+remain unfinished. [Evidence and scope](validation/level-2026-11-28.md).
+
 Wood/iron ladders now use original thin meshes/collision, side placement,
 support removal, attachment/cooldowns, climb/down/jump and authoritative sounds.
 Thirty original movement cases and 1,440 full body/model frames match within a

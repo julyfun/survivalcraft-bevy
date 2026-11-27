@@ -10,7 +10,9 @@ New-Item -ItemType Directory -Path $runtime,$OutputDirectory -Force | Out-Null
 $hashes=[ordered]@{}
 foreach($name in @('Engine.dll','EntitySystem.dll','Survivalcraft.exe')) {
  $bytes=[IO.File]::ReadAllBytes((Join-Path $PackageDirectory $name));$hashes[$name]=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
- [IO.File]::WriteAllBytes((Join-Path $runtime $name),$bytes)
+ $runtimeAssembly=Join-Path $runtime $name
+ # Reusing a setup in this process must not overwrite its already loaded DLL.
+ if(!(Test-Path $runtimeAssembly)-or(Get-FileHash $runtimeAssembly).Hash.ToLowerInvariant()-cne$hashes[$name]){[IO.File]::WriteAllBytes($runtimeAssembly,$bytes)}
 }
 if($hashes['Survivalcraft.exe'] -ne '74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71'){throw 'Wrong reference game version'}
 $engine=[Reflection.Assembly]::LoadFrom((Join-Path $runtime 'Engine.dll'))

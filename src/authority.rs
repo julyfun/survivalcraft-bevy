@@ -64,6 +64,16 @@ pub struct Creature {
     #[serde(default)]
     pub body: Option<Body>,
 }
+impl Actor {
+    pub(crate) fn level_factors(&self, survival: bool) -> crate::level::Factors {
+        crate::level::calculate(crate::level::Inputs {
+            level: self.view.level,
+            clothing: self.clothing.as_ref().map_or(1., |c| c.movement_factor()),
+            mode: if survival { 2 } else { 0 },
+            ..Default::default()
+        })
+    }
+}
 #[derive(Serialize, Deserialize)]
 struct Stored {
     version: u32,
@@ -1217,11 +1227,11 @@ impl Core {
             .unwrap_or_default();
         let clothing = a.clothing.as_ref().expect("clothing initialized");
         body.profile.density = clothing.density;
-        body.profile.walk *= clothing.movement_factor();
         if input.toggle_flight && a.view.flying {
             body.target_crouch = 0.;
         }
         let control = Control {
+            speed_factor: a.level_factors(self.config.survival).speed,
             axes: input.axes,
             yaw: input.yaw,
             pitch: input.pitch,
@@ -1426,10 +1436,13 @@ impl Core {
                 .and_then(|b| b.power.get(target.dig))
                 .copied()
                 .unwrap_or(0.);
-            // Full level/vital strength factors remain a separate subsystem;
-            // the current player profile supplies strength 1 as before.
-            let duration =
-                crate::miner::dig_time(target.resilience, power, 1., !self.config.survival, false);
+            let duration = crate::miner::dig_time(
+                target.resilience,
+                power,
+                a.level_factors(self.config.survival).strength,
+                !self.config.survival,
+                false,
+            );
             let sufficient =
                 crate::miner::level_sufficient(tool, a.view.level, !self.config.survival, true);
             match a.miner.dig(
