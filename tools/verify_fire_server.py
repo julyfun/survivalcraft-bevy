@@ -1,4 +1,5 @@
 """Independent two-client TCP probe against the production headless fire course."""
+from protocol_version import VERSION
 import argparse
 import json
 import socket
@@ -23,7 +24,7 @@ class Peer:
     def __init__(self,token=None):
         self.s=socket.create_connection((host,int(port)),timeout=4);self.s.settimeout(.004)
         self.buffer=b'';self.you=None;self.tick=0;self.seq=0;self.chunks={};self.results={};self.pickables=[];self.saved=False
-        self.send({'Hello':dict(version=17,name='Fire probe',token=token)})
+        self.send({'Hello':dict(version=VERSION,name='Fire probe',token=token)})
     def send(self,value):
         raw=json.dumps(value,separators=(',',':')).encode();self.s.sendall(len(raw).to_bytes(4,'little')+raw)
     def receive(self):
@@ -37,7 +38,7 @@ class Peer:
             if len(self.buffer)<n+4:break
             m=json.loads(self.buffer[4:4+n]);self.buffer=self.buffer[4+n:]
             if 'Welcome' in m:
-                w=m['Welcome'];assert w['version']==17 and w['flat'] and w['survival'] and w['seed']==42
+                w=m['Welcome'];assert w['version']==VERSION and w['flat'] and w['survival'] and w['seed']==42
                 self.you=w['you'];self.tick=w['tick'];self.seq=self.you['acknowledged']
             elif 'Snapshot' in m:
                 q=m['Snapshot'];self.you=q['you'];self.tick=q['tick'];self.pickables=q['pickables']
@@ -90,6 +91,6 @@ first.saved=False;first.command('Save');wait(lambda:first.saved)
 final=json.loads(args.save.read_bytes())
 assert not any(pos==table for pos,_ in final['tables'])
 assert len(first.you['inventory']['slots'])==26
-report=dict(protocol=17,transport='two independent TCP clients -> production ServerApp',ordinary_match_consumed_once=True,packed_fire_mask_replicated=True,source_burn_and_adjacent_container_burn=True,real_slot_drop_observed=True,final_terrain_replicated=True,fire_runtime_saved=True)
+report=dict(protocol=VERSION,transport='two independent TCP clients -> production ServerApp',ordinary_match_consumed_once=True,packed_fire_mask_replicated=True,source_burn_and_adjacent_container_burn=True,real_slot_drop_observed=True,final_terrain_replicated=True,fire_runtime_saved=True)
 args.output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
 first.close();second.close();print(json.dumps(report,indent=2))

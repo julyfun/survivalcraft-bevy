@@ -17,6 +17,7 @@ pub struct SkyLayer(pub u8);
 pub struct Override(pub Option<Frame>);
 #[derive(Clone, Copy)]
 struct Cache {
+    flash: f32,
     time: f32,
     rain: f32,
     temperature: i32,
@@ -27,6 +28,7 @@ impl Cache {
         (current.time - self.time).abs() > 0.0005
             || (current.rain - self.rain).abs() > 0.02
             || ((current.rain == 0. || current.rain == 1.) && current.rain != self.rain)
+            || current.flash != self.flash
             || current.temperature != self.temperature
             || (current.density - self.density).abs() > 0.002
     }
@@ -178,6 +180,7 @@ pub fn update(
     };
     let density = crate::air_fog::parameters(&frame.input).fog_density;
     let key = Cache {
+        flash: frame.input.flash,
         time: frame.input.time,
         rain: frame.input.rain,
         temperature: frame.input.temperature,

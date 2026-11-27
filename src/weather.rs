@@ -57,9 +57,11 @@ impl State {
             && self.precipitation_ramp > 0.
             && self.fog_ramp.is_finite()
             && self.fog_ramp > 0.
-            && [self.precipitation, self.lightning, self.fog_intensity]
+            && [self.precipitation, self.fog_intensity]
                 .iter()
                 .all(|v| v.is_finite() && (0. ..=1.).contains(v))
+            && self.lightning.is_finite()
+            && (0. ..=2.).contains(&self.lightning)
             && self.fog_progress.is_finite()
             && self.fog_progress >= 0.
     }
@@ -100,6 +102,10 @@ impl State {
         self.fog_end = Some(time + 3.);
     }
     pub fn update(&mut self, time: f64, dt: f32, season: u8) {
+        self.update_precipitation(time, dt, season);
+        self.update_fog(time, dt, season);
+    }
+    pub fn update_precipitation(&mut self, time: f64, dt: f32, season: u8) {
         if time > self.precipitation_end.unwrap_or(f64::INFINITY) {
             let (frequency, strength, probability) = match season {
                 0 => (1., 1., 0.5),
@@ -138,6 +144,8 @@ impl State {
                 })
             .clamp(0., 1.)
         };
+    }
+    pub fn update_fog(&mut self, time: f64, dt: f32, season: u8) {
         if time > self.fog_end.unwrap_or(f64::INFINITY) {
             let frequency = if matches!(season, 1 | 2) { 1.75 } else { 1. };
             self.fog_start = time
@@ -408,5 +416,19 @@ mod tests {
     fn original_weather_schedules_ramps_manual_and_columns() {
         let r = super::verify().unwrap();
         assert_eq!(r["differences"], serde_json::json!([]), "{r}");
+        for season in 0..4 {
+            for hard in [false, true] {
+                let mut state = super::State::new(42);
+                state.hard = hard;
+                state.update(1., crate::protocol::DT, season);
+                assert!(
+                    state.valid(),
+                    "Source first-storm intensity rejected for season {season}, hard {hard}"
+                );
+                let saved = serde_json::to_vec(&state).unwrap();
+                let loaded: super::State = serde_json::from_slice(&saved).unwrap();
+                assert!(loaded.valid());
+            }
+        }
     }
 }

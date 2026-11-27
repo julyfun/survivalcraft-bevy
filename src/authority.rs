@@ -103,8 +103,11 @@ struct Stored {
     calendar: Option<crate::calendar::State>,
     #[serde(default)]
     weather: Option<crate::weather::State>,
+    #[serde(default)]
+    lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub lightning: crate::lightning::State,
     pub weather: crate::weather::State,
     pub calendar: crate::calendar::State,
     pub blast: crate::blast::State,
@@ -161,6 +164,7 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            lightning: crate::lightning::State::new(config.seed ^ 0x4c4954),
             calendar: crate::calendar::State::default(),
             weather: crate::weather::State::new(config.seed),
             blast,
@@ -219,6 +223,12 @@ impl Core {
                 return Err("Invalid saved weather".into());
             }
             core.weather.reload();
+            core.lightning = saved
+                .lightning
+                .unwrap_or_else(|| crate::lightning::State::new(core.config.seed ^ 0x4c4954));
+            if !core.lightning.valid() {
+                return Err("Invalid saved lightning".into());
+            }
             core.revision = saved.revision;
             core.players = saved.players;
             core.local_owner = saved.local_owner;
@@ -379,7 +389,8 @@ impl Core {
             }
             // Notifications read terrain before locomotion can request nearby chunks.
             // A saved in-progress propagation must see the same loaded boundaries.
-            if (core.spread.has_work()
+            if (core.weather.enabled
+                || core.spread.has_work()
                 || !core.pickables.items.is_empty()
                 || core.blast.has_work()
                 || core
@@ -438,6 +449,7 @@ impl Core {
                 clothes: (&clothing).into(),
                 vitals: Default::default(),
                 acknowledged: 0,
+                lightning_strikes: 0,
             },
             token: token()?,
             body: None,
@@ -947,6 +959,7 @@ impl Core {
     }
     pub fn step(&mut self) {
         self.tick += 1;
+        self.lightning.synchronize_view();
         self.body_contacts.clear();
         self.update_vital_notices();
         let active = self.connected.iter().any(|id| {
@@ -958,7 +971,12 @@ impl Core {
         self.elapsed += f64::from(DT);
         self.calendar.advance(DT);
         let environment = self.calendar.view(self.elapsed);
-        self.weather.update(self.elapsed, DT, environment.season);
+        self.weather
+            .update_precipitation(self.elapsed, DT, environment.season);
+        self.update_lightning();
+        self.weather
+            .update_fog(self.elapsed, DT, environment.season);
+        self.lightning.finish_frame(self.calendar.game_time, DT);
         self.world.weather = self.weather.view();
         self.world.set_environment(environment);
         for &id in &self.connected {
@@ -1739,6 +1757,7 @@ impl Core {
     pub fn snapshot(&self, id: PlayerId) -> ServerMessage {
         let center = Vec3::from_array(self.players[&id].view.position);
         ServerMessage::Snapshot {
+            lightning: self.lightning.shown.clone(),
             game_time: self.calendar.game_time,
             weather: self.weather.view(),
             environment: self.calendar.view(self.elapsed),
@@ -1808,6 +1827,7 @@ impl Core {
         edits.sort_unstable();
         let data = Stored {
             weather: Some(self.weather.clone()),
+            lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
             version: 2,
             physics_version: 1,

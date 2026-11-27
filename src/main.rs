@@ -59,6 +59,11 @@ mod inventory_ui;
 mod item_damage;
 mod item_icons;
 mod item_models;
+mod lightning;
+mod lightning_draw;
+mod lightning_server;
+mod lightning_ui;
+mod lightning_view;
 mod liquid_fog;
 mod liquid_fog_ui;
 mod locomotion;
@@ -146,6 +151,7 @@ enum Page {
 }
 #[derive(Resource)]
 struct Session {
+    lightning: Option<lightning::View>,
     game_time: f64,
     weather: weather::View,
     environment: calendar::View,
@@ -239,6 +245,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut calendar_mode = None;
     let mut capture_sky = false;
     let mut capture_sky_world = false;
+    let mut capture_lightning = false;
+    let mut lightning_course = false;
+    let mut capture_lightning_world = false;
     let mut capture_stars = false;
     let mut capture_stars_world = false;
     let mut capture_calendar = false;
@@ -291,6 +300,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 weather_course = true;
                 movement_course = true;
                 play = true;
+            }
+            "--lightning-course" | "--capture-lightning-world" => {
+                lightning_course = true;
+                movement_course = true;
+                if arg == "--capture-lightning-world" {
+                    capture_lightning_world = true;
+                    play = true;
+                }
+            }
+            "--capture-lightning" => {
+                capture_lightning = true;
+            }
+            "--verify-lightning" => {
+                let source = lightning::verify()?;
+                let drawing = lightning_draw::verify()?;
+                let authority = acceptance::lightning()?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"source":source,"drawing":drawing,"authority":authority})
+                    )?
+                );
+                if source["difference_count"] != 0
+                    || drawing["differences"] != serde_json::json!([])
+                {
+                    return Err("Lightning source mismatch".into());
+                }
+                return Ok(());
             }
             "--verify-weather" => {
                 let report = weather::verify()?;
@@ -960,7 +997,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --verify-overlays  Original frost geometry and blackout byte colors\n  --capture-overlays  Isolated render/resize pixel audit, then exit\n  --capture-cold-overlay  Isolated authoritative cold-body scene, then exit"
                 );
                 println!(
-                    "survivalcraft-bevy [--play] [--creative] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY]\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --verify-multiplayer  Headless authority/transport acceptance\n  --verify-movement  Original movement/shapes/interaction and authority acceptance\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --verify-creative  Original catalog/inventory and authority acceptance\n  --verify-crafting  Original recipes and persistent container acceptance\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --verify-explosions  Original explosion replay and authoritative blast acceptance\n  --verify-vitals  Original body temperature/wetness, messages and authority acceptance\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --verify-clothing  Original clothing inventory, armor and wear\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --verify-thermal  Original temperature, thermometer lifecycle and authority acceptance\n  --thermal-course  Isolated cool/warm wall gauges\n  --verify-world-fire-effects  Original furnace flames, fire sound and burnt debris\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --verify-campfire  Original campfire fuel, decay, particles and authority acceptance\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --verify-on-fire  Original body burning, particles, match and authority acceptance\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --verify-fire  Original fire scanning/geometry and authority acceptance\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --verify-furnace  Original furnace replay and shared authority acceptance\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --verify-inventory  Original slots and item damage plus authority acceptance\n  --inventory-course  Reset and open the inventory and durability course\n  --verify-pickables  Original pickable trajectories and authority acceptance\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --verify-buckets  Original bucket/ray and authority acceptance\n  --bucket-course  Reset and open the isolated bucket pools\n  --verify-spread  Original water/magma grids, queues and authority acceptance\n  --spread-course  Reset and open the water/magma waterfall course\n  --verify-fluids  Original buoyancy/flow and authority acceptance\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --verify-bodies  Original dynamic body/contact and authority acceptance\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --verify-stance  Original stance/camera/recovery and authority acceptance\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
+                    "survivalcraft-bevy [--play] [--creative] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY]\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --verify-lightning  Original strike/line/color and authority checks\n  --lightning-course  Isolated natural storm initial world\n  --capture-lightning | --capture-lightning-world  Separate render/production captures\n  --verify-multiplayer  Headless authority/transport acceptance\n  --verify-movement  Original movement/shapes/interaction and authority acceptance\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --verify-creative  Original catalog/inventory and authority acceptance\n  --verify-crafting  Original recipes and persistent container acceptance\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --verify-explosions  Original explosion replay and authoritative blast acceptance\n  --verify-vitals  Original body temperature/wetness, messages and authority acceptance\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --verify-clothing  Original clothing inventory, armor and wear\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --verify-thermal  Original temperature, thermometer lifecycle and authority acceptance\n  --thermal-course  Isolated cool/warm wall gauges\n  --verify-world-fire-effects  Original furnace flames, fire sound and burnt debris\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --verify-campfire  Original campfire fuel, decay, particles and authority acceptance\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --verify-on-fire  Original body burning, particles, match and authority acceptance\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --verify-fire  Original fire scanning/geometry and authority acceptance\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --verify-furnace  Original furnace replay and shared authority acceptance\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --verify-inventory  Original slots and item damage plus authority acceptance\n  --inventory-course  Reset and open the inventory and durability course\n  --verify-pickables  Original pickable trajectories and authority acceptance\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --verify-buckets  Original bucket/ray and authority acceptance\n  --bucket-course  Reset and open the isolated bucket pools\n  --verify-spread  Original water/magma grids, queues and authority acceptance\n  --spread-course  Reset and open the water/magma waterfall course\n  --verify-fluids  Original buoyancy/flow and authority acceptance\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --verify-bodies  Original dynamic body/contact and authority acceptance\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --verify-stance  Original stance/camera/recovery and authority acceptance\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
                 );
                 return Ok(());
             }
@@ -1022,6 +1059,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             vitals_course,
             calendar_course,
             weather_course,
+            lightning_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1055,6 +1093,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if lightning_course {
+        String::from("lightning-course-42")
     } else if weather_course {
         String::from("weather-course-42")
     } else if calendar_course {
@@ -1132,7 +1172,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if weather_course {
+            if lightning_course {
+                if !core.config.save.exists() {
+                    lightning_server::prepare_course(&mut core, 9., true)?;
+                }
+            } else if weather_course {
                 weather_ui::prepare_course(
                     &mut core,
                     calendar_year.unwrap_or(0.125),
@@ -1245,6 +1289,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         client::Client::local(make_core()?, host_address)?
     };
     let mut game = Session {
+        lightning: welcome.lightning.clone(),
         game_time: welcome.game_time,
         weather: welcome.weather.clone(),
         environment: welcome.environment.clone(),
@@ -1374,6 +1419,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_plugins(MaterialPlugin::<sky_material::SkyMaterial>::default())
         .add_observer(world_fog_view::ready)
         .init_resource::<sky::Override>()
+        .init_resource::<lightning_view::Override>()
+        .insert_resource(lightning_ui::Audit::new(
+            capture_lightning,
+            capture_lightning_world,
+        ))
         .insert_resource(sky_ui::Audit::new(capture_sky, capture_sky_world))
         .insert_resource(stars_ui::Audit::new(capture_stars, capture_stars_world))
         .add_plugins(MaterialPlugin::<clothing_view::ClothingMaterial>::default())
@@ -1398,7 +1448,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 weather_blend_ui::setup,
                 messages_ui::setup,
                 creative_ui::setup,
-                sky::setup,
+                (lightning_view::setup, lightning_ui::setup, sky::setup),
                 sky_ui::setup,
                 stars_ui::setup,
                 intro::setup,
@@ -1458,6 +1508,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     air_fog_view::update,
                     sky_ui::audit,
                     sky::update,
+                    lightning_view::update,
                 )
                     .chain(),
                 (
@@ -1473,7 +1524,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     world_fog_ui::audit,
                     weather_blend_ui::audit,
                     sky_ui::world_audit,
-                    stars_ui::audit,
+                    (
+                        lightning_ui::audit,
+                        lightning_ui::world_audit,
+                        stars_ui::audit,
+                    ),
                     stars_ui::world_audit,
                 )
                     .chain(),

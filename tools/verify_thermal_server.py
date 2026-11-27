@@ -1,4 +1,5 @@
 """Two independent TCP clients verify the isolated thermal course via ordinary inputs."""
+from protocol_version import VERSION
 import argparse
 import json
 import math
@@ -20,7 +21,7 @@ class Peer:
         self.s=socket.create_connection((host,int(port)),timeout=4)
         self.s.settimeout(.004)
         self.buffer=b'';self.you=None;self.tick=0;self.seq=0;self.chunks={};self.results={};self.meters=[];self.saved=False;self.pickables=[]
-        self.send({'Hello':dict(version=17,name='Thermal probe',token=token)})
+        self.send({'Hello':dict(version=VERSION,name='Thermal probe',token=token)})
     def send(self,m):
         raw=json.dumps(m,separators=(',',':')).encode()
         self.s.sendall(len(raw).to_bytes(4,'little')+raw)
@@ -35,7 +36,7 @@ class Peer:
             if len(self.buffer)<n+4:break
             m=json.loads(self.buffer[4:n+4]);self.buffer=self.buffer[n+4:]
             if 'Welcome' in m:
-                w=m['Welcome'];assert w['version']==17 and w['seed']==42 and w['flat'] and w['survival']
+                w=m['Welcome'];assert w['version']==VERSION and w['seed']==42 and w['flat'] and w['survival']
                 self.you=w['you'];self.tick=w['tick'];self.seq=self.you['acknowledged']
             elif 'Snapshot' in m:
                 q=m['Snapshot'];self.you=q['you'];self.tick=q['tick'];self.meters=q['thermometers'];self.pickables=q['pickables']
@@ -90,6 +91,6 @@ first.saved=False;first.command('Save');wait(lambda:first.saved)
 saved=json.loads(a.save.read_bytes())
 assert [m['point'] for m in saved['meters']['slots'] if m is not None]==[[-2,65,0]]
 assert saved['meters']['index']<=len(saved['meters']['copy'])
-report=dict(protocol=17,production_server_app=True,two_tcp_peers=True,initial_readings=before,near_fire_warmer=True,ordinary_input_digs_original_thin_gauge=True,observer_sees_removal=True,physical_gauge_drop=True,server_readings_and_work_list_saved=True)
+report=dict(protocol=VERSION,production_server_app=True,two_tcp_peers=True,initial_readings=before,near_fire_warmer=True,ordinary_input_digs_original_thin_gauge=True,observer_sees_removal=True,physical_gauge_drop=True,server_readings_and_work_list_saved=True)
 a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
 print(json.dumps(report,indent=2));first.close();second.close()

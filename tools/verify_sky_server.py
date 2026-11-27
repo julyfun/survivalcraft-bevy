@@ -1,4 +1,5 @@
 """Two independent TCP peers verify the production server's shared sky clock."""
+from protocol_version import VERSION
 import argparse
 import json
 import socket
@@ -27,7 +28,7 @@ class Peer:
         self.results = {}
         self.saved = False
         self.seq = 0
-        self.send({'Hello': dict(version=17, name=name, token=token)})
+        self.send({'Hello': dict(version=VERSION, name=name, token=token)})
         peers.append(self)
 
     def send(self, message):
@@ -50,7 +51,7 @@ class Peer:
             self.buffer = self.buffer[count+4:]
             if 'Welcome' in message:
                 self.welcome = self.view = message['Welcome']
-                assert self.view['version'] == 17 and self.view['seed'] == 42 and self.view['flat']
+                assert self.view['version'] == VERSION and self.view['seed'] == 42 and self.view['flat']
                 self.seq = self.view['you']['acknowledged']
             elif 'Snapshot' in message:
                 self.view = message['Snapshot']
@@ -138,7 +139,7 @@ else:
     rogue.settimeout(3)
     bad = first.input()
     bad['Input']['game_time'] = 9999
-    for message in [{'Hello': dict(version=17, name='Invalid sky clock', token=None)},
+    for message in [{'Hello': dict(version=VERSION, name='Invalid sky clock', token=None)},
                     {'Command': dict(sequence=1, tick=first.view['tick'], intent=bad)}]:
         raw = json.dumps(message).encode()
         rogue.sendall(len(raw).to_bytes(4, 'little') + raw)

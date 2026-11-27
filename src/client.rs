@@ -30,6 +30,7 @@ pub struct Client {
     pub pickables: Vec<crate::pickables::Pickable>,
     pub projectiles: Vec<crate::projectiles::Projectile>,
     pub blast_effects: Vec<crate::blast::Effect>,
+    pub lightning_events: Vec<crate::lightning::View>,
     incoming: Vec<ServerMessage>,
     pending: VecDeque<Intent>,
     revisions: HashMap<IVec2, u64>,
@@ -38,6 +39,7 @@ pub struct Client {
     pub connected: bool,
 }
 pub struct Welcome {
+    pub lightning: Option<crate::lightning::View>,
     pub game_time: f64,
     pub weather: crate::weather::View,
     pub environment: crate::calendar::View,
@@ -95,6 +97,7 @@ impl Client {
             while let Some(m) = messages.next() {
                 match m {
                     ServerMessage::Welcome {
+                        lightning,
                         game_time,
                         weather,
                         environment,
@@ -125,6 +128,7 @@ impl Client {
                             ..Default::default()
                         };
                         let welcome = Welcome {
+                            lightning,
                             game_time,
                             weather,
                             environment,
@@ -150,6 +154,7 @@ impl Client {
                                 pickables: Vec::new(),
                                 projectiles: Vec::new(),
                                 blast_effects: Vec::new(),
+                                lightning_events: Vec::new(),
                                 incoming,
                                 pending: VecDeque::new(),
                                 revisions: HashMap::new(),
@@ -259,6 +264,7 @@ pub fn receive(
     for m in messages {
         match m {
             ServerMessage::Snapshot {
+                lightning,
                 game_time,
                 weather,
                 environment,
@@ -284,6 +290,7 @@ pub fn receive(
                 client.tick = tick;
                 game.elapsed = elapsed;
                 game.game_time = game_time;
+                game.lightning = lightning;
                 game.environment = environment.clone();
                 world.set_environment(environment);
                 world.weather = weather.clone();
@@ -355,6 +362,7 @@ pub fn receive(
                 game.bench.position = Some(p);
                 game.bench.furnace = true;
             }
+            ServerMessage::Lightning(view) => client.lightning_events.push(view),
             ServerMessage::BlastEffect(effect) => client.blast_effects.push(effect),
             ServerMessage::Notification(text) => {
                 notices

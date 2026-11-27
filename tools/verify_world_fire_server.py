@@ -1,4 +1,5 @@
 """Independent two-client world-fire effect probe against production ServerApp."""
+from protocol_version import VERSION
 import argparse
 import json
 import socket
@@ -23,7 +24,7 @@ class Peer:
     def __init__(self,token=None):
         self.s=socket.create_connection((host,int(port)),timeout=4);self.s.settimeout(.004)
         self.buffer=b'';self.you=None;self.tick=0;self.seq=0;self.chunks={};self.results={};self.pickables=[];self.burning=[];self.creatures=[];self.blasts=[];self.saved=False
-        self.send({'Hello':dict(version=17,name='Fire probe',token=token)})
+        self.send({'Hello':dict(version=VERSION,name='Fire probe',token=token)})
     def send(self,value):
         raw=json.dumps(value,separators=(',',':')).encode();self.s.sendall(len(raw).to_bytes(4,'little')+raw)
     def receive(self):
@@ -37,7 +38,7 @@ class Peer:
             if len(self.buffer)<n+4:break
             m=json.loads(self.buffer[4:4+n]);self.buffer=self.buffer[4+n:]
             if 'Welcome' in m:
-                w=m['Welcome'];assert w['version']==17 and w['flat'] and w['survival'] and w['seed']==42
+                w=m['Welcome'];assert w['version']==VERSION and w['flat'] and w['survival'] and w['seed']==42
                 self.you=w['you'];self.tick=w['tick'];self.seq=self.you['acknowledged']
             elif 'Snapshot' in m:
                 q=m['Snapshot'];self.you=q['you'];self.tick=q['tick'];self.pickables=q['pickables'];self.burning=q['burning'];self.creatures=q['creatures']
@@ -84,6 +85,6 @@ for peer in [first,second]:
     assert any(b.get('Sound',{}).get('directory')=='Audio/Sizzles' for b in peer.blasts)
 first.saved=False;first.command('Save');wait(lambda:first.saved)
 stored=json.loads(args.save.read_bytes());assert len(stored['furnaces'])==4
-report=dict(protocol=17,production_server_app=True,two_tcp_peers=True,three_furnaces_lit_by_normal_component_ticks=True,cold_furnace_preserved=True,authoritative_wood_burned=True,source_burnt_effect_replicated=True,sizzles_replicated=True,saved_furnace_state=True)
+report=dict(protocol=VERSION,production_server_app=True,two_tcp_peers=True,three_furnaces_lit_by_normal_component_ticks=True,cold_furnace_preserved=True,authoritative_wood_burned=True,source_burnt_effect_replicated=True,sizzles_replicated=True,saved_furnace_state=True)
 args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(report,indent=2))
 print(json.dumps(report,indent=2));first.close();second.close()

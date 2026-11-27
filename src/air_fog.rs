@@ -26,6 +26,8 @@ fn unit(v: [f32; 3]) -> [f32; 3] {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct Input {
+    #[serde(default)]
+    pub flash: f32,
     pub year: f32,
     pub time: f32,
     pub starts: [f32; 4],
@@ -106,6 +108,7 @@ pub fn sky_color(input: &Input, fog: &Fog, direction: [f32; 3]) -> [u8; 4] {
     let mut c = [0; 4];
     for i in 0..3 {
         let high = lerp(lerp(high_cold[i], high_warm[i], t), grey[i], haze) * light;
+        let high = high.max(input.flash);
         let low = lerp(lerp(low_cold[i], low_warm[i], t), grey[i], haze) * light;
         c[i] = (lerp(
             low + glow_color[i] * dawn + glow_color[i] * dusk,

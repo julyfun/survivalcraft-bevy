@@ -4,11 +4,20 @@ A playable, partial desktop port of the Windows Store game **Survivalcraft 2.4.4
 
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
-Current protocol is **17**. Single-player, hosting and dedicated TCP servers
+Current protocol is **18**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 
-The original 250-star field now follows server calendar/weather: fixed seed,
+Natural lightning now runs on the authoritative server: source sampling, ignition,
+leaf suppression, explosions, strike statistics and save/reload behavior. Clients
+render source bolt geometry/sky flashes and play timestamped thunder. 44 original
+strike cases, 19,036 sampling passes, 13,590 line vertices and 72 sky colors match;
+93 tests, strict Clippy and 34 authority groups pass. Two real server processes,
+three independent TCP peers, six isolated GPU scenes and an ordinary server-driven
+capture with a native AudioSink pass. Generic block-debris rendering and public
+network hardening remain unfinished. [Evidence and debug boundaries](validation/lightning-2026-11-28.md).
+
+At the previous starfield checkpoint, the original 250-star field followed server calendar/weather: fixed seed,
 pole stars, sizes/byte alpha, night/rain/fog brightness and seasonal rotation.
 Actual original D3D11 WARP buffer/draw captures match 1,000 vertices, 1,500
 indices and 1,056 draw states exactly. Original offscreen and production Bevy
@@ -22,7 +31,7 @@ shared source fog rules; pickables/projectiles use original point-opacity fades.
 336 original cases / 550 visible draws match exactly. 89 tests, strict Clippy,
 33 authority groups, eight material variants (4,704 GPU pixels, max RGB error 1),
 real TCP avatar rendering, rain/snow and deep-water regressions pass.
-Core, transport and protocol remain unchanged. First-person and wardrobe preview
+Core, transport and protocol were unchanged in that phase. First-person and wardrobe preview
 exclude world fog; the earlier wardrobe reopen defect remains unverified.
 [World material evidence and debug boundaries](validation/world-fog-2026-11-28.md).
 
@@ -32,7 +41,7 @@ twilight sizes/colors, moon phases and glows now render with height-fog masking.
 The server supplies the read-only session clock used by cloud drift, including
 late joins, pause and load reset. 88 tests, strict Clippy, 33 authority groups,
 two independent TCP peers across a real server restart, 12 GPU scenes and four
-production sky captures pass. Lightning and complete enhanced lighting remain unfinished. [Sky evidence and scope](validation/sky-2026-11-27.md).
+production sky captures pass. Complete enhanced lighting remains unfinished. [Sky evidence and scope](validation/sky-2026-11-27.md).
 
 The server now schedules precipitation/fog and owns
 rain/snow exposure, wetness, temperature and campfire weather decay. Clients draw

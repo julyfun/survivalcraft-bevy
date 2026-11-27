@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -123,6 +123,8 @@ pub struct PlayerView {
     pub vitals: crate::vitals::View,
     pub mining: Option<([i32; 3], f32)>,
     pub acknowledged: u64,
+    #[serde(default)]
+    pub lightning_strikes: u64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -166,6 +168,7 @@ pub struct ChunkData {
 #[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
 pub enum ServerMessage {
     Welcome {
+        lightning: Option<crate::lightning::View>,
         game_time: f64,
         weather: crate::weather::View,
         environment: crate::calendar::View,
@@ -180,6 +183,7 @@ pub enum ServerMessage {
         you: PlayerView,
     },
     Snapshot {
+        lightning: Option<crate::lightning::View>,
         game_time: f64,
         weather: crate::weather::View,
         environment: crate::calendar::View,
@@ -221,5 +225,6 @@ pub enum ServerMessage {
         notify: bool,
     },
     BlastEffect(crate::blast::Effect),
+    Lightning(crate::lightning::View),
     Error(String),
 }

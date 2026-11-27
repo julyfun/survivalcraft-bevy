@@ -1,4 +1,5 @@
 """Use an isolated --bucket-course ServerApp via normal protocol-10 TCP inputs."""
+from protocol_version import VERSION
 import argparse
 def inventory_counts(inventory):
     result = {}
@@ -62,7 +63,7 @@ def receive():
         buffer = buffer[4+n:]
         if 'Welcome' in value:
             w = value['Welcome']
-            assert w['version'] == 17 and w['flat'] and w['seed'] == 42
+            assert w['version'] == VERSION and w['flat'] and w['seed'] == 42
             you, tick = w['you'], w['tick']
         elif 'Snapshot' in value:
             you, tick = value['Snapshot']['you'], value['Snapshot']['tick']

@@ -77,6 +77,7 @@ pub fn sample(world: &Terrain, game: &Session, eye: Vec3, direction: Vec3) -> In
         i32::from(c.climate[((p.x & 15) + 16 * (p.z & 15)) as usize].0)
     });
     Input {
+        flash: game.lightning.as_ref().map_or(0., |v| v.brightness),
         year: game.environment.year,
         time: game.environment.time_of_day,
         starts: game.environment.starts,

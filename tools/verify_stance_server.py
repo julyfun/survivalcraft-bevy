@@ -1,4 +1,5 @@
 """Run the isolated --stance-course using protocol-10 TCP input intents only."""
+from protocol_version import VERSION
 import argparse,json,socket,time
 from pathlib import Path
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--address',required=True);p.add_argument('--output',default='target/stance-server-probe.json');p.add_argument('--linger',type=float,default=.2);args=p.parse_args()
@@ -18,7 +19,7 @@ def receive():
         if len(buf)<size+4:break
         msg=json.loads(buf[4:4+size]);buf=buf[4+size:]
         if 'Welcome' in msg:
-            w=msg['Welcome'];assert w['version']==17 and w['flat'] and w['survival'] and w['seed']==42;you=w['you'];tick=w['tick']
+            w=msg['Welcome'];assert w['version']==VERSION and w['flat'] and w['survival'] and w['seed']==42;you=w['you'];tick=w['tick']
         elif 'Snapshot' in msg:you=msg['Snapshot']['you'];tick=msg['Snapshot']['tick']
         elif 'Chunk' in msg:chunks[tuple(msg['Chunk']['key'])]=msg['Chunk']
         elif 'Error' in msg:raise RuntimeError(msg['Error'])
@@ -52,6 +53,6 @@ hold(.4);command(0.,True);hold(.8)
 stood=snapshot();assert stood['crouch']==0. and abs(feet()-65.)<.002,stood
 command(0.,True);hold(.8);hold(2.,1.)
 ledge=snapshot();assert abs(ledge['position'][0]-13.17)<.003 and abs(feet()-65.)<.002,ledge
-report=dict(protocol=17,inputs_only=True,transport='external TCP -> visible host ServerApp',standing_blocked=blocked,tunnel_crouched=inside,stand_under_roof_refused=refused,stood_after_exit=stood,ledge_guard=ledge)
+report=dict(protocol=VERSION,inputs_only=True,transport='external TCP -> visible host ServerApp',standing_blocked=blocked,tunnel_crouched=inside,stand_under_roof_refused=refused,stood_after_exit=stood,ledge_guard=ledge)
 Path(args.output).write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');print(json.dumps(report))
 hold(args.linger);send('Goodbye');s.close()

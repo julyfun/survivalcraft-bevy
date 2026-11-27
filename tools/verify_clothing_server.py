@@ -1,4 +1,5 @@
 """Independent two-TCP wardrobe probe against the isolated production server."""
+from protocol_version import VERSION
 import argparse
 import json
 import socket
@@ -26,7 +27,7 @@ class Peer:
         self.tick = self.seq = 0
         self.results = {}
         self.saved = False
-        self.send({'Hello': dict(version=17, name='Wardrobe probe', token=token)})
+        self.send({'Hello': dict(version=VERSION, name='Wardrobe probe', token=token)})
 
     def send(self, value):
         raw = json.dumps(value, separators=(',', ':')).encode()
@@ -48,7 +49,7 @@ class Peer:
             self.buffer = self.buffer[n + 4:]
             if 'Welcome' in message:
                 w = message['Welcome']
-                assert w['version'] == 17 and w['survival'] and w['flat'] and w['seed'] == 42
+                assert w['version'] == VERSION and w['survival'] and w['flat'] and w['seed'] == 42
                 self.you, self.tick = w['you'], w['tick']
                 self.seq = self.you['acknowledged']
             elif 'Snapshot' in message:
@@ -128,7 +129,7 @@ saved = json.loads(a.save.read_bytes())['players'][str(first.you['id'])]
 assert saved['clothing']['layers'] == final['layers']
 assert saved['clothing']['density'] == final['density']
 assert saved['view']['inventory'] == first.you['inventory']
-report = dict(protocol=17, production_server_app=True, two_tcp_peers=True,
+report = dict(protocol=VERSION, production_server_app=True, two_tcp_peers=True,
               metadata_body_part=True, observer_sees_layers=True,
               stale_move_rejected=True, invalid_inner_layer_rejected=True,
               split_does_not_process_clothing=True, empty_source_drag_undresses=True,

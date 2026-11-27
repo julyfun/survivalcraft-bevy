@@ -1,4 +1,5 @@
 """Two independent TCP players test rain/snow, roofs, campfires and readonly weather."""
+from protocol_version import VERSION
 import argparse
 import json
 import socket
@@ -27,7 +28,7 @@ class Peer:
         self.results = {}
         self.chunks = {}
         self.saved = False
-        self.send({'Hello': dict(version=17, name='Weather probe', token=token)})
+        self.send({'Hello': dict(version=VERSION, name='Weather probe', token=token)})
 
     def send(self, message):
         raw = json.dumps(message, separators=(',', ':')).encode()
@@ -50,7 +51,7 @@ class Peer:
             if 'Welcome' in message or 'Snapshot' in message:
                 view = message.get('Welcome', message.get('Snapshot'))
                 if 'Welcome' in message:
-                    assert view['version'] == 17 and view['flat'] and view['seed'] == 42
+                    assert view['version'] == VERSION and view['flat'] and view['seed'] == 42
                     self.seq = view['you']['acknowledged']
                 self.you = view['you']
                 self.weather = view['weather']
@@ -173,7 +174,7 @@ stored = json.loads(a.save.read_bytes())
 assert stored['weather']['precipitation'] == 1 and stored['weather']['precipitation_end'] is None
 assert stored['players'][str(first.you['id'])]['vitals']['wetness'] == after_roof
 assert stored['weather']['random']['a'] or stored['weather']['random']['b']
-report = dict(protocol=17, production_server_app=True, two_tcp_peers=True,
+report = dict(protocol=VERSION, production_server_app=True, two_tcp_peers=True,
               kind='snow' if a.snow else 'rain', readonly_equal_weather=True,
               ordinary_walk_observer_under_roof=True, initial_open=initial_open,
               initial_roof=initial_roof, open_wetness=open_wetness, roof_wetness=roof_wetness,

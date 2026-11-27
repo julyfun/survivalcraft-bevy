@@ -386,6 +386,12 @@ pub fn on_fire(core: &Core, p: IVec3) -> bool {
     above & 1023 == 104 && above >> 14 == 0
 }
 impl Core {
+    pub(crate) fn lightning_can_burn(&self, id: BodyId) -> bool {
+        health(template(self, id)).has_fire
+    }
+    pub(crate) fn lightning_burn(&mut self, id: BodyId, duration: f32) {
+        self.body_fire_state(id).set(None, duration);
+    }
     fn body_fire_state(&mut self, id: BodyId) -> &mut crate::on_fire::State {
         let old = match id {
             BodyId::Player(id) => self.blast.player_fire.remove(&id),

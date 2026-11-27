@@ -1,4 +1,5 @@
 """Push the visible host player to the wall using ordinary protocol-10 input only."""
+from protocol_version import VERSION
 import argparse,json,socket,time,math
 from pathlib import Path
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--address',required=True);p.add_argument('--output',default='target/body-server-probe.json');p.add_argument('--linger',type=float,default=.2);p.add_argument('--cow',action='store_true');args=p.parse_args()
@@ -18,7 +19,7 @@ def receive():
         if len(buf)<size+4:break
         msg=json.loads(buf[4:4+size]);buf=buf[4+size:]
         if 'Welcome' in msg:
-            w=msg['Welcome'];assert w['version']==17 and w['flat'] and w['survival'] and w['seed']==42;you=w['you'];tick=w['tick']
+            w=msg['Welcome'];assert w['version']==VERSION and w['flat'] and w['survival'] and w['seed']==42;you=w['you'];tick=w['tick']
         elif 'Snapshot' in msg:
             snap=msg['Snapshot'];you=snap['you'];tick=snap['tick'];others=snap['others'];creatures=snap['creatures']
             if others:gaps.append(you['position'][0]-others[0]['position'][0])
@@ -44,7 +45,7 @@ if not args.cow:
     assert abs(after_host[0]+1.75)<.003 and abs(after_you[0]+1.25)<.003,(after_host,after_you)
     assert min(gaps)>.4999,min(gaps)
     assert {'Cow','Horse'}<=set(c['model'] for c in creatures),creatures
-    report=dict(protocol=17,inputs_only=True,transport='external TCP -> visible host ServerApp',start=dict(probe=start_you,host=start_host),after_push=dict(probe=after_you,host=after_host),minimum_centre_gap=min(gaps),pushed_host_without_host_input=True,stopped_at_wall=True,visible_creatures=[dict(model=c['model'],position=c['position']) for c in creatures])
+    report=dict(protocol=VERSION,inputs_only=True,transport='external TCP -> visible host ServerApp',start=dict(probe=start_you,host=start_host),after_push=dict(probe=after_you,host=after_host),minimum_centre_gap=min(gaps),pushed_host_without_host_input=True,stopped_at_wall=True,visible_creatures=[dict(model=c['model'],position=c['position']) for c in creatures])
 else:
     end=time.monotonic()+8
     while time.monotonic()<end:
@@ -60,6 +61,6 @@ else:
     after=next(c['position'][:] for c in creatures if c['model']=='Cow')
     gap=after[0]-you['position'][0]
     assert after[0]-before[0]>1. and gap>=.8999,(before,after,you['position'],gap)
-    report=dict(protocol=17,inputs_only=True,transport='external TCP -> visible host ServerApp',cow_before=before,cow_after=after,probe_after=you['position'],centre_gap=gap,pushed_cow_by_normal_input=True,no_penetration=True)
+    report=dict(protocol=VERSION,inputs_only=True,transport='external TCP -> visible host ServerApp',cow_before=before,cow_after=after,probe_after=you['position'],centre_gap=gap,pushed_cow_by_normal_input=True,no_penetration=True)
 Path(args.output).write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');print(json.dumps(report),flush=True)
 hold(args.linger,yaw=-math.pi/2 if args.cow else 0.);send('Goodbye');s.close()

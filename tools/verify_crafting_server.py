@@ -1,4 +1,5 @@
 """Independent protocol-10 personal and shared crafting acceptance against production ServerApp."""
+from protocol_version import VERSION
 import argparse
 import json
 import socket
@@ -56,7 +57,7 @@ def receive():
         buffer = buffer[4+n:]
         if 'Welcome' in value:
             w = value['Welcome']
-            assert w['version'] == 17 and w['flat'] and w['survival'] and w['seed'] == 42
+            assert w['version'] == VERSION and w['flat'] and w['survival'] and w['seed'] == 42
             you, tick = w['you'], w['tick']
         elif 'Snapshot' in value:
             snap = value['Snapshot']

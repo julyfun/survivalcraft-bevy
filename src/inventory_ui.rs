@@ -674,6 +674,7 @@ mod tests {
         inv.add_slot(2, 9, 39);
         let (client, welcome) = Client::local(core, None).unwrap();
         let game = Session {
+            lightning: None,
             game_time: 0.,
             weather: Default::default(),
             environment: Default::default(),

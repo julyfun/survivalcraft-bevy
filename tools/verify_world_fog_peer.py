@@ -1,4 +1,5 @@
 """Capture a production host with a real TCP avatar moved only by normal Input."""
+from protocol_version import VERSION
 import argparse
 import json
 import os
@@ -31,7 +32,7 @@ with (ROOT/'target/world-fog-peer-host.log').open('w') as log:
             raw=json.dumps(message,separators=(',',':')).encode()
             peer.sendall(len(raw).to_bytes(4,'little')+raw)
 
-        send({'Hello':dict(version=17,name='World fog TCP wardrobe peer',token=None)})
+        send({'Hello':dict(version=VERSION,name='World fog TCP wardrobe peer',token=None)})
         buffer=b''
         welcome=view=None
         seq=0
@@ -57,7 +58,7 @@ with (ROOT/'target/world-fog-peer-host.log').open('w') as log:
                 message=json.loads(buffer[4:count+4]);buffer=buffer[count+4:]
                 if 'Welcome' in message:
                     welcome=view=message['Welcome'];seq=view['you']['acknowledged'];origin=view['you']['position']
-                    assert welcome['version']==17
+                    assert welcome['version']==VERSION
                 elif 'Snapshot' in message:
                     view=message['Snapshot'];snapshots+=1;last=view['you']['position']
                 elif 'Error' in message:

@@ -81,6 +81,8 @@ fn core(dir: &std::path::Path, survival: bool) -> Result<Core, String> {
 }
 struct Peer {
     game_time: f64,
+    lightning: Option<crate::lightning::View>,
+    strikes: Vec<crate::lightning::View>,
     io: ClientIo,
     id: u64,
     token: String,
@@ -112,6 +114,8 @@ impl Peer {
         })?;
         Ok(Self {
             game_time: 0.,
+            lightning: None,
+            strikes: Vec::new(),
             io,
             id: 0,
             token: String::new(),
@@ -139,6 +143,7 @@ impl Peer {
         for m in self.io.receive()? {
             match m {
                 ServerMessage::Welcome {
+                    lightning,
                     game_time,
                     weather,
                     environment,
@@ -150,6 +155,7 @@ impl Peer {
                 } => {
                     self.id = player;
                     self.game_time = game_time;
+                    self.lightning = lightning;
                     self.environment = Some(environment);
                     self.weather = Some(weather);
                     self.token = token;
@@ -158,6 +164,7 @@ impl Peer {
                     self.you = Some(you);
                 }
                 ServerMessage::Snapshot {
+                    lightning,
                     game_time,
                     weather,
                     environment,
@@ -174,6 +181,7 @@ impl Peer {
                 } => {
                     self.tick = tick;
                     self.game_time = game_time;
+                    self.lightning = lightning;
                     self.environment = Some(environment);
                     self.weather = Some(weather);
                     self.you = Some(you);
@@ -194,6 +202,7 @@ impl Peer {
                     self.chunks.insert(IVec2::from_array(c.key), c);
                 }
                 ServerMessage::Saved { .. } => self.saved = true,
+                ServerMessage::Lightning(view) => self.strikes.push(view),
                 ServerMessage::BlastEffect(effect) => self.blasts.push(effect),
                 ServerMessage::Error(e) => self.errors.push(e),
                 ServerMessage::VitalNotice { text, .. } => self.vital_notices.push(text),
@@ -5384,13 +5393,186 @@ pub fn sky_clock() -> Result<serde_json::Value, String> {
         serde_json::json!({"protocol":VERSION,"local_owner_and_late_tcp":true,"welcome_clock_matches_authority":true,"paused_transport_ticks_preserve_cloud_phase":true,"late_active_peer_advances_shared_clock":true,"both_snapshots_match_authority":true,"forged_clock_rejected":true,"load_preserves_age_and_resets_session_clock":true}),
     )
 }
+pub fn lightning() -> Result<serde_json::Value, String> {
+    let mut reports = Vec::new();
+    for tcp in [false, true] {
+        for leaves in [true, false] {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let mut c = core(dir.path(), true)?;
+            c.catalog = Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+            let seed = crate::lightning_server::prepare_course(&mut c, 0., leaves)?;
+            let target = IVec3::new(2, 65, 0);
+            let mut tokens = Vec::new();
+            for (i, p) in [
+                [0.5, 65. + crate::locomotion::EYE, 0.5],
+                [0.5, 65. + crate::locomotion::EYE, 2.5],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (id, token) = c.join(format!("Lightning {i}"), None)?;
+                c.players.get_mut(&id).unwrap().view.position = p;
+                c.disconnect(id);
+                tokens.push(token);
+            }
+            // All controlled terrain/weather/spawns are prepared before transfer.
+            // Runtime and both transport clients use only normal Input from here.
+            let runtime = Runtime::new(
+                c,
+                Some("127.0.0.1:0".parse().unwrap()),
+                Arc::new(AtomicBool::new(false)),
+                None,
+            )?;
+            let mut h = Harness {
+                runtime,
+                peers: Vec::new(),
+                _dir: dir,
+            };
+            let owner = h.add(tcp, Some(tokens[0].clone()))?;
+            let observer = h.add(!tcp, Some(tokens[1].clone()))?;
+            let ready = h.peers[observer].send(Intent::Input(Input::default()))?;
+            h.wait(|h| h.peers[observer].accepted(ready) == Some(true))?;
+            for _ in 0..100 {
+                h.peers[owner].send(Intent::Input(Input {
+                    active: true,
+                    ..Default::default()
+                }))?;
+                h.pump()?;
+                if !h.peers[owner].strikes.is_empty() && !h.peers[observer].strikes.is_empty() {
+                    break;
+                }
+            }
+            require(
+                h.peers[owner].strikes.len() == 1
+                    && h.peers[owner].strikes == h.peers[observer].strikes,
+                "Automatic lightning not identical on local/TCP",
+            )?;
+            let view = h.peers[owner].strikes[0].clone();
+            require(
+                view.position == target.as_vec3().to_array(),
+                "Natural strike missed course peak",
+            )?;
+            let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
+            h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
+            h.wait(|h| {
+                h.peers[owner].lightning == h.runtime.core.lightning.shown
+                    && h.peers[observer].lightning == h.runtime.core.lightning.shown
+            })?;
+            let id = h.peers[owner].id;
+            let other = h.peers[observer].id;
+            require(
+                h.runtime.core.players[&id].view.lightning_strikes == 1
+                    && h.runtime.core.players[&other].view.lightning_strikes == 1,
+                "Lightning stats not authoritative",
+            )?;
+            if leaves {
+                require(
+                    h.runtime
+                        .core
+                        .blast
+                        .on_fire
+                        .get(&(id << 1))
+                        .is_some_and(|s| s.duration > 0.)
+                        && h.runtime
+                            .core
+                            .blast
+                            .on_fire
+                            .get(&(other << 1))
+                            .is_some_and(|s| s.duration > 0.),
+                    "Leaf-suppressed strike did not leave both nearby bodies burning",
+                )?;
+            } else {
+                require(h.peers[owner].blasts.iter().any(|effect| matches!(effect,crate::blast::Effect::Explosion {center,..} if *center==[2,66,0])), "Natural lightning did not execute server explosion")?;
+            }
+            require(
+                h.runtime.core.world.value(target) == if leaves { 15 } else { 0 },
+                "Natural leaves suppression/explosion not applied",
+            )?;
+            let paused = serde_json::to_value(&h.runtime.core.lightning).unwrap();
+            let flash = h.runtime.core.lightning.shown.clone();
+            let clock = h.runtime.core.calendar.game_time;
+            for _ in 0..40 {
+                h.pump()?;
+            }
+            require(
+                h.runtime.core.lightning.shown == flash
+                    && h.runtime.core.calendar.game_time == clock
+                    && serde_json::to_value(&h.runtime.core.lightning).unwrap() == paused,
+                "Paused lightning advanced",
+            )?;
+            let late = h.add(true, None)?;
+            require(
+                h.peers[late].lightning == flash && h.peers[late].strikes.is_empty(),
+                "Late Welcome did not preserve flash or replayed thunder event",
+            )?;
+            let command = h.peers[late].send(Intent::Input(Input::default()))?;
+            h.wait(|h| h.peers[late].accepted(command) == Some(true))?;
+            h.runtime.core.save()?;
+            let loaded = Core::open(
+                h.runtime.core.config.clone(),
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            )?;
+            require(
+                loaded.lightning.random.state() == h.runtime.core.lightning.random.state()
+                    && loaded.lightning.next == h.runtime.core.lightning.next
+                    && loaded.lightning.active.is_none()
+                    && loaded.lightning.shown.is_none()
+                    && loaded.lightning.last == 0.,
+                "Lightning save RNG/ID or transient reload mismatch",
+            )?;
+            require(
+                loaded.players[&id].view.lightning_strikes == 1
+                    && loaded.world.chunks.len() == h.runtime.core.world.chunks.len(),
+                "Lightning stats/chunk residency not saved",
+            )?;
+            for _ in 0..50 {
+                h.peers[owner].send(Intent::Input(Input {
+                    active: true,
+                    ..Default::default()
+                }))?;
+                h.pump()?;
+            }
+            let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
+            h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
+            h.wait(|h| {
+                h.peers[owner].lightning == h.runtime.core.lightning.shown
+                    && h.peers[observer].lightning == h.runtime.core.lightning.shown
+                    && h.peers[late].lightning == h.runtime.core.lightning.shown
+            })?;
+            require(
+                h.runtime.core.lightning.active.is_none(),
+                "Server flash never decayed",
+            )?;
+            let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
+            forged["Input"]["lightning"] = serde_json::json!({"position":[2,65,0]});
+            require(
+                serde_json::from_value::<Intent>(forged).is_err()
+                    && serde_json::from_str::<Intent>(r#"{"Lightning":{"position":[2,65,0]}}"#)
+                        .is_err(),
+                "Client can forge strike",
+            )?;
+            reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"observer":if tcp{"local"}else{"TCP"},"leaves":leaves,"seed":seed,"natural_strike_position":view.position,"both_events_identical":true,"leaf_case_both_players_burning":leaves,"explosion_case_server_effect_received":!leaves,"both_stats_saved":true,"leaves_suppress_explosion":leaves,"server_explosion_destroys_target":!leaves,"pause_freezes_flash":true,"late_welcome_flash_without_event_replay":true,"saved_rng_and_next_id":true,"reload_clears_transient_flash":true,"server_decay_replicated_to_three_peers":true,"forged_strike_rejected":true,"post_transfer_mutation":"normal Input only"}));
+        }
+    }
+    Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
+}
 pub fn run() -> Result<(), String> {
-    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"creative":creative()?});
+    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"creative":creative()?});
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires original imported block metadata"]
+    fn authority_lightning_natural_strike_local_tcp_and_reload() {
+        let r = super::lightning().unwrap();
+        std::fs::write(
+            "validation/lightning-authority-report.json",
+            serde_json::to_vec_pretty(&r).unwrap(),
+        )
+        .unwrap();
+    }
     #[test]
     fn authority_sky_clock_late_tcp_pause_and_load() {
         let r = super::sky_clock().unwrap();
