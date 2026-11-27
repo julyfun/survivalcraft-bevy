@@ -120,6 +120,9 @@ mod wildlife;
 mod wire;
 mod world_fire_effects;
 mod world_fire_parity;
+mod world_fog;
+mod world_fog_ui;
+mod world_fog_view;
 
 use bevy::{
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
@@ -240,6 +243,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_overlays = false;
     let mut capture_splash = false;
     let mut capture_air_fog = false;
+    let mut capture_world_fog = false;
     let mut capture_air_fog_world = false;
     let mut capture_liquid_fog = false;
     let mut capture_liquid_fog_route = false;
@@ -354,8 +358,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 vitals_course = true;
                 play = true;
             }
-            "--capture-air-fog" => {
-                capture_air_fog = true;
+            "--capture-air-fog" | "--capture-world-fog" => {
+                capture_air_fog = arg == "--capture-air-fog";
+                capture_world_fog = arg == "--capture-world-fog";
                 movement_course = true;
                 play = true;
             }
@@ -385,6 +390,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if !report["differences"].as_array().unwrap().is_empty() {
                     return Err("Air fog differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-world-fog" => {
+                let report = world_fog::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("World fog differences".into());
                 }
                 return Ok(());
             }
@@ -1294,6 +1307,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init_resource::<water_view_ui::Presentation>()
         .init_resource::<liquid_fog_ui::Presentation>()
         .init_resource::<air_fog_view::Presentation>()
+        .init_resource::<world_fog_view::Models>()
+        .insert_resource(world_fog_ui::Audit::new(capture_world_fog))
         .insert_resource(air_fog_ui::Audit::new(
             capture_air_fog,
             capture_air_fog_world,
@@ -1329,6 +1344,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .add_plugins(MaterialPlugin::<air_fog_view::FogMaterial>::default())
         .add_plugins(MaterialPlugin::<sky_material::SkyMaterial>::default())
+        .add_observer(world_fog_view::ready)
         .init_resource::<sky::Override>()
         .insert_resource(sky_ui::Audit::new(capture_sky, capture_sky_world))
         .add_plugins(MaterialPlugin::<clothing_view::ClothingMaterial>::default())
@@ -1348,6 +1364,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 water_view_ui::setup,
                 liquid_fog_ui::setup,
                 air_fog_ui::setup,
+                air_fog_view::setup,
+                world_fog_ui::setup,
                 weather_blend_ui::setup,
                 messages_ui::setup,
                 creative_ui::setup,
@@ -1406,6 +1424,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (
                     sun,
                     liquid_fog_ui::update,
+                    world_fog_view::sync,
                     air_fog_view::update,
                     sky_ui::audit,
                     sky::update,
@@ -1421,6 +1440,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     liquid_fog_ui::audit,
                     air_fog_ui::audit,
                     air_fog_ui::world_audit,
+                    world_fog_ui::audit,
                     weather_blend_ui::audit,
                     sky_ui::world_audit,
                 )

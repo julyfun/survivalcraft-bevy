@@ -24,6 +24,9 @@ pub type ClothingMaterial = ExtendedMaterial<StandardMaterial, ClothingExtension
 pub struct ClothingExtension {
     #[uniform(100)]
     padding: Vec4,
+    #[uniform(101)]
+    pub fog: crate::air_fog_view::Uniform,
+    pub fixed: bool,
 }
 impl MaterialExtension for ClothingExtension {
     fn fragment_shader() -> ShaderRef {
@@ -184,6 +187,7 @@ fn visual(
     display: &Presentation,
     images: &mut Assets<Image>,
     materials: &mut Assets<ClothingMaterial>,
+    world: bool,
 ) -> Option<Visual> {
     let inner = compose(layers, false, &display.textures, images)?;
     let outer = compose(layers, true, &display.textures, images)?;
@@ -191,6 +195,7 @@ fn visual(
     let materials = textures.each_ref().map(|t| {
         materials.add(ClothingMaterial {
             base: StandardMaterial {
+                fog_enabled: world,
                 base_color_texture: Some(t.clone()),
                 perceptual_roughness: 1.,
                 reflectance: 0.,
@@ -366,9 +371,13 @@ pub fn update(
         if let Some(mut v) = display.portraits.take() {
             refresh(&mut v, &game.clothes.layers, &display.textures, &mut images);
             display.portraits = Some(v);
-        } else if let Some(mut v) =
-            visual(&game.clothes.layers, &display, &mut images, &mut materials)
-        {
+        } else if let Some(mut v) = visual(
+            &game.clothes.layers,
+            &display,
+            &mut images,
+            &mut materials,
+            false,
+        ) {
             for index in 0..2 {
                 v.entities.push(
                     commands
@@ -422,6 +431,7 @@ pub fn update(
             &display,
             &mut images,
             &mut materials,
+            true,
         ) else {
             continue;
         };

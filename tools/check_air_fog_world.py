@@ -21,8 +21,11 @@ checks = {
     "production_terrain_material_present": len(data["material_uniforms"]) > 0 and data["height_enabled"],
     "all_actual_material_uniforms_match": all(np.allclose(m["color"], [*color, 1], atol=2e-7, rtol=0)
         and np.allclose(m["haze"], [fog["start"], fog["density"], fog["vertical"], 1], atol=1e-7, rtol=0)
-        and np.allclose(m["layer"], [fog["bottom"], fog["top"], fog["fog_density"], 0], atol=1e-7, rtol=0)
+        and np.allclose(m["layer"], [fog["bottom"], fog["top"], fog["fog_density"], int(m["model"])], atol=1e-7, rtol=0)
         for m in data["material_uniforms"]),
+    "source_gltf_models_wrapped": data["world_models"]["wrapped_model_meshes"] > 0 and data["world_models"]["valid_source_links_and_fragment_alpha_fog"] == data["world_models"]["wrapped_model_meshes"],
+    "server_creatures_and_leg_animation": data["world_models"]["server_creatures"] >= 2 and data["world_models"]["animated_legs"] >= 8,
+    "first_person_excludes_world_fog": data["world_models"]["first_person_materials"] == 2 and data["world_models"]["first_person_fog_disabled"],
     "real_camera_uses_original_fog_color": bool(np.allclose(data["camera_color"], [*rgb, 1], atol=1e-7, rtol=0)),
     "opaque_native_world": image.shape == (720, 1180, 4) and bool((image[..., 3] == 255).all()),
     "hud_and_world_have_visible_detail": bool(image[615:700, 350:800, :3].std() > 20 and image[100:600, :, :3].std() > 5),

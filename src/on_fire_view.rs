@@ -1,4 +1,5 @@
 //! Client-only body flame pools. Stopped emitters drain independently of a new ignition.
+use crate::weather_splash_view::{SplashMaterial, particle_material};
 use crate::{Player, Session, client::Client, locomotion::BodyId, on_fire_particles::Pool};
 use bevy::prelude::*;
 struct Emitter {
@@ -17,7 +18,7 @@ pub struct Presentation {
     systems: Vec<Emitter>,
     next: u64,
     meshes: Vec<Handle<Mesh>>,
-    material: Option<Handle<StandardMaterial>>,
+    material: Option<Handle<SplashMaterial>>,
     loop_started: bool,
     volume: f32,
     smoothed: f32,
@@ -61,7 +62,7 @@ pub fn update(
     view: View,
     camera: Single<&Transform, With<Player>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<SplashMaterial>>,
     mut sprites: Sprites,
     mut loops: Query<&mut AudioSink, With<FireLoop>>,
 ) {
@@ -78,13 +79,13 @@ pub fn update(
         display.meshes = (0..10)
             .map(|i| meshes.add(crate::blast_view::quad(i)))
             .collect();
-        display.material = Some(materials.add(StandardMaterial {
+        display.material = Some(materials.add(particle_material(StandardMaterial {
             base_color_texture: Some(assets.load("imported/Textures/FireParticle.png")),
             unlit: true,
             cull_mode: None,
             alpha_mode: AlphaMode::Premultiplied,
             ..default()
-        }));
+        })));
     }
     if !display.loop_started {
         commands.spawn((

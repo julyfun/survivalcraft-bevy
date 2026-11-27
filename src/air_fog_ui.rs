@@ -35,6 +35,27 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.weather
         .update(core.elapsed, 25., core.calendar.view(core.elapsed).season);
     core.world.weather = core.weather.view();
+    // Isolated course population is prepared before the same production server
+    // takes ownership; the rendering client only receives creature snapshots.
+    core.creatures.clear();
+    for (id, model, position) in [
+        (900, "Cow", [-2.5, 65., -5.5]),
+        (901, "Horse", [2.5, 65., -14.5]),
+    ] {
+        core.creatures.push(crate::authority::Creature {
+            view: crate::protocol::CreatureView {
+                id,
+                model: model.into(),
+                position,
+                yaw: 0.,
+                phase: 0.,
+                speed: 0.,
+                health: 1.,
+            },
+            home: [position[0], position[2]],
+            body: None,
+        });
+    }
     for (distance, block) in [(8, 3), (20, 9), (36, 3)] {
         for x in -3..=2 {
             for y in 65..=70 {
@@ -89,22 +110,34 @@ pub fn world_audit(
             .observe(world_captured);
     }
 }
+#[derive(bevy::ecs::system::SystemParam)]
+struct WorldState<'w, 's> {
+    client: Res<'w, crate::client::Client>,
+    materials: Res<'w, Assets<FogMaterial>>,
+    camera: Single<'w, 's, (&'static Transform, &'static DistanceFog), With<crate::Player>>,
+    diagnostics: crate::world_fog_view::Diagnostics<'w, 's>,
+}
 fn world_captured(
     capture: On<ScreenshotCaptured>,
     shots: Query<(), With<WorldShot>>,
     mut audit: ResMut<Audit>,
     view: Res<air_fog_view::Presentation>,
     game: Res<crate::Session>,
-    materials: Res<Assets<FogMaterial>>,
-    camera: Single<(&Transform, &DistanceFog), With<crate::Player>>,
+    state: WorldState,
 ) {
     if !shots.contains(capture.entity) {
         return;
     }
+    let WorldState {
+        client,
+        materials,
+        camera,
+        diagnostics,
+    } = state;
     let image = capture.image.clone().try_into_dynamic().unwrap();
     image.save("validation/air-fog-world-native.png").unwrap();
-    let uniforms:Vec<_>=materials.iter().filter(|(_,m)| !m.extension.fixed).map(|(_,m)|serde_json::json!({"color":m.extension.fog.color.to_array(),"haze":m.extension.fog.haze.to_array(),"layer":m.extension.fog.layer.to_array()})).collect();
-    std::fs::write("validation/air-fog-world-native.json",serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"render_uniform_injection":false,"production_authority":true,"weather":game.weather,"input":view.input,"fog":view.fog,"height_enabled":view.height_enabled,"material_uniforms":uniforms,"eye":camera.0.translation.to_array(),"camera_color":camera.1.color.to_srgba().to_f32_array(),"elapsed":game.elapsed,"size":[image.width(),image.height()]})).unwrap()).unwrap();
+    let uniforms:Vec<_>=materials.iter().filter(|(_,m)| !m.extension.fixed).map(|(_,m)|serde_json::json!({"model":m.extension.model,"color":m.extension.fog.color.to_array(),"haze":m.extension.fog.haze.to_array(),"layer":m.extension.fog.layer.to_array()})).collect();
+    std::fs::write("validation/air-fog-world-native.json",serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"render_uniform_injection":false,"production_authority":true,"world_models":diagnostics.report(client.creatures.len()),"weather":game.weather,"input":view.input,"fog":view.fog,"height_enabled":view.height_enabled,"material_uniforms":uniforms,"eye":camera.0.translation.to_array(),"camera_color":camera.1.color.to_srgba().to_f32_array(),"elapsed":game.elapsed,"size":[image.width(),image.height()]})).unwrap()).unwrap();
     audit.phase = 1;
     audit.frames = 0;
 }

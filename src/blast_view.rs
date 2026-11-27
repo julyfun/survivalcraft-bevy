@@ -15,11 +15,11 @@ use bevy::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Component)]
-pub struct Flight(u64);
+pub struct Flight(u64, Handle<crate::weather_splash_view::SplashMaterial>);
 #[derive(Component)]
 pub struct ExplosionSprite(usize);
 struct Graphics {
-    fire: Handle<StandardMaterial>,
+    fire: Handle<crate::weather_splash_view::SplashMaterial>,
     quads: Vec<Handle<Mesh>>,
 }
 struct PendingSound {
@@ -163,7 +163,7 @@ pub fn update(
     camera: Single<&Transform, With<Player>>,
     mut cache: ResMut<DropMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: crate::world_fog_view::ParticleAndItems,
     mut queries: ParamSet<(Flights, Sprites)>,
 ) {
     let View {
@@ -177,13 +177,17 @@ pub fn update(
     } = view;
     if display.graphics.is_none() {
         let quads = (0..9).map(|i| meshes.add(quad(i))).collect();
-        let fire = materials.add(StandardMaterial {
-            base_color_texture: Some(assets.load("imported/Textures/FireParticle.png")),
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            cull_mode: None,
-            ..default()
-        });
+        let fire = materials
+            .particles
+            .add(crate::weather_splash_view::particle_material(
+                StandardMaterial {
+                    base_color_texture: Some(assets.load("imported/Textures/FireParticle.png")),
+                    unlit: true,
+                    alpha_mode: AlphaMode::Premultiplied,
+                    cull_mode: None,
+                    ..default()
+                },
+            ));
         display.graphics = Some(Graphics { fire, quads });
     }
     for effect in std::mem::take(&mut client.blast_effects) {
@@ -274,6 +278,24 @@ pub fn update(
             transform.translation = transform.translation.lerp(target.translation, t);
             transform.rotation = transform.rotation.slerp(target.rotation, t);
             transform.scale = target.scale;
+            if let Some(mut material) = materials.particles.get_mut(&flight.1) {
+                let alpha = materials
+                    .fog
+                    .active
+                    .as_ref()
+                    .and_then(|f| {
+                        crate::world_fog::item_alpha(
+                            f,
+                            camera.translation,
+                            Vec3::from_array(p.position),
+                            *camera.forward(),
+                            false,
+                            64.,
+                        )
+                    })
+                    .unwrap_or(0);
+                material.base.base_color = Color::srgba_u8(alpha, alpha, alpha, alpha);
+            }
             *visibility = if game.playing && !p.no_chunk {
                 Visibility::Visible
             } else {
@@ -291,14 +313,19 @@ pub fn update(
         let texture = crate::draw_models::model(p.value).map_or("Textures/Blocks.png", |m| {
             m.geometry(crate::draw_models::Mode::World).texture.as_str()
         });
-        let material = materials.add(StandardMaterial {
-            base_color_texture: Some(assets.load(format!("imported/{texture}"))),
-            alpha_mode: AlphaMode::Mask(0.001),
-            perceptual_roughness: 1.,
-            ..default()
-        });
+        let material = materials
+            .particles
+            .add(crate::weather_splash_view::item_material(
+                StandardMaterial {
+                    fog_enabled: false,
+                    base_color_texture: Some(assets.load(format!("imported/{texture}"))),
+                    alpha_mode: AlphaMode::Premultiplied,
+                    perceptual_roughness: 1.,
+                    ..default()
+                },
+            ));
         commands.spawn((
-            Flight(p.id),
+            Flight(p.id, material.clone()),
             Mesh3d(dropped::mesh(
                 p.value,
                 &catalog,

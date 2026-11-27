@@ -1,4 +1,5 @@
 //! Read-only client presentation of authoritative burn-away events.
+use crate::weather_splash_view::{SplashMaterial, particle_material};
 use crate::{
     Player, Session,
     burnt_debris::{Budget, Pool},
@@ -19,7 +20,7 @@ pub struct Presentation {
     budget: Budget,
     next: u64,
     meshes: Vec<Handle<Mesh>>,
-    materials: HashMap<[u8; 4], Handle<StandardMaterial>>,
+    materials: HashMap<[u8; 4], Handle<SplashMaterial>>,
 }
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct View<'w> {
@@ -38,7 +39,7 @@ type Sprites<'w, 's> = Query<
         &'static mut Transform,
         &'static mut Visibility,
         &'static mut Mesh3d,
-        &'static mut MeshMaterial3d<StandardMaterial>,
+        &'static mut MeshMaterial3d<SplashMaterial>,
     ),
     Without<Player>,
 >;
@@ -47,7 +48,7 @@ pub fn update(
     view: View,
     camera: Single<&Transform, With<Player>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<SplashMaterial>>,
     mut sprites: Sprites,
 ) {
     let View {
@@ -96,7 +97,7 @@ pub fn update(
         .collect();
     for color in colors {
         display.materials.entry(color).or_insert_with(|| {
-            materials.add(StandardMaterial {
+            materials.add(particle_material(StandardMaterial {
                 base_color: Color::srgba_u8(color[0], color[1], color[2], color[3]),
                 base_color_texture: Some(assets.load("imported/Textures/FireParticle.png")),
                 alpha_mode: AlphaMode::Premultiplied,
@@ -104,7 +105,7 @@ pub fn update(
                 perceptual_roughness: 1.,
                 reflectance: 0.,
                 ..default()
-            })
+            }))
         });
     }
     let mut existing = BTreeSet::new();

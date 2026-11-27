@@ -32,3 +32,7 @@ movement/capture 课程与 `--connect` 同用会被 main 拒绝。用于渲染�
 - 独立服务端进程的窗口句柄为零，见 sky-headless-process.json。四个生产天空截图未注入原版几何，48 项检查见 sky-world-checks.json。
 
 这些证明当前链路的权威边界及本轮时钟接入；没有声称完整原版玩法或公网产品能力已经完成。公网鉴权/加密、服务器发现与网络适配、断线自动恢复、弱网整形和跨平台实测仍须继续完善。后续新增机制必须继续落在同一 Core 权威边界中。
+
+## 2026-11-28 世界雾补充核对
+
+本轮只修改客户端材质与显式采集工具，Core/Runtime、协议与连接实现保持不变，仍为协议 17；见 world-fog-architecture-report.json。完整 33 组权威回归重新通过。tools/verify_world_fog_peer.py 启动生产本地主机并连接真实 TCP 玩家，仅发送普通 Input；156 份正常快照中的移动驱动实际世界人物，原生截图同时显示动物与 TCP 人物。没有服务器位置设置、客户端快照改写或渲染 uniform 注入。固定材质探针单独标注注入，且与 --connect 混用会被正式入口拒绝。详见 world-fog-peer-report.json 与 world-fog-2026-11-28.md。

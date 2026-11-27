@@ -1,4 +1,5 @@
 //! World flames follow replicated blocks; campfires drain and furnaces disappear immediately.
+use crate::weather_splash_view::{SplashMaterial, particle_material};
 use crate::{
     Player, Session,
     client::Client,
@@ -22,7 +23,7 @@ pub struct Presentation {
     pub fire_volume: f32,
     cached: ChunkCells,
     meshes: Vec<Handle<Mesh>>,
-    material: Option<Handle<StandardMaterial>>,
+    material: Option<Handle<SplashMaterial>>,
     pub volume: f32,
 }
 #[derive(bevy::ecs::system::SystemParam)]
@@ -51,7 +52,7 @@ pub fn update(
     view: View,
     camera: Single<&Transform, With<Player>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<SplashMaterial>>,
     mut sprites: Sprites,
 ) {
     let View {
@@ -66,13 +67,13 @@ pub fn update(
         display.meshes = (0..9)
             .map(|i| meshes.add(crate::blast_view::quad(i)))
             .collect();
-        display.material = Some(materials.add(StandardMaterial {
+        display.material = Some(materials.add(particle_material(StandardMaterial {
             base_color_texture: Some(assets.load("imported/Textures/FireParticle.png")),
             unlit: true,
             cull_mode: None,
             alpha_mode: AlphaMode::Premultiplied,
             ..default()
-        }));
+        })));
     }
     display.cached.retain(|k, _| world.chunks.contains_key(k));
     for (&k, chunk) in &world.chunks {

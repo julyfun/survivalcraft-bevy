@@ -96,7 +96,7 @@ pub fn shaft_material(texture: Option<Handle<Image>>) -> StandardMaterial {
     StandardMaterial {
         base_color_texture: texture,
         unlit: true,
-        fog_enabled: false,
+        fog_enabled: true,
         alpha_mode: AlphaMode::Premultiplied,
         cull_mode: None,
         ..default()
@@ -107,7 +107,7 @@ pub fn update(
     view: View,
     camera: Single<&Transform, With<Player>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     mut sound: Query<&mut AudioSink, With<RainLoop>>,
 ) {
     let View {
@@ -122,9 +122,9 @@ pub fn update(
         display.random = crate::noise::Random::new(world.seed);
         for (kind, name) in ["RainParticle", "SnowParticle"].into_iter().enumerate() {
             let handle = meshes.add(mesh(Vec::new(), kind));
-            let material = materials.add(shaft_material(Some(
+            let material = materials.add(crate::air_fog_view::material(shaft_material(Some(
                 assets.load(format!("imported/Textures/{name}.png")),
-            )));
+            ))));
             let entity = commands
                 .spawn((
                     Mesh3d(handle.clone()),

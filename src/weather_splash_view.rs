@@ -12,7 +12,10 @@ pub type SplashMaterial = ExtendedMaterial<StandardMaterial, SplashExtension>;
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct SplashExtension {
     #[uniform(100)]
-    padding: Vec4,
+    pub settings: Vec4,
+    #[uniform(101)]
+    pub fog: crate::air_fog_view::Uniform,
+    pub fixed: bool,
 }
 impl MaterialExtension for SplashExtension {
     fn fragment_shader() -> ShaderRef {
@@ -37,10 +40,24 @@ impl MaterialExtension for SplashExtension {
     }
 }
 pub fn material(texture: Option<Handle<Image>>) -> SplashMaterial {
+    particle_material(crate::weather_view::shaft_material(texture))
+}
+pub fn particle_material(mut base: StandardMaterial) -> SplashMaterial {
+    base.fog_enabled = true;
     SplashMaterial {
-        base: crate::weather_view::shaft_material(texture),
+        base,
         extension: Default::default(),
     }
+}
+pub fn item_material(base: StandardMaterial) -> SplashMaterial {
+    let mut m = particle_material(base);
+    m.base.fog_enabled = false;
+    m
+}
+pub fn cracks_material(base: StandardMaterial) -> SplashMaterial {
+    let mut m = particle_material(base);
+    m.extension.settings.x = 0.5;
+    m
 }
 #[derive(Resource)]
 pub struct Presentation {

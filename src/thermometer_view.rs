@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 pub struct Presentation {
     entities: BTreeMap<[i32; 3], (Entity, u32, i32)>,
     meshes: HashMap<(u32, i32), Handle<Mesh>>,
-    material: Option<Handle<StandardMaterial>>,
+    material: Option<Handle<crate::air_fog_view::FogMaterial>>,
 }
 pub fn mesh(g: &thermometer::Gauge) -> Mesh {
     let mut positions = Vec::new();
@@ -52,7 +52,7 @@ pub fn update(
     mut commands: Commands,
     view: View,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
 ) {
     let View {
         world,
@@ -62,14 +62,16 @@ pub fn update(
         mut display,
     } = view;
     if display.material.is_none() {
-        display.material = Some(materials.add(StandardMaterial {
-            base_color_texture: Some(assets.load("imported/Textures/Blocks.png")),
-            perceptual_roughness: 1.,
-            reflectance: 0.,
-            // The original case already contains both triangle sides; culling
-            // keeps its coincident back face from supplying the wrong PBR normal.
-            ..default()
-        }));
+        display.material = Some(
+            materials.add(crate::air_fog_view::material(StandardMaterial {
+                base_color_texture: Some(assets.load("imported/Textures/Blocks.png")),
+                perceptual_roughness: 1.,
+                reflectance: 0.,
+                // The original case already contains both triangle sides; culling
+                // keeps its coincident back face from supplying the wrong PBR normal.
+                ..default()
+            })),
+        );
     }
     let desired: BTreeMap<_, _> = client
         .thermometers

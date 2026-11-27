@@ -13,6 +13,11 @@ for season, name, index in [(0,'rain',0),(2,'snow',1)]:
     for label, data in [('open',initial),('roof',roof)]:
         checks[f'{name}_{label}_production_capture'] = data['native_gpu_capture'] and data['production_authority']
         checks[f'{name}_{label}_actual_audio_sink_ready'] = len(data['audio_sinks']) == 1
+        materials = data['world_materials']
+        shafts = materials['shaft_materials']
+        particles = [m for m in materials['particle_materials'] if m['texture'] and ('SplashParticle' in m['texture'] or 'FireParticle' in m['texture'])]
+        checks[f'{name}_{label}_actual_shafts_use_shared_fog'] = len(shafts) == 2 and all(m['fog_enabled'] and m['haze'][3] == 1 and m['layer'][3] == 0 for m in shafts)
+        checks[f'{name}_{label}_actual_impacts_and_fire_use_shared_fog'] = len(particles) >= 3 and all(m['fog_enabled'] and m['haze'][3] == 1 and m['layer'][3] == 0 and m['alpha_threshold'] == 0 for m in particles)
         checks[f'{name}_{label}_sink_volume_matches_source_envelope'] = abs(data['audio_sinks'][0]['volume']-data['presentation']['rain_sound']['volume']) < .0001
         path = root/f"validation/weather-effects-native-{season}{'-roof' if label=='roof' else ''}.png"
         image = np.asarray(Image.open(path).convert('RGBA'))

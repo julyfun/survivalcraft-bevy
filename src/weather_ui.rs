@@ -147,6 +147,7 @@ fn captured(
     mut audit: ResMut<Audit>,
     time: Res<Time<Real>>,
     mut client: ResMut<crate::client::Client>,
+    diagnostics: crate::world_fog_view::Diagnostics,
 ) {
     let CaptureState {
         shots,
@@ -187,7 +188,7 @@ fn captured(
         camera.translation.x.floor() as i32,
         camera.translation.z.floor() as i32,
     );
-    let report = serde_json::json!({"production_authority":true,"native_gpu_capture":true,"weather":game.weather,"environment":game.environment,"elapsed":game.elapsed,"vitals":game.vitals,"presentation":display.report(),"impacts":effects.report(),"audio_sinks":sinks,"camera":camera.translation.to_array(),"camera_shaft":camera_shaft,"ordinary_input_roof_route":shot.0,"open_campfire":world.value(IVec3::new(-2,65,1)),"roof_campfire":world.value(IVec3::new(7,65,4)),"open_shaft":crate::weather::column(&world,0,6),"roof_shaft":crate::weather::column(&world,7,6)});
+    let report = serde_json::json!({"world_materials":diagnostics.report(client.creatures.len()),"production_authority":true,"native_gpu_capture":true,"weather":game.weather,"environment":game.environment,"elapsed":game.elapsed,"vitals":game.vitals,"presentation":display.report(),"impacts":effects.report(),"audio_sinks":sinks,"camera":camera.translation.to_array(),"camera_shaft":camera_shaft,"ordinary_input_roof_route":shot.0,"open_campfire":world.value(IVec3::new(-2,65,1)),"roof_campfire":world.value(IVec3::new(7,65,4)),"open_shaft":crate::weather::column(&world,0,6),"roof_shaft":crate::weather::column(&world,7,6)});
     std::fs::write(
         format!("{stem}.json"),
         serde_json::to_vec_pretty(&report).unwrap(),

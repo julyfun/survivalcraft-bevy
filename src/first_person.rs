@@ -16,7 +16,7 @@ pub struct Held;
 #[derive(Resource)]
 pub struct MiningOverlay {
     entity: Entity,
-    stages: [Handle<StandardMaterial>; 8],
+    stages: [Handle<crate::weather_splash_view::SplashMaterial>; 8],
 }
 pub fn setup(
     mut commands: Commands,
@@ -24,6 +24,7 @@ pub fn setup(
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut particles: ResMut<Assets<crate::weather_splash_view::SplashMaterial>>,
 ) {
     let hand_material = materials.add(StandardMaterial {
         fog_enabled: false,
@@ -52,12 +53,16 @@ pub fn setup(
         Visibility::Hidden,
     ));
     let stages = std::array::from_fn(|i| {
-        materials.add(StandardMaterial {
-            base_color_texture: Some(assets.load(format!("imported/Textures/Cracks{}.png", i + 1))),
-            unlit: true,
-            alpha_mode: AlphaMode::Blend,
-            ..default()
-        })
+        particles.add(crate::weather_splash_view::cracks_material(
+            StandardMaterial {
+                base_color_texture: Some(
+                    assets.load(format!("imported/Textures/Cracks{}.png", i + 1)),
+                ),
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            },
+        ))
     });
     let entity = commands
         .spawn((

@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 pub struct Dropped {
     id: u64,
     value: u32,
-    material: Handle<StandardMaterial>,
+    material: Handle<crate::weather_splash_view::SplashMaterial>,
 }
 #[derive(Resource, Default)]
 pub struct DropMeshes(HashMap<(u32, [u32; 3]), Handle<Mesh>>);
@@ -25,6 +25,7 @@ pub struct DropView<'w> {
     world: Res<'w, Terrain>,
     assets: Res<'w, AssetServer>,
     time: Res<'w, Time>,
+    fog: Res<'w, crate::air_fog_view::Presentation>,
 }
 type DropQuery<'w, 's> = Query<
     'w,
@@ -153,7 +154,7 @@ pub fn update(
     camera: Single<&Transform, With<Player>>,
     mut cache: ResMut<DropMeshes>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<crate::weather_splash_view::SplashMaterial>>,
     mut entities: DropQuery,
 ) {
     let DropView {
@@ -163,6 +164,7 @@ pub fn update(
         world,
         assets,
         time,
+        fog,
     } = view;
     let mut existing = BTreeSet::new();
     for (entity, drop, mut t, mut visibility, mut shape) in &mut entities {
@@ -197,11 +199,26 @@ pub fn update(
             } else {
                 color
             };
-            material.base_color = Color::linear_rgba(
-                color[0],
-                color[1],
-                color[2],
-                (0.25 * (48. - distance)).clamp(0., 1.),
+            let alpha = fog
+                .active
+                .as_ref()
+                .and_then(|f| {
+                    crate::world_fog::item_alpha(
+                        f,
+                        camera.translation,
+                        Vec3::from_array(item.position),
+                        *camera.forward(),
+                        true,
+                        64.,
+                    )
+                })
+                .unwrap_or(0);
+            let fade = Color::srgba_u8(alpha, alpha, alpha, alpha).to_linear();
+            material.base.base_color = Color::linear_rgba(
+                color[0] * fade.red,
+                color[1] * fade.green,
+                color[2] * fade.blue,
+                fade.alpha,
             );
         }
     }
@@ -222,14 +239,17 @@ pub fn update(
             },
             |m| m.geometry(crate::draw_models::Mode::World).texture.as_str(),
         );
-        let material = materials.add(StandardMaterial {
-            base_color_texture: Some(assets.load(format!("imported/{texture}"))),
-            unlit: item.value & 1023 == 248,
-            cull_mode: Some(bevy::render::render_resource::Face::Back),
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 1.,
-            ..default()
-        });
+        let material = materials.add(crate::weather_splash_view::item_material(
+            StandardMaterial {
+                fog_enabled: false,
+                base_color_texture: Some(assets.load(format!("imported/{texture}"))),
+                unlit: item.value & 1023 == 248,
+                cull_mode: Some(bevy::render::render_resource::Face::Back),
+                alpha_mode: AlphaMode::Premultiplied,
+                perceptual_roughness: 1.,
+                ..default()
+            },
+        ));
         commands.spawn((
             Dropped {
                 id: item.id,

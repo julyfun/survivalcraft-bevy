@@ -47,7 +47,7 @@ pub fn setup(
     audit: Res<Audit>,
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut basic: ResMut<Assets<StandardMaterial>>,
+    mut basic: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     mut splashes: ResMut<Assets<crate::weather_splash_view::SplashMaterial>>,
 ) {
     if !audit.enabled {
@@ -99,7 +99,9 @@ pub fn setup(
         if matches!(i, 0 | 2) {
             commands.spawn((
                 Mesh3d(mesh),
-                MeshMaterial3d(basic.add(crate::weather_view::shaft_material(None))),
+                MeshMaterial3d(basic.add(crate::air_fog_view::material(
+                    crate::weather_view::shaft_material(None),
+                ))),
                 Transform::IDENTITY,
                 RenderLayers::layer(9),
             ));
