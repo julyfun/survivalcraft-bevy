@@ -366,11 +366,13 @@ pub fn audit(
         .observe(captured);
 }
 #[derive(SystemParam)]
-pub struct CaptureEnvironment<'w> {
+pub struct CaptureEnvironment<'w, 's> {
     display: Res<'w, Presentation>,
     game: Res<'w, Session>,
     fog: Res<'w, crate::liquid_fog_ui::Presentation>,
     air: Res<'w, crate::air_fog_view::Presentation>,
+    sky: Query<'w, 's, (&'static crate::sky::SkyLayer, &'static Visibility)>,
+    sky_view: Res<'w, crate::sky::Presentation>,
 }
 fn captured(
     capture: On<ScreenshotCaptured>,
@@ -420,7 +422,7 @@ fn captured(
         image
             .save(format!("validation/{prefix}-{name}.png"))
             .expect("Save splash route capture");
-        audit.reports.push(serde_json::json!({"name":name,"eye":display.eye.to_array(),"depths":display.depths,"underwater":display.crossing.underwater,"cross_time":display.crossing.cross_time,"time":game.elapsed,"frame":display.frame,"fog":environment.fog.active,"visible_sky":environment.fog.visible_sky,"applied_falloff":environment.fog.applied_falloff,"applied_color":environment.fog.applied_color,"air_fog":environment.air.fog,"height_fog_enabled":environment.air.height_enabled,"terrain_fog_materials":environment.air.terrain_materials,"size":[image.width(),image.height()]}));
+        audit.reports.push(serde_json::json!({"name":name,"eye":display.eye.to_array(),"depths":display.depths,"underwater":display.crossing.underwater,"cross_time":display.crossing.cross_time,"time":game.elapsed,"frame":display.frame,"fog":environment.fog.active,"calendar":game.environment,"star_view":environment.sky_view.frame.as_ref().and_then(|f|f.stars.as_ref()),"star_layer_visible":environment.sky.iter().any(|(l,v)|l.0==5&&*v!=Visibility::Hidden),"visible_sky":environment.sky.iter().filter(|(_,v)|**v!=Visibility::Hidden).count(),"applied_falloff":environment.fog.applied_falloff,"applied_color":environment.fog.applied_color,"air_fog":environment.air.fog,"height_fog_enabled":environment.air.height_enabled,"terrain_fog_materials":environment.air.terrain_materials,"size":[image.width(),image.height()]}));
     }
     audit.phase += 1;
     audit.frames = 0;

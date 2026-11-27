@@ -36,3 +36,9 @@ movement/capture 课程与 `--connect` 同用会被 main 拒绝。用于渲染�
 ## 2026-11-28 世界雾补充核对
 
 本轮只修改客户端材质与显式采集工具，Core/Runtime、协议与连接实现保持不变，仍为协议 17；见 world-fog-architecture-report.json。完整 33 组权威回归重新通过。tools/verify_world_fog_peer.py 启动生产本地主机并连接真实 TCP 玩家，仅发送普通 Input；156 份正常快照中的移动驱动实际世界人物，原生截图同时显示动物与 TCP 人物。没有服务器位置设置、客户端快照改写或渲染 uniform 注入。固定材质探针单独标注注入，且与 --connect 混用会被正式入口拒绝。详见 world-fog-peer-report.json 与 world-fog-2026-11-28.md。
+
+## 2026-11-28 星空补充核对
+
+星点固定几何采用原版独立种子 10，仅在客户端渲染初始化时生成，不消耗服务端玩法 RNG。时刻、年份和降水仍来自 Session 的权威快照，世界位置来自正常玩家快照；不是用本地启动时钟推进天象。Core、Runtime、协议、连接、日历、天气和 RNG 文件与上一提交一致，详见 stars-architecture-report.json。完整 33 组权威回归重新通过。
+
+固定星点 GPU 探针标注 uniform 注入，远程连接与该课程混用被入口拒绝；正常世界采集还断言 sky::Override=None。夏夜、冬夜、白天和雨夜共 42 项生产检查通过。夜间下潜使用明确的课程日历初值，在服务器接管前创建，之后保持普通移动输入和正常季节推进；没有新增设置时间、位置或天气的正式客户端意图。详见 stars-world-checks.json、stars-liquid-route-checks.json。公网完整能力仍按既有边界继续完善。

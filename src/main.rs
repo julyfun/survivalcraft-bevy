@@ -97,6 +97,8 @@ mod sky_ui;
 mod spread;
 mod spread_parity;
 mod stance_parity;
+mod stars;
+mod stars_ui;
 mod terrain;
 mod thermal;
 mod thermal_parity;
@@ -237,6 +239,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut calendar_mode = None;
     let mut capture_sky = false;
     let mut capture_sky_world = false;
+    let mut capture_stars = false;
+    let mut capture_stars_world = false;
     let mut capture_calendar = false;
     let mut vitals_in_water = false;
     let mut capture_vitals = false;
@@ -370,6 +374,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 calendar_course = true;
                 play = true;
             }
+            "--capture-stars" | "--capture-stars-world" => {
+                capture_stars = arg == "--capture-stars";
+                capture_stars_world = arg == "--capture-stars-world";
+                calendar_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--capture-sky" | "--capture-sky-world" => {
                 capture_sky = arg == "--capture-sky";
                 capture_sky_world = arg == "--capture-sky-world";
@@ -390,6 +401,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if !report["differences"].as_array().unwrap().is_empty() {
                     return Err("Air fog differences".into());
+                }
+                return Ok(());
+            }
+            "--verify-stars" => {
+                let report = stars::verify();
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["difference_count"] != 0 {
+                    return Err("Star parity differences".into());
                 }
                 return Ok(());
             }
@@ -969,7 +988,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if open_workbench && !crafting_course {
         return Err("--open-workbench requires --crafting-course".into());
     }
-    if (calendar_year.is_some() || calendar_mode.is_some()) && !calendar_course && !weather_course {
+    // The production star/weather capture uses the existing weather course,
+    // which already prepares its calendar before the server takes ownership.
+    if capture_stars_world && weather_course {
+        calendar_course = false;
+    }
+    if (calendar_year.is_some() || calendar_mode.is_some())
+        && !calendar_course
+        && !weather_course
+        && !capture_liquid_fog_route
+    {
         return Err("Calendar overrides require --calendar-course".into());
     }
     if movement_course {
@@ -1133,7 +1161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             } else if vitals_course {
                 if capture_liquid_fog_route {
-                    liquid_fog_ui::prepare_course(&mut core)?;
+                    liquid_fog_ui::prepare_course(&mut core, calendar_year, calendar_mode)?;
                 } else {
                     vitals_server::prepare_course(&mut core)?;
                 }
@@ -1347,6 +1375,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_observer(world_fog_view::ready)
         .init_resource::<sky::Override>()
         .insert_resource(sky_ui::Audit::new(capture_sky, capture_sky_world))
+        .insert_resource(stars_ui::Audit::new(capture_stars, capture_stars_world))
         .add_plugins(MaterialPlugin::<clothing_view::ClothingMaterial>::default())
         .add_plugins(MaterialPlugin::<weather_splash_view::SplashMaterial>::default())
         .add_plugins(UiMaterialPlugin::<screen_overlays_ui::OverlayMaterial>::default())
@@ -1371,6 +1400,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 creative_ui::setup,
                 sky::setup,
                 sky_ui::setup,
+                stars_ui::setup,
                 intro::setup,
                 item_icons::setup,
             ),
@@ -1443,6 +1473,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     world_fog_ui::audit,
                     weather_blend_ui::audit,
                     sky_ui::world_audit,
+                    stars_ui::audit,
+                    stars_ui::world_audit,
                 )
                     .chain(),
                 cursor,

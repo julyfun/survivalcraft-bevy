@@ -12,7 +12,6 @@ use bevy::{
 #[derive(Resource, Default)]
 pub struct Presentation {
     pub active: Option<Fog>,
-    pub visible_sky: usize,
     pub applied_falloff: [f32; 2],
     pub applied_color: [f32; 4],
 }
@@ -57,14 +56,12 @@ pub fn update(
     if view.active.is_some() {
         clear.0 = camera.1.color.with_alpha(1.);
     }
-    view.visible_sky = 0;
     for mut visible in &mut sky {
         *visible = if view.active.is_some() {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         };
-        view.visible_sky += usize::from(*visible != Visibility::Hidden);
     }
     if let FogFalloff::Linear { start, end } = camera.1.falloff {
         view.applied_falloff = [start, end];
@@ -72,7 +69,11 @@ pub fn update(
     let c = camera.1.color.to_srgba();
     view.applied_color = [c.red, c.green, c.blue, c.alpha];
 }
-pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
+pub fn prepare_course(
+    core: &mut crate::authority::Core,
+    year: Option<f32>,
+    mode: Option<u8>,
+) -> Result<(), String> {
     crate::vitals_server::prepare_course(core)?;
     for x in -2..=10 {
         for z in -4..=4 {
@@ -88,6 +89,18 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
                 );
             }
         }
+    }
+    // Explicit course settings are established before the production server
+    // takes ownership. The route itself still sends ordinary movement input.
+    if let Some(year) = year {
+        core.calendar.year = year;
+    }
+    if let Some(mode) = mode {
+        core.calendar.mode = mode;
+    }
+    if year.is_some() || mode.is_some() {
+        core.calendar.reload();
+        core.world.set_environment(core.calendar.view(core.elapsed));
     }
     core.save()
 }

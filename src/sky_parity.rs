@@ -20,6 +20,9 @@ pub struct Batch {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Frame {
+    /// Earlier isolated dome/cloud fixtures intentionally omit the star layer.
+    #[serde(default)]
+    pub stars: Option<crate::stars::View>,
     pub input: Input,
     pub game_time: f64,
     pub sky_light: f32,
@@ -150,14 +153,14 @@ pub fn clouds(input: &Input, fog: &Fog, time: f64) -> Batch {
     b
 }
 type Matrix = [[f32; 4]; 4];
-fn multiply(a: Matrix, b: Matrix) -> Matrix {
+pub(crate) fn multiply(a: Matrix, b: Matrix) -> Matrix {
     std::array::from_fn(|i| {
         std::array::from_fn(|j| {
             a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j] + a[i][3] * b[3][j]
         })
     })
 }
-fn translation(p: [f32; 3]) -> Matrix {
+pub(crate) fn translation(p: [f32; 3]) -> Matrix {
     [
         [1., 0., 0., 0.],
         [0., 1., 0., 0.],
@@ -249,6 +252,7 @@ pub fn frame(input: Input, time: f64, moon: i32) -> Frame {
     let mut batches = vec![clouds(&input, &fog, time), glows, sun_batch, moon_batch];
     batches.retain(|b| !b.vertices.is_empty());
     Frame {
+        stars: Some(crate::stars::view(&input)),
         input,
         game_time: time,
         sky_light,

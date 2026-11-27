@@ -1,0 +1,146 @@
+{
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71",
+    "Textures/Star.png": "42519b10b264deb16481069a4e142062fd8780d4e881eebc064403c97a8c1240"
+  },
+  "sha256": "cb98debb152b6623f2667081504735b6e680674785627bf077a9f3ad9bd38fbc",
+  "vertices": 1000,
+  "indices": 1500,
+  "samples": 1056,
+  "native_captures": [
+    {
+      "sample": 1,
+      "file": "original-warp-1.png",
+      "sha256": "6ac1ab3ec063399729490ffddc7b773ece69ec2485d91cbfe3a2948b5a4f81ef",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    },
+    {
+      "sample": 9,
+      "file": "original-warp-9.png",
+      "sha256": "b8442ee759a4a269e302251cc02a2207e69c1d9498ac503746124e5bca01bed7",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    },
+    {
+      "sample": 17,
+      "file": "original-warp-17.png",
+      "sha256": "6a40408b4c70e994ad9c1dd288386c6863e13fcad3a201d3295f488ba6f01f99",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    },
+    {
+      "sample": 265,
+      "file": "original-warp-265.png",
+      "sha256": "63793763a66f08bd5ef84a8fbf12b5bb132eafcede5eec7074d8b27f32af9141",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    },
+    {
+      "sample": 273,
+      "file": "original-warp-273.png",
+      "sha256": "c81966771b9ce26a3f4db715da4a28e03f376f336a3473832ba4e4b698495d58",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    },
+    {
+      "sample": 281,
+      "file": "original-warp-281.png",
+      "sha256": "6a40408b4c70e994ad9c1dd288386c6863e13fcad3a201d3295f488ba6f01f99",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    },
+    {
+      "sample": 529,
+      "file": "original-warp-529.png",
+      "sha256": "aaa279e76ded1a55e5ea5b881980ba5ba2bd55f6e639e5fd64da80157b929e36",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    },
+    {
+      "sample": 537,
+      "file": "original-warp-537.png",
+      "sha256": "e2a39b65c19e9676f79a06d1b8c709aa00ba2e6eeece2a6b0978912632d174dc",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    },
+    {
+      "sample": 545,
+      "file": "original-warp-545.png",
+      "sha256": "6a40408b4c70e994ad9c1dd288386c6863e13fcad3a201d3295f488ba6f01f99",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    },
+    {
+      "sample": 793,
+      "file": "original-warp-793.png",
+      "sha256": "63793763a66f08bd5ef84a8fbf12b5bb132eafcede5eec7074d8b27f32af9141",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    },
+    {
+      "sample": 801,
+      "file": "original-warp-801.png",
+      "sha256": "c81966771b9ce26a3f4db715da4a28e03f376f336a3473832ba4e4b698495d58",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    },
+    {
+      "sample": 809,
+      "file": "original-warp-809.png",
+      "sha256": "6a40408b4c70e994ad9c1dd288386c6863e13fcad3a201d3295f488ba6f01f99",
+      "size": [
+        1180,
+        720
+      ],
+      "fov": 75,
+      "scope": "Actual unmodified DrawStars and original Engine Unlit shader/texture on an offscreen D3D11 WARP target, black background, no world or sky dome."
+    }
+  ]
+}

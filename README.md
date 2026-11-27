@@ -8,6 +8,15 @@ Current protocol is **17**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 
+The original 250-star field now follows server calendar/weather: fixed seed,
+pole stars, sizes/byte alpha, night/rain/fog brightness and seasonal rotation.
+Actual original D3D11 WARP buffer/draw captures match 1,000 vertices, 1,500
+indices and 1,056 draw states exactly. Original offscreen and production Bevy
+pixel probes, depth controls, four normal world captures and day/night deep-water
+routes pass. 90 tests, strict Clippy and 33 authority groups pass; authoritative
+Core, protocol, environment and gameplay RNG remain unchanged.
+[Star evidence and isolation boundaries](validation/stars-2026-11-28.md).
+
 World models, avatars, particles, fire, thermometers and mining cracks now use
 shared source fog rules; pickables/projectiles use original point-opacity fades.
 336 original cases / 550 visible draws match exactly. 89 tests, strict Clippy,
@@ -23,7 +32,7 @@ twilight sizes/colors, moon phases and glows now render with height-fog masking.
 The server supplies the read-only session clock used by cloud drift, including
 late joins, pause and load reset. 88 tests, strict Clippy, 33 authority groups,
 two independent TCP peers across a real server restart, 12 GPU scenes and four
-production sky captures pass. Stars, lightning and complete enhanced lighting remain unfinished. [Sky evidence and scope](validation/sky-2026-11-27.md).
+production sky captures pass. Lightning and complete enhanced lighting remain unfinished. [Sky evidence and scope](validation/sky-2026-11-27.md).
 
 The server now schedules precipitation/fog and owns
 rain/snow exposure, wetness, temperature and campfire weather decay. Clients draw

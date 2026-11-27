@@ -1,4 +1,4 @@
-//! Original sky dome, cloud grid, celestial quads and view fog on Bevy.
+//! Original sky dome, stars, cloud grid, celestial quads and view fog on Bevy.
 use crate::{
     Session,
     sky_material::{self, SkyMaterial},
@@ -42,7 +42,7 @@ pub struct Presentation {
 }
 impl Presentation {
     pub fn report(&self) -> serde_json::Value {
-        serde_json::json!({"game_time":self.frame.as_ref().map(|f|f.game_time),"moon":self.frame.as_ref().map(|f|f.moon),"sky_light":self.frame.as_ref().map(|f|f.sky_light),"dome_updates":self.updates,"dome_vertices":self.frame.as_ref().map_or(0,|f|f.vertices.len()),"sky_fog":self.frame.as_ref().map(|f|f.sky_fog),"fog_color":self.frame.as_ref().map(|f|f.fog_color),"input":self.frame.as_ref().map(|f|f.input),"batches":self.frame.as_ref().map(|f|f.batches.iter().map(|b|serde_json::json!({"texture":b.texture,"vertices":b.vertices.len(),"indices":b.indices.len(),"layer":b.layer,"depth_write":b.depth_write,"source_blend":b.source_blend,"destination_blend":b.destination_blend})).collect::<Vec<_>>())})
+        serde_json::json!({"stars":self.frame.as_ref().and_then(|f|f.stars.as_ref()),"game_time":self.frame.as_ref().map(|f|f.game_time),"moon":self.frame.as_ref().map(|f|f.moon),"sky_light":self.frame.as_ref().map(|f|f.sky_light),"dome_updates":self.updates,"dome_vertices":self.frame.as_ref().map_or(0,|f|f.vertices.len()),"sky_fog":self.frame.as_ref().map(|f|f.sky_fog),"fog_color":self.frame.as_ref().map(|f|f.fog_color),"input":self.frame.as_ref().map(|f|f.input),"batches":self.frame.as_ref().map(|f|f.batches.iter().map(|b|serde_json::json!({"texture":b.texture,"vertices":b.vertices.len(),"indices":b.indices.len(),"layer":b.layer,"depth_write":b.depth_write,"source_blend":b.source_blend,"destination_blend":b.destination_blend})).collect::<Vec<_>>())})
     }
 }
 pub fn mesh(vertices: &[Vertex], indices: &[u32]) -> Mesh {
@@ -131,14 +131,20 @@ pub fn setup(
             AlphaMode::Premultiplied,
         ),
         (Some(display.moons[0].clone()), AlphaMode::Premultiplied),
+        (Some(texture(&assets, "Star", false)), AlphaMode::Add),
     ]
     .into_iter()
     .enumerate()
     {
         let mut material = sky_material::material(image, mode);
-        material.base.depth_bias = [0., -10000., -30000., -20000., -20000.][i];
+        material.base.depth_bias = [0., -10000., -30000., -20000., -20000., -40000.][i];
         let mat = materials.add(material);
-        let m = meshes.add(mesh(&[], &[]));
+        let m = meshes.add(if i == 5 {
+            let (v, indices) = crate::stars::geometry();
+            mesh(&v, &indices)
+        } else {
+            mesh(&[], &[])
+        });
         commands.spawn((
             Mesh3d(m.clone()),
             MeshMaterial3d(mat.clone()),
@@ -155,7 +161,7 @@ pub fn update(
     air: Res<crate::air_fog_view::Presentation>,
     qa: Res<Override>,
     mut display: ResMut<Presentation>,
-    mut layers: Query<(&SkyLayer, &mut Transform)>,
+    mut layers: Query<(&SkyLayer, &mut Transform, &mut Visibility)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
@@ -208,7 +214,29 @@ pub fn update(
         .unwrap()
         .base
         .base_color_texture = Some(display.moons[frame.moon as usize].clone());
-    for (layer, mut transform) in &mut layers {
+    {
+        let mut material = materials.get_mut(&display.materials[5]).unwrap();
+        material.base.base_color = Color::linear_rgba(
+            1.,
+            1.,
+            1.,
+            frame.stars.as_ref().map_or(0., |s| s.brightness),
+        );
+    }
+    for (layer, mut transform, mut visibility) in &mut layers {
+        if layer.0 == 5 {
+            if let Some(s) = &frame.stars {
+                *transform = Transform::from_matrix(Mat4::from_cols_array_2d(&s.world));
+                *visibility = if s.visible {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+            } else {
+                *visibility = Visibility::Hidden;
+            }
+            continue;
+        }
         transform.translation = if layer.0 == 0 {
             Vec3::from_array(frame.input.eye)
         } else {
