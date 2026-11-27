@@ -15,6 +15,8 @@ def gameplay(value):
     result.pop('tick')
     for player in result['players'].values():
         player['view'].pop('acknowledged')
+        player['view'].pop('poking', None)  # Transient server view; source miner does not save it.
+        player['view'].pop('dig_time', None)
     result['blast']['state'].pop('next_debris', None)
     return result
 
@@ -65,7 +67,7 @@ def main():
                   original_gameplay_unchanged=True, original_copy_sha256=hashlib.sha256(raw).hexdigest(),
                   autosaves=records, elapsed_preserved=baseline['elapsed'], edits_preserved=len(baseline['edits']),
                   gameplay_differences=[], allowed_transport_fields=['tick', 'players.*.view.acknowledged'],
-                  allowed_new_default_fields=['blast.state.next_debris'], new_debris_counter=1)
+                  allowed_new_default_fields=['blast.state.next_debris', 'players.*.view.poking', 'players.*.view.dig_time'], new_debris_counter=1)
     args.output.write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
     print(json.dumps(report, indent=2))
 

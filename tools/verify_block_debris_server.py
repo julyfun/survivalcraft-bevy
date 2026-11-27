@@ -141,27 +141,37 @@ completed = []
 for target, value in [([0, 66, 1], 15), ([2, 66, 1], 21 | (17 << 14)), ([-2, 66, 1], 256 | (10 << 14))]:
     wait(peers, lambda: (target[0] >> 4, target[2] >> 4) in owner.chunks)
     until = time.monotonic()+10
-    while time.monotonic() < until and not any(e['value'] == value for e in owner.bursts):
+    while time.monotonic() < until and not any(e['value'] == value and e['spec']['strength'] == 1 for e in owner.bursts):
         owner.input(target, value)
         owner.read()
         observer.read()
         time.sleep(.025)
     stop = owner.input()
-    wait(peers, lambda: owner.results.get(stop) is True and any(e['value'] == value for e in observer.bursts))
-    a = next(e for e in owner.bursts if e['value'] == value)
-    b = next(e for e in observer.bursts if e['value'] == value)
+    wait(peers, lambda: owner.results.get(stop) is True and any(e['value'] == value and e['spec']['strength'] == 1 for e in observer.bursts))
+    a = next(e for e in owner.bursts if e['value'] == value and e['spec']['strength'] == 1)
+    b = next(e for e in observer.bursts if e['value'] == value and e['spec']['strength'] == 1)
     assert a == b and a['position'] == [x+.5 for x in target]
     assert a['spec']['strength'] == 1 and a['seed'] >= 0
     completed.append(a)
-assert len(owner.bursts) == len(observer.bursts) == 3
-assert [e['id'] for e in completed] == [1, 2, 3]
+assert owner.bursts == observer.bursts
+assert [e['id'] for e in owner.bursts] == list(range(1, len(owner.bursts)+1))
+glass_hits = [e for e in owner.bursts if e['value'] == 15 and e['spec']['strength'] == .35]
+# f32 strength is serialized with its shortest decimal representation (.35).
+source = json.loads((Path(__file__).resolve().parents[1]/'tests/fixtures/miner24/reference.json').read_text(encoding='utf-8'))
+glass = next(c for c in source['cases'] if c['name'] == 'glass-bare-30hz')
+expected_hits = [f['time'] for f in glass['frames'] if f['created_counts']]
+assert len(glass_hits) == 12
+assert all(abs(a['at']-b) < 1e-9 for a, b in zip(glass_hits, expected_hits))
+assert abs(completed[0]['at']-next(f['time'] for f in glass['frames'] if f['result'])) < 1e-9
+next_debris = len(owner.bursts)+1
 assert completed[1]['spec']['color'] != [255, 255, 255, 255]
 assert completed[2]['spec']['color'] != [255, 255, 255, 255]
 owner.saved = False
 sequence = owner.command('Save')
 wait(peers, lambda: owner.saved and owner.results.get(sequence) is True)
 state = json.loads(save.read_text(encoding='utf-8'))
-assert state['blast']['state']['next_debris'] == 4
+assert state['blast']['state']['next_debris'] == next_debris
+assert state['players']['1']['view']['poking'] > 0
 token = owner.welcome['token']  # Kept only in memory, never public evidence.
 for peer in peers:
     peer.close()
@@ -171,6 +181,8 @@ log.close()
 proc, log, address = start(90, 'restart')
 resumed = Peer(address, token)
 wait([resumed], lambda: resumed.welcome)
+assert resumed.welcome['you']['poking'] == 0 and resumed.welcome['you']['mining'] is None
+assert resumed.welcome['you']['dig_time'] == 0
 resumed.input()
 until = time.monotonic()+.5
 while time.monotonic() < until:
@@ -181,10 +193,14 @@ proc.wait(timeout=7)
 assert proc.returncode == 0
 log.close()
 reloaded = json.loads(save.read_text(encoding='utf-8'))
-assert reloaded['blast']['state']['next_debris'] == 4
+assert reloaded['blast']['state']['next_debris'] == next_debris
 report = dict(protocol=VERSION, real_server_processes=2, independent_tcp_peers=2,
               actions='normal aim/dig/stop and Save only; course state before Runtime',
               same_authoritative_bursts=True, initial_particle_counts=[50, 50, 50],
+              original_glass_hit_times_match=True, original_glass_completion_frame=95,
+              glass_partial_hits=12, partial_particles_each=17, saved_next_debris=next_debris,
+              restart_clears_transient_poke=True,
+              all_events=owner.bursts,
               events=completed, sequence_saved_and_reloaded=True,
               reconnect_does_not_replay_old_bursts=True, post_transfer_pose_injection=False)
 args.output.write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')

@@ -693,6 +693,8 @@ mod tests {
             intro: None,
             allow_intro: false,
             mining: None,
+            poking: 0.,
+            dig_time: 0.,
             playing: false,
             started: true,
             just_entered: false,

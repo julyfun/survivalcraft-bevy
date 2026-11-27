@@ -41,7 +41,7 @@ pub struct Actor {
     #[serde(skip)]
     pub last_input: u64,
     #[serde(skip)]
-    mining_value: u32,
+    miner: crate::miner::State,
     #[serde(default)]
     step_distance: f32,
     #[serde(skip)]
@@ -325,6 +325,8 @@ impl Core {
                     .refresh(&core.catalog, actor.view.personal_crafting.level);
                 actor.input = Input::default();
                 actor.view.mining = None;
+                actor.view.poking = 0.;
+                actor.view.dig_time = 0.;
             }
             for (p, v) in saved.edits {
                 let p = IVec3::from_array(p);
@@ -446,6 +448,8 @@ impl Core {
                     self.config.seed ^ id as u32,
                 ),
                 mining: None,
+                poking: 0.,
+                dig_time: 0.,
                 clothes: (&clothing).into(),
                 vitals: Default::default(),
                 acknowledged: 0,
@@ -456,7 +460,7 @@ impl Core {
             grounded: false,
             input: Input::default(),
             last_input: self.tick,
-            mining_value: 0,
+            miner: Default::default(),
             step_distance: 0.,
             open_bench: None,
             clothing: Some(clothing),
@@ -1124,9 +1128,14 @@ impl Core {
         self.move_creatures(&creature_controls);
         for id in ids {
             let mut a = self.players.remove(&id).unwrap();
+            // Stable server phase order replaces original Default-order ties.
+            a.miner.update(DT, self.tick, !self.config.survival, 0.2);
             if a.input.active {
                 self.interact(&mut a);
             }
+            a.view.poking = a.miner.phase;
+            a.view.dig_time = a.miner.visible_time(self.calendar.game_time);
+            a.view.mining = a.miner.cell.map(|p| (p, a.miner.visible_progress()));
             a.input.jump = false;
             a.input.use_item = false;
             a.input.toggle_flight = false;
@@ -1408,32 +1417,40 @@ impl Core {
             return;
         }
         if a.input.dig {
-            if id == 1 {
-                a.view.mining = None;
-                return;
-            }
             let value = self.world.value(block);
-            if self.config.survival {
-                let Some(target) = self.catalog.blocks.get(&id) else {
-                    return;
-                };
-                let tool = (held.unwrap_or(0) & 1023) as u16;
-                let power = self
-                    .catalog
-                    .blocks
-                    .get(&tool)
-                    .map_or(1., |b| b.power[target.dig]);
-                let previous = a
-                    .view
-                    .mining
-                    .filter(|(p, _)| *p == block.to_array() && a.mining_value == value)
-                    .map_or(0., |(_, n)| n);
-                let progress = previous + DT * power / target.resilience.max(0.001);
-                a.mining_value = value;
-                if progress < 1. {
-                    a.view.mining = Some((block.to_array(), progress));
+            let Some(target) = self.catalog.blocks.get(&id) else {
+                return;
+            };
+            let tool = (held.unwrap_or(0) & 1023) as u16;
+            let power = self
+                .catalog
+                .blocks
+                .get(&tool)
+                .and_then(|b| b.power.get(target.dig))
+                .copied()
+                .unwrap_or(0.);
+            // Full level/vital strength factors remain a separate subsystem;
+            // the current player profile supplies strength 1 as before.
+            let duration =
+                crate::miner::dig_time(target.resilience, power, 1., !self.config.survival, false);
+            let sufficient =
+                crate::miner::level_sufficient(tool, a.view.level, !self.config.survival, true);
+            match a.miner.dig(
+                block.to_array(),
+                self.calendar.game_time,
+                self.tick,
+                duration,
+                sufficient,
+                !self.config.survival,
+            ) {
+                crate::miner::Action::None => return,
+                crate::miner::Action::Tap => {
+                    let normal = (hit.adjacent - hit.cell).as_vec3();
+                    let point = hit.point + normal * 0.1;
+                    self.emit_debris(value, point, 0.35, point, 16.);
                     return;
                 }
+                crate::miner::Action::Break => {}
             }
             a.view.mining = None;
             let tool_level = self

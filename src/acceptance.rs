@@ -18,7 +18,7 @@ fn require(ok: bool, what: &str) -> Result<(), String> {
 }
 fn catalog() -> Catalog {
     let mut blocks = HashMap::new();
-    for id in [0, 1, 2, 3, 4, 8, 9, 21, 23, 27, 49, 52, 73, 131] {
+    for id in [0, 1, 2, 3, 4, 8, 9, 21, 23, 27, 29, 49, 52, 73, 131] {
         blocks.insert(
             id,
             Block {
@@ -358,6 +358,8 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     let a = h.peers[0].send(Intent::Input(request.clone()))?;
     let b = h.peers[1].send(Intent::Input(request.clone()))?;
     h.wait(|h| h.peers[0].accepted(a).is_some() && h.peers[1].accepted(b).is_some())?;
+    // Even this deliberately soft fixture completes only on a source poke hit.
+    h.wait(|h| h.runtime.core.world.get(target) == 0)?;
     // Digging spawns a point-body item. Both peers approach it through normal
     // input while the original half-second collection delay elapses.
     for _ in 0..45 {
@@ -2467,30 +2469,41 @@ pub fn inventory() -> Result<serde_json::Value, String> {
     };
     let mut reports = Vec::new();
     for tcp in [false, true] {
-        let mut h = Harness::new()?;
-        let peer = h.add(tcp, None)?;
-        let observer = h.add(!tcp, None)?;
-        let id = h.peers[peer].id;
-        let other = h.peers[observer].id;
-        h.runtime
-            .core
-            .players
-            .get_mut(&other)
-            .unwrap()
-            .view
-            .position[0] = 4.5;
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let mut c = core(dir.path(), true)?;
+        let (id, token) = c.join("Inventory".into(), None)?;
+        let (other, observer_token) = c.join("Inventory observer".into(), None)?;
+        c.players.get_mut(&other).unwrap().view.position[0] = 4.5;
         {
-            let a = h.runtime.core.players.get_mut(&id).unwrap();
+            let a = c.players.get_mut(&id).unwrap();
             a.view.yaw = 0.;
             a.view.pitch = 0.;
             a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
+            // Durability fixture starts eligible for its stone axe. Low-level
+            // tool denial is covered independently by actual source samples.
+            a.view.level = crate::miner::profiles()[&29].level as f32;
         }
         let max = crate::pickables::properties(9).max_stack;
-        let inv = &mut h.runtime.core.players.get_mut(&id).unwrap().view.inventory;
+        let inv = &mut c.players.get_mut(&id).unwrap().view.inventory;
         inv.add_slot(0, 9, 5);
         inv.add_slot(1, 3, 12);
         inv.add_slot(2, 9, max - 1);
         inv.add_slot(9, item_damage::set(29, 39), 1);
+        c.disconnect(id);
+        c.disconnect(other);
+        let runtime = Runtime::new(
+            c,
+            Some("127.0.0.1:0".parse().unwrap()),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )?;
+        let mut h = Harness {
+            runtime,
+            peers: Vec::new(),
+            _dir: dir,
+        };
+        let peer = h.add(tcp, Some(token))?;
+        let observer = h.add(!tcp, Some(observer_token))?;
         let move_intent =
             |inv: &Inventory, from: u8, to: u8, single, split| Intent::InventoryMove {
                 from,
@@ -5727,13 +5740,206 @@ pub fn block_fragments() -> Result<serde_json::Value, String> {
     }
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
 }
+pub fn mining_phase() -> Result<serde_json::Value, String> {
+    let mut reports = Vec::new();
+    let reference: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!("../tests/fixtures/miner24/reference.json.gz")[..],
+    ))
+    .map_err(|e| e.to_string())?;
+    let frames = reference["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "glass-bare-30hz")
+        .unwrap()["frames"]
+        .as_array()
+        .unwrap();
+    for tcp in [false, true] {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let mut c = core(dir.path(), true)?;
+        c.catalog = Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+        crate::block_debris_ui::prepare_course(&mut c)?;
+        let target = IVec3::new(0, 66, 1);
+        let mut tokens = Vec::new();
+        for (i, x) in [0.5, 3.5].into_iter().enumerate() {
+            let (id, token) = c.join(format!("Miner {i}"), None)?;
+            c.players.get_mut(&id).unwrap().view.position = [x, 65. + crate::locomotion::EYE, 4.5];
+            c.disconnect(id);
+            tokens.push(token);
+        }
+        let runtime = Runtime::new(
+            c,
+            Some("127.0.0.1:0".parse().unwrap()),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )?;
+        let mut h = Harness {
+            runtime,
+            peers: Vec::new(),
+            _dir: dir,
+        };
+        let owner = h.add(tcp, Some(tokens[0].clone()))?;
+        let observer = h.add(!tcp, Some(tokens[1].clone()))?;
+        let ready = h.peers[owner].send(Intent::Input(Input {
+            yaw: 0.,
+            ..Default::default()
+        }))?;
+        h.wait(|h| h.peers[owner].accepted(ready) == Some(true))?;
+        let stop = h.peers[observer].send(Intent::Input(Input::default()))?;
+        h.wait(|h| h.peers[observer].accepted(stop) == Some(true))?;
+        h.wait(|h| h.peers[owner].chunks.contains_key(&key(target)))?;
+        let chunk = &h.peers[owner].chunks[&key(target)];
+        let observed = Target {
+            cell: target.to_array(),
+            value: 15,
+            revision: chunk.revision,
+        };
+        let mut trace = Vec::new();
+        let mut first = None;
+        for _ in 0..130 {
+            h.peers[owner].send(Intent::Input(Input {
+                active: true,
+                dig: true,
+                yaw: 0.,
+                pitch: 0.,
+                target: Some(observed.clone()),
+                ..Default::default()
+            }))?;
+            h.pump()?;
+            let core = &h.runtime.core;
+            let view = &core.players[&h.peers[owner].id].view;
+            if core.calendar.game_time <= 0. {
+                continue;
+            }
+            let start = *first.get_or_insert(core.calendar.game_time);
+            let relative = ((core.calendar.game_time - start) / f64::from(DT)).round() as usize;
+            let f = &frames[relative];
+            let expected_phase = f["phase"].as_f64().unwrap() as f32;
+            require(
+                view.dig_time == f["dig_time"].as_f64().unwrap() as f32,
+                "Authoritative DigTime differs from actual original getter",
+            )?;
+            let expected_progress = f["progress"].as_f64().unwrap() as f32;
+            require(
+                view.poking == expected_phase,
+                "Authoritative poke phase differs from actual original frame",
+            )?;
+            require(
+                view.mining.map_or(0., |(_, p)| p) == expected_progress,
+                "Authoritative elapsed-time dig progress differs from original",
+            )?;
+            trace.push(serde_json::json!({"frame":relative+1,"phase":view.poking,"progress":view.mining.map_or(0.,|(_,p)|p)}));
+            if core.world.value(target) == 0 {
+                break;
+            }
+        }
+        require(
+            trace.len() == 95,
+            "Original glass completion did not occur on frame 95",
+        )?;
+        let stop = h.peers[owner].send(Intent::Input(Input {
+            yaw: 0.,
+            ..Default::default()
+        }))?;
+        h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
+        let fragments = |p: &Peer| {
+            p.blasts
+                .iter()
+                .filter_map(|e| match e {
+                    crate::blast::Effect::Debris(e) => Some(e.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        h.wait(|h| {
+            fragments(&h.peers[owner]).len() == 13 && fragments(&h.peers[observer]).len() == 13
+        })?;
+        let events = fragments(&h.peers[owner]);
+        require(
+            events == fragments(&h.peers[observer]),
+            "Source hit events differ across local/TCP",
+        )?;
+        let taps: Vec<_> = events.iter().filter(|e| e.spec.strength == 0.35).collect();
+        let finish: Vec<_> = events.iter().filter(|e| e.spec.strength == 1.).collect();
+        require(
+            taps.len() == 12 && finish.len() == 1,
+            "Original 12 partial hits plus final break missing",
+        )?;
+        let expected_times: Vec<_> = frames
+            .iter()
+            .filter(|f| !f["created_counts"].as_array().unwrap().is_empty())
+            .map(|f| f["time"].as_f64().unwrap())
+            .collect();
+        require(
+            taps.iter().zip(&expected_times).all(|(e, &time)| {
+                (e.at - time).abs() < 1e-9 && e.position == [0.5, 65. + crate::locomotion::EYE, 2.1]
+            }),
+            "Partial hit time or HitPoint(0.1) differs from original",
+        )?;
+        require(
+            events
+                .iter()
+                .map(|e| {
+                    crate::block_debris::Pool::new(e.seed, Vec3::from_array(e.position), e.spec, 1.)
+                        .particles
+                        .len()
+                })
+                .collect::<Vec<_>>()
+                == [vec![17; 12], vec![50]].concat(),
+            "Source hit/break particle counts changed",
+        )?;
+        let flash = h.runtime.core.players[&h.peers[owner].id].view.poking;
+        let clock = h.runtime.core.calendar.game_time;
+        for _ in 0..30 {
+            h.pump()?;
+        }
+        require(
+            h.runtime.core.calendar.game_time == clock
+                && h.runtime.core.players[&h.peers[owner].id].view.poking == flash,
+            "Paused mining phase advanced",
+        )?;
+        h.peers[owner].saved = false;
+        let save = h.peers[owner].send(Intent::Save)?;
+        h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(save) == Some(true))?;
+        let loaded = Core::open(
+            h.runtime.core.config.clone(),
+            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+        )?;
+        require(
+            loaded.world.value(target) == 0
+                && loaded.blast.next_debris == 14
+                && loaded.players[&h.peers[owner].id].view.poking == 0.
+                && loaded.players[&h.peers[owner].id].view.mining.is_none(),
+            "Miner reload did not retain destruction and clear transient phase",
+        )?;
+        let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
+        forged["Input"]["poking"] = serde_json::json!(1.);
+        require(
+            serde_json::from_value::<Intent>(forged).is_err(),
+            "Client can forge miner phase",
+        )?;
+        reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"observer":if tcp{"local"}else{"TCP"},"source_frames_compared":trace.len(),"partial_hits":12,"partial_particles_each":17,"full_break_particles":50,"source_hit_times":expected_times,"events_identical":true,"pause_freezes_phase":true,"reload_clears_transient_phase":true,"saved_next_fragment":14,"forged_phase_rejected":true,"post_transfer_actions":"normal Input/Save only","trace":trace}));
+    }
+    Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
+}
+
 pub fn run() -> Result<(), String> {
-    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"creative":creative()?});
+    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"creative":creative()?});
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires original imported block metadata"]
+    fn authority_original_miner_phase_hits_local_tcp_and_reload() {
+        let r = super::mining_phase().unwrap();
+        std::fs::write(
+            "validation/miner-authority-report.json",
+            serde_json::to_vec_pretty(&r).unwrap(),
+        )
+        .unwrap();
+    }
     #[test]
     #[ignore = "requires original imported block metadata"]
     fn authority_fragments_normal_dig_local_tcp_distance_and_save() {

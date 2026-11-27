@@ -76,6 +76,8 @@ mod messages_ui;
 mod meters;
 mod meters_parity;
 mod meters_server;
+mod miner;
+mod miner_ui;
 mod movement_parity;
 mod noise;
 mod on_fire;
@@ -175,6 +177,8 @@ struct Session {
     intro: Option<intro::CameraMove>,
     allow_intro: bool,
     mining: Option<(IVec3, f32)>,
+    poking: f32,
+    dig_time: f32,
     playing: bool,
     started: bool,
     just_entered: bool,
@@ -252,6 +256,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_sky_world = false;
     let mut block_debris_course = false;
     let mut capture_block_debris_world = false;
+    let mut capture_miner_world = false;
     let mut capture_lightning = false;
     let mut lightning_course = false;
     let mut capture_lightning_world = false;
@@ -318,6 +323,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--capture-lightning" => {
                 capture_lightning = true;
+                movement_course = true;
             }
             "--block-debris-course" | "--capture-block-debris-world" => {
                 block_debris_course = true;
@@ -326,6 +332,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     capture_block_debris_world = true;
                     play = true;
                 }
+            }
+            "--capture-miner-world" => {
+                block_debris_course = true;
+                movement_course = true;
+                capture_miner_world = true;
+                play = true;
             }
             "--verify-block-debris" => {
                 let report = block_debris::verify()?;
@@ -342,6 +354,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     || drawing["differences"] != serde_json::json!([])
                 {
                     return Err("Block debris reference mismatch".into());
+                }
+                return Ok(());
+            }
+            "--verify-miner" => {
+                let timing = miner::verify()?;
+                let times = miner::verify_dig_time()?;
+                let report = serde_json::json!({"timing":timing,"dig_times":times});
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if !report["timing"]["differences"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+                    || !report["dig_times"]["differences"]
+                        .as_array()
+                        .unwrap()
+                        .is_empty()
+                {
+                    return Err("Original miner replay mismatch".into());
                 }
                 return Ok(());
             }
@@ -1094,6 +1124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             weather_course,
             lightning_course,
             block_debris_course,
+            capture_lightning,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1348,6 +1379,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         intro: None,
         allow_intro: !movement_course && connect_address.is_none() && source.is_none(),
         mining: None,
+        poking: welcome.you.poking,
+        dig_time: welcome.you.dig_time,
         playing: false,
         started: false,
         just_entered: false,
@@ -1401,6 +1434,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init_resource::<burnt_view::Presentation>()
         .init_resource::<block_debris_view::Presentation>()
         .insert_resource(block_debris_ui::Audit::new(capture_block_debris_world))
+        .insert_resource(miner_ui::Audit::new(capture_miner_world))
         .init_resource::<on_fire_view::Presentation>()
         .init_resource::<campfire_view::Presentation>()
         .init_resource::<thermometer_view::Presentation>()
@@ -1526,11 +1560,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     calendar_ui::audit,
                     weather_ui::audit,
                     block_debris_ui::audit,
+                    miner_ui::audit,
                 )
                     .chain(),
                 client::send_input,
                 (client::avatars, clothing_view::update).chain(),
-                first_person::update,
+                (first_person::update, miner_ui::observe_gate).chain(),
                 dropped::update,
                 (
                     blast_view::update,

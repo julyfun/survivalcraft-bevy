@@ -8,7 +8,15 @@ Current protocol is **18**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 
-Ordinary block fragments now use server-authorized emissions (protocol 19),
+Mining now follows the original elapsed-time progress and poke phase (protocol 20).
+Nineteen original traces / 1,542 frames, 798,768 dig-time calls and 7,740 tool-level
+checks match. Local/TCP owners each match all 95 glass-mining frames, including
+twelve 17-particle hits and the final 50-particle break. Clients receive read-only
+phase/time; hand poke increments and the original 0.2-second crack gate use those
+states. Full controller cooldowns, strength/stamina, impact audio and first-person
+animation remain separate work. [Evidence and limits](validation/miner-2026-11-28.md).
+
+At the block-fragment checkpoint, server-authorized emissions used protocol 19,
 including source factories, collision/decay, texture quadrants and batched meshes.
 25 original cases / 5,000 updates, 1,360 factory calls / 58,300 initial particles,
 and 1,424 draw vertices match. The source leaf classifier now includes Mimosa 256;

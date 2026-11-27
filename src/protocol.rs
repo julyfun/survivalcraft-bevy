@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -122,6 +122,10 @@ pub struct PlayerView {
     #[serde(default)]
     pub vitals: crate::vitals::View,
     pub mining: Option<([i32; 3], f32)>,
+    #[serde(default)]
+    pub poking: f32,
+    #[serde(default)]
+    pub dig_time: f32,
     pub acknowledged: u64,
     #[serde(default)]
     pub lightning_strikes: u64,

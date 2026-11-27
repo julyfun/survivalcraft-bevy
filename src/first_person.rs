@@ -13,6 +13,8 @@ use bevy::{
 pub struct Hand;
 #[derive(Component)]
 pub struct Held;
+#[derive(Component)]
+pub struct DiggingCracks;
 #[derive(Resource)]
 pub struct MiningOverlay {
     entity: Entity,
@@ -67,6 +69,7 @@ pub fn setup(
     let entity = commands
         .spawn((
             Mesh3d(meshes.add(Cuboid::from_length(1.003))),
+            DiggingCracks,
             MeshMaterial3d(stages[0].clone()),
             Visibility::Hidden,
         ))
@@ -153,16 +156,23 @@ pub fn update(
     overlay: Res<MiningOverlay>,
 ) {
     let value = game.held();
-    let swing = if game.mining.is_some() {
-        (game.elapsed as f32 * 11.).sin() * 0.16
+    // Source poke increment only; swap, movement bob and view lag remain separate.
+    let amount = if game.poking > 0. {
+        f64::from((f64::from(game.poking).sqrt() as f32) * std::f32::consts::PI).sin() as f32
     } else {
         0.
     };
     if game.playing && game.intro.is_none() && value.is_none() {
         *hand.1 = Visibility::Visible;
-        *hand.0 = Transform::from_xyz(0.25, -0.3, -0.05)
-            .with_rotation(Quat::from_rotation_y(0.4) * Quat::from_rotation_x(0.8 + swing))
-            .with_scale(Vec3::splat(0.01));
+        *hand.0 = Transform::from_translation(
+            Vec3::new(0.25, -0.3, -0.05) + Vec3::new(-0.1, 0.2, -0.05) * amount,
+        )
+        .with_rotation(
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_4 * amount)
+                * Quat::from_rotation_y(0.4)
+                * Quat::from_rotation_x(0.8),
+        )
+        .with_scale(Vec3::splat(0.01));
     } else {
         *hand.1 = Visibility::Hidden;
     }
@@ -183,26 +193,33 @@ pub fn update(
             *previous = Some(key);
         }
         *held.1 = Visibility::Visible;
-        *held.0 = if crate::draw_models::model(v).is_some() {
+        let rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2 * amount);
+        let offset = Vec3::new(-0.5, 0.1, 0.) * amount;
+        *held.0 = if let Some(model) = crate::draw_models::model(v) {
             // Resting scale, yaw/pitch/roll and offset are already applied by original DrawBlock.
-            Transform::from_rotation(Quat::from_rotation_x(swing))
+            let resting = Vec3::from_array(model.first_person_offset);
+            Transform::from_translation(resting + offset - rotation * resting)
+                .with_rotation(rotation)
         } else if let Some(model) = crate::item_models::originals()
             .iter()
             .find(|m| m.id == v & 1023)
         {
             let r = model.first_person_rotation.map(f32::to_radians);
-            Transform::from_translation(Vec3::from_array(model.first_person_offset))
-                .with_rotation(Quat::from_euler(EulerRot::YXZ, r[1], r[0] + swing, r[2]))
+            Transform::from_translation(Vec3::from_array(model.first_person_offset) + offset)
+                .with_rotation(rotation * Quat::from_euler(EulerRot::YXZ, r[1], r[0], r[2]))
                 .with_scale(Vec3::splat(model.first_person_scale))
         } else {
-            Transform::from_xyz(0.31, -0.25, -0.43)
-                .with_rotation(Quat::from_euler(EulerRot::YXZ, -0.65, 0.14 + swing, 0.))
+            Transform::from_translation(Vec3::new(0.31, -0.25, -0.43) + offset)
+                .with_rotation(rotation * Quat::from_euler(EulerRot::YXZ, -0.65, 0.14, 0.))
                 .with_scale(Vec3::splat(0.22))
         };
     } else {
         *held.1 = Visibility::Hidden;
     }
-    if let Some((cell, progress)) = game.mining.filter(|_| game.playing) {
+    if let Some((cell, progress)) = game
+        .mining
+        .filter(|(_, progress)| game.playing && *progress > 0. && game.dig_time > 0.2)
+    {
         commands.entity(overlay.entity).insert((
             Visibility::Visible,
             Transform::from_translation(cell.as_vec3() + Vec3::splat(0.5)),

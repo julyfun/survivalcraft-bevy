@@ -14,8 +14,10 @@ assert r['production_authority'] and not r['render_injection'] and not r['post_t
 s = r['submission']
 assert s['target_removed'] and s['camera'] == [.5, 66.54875183105469, 4.5]
 assert s['direction'] == [0, 0, -1]
-assert s['display']['received'] == r['capture']['received'] == 1
-assert s['display']['created_particles'] == r['capture']['created_particles'] == 50
+partial = r['capture'].get('partial_hits', 0)
+assert s['display']['received'] == r['capture']['received'] == 1+partial
+assert s['display']['created_particles'] == r['capture']['created_particles'] == 50+r['capture'].get('partial_particles', 0)
+assert r['capture'].get('completed_particles', 50) == 50
 assert s['display']['active_particles'] > 20
 assert r['final']['active_particles'] == r['final']['systems'] == 0
 assert r['final']['clock']-r['capture']['clock'] >= 4.9
@@ -32,7 +34,7 @@ assert len(xs) > 100 and len(xs) > 5*int(control.sum())
 assert int(xs.max()-xs.min()) > 100 and int(ys.max()-ys.min()) > 30
 saved = json.loads(args.save.read_text(encoding='utf-8'))
 assert dict((tuple(p), v) for p, v in saved['edits'])[(0, 66, 1)] == 0
-assert saved['blast']['state']['next_debris'] == 2
+assert saved['blast']['state']['next_debris'] == 2+partial
 assert saved['players']['1']['view']['mining'] is None
 report = dict(all_pass=True, production_authority=True, render_injection=False,
               scope='Native Bevy visibility/resource behavior, separate original managed geometry oracle',

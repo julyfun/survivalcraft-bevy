@@ -320,6 +320,8 @@ pub fn receive(
                 game.food = you.food;
                 game.air = you.air;
                 game.mining = you.mining.map(|(p, n)| (IVec3::from_array(p), n));
+                game.poking = you.poking;
+                game.dig_time = you.dig_time;
                 if game.intro.is_none() {
                     camera.0.translation = Vec3::from_array(you.position);
                 }

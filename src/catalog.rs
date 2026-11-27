@@ -123,14 +123,26 @@ impl Catalog {
                         ) << 1)
                         | (u8::from(get("IsGatherable") == "TRUE") << 2),
                     placeable: get("IsPlaceable") != "FALSE",
-                    dig: match get("DigMethod") {
-                        "Quarry" => 1,
-                        "Hack" => 2,
-                        _ => 0,
-                    },
-                    resilience: get("DigResilience").parse().unwrap_or(1.),
-                    power: ["ShovelPower", "QuarryPower", "HackPower"]
-                        .map(|key| get(key).parse().unwrap_or(1.)),
+                    dig: crate::miner::profiles().get(&id).map_or_else(
+                        || match get("DigMethod") {
+                            "Shovel" => 0,
+                            "Quarry" => 1,
+                            "Hack" => 2,
+                            _ => 3,
+                        },
+                        |p| p.method.checked_sub(1).map_or(3, usize::from),
+                    ),
+                    resilience: crate::miner::profiles().get(&id).map_or_else(
+                        || get("DigResilience").parse().unwrap_or(1.),
+                        |p| p.resilience.unwrap_or(f32::INFINITY),
+                    ),
+                    power: crate::miner::profiles().get(&id).map_or_else(
+                        || {
+                            ["ShovelPower", "QuarryPower", "HackPower"]
+                                .map(|key| get(key).parse().unwrap_or(1.))
+                        },
+                        |p| p.power,
+                    ),
                     nutrition: get("DefaultNutritionalValue").parse().unwrap_or(0.),
                 },
             );

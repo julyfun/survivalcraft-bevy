@@ -1,0 +1,12 @@
+{
+  "format": "MINER24/1",
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71"
+  },
+  "cases": 19,
+  "frames": 1542.0,
+  "profiles": 258,
+  "sha256": "c726edb98f6976a1f0bc2c7e76be6acb2d0ad6877a66474b833ce92ab3849019"
+}

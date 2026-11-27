@@ -26,6 +26,10 @@ pub struct Presentation {
     clock: Option<f64>,
     pub received: usize,
     pub created_particles: usize,
+    pub partial_hits: usize,
+    pub partial_particles: usize,
+    pub completed_breaks: usize,
+    pub completed_particles: usize,
 }
 fn normalized(v: Vec3) -> Vec3 {
     let length = f64::from(v.x * v.x + v.y * v.y + v.z * v.z).sqrt() as f32;
@@ -174,6 +178,13 @@ pub fn update(
         // shades these source byte colors, as for existing world particles.
         let pool = Pool::new(event.seed, Vec3::from_array(event.position), event.spec, 1.);
         display.created_particles += pool.particles.len();
+        if event.spec.strength == 0.35 {
+            display.partial_hits += 1;
+            display.partial_particles += pool.particles.len();
+        } else if event.spec.strength == 1. {
+            display.completed_breaks += 1;
+            display.completed_particles += pool.particles.len();
+        }
         if pool.particles.is_empty() {
             continue;
         }
@@ -209,7 +220,7 @@ pub fn update(
 }
 impl Presentation {
     pub fn report(&self) -> serde_json::Value {
-        serde_json::json!({"received":self.received,"created_particles":self.created_particles,"systems":self.systems.len(),"active_particles":self.systems.values().flat_map(|s|&s.pool.particles).filter(|p|p.active).count(),"clock":self.clock,"last":self.last})
+        serde_json::json!({"received":self.received,"created_particles":self.created_particles,"partial_hits":self.partial_hits,"partial_particles":self.partial_particles,"completed_breaks":self.completed_breaks,"completed_particles":self.completed_particles,"systems":self.systems.len(),"active_particles":self.systems.values().flat_map(|s|&s.pool.particles).filter(|p|p.active).count(),"clock":self.clock,"last":self.last})
     }
 }
 
