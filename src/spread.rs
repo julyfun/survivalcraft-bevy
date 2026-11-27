@@ -34,6 +34,8 @@ pub struct Spread {
     modified: Vec<[i32; 3]>,
     /// Spawn records drained into the server's independent pickable subsystem.
     pub drops: Vec<WashDrop>,
+    #[serde(skip)]
+    pub debris: Vec<crate::block_debris::Request>,
     random: BTreeMap<u16, noise::Random>,
     #[serde(default)]
     block_drops: Option<crate::block_drops::Drops>,
@@ -137,12 +139,22 @@ impl Spread {
         next: u32,
         tool: u32,
     ) -> Vec<crate::inventory::Slot> {
+        self.drop_outcome(world, catalog, value, next, tool).drops
+    }
+    pub(crate) fn drop_outcome(
+        &mut self,
+        world: &Terrain,
+        catalog: &Catalog,
+        value: u32,
+        next: u32,
+        tool: u32,
+    ) -> crate::block_drops::Outcome {
         let drops = self.block_drops.get_or_insert_with(|| {
             let mut drops = crate::block_drops::Drops::new(world.seed);
             drops.base = std::mem::take(&mut self.random);
             drops
         });
-        drops.get_for(catalog, value, next, tool).drops
+        drops.get_for(catalog, value, next, tool)
     }
     pub fn destroy(&mut self, world: &mut Terrain, catalog: &Catalog, p: IVec3, value: u32) {
         self.destroy_with_tool(world, catalog, p, value, 0);
@@ -198,10 +210,21 @@ impl Context<'_> {
     fn destroy(&mut self, p: IVec3, mut next: u32) {
         let value = self.world.value(p);
         let id = (value & 1023) as u16;
-        let drops = self
-            .state
-            .drop_values(self.world, self.catalog, value, next, self.tool_level);
-        for drop in drops {
+        // Original DestroyCell skips both drop RNG and debris entirely for air.
+        let outcome = if id != 0 {
+            self.state
+                .drop_outcome(self.world, self.catalog, value, next, self.tool_level)
+        } else {
+            crate::block_drops::Outcome::default()
+        };
+        if outcome.debris {
+            self.state.debris.push(crate::block_debris::Request {
+                value,
+                position: (p.as_vec3() + bevy::math::Vec3::splat(0.5)).to_array(),
+                strength: 1.,
+            });
+        }
+        for drop in outcome.drops {
             if drop.count == 0 || drop.value & 1023 == 0 {
                 continue;
             }

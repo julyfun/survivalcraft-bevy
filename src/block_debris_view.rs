@@ -1,0 +1,294 @@
+//! Client-only fragments from server emissions, using the read-only terrain replica.
+use crate::{
+    Player, Session,
+    block_debris::{Emission, Pool},
+    weather_splash_view::SplashMaterial,
+};
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+use std::collections::BTreeMap;
+struct System {
+    pool: Pool,
+    mesh: Handle<Mesh>,
+    entity: Entity,
+}
+#[derive(Component)]
+pub struct Fragments;
+#[derive(Resource, Default)]
+pub struct Presentation {
+    pub pending: Vec<Emission>,
+    systems: BTreeMap<u64, System>,
+    material: Option<Handle<SplashMaterial>>,
+    last: u64,
+    clock: Option<f64>,
+    pub received: usize,
+    pub created_particles: usize,
+}
+fn normalized(v: Vec3) -> Vec3 {
+    let length = f64::from(v.x * v.x + v.y * v.y + v.z * v.z).sqrt() as f32;
+    if length > 0. {
+        v * (1. / length)
+    } else {
+        Vec3::X
+    }
+}
+pub fn vertices(pool: &Pool, direction: Vec3) -> Vec<crate::sky_parity::Vertex> {
+    let right = normalized(direction.cross(Vec3::Y));
+    let up = normalized(right.cross(direction));
+    let mut output = Vec::new();
+    for p in pool.particles.iter().filter(|p| p.active) {
+        let center = Vec3::from_array(p.position);
+        let r = right * p.size;
+        let u = up * p.size;
+        let positions = [
+            center + (-r - u),
+            center + (r - u),
+            center + (r + u),
+            center + (-r + u),
+        ];
+        let x = (p.slot % 32) as f32;
+        let y = (p.slot / 32) as f32;
+        for (point, uv) in
+            positions
+                .into_iter()
+                .zip([[x, y + 1.], [x + 1., y + 1.], [x + 1., y], [x, y]])
+        {
+            output.push(crate::sky_parity::Vertex {
+                p: point.to_array(),
+                uv: uv.map(|v| v * (1. / 32.)),
+                color: p.color,
+            });
+        }
+    }
+    output
+}
+fn mesh(pool: &Pool, direction: Vec3) -> Mesh {
+    let v = vertices(pool, direction);
+    let indices: Vec<u32> = (0..v.len() as u32 / 4)
+        .flat_map(|i| [4 * i, 4 * i + 1, 4 * i + 2, 4 * i + 2, 4 * i + 3, 4 * i])
+        .collect();
+    let normal = (-direction).to_array();
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        v.iter().map(|p| p.p).collect::<Vec<_>>(),
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        v.iter().map(|p| p.uv).collect::<Vec<_>>(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![normal; v.len()])
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_COLOR,
+        v.iter()
+            .map(|p| {
+                let c = Color::srgba_u8(p.color[0], p.color[1], p.color[2], p.color[3]).to_linear();
+                [c.red, c.green, c.blue, c.alpha]
+            })
+            .collect::<Vec<_>>(),
+    )
+    .with_inserted_indices(Indices::U32(indices))
+}
+fn warmup_mesh() -> Mesh {
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.; 3]; 4])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 0., 1.]; 4])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.; 2]; 4])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.; 4]; 4])
+    .with_inserted_indices(Indices::U32(vec![0, 1, 2, 2, 3, 0]))
+}
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct View<'w> {
+    game: Res<'w, Session>,
+    world: Res<'w, crate::terrain::Terrain>,
+    assets: Res<'w, AssetServer>,
+    display: ResMut<'w, Presentation>,
+}
+pub fn update(
+    mut commands: Commands,
+    view: View,
+    camera: Single<&Transform, With<Player>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<SplashMaterial>>,
+) {
+    let View {
+        game,
+        world,
+        assets,
+        mut display,
+    } = view;
+    if display.material.is_none() {
+        let material = crate::weather_splash_view::particle_material(StandardMaterial {
+            base_color_texture: Some(assets.load("imported/Textures/Blocks.png")),
+            alpha_mode: AlphaMode::Premultiplied,
+            cull_mode: None,
+            perceptual_roughness: 1.,
+            reflectance: 0.,
+            ..default()
+        });
+        let material = materials.add(material);
+        // Queue the actual pipeline before the first short-lived burst. This
+        // transparent degenerate quad rasterizes no pixels and consumes no RNG.
+        commands.spawn((
+            Name::new("Block fragment pipeline warmup"),
+            Mesh3d(meshes.add(warmup_mesh())),
+            MeshMaterial3d(material.clone()),
+            Transform::default(),
+            bevy::camera::visibility::NoFrustumCulling,
+        ));
+        display.material = Some(material);
+    }
+    let delta = display
+        .clock
+        .map_or(0., |t| (game.game_time - t).max(0.) as f32);
+    display.clock = Some(game.game_time);
+    if delta > 0. {
+        display.systems.retain(|_, s| {
+            if s.pool
+                .simulate(delta, |a, b| crate::block_debris::ray(&world, a, b))
+            {
+                commands.entity(s.entity).despawn();
+                meshes.remove(s.mesh.id());
+                false
+            } else {
+                true
+            }
+        });
+    }
+    for event in std::mem::take(&mut display.pending) {
+        if event.id <= display.last {
+            continue;
+        }
+        display.last = event.id;
+        display.received += 1;
+        // Lighting propagation remains separate; the approved Bevy lighting path
+        // shades these source byte colors, as for existing world particles.
+        let pool = Pool::new(event.seed, Vec3::from_array(event.position), event.spec, 1.);
+        display.created_particles += pool.particles.len();
+        if pool.particles.is_empty() {
+            continue;
+        }
+        let handle = meshes.add(mesh(&pool, *camera.forward()));
+        let material = display.material.as_ref().unwrap().clone();
+        let entity = commands
+            .spawn((
+                Fragments,
+                Mesh3d(handle.clone()),
+                MeshMaterial3d(material),
+                Transform::default(),
+                bevy::camera::visibility::NoFrustumCulling,
+            ))
+            .id();
+        display.systems.insert(
+            event.id,
+            System {
+                pool,
+                mesh: handle,
+                entity,
+            },
+        );
+    }
+    for s in display.systems.values() {
+        if s.pool.particles.iter().any(|p| p.active) {
+            *meshes.get_mut(&s.mesh).unwrap() = mesh(&s.pool, *camera.forward());
+        } else {
+            // Source retires the pool on the following simulation update.
+            // Hide its last mesh in that interval instead of uploading empties.
+            commands.entity(s.entity).insert(Visibility::Hidden);
+        }
+    }
+}
+impl Presentation {
+    pub fn report(&self) -> serde_json::Value {
+        serde_json::json!({"received":self.received,"created_particles":self.created_particles,"systems":self.systems.len(),"active_particles":self.systems.values().flat_map(|s|&s.pool.particles).filter(|p|p.active).count(),"clock":self.clock,"last":self.last})
+    }
+}
+
+pub fn verify() -> Result<serde_json::Value, String> {
+    #[derive(serde::Deserialize)]
+    struct Batch {
+        vertices: Vec<crate::sky_parity::Vertex>,
+        indices: Vec<u32>,
+        depth_write: bool,
+        source_blend: i32,
+        destination_blend: i32,
+    }
+    #[derive(serde::Deserialize)]
+    struct Sample {
+        direction: [f32; 3],
+        steps: usize,
+        particles: Vec<crate::block_debris::Particle>,
+        batches: Vec<Batch>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Reference {
+        samples: Vec<Sample>,
+    }
+    let data: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!("../tests/fixtures/blockdebris24/draw.json.gz")[..],
+    ))
+    .map_err(|e| e.to_string())?;
+    let mut differences = Vec::new();
+    let mut total = 0;
+    for (i, s) in data.samples.iter().enumerate() {
+        let mut pool = Pool::new(
+            42,
+            Vec3::new(0.5, 65.5, 0.5),
+            crate::block_debris::Spec {
+                strength: 1.,
+                scale: 0.8,
+                color: [255, 128, 17, 123],
+                slot: 42,
+            },
+            1.,
+        );
+        for _ in 0..s.steps {
+            pool.simulate(crate::protocol::DT, |_, _| None);
+        }
+        if pool.particles != s.particles {
+            differences.push(format!("draw {i} simulation"));
+        }
+        let v = vertices(&pool, Vec3::from_array(s.direction));
+        total += v.len();
+        if s.batches.len() != 1 {
+            differences.push(format!("draw {i} batch count"));
+            continue;
+        }
+        let expected = &s.batches[0];
+        let indices: Vec<u32> = (0..v.len() as u32 / 4)
+            .flat_map(|i| [4 * i, 4 * i + 1, 4 * i + 2, 4 * i + 2, 4 * i + 3, 4 * i])
+            .collect();
+        if expected.source_blend != 1
+            || expected.destination_blend != 7
+            || !expected.depth_write
+            || expected.indices != indices
+            || v.len() != expected.vertices.len()
+        {
+            differences.push(format!("draw {i} state/count/indices"));
+        }
+        for (a, b) in v.iter().zip(&expected.vertices) {
+            if a.p != b.p || a.uv != b.uv || a.color != b.color {
+                differences.push(format!("draw {i}: {:?} versus {:?}", a, b));
+                break;
+            }
+        }
+    }
+    Ok(serde_json::json!({"samples":data.samples.len(),"vertices":total,"differences":differences}))
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn original_fragment_billboards_uvs_colors_and_depth() {
+        let r = super::verify().unwrap();
+        assert_eq!(r["differences"], serde_json::json!([]), "{r}");
+    }
+}

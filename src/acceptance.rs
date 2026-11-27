@@ -204,6 +204,9 @@ impl Peer {
                 ServerMessage::Saved { .. } => self.saved = true,
                 ServerMessage::Lightning(view) => self.strikes.push(view),
                 ServerMessage::BlastEffect(effect) => self.blasts.push(effect),
+                ServerMessage::DebrisBatch(events) => self
+                    .blasts
+                    .extend(events.into_iter().map(crate::blast::Effect::Debris)),
                 ServerMessage::Error(e) => self.errors.push(e),
                 ServerMessage::VitalNotice { text, .. } => self.vital_notices.push(text),
                 _ => {}
@@ -5448,6 +5451,39 @@ pub fn lightning() -> Result<serde_json::Value, String> {
                 "Automatic lightning not identical on local/TCP",
             )?;
             let view = h.peers[owner].strikes[0].clone();
+            let fragments = |p: &Peer| {
+                p.blasts
+                    .iter()
+                    .filter_map(|effect| match effect {
+                        crate::blast::Effect::Debris(e) if e.spec.strength == 2.5 => {
+                            Some(e.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            h.wait(|h| {
+                !fragments(&h.peers[owner]).is_empty() && !fragments(&h.peers[observer]).is_empty()
+            })?;
+            let bursts = fragments(&h.peers[owner]);
+            require(
+                bursts.len() == 1 && bursts == fragments(&h.peers[observer]),
+                "Lightning fragments not identical on local/TCP",
+            )?;
+            require(
+                bursts[0].value == 15
+                    && bursts[0].position == [2.5, 66.5, 0.5]
+                    && crate::block_debris::Pool::new(
+                        bursts[0].seed,
+                        Vec3::from_array(bursts[0].position),
+                        bursts[0].spec,
+                        1.,
+                    )
+                    .particles
+                    .len()
+                        == 125,
+                "Natural lightning did not emit source 125-particle glass burst",
+            )?;
             require(
                 view.position == target.as_vec3().to_array(),
                 "Natural strike missed course peak",
@@ -5556,13 +5592,158 @@ pub fn lightning() -> Result<serde_json::Value, String> {
     }
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
 }
+pub fn block_fragments() -> Result<serde_json::Value, String> {
+    let mut reports = Vec::new();
+    for tcp in [false, true] {
+        for (value, observer_x, visible) in [
+            (3, 2.5, true),
+            (3, 15.9, true),
+            (3, 16.1, false),
+            (21 | (17 << 14), 2.5, true),
+            (256 | (10 << 14), 2.5, true),
+        ] {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let mut c = core(dir.path(), false)?;
+            c.catalog = Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+            c.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
+            c.creatures.clear();
+            let target = IVec3::new(0, 66, 1);
+            c.edit(target, value);
+            let mut tokens = Vec::new();
+            for (i, p) in [
+                [0.5, 65. + crate::locomotion::EYE, 4.5],
+                [observer_x, 65. + crate::locomotion::EYE, 1.],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (id, token) = c.join(format!("Fragment {i}"), None)?;
+                c.players.get_mut(&id).unwrap().view.position = p;
+                c.disconnect(id);
+                tokens.push(token);
+            }
+            let expected = crate::block_properties::world_debris(
+                &c.world,
+                value,
+                target.as_vec3() + Vec3::splat(0.5),
+                1.,
+            )
+            .unwrap();
+            let runtime = Runtime::new(
+                c,
+                Some("127.0.0.1:0".parse().unwrap()),
+                Arc::new(AtomicBool::new(false)),
+                None,
+            )?;
+            let mut h = Harness {
+                runtime,
+                peers: Vec::new(),
+                _dir: dir,
+            };
+            let owner = h.add(tcp, Some(tokens[0].clone()))?;
+            let observer = h.add(!tcp, Some(tokens[1].clone()))?;
+            let ready = h.peers[observer].send(Intent::Input(Input::default()))?;
+            h.wait(|h| h.peers[observer].accepted(ready) == Some(true))?;
+            let observed = h.target(target);
+            let action = h.peers[owner].send(Intent::Input(Input {
+                active: true,
+                dig: true,
+                yaw: 0.,
+                pitch: 0.,
+                target: Some(observed),
+                ..Default::default()
+            }))?;
+            h.wait(|h| {
+                h.peers[owner].accepted(action) == Some(true)
+                    && h.runtime.core.world.value(target) == 0
+            })?;
+            let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
+            h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
+            let bursts = |peer: &Peer| {
+                peer.blasts
+                    .iter()
+                    .filter_map(|e| {
+                        if let crate::blast::Effect::Debris(e) = e {
+                            Some(e.clone())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            };
+            h.wait(|h| !bursts(&h.peers[owner]).is_empty())?;
+            if visible {
+                h.wait(|h| !bursts(&h.peers[observer]).is_empty())?;
+            }
+            for _ in 0..5 {
+                h.pump()?;
+            }
+            let a = bursts(&h.peers[owner]);
+            let b = bursts(&h.peers[observer]);
+            require(
+                a.len() == 1
+                    && a[0].id == 1
+                    && a[0].value == value
+                    && a[0].position == [0.5, 66.5, 1.5]
+                    && a[0].spec == expected,
+                "Acting peer did not receive exact authoritative fragment event",
+            )?;
+            require(
+                if visible { a == b } else { b.is_empty() },
+                "Original integer-cell 16m fragment range not preserved",
+            )?;
+            let pool = crate::block_debris::Pool::new(
+                a[0].seed,
+                Vec3::from_array(a[0].position),
+                a[0].spec,
+                1.,
+            );
+            require(
+                pool.particles.len() == 50,
+                "Normal destruction fragment strength/count wrong",
+            )?;
+            h.runtime.core.save()?;
+            let loaded = Core::open(
+                h.runtime.core.config.clone(),
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            )?;
+            require(
+                loaded.blast.next_debris == 2 && loaded.world.value(target) == 0,
+                "Fragment sequence or terrain not saved",
+            )?;
+            require(
+                serde_json::from_str::<Intent>(r#"{"Debris":{"value":3,"position":[0,66,1]}}"#)
+                    .is_err(),
+                "Client can forge fragment intent",
+            )?;
+            let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
+            forged["Input"]["debris"] = serde_json::json!({"strength":125});
+            require(
+                serde_json::from_value::<Intent>(forged).is_err(),
+                "Client can forge fragment Input field",
+            )?;
+            reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"value":value,"observer_x":observer_x,"observer_receives":visible,"normal_dig_only":true,"owner_not_lost_while_actor_out_of_map":true,"server_resolved_spec":a[0].spec,"source_particle_count":50,"integer_cell_distance_gate":true,"next_sequence_saved":true,"forgery_rejected":true}));
+        }
+    }
+    Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
+}
 pub fn run() -> Result<(), String> {
-    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"creative":creative()?});
+    let report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"creative":creative()?});
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires original imported block metadata"]
+    fn authority_fragments_normal_dig_local_tcp_distance_and_save() {
+        let r = super::block_fragments().unwrap();
+        std::fs::write(
+            "validation/block-debris-authority-report.json",
+            serde_json::to_vec_pretty(&r).unwrap(),
+        )
+        .unwrap();
+    }
     #[test]
     #[ignore = "requires original imported block metadata"]
     fn authority_lightning_natural_strike_local_tcp_and_reload() {

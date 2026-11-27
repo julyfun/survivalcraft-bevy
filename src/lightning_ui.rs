@@ -157,6 +157,7 @@ pub struct WorldState<'w> {
     sky_qa: Res<'w, crate::sky::Override>,
     display: Res<'w, lightning_view::Presentation>,
     sky: Res<'w, crate::sky::Presentation>,
+    fragments: Res<'w, crate::block_debris_view::Presentation>,
 }
 pub fn world_audit(
     mut commands: Commands,
@@ -187,7 +188,7 @@ pub fn world_audit(
     client.input.yaw = camera.1.yaw;
     client.input.pitch = camera.1.pitch;
     if audit.phase > 0 {
-        if state.time.elapsed_secs() - audit.finished_at > 4. {
+        if state.time.elapsed_secs() - audit.finished_at > 6. {
             assert!(
                 state.display.sounds == 1 && state.display.audio_sink_observed,
                 "Thunder did not reach native AudioSink"
@@ -196,6 +197,14 @@ pub fn world_audit(
             let mut report: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             report["final_audio"] = serde_json::json!({"sounds_spawned":state.display.sounds,"native_audio_sink_observed":state.display.audio_sink_observed,"last_sound":state.display.last_sound});
+            assert_eq!(
+                state.fragments.created_particles, 125,
+                "Natural strike must create 125 source fragments"
+            );
+            let fragments = state.fragments.report();
+            assert_eq!(fragments["active_particles"], 0);
+            assert_eq!(fragments["systems"], 0);
+            report["final_fragments"] = fragments;
             std::fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
             client.queue(crate::protocol::Intent::Save);
             exit.write(AppExit::Success);

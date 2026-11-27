@@ -1654,6 +1654,16 @@ impl Core {
         self.flush_spread_writes();
     }
     pub(crate) fn flush_spread_writes(&mut self) -> Vec<IVec3> {
+        for request in std::mem::take(&mut self.spread.debris) {
+            self.emit_debris(
+                request.value,
+                Vec3::from_array(request.position),
+                request.strength,
+                Vec3::from_array(request.position).floor(),
+                16.,
+            );
+        }
+
         for drop in std::mem::take(&mut self.spread.drops) {
             self.pickables.add(
                 drop.value,

@@ -30,10 +30,7 @@ pub enum Effect {
         position: [f32; 3],
         minimum: f32,
     },
-    Debris {
-        value: u32,
-        position: [f32; 3],
-    },
+    Debris(crate::block_debris::Emission),
     Splash {
         magma: bool,
         position: [f32; 3],
@@ -47,10 +44,11 @@ impl Effect {
     fn position(&self) -> Vec3 {
         match self {
             Self::Explosion { center, .. } => IVec3::from_array(*center).as_vec3(),
+            Self::Debris(e) => Vec3::from_array(e.position),
             Self::BurntDebris { cell, .. } => IVec3::from_array(*cell).as_vec3(),
-            Self::Sound { position, .. }
-            | Self::Debris { position, .. }
-            | Self::Splash { position, .. } => Vec3::from_array(*position),
+            Self::Sound { position, .. } | Self::Splash { position, .. } => {
+                Vec3::from_array(*position)
+            }
         }
     }
 }
@@ -61,6 +59,8 @@ pub struct Fuse {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default = "first_debris")]
+    pub next_debris: u64,
     pub explosions: explosions::State,
     pub projectiles: projectiles::State,
     pub next_projectile: u64,
@@ -98,9 +98,13 @@ pub struct Saved {
     state: State,
     entities: Vec<projectiles::SavedProjectile>,
 }
+fn first_debris() -> u64 {
+    1
+}
 impl State {
     pub fn new(seed: u32) -> Self {
         Self {
+            next_debris: 1,
             explosions: explosions::State::new(seed ^ 0x455850),
             projectiles: projectiles::State::new(seed ^ 0x50524a),
             next_projectile: 1,
@@ -136,7 +140,8 @@ impl State {
         let mut state = saved.state;
         let random = state.projectiles.random.clone();
         let mut ids = BTreeSet::new();
-        if state.on_fire.values().any(|f| !f.valid())
+        if state.next_debris == 0
+            || state.on_fire.values().any(|f| !f.valid())
             || state.campfire.as_ref().is_some_and(|f| !f.valid())
             || state.fire.as_ref().is_some_and(|f| !f.valid())
             || saved.entities.iter().any(|p| {
@@ -1284,10 +1289,7 @@ impl projectiles::World for Environment<'_> {
                 minimum: if kind == "splash" { 6. } else { 3. },
             }),
             projectiles::Effect::Debris { value, position } => {
-                self.core.emit_blast(Effect::Debris {
-                    value,
-                    position: position.to_array(),
-                })
+                self.core.emit_debris(value, position, 1., position, 160.);
             }
             projectiles::Effect::Noise { .. }
             | projectiles::Effect::Impact { .. }

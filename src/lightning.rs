@@ -289,7 +289,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
             (-1..=1).contains(&p[0])
                 && (64..=66).contains(&p[1])
                 && (-1..=1).contains(&p[2])
-                && matches!(p[3] & 1023, 12 | 13 | 14 | 225 | 263)
+                && crate::block_properties::is_leaf(p[3] as u32)
         });
         let distance = listener_distance(s.target, s.listeners.iter().copied());
         let out = state.make(Context {

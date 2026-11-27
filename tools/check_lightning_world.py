@@ -24,6 +24,9 @@ assert audio['native_audio_sink_observed'] and audio['sounds_spawned'] == 1
 sound = audio['last_sound']
 assert sound['path'].startswith('imported/Audio/ThunderNear/ThunderNear') and sound['path'].endswith('.wav')
 assert sound['volume'] == 1 and sound['pitch'] == v['pitch']
+fragments = report['final_fragments']
+assert fragments['received'] == 1 and fragments['created_particles'] == 125
+assert fragments['systems'] == fragments['active_particles'] == 0
 distance = math.hypot(s['camera'][0]-2, s['camera'][2])
 assert abs(sound['scheduled']-(v['started']+min(distance/120, 3))) < 1e-5
 assert 0 <= sound['played']-sound['scheduled'] <= 1/30+.01
@@ -43,8 +46,10 @@ output = dict(all_pass=True, production_authority=True, render_injection=False,
               checks=['server flash drives actual sky input', 'production-generated bolt visible',
                       'partial sky flash captured', 'near thunder actual imported WAV',
                       'original distance delay and pitch', 'native AudioSink created',
-                      'authoritative strike statistic and body damage saved'],
+                      'authoritative strike statistic and body damage saved',
+                      '125 source fragments created and fully retired'],
               visible_bolt_pixels=int(len(xs)), background=background,
-              sounds_spawned=audio['sounds_spawned'], native_audio_sink=True)
+              sounds_spawned=audio['sounds_spawned'], native_audio_sink=True,
+              source_fragments_created=125, final_active_fragments=0)
 (root/'validation/lightning-world-checks.json').write_text(json.dumps(output, indent=2)+'\n', encoding='utf-8')
 print(json.dumps(output, indent=2))

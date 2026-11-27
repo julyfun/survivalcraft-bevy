@@ -364,6 +364,9 @@ pub fn receive(
             }
             ServerMessage::Lightning(view) => client.lightning_events.push(view),
             ServerMessage::BlastEffect(effect) => client.blast_effects.push(effect),
+            ServerMessage::DebrisBatch(events) => client
+                .blast_effects
+                .extend(events.into_iter().map(crate::blast::Effect::Debris)),
             ServerMessage::Notification(text) => {
                 notices
                     .queue

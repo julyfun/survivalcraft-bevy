@@ -80,6 +80,7 @@ pub struct View<'w> {
     time: Res<'w, Time>,
     display: ResMut<'w, Presentation>,
     burnt: ResMut<'w, crate::burnt_view::Presentation>,
+    fragments: ResMut<'w, crate::block_debris_view::Presentation>,
 }
 pub(crate) fn quad(slot: usize) -> Mesh {
     let x = (slot % 3) as f32 / 3.;
@@ -174,6 +175,7 @@ pub fn update(
         time,
         mut display,
         mut burnt,
+        mut fragments,
     } = view;
     if display.graphics.is_none() {
         let quads = (0..9).map(|i| meshes.add(quad(i))).collect();
@@ -193,6 +195,7 @@ pub fn update(
     for effect in std::mem::take(&mut client.blast_effects) {
         match effect {
             Effect::BurntDebris { cell, batch } => burnt.pending.push((cell, batch)),
+            Effect::Debris(event) => fragments.pending.push(event),
             Effect::Explosion {
                 particles,
                 sound,

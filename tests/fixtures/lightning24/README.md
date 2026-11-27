@@ -12,7 +12,7 @@ cargo dev -- --verify-lightning
 `reference.json(.gz)` records 44 actual `MakeLightningStrike` calls, 441 body
 checks in 40 accepted strikes, queued thunder and explosions, debris construction,
 and 19,036 actual `UpdateLightning` sampling passes. Cases cover listener height
-and strict distances, cooldown, active strikes, static worlds, all five leaf
+and strict distances, cooldown, active strikes, static worlds, five sampled leaf
 classes, manual leaf bypass, exact body gates, broad-phase statistics, missing
 OnFire components, body registration order, invalid chunks, partial rain, zero
 and autumn-first-storm intensity, busy skies and the one-second event phase.
@@ -32,8 +32,9 @@ camera/fog parameters. Field-store delegates avoid initializing unused GPU
 resources. They never replace game methods or rewrite CIL. Thunder is queued
 through the actual audio subsystem using one registered content tag per sound
 directory; this export does not play device audio. Debris construction is checked
-at 125 particles; its generic client particle simulation/rendering is a separate
-unfinished feature.
+at 125 particles. Generic client simulation/rendering is now covered separately
+by `../blockdebris24/`; that fixture also adds the omitted Mimosa leaf (256) and
+checks all six registered leaf subclasses with the actual strike method.
 
 All five generated JSON, gzip and manifest files were independently regenerated
 and compared byte for byte. Renderer probes and real local/TCP server acceptance

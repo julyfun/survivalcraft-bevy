@@ -74,9 +74,8 @@ impl Core {
         for x in -1..=1 {
             for y in -1..=1 {
                 for z in -1..=1 {
-                    leaves |= matches!(
-                        self.world.value(cell + IVec3::new(x, y, z)) & 1023,
-                        12 | 13 | 14 | 225 | 263
+                    leaves |= crate::block_properties::is_leaf(
+                        self.world.value(cell + IVec3::new(x, y, z)),
                     );
                 }
             }
@@ -117,10 +116,8 @@ impl Core {
             });
         }
         if out.debris {
-            self.emit_blast(crate::blast::Effect::Debris {
-                value: self.world.value(cell),
-                position: (cell.as_vec3() + Vec3::new(0.5, 1.5, 0.5)).to_array(),
-            });
+            let point = cell.as_vec3() + Vec3::new(0.5, 1.5, 0.5);
+            self.emit_debris(self.world.value(cell), point, 2.5, point, 160.);
         }
         for &id in &self.connected {
             self.events

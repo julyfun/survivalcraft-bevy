@@ -48,6 +48,24 @@ impl ServerIo {
         }
     }
 }
+/// Coalesce all fragment emissions without weakening either transport's budgets.
+fn send_events<'a>(
+    io: &mut ServerIo,
+    events: impl Iterator<Item = &'a ServerMessage>,
+) -> Result<(), String> {
+    let mut fragments = Vec::new();
+    for message in events {
+        if let ServerMessage::BlastEffect(crate::blast::Effect::Debris(event)) = message {
+            fragments.push(event.clone());
+        } else {
+            io.send(message)?;
+        }
+    }
+    for batch in fragments.chunks(512) {
+        io.send(&ServerMessage::DebrisBatch(batch.to_vec()))?;
+    }
+    Ok(())
+}
 struct Peer {
     io: ServerIo,
     id: Option<PlayerId>,
@@ -276,9 +294,13 @@ impl Runtime {
                 continue;
             }
             let sent = (|| -> Result<(), String> {
-                for (_, m) in events.iter().filter(|(target, _)| *target == id) {
-                    peer.io.send(m)?;
-                }
+                send_events(
+                    &mut peer.io,
+                    events
+                        .iter()
+                        .filter(|(target, _)| *target == id)
+                        .map(|(_, m)| m),
+                )?;
                 peer.io.send(&self.core.snapshot(id))?;
                 let center = key(Vec3::from_array(self.core.players[&id].view.position)
                     .floor()
@@ -463,6 +485,87 @@ impl Drop for LocalHost {
                 Ok(Err(e)) => eprintln!("Server shutdown: {e}"),
                 Err(_) => eprintln!("Server thread panicked"),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fragment_transport_tests {
+    use super::*;
+    #[test]
+    fn fragment_batch_preserves_1025_emissions_on_both_transports() {
+        let source: Vec<_> = (1..=1025)
+            .map(|id| {
+                ServerMessage::BlastEffect(crate::blast::Effect::Debris(
+                    crate::block_debris::Emission {
+                        id,
+                        value: 3,
+                        position: [0.5, 66.5, 1.5],
+                        at: 1.,
+                        seed: id as u32,
+                        spec: crate::block_debris::Spec {
+                            strength: 1.,
+                            scale: 1.,
+                            color: [255; 4],
+                            slot: 3,
+                        },
+                    },
+                ))
+            })
+            .collect();
+        for tcp in [false, true] {
+            let (mut sender, mut receiver) = if tcp {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                let (server, _) = listener.accept().unwrap();
+                (
+                    ServerIo::Tcp(Wire::new(server).unwrap()),
+                    ClientIo::Tcp(Wire::new(client).unwrap()),
+                )
+            } else {
+                let (s_tx, c_rx) = mpsc::sync_channel(256);
+                let (c_tx, s_rx) = mpsc::sync_channel(256);
+                (
+                    ServerIo::Local {
+                        tx: s_tx,
+                        rx: Mutex::new(s_rx),
+                    },
+                    ClientIo::Local {
+                        tx: c_tx,
+                        rx: Mutex::new(c_rx),
+                    },
+                )
+            };
+            send_events(&mut sender, source.iter()).unwrap();
+            let mut received = Vec::new();
+            let mut packets = 0;
+            for _ in 0..200 {
+                if let ServerIo::Tcp(w) = &mut sender {
+                    w.flush().unwrap();
+                }
+                let messages = receiver.receive().unwrap();
+                packets += messages.len();
+                for message in messages {
+                    match message {
+                        ServerMessage::DebrisBatch(events) => {
+                            assert!(events.len() <= 512);
+                            received.extend(events.into_iter().map(|e| {
+                                ServerMessage::BlastEffect(crate::blast::Effect::Debris(e))
+                            }));
+                        }
+                        _ => panic!("Unexpected transport message"),
+                    }
+                }
+                if received.len() == source.len() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(packets, 3);
+            assert_eq!(
+                serde_json::to_value(&received).unwrap(),
+                serde_json::to_value(&source).unwrap()
+            );
         }
     }
 }

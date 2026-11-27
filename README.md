@@ -8,14 +8,25 @@ Current protocol is **18**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 
-Natural lightning now runs on the authoritative server: source sampling, ignition,
+Ordinary block fragments now use server-authorized emissions (protocol 19),
+including source factories, collision/decay, texture quadrants and batched meshes.
+25 original cases / 5,000 updates, 1,360 factory calls / 58,300 initial particles,
+and 1,424 draw vertices match. The source leaf classifier now includes Mimosa 256;
+air destruction skips drop RNG and fragments as in the original. Local/TCP normal
+mining, distance gates, lossless batching, save/restart and native captures are
+checked separately. Partial mining-hit timing, voxel lighting, custom palettes
+and populated furniture designs remain unfinished.
+[Evidence and scope](validation/block-debris-2026-11-28.md).
+
+At the lightning checkpoint, natural lightning ran on the authoritative server: source sampling, ignition,
 leaf suppression, explosions, strike statistics and save/reload behavior. Clients
 render source bolt geometry/sky flashes and play timestamped thunder. 44 original
 strike cases, 19,036 sampling passes, 13,590 line vertices and 72 sky colors match;
 93 tests, strict Clippy and 34 authority groups pass. Two real server processes,
 three independent TCP peers, six isolated GPU scenes and an ordinary server-driven
-capture with a native AudioSink pass. Generic block-debris rendering and public
-network hardening remain unfinished. [Evidence and debug boundaries](validation/lightning-2026-11-28.md).
+capture with a native AudioSink pass. Generic block-debris rendering was completed
+in the phase above; public network hardening remains unfinished.
+[Evidence and debug boundaries](validation/lightning-2026-11-28.md).
 
 At the previous starfield checkpoint, the original 250-star field followed server calendar/weather: fixed seed,
 pole stars, sizes/byte alpha, night/rain/fog brightness and seasonal rotation.

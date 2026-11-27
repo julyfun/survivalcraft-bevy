@@ -5,7 +5,12 @@ mod air_fog_view;
 mod authority;
 mod blast;
 mod blast_view;
+mod block_debris;
+mod block_debris_server;
+mod block_debris_ui;
+mod block_debris_view;
 mod block_drops;
+mod block_properties;
 mod body_parity;
 mod body_profile;
 mod body_space;
@@ -245,6 +250,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut calendar_mode = None;
     let mut capture_sky = false;
     let mut capture_sky_world = false;
+    let mut block_debris_course = false;
+    let mut capture_block_debris_world = false;
     let mut capture_lightning = false;
     let mut lightning_course = false;
     let mut capture_lightning_world = false;
@@ -311,6 +318,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--capture-lightning" => {
                 capture_lightning = true;
+            }
+            "--block-debris-course" | "--capture-block-debris-world" => {
+                block_debris_course = true;
+                movement_course = true;
+                if arg == "--capture-block-debris-world" {
+                    capture_block_debris_world = true;
+                    play = true;
+                }
+            }
+            "--verify-block-debris" => {
+                let report = block_debris::verify()?;
+                let factories = block_properties::verify()?;
+                let drawing = block_debris_view::verify()?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"kernel":report,"factories":factories,"drawing":drawing})
+                    )?
+                );
+                if report["differences"] != serde_json::json!([])
+                    || factories["differences"] != serde_json::json!([])
+                    || drawing["differences"] != serde_json::json!([])
+                {
+                    return Err("Block debris reference mismatch".into());
+                }
+                return Ok(());
             }
             "--verify-lightning" => {
                 let source = lightning::verify()?;
@@ -1060,6 +1093,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             calendar_course,
             weather_course,
             lightning_course,
+            block_debris_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1093,6 +1127,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if block_debris_course {
+        String::from("block-debris-course-42")
     } else if lightning_course {
         String::from("lightning-course-42")
     } else if weather_course {
@@ -1172,7 +1208,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if lightning_course {
+            if block_debris_course {
+                if !core.config.save.exists() {
+                    block_debris_ui::prepare_course(&mut core)?;
+                }
+            } else if lightning_course {
                 if !core.config.save.exists() {
                     lightning_server::prepare_course(&mut core, 9., true)?;
                 }
@@ -1359,6 +1399,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init_resource::<dropped::DropMeshes>()
         .init_resource::<blast_view::Presentation>()
         .init_resource::<burnt_view::Presentation>()
+        .init_resource::<block_debris_view::Presentation>()
+        .insert_resource(block_debris_ui::Audit::new(capture_block_debris_world))
         .init_resource::<on_fire_view::Presentation>()
         .init_resource::<campfire_view::Presentation>()
         .init_resource::<thermometer_view::Presentation>()
@@ -1483,6 +1525,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     water_view_ui::audit,
                     calendar_ui::audit,
                     weather_ui::audit,
+                    block_debris_ui::audit,
                 )
                     .chain(),
                 client::send_input,
@@ -1495,6 +1538,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     campfire_view::update,
                     on_fire_view::update,
                     burnt_view::update,
+                    block_debris_view::update,
                     thermometer_view::update,
                     weather_view::update,
                     weather_splash_view::update,

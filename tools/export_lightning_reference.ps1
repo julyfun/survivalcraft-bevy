@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([string]$PackageDirectory,[string]$OutputDirectory=(Join-Path $PSScriptRoot '../tests/fixtures/lightning24'))
+param([string]$PackageDirectory,[string]$OutputDirectory=(Join-Path $PSScriptRoot '../tests/fixtures/lightning24'),[switch]$SetupOnly)
+$lightningSetupOnly=$SetupOnly
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'export_on_fire_reference.ps1') -PackageDirectory $PackageDirectory -OutputDirectory $OutputDirectory -SetupOnly
 function Sky-Store([string]$name,$value){
@@ -35,6 +36,7 @@ function Setup-Lightning($case){
   $script:lightActors+=,[ordered]@{body=$b;fire=$on;stats=$stats;spec=$spec};$index++
  }
 }
+if($lightningSetupOnly){return}
 $baseBodies=@();foreach($p in @(@(.5,65,.5),@(4.4999,65,.5),@(4.5,65,.5),@(7.9,65,.5),@(8.01,65,.5),@(.5,63.5,.5),@(.5,63.50001,.5),@(.5,63.4999,.5),@(-7.9,65,.5),@(.5,70,.5))){$baseBodies+=,@{position=$p;fire=$true;player=$true}};$baseBodies+=,@{position=@(1.,65.,1.);fire=$false;player=$true}
 $cases=@();foreach($seed in @(0,1,2,42,-9217)){foreach($distance in @(0,39.999,40,199.999,200)){$cases+=,@{name="seed-$seed-listener-$distance";seed=$seed;time=2;last=0;listeners=,@([single](.5+$distance),400,.5);bodies=$baseBodies;cells=@()}}}
 foreach($time in @(0,0.99999,1,1.00001)){$cases+=,@{name="strict-time-$time";seed=42;time=$time;last=0;listeners=,@(.5,66,.5);bodies=$baseBodies;cells=@()}}

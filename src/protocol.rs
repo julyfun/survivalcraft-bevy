@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -225,6 +225,7 @@ pub enum ServerMessage {
         notify: bool,
     },
     BlastEffect(crate::blast::Effect),
+    DebrisBatch(Vec<crate::block_debris::Emission>),
     Lightning(crate::lightning::View),
     Error(String),
 }

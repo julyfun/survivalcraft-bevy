@@ -1,0 +1,10 @@
+{
+  "assemblies": {
+    "Engine.dll": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+    "EntitySystem.dll": "f33c8d79ab161a21dc59a19abb4989774f943d265c82d2100490adada24df90d",
+    "Survivalcraft.exe": "74c9e709e7743f79c0bbaa00027868da2a4c5e7bcb250bbddf56026200314a71"
+  },
+  "sha256": "9f3105315959d1a7e247649f61325c7660a2e16dd0dd710d26d4090f734e14f5",
+  "cases": 25,
+  "frames": 5000
+}
