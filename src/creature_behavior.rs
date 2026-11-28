@@ -116,94 +116,7 @@ pub fn find_destination(world: &Terrain, position: Vec3, random: &mut Random) ->
     }
     result
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum PathState {
-    #[default]
-    Stopped,
-    MovingDirect,
-    Stuck,
-}
-impl PathState {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Stopped => "Stopped",
-            Self::MovingDirect => "MovingDirect",
-            Self::Stuck => "Stuck",
-        }
-    }
-}
-#[derive(Clone, Debug, Default)]
-pub struct DirectPath {
-    pub state: PathState,
-    pub target: Target,
-    pub stuck: bool,
-    pub next: f64,
-    pub changed: bool,
-    pub congestion: f32,
-}
-impl DirectPath {
-    pub fn set(&mut self, target: Target) {
-        self.target = target;
-        self.changed = true;
-        self.next = 0.;
-    }
-    pub fn stop(&mut self, pilot: &mut Pilot, position: Vec3) {
-        self.set(Target::default());
-        pilot.stop(position);
-        self.stuck = false;
-    }
-    fn transition(&mut self, state: PathState, pilot: &mut Pilot, position: Vec3) {
-        if self.state == state {
-            return;
-        }
-        self.state = state;
-        match state {
-            PathState::Stopped => self.stop(pilot, position),
-            PathState::MovingDirect => {
-                self.stuck = false;
-                self.changed = true;
-            }
-            PathState::Stuck => self.stuck = true,
-        }
-    }
-    pub fn update(&mut self, random: &mut Random, pilot: &mut Pilot, time: f64, position: Vec3) {
-        if time < self.next {
-            return;
-        }
-        let dt = float(random, 0.08, 0.12);
-        self.next = time + f64::from(dt);
-        self.congestion = (self.congestion - 20. * dt).max(0.);
-        match self.state {
-            PathState::Stopped => {
-                if self.target.point.is_some() {
-                    self.transition(PathState::MovingDirect, pilot, position);
-                }
-            }
-            PathState::MovingDirect => {
-                if self.target.point.is_none() {
-                    self.transition(PathState::Stopped, pilot, position);
-                } else if self.changed {
-                    let mut target = self.target.clone();
-                    target.risk = target.speed >= 1.;
-                    pilot.set(target, position);
-                    self.changed = false;
-                } else if pilot.target.point.is_none() {
-                    self.transition(PathState::Stopped, pilot, position);
-                } else if pilot.stuck {
-                    self.transition(PathState::Stuck, pilot, position);
-                }
-            }
-            PathState::Stuck => {
-                if self.target.point.is_none() {
-                    self.transition(PathState::Stopped, pilot, position);
-                } else if self.changed {
-                    self.changed = false;
-                    self.transition(PathState::MovingDirect, pilot, position);
-                }
-            }
-        }
-    }
-}
+pub use crate::creature_path::DirectPath;
 #[derive(Clone, Debug, Default)]
 pub struct Behavior {
     pub active: bool,
@@ -298,6 +211,18 @@ impl State {
         c: &Context,
         other: f32,
     ) -> u8 {
+        let idle = self.update_pair(world, pilot, c, other);
+        self.path
+            .update(&mut self.path_random, pilot, c.time, c.position);
+        idle
+    }
+    pub fn update_pair(
+        &mut self,
+        world: &Terrain,
+        pilot: &mut Pilot,
+        c: &Context,
+        other: f32,
+    ) -> u8 {
         self.initialize(pilot, c.position);
         let alive = c.health > 0. && !c.embedded;
         self.walk.active = alive
@@ -353,11 +278,19 @@ impl State {
             self.look_random_order = true;
             self.look.remaining -= c.dt;
         }
-        self.path
-            .update(&mut self.path_random, pilot, c.time, c.position);
         idle
     }
     pub fn update_look(&mut self, position: Vec3, size: Vec3, motion: &mut Motion, dt: f32) {
+        self.update_look_at(position, size, motion, dt, None);
+    }
+    pub fn update_look_at(
+        &mut self,
+        position: Vec3,
+        size: Vec3,
+        motion: &mut Motion,
+        dt: f32,
+        mut target: Option<Vec3>,
+    ) {
         if self.look_random_order {
             let axes = motion.rotation.axes();
             let forward = -axes[2];
@@ -369,7 +302,13 @@ impl State {
                 let z = float(&mut self.model_random, 3., 8.);
                 self.random_look_point = eye + z * forward + y * axes[1] + x * axes[0];
             }
-            let delta = self.random_look_point - eye;
+            target = Some(self.random_look_point);
+        }
+        if let Some(target) = target {
+            let axes = motion.rotation.axes();
+            let forward = -axes[2];
+            let eye = position + axes[1] * 0.95 * size.y + forward * 0.45 * size.z;
+            let delta = target - eye;
             motion.look_order = Vec2::new(
                 navigation::angle(Vec2::new(forward.x, forward.z), Vec2::new(delta.x, delta.z)),
                 f64::from(0.99 * navigation::normalize(delta).y).asin() as f32,

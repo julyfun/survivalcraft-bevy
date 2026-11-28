@@ -48,9 +48,17 @@ fn catalog() -> Catalog {
             },
         );
     }
+    let mut bodies = crate::body_parity::reference_profiles().clone();
+    // This small transport fixture includes the concrete default-skin aliases
+    // used by the legacy resident migration. Their inherited Body is unchanged.
+    for (base, variant) in [("Cow", "Cow_Brown"), ("Horse", "Horse_Bay")] {
+        if let Some(p) = bodies.get(base).copied() {
+            bodies.insert(variant.into(), p);
+        }
+    }
     Catalog {
         blocks,
-        bodies: crate::body_parity::reference_profiles().clone(),
+        bodies,
         recipes: vec![Recipe {
             identity: Some(0),
             pattern: vec![vec!["wood".into()]],

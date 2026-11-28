@@ -100,6 +100,9 @@ pub(crate) fn compare(
                 || path.ends_with(".last_check")
                 || path.ends_with(".bodies_next")
                 || path.ends_with(".at")
+                || path.ends_with(".last_search")
+                || path.ends_with(".path_next")
+                || path.ends_with(".miner_last")
             {
                 a.as_f64() == b.as_f64()
             } else {

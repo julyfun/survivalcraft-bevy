@@ -68,6 +68,13 @@ pub struct Sound {
 }
 impl Sound {
     pub fn for_listeners(&self, listeners: impl Iterator<Item = Vec3>) -> Self {
+        self.for_listeners_with_delay(listeners, true)
+    }
+    pub fn for_listeners_with_delay(
+        &self,
+        listeners: impl Iterator<Item = Vec3>,
+        auto_delay: bool,
+    ) -> Self {
         let p = Vec3::from_array(self.position);
         let squared = listeners
             .map(|q| {
@@ -78,7 +85,9 @@ impl Sound {
         let d = f64::from(squared).sqrt() as f32;
         let mut sound = self.clone();
         sound.volume *= attenuation(d, self.minimum, 2.);
-        sound.at += f64::from(delay(d));
+        if auto_delay {
+            sound.at += f64::from(delay(d));
+        }
         sound
     }
 }

@@ -4,9 +4,19 @@ A playable, partial desktop port of the Windows Store game **Survivalcraft 2.4.4
 
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
-Current protocol is **26**. Single-player, hosting and dedicated TCP servers
+Current protocol is **27**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+Animals now run authoritative Chase, terrain A-star and the complete Pathfinding
+state machine. Automatic bull aggro drives real model-hit-frame NPC damage,
+player death, one-time drops and respawn. 80 original routes, 2,160 path-state
+frames and 7,200 chase/attack frames match with zero error; 134 tests, strict
+Clippy and 41 authority groups pass. Concrete template identity selects original
+models and skin overrides. Real TCP/restart and native capture evidence is
+[documented with remaining behavior/storage limits](validation/chase-2026-11-28.md).
+Use `cargo dev -- --verify-chase`, `cargo dev -- --verify-pathfinding`, or an
+isolated `cargo dev -- --capture-chase --save-dir target/chase-demo`.
 
 Ordinary melee now triggers the original RunAway behavior and shared pain/idle
 voice cooldown. Safe-place scoring, attacker memory, path completion and removal
@@ -14,7 +24,7 @@ follow the source; reconnecting a player cannot revive its removed body referenc
 7,500 original frames match with zero error. Two real server processes verify
 flight, per-listener sounds and reload; the existing three-process melee/death
 probe also passes with reactions enabled. Autonomous attacks and the remaining
-fear/herd/chase behaviors remain open.
+fear/herd/feeding behaviors remain open.
 [Evidence and adaptation boundaries](validation/fear-2026-11-28.md).
 
 Ordinary melee now uses server-selected body targets, two-metre reach, terrain
@@ -22,15 +32,14 @@ occlusion, original hit chance/cooldown, armor, impulse, tool wear and kill XP.
 Source hit-value particles use the decoded original font. Three real server
 processes with two TCP clients verify injury/death saves, corpse rewards,
 PVP, restart and respawn; native captures include actual audio sinks.
-The RunAway phase above adds flee reactions; chase and autonomous
-attacks remain open.
+The phases above add flee reactions and autonomous chase/attacks.
 [Evidence and limits](validation/combat-2026-11-28.md).
 
 Animals now choose original random-walk destinations, switch their walk/look
 behavior pair, turn their heads and emit authoritative idle/rare calls. The old
 circle target generator is removed. 6,300 original frames (2,400 coupled to real
 bodies) and 5,544 voice calls match with zero numerical error. Full fear/chase,
-attack/feeding behavior and A-star remain open.
+feeding/herd behavior remains open; the later Chase phase adds attacks and A-star.
 [Evidence and scheduling boundaries](validation/behavior-2026-11-28.md).
 
 Animals now use original authoritative Pilot, AutoJump and NPC Locomotion:
@@ -38,14 +47,14 @@ turning, body avoidance, hazard checks and fractional jumping. Original coupled
 Cow/Horse routes cross a one-metre block and stop at two metres or dangerous
 blocks. 127 tests, strict Clippy, 41 authority groups, dual TCP/restart and native
 captures pass. The later phase above replaces grazing goals with the original
-walk/look pair; complete behavior AI and path search remain open.
+walk/look pair and Chase/path search; complete behavior AI remains open.
 [Evidence and adaptation boundaries](validation/navigation-2026-11-28.md).
 
 Four-legged animals now use original walk/trot/canter phases, bob and head/leg
 poses, with authoritative footsteps, independent injury tint and corpse fade.
 2,700 original frames have zero scalar error; 17,100 bone matrices, source sound
 queues and load-reset checks pass. Native walking, injury, fade/removal and real
-TCP mid-fade restart pass. Full behavior AI and attack damage remain open.
+TCP mid-fade restart pass. NPC attack damage is added above; full behavior AI remains open.
 [Evidence and limits](validation/quadruped-2026-11-28.md).
 
 Animal loot now uses 73 original inherited profiles, the fire state at the corpse

@@ -16,6 +16,16 @@ pub struct State {
     pub voice: Option<crate::creature_behavior::Voice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fear: Option<crate::creature_fear::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chase: Option<crate::creature_chase::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combat: Option<crate::combat::Miner>,
+    #[serde(skip)]
+    pub attack_order: bool,
+    #[serde(skip)]
+    pub look_at: Option<bevy::math::Vec3>,
+    #[serde(skip)]
+    pub collision_jump: f32,
     #[serde(skip)]
     pub pilot: Pilot,
     #[serde(skip)]
@@ -34,6 +44,11 @@ impl State {
             behavior: None,
             voice: None,
             fear: None,
+            chase: None,
+            combat: None,
+            attack_order: false,
+            look_at: None,
+            collision_jump: 0.,
             pilot: Pilot::default(),
             auto: AutoJump::default(),
             motion: Motion::default(),

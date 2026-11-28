@@ -194,6 +194,16 @@ pub fn cast(
     mode: Mode,
     reach: f32,
 ) -> Option<RayHit> {
+    cast_from_eye(world, start, direction, start, mode, reach)
+}
+pub fn cast_from_eye(
+    world: &Terrain,
+    start: Vec3,
+    direction: Vec3,
+    eye: Vec3,
+    mode: Mode,
+    reach: f32,
+) -> Option<RayHit> {
     const NORMALS: [IVec3; 6] = [
         IVec3::Z,
         IVec3::X,
@@ -235,7 +245,7 @@ pub fn cast(
             if let Some((distance, min, max)) = hit {
                 let reach_point = start + distance * direction;
                 let local = start - origin + distance * dir;
-                if (reach_point - start).length_squared() <= reach * reach
+                if (reach_point - eye).length_squared() <= reach * reach
                     && !(distance == 0.
                         && cross(id)
                         && direction.dot(cell.as_vec3() + Vec3::splat(0.5) - start) < 0.)

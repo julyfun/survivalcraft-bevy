@@ -71,7 +71,7 @@ try:
    d=[f32(f32(x)-f32(y)) for x,y in zip(previous['you']['position'],sound['position'])]
    distance=f32(math.sqrt(f32(f32(f32(d[0]*d[0])+f32(d[1]*d[1]))+f32(d[2]*d[2]))))
    minimum=sound['minimum'];volume=f32(minimum/f32(minimum+max(f32(2*f32(distance-minimum)),0))) if distance>minimum else 1
-   if f32(sound['volume'])==volume and sound['at']==current['game_time']+min(f32(distance/120),3):return current['game_time']
+   if f32(sound['volume'])==volume and sound['at']==current['game_time']:return current['game_time']
   raise AssertionError(('No matching source listener frame',sound))
  for s,t in shared_voices:
   assert {k:v for k,v in s.items() if k not in ('volume','at')}=={k:v for k,v in t.items() if k not in ('volume','at')}
@@ -105,7 +105,7 @@ try:
  except (ConnectionResetError,ConnectionAbortedError):rejected=True
  finally:rogue.close()
  assert rejected
- report=dict(protocol=VERSION,real_production_server_processes=2,independent_tcp_clients=2,initialization_before_runtime=True,post_transfer_state_injection=False,only_ordinary_input_and_save=True,one_actual_bare_hand_hit_causes_flight=True,peak_speed=peak,displacement=displacement,matching_creature_snapshot_ticks=len(common),both_peers_receive_source_cow_voice=True,per_listener_volume_and_delay_verified=True,unattacked_horse_uninjured=True,players_uninjured=True,fear_rng_saved_and_restored=True,credential_rejoin_does_not_revive_removed_attacker_body=True,attacker_state_and_forget_timer_reset_like_source=True,paused_reload_does_not_advance_world=True,forged_attacker_and_fear_disconnected=True,complete_chase_attack_or_noise_behavior_set=False)
+ report=dict(protocol=VERSION,real_production_server_processes=2,independent_tcp_clients=2,initialization_before_runtime=True,post_transfer_state_injection=False,only_ordinary_input_and_save=True,one_actual_bare_hand_hit_causes_flight=True,peak_speed=peak,displacement=displacement,matching_creature_snapshot_ticks=len(common),both_peers_receive_source_cow_voice=True,per_listener_volume_and_source_immediate_voice_verified=True,unattacked_horse_uninjured=True,players_uninjured=True,fear_rng_saved_and_restored=True,credential_rejoin_does_not_revive_removed_attacker_body=True,attacker_state_and_forget_timer_reset_like_source=True,paused_reload_does_not_advance_world=True,forged_attacker_and_fear_disconnected=True,complete_chase_attack_or_noise_behavior_set=False)
  Path('validation/fear-server-probe.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report,indent=2))
 finally:
  for peer in peers:

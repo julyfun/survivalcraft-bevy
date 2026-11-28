@@ -5,6 +5,7 @@ use bevy::prelude::*;
 pub struct Grazer {
     id: u64,
     height: f32,
+    template: String,
     alive: bool,
     pose: crate::quadruped::View,
     materials: Vec<OwnedMaterial>,
@@ -86,6 +87,7 @@ pub fn update(
             let blend = (time.delta_secs() * 15.).min(1.);
             t.translation = t.translation.lerp(Vec3::from_array(v.position), blend);
             t.rotation = t.rotation.slerp(Quat::from_rotation_y(v.yaw), blend);
+            animal.template = v.model.clone();
             animal.alive = v.health > 0.;
             animal.pose = v.pose.clone().unwrap_or(crate::quadruped::View {
                 opacity: 1.,
@@ -103,11 +105,18 @@ pub fn update(
             continue;
         }
         commands.spawn((
-            WorldAssetRoot(assets.load(format!("imported/Models/{}.glb#Scene0", v.model))),
+            WorldAssetRoot(assets.load(format!(
+                    "imported/Models/{}.glb#Scene0",
+                    crate::quadruped::data()
+                        .profiles
+                        .get(&v.model)
+                        .map_or(v.model.as_str(), |p| p.model.as_str())
+                ))),
             Transform::from_translation(Vec3::from_array(v.position))
                 .with_rotation(Quat::from_rotation_y(v.yaw)),
             Grazer {
                 id: v.id,
+                template: v.model.clone(),
                 height: catalog.bodies.get(&v.model).map_or(1., |p| p.size[1]),
                 alive: v.health > 0.,
                 pose: v.pose.clone().unwrap_or(crate::quadruped::View {
@@ -166,6 +175,12 @@ pub fn update(
             let Some(mut material) = materials.assets.get_mut(&owned.handle) else {
                 continue;
             };
+            if let Some(p) = crate::creature_chase::profiles().get(&animal.template)
+                && !p.texture.is_empty()
+            {
+                material.base.base_color_texture =
+                    Some(assets.load(format!("imported/{}.png", p.texture)));
+            }
             let tint = owned.color.to_linear();
             let injury = animal.pose.injury;
             let opacity = animal.pose.opacity;

@@ -1,0 +1,397 @@
+//! Shared-Core creature frames and ordered brain/attack integration.
+use crate::{
+    authority::{Actor, Core, Creature},
+    creature_chase::{self, Body},
+    creature_motion::Rotation,
+    locomotion::BodyId,
+};
+use bevy::math::Vec3;
+fn hash(id: BodyId) -> i32 {
+    let encoded = match id {
+        BodyId::Player(id) => id << 1,
+        BodyId::Creature(id) => (id << 1) | 1,
+    };
+    (crate::noise::hash(encoded as u32 ^ 0x48415348) & 0x7fff_ffff) as i32
+}
+impl Core {
+    pub(crate) fn actor_chase_frame(&self, a: &Actor) -> Option<Body> {
+        let body = a.body.as_ref()?;
+        let (min, max) = body.bounds();
+        let id = BodyId::Player(a.view.id);
+        Some(Body {
+            id,
+            position: Vec3::from_array(body.position),
+            velocity: Vec3::from_array(body.velocity),
+            min,
+            max,
+            eye: body.eye_with_yaw(a.view.yaw),
+            rotation: Rotation::yaw(a.view.yaw),
+            category: crate::combat::data().profiles["Player"].category,
+            player: true,
+            added: self.connected.contains(&a.view.id),
+            health: a.view.health,
+            immersion: body.immersion_depth,
+            parent: None,
+            standing: body.standing_body,
+            hash: hash(id),
+        })
+    }
+    pub(crate) fn creature_chase_frame(&self, a: &Creature) -> Option<Body> {
+        let body = a.body.as_ref()?;
+        let (min, max) = body.bounds();
+        let id = BodyId::Creature(a.view.id);
+        let position = Vec3::from_array(body.position);
+        let rotation = a
+            .navigation
+            .as_ref()
+            .map_or_else(|| Rotation::yaw(a.view.yaw), |n| n.rotation);
+        let axes = rotation.axes();
+        let eye = position
+            + axes[1] * 0.95 * body.profile.size[1]
+            + rotation.forward() * 0.45 * body.profile.size[2];
+        Some(Body {
+            id,
+            position,
+            velocity: Vec3::from_array(body.velocity),
+            min,
+            max,
+            eye,
+            rotation,
+            category: crate::combat::data()
+                .profiles
+                .get(&a.view.model)
+                .map_or(2, |p| p.category),
+            player: false,
+            added: true,
+            health: a.view.health,
+            immersion: body.immersion_depth,
+            parent: None,
+            standing: body.standing_body,
+            hash: hash(id),
+        })
+    }
+    pub(crate) fn chase_frame(&self, id: BodyId) -> Option<Body> {
+        match id {
+            BodyId::Player(id) => self.actor_chase_frame(self.players.get(&id)?),
+            BodyId::Creature(id) => {
+                self.creature_chase_frame(self.creatures.iter().find(|a| a.view.id == id)?)
+            }
+        }
+    }
+    pub(crate) fn creature_attack_voice(&mut self, id: u64) {
+        self.creature_voice(id, crate::creature_reactions::VoiceCall::Attack);
+    }
+}
+pub(crate) fn template(name: &str) -> &str {
+    // Legacy residents used the baked model's default skin as their identity.
+    // Convert those explicit aliases only when simulation resumes.
+    match name {
+        "Cow" => "Cow_Brown",
+        "Bull" => "Bull_Brown",
+        "Horse" => "Horse_Bay",
+        "Wolf" => "Wolf_Gray",
+        _ => name,
+    }
+}
+pub(crate) fn chase_profile(name: &str) -> Option<&'static creature_chase::Profile> {
+    creature_chase::profiles().get(name).filter(|p| p.chase)
+}
+
+impl Core {
+    pub(crate) fn update_creature_brains(&mut self) {
+        use crate::{
+            creature_behavior as behavior, creature_fear as fear,
+            creature_reactions::{VoiceCall, select_voice},
+            protocol::DT,
+        };
+        if let Some((id, result)) = self.paths.poll(&self.world, self.calendar.game_time)
+            && let Some(b) = self
+                .creatures
+                .iter_mut()
+                .find(|a| a.view.id == id)
+                .and_then(|a| a.navigation.as_mut())
+                .and_then(|n| n.behavior.as_mut())
+        {
+            b.path.result = result;
+        }
+        // Freeze Default-phase geometry once. Nearby lookups preserve body-area
+        // registration order; damage updates health for subsequent brains.
+        let mut frames: std::collections::BTreeMap<_, _> = self
+            .players
+            .values()
+            .filter_map(|a| self.actor_chase_frame(a))
+            .chain(
+                self.creatures
+                    .iter()
+                    .filter_map(|a| self.creature_chase_frame(a)),
+            )
+            .filter(|b| b.added)
+            .map(|b| (b.id, b))
+            .collect();
+        let herds: std::collections::BTreeMap<_, _> = self
+            .creatures
+            .iter()
+            .filter_map(|a| {
+                fear::data()
+                    .profiles
+                    .get(&a.view.model)
+                    .map(|p| (BodyId::Creature(a.view.id), p.herd.as_str()))
+            })
+            .collect();
+        for index in 0..self.creatures.len() {
+            let id = self.creatures[index].view.id;
+            let name = self.creatures[index].view.model.clone();
+            let Some(profile) = crate::navigation::data().profiles.get(&name) else {
+                continue;
+            };
+            let seed = self.config.seed ^ id as u32;
+            let a = &mut self.creatures[index];
+            let state = a.navigation.get_or_insert_with(|| {
+                crate::creature_navigation::State::new(
+                    seed ^ 0x50494c54,
+                    seed ^ 0x4c4f434f,
+                    a.view.yaw,
+                )
+            });
+            state.initialize(profile);
+            a.body.as_mut().unwrap().profile.walk = state.motion.speeds[0];
+            let me = self.creature_chase_frame(&self.creatures[index]).unwrap();
+            let radius =
+                chase_profile(&name).map_or(16., |p| p.day_range.max(p.night_range).max(30.));
+            let mut bodies: Vec<_> = self
+                .body_space
+                .around(me.position, radius)
+                .into_iter()
+                .filter_map(|id| frames.get(&id).cloned())
+                .collect();
+            // An out-of-area target is still an existing entity, not removed.
+            if let Some(target) = self.creatures[index]
+                .navigation
+                .as_ref()
+                .and_then(|n| n.chase.as_ref())
+                .and_then(|c| c.target)
+                .and_then(|id| frames.get(&id))
+                && !bodies.iter().any(|b| b.id == target.id)
+            {
+                bodies.push(target.clone());
+            }
+            let a = &mut self.creatures[index];
+            let standing = a.body.as_ref().unwrap().standing.is_some();
+            let immersion = a.body.as_ref().unwrap().immersion_factor;
+            let size = Vec3::from_array(a.body.as_ref().unwrap().profile.size);
+            let mass = a.body.as_ref().unwrap().profile.mass;
+            let change = a.life.as_ref().map_or(0., |l| l.change);
+            let hit = a.model_state.as_ref().is_some_and(|m| m.hit);
+            let mut n = a.navigation.take().unwrap();
+            n.attack_order = false;
+            n.look_at = None;
+            if !behavior::data()
+                .profiles
+                .get(&name)
+                .is_some_and(|p| p.walk && p.look)
+            {
+                n.pilot.stop(me.position);
+                self.creatures[index].navigation = Some(n);
+                continue;
+            }
+            let mut b = n.behavior.take().unwrap_or_else(|| {
+                behavior::State::new([
+                    seed ^ 0x57414c4b,
+                    seed ^ 0x4c4f4f4b,
+                    seed ^ 0x50415448,
+                    seed ^ 0x4c4f4f50,
+                ])
+            });
+            b.initialize(&mut n.pilot, me.position);
+            let fp = fear::data().profiles.get(&name).filter(|p| p.run);
+            if fp.is_some() && n.fear.is_none() {
+                n.fear = Some(fear::State::new(seed ^ 0x46454152));
+            }
+            let cp = chase_profile(&name);
+            if cp.is_some() && n.chase.is_none() {
+                n.chase = Some(creature_chase::State::new(seed ^ 0x43484153));
+            }
+            let fi = n.fear.as_ref().map_or(0., |f| f.importance);
+            let ci = n.chase.as_ref().map_or(0., |c| c.importance);
+            // Stable selector order: Walk, Look, RunAway, Chase. Strictly higher
+            // importance wins. Original hash-code ties are process dependent.
+            let alive = me.health > 0.;
+            let pair = b.walk.importance.max(b.look.importance);
+            let fear_active = alive && fi > 0. && fi > pair && fi >= ci;
+            let chase_active = alive && ci > 0. && ci > pair && ci > fi;
+            let idle = b.update_pair(
+                &self.world,
+                &mut n.pilot,
+                &behavior::Context {
+                    position: me.position,
+                    standing,
+                    immersion,
+                    health: me.health,
+                    embedded: false,
+                    time: self.calendar.game_time,
+                    dt: DT,
+                },
+                fi.max(ci),
+            );
+            for _ in 0..idle {
+                let tone = select_voice(
+                    &mut n.voice,
+                    seed ^ 0x564f4943,
+                    &name,
+                    VoiceCall::Idle,
+                    self.calendar.game_time,
+                );
+                self.emit_creature_tone(tone, me.position);
+            }
+            b.path.update_with_search(
+                &mut b.path_random,
+                &mut n.pilot,
+                &crate::creature_path::Context {
+                    time: self.calendar.game_time,
+                    position: me.position,
+                    walk: n.motion.speeds[0],
+                    size,
+                    auto_interact: cp.map_or(0., |p| p.auto_interact),
+                },
+                |request, result| self.paths.queue(id, request, result),
+            );
+            if let (Some(f), Some(p)) = (n.fear.as_mut(), fp) {
+                f.active = fear_active;
+                let attacker = f
+                    .attacker
+                    .and_then(|id| frames.get(&id))
+                    .map(|b| fear::Attacker {
+                        position: b.position,
+                        health: b.health,
+                        added: b.added,
+                    });
+                let mut sum = Vec3::ZERO;
+                let mut count = 0;
+                if !p.herd.is_empty() {
+                    for id in self.body_space.around(me.position, p.herd_range) {
+                        if let Some(other) = frames.get(&id)
+                            && other.health > 0.
+                            && herds.get(&id).is_some_and(|h| *h == p.herd)
+                        {
+                            let delta = me.position - other.position;
+                            if crate::navigation::dot(delta, delta) < p.herd_range * p.herd_range {
+                                sum += other.position;
+                                count += 1;
+                            }
+                        }
+                    }
+                }
+
+                if f.update(
+                    &self.world,
+                    &mut b.path,
+                    &fear::Context {
+                        position: me.position,
+                        health: me.health,
+                        change,
+                        dt: DT,
+                        attacker,
+                        herd: (count > 0).then(|| sum / count as f32),
+                    },
+                ) {
+                    let tone = select_voice(
+                        &mut n.voice,
+                        seed ^ 0x564f4943,
+                        &name,
+                        VoiceCall::Pain,
+                        self.calendar.game_time,
+                    );
+                    self.emit_creature_tone(tone, me.position);
+                    self.make_noise(Some(me.id), me.position, 0.25, 6.);
+                }
+            }
+            let mut voices = Vec::new();
+            if let (Some(chase), Some(p)) = (n.chase.as_mut(), cp) {
+                chase.active = chase_active;
+                let context = creature_chase::Context {
+                    me: &me,
+                    bodies: &bodies,
+                    time: self.calendar.game_time,
+                    dt: DT,
+                    light: self.calendar.view(self.elapsed).sky,
+                    mode: if self.config.survival { 2 } else { 0 },
+                    fixed: true,
+                    hit_moment: hit,
+                    feed_available: false,
+                    reach: if self.config.survival { 5. } else { 7.5 },
+                };
+                let mut actions = chase.begin_update(&context, &self.world);
+                if let Some((target, point, direction)) = actions.hit {
+                    let miner = n
+                        .combat
+                        .get_or_insert_with(|| crate::combat::Miner::new(seed ^ 0x4d494e52));
+                    let health = self.npc_melee(
+                        &crate::npc_combat::Source {
+                            body: &me,
+                            mass,
+                            template: &name,
+                        },
+                        miner,
+                        target,
+                        point,
+                        direction,
+                    );
+                    chase.complete_hit(target, health);
+                    if let Some(body) = frames.get_mut(&target) {
+                        body.health = health;
+                    }
+                }
+                chase.finish_update(p, &context, &mut b.path, &mut n.pilot, &mut actions);
+                n.attack_order = actions.attack;
+                n.look_at = actions.look;
+                voices = actions.voices;
+            }
+            n.behavior = Some(b);
+            self.creatures[index].navigation = Some(n);
+            for voice in voices {
+                match voice {
+                    creature_chase::Voice::Idle => self.creature_idle(id),
+                    creature_chase::Voice::Attack => self.creature_attack_voice(id),
+                }
+            }
+        }
+    }
+    pub(crate) fn update_creature_contacts(&mut self) {
+        // Original Body collision invokes both components on every contact.
+        let contacts = self.body_contacts.clone();
+        for (one, two) in contacts {
+            for (me, target) in [(one, two), (two, one)] {
+                let BodyId::Creature(id) = me else { continue };
+                let Some(me) = self.chase_frame(me) else {
+                    continue;
+                };
+                let Some(target) = self.chase_frame(target) else {
+                    continue;
+                };
+                let a = self.creatures.iter_mut().find(|a| a.view.id == id).unwrap();
+                let Some(p) = chase_profile(&a.view.model) else {
+                    continue;
+                };
+                let Some(n) = a.navigation.as_mut() else {
+                    continue;
+                };
+                let Some(chase) = n.chase.as_mut() else {
+                    continue;
+                };
+                let c = creature_chase::Context {
+                    me: &me,
+                    bodies: &[],
+                    time: self.calendar.game_time,
+                    dt: crate::protocol::DT,
+                    light: self.calendar.view(self.elapsed).sky,
+                    mode: if self.config.survival { 2 } else { 0 },
+                    fixed: true,
+                    hit_moment: false,
+                    feed_available: false,
+                    reach: if self.config.survival { 5. } else { 7.5 },
+                };
+                n.collision_jump = n.collision_jump.max(chase.collided(p, &c, &target));
+            }
+        }
+    }
+}

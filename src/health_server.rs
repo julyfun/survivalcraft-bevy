@@ -178,6 +178,9 @@ impl Core {
             self.creature_pain(id);
         }
         self.update_loot();
+        for &id in &remove {
+            self.remove_creature_attacker(BodyId::Creature(id));
+        }
         self.creatures.retain(|a| !remove.contains(&a.view.id));
         for id in remove {
             self.body_space.remove(BodyId::Creature(id));

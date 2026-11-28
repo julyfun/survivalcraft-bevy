@@ -1,0 +1,7 @@
+# Original terrain A-star and Pathfinding states
+
+`pwsh -NoProfile -File tools/export_pathfinding_reference.ps1` runs the actual SubsystemPathfinding World, Storage, AStar and smoothing functions against an empty declared terrain with a y=64 stone floor. Eighty routes cover 10 layouts (flat/wall/step/cactus/gap/slab/door/open-door/trapdoor/fence-gate), two body sizes and budgets 0/1/10/500. Actual source block models initialize door, gate and trapdoor collision boxes. The inherited 1,024-entry property export is src/data/pathfinding24.json.
+
+`pwsh -NoProfile -File tools/export_path_states_reference.ps1` executes actual ComponentPathfinding state delegates, six traces / 2,160 frames, covering all six states, queue capacity 10 and actual completed A-star requests. Pilot-stuck and stop events are declared probe inputs. The worker is explicitly polled every 0.25 simulation seconds before the state update; production makes this same deterministic server adaptation from the original wall-clock worker spacing. It is not a claim that asynchronous completion timing equals the original process.
+
+reference.json(.gz) and states.json(.gz) preserve raw output with SHA256 manifests. `cargo dev -- --verify-pathfinding` checks both. Source captures retain heap tie ordering, fallback-node behavior, inclusive box intersection and waypoint pop/smoothing order. Independent repeat results and REA anchors are under validation/chase-*.

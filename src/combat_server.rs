@@ -18,9 +18,10 @@ impl Core {
             {
                 self.events.push((
                     id,
-                    ServerMessage::MaterialSound(
-                        sound.for_listeners(std::iter::once(Vec3::from_array(a.view.position))),
-                    ),
+                    ServerMessage::MaterialSound(sound.for_listeners_with_delay(
+                        std::iter::once(Vec3::from_array(a.view.position)),
+                        false,
+                    )),
                 ));
             }
         }
@@ -190,21 +191,23 @@ impl Core {
                 },
             );
             debug_assert!(!result.killed || result.attacked);
-            if result.attacked
-                && let BodyId::Creature(id) = target_id
-            {
-                self.creature_attacked(
-                    id,
-                    BodyId::Player(a.view.id),
-                    Vec3::from_array(a.body.as_ref().unwrap().position),
-                );
-            }
             self.injure_body(
                 target_id,
                 power / resilience,
                 false,
                 target.cause.as_deref().unwrap_or(""),
             );
+            if result.attacked
+                && let BodyId::Creature(id) = target_id
+            {
+                let frame = self.actor_chase_frame(a);
+                self.creature_attacked_by(
+                    id,
+                    BodyId::Player(a.view.id),
+                    Vec3::from_array(a.body.as_ref().unwrap().position),
+                    frame.as_ref(),
+                );
+            }
             let body = match target_id {
                 BodyId::Player(id) => self.players.get_mut(&id).unwrap().body.as_mut().unwrap(),
                 BodyId::Creature(id) => self
@@ -245,27 +248,8 @@ impl Core {
             }
             if result.killed {
                 a.combat.as_mut().unwrap().kills += 1;
-                if let BodyId::Creature(id) = target_id {
-                    let attacker = a.body.as_ref().unwrap();
-                    let (min, max) = attacker.bounds();
-                    let center = (min + max) / 2.;
-                    let c = self.creatures.iter_mut().find(|c| c.view.id == id).unwrap();
-                    if let Some(model) = c.model_state.as_mut()
-                        && model.view.death == 0.
-                    {
-                        let (min, max) = c.body.as_ref().unwrap().bounds();
-                        let offset = center - (min + max) / 2.;
-                        let right = c.navigation.as_ref().map_or_else(
-                            || crate::creature_motion::Rotation::yaw(c.view.yaw).right(),
-                            |n| n.rotation.right(),
-                        );
-                        model.view.death_side = if crate::navigation::dot(right, offset) > 0. {
-                            1.
-                        } else {
-                            -1.
-                        };
-                    }
-                }
+                let (min, max) = a.body.as_ref().unwrap().bounds();
+                self.set_death_side(target_id, (min + max) / 2.);
                 let encoded = match target_id {
                     BodyId::Player(id) => id << 1,
                     BodyId::Creature(id) => (id << 1) | 1,

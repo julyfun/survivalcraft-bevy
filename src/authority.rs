@@ -157,6 +157,7 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub(crate) paths: crate::pathfinding::Scheduler,
     pub combat: Option<crate::combat::Shared>,
     pub lightning: crate::lightning::State,
     pub weather: crate::weather::State,
@@ -215,6 +216,7 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            paths: Default::default(),
             combat: None,
             lightning: crate::lightning::State::new(config.seed ^ 0x4c4954),
             calendar: crate::calendar::State::default(),
@@ -1216,6 +1218,15 @@ impl Core {
         }
         let ids: Vec<_> = self.connected.iter().copied().collect();
         let mut controls = BTreeMap::new();
+        // Default-order brains run before every Locomotion (1) and Body (2).
+        // Prepare identity/geometry without advancing any locomotion first.
+        for &id in &ids {
+            let a = self.players.get_mut(&id).unwrap();
+            a.body
+                .get_or_insert_with(|| Body::from_eye(Vec3::from_array(a.view.position)));
+        }
+        self.prepare_creature_bodies();
+        self.update_creature_brains();
         // Original phase order: all locomotion (1), then all body integration (2).
         for &id in &ids {
             let mut a = self.players.remove(&id).unwrap();
@@ -1251,6 +1262,7 @@ impl Core {
             self.players.insert(id, a);
         }
         self.move_creatures(&creature_controls);
+        self.update_creature_contacts();
         // Original CreatureModels (10) follows every Body (2), including collision
         // responses that later bodies apply to earlier players.
         for &id in &ids {
@@ -2088,12 +2100,16 @@ impl Core {
             });
         }
     }
-    fn prepare_creatures(&mut self) -> Vec<Control> {
-        use crate::navigation::{BodyInfo, Context, JumpContext, Orders};
+    pub(crate) fn prepare_creature_bodies(&mut self) {
         self.creatures.sort_by_key(|a| a.view.id);
         // All bodies exist before Pilot queries. Locomotion changes velocities,
         // not positions; real Body integration still follows for every entity.
         for a in &mut self.creatures {
+            let name = crate::chase_server::template(&a.view.model);
+            if name != a.view.model {
+                a.view.model = name.to_owned();
+                self.save_requested = true;
+            }
             let mut body = a.body.take().unwrap_or_else(|| Body {
                 position: a.view.position,
                 ..Default::default()
@@ -2120,6 +2136,9 @@ impl Core {
                     .update(BodyId::Player(id), Vec3::from_array(b.position));
             }
         }
+    }
+    fn prepare_creatures(&mut self) -> Vec<Control> {
+        use crate::navigation::{BodyInfo, Context, JumpContext, Orders};
         let bodies: Vec<_> = self
             .body_space
             .all_ids()
@@ -2137,39 +2156,8 @@ impl Core {
                 })
             })
             .collect();
-        let reaction_bodies: BTreeMap<_, _> = bodies
-            .iter()
-            .map(|b| {
-                let health = match b.id {
-                    BodyId::Player(id) => self.players[&id].view.health,
-                    BodyId::Creature(id) => {
-                        self.creatures
-                            .iter()
-                            .find(|c| c.view.id == id)
-                            .unwrap()
-                            .view
-                            .health
-                    }
-                };
-                (b.id, (b.position, health))
-            })
-            .collect();
-        let mut herds: BTreeMap<&str, Vec<Vec3>> = BTreeMap::new();
-        for a in &self.creatures {
-            if a.view.health > 0.
-                && let Some(p) = crate::creature_fear::data().profiles.get(&a.view.model)
-                && !p.herd.is_empty()
-            {
-                herds
-                    .entry(&p.herd)
-                    .or_default()
-                    .push(Vec3::from_array(a.body.as_ref().unwrap().position));
-            }
-        }
         let mut controls = Vec::new();
         let mut sounds = Vec::new();
-        let mut voices = Vec::new();
-        let mut pains = Vec::new();
         for a in &mut self.creatures {
             let body = a.body.as_mut().unwrap();
             let position = Vec3::from_array(body.position);
@@ -2191,90 +2179,6 @@ impl Core {
                 });
                 state.initialize(profile);
                 body.profile.walk = state.motion.speeds[0];
-                if crate::creature_behavior::data()
-                    .profiles
-                    .get(&a.view.model)
-                    .is_some_and(|p| p.walk && p.look)
-                {
-                    let behavior = state.behavior.get_or_insert_with(|| {
-                        crate::creature_behavior::State::new([
-                            seed ^ 0x57414c4b,
-                            seed ^ 0x4c4f4f4b,
-                            seed ^ 0x50415448,
-                            seed ^ 0x4c4f4f50,
-                        ])
-                    });
-                    behavior.initialize(&mut state.pilot, position);
-                    let fear_profile = crate::creature_fear::data().profiles.get(&a.view.model);
-                    let fear = fear_profile.filter(|p| p.run).map(|_| {
-                        state.fear.get_or_insert_with(|| {
-                            crate::creature_fear::State::new(seed ^ 0x46454152)
-                        })
-                    });
-                    let importance = fear.as_ref().map_or(0., |f| f.importance);
-                    let fear_active = a.view.health > 0.
-                        && importance > 0.
-                        && importance > behavior.walk.importance
-                        && importance > behavior.look.importance;
-                    let idle = behavior.update_with_other(
-                        &self.world,
-                        &mut state.pilot,
-                        &crate::creature_behavior::Context {
-                            position,
-                            standing: body.standing.is_some(),
-                            immersion: body.immersion_factor,
-                            health: a.view.health,
-                            embedded: false,
-                            time: self.calendar.game_time,
-                            dt: DT,
-                        },
-                        importance,
-                    );
-                    if let Some(fear) = fear {
-                        fear.active = fear_active;
-                        let attacker = fear.attacker.and_then(|id| reaction_bodies.get(&id)).map(
-                            |&(position, health)| crate::creature_fear::Attacker {
-                                position,
-                                health,
-                                added: true,
-                            },
-                        );
-                        let p = fear_profile.unwrap();
-                        let herd = herds.get(p.herd.as_str()).and_then(|members| {
-                            let mut sum = Vec3::ZERO;
-                            let mut count = 0;
-                            for &member in members {
-                                if crate::navigation::dot(position - member, position - member)
-                                    < p.herd_range * p.herd_range
-                                {
-                                    sum += member;
-                                    count += 1;
-                                }
-                            }
-                            (count > 0).then(|| sum / count as f32)
-                        });
-                        if fear.update(
-                            &self.world,
-                            &mut behavior.path,
-                            &crate::creature_fear::Context {
-                                position,
-                                health: a.view.health,
-                                change: a.life.as_ref().map_or(0., |l| l.change),
-                                dt: DT,
-                                attacker,
-                                herd,
-                            },
-                        ) {
-                            pains.push((a.view.id, position));
-                        }
-                    }
-                    if idle > 0 {
-                        voices.push((a.view.id, idle));
-                    }
-                } else {
-                    // No invented high-level behavior for unsupported templates.
-                    state.pilot.stop(position);
-                }
                 let context = Context {
                     time: self.calendar.game_time,
                     me: BodyInfo {
@@ -2299,6 +2203,8 @@ impl Core {
                     &mut body.motion.smooth_rise,
                     &Orders::default(),
                 );
+                orders.jump = orders.jump.max(state.collision_jump);
+                state.collision_jump = 0.;
                 orders.jump = state.auto.update(
                     &self.world,
                     &JumpContext {
@@ -2338,15 +2244,6 @@ impl Core {
                 sounds.push((a.view.id, footfall.loudness));
             }
             controls.push(control);
-        }
-        for (id, calls) in voices {
-            for _ in 0..calls {
-                self.creature_idle(id);
-            }
-        }
-        for (id, position) in pains {
-            self.creature_pain(id);
-            self.make_noise(Some(BodyId::Creature(id)), position, 0.25, 6.);
         }
         for (id, loudness) in sounds {
             self.creature_footfall(id, loudness);

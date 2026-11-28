@@ -4,77 +4,139 @@ use crate::{
     locomotion::BodyId, material_audio, protocol::ServerMessage,
 };
 use bevy::math::Vec3;
+#[derive(Clone, Copy)]
+pub(crate) enum VoiceCall {
+    Idle,
+    Pain,
+    Attack,
+}
+pub(crate) fn select_voice(
+    voice: &mut Option<Voice>,
+    seed: u32,
+    template: &str,
+    call: VoiceCall,
+    time: f64,
+) -> Option<(&'static str, f32, f32)> {
+    let voice = voice.get_or_insert_with(|| Voice::new(seed));
+    match call {
+        VoiceCall::Idle => voice.idle(
+            crate::creature_behavior::data().profiles.get(template)?,
+            false,
+            time,
+        ),
+        VoiceCall::Pain | VoiceCall::Attack => {
+            let p = creature_fear::data().profiles.get(template)?;
+            let (directory, minimum) = if matches!(call, VoiceCall::Pain) {
+                (p.pain.as_str(), p.pain_minimum)
+            } else {
+                (p.attack.as_str(), p.attack_minimum)
+            };
+            voice.call(directory, minimum, time)
+        }
+    }
+}
 impl Core {
-    pub(crate) fn creature_attacked(&mut self, id: u64, attacker: BodyId, position: Vec3) {
-        let Some(a) = self.creatures.iter_mut().find(|a| a.view.id == id) else {
+    pub(crate) fn emit_creature_tone(
+        &mut self,
+        tone: Option<(&'static str, f32, f32)>,
+        position: Vec3,
+    ) {
+        let Some((directory, pitch, minimum)) = tone else {
             return;
         };
-        if !creature_fear::data()
-            .profiles
-            .get(&a.view.model)
-            .is_some_and(|p| p.run)
-        {
-            return;
-        }
-        let seed = self.config.seed ^ id as u32;
-        let navigation = a.navigation.get_or_insert_with(|| {
-            creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, a.view.yaw)
-        });
-        navigation
-            .fear
-            .get_or_insert_with(|| creature_fear::State::new(seed ^ 0x46454152))
-            .attacked(attacker, position);
-    }
-    pub(crate) fn remove_creature_attacker(&mut self, id: BodyId) {
-        for c in &mut self.creatures {
-            if let Some(fear) = c.navigation.as_mut().and_then(|n| n.fear.as_mut()) {
-                fear.entity_removed(id);
-            }
-        }
-    }
-    pub(crate) fn creature_pain(&mut self, id: u64) {
-        let Some(a) = self.creatures.iter_mut().find(|a| a.view.id == id) else {
-            return;
-        };
-        let Some(profile) = creature_fear::data().profiles.get(&a.view.model) else {
-            return;
-        };
-        let seed = self.config.seed ^ id as u32;
-        let navigation = a.navigation.get_or_insert_with(|| {
-            creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, a.view.yaw)
-        });
-        let voice = navigation
-            .voice
-            .get_or_insert_with(|| Voice::new(seed ^ 0x564f4943));
-        let Some((directory, pitch, minimum)) =
-            voice.call(&profile.pain, profile.pain_minimum, self.calendar.game_time)
+        let Some(paths) = creature_fear::data()
+            .directories
+            .get(directory)
+            .or_else(|| crate::creature_behavior::data().directories.get(directory))
         else {
             return;
         };
-        let position = Vec3::from_array(a.view.position);
         let audio = self.blast.material_audio.get_or_insert_with(|| {
             material_audio::State::new(self.config.seed ^ 0x534d5049, self.config.seed ^ 0x534d434c)
         });
-        if let Some(sound) = audio.select_paths(
-            &creature_fear::data().directories[directory],
-            1.,
-            pitch,
-            position,
-            minimum,
-            self.calendar.game_time,
-        ) {
+        if let Some(sound) =
+            audio.select_paths(paths, 1., pitch, position, minimum, self.calendar.game_time)
+        {
             self.save_requested = true;
             for &id in &self.connected {
                 if let Some(player) = self.players.get(&id) {
                     self.events.push((
                         id,
-                        ServerMessage::MaterialSound(sound.for_listeners(std::iter::once(
-                            Vec3::from_array(player.view.position),
-                        ))),
+                        ServerMessage::MaterialSound(sound.for_listeners_with_delay(
+                            std::iter::once(Vec3::from_array(player.view.position)),
+                            false,
+                        )),
                     ));
                 }
             }
         }
+    }
+    pub(crate) fn creature_voice(&mut self, id: u64, call: VoiceCall) {
+        let Some(a) = self.creatures.iter_mut().find(|a| a.view.id == id) else {
+            return;
+        };
+        let seed = self.config.seed ^ id as u32;
+        let n = a.navigation.get_or_insert_with(|| {
+            creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, a.view.yaw)
+        });
+        let tone = select_voice(
+            &mut n.voice,
+            seed ^ 0x564f4943,
+            &a.view.model,
+            call,
+            self.calendar.game_time,
+        );
+        let position = Vec3::from_array(a.view.position);
+        self.emit_creature_tone(tone, position);
+    }
+    pub(crate) fn creature_attacked_by(
+        &mut self,
+        id: u64,
+        attacker: BodyId,
+        position: Vec3,
+        frame: Option<&crate::creature_chase::Body>,
+    ) {
+        let Some(a) = self.creatures.iter_mut().find(|a| a.view.id == id) else {
+            return;
+        };
+        let run = creature_fear::data()
+            .profiles
+            .get(&a.view.model)
+            .is_some_and(|p| p.run);
+        let chase = crate::chase_server::chase_profile(&a.view.model);
+        if !run && chase.is_none() {
+            return;
+        }
+        let seed = self.config.seed ^ id as u32;
+        let navigation = a.navigation.get_or_insert_with(|| {
+            creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, a.view.yaw)
+        });
+        if run {
+            navigation
+                .fear
+                .get_or_insert_with(|| creature_fear::State::new(seed ^ 0x46454152))
+                .attacked(attacker, position);
+        }
+        if let (Some(profile), Some(frame)) = (chase, frame) {
+            navigation
+                .chase
+                .get_or_insert_with(|| crate::creature_chase::State::new(seed ^ 0x43484153))
+                .attacked(profile, frame);
+        }
+    }
+    pub(crate) fn remove_creature_attacker(&mut self, id: BodyId) {
+        let last = self.chase_frame(id);
+        for c in &mut self.creatures {
+            if let Some(fear) = c.navigation.as_mut().and_then(|n| n.fear.as_mut()) {
+                fear.entity_removed(id);
+            }
+            if let Some(chase) = c.navigation.as_mut().and_then(|n| n.chase.as_mut()) {
+                chase.entity_removed(id, last.as_ref());
+            }
+        }
+    }
+    pub(crate) fn creature_pain(&mut self, id: u64) {
+        self.creature_voice(id, VoiceCall::Pain);
     }
     pub(crate) fn make_noise(
         &mut self,

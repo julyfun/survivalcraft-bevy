@@ -28,6 +28,8 @@ mod campfire_parity;
 mod campfire_particles;
 mod campfire_view;
 mod catalog;
+mod chase_server;
+mod chase_ui;
 mod client;
 mod clothing;
 mod clothing_parity;
@@ -48,11 +50,15 @@ mod creative_parity;
 mod creative_ui;
 mod creature_behavior;
 mod creature_behavior_parity;
+mod creature_chase;
+mod creature_chase_parity;
 mod creature_fear;
 mod creature_fear_parity;
 mod creature_motion;
 mod creature_motion_parity;
 mod creature_navigation;
+mod creature_path;
+mod creature_path_parity;
 mod creature_reactions;
 mod death_ui;
 mod decoration;
@@ -133,11 +139,14 @@ mod navigation;
 mod navigation_parity;
 mod navigation_ui;
 mod noise;
+mod npc_combat;
 mod on_fire;
 mod on_fire_parity;
 mod on_fire_particles;
 mod on_fire_view;
 mod parity;
+mod pathfinding;
+mod pathfinding_parity;
 mod pickable_parity;
 mod pickables;
 mod player;
@@ -320,6 +329,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_ladders = false;
     let mut levels_course = false;
     let mut capture_levels = false;
+    let mut chase_course = false;
+    let mut capture_chase = false;
     let mut fear_course = false;
     let mut capture_fear = false;
     let mut combat_course = false;
@@ -523,6 +534,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
+            "--verify-chase" | "--verify-pathfinding" => {
+                let report = if arg == "--verify-chase" {
+                    creature_chase_parity::verify()?
+                } else {
+                    let mut r = pathfinding_parity::verify()?;
+                    r["states"] = creature_path_parity::verify()?;
+                    r
+                };
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([])
+                    || (arg == "--verify-pathfinding"
+                        && report["states"]["differences"] != serde_json::json!([]))
+                {
+                    return Err("Original chase/pathfinding mismatch".into());
+                }
+                return Ok(());
+            }
             "--verify-fear" => {
                 let report = creature_fear_parity::verify()?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -549,6 +577,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Original basic behavior differences".into());
                 }
                 return Ok(());
+            }
+            "--chase-course" | "--capture-chase" => {
+                movement_course = true;
+                chase_course = true;
+                if arg == "--capture-chase" {
+                    capture_chase = true;
+                    play = true;
+                }
             }
             "--fear-course" | "--capture-fear" => {
                 movement_course = true;
@@ -1448,6 +1484,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             behavior_course,
             combat_course,
             fear_course,
+            chase_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1481,6 +1518,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if chase_course {
+        String::from("chase-course-42")
     } else if fear_course {
         String::from("fear-course-42")
     } else if combat_course {
@@ -1586,7 +1625,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if fear_course {
+            if chase_course {
+                if !core.config.save.exists() {
+                    chase_ui::prepare_course(&mut core)?;
+                }
+            } else if fear_course {
                 if !core.config.save.exists() {
                     fear_ui::prepare_course(&mut core)?;
                 }
@@ -1834,12 +1877,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
         .insert_resource(behavior_ui::CaptureInput(
-            capture_fear || capture_combat || capture_behaviors || capture_navigation,
+            capture_chase
+                || capture_fear
+                || capture_combat
+                || capture_behaviors
+                || capture_navigation,
         ))
         .insert_resource(behavior_ui::Audit::new(capture_behaviors))
         .init_resource::<hit_value_view::Presentation>()
         .insert_resource(combat_ui::Audit::new(capture_combat))
         .insert_resource(fear_ui::Audit::new(capture_fear))
+        .insert_resource(chase_ui::Audit::new(capture_chase))
         .insert_resource(navigation_ui::Audit::new(capture_navigation))
         .insert_resource(quadruped_ui::Audit::new(capture_quadruped))
         .insert_resource(death_ui::Audit::new(capture_death))
@@ -1983,7 +2031,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     quadruped_ui::audit,
                     navigation_ui::audit,
                     behavior_ui::audit,
-                    (combat_ui::audit, fear_ui::audit).chain(),
+                    (combat_ui::audit, fear_ui::audit, chase_ui::audit).chain(),
                 )
                     .chain(),
                 client::send_input,
