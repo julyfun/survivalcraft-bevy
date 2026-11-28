@@ -236,6 +236,11 @@ mod world_fire_parity;
 mod world_fog;
 mod world_fog_ui;
 mod world_fog_view;
+// Source screen/settings replay precedes the live world-lifecycle integration.
+#[cfg(test)]
+mod world_browser;
+#[cfg(test)]
+mod world_browser_parity;
 mod world_rules;
 
 use bevy::{

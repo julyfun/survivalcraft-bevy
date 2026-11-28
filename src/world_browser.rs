@@ -1,0 +1,269 @@
+//! Device-independent world form/settings model, staged against original screens
+//! before changing the live launcher. No file IO, input devices or renderer.
+use crate::{noise::Random, world_rules::Mode};
+use serde::{Deserialize, Serialize};
+
+pub const NEW_MODES: [u8; 5] = [0, 2, 3, 1, 4];
+pub const EDIT_MODES: [u8; 6] = [0, 2, 3, 1, 4, 5];
+pub const TEXT_LIMIT: usize = 14;
+pub const LIVE_FIELDS: [&str; 15] = [
+    "WorldName",
+    "OriginalSerializationVersion",
+    "GameMode",
+    "EnvironmentBehaviorMode",
+    "TimeOfDayMode",
+    "AreSeasonsChanging",
+    "YearDays",
+    "TimeOfYear",
+    "AreWeatherEffectsEnabled",
+    "IsAdventureRespawnAllowed",
+    "AreAdventureSurvivalMechanicsEnabled",
+    "AreSupernaturalCreaturesEnabled",
+    "IsFriendlyFireEnabled",
+    "BlockTextureName",
+    "Palette",
+];
+
+/// Original TextBoxWidget limits UTF-16 code units, including a possible split
+/// surrogate pair. Keep those units in form state; serialization rejects invalid
+/// Unicode instead of silently saving a different seed or name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Text(pub Vec<u16>);
+impl From<&str> for Text {
+    fn from(value: &str) -> Self {
+        Self(value.encode_utf16().collect())
+    }
+}
+impl Text {
+    pub fn set(&mut self, units: &[u16]) {
+        self.0 = units.iter().take(TEXT_LIMIT).copied().collect();
+    }
+    pub fn valid_name(&self) -> bool {
+        let ascii = |v: u16| v <= 127 && (v as u8).is_ascii_alphanumeric();
+        !self.0.is_empty()
+            && self.0.len() <= TEXT_LIMIT
+            && ascii(self.0[0])
+            && ascii(*self.0.last().unwrap())
+            && self.0.iter().all(|&v| ascii(v) || v == 32)
+    }
+}
+impl Serialize for Text {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let text = String::from_utf16(&self.0).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(&text)
+    }
+}
+impl<'de> Deserialize<'de> for Text {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from(String::deserialize(deserializer)?.as_str()))
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Palette {
+    #[serde(rename = "Colors")]
+    pub colors: String,
+    #[serde(rename = "Names")]
+    pub names: String,
+}
+impl Default for Palette {
+    fn default() -> Self {
+        Self {
+            colors: ";".repeat(15),
+            names: ";".repeat(15),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    #[serde(rename = "WorldName")]
+    pub name: Text,
+    #[serde(rename = "OriginalSerializationVersion")]
+    pub original_version: String,
+    #[serde(rename = "WorldSeedString")]
+    pub seed: Text,
+    #[serde(rename = "GameMode")]
+    pub mode: u8,
+    #[serde(rename = "EnvironmentBehaviorMode")]
+    pub environment: u8,
+    #[serde(rename = "TimeOfDayMode")]
+    pub time_mode: u8,
+    #[serde(rename = "AreSeasonsChanging")]
+    pub seasons: bool,
+    #[serde(rename = "YearDays")]
+    pub year_days: f32,
+    #[serde(rename = "TimeOfYear")]
+    pub year: f32,
+    #[serde(rename = "AreWeatherEffectsEnabled")]
+    pub weather: bool,
+    #[serde(rename = "IsAdventureRespawnAllowed")]
+    pub respawn: bool,
+    #[serde(rename = "AreAdventureSurvivalMechanicsEnabled")]
+    pub mechanics: bool,
+    #[serde(rename = "AreSupernaturalCreaturesEnabled")]
+    pub supernatural: bool,
+    #[serde(rename = "IsFriendlyFireEnabled")]
+    pub friendly_fire: bool,
+    #[serde(rename = "StartingPositionMode")]
+    pub starting_position: u8,
+    #[serde(rename = "TerrainGenerationMode")]
+    pub terrain: u8,
+    #[serde(rename = "IslandSize")]
+    pub island: [f32; 2],
+    #[serde(rename = "BiomeSize")]
+    pub biome: f32,
+    #[serde(rename = "TerrainLevel")]
+    pub terrain_level: i32,
+    #[serde(rename = "ShoreRoughness")]
+    pub shore: f32,
+    #[serde(rename = "TerrainBlockIndex")]
+    pub terrain_block: i32,
+    #[serde(rename = "TerrainOceanBlockIndex")]
+    pub ocean_block: i32,
+    #[serde(rename = "TemperatureOffset")]
+    pub temperature: f32,
+    #[serde(rename = "HumidityOffset")]
+    pub humidity: f32,
+    #[serde(rename = "SeaLevelOffset")]
+    pub sea_level: i32,
+    #[serde(rename = "BlockTextureName")]
+    pub texture: String,
+    #[serde(rename = "Palette")]
+    pub palette: Palette,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            name: Text::default(),
+            original_version: String::new(),
+            seed: Text::default(),
+            mode: 2,
+            environment: 0,
+            time_mode: 0,
+            seasons: true,
+            year_days: 24.,
+            year: 0.125,
+            weather: true,
+            respawn: true,
+            mechanics: true,
+            supernatural: true,
+            friendly_fire: true,
+            starting_position: 0,
+            terrain: 0,
+            island: [400.; 2],
+            biome: 1.,
+            terrain_level: 64,
+            shore: 0.5,
+            terrain_block: 8,
+            ocean_block: 18,
+            temperature: 0.,
+            humidity: 0.,
+            sea_level: 0,
+            texture: String::new(),
+            palette: Palette::default(),
+        }
+    }
+}
+impl Settings {
+    pub fn enter_new(&mut self, from_options: bool, random: &mut Random) {
+        if !from_options {
+            let names: Vec<_> = include_str!("../assets/imported/NewWorldNames.txt")
+                .split(['\r', '\n'])
+                .filter(|name| !name.is_empty())
+                .collect();
+            *self = Self {
+                name: names[random.range(0, names.len() as i32 - 1) as usize].into(),
+                original_version: "2.4".into(),
+                ..Default::default()
+            };
+        }
+    }
+    pub fn reset_non_creative(&mut self, original: Option<&Self>) {
+        if self.terrain == 2 {
+            self.terrain = 0;
+        }
+        if self.terrain == 3 {
+            self.terrain = 1;
+        }
+        self.environment = 0;
+        self.time_mode = 0;
+        self.weather = true;
+        self.respawn = true;
+        self.mechanics = true;
+        self.terrain_level = 64;
+        self.shore = 0.5;
+        self.terrain_block = 8;
+        if let Some(o) = original {
+            self.seasons = o.seasons;
+            self.year_days = o.year_days;
+            self.year = o.year;
+        }
+    }
+    pub fn setup_players(&mut self) {
+        if self.mode != 0 {
+            self.reset_non_creative(None);
+        }
+    }
+    pub fn cycle_start(&mut self) {
+        self.starting_position = (self.starting_position + 1) % 3;
+    }
+    pub fn mode_label(&self) -> &'static str {
+        Mode::ALL[self.mode as usize].name()
+    }
+    pub fn start_label(&self) -> &'static str {
+        ["Easy", "Medium", "Hard"][self.starting_position as usize]
+    }
+    pub fn live_equal(&self, other: &Self) -> bool {
+        let same_float = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
+        self.name == other.name
+            && self.original_version == other.original_version
+            && self.mode == other.mode
+            && self.environment == other.environment
+            && self.time_mode == other.time_mode
+            && self.seasons == other.seasons
+            && same_float(self.year_days, other.year_days)
+            && same_float(self.year, other.year)
+            && self.weather == other.weather
+            && self.respawn == other.respawn
+            && self.mechanics == other.mechanics
+            && self.supernatural == other.supernatural
+            && self.friendly_fire == other.friendly_fire
+            && self.texture == other.texture
+            && self.palette == other.palette
+    }
+    pub fn new_status(&self, seed_focused: bool) -> NewStatus {
+        let valid = self.name.valid_name();
+        NewStatus {
+            play_visible: valid,
+            error_visible: !valid,
+            blank_seed_visible: self.seed.0.is_empty() && !seed_focused,
+        }
+    }
+    pub fn modify_status(&self, original: &Self) -> ModifyStatus {
+        let valid = self.name.valid_name();
+        let changed = !self.live_equal(original);
+        ModifyStatus {
+            mode_enabled: original.mode != 4,
+            apply_enabled: valid && changed,
+            upload_enabled: valid && !changed,
+            error_visible: !valid,
+            description_visible: valid,
+        }
+    }
+}
+#[derive(Debug, PartialEq)]
+pub struct NewStatus {
+    pub play_visible: bool,
+    pub error_visible: bool,
+    pub blank_seed_visible: bool,
+}
+#[derive(Debug, PartialEq)]
+pub struct ModifyStatus {
+    pub mode_enabled: bool,
+    pub apply_enabled: bool,
+    pub upload_enabled: bool,
+    pub error_visible: bool,
+    pub description_visible: bool,
+}

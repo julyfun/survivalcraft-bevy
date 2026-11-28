@@ -1,0 +1,18 @@
+{
+  "format": "WORLD-BROWSER24-MANIFEST/1",
+  "file": "tests/fixtures/worldbrowser24/reference.json",
+  "bytes": 361385,
+  "sha256": "0ba159c9112af79a017bc3ed10682ed3ef5a40e971677b31314b94b140fa0b65",
+  "independently_reexported_identical": true,
+  "repeat": "target/world-browser-reference-repeat/reference.json",
+  "new_frames": 260,
+  "modify_frames": 180,
+  "reset_calls": 48,
+  "field_probes": 27,
+  "factory_enters": 64,
+  "options_returns": 2,
+  "starting_clicks": 12,
+  "setup_players_prefix_clicks": 5,
+  "source_file_creation_success": false,
+  "source_seed_conversion_execution": false
+}
