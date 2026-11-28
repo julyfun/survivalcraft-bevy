@@ -81,6 +81,11 @@ mod fire_sound;
 mod first_person;
 mod fluid_parity;
 mod fluids;
+// Source replay is staged before replacing the live eating/sickness path.
+#[cfg(test)]
+mod food;
+#[cfg(test)]
+mod food_parity;
 mod footsteps;
 mod footsteps_ui;
 mod furnace;
