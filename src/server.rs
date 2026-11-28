@@ -103,6 +103,17 @@ pub struct WorldLock {
     _file: std::fs::File,
 }
 impl WorldLock {
+    pub(crate) fn verify(&self, save: &std::path::Path) -> Result<(), String> {
+        let parent = save
+            .parent()
+            .ok_or("Missing save directory")?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if parent.join(save.file_name().ok_or("Missing save name")?) != self.path {
+            return Err("World lock does not belong to this save".into());
+        }
+        Ok(())
+    }
     pub fn acquire(save: &std::path::Path) -> Result<Self, String> {
         let parent = save.parent().ok_or("Missing save directory")?;
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;

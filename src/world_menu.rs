@@ -28,8 +28,15 @@ pub enum Request {
     Create,
     Load(PathBuf),
     Leave,
+    Properties(PathBuf),
+    Apply(Box<crate::world_library::Draft>, crate::world_rules::Rules),
 }
-type JobResult = Result<Option<(Client, Welcome)>, String>;
+enum Job {
+    World(Box<(Client, Welcome)>),
+    Properties(crate::world_library::Draft),
+    Closed,
+}
+type JobResult = Result<Job, String>;
 struct Worker {
     receiver: Mutex<Receiver<JobResult>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -50,6 +57,8 @@ pub struct Browser {
     pub form: Settings,
     pub error: String,
     pub mode_open: bool,
+    pub properties: Option<crate::world_library::Draft>,
+    pub discard_open: bool,
     worker: Option<Worker>,
     entering: Option<Instant>,
     entry_center: IVec2,
@@ -70,6 +79,8 @@ impl Browser {
             form: Default::default(),
             error: String::new(),
             mode_open: false,
+            properties: None,
+            discard_open: false,
             worker: None,
             entering: None,
             entry_center: IVec2::ZERO,
@@ -106,6 +117,10 @@ pub enum Action {
     Create,
     Mode,
     Choose(u8),
+    Properties,
+    Apply,
+    Discard,
+    KeepEditing,
 }
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -140,7 +155,8 @@ pub fn lifecycle(world: &mut World) {
     };
     if let Some(result) = result {
         match result {
-            Ok(Some((client, welcome))) => {
+            Ok(Job::World(connection)) => {
+                let (client, welcome) = *connection;
                 let center =
                     crate::terrain::key(Vec3::from_array(welcome.you.position).floor().as_ivec3());
                 crate::world_session::enter(world, client, welcome);
@@ -149,7 +165,25 @@ pub fn lifecycle(world: &mut World) {
                 browser.entry_center = center;
                 browser.ready_frames = 0;
             }
-            Ok(None) => {
+            Ok(Job::Properties(draft)) => {
+                let rules = &draft.rules;
+                let mut browser = world.resource_mut::<Browser>();
+                browser.form = Settings {
+                    name: rules.name.as_str().into(),
+                    mode: rules.mode as u8,
+                    original_version: rules.original_serialization_version.clone(),
+                    respawn: rules.adventure_respawn,
+                    mechanics: rules.survival_mechanics,
+                    friendly_fire: rules.friendly_fire,
+                    ..Default::default()
+                };
+                browser.properties = Some(draft);
+                browser.mode_open = false;
+                browser.discard_open = false;
+                browser.dirty = true;
+                world.resource_mut::<Session>().page = Page::Properties;
+            }
+            Ok(Job::Closed) => {
                 world.resource_mut::<Session>().page = Page::Worlds;
                 world.resource_mut::<Browser>().reload();
             }
@@ -226,14 +260,22 @@ pub fn lifecycle(world: &mut World) {
             let result = (|| {
                 if let Some(mut client) = departing {
                     client.shutdown()?;
-                    return Ok(None);
+                    return Ok(Job::Closed);
                 }
                 let (core, lease) = match request {
+                    Request::Properties(path) => {
+                        return library.properties(&path, &catalog).map(Job::Properties);
+                    }
+                    Request::Apply(draft, rules) => {
+                        library.apply_properties(&draft, rules, &catalog)?;
+                        return Ok(Job::Closed);
+                    }
                     Request::Create => library.create(settings, catalog, elapsed)?,
                     Request::Load(path) => library.load(&path, catalog)?,
                     _ => return Err("Invalid world lifecycle request".into()),
                 };
-                Client::local_locked(core, bind, lease).map(Some)
+                Client::local_locked(core, bind, lease)
+                    .map(|connection| Job::World(Box::new(connection)))
             })();
             let _ = tx.send(result);
         });
@@ -367,7 +409,10 @@ pub fn draw(
     for root in &roots {
         commands.entity(root).despawn();
     }
-    if !matches!(game.page, Page::Worlds | Page::NewWorld | Page::Loading) {
+    if !matches!(
+        game.page,
+        Page::Worlds | Page::NewWorld | Page::Properties | Page::Loading
+    ) {
         return;
     }
     commands
@@ -422,6 +467,7 @@ pub fn draw(
                     match game.page {
                         Page::Worlds => "ui-world-title",
                         Page::NewWorld => "ui-world-new-title",
+                        Page::Properties => "ui-world-properties-title",
                         _ => "ui-world-loading",
                     },
                     30.,
@@ -496,8 +542,9 @@ pub fn draw(
                     .with_children(|p| {
                         button(p, "ui-world-play", 310., Action::Play, true);
                         button(p, "ui-world-new", 310., Action::New, false);
+                        button(p, "ui-world-properties", 70., Action::Properties, false);
                     });
-                } else if game.page == Page::NewWorld {
+                } else if matches!(game.page, Page::NewWorld | Page::Properties) {
                     p.spawn(Node {
                         flex_grow: 1.,
                         justify_content: JustifyContent::Center,
@@ -512,12 +559,14 @@ pub fn draw(
                             Field::Name,
                             &String::from_utf16_lossy(&browser.form.name.0),
                         );
-                        field(
-                            p,
-                            "ui-world-seed",
-                            Field::Seed,
-                            &String::from_utf16_lossy(&browser.form.seed.0),
-                        );
+                        if game.page == Page::NewWorld {
+                            field(
+                                p,
+                                "ui-world-seed",
+                                Field::Seed,
+                                &String::from_utf16_lossy(&browser.form.seed.0),
+                            );
+                        }
                         p.spawn(Node {
                             column_gap: Val::Px(20.),
                             align_items: AlignItems::Center,
@@ -553,10 +602,14 @@ pub fn draw(
                             TextColor(Color::srgb(1., 0.2, 0.2)),
                         ));
                     });
-                    button(p, "ui-world-create", 310., Action::Create, true);
+                    if game.page == Page::NewWorld {
+                        button(p, "ui-world-create", 310., Action::Create, true);
+                    } else {
+                        button(p, "ui-world-apply", 310., Action::Apply, true);
+                    }
                 }
             });
-            if browser.mode_open && game.page == Page::NewWorld {
+            if browser.mode_open && matches!(game.page, Page::NewWorld | Page::Properties) {
                 p.spawn((
                     Node {
                         position_type: PositionType::Absolute,
@@ -581,7 +634,11 @@ pub fn draw(
                         BackgroundColor(Color::srgb_u8(24, 25, 24)),
                     ))
                     .with_children(|p| {
-                        for mode in crate::world_browser::NEW_MODES {
+                        for &mode in if game.page == Page::Properties {
+                            &crate::world_browser::EDIT_MODES[..]
+                        } else {
+                            &crate::world_browser::NEW_MODES[..]
+                        } {
                             p.spawn((
                                 Button,
                                 Action::Choose(mode),
@@ -605,6 +662,44 @@ pub fn draw(
                             })
                             .observe(activate);
                         }
+                    });
+                });
+            }
+            if browser.discard_open {
+                p.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: Val::Percent(100.),
+                        height: Val::Percent(100.),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0., 0., 0., 0.7)),
+                ))
+                .with_children(|p| {
+                    p.spawn((
+                        Node {
+                            width: Val::Px(700.),
+                            padding: UiRect::all(Val::Px(25.)),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: Val::Px(20.),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgb_u8(24, 25, 24)),
+                    ))
+                    .with_children(|p| {
+                        p.spawn(localized("ui-world-discard-title", 30.));
+                        p.spawn(localized("ui-world-discard-message", 24.));
+                        p.spawn(Node {
+                            column_gap: Val::Px(20.),
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        })
+                        .with_children(|p| {
+                            button(p, "ui-world-discard", 240., Action::Discard, false);
+                            button(p, "ui-world-keep", 240., Action::KeepEditing, true);
+                        });
                     });
                 });
             }
@@ -632,21 +727,13 @@ fn activate(
     let Ok(action) = actions.get(event.entity) else {
         return;
     };
-    if browser.mode_open && !matches!(action, Action::Choose(_) | Action::Back) {
+    if (browser.mode_open && !matches!(action, Action::Choose(_) | Action::Back))
+        || (browser.discard_open && !matches!(action, Action::Discard | Action::KeepEditing))
+    {
         return;
     }
     match *action {
-        Action::Back => {
-            if browser.mode_open {
-                browser.mode_open = false;
-            } else {
-                game.page = if game.page == Page::NewWorld {
-                    Page::Worlds
-                } else {
-                    Page::Home
-                };
-            }
-        }
+        Action::Back => back(&mut browser, &mut game),
         Action::New if browser.entries.len() < crate::world_library::MAX_WORLDS => {
             let mut form = Settings::default();
             form.enter_new(false, &mut browser.random);
@@ -654,6 +741,30 @@ fn activate(
             browser.error.clear();
             game.page = Page::NewWorld;
         }
+        Action::Properties => {
+            if let Some(entry) = browser
+                .selected
+                .and_then(|index| browser.entries.get(index))
+                .filter(|entry| entry.error.is_none())
+            {
+                browser.request = Some(Request::Properties(entry.path.clone()));
+            }
+        }
+        Action::Apply => {
+            if browser.form.name.valid_name()
+                && changed(&browser)
+                && let Ok(rules) = browser.form.rules()
+                && let Some(draft) = browser.properties.take()
+            {
+                browser.request = Some(Request::Apply(Box::new(draft), rules));
+            }
+        }
+        Action::Discard => {
+            browser.discard_open = false;
+            browser.properties = None;
+            game.page = Page::Worlds;
+        }
+        Action::KeepEditing => browser.discard_open = false,
         Action::Select(index) => browser.selected = Some(index),
         Action::Play => {
             if let Some(entry) = browser
@@ -671,12 +782,43 @@ fn activate(
             browser.error.clear();
             browser.request = Some(Request::Create);
         }
-        Action::Mode => browser.mode_open = true,
+        Action::Mode => {
+            if game.page != Page::Properties
+                || browser
+                    .properties
+                    .as_ref()
+                    .is_some_and(|draft| draft.rules.mode != crate::world_rules::Mode::Cruel)
+            {
+                browser.mode_open = true;
+            }
+        }
         Action::Choose(mode) => {
             browser.form.mode = mode;
             browser.mode_open = false;
         }
         _ => {}
+    }
+    browser.dirty = true;
+}
+fn changed(browser: &Browser) -> bool {
+    browser
+        .properties
+        .as_ref()
+        .is_some_and(|draft| browser.form.rules().is_ok_and(|rules| rules != draft.rules))
+}
+fn back(browser: &mut Browser, game: &mut Session) {
+    if browser.mode_open {
+        browser.mode_open = false;
+    } else if browser.discard_open {
+        browser.discard_open = false;
+    } else if game.page == Page::Properties && changed(browser) {
+        browser.discard_open = true;
+    } else {
+        game.page = if matches!(game.page, Page::NewWorld | Page::Properties) {
+            Page::Worlds
+        } else {
+            Page::Home
+        };
     }
     browser.dirty = true;
 }
@@ -728,16 +870,24 @@ pub fn refresh(
         Has<InteractionDisabled>,
     )>,
 ) {
-    if !matches!(game.page, Page::Worlds | Page::NewWorld | Page::Loading) {
+    if !matches!(
+        game.page,
+        Page::Worlds | Page::NewWorld | Page::Properties | Page::Loading
+    ) {
         return;
     }
     for (entity, action, mut color, disabled) in &mut buttons {
         let enabled = match action {
-            Action::Play => browser
+            Action::Play | Action::Properties => browser
                 .selected
                 .and_then(|index| browser.entries.get(index))
                 .is_some_and(|entry| entry.error.is_none()),
             Action::New => browser.entries.len() < crate::world_library::MAX_WORLDS,
+            Action::Apply => browser.form.name.valid_name() && changed(&browser),
+            Action::Mode if game.page == Page::Properties => browser
+                .properties
+                .as_ref()
+                .is_some_and(|draft| draft.rules.mode != crate::world_rules::Mode::Cruel),
             _ => continue,
         };
         if enabled && disabled {
@@ -748,25 +898,17 @@ pub fn refresh(
         }
         color.0 = if !enabled {
             Color::srgb_u8(26, 27, 26)
-        } else if *action == Action::Play {
+        } else if matches!(action, Action::Play | Action::Apply) {
             Color::srgb_u8(50, 150, 35)
         } else {
             Color::srgb_u8(42, 43, 42)
         };
     }
     if keys.just_pressed(KeyCode::Escape) && game.page != Page::Loading {
-        if browser.mode_open {
-            browser.mode_open = false;
-            browser.dirty = true;
-        } else {
-            game.page = if game.page == Page::NewWorld {
-                Page::Worlds
-            } else {
-                Page::Home
-            };
-        }
+        back(&mut browser, &mut game);
+        browser.dirty = true;
     }
-    if game.page == Page::NewWorld {
+    if matches!(game.page, Page::NewWorld | Page::Properties) {
         for mut label in &mut labels {
             label.0 = if browser.form.name.valid_name() {
                 String::new()
@@ -796,7 +938,9 @@ pub fn refresh(
         position.y = (position.y - wheel.delta.y * 40.).max(0.);
     }
     // Drop focus before hidden/despawned text fields can keep consuming input.
-    if game.page != Page::NewWorld && focus.get().is_some_and(|entity| inputs.get(entity).is_ok()) {
+    if !matches!(game.page, Page::NewWorld | Page::Properties)
+        && focus.get().is_some_and(|entity| inputs.get(entity).is_ok())
+    {
         commands.queue(|world: &mut World| world.resource_mut::<InputFocus>().clear());
     }
 }

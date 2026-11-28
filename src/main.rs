@@ -112,6 +112,7 @@ mod i18n_capture;
 mod intro;
 mod inventory;
 mod inventory_capture_ui;
+mod inventory_modes;
 mod inventory_parity;
 mod inventory_presentation_parity;
 mod inventory_skin;
@@ -234,6 +235,8 @@ mod world_drop;
 mod world_drop_capture;
 mod world_drop_parity;
 mod world_drop_server;
+#[cfg(test)]
+mod world_edit_tests;
 mod world_fire_effects;
 mod world_fire_parity;
 mod world_fog;
@@ -266,6 +269,7 @@ enum Page {
     Help,
     Worlds,
     NewWorld,
+    Properties,
     Loading,
 }
 #[derive(Resource)]
@@ -413,6 +417,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut feeding_kind = None;
     let mut capture_feeding = false;
     let mut capture_world_menu = false;
+    let mut capture_world_properties = false;
     let mut feeding_dpi = 1f32;
     let mut capture_world_drop = false;
     let mut world_drop_dpi = 1f32;
@@ -1498,6 +1503,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 play = true;
             }
             "--capture-world-menu" => capture_world_menu = true,
+            "--capture-world-properties" => {
+                capture_world_menu = true;
+                capture_world_properties = true;
+            }
             "--feeding-course" | "--capture-feeding-ui" => {
                 feeding_kind = Some(feeding_course::Kind::parse(
                     &args.next().ok_or("Missing feeding course kind")?,
@@ -2040,7 +2049,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Choose only one of --server, --host or --connect".into());
     }
     let make_core = || {
-        let config = load_config.clone().unwrap_or_else(|| authority::Config {
+        let mut config = load_config.clone().unwrap_or_else(|| authority::Config {
             seed,
             flat,
             survival,
@@ -2049,10 +2058,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             source: source.as_ref().map(|s| s.path.clone()),
         });
         let lease = server::WorldLock::acquire(&config.save)?;
-        let mut core = authority::Core::open(
-            config,
-            catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
-        )?;
+        let core_catalog = catalog::Catalog::load(&assets).map_err(|e| e.to_string())?;
+        authority::edit::recover(&config.save, &lease, &core_catalog)?;
+        if load_config.is_some() {
+            config = world_rules::saved_config(&config.save)?;
+        }
+        let mut core = authority::Core::open(config, core_catalog)?;
         let mut rules = imported_rules.clone().unwrap_or_else(|| core.rules());
         if rules.name.is_empty() && !movement_course && !core.config.save.exists() {
             rules.name = "New World".into();
@@ -2316,7 +2327,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resolution.set_scale_factor_override(Some(feeding_dpi));
     }
     App::new()
-        .insert_resource(world_menu_capture::Capture::new(capture_world_menu))
+        .insert_resource(world_menu_capture::Capture::new(
+            capture_world_menu,
+            capture_world_properties,
+        ))
         .insert_resource(locale)
         .insert_resource(ui_layout::Settings::new(ui_scale))
         .insert_resource(i18n_capture::Capture::new(capture_i18n))
@@ -2826,7 +2840,10 @@ fn input(
     mut locale: ResMut<i18n::I18n>,
     capture: Res<CaptureWindow>,
 ) {
-    if matches!(game.page, Page::Worlds | Page::NewWorld | Page::Loading) {
+    if matches!(
+        game.page,
+        Page::Worlds | Page::NewWorld | Page::Properties | Page::Loading
+    ) {
         return;
     }
     if dialog.open && keys.just_pressed(KeyCode::Escape) {

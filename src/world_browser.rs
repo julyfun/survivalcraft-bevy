@@ -193,6 +193,9 @@ impl Settings {
             seed: self.seed.clone(),
             mode: self.mode,
             original_version: self.original_version.clone(),
+            respawn: self.respawn,
+            mechanics: self.mechanics,
+            friendly_fire: self.friendly_fire,
             ..Default::default()
         };
         if self != &baseline {

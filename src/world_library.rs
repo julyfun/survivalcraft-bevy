@@ -14,6 +14,7 @@ use std::{
 };
 
 pub const MAX_WORLDS: usize = 30;
+pub use crate::authority::edit::Draft;
 #[derive(Clone)]
 pub struct Library {
     pub root: PathBuf,
@@ -90,15 +91,17 @@ impl Library {
                 let header: Header =
                     serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
                         .map_err(|e| e.to_string())?;
-                if !(2..=5).contains(&header.version) {
+                if !(2..=6).contains(&header.version) {
                     return Err("Unsupported save version".into());
                 }
-                if (header.version == 5) != header.world_settings.is_some() {
+                if (header.version == 5 && header.world_settings.is_none())
+                    || (header.version < 5 && header.world_settings.is_some())
+                {
                     return Err("World settings/version mismatch".into());
                 }
                 if let Some(settings) = &header.world_settings {
                     settings.validate_supported()?;
-                    if header.version != 5 || Some(settings.rules()?) != header.world_rules {
+                    if header.version < 5 || Some(settings.rules()?) != header.world_rules {
                         return Err("World settings/rules mismatch".into());
                     }
                 }
@@ -177,6 +180,28 @@ impl Library {
         Ok((core, lease))
     }
     pub fn load(&self, path: &Path, catalog: Catalog) -> Result<(Core, WorldLock), String> {
+        let expected = self.resolve(path)?;
+        let lease = WorldLock::acquire(&expected)?;
+        crate::authority::edit::recover(&expected, &lease, &catalog)?;
+        let config = crate::world_rules::saved_config(&expected)?;
+        Ok((Core::open(config, catalog)?, lease))
+    }
+    pub fn properties(&self, path: &Path, catalog: &Catalog) -> Result<Draft, String> {
+        let expected = self.resolve(path)?;
+        let lease = WorldLock::acquire(&expected)?;
+        crate::authority::edit::read(&expected, &lease, catalog)
+    }
+    pub fn apply_properties(
+        &self,
+        draft: &Draft,
+        rules: crate::world_rules::Rules,
+        catalog: &Catalog,
+    ) -> Result<(), String> {
+        let expected = self.resolve(draft.path())?;
+        let lease = WorldLock::acquire(&expected)?;
+        crate::authority::edit::apply(draft, rules, &lease, catalog)
+    }
+    fn resolve(&self, path: &Path) -> Result<PathBuf, String> {
         // Only paths actually listed by this library are eligible. Never fall back
         // to creating a replacement world if a selected save disappears.
         let expected = path.canonicalize().map_err(|e| e.to_string())?;
@@ -187,9 +212,6 @@ impl Library {
         if !listed {
             return Err("World is not in this library".into());
         }
-        let lease = WorldLock::acquire(&expected)?;
-        let config = crate::world_rules::saved_config(&expected)?;
-        let core = Core::open(config, catalog)?;
-        Ok((core, lease))
+        Ok(expected)
     }
 }

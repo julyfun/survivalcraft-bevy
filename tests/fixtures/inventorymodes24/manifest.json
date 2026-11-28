@@ -1,0 +1,7 @@
+{
+  "format": "INVENTORY-MODES24/1",
+  "sha256": "d0ba0cf28fa98815eb19c90a0d9040c459c11b0d3abb78a12847596a84a3c047",
+  "roundtrips": 12,
+  "npc_selections": 6,
+  "independent_repeat_equal": true
+}

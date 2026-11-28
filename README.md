@@ -21,8 +21,13 @@ and save/leave run through a background worker and the same authoritative
 ServerApp. The save lease is held continuously from loading through final save.
 Menu-created worlds store their settings in format 5 under `Worlds/World*`;
 legacy format 2/3/4 saves remain readable. `--play` retains direct CLI launch.
-World properties/mode editing, player setup, non-default starting positions and
-world-options UI are still pending. [Lifecycle evidence](validation/world-lifecycle-2026-11-29.md).
+World properties now edit the name and six modes, with Cruel locking and abandon
+confirmation. Ordinary continent worlds preserve independent normal and creative
+inventories in format 6. Offline edits require the server's save lease and a fresh
+draft; recoverable transactions coordinate Adventure snapshots and the main save.
+Player setup, non-default starting positions and world-options UI remain open.
+[Properties evidence and unsupported transitions](validation/world-properties-2026-11-29.md).
+[Lifecycle evidence](validation/world-lifecycle-2026-11-29.md).
 
 Current protocol is **32**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
@@ -57,8 +62,9 @@ World rules now distinguish the six original modes, including Harmless factors,
 Cruel death persistence and a real authority-owned AdventureRestart snapshot.
 Use `--mode Harmless`, `--mode Adventure --adventure-respawn false`, or
 `--load-save FILE` to reload a specific save with its stored settings. Explicit
-CLI rules use save format 4; menu-created worlds use 5, and legacy ordinary worlds keep their prior format.
-Death labels use Fluent. World browsing/creation are now available; mode-editing UI remains open.
+CLI rules use save format 4; menu-created worlds use 5. Worlds with a stored inactive
+inventory use 6; untouched legacy worlds keep their prior format.
+Death labels use Fluent. World browsing, creation and mode editing are available.
 [Mode rules, snapshot boundaries and acceptance](validation/modes-2026-11-28.md).
 
 Authoritative 16-slot chests now support shared storage, drag/split/withdraw,

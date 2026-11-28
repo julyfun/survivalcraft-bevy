@@ -238,7 +238,7 @@ pub fn refresh(
         *v = if game.playing
             || matches!(
                 game.page,
-                Page::Craft | Page::Worlds | Page::NewWorld | Page::Loading
+                Page::Craft | Page::Worlds | Page::NewWorld | Page::Properties | Page::Loading
             ) {
             Visibility::Hidden
         } else {
@@ -256,7 +256,7 @@ pub fn refresh(
         let s = match game.page {
             Page::Home => game.notice.clone(),
             Page::Craft => String::new(),
-            Page::Worlds | Page::NewWorld | Page::Loading => String::new(),
+            Page::Worlds | Page::NewWorld | Page::Properties | Page::Loading => String::new(),
             Page::Help => locale.text("ui-controls-help"),
             Page::Content => {
                 let mut args = FluentArgs::new();

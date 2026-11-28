@@ -57,7 +57,11 @@ ui-world-new-title = Start A New World
 ui-world-loading = Loading / Saving World...
 ui-world-empty = No worlds yet. Create a new world to begin.
 ui-world-damaged = Unable to read this save
-ui-world-details = { $mode } · { $players } players · { $size } KB
+ui-world-details =
+    { $mode } · { $players ->
+        [one] { $players } player
+       *[other] { $players } players
+    } · { $size } KB
 ui-world-play = Play!
 ui-world-new = New World
 ui-world-create = Create World
@@ -78,3 +82,12 @@ ui-mode-cruel = Cruel
 ui-mode-cruel-description = Cruel mode is the same as Challenging, but you will not be able to respawn. Play wisely, because if you die, your world is lost! Once the mode is set to cruel, it cannot be changed back.
 ui-mode-adventure = Adventure
 ui-mode-adventure-description = Adventure mode is for players who want to create quest maps and share them with others. In this mode you cannot dig without tools and health does not regenerate. Create your quest map in Creative mode and change it to Adventure before uploading.
+
+# Offline world properties.
+ui-world-properties = ...
+ui-world-properties-title = World Properties
+ui-world-apply = Apply Changes
+ui-world-discard-title = Abandon changes?
+ui-world-discard-message = You changed some world properties, but they have not been applied yet.
+ui-world-discard = Yes
+ui-world-keep = No

@@ -74,9 +74,109 @@ fn steps() -> Vec<Step> {
         Step::Done,
     ]
 }
+fn properties_steps() -> Vec<Step> {
+    vec![
+        Step::Shot("home"),
+        Step::Menu(false),
+        Step::Page(Page::Worlds),
+        Step::Click(Action::New),
+        Step::Page(Page::NewWorld),
+        Step::Edit(Field::Name, "Mode Alpha"),
+        Step::Edit(Field::Seed, "42"),
+        Step::Click(Action::Create),
+        Step::Playing("Mode Alpha", 1552, 2),
+        Step::Shot("normal-before"),
+        Step::Escape,
+        Step::Menu(true),
+        Step::Page(Page::Worlds),
+        Step::Shot("normal-saved"),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Properties),
+        Step::Page(Page::Properties),
+        Step::Shot("properties-clean"),
+        Step::Edit(Field::Name, "Discarded"),
+        Step::Click(Action::Back),
+        Step::Shot("discard-question"),
+        Step::Click(Action::KeepEditing),
+        Step::Shot("kept-draft"),
+        Step::Click(Action::Back),
+        Step::Click(Action::Discard),
+        Step::Page(Page::Worlds),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Properties),
+        Step::Page(Page::Properties),
+        Step::Edit(Field::Name, "Mode Creative"),
+        Step::Click(Action::Mode),
+        Step::Shot("edit-modes"),
+        Step::Click(Action::Choose(0)),
+        Step::Click(Action::Apply),
+        Step::Page(Page::Worlds),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Play),
+        Step::Playing("Mode Creative", 1552, 0),
+        Step::Shot("creative"),
+        Step::Escape,
+        Step::Menu(true),
+        Step::Page(Page::Worlds),
+        Step::Shot("creative-saved"),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Properties),
+        Step::Page(Page::Properties),
+        Step::Edit(Field::Name, "Mode Normal"),
+        Step::Click(Action::Mode),
+        Step::Click(Action::Choose(2)),
+        Step::Click(Action::Apply),
+        Step::Page(Page::Worlds),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Play),
+        Step::Playing("Mode Normal", 1552, 2),
+        Step::Shot("normal-restored"),
+        Step::Escape,
+        Step::Menu(true),
+        Step::Page(Page::Worlds),
+        Step::Shot("normal-restored-saved"),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Properties),
+        Step::Page(Page::Properties),
+        Step::Edit(Field::Name, "Adventure"),
+        Step::Click(Action::Mode),
+        Step::Scroll(-10.),
+        Step::Click(Action::Choose(5)),
+        Step::Click(Action::Apply),
+        Step::Page(Page::Worlds),
+        Step::Shot("adventure"),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Properties),
+        Step::Page(Page::Properties),
+        Step::Edit(Field::Name, "Adventure Name"),
+        Step::Click(Action::Apply),
+        Step::Page(Page::Worlds),
+        Step::Shot("adventure-renamed"),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Properties),
+        Step::Page(Page::Properties),
+        Step::Click(Action::Mode),
+        Step::Scroll(-6.),
+        Step::Click(Action::Choose(4)),
+        Step::Click(Action::Apply),
+        Step::Page(Page::Worlds),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Properties),
+        Step::Page(Page::Properties),
+        Step::Click(Action::Mode),
+        Step::Shot("cruel-locked"),
+        Step::Edit(Field::Name, "Still Cruel"),
+        Step::Click(Action::Apply),
+        Step::Page(Page::Worlds),
+        Step::Shot("cruel-renamed"),
+        Step::Done,
+    ]
+}
 #[derive(Resource, Default)]
 pub struct Capture {
     enabled: bool,
+    properties: bool,
+    snapshot: Option<Vec<u8>>,
     step: usize,
     phase: u32,
     pending: bool,
@@ -85,9 +185,10 @@ pub struct Capture {
     owner: Option<u64>,
 }
 impl Capture {
-    pub fn new(enabled: bool) -> Self {
+    pub fn new(enabled: bool, properties: bool) -> Self {
         Self {
             enabled,
+            properties,
             ..Default::default()
         }
     }
@@ -134,7 +235,12 @@ pub fn drive(
     assert!(
         time.elapsed_secs() < 150.,
         "World menu native timeout at {:?}, phase {}, error {}",
-        steps().get(state.step),
+        (if state.properties {
+            properties_steps()
+        } else {
+            steps()
+        })
+        .get(state.step),
         state.phase,
         browser.error
     );
@@ -142,7 +248,11 @@ pub fn drive(
         return;
     }
     assert_eq!(window.2.grab_mode, CursorGrabMode::None);
-    let step = steps()[state.step];
+    let step = (if state.properties {
+        properties_steps()
+    } else {
+        steps()
+    })[state.step];
     state.phase += 1;
     if state.phase < 8 {
         return;
@@ -194,6 +304,55 @@ pub fn drive(
     let mut done = false;
     match step {
         Step::Shot(name) => {
+            if state.properties {
+                if name == "discard-question" {
+                    assert!(browser.discard_open);
+                }
+                if name == "kept-draft" {
+                    assert!(!browser.discard_open);
+                    assert_eq!(String::from_utf16_lossy(&browser.form.name.0), "Discarded");
+                }
+                if name == "cruel-locked" {
+                    assert!(!browser.mode_open);
+                    assert_eq!(browser.form.mode, 4);
+                }
+                if matches!(
+                    name,
+                    "normal-saved"
+                        | "creative-saved"
+                        | "normal-restored-saved"
+                        | "adventure"
+                        | "adventure-renamed"
+                        | "cruel-renamed"
+                ) {
+                    let path = browser.library.root.join("Worlds/World/world.server.json");
+                    let bytes = std::fs::read(&path).unwrap();
+                    let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    let expected = match name {
+                        "creative-saved" => 0,
+                        "adventure" | "adventure-renamed" => 5,
+                        "cruel-renamed" => 4,
+                        _ => 2,
+                    };
+                    assert_eq!(saved["world_settings"]["GameMode"], expected);
+                    let folder = browser.library.root.join("capture-stages");
+                    std::fs::create_dir_all(&folder).unwrap();
+                    std::fs::write(folder.join(format!("{name}.server.json")), bytes).unwrap();
+                    let snapshot = path.with_extension("adventure-restart.json");
+                    if name == "adventure" {
+                        state.snapshot = Some(std::fs::read(&snapshot).unwrap());
+                    }
+                    if name == "adventure-renamed" {
+                        assert_eq!(
+                            state.snapshot.as_ref().unwrap(),
+                            &std::fs::read(&snapshot).unwrap()
+                        );
+                    }
+                    if name == "cruel-renamed" {
+                        assert!(!snapshot.exists());
+                    }
+                }
+            }
             if name == "home" {
                 assert!(!client.connected);
                 assert!(!browser.library.root.exists());
@@ -219,7 +378,15 @@ pub fn drive(
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let filename = format!("world-menu-{}-{name}-{stamp}.png", locale.code());
+            let filename = format!(
+                "{}-{}-{name}-{stamp}.png",
+                if state.properties {
+                    "world-properties"
+                } else {
+                    "world-menu"
+                },
+                locale.code()
+            );
             commands
                 .spawn((Screenshot::primary_window(), Shot(name.into(), filename)))
                 .observe(captured);
@@ -320,12 +487,15 @@ pub fn drive(
                 assert_eq!(game.rules.mode as u8, mode);
                 assert_eq!(world.seed, seed);
                 assert_eq!(game.inventory.creative, mode == 0);
-                if name == "Menu Alpha" {
+                if name == "Menu Alpha" || state.properties {
                     if let Some(owner) = state.owner {
                         assert_eq!(client.id, owner);
                     } else {
                         state.owner = Some(client.id);
                     }
+                }
+                if state.properties {
+                    assert_eq!(game.inventory.slot(1).count, if mode == 0 { 0 } else { 1 });
                 }
                 done = true;
             }
@@ -354,9 +524,17 @@ pub fn drive(
             done = state.phase >= 20;
         }
         Step::Done => {
-            let report = serde_json::json!({"locale":locale.code(),"images":state.images,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len()});
+            let report = serde_json::json!({"locale":locale.code(),"images":state.images,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties});
             std::fs::write(
-                format!("validation/world-menu-native-{}.json", locale.code()),
+                format!(
+                    "validation/{}-native-{}.json",
+                    if state.properties {
+                        "world-properties"
+                    } else {
+                        "world-menu"
+                    },
+                    locale.code()
+                ),
                 serde_json::to_vec_pretty(&report).unwrap(),
             )
             .unwrap();
@@ -386,7 +564,10 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMu
         return;
     }
     let shot = shots.get(event.entity).unwrap();
-    if matches!(shot.0.as_str(), "alpha" | "reloaded" | "beta") {
+    if matches!(
+        shot.0.as_str(),
+        "alpha" | "reloaded" | "beta" | "normal-before" | "creative" | "normal-restored"
+    ) {
         let rgb = image.to_rgb8();
         let ground = rgb
             .enumerate_pixels()

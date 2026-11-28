@@ -18,6 +18,8 @@ use std::{
     fs,
     path::PathBuf,
 };
+#[path = "world_edit.rs"]
+pub mod edit;
 
 #[derive(Clone)]
 pub struct Config {
@@ -30,6 +32,8 @@ pub struct Config {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Actor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_inventory: Option<crate::inventory_modes::Inactive>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combat: Option<crate::combat::Miner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,7 +291,7 @@ impl Core {
             naked_spawn: false,
         };
         if let Some(saved) = saved {
-            if !(2..=5).contains(&saved.version)
+            if !(2..=6).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -309,13 +313,15 @@ impl Core {
                 return Err("Original source world path mismatch".into());
             }
             core.world_rules = saved.world_rules;
-            if (saved.version == 5) != saved.world_settings.is_some() {
+            if (saved.version == 5 && saved.world_settings.is_none())
+                || (saved.version < 5 && saved.world_settings.is_some())
+            {
                 return Err("Saved world settings/version mismatch".into());
             }
             core.world_settings = saved.world_settings;
             if let Some(settings) = &core.world_settings {
                 settings.validate_supported()?;
-                if saved.version != 5 || settings.rules()? != core.rules() {
+                if saved.version < 5 || settings.rules()? != core.rules() {
                     return Err("Saved world settings/rules mismatch".into());
                 }
             }
@@ -396,6 +402,13 @@ impl Core {
                 }
             }
             for actor in core.players.values_mut() {
+                if actor
+                    .inactive_inventory
+                    .as_ref()
+                    .is_some_and(|other| saved.version < 6 || !other.valid(&actor.view.inventory))
+                {
+                    return Err("Invalid saved inactive inventory".into());
+                }
                 if actor.clothing.is_none() {
                     let mut state = crate::clothing::State::new(actor.view.id as u32);
                     if let Some(random) = core.blast.clothing_random.get(&actor.view.id) {
@@ -621,6 +634,7 @@ impl Core {
             inventory.add_slot(1, 162, 1);
         }
         Ok(Actor {
+            inactive_inventory: None,
             combat: None,
             life: None,
             view: PlayerView {
@@ -1485,6 +1499,9 @@ impl Core {
         a.view.inventory.item(a.view.selected as usize)
     }
     fn prepare_actor(&mut self, a: &mut Actor) -> Control {
+        if self.config.survival {
+            a.view.flying = false;
+        }
         let pos = Vec3::from_array(a.view.position);
         let input = &a.input;
         a.view.yaw = input.yaw;
@@ -2226,7 +2243,13 @@ impl Core {
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: if self.world_settings.is_some() {
+            version: if self
+                .players
+                .values()
+                .any(|actor| actor.inactive_inventory.is_some())
+            {
+                6
+            } else if self.world_settings.is_some() {
                 5
             } else if self.world_rules.is_some() || self.config.source.is_some() {
                 4
@@ -2293,7 +2316,12 @@ impl Core {
         let path = self.config.save.with_extension("adventure-restart.json");
         let bytes = fs::read(&path).map_err(|e| format!("Adventure snapshot: {e}"))?;
         let saved: Stored = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if saved.world_rules.as_ref() != self.world_rules.as_ref() || saved.world_rules.is_none() {
+        if self.mode() != crate::world_rules::Mode::Adventure
+            || saved
+                .world_rules
+                .as_ref()
+                .is_none_or(|rules| rules.mode != crate::world_rules::Mode::Adventure)
+        {
             return Err("Adventure snapshot rules mismatch".into());
         }
         let mut fresh = Self::restore(self.config.clone(), self.catalog.clone(), Some(saved))?;

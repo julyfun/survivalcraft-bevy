@@ -75,3 +75,12 @@ ui-mode-cruel = 残酷
 ui-mode-cruel-description = 规则与挑战模式相同，但死亡后无法复活。选择残酷模式后不能再切换模式。
 ui-mode-adventure = 冒险
 ui-mode-adventure-description = 用于制作和分享冒险地图。没有工具不能挖掘，生命不会自动恢复。先在创造模式制作地图，再切换为冒险模式。
+
+# Offline world properties.
+ui-world-properties = ...
+ui-world-properties-title = 世界属性
+ui-world-apply = 应用修改
+ui-world-discard-title = 放弃修改？
+ui-world-discard-message = 世界属性已修改，但尚未应用。
+ui-world-discard = 是
+ui-world-keep = 否
