@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 28;
+pub const VERSION: u32 = 29;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -183,7 +183,11 @@ pub struct ChunkData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
 pub enum ServerMessage {
+    WorldReset {
+        tick: u64,
+    },
     Welcome {
+        rules: crate::world_rules::Rules,
         lightning: Option<crate::lightning::View>,
         game_time: f64,
         weather: crate::weather::View,
@@ -199,6 +203,7 @@ pub enum ServerMessage {
         you: PlayerView,
     },
     Snapshot {
+        rules: crate::world_rules::Rules,
         lightning: Option<crate::lightning::View>,
         game_time: f64,
         weather: crate::weather::View,

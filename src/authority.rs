@@ -94,24 +94,28 @@ impl Actor {
         view
     }
 
-    pub(crate) fn level_factors(&self, survival: bool) -> crate::level::Factors {
+    pub(crate) fn level_factors(&self, mode: u8) -> crate::level::Factors {
         self.metabolism
             .as_ref()
             .and_then(|s| s.factors)
-            .unwrap_or_else(|| self.calculate_level_factors(survival))
+            .unwrap_or_else(|| self.calculate_level_factors(mode))
     }
-    pub(crate) fn calculate_level_factors(&self, survival: bool) -> crate::level::Factors {
+    pub(crate) fn calculate_level_factors(&self, mode: u8) -> crate::level::Factors {
         crate::level::calculate(crate::level::Inputs {
             level: self.view.level,
             stamina: self.metabolism.as_ref().map_or(1., |m| m.stamina),
             clothing: self.clothing.as_ref().map_or(1., |c| c.movement_factor()),
-            mode: if survival { 2 } else { 0 },
+            mode,
             ..Default::default()
         })
     }
 }
 #[derive(Serialize, Deserialize)]
 struct Stored {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    world_rules: Option<crate::world_rules::Rules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     combat: Option<crate::combat::Shared>,
     version: u32,
@@ -159,6 +163,8 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub(crate) restart_requested: bool,
+    pub world_rules: Option<crate::world_rules::Rules>,
     pub(crate) paths: crate::pathfinding::Scheduler,
     pub combat: Option<crate::combat::Shared>,
     pub lightning: crate::lightning::State,
@@ -200,8 +206,27 @@ fn token() -> Result<String, String> {
 }
 impl Core {
     pub fn open(config: Config, catalog: Catalog) -> Result<Self, String> {
+        let saved = match fs::read(&config.save) {
+            Ok(b) => Some(serde_json::from_slice::<Stored>(&b).map_err(|e| e.to_string())?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        Self::restore(config, catalog, saved)
+    }
+    fn restore(config: Config, catalog: Catalog, saved: Option<Stored>) -> Result<Self, String> {
         let mut world = Terrain::new(config.seed, config.flat);
         if let Some(path) = &config.source {
+            let backup = config.save.with_extension("adventure-restart-source");
+            let path = if saved
+                .as_ref()
+                .and_then(|s| s.world_rules.as_ref())
+                .is_some_and(|r| r.mode == crate::world_rules::Mode::Adventure)
+                && backup.is_dir()
+            {
+                &backup
+            } else {
+                path
+            };
             world.source = Some(SourceWorld::open(path).map_err(|e| e.to_string())?);
         }
         for (&id, b) in &catalog.blocks {
@@ -211,14 +236,11 @@ impl Core {
             world.no_smooth_rise[id as usize] = b.no_smooth_rise;
             world.ray_flags[id as usize] = b.ray_flags;
         }
-        let saved = match fs::read(&config.save) {
-            Ok(b) => Some(serde_json::from_slice::<Stored>(&b).map_err(|e| e.to_string())?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string()),
-        };
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            restart_requested: false,
+            world_rules: None,
             paths: Default::default(),
             combat: None,
             lightning: crate::lightning::State::new(config.seed ^ 0x4c4954),
@@ -254,7 +276,7 @@ impl Core {
             naked_spawn: false,
         };
         if let Some(saved) = saved {
-            if !(2..=3).contains(&saved.version)
+            if !(2..=4).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -263,6 +285,20 @@ impl Core {
             {
                 return Err("Server save settings/version mismatch".into());
             }
+            if saved.world_rules.as_ref().is_some_and(|r| {
+                !r.valid() || (r.mode != crate::world_rules::Mode::Creative) != core.config.survival
+            }) {
+                return Err("Saved mode/inventory mismatch".into());
+            }
+            if saved
+                .source
+                .as_ref()
+                .is_some_and(|p| core.config.source.as_ref() != Some(p))
+            {
+                return Err("Original source world path mismatch".into());
+            }
+            core.world_rules = saved.world_rules;
+            let mode = core.mode() as u8;
             core.spawn = saved.spawn;
             core.combat = saved.combat;
             if saved.physics_version == 0 {
@@ -374,7 +410,7 @@ impl Core {
                     state.restore(actor.view.food, clothing.density);
                     actor.clothing_motion = false;
                 }
-                let factors = actor.calculate_level_factors(core.config.survival);
+                let factors = actor.calculate_level_factors(mode);
                 actor.view.metabolism = actor.metabolism.as_ref().map(|s| s.view(factors));
                 if core.config.survival && actor.view.inventory.creative {
                     return Err("Creative inventory in survival save".into());
@@ -548,6 +584,17 @@ impl Core {
         } else {
             crate::clothing::State::new(id as u32)
         };
+        let mut inventory = if self.config.survival {
+            Inventory::default()
+        } else {
+            Inventory::creative()
+        };
+        if self.world_rules.is_some()
+            && self.mode() <= crate::world_rules::Mode::Survival
+            && self.catalog.blocks.contains_key(&162)
+        {
+            inventory.add_slot(1, 162, 1);
+        }
         Ok(Actor {
             combat: None,
             life: None,
@@ -564,11 +611,7 @@ impl Core {
                 level: 1.,
                 air: 1.,
                 selected: 0,
-                inventory: if self.config.survival {
-                    Inventory::default()
-                } else {
-                    Inventory::creative()
-                },
+                inventory,
                 personal_crafting: crate::crafting_table::Table::new(
                     2,
                     id,
@@ -1437,7 +1480,7 @@ impl Core {
             body.target_crouch = 0.;
         }
         let control = Control {
-            speed_factor: a.level_factors(self.config.survival).speed,
+            speed_factor: a.level_factors(self.mode() as u8).speed,
             axes: input.axes,
             yaw: input.yaw,
             pitch: input.pitch,
@@ -1662,12 +1705,16 @@ impl Core {
             let duration = crate::miner::dig_time(
                 target.resilience,
                 power,
-                a.level_factors(self.config.survival).strength,
+                a.level_factors(self.mode() as u8).strength,
                 !self.config.survival,
-                false,
+                self.mode() == crate::world_rules::Mode::Adventure,
             );
-            let sufficient =
-                crate::miner::level_sufficient(tool, a.view.level, !self.config.survival, true);
+            let sufficient = crate::miner::level_sufficient(
+                tool,
+                a.view.level,
+                !self.config.survival,
+                self.mechanics(),
+            );
             match a.miner.dig(
                 block.to_array(),
                 self.calendar.game_time,
@@ -1754,6 +1801,16 @@ impl Core {
                 return;
             }
             let Some(item) = held else { return };
+            if self.placing_requires_support()
+                && !a.body.as_ref().is_some_and(|b| {
+                    b.standing.is_some()
+                        || b.standing_body.is_some()
+                        || b.immersion_factor > 0.01
+                        || b.motion.ladder.is_some()
+                })
+            {
+                return;
+            }
             let (placed, merge) = crate::shapes::placement(
                 item,
                 self.world.value(block),
@@ -2058,6 +2115,7 @@ impl Core {
     pub fn snapshot(&self, id: PlayerId) -> ServerMessage {
         let center = Vec3::from_array(self.players[&id].view.position);
         ServerMessage::Snapshot {
+            rules: self.rules(),
             lightning: self.lightning.shown.clone(),
             game_time: self.calendar.game_time,
             weather: self.weather.view(),
@@ -2127,7 +2185,7 @@ impl Core {
                 .collect(),
         }
     }
-    pub fn save(&self) -> Result<(), String> {
+    fn stored(&self) -> Stored {
         let mut edits: Vec<_> = self
             .world
             .edits
@@ -2135,12 +2193,20 @@ impl Core {
             .flat_map(|c| c.iter().map(|(p, v)| (p.to_array(), *v)))
             .collect();
         edits.sort_unstable();
-        let data = Stored {
+        Stored {
+            world_rules: self.world_rules.clone(),
+            source: self.config.source.clone(),
             combat: self.combat.clone(),
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: if self.chests.is_empty() { 2 } else { 3 },
+            version: if self.world_rules.is_some() || self.config.source.is_some() {
+                4
+            } else if self.chests.is_empty() {
+                2
+            } else {
+                3
+            },
             physics_version: 1,
             seed: self.config.seed,
             flat: self.config.flat,
@@ -2168,8 +2234,83 @@ impl Core {
                 chunks.sort_unstable();
                 chunks
             }),
-        };
-        crate::save::write_atomic(&self.config.save, &data)
+        }
+    }
+    pub fn save(&self) -> Result<(), String> {
+        crate::save::write_atomic(&self.config.save, &self.stored())
+    }
+    pub(crate) fn ensure_adventure_snapshot(&mut self) -> Result<(), String> {
+        if self.mode() != crate::world_rules::Mode::Adventure {
+            return Ok(());
+        }
+        let path = self.config.save.with_extension("adventure-restart.json");
+        if let Some(source) = &self.config.source {
+            let backup = self.config.save.with_extension("adventure-restart-source");
+            if !backup.exists() {
+                if path.exists() {
+                    return Err("Adventure snapshot source is missing".into());
+                }
+                crate::world_rules::freeze_source(source, &backup)?;
+            }
+            self.world.source = Some(SourceWorld::open(&backup).map_err(|e| e.to_string())?);
+        }
+        if !path.exists() {
+            // Runtime holds the exclusive world lock. Never replace the baseline on restart.
+            crate::save::write_atomic(&path, &self.stored())?;
+        }
+        Ok(())
+    }
+    pub(crate) fn restart_adventure(&mut self) -> Result<(), String> {
+        self.restart_requested = false;
+        let path = self.config.save.with_extension("adventure-restart.json");
+        let bytes = fs::read(&path).map_err(|e| format!("Adventure snapshot: {e}"))?;
+        let saved: Stored = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if saved.world_rules.as_ref() != self.world_rules.as_ref() || saved.world_rules.is_none() {
+            return Err("Adventure snapshot rules mismatch".into());
+        }
+        let mut fresh = Self::restore(self.config.clone(), self.catalog.clone(), Some(saved))?;
+        fresh.local_owner = self.local_owner;
+        fresh.tick = self.tick;
+        fresh.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or("World revision exhausted")?;
+        // Transport identities and sequence acknowledgements outlive a world restoration.
+        // Bodies, inventories, clocks, edits, containers and RNGs come from the snapshot.
+        for (&id, previous) in &self.players {
+            if !fresh.players.contains_key(&id) {
+                let mut actor = fresh.new_actor(id, previous.view.name.clone())?;
+                actor.view.position = fresh.free_spawn();
+                fresh.players.insert(id, actor);
+            }
+            let actor = fresh.players.get_mut(&id).unwrap();
+            actor.token = previous.token.clone();
+            actor.view.acknowledged = previous.view.acknowledged;
+            actor.input = Input::default();
+            actor.last_input = fresh.tick;
+            actor.open_bench = None;
+            if self.connected.contains(&id) {
+                fresh.connected.insert(id);
+            }
+        }
+        for table in fresh.tables.values_mut() {
+            table.identity = fresh.revision;
+        }
+        for furnace in fresh.furnaces.values_mut() {
+            furnace.identity = fresh.revision;
+        }
+        for chest in fresh.chests.values_mut() {
+            chest.identity = fresh.revision;
+        }
+        fresh.chunk_revisions = fresh
+            .world
+            .chunks
+            .keys()
+            .map(|&k| (k, fresh.revision))
+            .collect();
+        fresh.save()?;
+        *self = fresh;
+        Ok(())
     }
 
     fn create_creatures(&mut self) {

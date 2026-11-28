@@ -38,7 +38,13 @@ pub fn move_player(
         && game.life.as_ref().is_some_and(|s| s.respawn_ready)
         && (keys.get_just_pressed().next().is_some() || mouse.get_just_pressed().next().is_some())
     {
-        client.queue(crate::protocol::Intent::Respawn);
+        if game.rules.respawn_action() == crate::world_rules::DeathAction::Menu {
+            game.playing = false;
+            game.page = Page::Home;
+            game.save_now = true;
+        } else {
+            client.queue(crate::protocol::Intent::Respawn);
+        }
     }
     if control {
         p.yaw =

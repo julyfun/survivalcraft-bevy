@@ -110,7 +110,7 @@ impl Runtime {
         }
     }
     pub fn new(
-        core: Core,
+        mut core: Core,
         bind: Option<SocketAddr>,
         stop: Arc<AtomicBool>,
         ticks: Option<u64>,
@@ -127,6 +127,7 @@ impl Runtime {
         world_lock
             .try_lock()
             .map_err(|e| format!("World is already open by another server: {e}"))?;
+        core.ensure_adventure_snapshot()?;
         let listener = bind
             .map(TcpListener::bind)
             .transpose()
@@ -213,6 +214,7 @@ impl Runtime {
                                 }
                                 peer.id = Some(id);
                                 let m = ServerMessage::Welcome {
+                                    rules: self.core.rules(),
                                     lightning: self.core.lightning.shown.clone(),
                                     game_time: self.core.calendar.game_time,
                                     weather: self.core.weather.view(),
@@ -284,6 +286,23 @@ impl Runtime {
                 self.core.disconnect(id);
             }
             self.peers.remove(i);
+        }
+        if self.core.restart_requested {
+            match self.core.restart_adventure() {
+                Ok(()) => {
+                    for peer in &mut self.peers {
+                        peer.known.clear();
+                        let _ = peer.io.send(&ServerMessage::WorldReset {
+                            tick: self.core.tick,
+                        });
+                    }
+                }
+                Err(reason) => {
+                    for peer in &mut self.peers {
+                        let _ = peer.io.send(&ServerMessage::Error(reason.clone()));
+                    }
+                }
+            }
         }
         self.core.step();
         let events = std::mem::take(&mut self.core.events);

@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use std::{collections::HashMap, fs, path::Path};
 
+#[derive(Clone)]
 pub struct Block {
     pub name: String,
     pub drop_id: u16,
@@ -33,7 +34,7 @@ pub struct Recipe {
     pub heat: f32,
     pub level: f32,
 }
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct Catalog {
     pub blocks: HashMap<u16, Block>,
     pub recipes: Vec<Recipe>,

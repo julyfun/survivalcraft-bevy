@@ -87,7 +87,7 @@ impl Core {
         {
             power = self.armor_power(player, power);
             power /= self.players[&player]
-                .level_factors(self.config.survival)
+                .level_factors(self.mode() as u8)
                 .resilience;
         }
         let resilience = match id {

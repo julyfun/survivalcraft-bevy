@@ -29,3 +29,12 @@ ui-item-count = { $count ->
    *[other] { $count } items
     }
 ui-chest-title = Chest
+ui-death-respawn = Tap to respawn
+ui-death-restart = Tap to restart adventure
+ui-death-cruel = Cannot respawn in "Cruel" game mode
+ui-death-message =
+    YOU HAVE DIED
+
+    Cause of death: { $cause }
+
+    { $action }

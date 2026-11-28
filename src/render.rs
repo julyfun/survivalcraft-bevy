@@ -16,6 +16,13 @@ pub struct Landscape {
     fire_meshes: HashMap<IVec2, Entity>,
     pub meshes: HashMap<IVec2, Entity>,
 }
+impl Landscape {
+    pub fn reset(&mut self, commands: &mut Commands) {
+        for (_, entity) in self.meshes.drain().chain(self.fire_meshes.drain()) {
+            commands.entity(entity).despawn();
+        }
+    }
+}
 pub fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,

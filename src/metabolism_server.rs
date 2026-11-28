@@ -6,6 +6,8 @@ use crate::{
 };
 impl Core {
     pub(crate) fn update_metabolism(&mut self) {
+        let mode = self.mode() as u8;
+        let mechanics = self.mechanics();
         for id in self.connected.iter().copied() {
             let a = self.players.get_mut(&id).unwrap();
             if a.view.health <= 0. {
@@ -21,7 +23,7 @@ impl Core {
                 }
                 continue;
             }
-            let factors = a.calculate_level_factors(self.config.survival);
+            let factors = a.calculate_level_factors(mode);
             let density = a.clothing.as_ref().expect("clothing initialized").density;
             let (eye_height, depth, immersion, standing) =
                 a.body
@@ -38,7 +40,8 @@ impl Core {
                 time: self.calendar.game_time,
                 clock: self.tick as f64 / HZ,
                 dt: DT,
-                mode: if self.config.survival { 2 } else { 0 },
+                mode,
+                mechanics,
                 eye_height,
                 immersion_depth: depth,
                 immersion_factor: immersion,

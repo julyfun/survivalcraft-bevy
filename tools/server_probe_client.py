@@ -18,6 +18,7 @@ class Peer:
         self.material_sounds = []
         self.hit_values = []
         self.saved = False
+        self.world_resets = []
         self.send({'Hello': dict(version=VERSION, name='Protocol probe', token=token)})
 
     def send(self, value):
@@ -40,6 +41,9 @@ class Peer:
             message = json.loads(self.buf[4:n+4])
             self.buf = self.buf[n+4:]
             assert 'Error' not in message, message
+            if 'WorldReset' in message:
+                self.world_resets.append(message['WorldReset'])
+                self.chunks.clear()
             if 'Welcome' in message:
                 self.welcome = self.view = message['Welcome']
                 assert self.welcome['version'] == VERSION

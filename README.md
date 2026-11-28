@@ -15,9 +15,17 @@ inventory/crafting/furnace TCP probes. Complete storage UI, source hotbar capaci
 responsive scaling and full translation remain open.
 [Evidence and boundaries](validation/inventory-i18n-2026-11-28.md).
 
-Current protocol is **28**. Single-player, hosting and dedicated TCP servers
+Current protocol is **29**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+World rules now distinguish the six original modes, including Harmless factors,
+Cruel death persistence and a real authority-owned AdventureRestart snapshot.
+Use `--mode Harmless`, `--mode Adventure --adventure-respawn false`, or
+`--load-save FILE` to reload a specific save with its stored settings. Explicit
+rules use save format 4; legacy ordinary worlds keep their prior format.
+Death labels use Fluent. The world-browser and mode-editing UI remain open.
+[Mode rules, snapshot boundaries and acceptance](validation/modes-2026-11-28.md).
 
 Authoritative 16-slot chests now support shared storage, drag/split/withdraw,
 original placement faces, physical item/projectile collection and one-time

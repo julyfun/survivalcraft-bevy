@@ -41,8 +41,11 @@ pub struct Client {
     send_elapsed: f32,
     received: Instant,
     pub connected: bool,
+    pub world_resets: u64,
+    reset_view: bool,
 }
 pub struct Welcome {
+    pub rules: crate::world_rules::Rules,
     pub lightning: Option<crate::lightning::View>,
     pub game_time: f64,
     pub weather: crate::weather::View,
@@ -101,6 +104,7 @@ impl Client {
             while let Some(m) = messages.next() {
                 match m {
                     ServerMessage::Welcome {
+                        rules,
                         lightning,
                         game_time,
                         weather,
@@ -132,6 +136,7 @@ impl Client {
                             ..Default::default()
                         };
                         let welcome = Welcome {
+                            rules,
                             lightning,
                             game_time,
                             weather,
@@ -145,6 +150,8 @@ impl Client {
                         incoming.extend(messages);
                         return Ok((
                             Self {
+                                reset_view: false,
+                                world_resets: 0,
                                 io,
                                 _host: host,
                                 id: player,
@@ -246,6 +253,7 @@ pub(crate) fn apply_chunk(world: &mut Terrain, data: ChunkData) -> Result<(), St
     }
     Ok(())
 }
+#[allow(clippy::too_many_arguments)] // Bevy resources; headless UI tests omit the renderer.
 pub fn receive(
     mut client: ResMut<Client>,
     mut game: ResMut<Session>,
@@ -254,6 +262,7 @@ pub fn receive(
     mut commands: Commands,
     assets: Res<AssetServer>,
     mut notices: crate::messages_ui::Incoming,
+    mut landscape: Option<ResMut<crate::render::Landscape>>,
 ) {
     if !client.connected {
         return;
@@ -283,7 +292,28 @@ pub fn receive(
     }
     for m in messages {
         match m {
+            ServerMessage::WorldReset { tick } => {
+                client.world_resets = client.world_resets.saturating_add(1);
+                if let Some(scene) = &mut landscape {
+                    scene.reset(&mut commands);
+                }
+                client.tick = tick;
+                client.revisions.clear();
+                client.pending.clear();
+                client.move_sounds.clear();
+                client.blast_effects.clear();
+                client.reset_view = true;
+                client.input = Input::default();
+                world.dirty = world.chunks.keys().copied().collect();
+                world.chunks.clear();
+                world.edits.clear();
+                game.bench = Default::default();
+                game.clothing_open = false;
+                game.intro = None;
+                game.resume();
+            }
             ServerMessage::Snapshot {
+                rules,
                 lightning,
                 game_time,
                 weather,
@@ -309,6 +339,14 @@ pub fn receive(
                     continue;
                 }
                 client.tick = tick;
+                game.rules = rules;
+                if client.reset_view {
+                    game.selected = you.selected as usize;
+                    camera.1.yaw = you.yaw;
+                    camera.1.pitch = you.pitch;
+                    camera.0.rotation = Quat::from_euler(EulerRot::YXZ, you.yaw, you.pitch, 0.);
+                    client.reset_view = false;
+                }
                 game.elapsed = elapsed;
                 game.game_time = game_time;
                 game.lightning = lightning;

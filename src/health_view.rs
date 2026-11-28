@@ -52,6 +52,7 @@ pub fn best_position(world: &Terrain, target: Vec3) -> Vec3 {
 }
 pub fn update(
     game: Res<Session>,
+    locale: Res<crate::i18n::I18n>,
     world: Res<Terrain>,
     time: Res<Time>,
     mut state: ResMut<DeathCamera>,
@@ -88,5 +89,13 @@ pub fn update(
     } else {
         &life.cause
     };
-    message.0.0 = format!("YOU HAVE DIED\n\nCause of death: {cause}\n\nTap to respawn");
+    let action = locale.text(match game.rules.respawn_action() {
+        crate::world_rules::DeathAction::Menu => "ui-death-cruel",
+        crate::world_rules::DeathAction::RestartAdventure => "ui-death-restart",
+        crate::world_rules::DeathAction::Respawn => "ui-death-respawn",
+    });
+    let mut args = fluent_bundle::FluentArgs::new();
+    args.set("cause", cause);
+    args.set("action", action);
+    message.0.0 = locale.format("ui-death-message", Some(&args));
 }

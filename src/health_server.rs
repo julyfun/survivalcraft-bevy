@@ -75,9 +75,9 @@ impl Core {
             };
             let mut c = context(self, body, body.eye_with_yaw(a.view.yaw).y, id << 1);
             c.player = true;
-            c.mode = if self.config.survival { 2 } else { 0 };
+            c.mode = self.mode() as i32;
             c.food = a.view.food;
-            c.resilience = a.calculate_level_factors(self.config.survival).resilience;
+            c.resilience = a.calculate_level_factors(self.mode() as u8).resilience;
             c.invulnerable = !self.config.survival;
             let a = self.players.get_mut(&id).unwrap();
             let state = a.life.get_or_insert_with(Default::default);
@@ -242,6 +242,16 @@ impl Core {
         {
             return Err("Respawn delay".into());
         }
+        match self.rules().respawn_action() {
+            crate::world_rules::DeathAction::Menu => {
+                return Err("Cannot respawn in Cruel game mode".into());
+            }
+            crate::world_rules::DeathAction::RestartAdventure => {
+                self.restart_requested = true;
+                return Ok(());
+            }
+            crate::world_rules::DeathAction::Respawn => {}
+        }
         // Entity recreation is server-owned. Identity and level belong to PlayerData.
         let level = a.view.level;
         let token = a.token.clone();
@@ -249,6 +259,11 @@ impl Core {
         let name = a.view.name.clone();
         let strikes = a.view.lightning_strikes;
         let mut fresh = self.new_actor(id, name)?;
+        fresh.view.inventory = if self.config.survival {
+            Default::default()
+        } else {
+            crate::inventory::Inventory::creative()
+        };
         fresh.token = token;
         fresh.view.level = level;
         fresh.view.acknowledged = acknowledged;

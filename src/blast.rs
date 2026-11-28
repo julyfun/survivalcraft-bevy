@@ -1208,12 +1208,9 @@ impl projectiles::World for Environment<'_> {
         if power > 0. {
             if let BodyId::Player(player) = id {
                 power = self.core.armor_power(player, power);
-                let level = self.core.players[&player].view.level;
-                power /= if self.core.config.survival {
-                    (1. + 0.05 * (level.clamp(1., 21.) - 1.).floor()) * 1.25
-                } else {
-                    f32::INFINITY
-                };
+                power /= self.core.players[&player]
+                    .level_factors(self.core.mode() as u8)
+                    .resilience;
             }
             self.core.blast.attack_random.range(0, 5);
             let damage = power / profile.attack;

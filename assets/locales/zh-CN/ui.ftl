@@ -26,3 +26,12 @@ ui-controls-help =
     左键挖掘   /   右键放置   /   1-9 / 0 选择   /   E 背包与合成   /   C 衣物   /   F 创造飞行   /   Esc 暂停
 ui-item-count = { $count } 个物品
 ui-chest-title = 箱子
+ui-death-respawn = 点击重生
+ui-death-restart = 点击重新开始冒险
+ui-death-cruel = 残酷模式无法重生
+ui-death-message =
+    你已死亡
+
+    死亡原因：{ $cause }
+
+    { $action }

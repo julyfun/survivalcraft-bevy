@@ -144,6 +144,8 @@ mod meters_parity;
 mod meters_server;
 mod miner;
 mod miner_ui;
+mod modes_capture;
+mod modes_parity;
 mod movement_parity;
 mod navigation;
 mod navigation_parity;
@@ -213,6 +215,7 @@ mod world_fire_parity;
 mod world_fog;
 mod world_fog_ui;
 mod world_fog_view;
+mod world_rules;
 
 use bevy::{
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
@@ -234,6 +237,7 @@ enum Page {
 }
 #[derive(Resource)]
 struct Session {
+    rules: world_rules::Rules,
     lightning: Option<lightning::View>,
     game_time: f64,
     weather: weather::View,
@@ -292,11 +296,20 @@ struct CourseInteraction {
 }
 #[derive(Component)]
 struct Sun;
+/// Explicit private graphical acceptance; never a simulation or platform-input setting.
+#[derive(Resource)]
+struct CaptureWindow(bool);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut seed = 9217;
     let mut flat = false;
     let mut survival = true;
+    let mut requested_mode = None;
+    let mut requested_name = None;
+    let mut requested_respawn = None;
+    let mut requested_mechanics = None;
+    let mut requested_friendly_fire = None;
+    let mut load_save = None;
     let mut play = false;
     let mut source = None;
     let mut server_address = None;
@@ -320,6 +333,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut chest_course = false;
     let mut open_chest = false;
     let mut capture_chest = false;
+    let mut capture_modes = false;
     let mut blast_course = false;
     let mut fire_course = false;
     let mut light_fire = false;
@@ -581,6 +595,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if r["differences"] != serde_json::json!([]) {
                     return Err("Source chest mismatch".into());
                 }
+                return Ok(());
+            }
+            "--verify-modes" => {
+                let source = modes_parity::verify()?;
+                if source["differences"] != serde_json::json!([]) {
+                    return Err("Original modes mismatch".into());
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"source":source,"authority":acceptance::modes()?})
+                    )?
+                );
                 return Ok(());
             }
             "--verify-i18n" => {
@@ -1348,6 +1375,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 chest_course = true;
                 movement_course = true;
             }
+            "--capture-modes-ui" => {
+                capture_modes = true;
+                health_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--open-chest" => {
                 open_chest = true;
                 play = true;
@@ -1422,6 +1455,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
             }
             "--creative" => survival = false,
+            "--mode" => {
+                requested_mode = Some(world_rules::Mode::parse(
+                    &args.next().ok_or("Missing game mode")?,
+                )?)
+            }
+            "--world-name" => requested_name = Some(args.next().ok_or("Missing world name")?),
+            "--adventure-respawn" => {
+                requested_respawn = Some(
+                    args.next()
+                        .ok_or("Missing adventure respawn boolean")?
+                        .parse::<bool>()?,
+                )
+            }
+            "--survival-mechanics" => {
+                requested_mechanics = Some(
+                    args.next()
+                        .ok_or("Missing survival mechanics boolean")?
+                        .parse::<bool>()?,
+                )
+            }
+            "--friendly-fire" => {
+                requested_friendly_fire = Some(
+                    args.next()
+                        .ok_or("Missing friendly fire boolean")?
+                        .parse::<bool>()?,
+                )
+            }
+            "--load-save" => {
+                load_save = Some(PathBuf::from(
+                    args.next().ok_or("Missing server save path")?,
+                ))
+            }
             "--flat" => flat = true,
             "--play" => play = true,
             "--seed" => seed = args.next().ok_or("Missing world seed")?.parse()?,
@@ -1461,6 +1526,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "--help" | "-h" => {
+                println!(
+                    "  --verify-modes  Original settings/miner modes and authoritative death/restart checks\n  --capture-modes-ui  Hidden private fall/death UI capture [--mode Cruel|Adventure] [--locale CODE]"
+                );
+                println!(
+                    "  --mode Creative|Harmless|Survival|Challenging|Cruel|Adventure\n  --world-name NAME  --adventure-respawn true|false  --survival-mechanics true|false  --friendly-fire true|false\n  --load-save FILE  Open an existing authoritative save using its stored world settings"
+                );
                 println!(
                     "  --verify-chest  Original chest rules and authority checks\n  --chest-course [--open-chest]  Isolated 16-slot storage course\n  --capture-chest-ui  Hidden private window event/GPU acceptance"
                 );
@@ -1519,6 +1590,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         && !capture_liquid_fog_route
     {
         return Err("Calendar overrides require --calendar-course".into());
+    }
+    if capture_modes && requested_mode.is_none() {
+        requested_mode = Some(world_rules::Mode::Cruel);
+    }
+    if requested_name
+        .as_deref()
+        .is_some_and(|name| !world_rules::valid_name(name))
+    {
+        return Err("World name must contain 1..14 ASCII letters/digits/spaces, beginning and ending with a letter/digit".into());
+    }
+    if load_save.is_some() && (movement_course || source.is_some() || connect_address.is_some()) {
+        return Err(
+            "--load-save cannot be combined with a course, original import or remote connection"
+                .into(),
+        );
+    }
+    if connect_address.is_some()
+        && (requested_mode.is_some()
+            || requested_name.is_some()
+            || requested_respawn.is_some()
+            || requested_mechanics.is_some()
+            || requested_friendly_fire.is_some())
+    {
+        return Err("Remote world rules belong to its server".into());
+    }
+    if let Some(mode) = requested_mode {
+        survival = mode != world_rules::Mode::Creative;
+    }
+    if movement_course && requested_mode == Some(world_rules::Mode::Creative) {
+        return Err("This survival acceptance course does not support Creative inventory".into());
+    }
+    let load_config = load_save
+        .as_deref()
+        .map(world_rules::saved_config)
+        .transpose()?;
+    if let Some(config) = &load_config {
+        seed = config.seed;
+        flat = config.flat;
+        survival = config.survival;
+    }
+    let imported_rules = source
+        .as_ref()
+        .map(|s: &regions::SourceWorld| world_rules::import_rules(&s.path))
+        .transpose()?;
+    if let Some(rules) = &imported_rules {
+        survival = rules.mode != world_rules::Mode::Creative;
     }
     if movement_course {
         if [
@@ -1669,13 +1786,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         format!("{}-{seed}", if flat { "flat" } else { "continent" })
     };
+    let save_prefix = requested_mode.map_or_else(
+        || {
+            if survival {
+                "survival".to_owned()
+            } else {
+                "creative".to_owned()
+            }
+        },
+        |m| m.name().to_ascii_lowercase(),
+    );
     let save_path = save_directory
         .as_deref()
         .unwrap_or_else(|| dirs.data_local_dir())
-        .join(format!(
-            "{}-{save_name}.json",
-            if survival { "survival" } else { "creative" }
-        ));
+        .join(format!("{}-{save_name}.json", save_prefix));
     if [
         server_address.is_some(),
         host_address.is_some(),
@@ -1690,16 +1814,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let make_core = || {
         let mut core = authority::Core::open(
-            authority::Config {
+            load_config.clone().unwrap_or_else(|| authority::Config {
                 seed,
                 flat,
                 survival,
                 save: save_path.with_extension("server.json"),
                 legacy: Some(save_path.clone()),
                 source: source.as_ref().map(|s| s.path.clone()),
-            },
+            }),
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
+        let mut rules = imported_rules.clone().unwrap_or_else(|| core.rules());
+        if rules.name.is_empty() && !movement_course && !core.config.save.exists() {
+            rules.name = "New World".into();
+        }
+        if let Some(mode) = requested_mode {
+            rules.mode = mode;
+        }
+        if let Some(name) = &requested_name {
+            rules.name = name.clone();
+        }
+        if let Some(value) = requested_respawn {
+            rules.adventure_respawn = value;
+        }
+        if let Some(value) = requested_mechanics {
+            rules.survival_mechanics = value;
+        }
+        if let Some(value) = requested_friendly_fire {
+            rules.friendly_fire = value;
+        }
+        if imported_rules.is_some()
+            || requested_mode.is_some()
+            || requested_name.is_some()
+            || requested_respawn.is_some()
+            || requested_mechanics.is_some()
+            || requested_friendly_fire.is_some()
+            || (!movement_course && !core.config.save.exists())
+        {
+            core.apply_initial_rules(rules)?;
+        }
         if movement_course {
             if chase_course {
                 if !core.config.save.exists() {
@@ -1868,6 +2021,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         client::Client::local(make_core()?, host_address)?
     };
     let mut game = Session {
+        rules: welcome.rules.clone(),
         lightning: welcome.lightning.clone(),
         game_time: welcome.game_time,
         weather: welcome.weather.clone(),
@@ -1941,6 +2095,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(locale)
         .insert_resource(i18n_capture::Capture::new(capture_i18n))
         .insert_resource(chest_capture::Capture::new(capture_chest))
+        .insert_resource(modes_capture::Capture::new(capture_modes))
+        .insert_resource(CaptureWindow(
+            capture_i18n || capture_chest || capture_modes,
+        ))
         .insert_resource(connection)
         .insert_resource(game)
         .insert_resource(CourseInteraction {
@@ -1974,7 +2132,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
         .insert_resource(behavior_ui::CaptureInput(
-            capture_chest
+            capture_modes
+                || capture_chest
                 || capture_chase
                 || capture_fear
                 || capture_combat
@@ -2041,8 +2200,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     primary_window: Some(Window {
                         title: format!("Survivalcraft 2 · Bevy 0.20.1 · {}", welcome.you.name),
                         resolution: (1180, 720).into(),
-                        visible: !capture_i18n && !capture_chest,
-                        focused: !capture_i18n && !capture_chest,
+                        visible: !capture_i18n && !capture_chest && !capture_modes,
+                        focused: !capture_i18n && !capture_chest && !capture_modes,
                         ..default()
                     }),
                     ..default()
@@ -2099,6 +2258,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         )
         .add_systems(Update, inventory_skin::update)
+        .add_systems(
+            Update,
+            modes_capture::drive
+                .after(chase_ui::audit)
+                .before(client::send_input),
+        )
+        .add_systems(
+            Update,
+            modes_capture::observe
+                .after(health_view::update)
+                .after(render::stream)
+                .after(i18n::unicode_text),
+        )
         .add_systems(
             Update,
             chest_capture::drive
@@ -2315,7 +2487,7 @@ fn input(
     window: Single<&Window, With<PrimaryWindow>>,
     mut dialog: ResMut<creative_ui::CategoryDialog>,
     mut locale: ResMut<i18n::I18n>,
-    chest_capture: Res<chest_capture::Capture>,
+    capture: Res<CaptureWindow>,
 ) {
     if dialog.open && keys.just_pressed(KeyCode::Escape) {
         dialog.open = false;
@@ -2343,9 +2515,7 @@ fn input(
         client.queue(protocol::Intent::CloseCrafting);
         return;
     }
-    if game.playing
-        && (keys.just_pressed(KeyCode::Escape) || (!window.focused && !chest_capture.enabled))
-    {
+    if game.playing && (keys.just_pressed(KeyCode::Escape) || (!window.focused && !capture.0)) {
         game.playing = false;
         game.save_now = true;
         game.page = Page::Home;
@@ -2371,9 +2541,9 @@ fn input(
 fn cursor(
     mut game: ResMut<Session>,
     mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
-    capture: Res<chest_capture::Capture>,
+    capture: Res<CaptureWindow>,
 ) {
-    let playing = game.playing && !capture.enabled;
+    let playing = game.playing && !capture.0;
     let lock = if playing {
         CursorGrabMode::Locked
     } else {

@@ -88,6 +88,8 @@ fn core(dir: &std::path::Path, survival: bool) -> Result<Core, String> {
     Ok(c)
 }
 struct Peer {
+    rules: Option<crate::world_rules::Rules>,
+    resets: u32,
     game_time: f64,
     lightning: Option<crate::lightning::View>,
     strikes: Vec<crate::lightning::View>,
@@ -123,6 +125,8 @@ impl Peer {
             token,
         })?;
         Ok(Self {
+            rules: None,
+            resets: 0,
             game_time: 0.,
             lightning: None,
             strikes: Vec::new(),
@@ -154,7 +158,16 @@ impl Peer {
     fn receive(&mut self) -> Result<(), String> {
         for m in self.io.receive()? {
             match m {
+                ServerMessage::WorldReset { tick } => {
+                    self.tick = tick;
+                    self.resets += 1;
+                    self.chunks.clear();
+                    self.workbench = None;
+                    self.furnace = None;
+                    self.chest = None;
+                }
                 ServerMessage::Welcome {
+                    rules,
                     lightning,
                     game_time,
                     weather,
@@ -165,6 +178,7 @@ impl Peer {
                     you,
                     ..
                 } => {
+                    self.rules = Some(rules);
                     self.id = player;
                     self.game_time = game_time;
                     self.lightning = lightning;
@@ -176,6 +190,7 @@ impl Peer {
                     self.you = Some(you);
                 }
                 ServerMessage::Snapshot {
+                    rules,
                     lightning,
                     game_time,
                     weather,
@@ -192,6 +207,7 @@ impl Peer {
                     chest,
                     ..
                 } => {
+                    self.rules = Some(rules);
                     self.tick = tick;
                     self.game_time = game_time;
                     self.lightning = lightning;
@@ -4770,7 +4786,7 @@ pub fn clothing() -> Result<serde_json::Value, String> {
         require(
             body.profile.density == worn.density
                 && body.profile.walk == h.runtime.core.catalog.bodies["Player"].walk
-                && h.runtime.core.players[&id].level_factors(true).speed == worn.movement,
+                && h.runtime.core.players[&id].level_factors(2).speed == worn.movement,
             "Clothing density / separate authoritative speed factor diverged",
         )?;
         // Original empty-source drag swaps out the outer layer.
@@ -7380,8 +7396,323 @@ pub fn chests() -> Result<serde_json::Value, String> {
     .map_err(|e| e.to_string())?;
     Ok(report)
 }
+pub fn modes() -> Result<serde_json::Value, String> {
+    use crate::world_rules::{Mode, Rules};
+    let mut reports = Vec::new();
+    for mode in Mode::ALL.into_iter().chain([Mode::Adventure]) {
+        for mechanics in [false, true] {
+            let adventure_respawn = mode == Mode::Adventure && reports.len() >= 12;
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let mut c = core(dir.path(), mode != Mode::Creative)?;
+            c.catalog = Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+            let rules = Rules {
+                mode,
+                name: "Mode 42".into(),
+                survival_mechanics: mechanics,
+                adventure_respawn,
+                friendly_fire: false,
+                ..Default::default()
+            };
+            c.apply_initial_rules(rules.clone())?;
+            let cell = IVec3::new(4, 65, -2);
+            c.edit(cell, 45);
+            c.chests.get_mut(&cell.to_array()).unwrap().add(0, 9, 2);
+            let (owner_id, owner_token) = c.join("Falling owner".into(), None)?;
+            let expected_fish = if mode == Mode::Creative {
+                crate::creative::COUNT
+            } else {
+                u32::from(mode <= Mode::Survival)
+            };
+            require(
+                c.players[&owner_id].view.inventory.slot(1).count == expected_fish,
+                "Mode initial cooked fish count",
+            )?;
+            {
+                let a = c.players.get_mut(&owner_id).unwrap();
+                a.view.position = [0.5, 100. + crate::locomotion::EYE, 0.5];
+                a.view.inventory.add_slot(0, 9, 5);
+            }
+            c.disconnect(owner_id);
+            let (observer_id, observer_token) = c.join("Observer".into(), None)?;
+            {
+                let a = c.players.get_mut(&observer_id).unwrap();
+                a.view.position = [4.5, 65. + crate::locomotion::EYE, 1.5];
+                a.view.inventory.add_slot(0, 9, 3);
+            }
+            c.disconnect(observer_id);
+            let runtime = Runtime::new(
+                c,
+                Some("127.0.0.1:0".parse().unwrap()),
+                Arc::new(AtomicBool::new(false)),
+                None,
+            )?;
+            let baseline_path = runtime
+                .core
+                .config
+                .save
+                .with_extension("adventure-restart.json");
+            let baseline = std::fs::read(&baseline_path).ok();
+            let mut h = Harness {
+                runtime,
+                peers: Vec::new(),
+                _dir: dir,
+            };
+            let owner = h.add(mechanics, Some(owner_token.clone()))?;
+            let observer = h.add(true, Some(observer_token.clone()))?;
+            require(
+                h.peers[owner].rules.as_ref() == Some(&rules)
+                    && h.peers[observer].rules.as_ref() == Some(&rules),
+                "Welcome rules differ between transports",
+            )?;
+            inventory_command(&mut h, owner, Intent::Respawn, false)?;
+            let target = h.target(cell);
+            inventory_command(
+                &mut h,
+                observer,
+                Intent::Input(Input {
+                    active: true,
+                    yaw: 0.,
+                    pitch: -0.28,
+                    use_item: true,
+                    target: Some(target),
+                    ..Default::default()
+                }),
+                true,
+            )?;
+            h.wait(|h| h.peers[observer].chest.is_some())?;
+            let transfer = container_intent(
+                &h.runtime.core,
+                observer_id,
+                Some(cell.to_array()),
+                0,
+                26,
+                mode == Mode::Creative,
+                false,
+            );
+            inventory_command(&mut h, observer, transfer, true)?;
+            require(
+                h.runtime.core.chests[&cell.to_array()].slot(0).count
+                    == if mode == Mode::Creative { 3 } else { 5 },
+                "Normal chest deposit in mode",
+            )?;
+            let expected = h.peers[owner].you.as_ref().unwrap().inventory.slot(0);
+            inventory_command(&mut h, owner, Intent::Drop { slot: 0, expected }, true)?;
+            for _ in 0..165 {
+                inventory_command(
+                    &mut h,
+                    owner,
+                    Intent::Input(Input {
+                        active: true,
+                        ..Default::default()
+                    }),
+                    true,
+                )?;
+                if mode != Mode::Creative
+                    && h.peers[owner]
+                        .you
+                        .as_ref()
+                        .unwrap()
+                        .life
+                        .as_ref()
+                        .is_some_and(|s| s.respawn_ready)
+                {
+                    break;
+                }
+            }
+            let health = h.peers[owner].you.as_ref().unwrap().health;
+            if mode == Mode::Creative {
+                require(health == 1., "Creative player injured by real fall")?;
+            } else {
+                require(
+                    health == 0.
+                        && h.peers[owner]
+                            .you
+                            .as_ref()
+                            .unwrap()
+                            .life
+                            .as_ref()
+                            .unwrap()
+                            .respawn_ready,
+                    "Real fall did not produce ready dead player",
+                )?;
+                let restart = mode == Mode::Adventure && !adventure_respawn;
+                inventory_command(&mut h, owner, Intent::Respawn, mode != Mode::Cruel)?;
+                if restart {
+                    h.wait(|h| {
+                        h.peers[owner].resets == 1
+                            && h.peers[observer].resets == 1
+                            && h.peers[owner].you.as_ref().unwrap().health == 1.
+                    })?;
+                    require(
+                        h.runtime.core.chests[&cell.to_array()].slot(0).count == 2
+                            && h.peers[observer]
+                                .you
+                                .as_ref()
+                                .unwrap()
+                                .inventory
+                                .slot(0)
+                                .count
+                                == 3
+                            && h.peers[owner].you.as_ref().unwrap().inventory.slot(0).count == 5,
+                        "Adventure did not restore shared chest and both player inventories",
+                    )?;
+                    require(
+                        std::fs::read(&baseline_path).map_err(|e| e.to_string())?
+                            == baseline.clone().unwrap(),
+                        "Restart replaced immutable adventure baseline",
+                    )?;
+                    require(
+                        h.peers[observer].chest.is_none()
+                            && h.peers[owner].token == owner_token
+                            && h.peers[observer].token == observer_token,
+                        "Reset retained container or lost credentials",
+                    )?;
+                } else if mode == Mode::Cruel {
+                    require(
+                        h.peers[owner].you.as_ref().unwrap().health == 0.,
+                        "Cruel respawned",
+                    )?;
+                } else {
+                    h.wait(|h| h.peers[owner].you.as_ref().unwrap().health == 1.)?;
+                    require(
+                        h.peers[owner].you.as_ref().unwrap().inventory.count(162) == 0,
+                        "Respawn grants initial starter fish again",
+                    )?;
+                }
+            }
+            inventory_command(&mut h, observer, Intent::Save, true)?;
+            let config = crate::world_rules::saved_config(&h.runtime.core.config.save)?;
+            let loaded = Core::open(
+                config,
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            )?;
+            require(
+                loaded.rules() == rules && loaded.players[&owner_id].token == owner_token,
+                "Saved rules/identity do not reload",
+            )?;
+            let saved: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&loaded.config.save).map_err(|e| e.to_string())?,
+            )
+            .unwrap();
+            require(
+                saved["version"] == 4,
+                "Modes save must refuse older readers",
+            )?;
+            let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
+            forged["Input"]["mode"] = serde_json::json!("Creative");
+            require(
+                serde_json::from_value::<Intent>(forged).is_err(),
+                "Client can forge game mode",
+            )?;
+            reports.push(serde_json::json!({"mode":mode,"mechanics":mechanics,"adventure_respawn":adventure_respawn,"owner_transport":if mechanics{"TCP"}else{"Local"},"observer_transport":"TCP","shared_rules":true,"normal_chest_transfer":true,"real_fall_health":health,"restart_count":h.peers[owner].resets,"rules_and_credentials_reload":true,"format":4,"client_mode_forgery_rejected":true,"post_runtime_simulation_injection":false}));
+        }
+    }
+    let report =
+        serde_json::json!({"cases":reports,"runtime_initialization_before_ownership":true});
+    std::fs::write(
+        "validation/modes-authority-report.json",
+        serde_json::to_string_pretty(&report).unwrap() + "\n",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(report)
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn adventure_reset_restores_players_joined_after_snapshot_twice() {
+        use super::*;
+        use crate::world_rules::{Mode, Rules};
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = core(dir.path(), true).unwrap();
+        c.apply_initial_rules(Rules {
+            mode: Mode::Adventure,
+            adventure_respawn: false,
+            ..Default::default()
+        })
+        .unwrap();
+        for x in -5..=0 {
+            for z in -3..=3 {
+                c.edit(IVec3::new(x, 90, z), 3);
+            }
+        }
+        c.spawn = [-1.5, 91. + crate::locomotion::EYE, 0.5];
+        let runtime = Runtime::new(
+            c,
+            Some("127.0.0.1:0".parse().unwrap()),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .unwrap();
+        let snapshot = std::fs::read(
+            runtime
+                .core
+                .config
+                .save
+                .with_extension("adventure-restart.json"),
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&snapshot).unwrap();
+        assert_eq!(v["players"], serde_json::json!({}));
+        let mut h = Harness {
+            runtime,
+            peers: Vec::new(),
+            _dir: dir,
+        };
+        let owner = h.add(false, None).unwrap();
+        let observer = h.add(true, None).unwrap();
+        let tokens = [
+            h.peers[owner].token.clone(),
+            h.peers[observer].token.clone(),
+        ];
+        for round in 1..=2 {
+            for _ in 0..230 {
+                inventory_command(
+                    &mut h,
+                    owner,
+                    Intent::Input(Input {
+                        axes: [1., 0., 0.],
+                        active: true,
+                        ..Default::default()
+                    }),
+                    true,
+                )
+                .unwrap();
+                if h.peers[owner]
+                    .you
+                    .as_ref()
+                    .unwrap()
+                    .life
+                    .as_ref()
+                    .is_some_and(|l| l.respawn_ready)
+                {
+                    break;
+                }
+            }
+            assert_eq!(h.peers[owner].you.as_ref().unwrap().health, 0.);
+            inventory_command(&mut h, owner, Intent::Respawn, true).unwrap();
+            h.wait(|h| h.peers[owner].resets == round && h.peers[observer].resets == round)
+                .unwrap();
+            for (i, peer) in [owner, observer].into_iter().enumerate() {
+                assert_eq!(h.peers[peer].you.as_ref().unwrap().health, 1.);
+                assert_eq!(h.runtime.core.players[&h.peers[peer].id].token, tokens[i]);
+            }
+            assert_eq!(
+                snapshot,
+                std::fs::read(
+                    h.runtime
+                        .core
+                        .config
+                        .save
+                        .with_extension("adventure-restart.json")
+                )
+                .unwrap()
+            );
+        }
+    }
+    #[test]
+    fn authority_six_modes_rules_fall_respawn_and_shared_adventure_reset() {
+        super::modes().unwrap();
+    }
     #[test]
     fn authority_chest_collects_real_flying_items() {
         use super::*;

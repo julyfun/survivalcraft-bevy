@@ -1,0 +1,7 @@
+# Original mode and world-rule execution
+
+`tools/export_modes_reference.ps1` loads the unchanged packaged 2.4.40.8 assemblies (hashes in `reference.json`). It calls WorldSettings constructor/Save/Load, WorldsManager.ValidateWorldName, and private ComponentMiner.CalculateDigTime/IsLevelSufficientForTool through reflection, with explicitly initialized settings, PlayerData, Player and Level dependencies. No methods are patched and no graphics/audio device is initialized.
+
+The samples contain six actual enum values, 48 settings roundtrips, 271 name cases, 960 dig cases and 540 tool-level cases. All selected target/tool IDs exist in the original block registry. Enum BlockDigMethod is None=0, Shovel=1, Quarry=2, Hack=3; power arrays contain the latter three methods. The constructor starts at Survival while absent serialized GameMode loads as Challenging. New versioned worlds explicitly use serialization version 2.4, whereas the original constructor/absent Load field is empty.
+
+REA evidence separately records 28 complete original CIL methods, including the actual PlayerData constructor state-machine delegates, SpawnPlayer starter branch, world snapshot methods and miner rules. These anchors are not a claim that reflection executed a production player/death UI or original snapshot filesystem I/O. Production local/TCP and native GPU evidence are reported separately. Existing health, level, metabolism, vitals and chase fixtures retain their independent mode-dependent numerical coverage.

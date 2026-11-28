@@ -70,7 +70,8 @@ impl Core {
     }
     pub(crate) fn update_vitals(&mut self) {
         let ids: Vec<_> = self.connected.iter().copied().collect();
-        let mode = if self.config.survival { 2 } else { 0 };
+        let mode = self.mode() as u8;
+        let mechanics = self.mechanics();
         let real_time = self.tick as f64 / HZ;
         for id in ids {
             let a = self.players.get_mut(&id).unwrap();
@@ -99,7 +100,7 @@ impl Core {
                         time: self.elapsed,
                         dt: DT,
                         mode,
-                        mechanics: true,
+                        mechanics,
                     },
                     &a.view.clothes,
                     query.as_ref(),
@@ -119,7 +120,7 @@ impl Core {
                     rain: if kind == 0 { rain } else { 0. },
                     exposed: point.y >= limit,
                     mode,
-                    mechanics: true,
+                    mechanics,
                 });
             }
             let position = a.body.as_ref().map_or(

@@ -99,6 +99,7 @@ pub(crate) fn chase_profile(name: &str) -> Option<&'static creature_chase::Profi
 
 impl Core {
     pub(crate) fn update_creature_brains(&mut self) {
+        let mode = self.mode() as u8;
         use crate::{
             creature_behavior as behavior, creature_fear as fear,
             creature_reactions::{VoiceCall, select_voice},
@@ -314,7 +315,7 @@ impl Core {
                     time: self.calendar.game_time,
                     dt: DT,
                     light: self.calendar.view(self.elapsed).sky,
-                    mode: if self.config.survival { 2 } else { 0 },
+                    mode,
                     fixed: true,
                     hit_moment: hit,
                     feed_available: false,
@@ -357,6 +358,7 @@ impl Core {
         }
     }
     pub(crate) fn update_creature_contacts(&mut self) {
+        let mode = self.mode() as u8;
         // Original Body collision invokes both components on every contact.
         let contacts = self.body_contacts.clone();
         for (one, two) in contacts {
@@ -384,7 +386,7 @@ impl Core {
                     time: self.calendar.game_time,
                     dt: crate::protocol::DT,
                     light: self.calendar.view(self.elapsed).sky,
-                    mode: if self.config.survival { 2 } else { 0 },
+                    mode,
                     fixed: true,
                     hit_moment: false,
                     feed_available: false,

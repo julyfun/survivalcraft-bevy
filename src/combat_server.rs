@@ -56,12 +56,12 @@ impl Core {
         let target_position = Vec3::from_array(body.position);
         let item = a.view.inventory.item(a.view.selected as usize).unwrap_or(0);
         let profile = &combat::data().profiles["Player"];
-        let strength = a.level_factors(self.config.survival).strength;
+        let strength = a.level_factors(self.mode() as u8).strength;
         let sufficient = crate::miner::level_sufficient(
             (item & 1023) as u16,
             a.view.level,
             !self.config.survival,
-            true,
+            self.mechanics(),
         );
         let Some(swing) = a
             .combat
@@ -129,7 +129,9 @@ impl Core {
         let state = self
             .combat
             .get_or_insert_with(|| combat::Shared::new(self.config.seed));
-        let friendly_disabled = matches!(target_id, BodyId::Player(_)) && !state.friendly_fire;
+        let friendly_disabled = matches!(target_id, BodyId::Player(_))
+            && (!state.friendly_fire
+                || self.world_rules.as_ref().is_some_and(|r| !r.friendly_fire));
         if friendly_disabled {
             self.events.push((
                 a.view.id,
@@ -146,7 +148,7 @@ impl Core {
             {
                 power = self.armor_power(id, power);
                 power /= self.players[&id]
-                    .level_factors(self.config.survival)
+                    .level_factors(self.mode() as u8)
                     .resilience;
             }
             let (health, resilience, invulnerable) = match target_id {

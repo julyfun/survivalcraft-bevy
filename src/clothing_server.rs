@@ -121,6 +121,7 @@ impl Core {
         }
     }
     pub(crate) fn update_clothing(&mut self) {
+        let mechanics = self.mechanics();
         let ids: Vec<_> = self.connected.iter().copied().collect();
         for id in ids {
             let a = self.players.get_mut(&id).unwrap();
@@ -130,7 +131,7 @@ impl Core {
                 DT,
                 a.view.level,
                 !self.config.survival,
-                true,
+                mechanics,
                 a.clothing_motion,
                 a.vitals.wetness,
             );
