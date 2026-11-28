@@ -36,6 +36,8 @@ impl MaterialExtension for FontExtension {
         Ok(())
     }
 }
+#[derive(Component)]
+pub struct Glyphs;
 #[derive(Resource, Default)]
 pub struct Presentation {
     pub received: usize,
@@ -121,6 +123,7 @@ pub fn update(
         ));
         commands.spawn((
             Name::new("Original floating hit values"),
+            Glyphs,
             Mesh3d(mesh.clone()),
             MeshMaterial3d(material.clone()),
             Transform::default(),

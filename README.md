@@ -15,6 +15,15 @@ inventory/crafting/furnace TCP probes. Later phases below add chests, source
 hotbar capacity and root UI scaling; full inventory/HUD parity and translation remain open.
 [Evidence and boundaries](validation/inventory-i18n-2026-11-28.md).
 
+Running `cargo dev` opens a disconnected menu. Play lists local worlds; New World
+accepts the original name/seed constraints and five creation modes. Create, load
+and save/leave run through a background worker and the same authoritative
+ServerApp. The save lease is held continuously from loading through final save.
+Menu-created worlds store their settings in format 5 under `Worlds/World*`;
+legacy format 2/3/4 saves remain readable. `--play` retains direct CLI launch.
+World properties/mode editing, player setup, non-default starting positions and
+world-options UI are still pending. [Lifecycle evidence](validation/world-lifecycle-2026-11-29.md).
+
 Current protocol is **32**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
@@ -48,8 +57,8 @@ World rules now distinguish the six original modes, including Harmless factors,
 Cruel death persistence and a real authority-owned AdventureRestart snapshot.
 Use `--mode Harmless`, `--mode Adventure --adventure-respawn false`, or
 `--load-save FILE` to reload a specific save with its stored settings. Explicit
-rules use save format 4; legacy ordinary worlds keep their prior format.
-Death labels use Fluent. The world-browser and mode-editing UI remain open.
+CLI rules use save format 4; menu-created worlds use 5, and legacy ordinary worlds keep their prior format.
+Death labels use Fluent. World browsing/creation are now available; mode-editing UI remains open.
 [Mode rules, snapshot boundaries and acceptance](validation/modes-2026-11-28.md).
 
 Authoritative 16-slot chests now support shared storage, drag/split/withdraw,

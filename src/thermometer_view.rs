@@ -112,3 +112,12 @@ pub fn update(
         display.entities.insert(point, (e, data, reading));
     }
 }
+
+/// End the view lifetime before a different world can reuse its IDs.
+pub fn clear(world: &mut World) {
+    let old = world.remove_resource::<Presentation>().unwrap();
+    for entity in old.entities.into_values().map(|(entity, _, _)| entity) {
+        world.despawn(entity);
+    }
+    world.insert_resource(Presentation::default());
+}

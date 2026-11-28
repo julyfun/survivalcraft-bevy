@@ -1,0 +1,8 @@
+{
+  "format": "WORLD-INVENTORY24/1",
+  "reference": "inventory-families.json",
+  "sha256": "25c08f8de8fb46e749e992207b2b5eda5ad70101c11c39477dc2721bdd78739f",
+  "templates": 2,
+  "independently_repeated": true,
+  "live_mode_switch_claimed": false
+}

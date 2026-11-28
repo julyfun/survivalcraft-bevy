@@ -45,3 +45,33 @@ ui-death-message =
     死亡原因：{ $cause }
 
     { $action }
+
+# World browser / lifecycle. Seeds and names remain untranslated save data.
+ui-world-leave = 保存并退出世界
+ui-world-back = <
+ui-world-title = 已有世界
+ui-world-new-title = 创建新世界
+ui-world-loading = 正在读取或保存世界……
+ui-world-empty = 还没有世界，创建一个新世界开始吧。
+ui-world-damaged = 无法读取此存档
+ui-world-details = { $mode } · { $players } 位玩家 · { $size } KB
+ui-world-play = 开始！
+ui-world-new = 新建世界
+ui-world-create = 创建世界
+ui-world-name = 世界名称：
+ui-world-seed = 世界种子：
+ui-world-seed-hint = 留空以使用随机种子
+ui-world-mode = 游戏模式：
+ui-world-invalid-name = 世界名称无效：使用 1～14 个英文字母、数字或空格，首尾须为字母或数字。
+ui-mode-creative = 创造
+ui-mode-creative-description = 所有物品无限供应，挖掘瞬间完成，可以飞行且不会死亡，适合自由建造。
+ui-mode-harmless = 无害
+ui-mode-harmless-description = 较容易的生存模式。动物不会主动攻击，坠落伤害更低，生命恢复很快，挖掘快 25%。
+ui-mode-survival = 生存
+ui-mode-survival-description = 默认生存模式。世界充满危险，死亡后可在最近的睡眠位置复活。
+ui-mode-challenging = 挑战
+ui-mode-challenging-description = 进阶生存模式。危险动物更多，温度、饥饿和生命模拟更加严苛，不能在空中放置方块。
+ui-mode-cruel = 残酷
+ui-mode-cruel-description = 规则与挑战模式相同，但死亡后无法复活。选择残酷模式后不能再切换模式。
+ui-mode-adventure = 冒险
+ui-mode-adventure-description = 用于制作和分享冒险地图。没有工具不能挖掘，生命不会自动恢复。先在创造模式制作地图，再切换为冒险模式。

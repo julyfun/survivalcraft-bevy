@@ -94,7 +94,33 @@ pub struct Runtime {
     stop: Arc<AtomicBool>,
     ticks_left: Option<u64>,
     pub error: Option<String>,
-    _world_lock: std::fs::File,
+    _world_lock: WorldLock,
+}
+/// A single lease covers loading, administration and the running ServerApp.
+/// Passing it into Runtime avoids releasing/reacquiring the lock at handoff.
+pub struct WorldLock {
+    path: std::path::PathBuf,
+    _file: std::fs::File,
+}
+impl WorldLock {
+    pub fn acquire(save: &std::path::Path) -> Result<Self, String> {
+        let parent = save.parent().ok_or("Missing save directory")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let path = parent
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .join(save.file_name().ok_or("Missing save name")?);
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path.with_extension("lock"))
+            .map_err(|e| e.to_string())?;
+        file.try_lock()
+            .map_err(|e| format!("World is already open by another server: {e}"))?;
+        Ok(Self { path, _file: file })
+    }
 }
 impl Runtime {
     pub fn attach_local(&mut self) -> ClientIo {
@@ -110,23 +136,32 @@ impl Runtime {
         }
     }
     pub fn new(
-        mut core: Core,
+        core: Core,
         bind: Option<SocketAddr>,
         stop: Arc<AtomicBool>,
         ticks: Option<u64>,
     ) -> Result<Self, String> {
-        let parent = core.config.save.parent().ok_or("Missing save directory")?;
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let world_lock = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(core.config.save.with_extension("lock"))
+        let world_lock = WorldLock::acquire(&core.config.save)?;
+        Self::with_lock(core, bind, stop, ticks, world_lock)
+    }
+    pub fn with_lock(
+        mut core: Core,
+        bind: Option<SocketAddr>,
+        stop: Arc<AtomicBool>,
+        ticks: Option<u64>,
+        world_lock: WorldLock,
+    ) -> Result<Self, String> {
+        let parent = core
+            .config
+            .save
+            .parent()
+            .ok_or("Missing save directory")?
+            .canonicalize()
             .map_err(|e| e.to_string())?;
-        world_lock
-            .try_lock()
-            .map_err(|e| format!("World is already open by another server: {e}"))?;
+        if parent.join(core.config.save.file_name().ok_or("Missing save name")?) != world_lock.path
+        {
+            return Err("World lock does not belong to this save".into());
+        }
         core.ensure_adventure_snapshot()?;
         let listener = bind
             .map(TcpListener::bind)
@@ -470,16 +505,25 @@ pub struct LocalHost {
     thread: Option<JoinHandle<Result<(), String>>>,
 }
 impl LocalHost {
+    #[cfg(test)]
     pub fn start(
         core: Core,
         bind: Option<SocketAddr>,
+    ) -> Result<(Self, ClientIo, Option<String>), String> {
+        let lease = WorldLock::acquire(&core.config.save)?;
+        Self::with_lock(core, bind, lease)
+    }
+    pub fn with_lock(
+        core: Core,
+        bind: Option<SocketAddr>,
+        lease: WorldLock,
     ) -> Result<(Self, ClientIo, Option<String>), String> {
         let resume = core
             .local_owner
             .and_then(|id| core.players.get(&id))
             .map(|a| a.token.clone());
         let stop = Arc::new(AtomicBool::new(false));
-        let mut runtime = Runtime::new(core, bind, stop.clone(), None)?;
+        let mut runtime = Runtime::with_lock(core, bind, stop.clone(), None, lease)?;
         let io = runtime.attach_local();
         let thread = thread::Builder::new()
             .name("Survivalcraft ServerApp".into())
@@ -494,16 +538,19 @@ impl LocalHost {
             resume,
         ))
     }
+    pub fn shutdown(&mut self) -> Result<(), String> {
+        self.stop.store(true, Ordering::Release);
+        self.thread.take().map_or(Ok(()), |thread| {
+            thread
+                .join()
+                .map_err(|_| "Server thread panicked".to_owned())?
+        })
+    }
 }
 impl Drop for LocalHost {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(t) = self.thread.take() {
-            match t.join() {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => eprintln!("Server shutdown: {e}"),
-                Err(_) => eprintln!("Server thread panicked"),
-            }
+        if let Err(error) = self.shutdown() {
+            eprintln!("Server shutdown: {error}");
         }
     }
 }

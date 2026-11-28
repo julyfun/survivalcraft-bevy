@@ -1,5 +1,6 @@
-//! Device-independent world form/settings model, staged against original screens
-//! before changing the live launcher. No file IO, input devices or renderer.
+//! Device-independent original world form/settings model. No file IO, input
+//! devices or renderer. Options not yet supported by generation stay unavailable.
+#![allow(dead_code)] // Source-verified options are retained ahead of their live adapters.
 use crate::{noise::Random, world_rules::Mode};
 use serde::{Deserialize, Serialize};
 
@@ -167,6 +168,55 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn rules(&self) -> Result<crate::world_rules::Rules, String> {
+        let mode = *Mode::ALL
+            .get(self.mode as usize)
+            .ok_or("Invalid game mode")?;
+        Ok(crate::world_rules::Rules {
+            name: String::from_utf16(&self.name.0).map_err(|e| e.to_string())?,
+            original_serialization_version: self.original_version.clone(),
+            mode,
+            adventure_respawn: self.respawn,
+            survival_mechanics: self.mechanics,
+            friendly_fire: self.friendly_fire,
+        })
+    }
+    /// Fail closed until the corresponding generation adapters are implemented.
+    pub fn validate_supported(&self) -> Result<(), String> {
+        if !self.name.valid_name() || self.seed.0.len() > TEXT_LIMIT {
+            return Err("Invalid world name or seed length".into());
+        }
+        String::from_utf16(&self.seed.0).map_err(|e| e.to_string())?;
+        self.rules()?;
+        let baseline = Self {
+            name: self.name.clone(),
+            seed: self.seed.clone(),
+            mode: self.mode,
+            original_version: self.original_version.clone(),
+            ..Default::default()
+        };
+        if self != &baseline {
+            return Err("These world options are not supported by the generator yet".into());
+        }
+        Ok(())
+    }
+    /// WorldsManager.CreateWorld CIL: text seeds use weighted UTF-16, not parsing
+    /// decimal numbers. The caller supplies the session's elapsed milliseconds
+    /// for an empty seed (Engine.Time.RealTime in the original).
+    pub fn generator_seed(&self, elapsed_millis: u64) -> u32 {
+        if self.seed.0.is_empty() {
+            return elapsed_millis as u32;
+        }
+        if self.seed.0 == [48] {
+            return 0;
+        }
+        let mut weight = 1u32;
+        self.seed.0.iter().fold(0u32, |sum, unit| {
+            let next = sum.wrapping_add(u32::from(*unit).wrapping_mul(weight));
+            weight = weight.wrapping_add(29);
+            next
+        })
+    }
     pub fn enter_new(&mut self, from_options: bool, random: &mut Random) {
         if !from_options {
             let names: Vec<_> = include_str!("../assets/imported/NewWorldNames.txt")

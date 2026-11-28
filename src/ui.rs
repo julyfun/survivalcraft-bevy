@@ -15,9 +15,12 @@ pub struct Hud;
 pub struct MenuText;
 #[derive(Component)]
 pub struct ItemName;
+#[derive(Component)]
+pub struct LeaveButton;
 #[derive(Component, Clone, Copy)]
 pub enum Action {
     Play,
+    Leave,
     Content,
     Settings,
     Help,
@@ -122,6 +125,18 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             });
         }
         p.spawn((
+            Button,
+            Action::Leave,
+            LeaveButton,
+            Node {
+                height: Val::Px(45.),
+                padding: UiRect::horizontal(Val::Px(20.)),
+                ..default()
+            },
+        ))
+        .with_child((label("", 20.), Localized("ui-world-leave")))
+        .observe(activate);
+        p.spawn((
             MenuText,
             Text::new(""),
             TextFont {
@@ -177,6 +192,7 @@ fn activate(
     actions: Query<&Action>,
     mut game: ResMut<Session>,
     client: Res<crate::client::Client>,
+    mut browser: ResMut<crate::world_menu::Browser>,
 ) {
     if game.playing {
         return;
@@ -186,7 +202,15 @@ fn activate(
     };
     match action {
         Action::Play if client.connected => game.resume(),
-        Action::Play => {}
+        Action::Play => {
+            game.page = Page::Worlds;
+            browser.request = Some(crate::world_menu::Request::Refresh);
+        }
+        Action::Leave => {
+            if game.started {
+                browser.request = Some(crate::world_menu::Request::Leave);
+            }
+        }
         Action::Help => game.page = Page::Help,
         Action::Content => game.page = Page::Content,
         Action::Settings => game.page = Page::Settings,
@@ -201,9 +225,21 @@ pub fn refresh(
     mut hud: Query<&mut Visibility, (With<Hud>, Without<Menu>)>,
     mut info: Query<&mut Text, (With<MenuText>, Without<ItemName>)>,
     mut selected: Query<&mut Text, (With<ItemName>, Without<MenuText>)>,
+    mut leave: Query<&mut Node, With<LeaveButton>>,
 ) {
+    for mut node in &mut leave {
+        node.display = if game.started {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
     for mut v in &mut menus {
-        *v = if game.playing || game.page == Page::Craft {
+        *v = if game.playing
+            || matches!(
+                game.page,
+                Page::Craft | Page::Worlds | Page::NewWorld | Page::Loading
+            ) {
             Visibility::Hidden
         } else {
             Visibility::Inherited
@@ -220,6 +256,7 @@ pub fn refresh(
         let s = match game.page {
             Page::Home => game.notice.clone(),
             Page::Craft => String::new(),
+            Page::Worlds | Page::NewWorld | Page::Loading => String::new(),
             Page::Help => locale.text("ui-controls-help"),
             Page::Content => {
                 let mut args = FluentArgs::new();

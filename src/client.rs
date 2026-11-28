@@ -17,7 +17,7 @@ use std::{
 
 #[derive(Resource)]
 pub struct Client {
-    io: ClientIo,
+    io: Option<ClientIo>,
     _host: Option<LocalHost>,
     pub id: PlayerId,
     pub sequence: u64,
@@ -56,10 +56,157 @@ pub struct Welcome {
     pub elapsed: f64,
     pub you: PlayerView,
 }
+impl Welcome {
+    /// Presentation defaults for the disconnected menu; never sent on the wire.
+    pub fn menu() -> Self {
+        Self {
+            rules: Default::default(),
+            lightning: None,
+            game_time: 0.,
+            weather: crate::weather::State::new(0).view(),
+            environment: crate::calendar::State::default().view(0.),
+            seed: 0,
+            flat: false,
+            survival: true,
+            elapsed: 0.,
+            you: PlayerView {
+                id: 0,
+                name: String::new(),
+                position: [0., 128., 0.],
+                yaw: 0.,
+                pitch: 0.,
+                flying: false,
+                crouch: 0.,
+                health: 1.,
+                food: 0.9,
+                level: 1.,
+                air: 1.,
+                selected: 0,
+                inventory: Default::default(),
+                personal_crafting: Default::default(),
+                clothes: Default::default(),
+                vitals: Default::default(),
+                metabolism: None,
+                sickness: None,
+                life: None,
+                mining: None,
+                poking: 0.,
+                dig_time: 0.,
+                acknowledged: 0,
+                lightning_strikes: 0,
+            },
+        }
+    }
+    pub fn replica(&self, catalog: &crate::catalog::Catalog) -> Terrain {
+        let mut world = Terrain::new(self.seed, self.flat);
+        world.replica = true;
+        world.set_environment(self.environment.clone());
+        world.weather = self.weather.clone();
+        for (&id, block) in &catalog.blocks {
+            world.tiles[id as usize] = block.tile;
+            world.collidable[id as usize] = block.collidable;
+            world.ray_flags[id as usize] = block.ray_flags;
+        }
+        world
+    }
+}
 impl Client {
+    /// Menu-only state: no transport, local ServerApp, world or save writer.
+    pub fn dormant() -> Self {
+        Self {
+            io: None,
+            _host: None,
+            id: 0,
+            sequence: 0,
+            tick: 0,
+            input: Input::default(),
+            others: Vec::new(),
+            creatures: Vec::new(),
+            burning: Vec::new(),
+            thermometers: Vec::new(),
+            pickables: Vec::new(),
+            projectiles: Vec::new(),
+            blast_effects: Vec::new(),
+            lightning_events: Vec::new(),
+            material_sounds: Vec::new(),
+            hit_values: Vec::new(),
+            saves_received: 0,
+            incoming: Vec::new(),
+            pending: VecDeque::new(),
+            move_sounds: BTreeSet::new(),
+            revisions: HashMap::new(),
+            send_elapsed: 0.,
+            received: Instant::now(),
+            connected: false,
+            world_resets: 0,
+            reset_view: false,
+        }
+    }
+    pub fn local_locked(
+        core: Core,
+        bind: Option<std::net::SocketAddr>,
+        lease: crate::server::WorldLock,
+    ) -> Result<(Self, Welcome), String> {
+        let (host, io, resume) = LocalHost::with_lock(core, bind, lease)?;
+        Self::handshake(io, Some(host), "Player".into(), resume, None)
+    }
+    /// Called by the lifecycle worker or final app drop. Flush requests and observe the
+    /// Save result before Goodbye; the owned ServerApp then performs its final
+    /// save and joins while still holding the world lease.
+    pub fn shutdown(&mut self) -> Result<(), String> {
+        let mut result = Ok(());
+        if self.connected {
+            result = (|| {
+                while let Some(intent) = self.pending.pop_front() {
+                    self.send(intent)?;
+                }
+                let input = Input {
+                    yaw: self.input.yaw,
+                    pitch: self.input.pitch,
+                    selected: self.input.selected,
+                    ..Default::default()
+                };
+                self.send(Intent::Input(input))?;
+                self.send(Intent::Save)?;
+                let sequence = self.sequence;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut accepted = false;
+                while Instant::now() < deadline {
+                    for message in self.io.as_mut().ok_or("Disconnected")?.receive()? {
+                        match message {
+                            ServerMessage::Result {
+                                sequence: s,
+                                accepted: ok,
+                                reason,
+                            } if s == sequence => {
+                                if !ok {
+                                    return Err(reason);
+                                }
+                                accepted = true;
+                            }
+                            ServerMessage::Saved { .. } if accepted => return Ok(()),
+                            ServerMessage::Error(error) => return Err(error),
+                            _ => {}
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+                Err("Timed out waiting for authoritative exit save".into())
+            })();
+        }
+        self.connected = false;
+        if let Some(mut io) = self.io.take() {
+            let _ = io.send(&ClientMessage::Goodbye);
+        }
+        if let Some(mut host) = self._host.take() {
+            host.shutdown()?;
+        }
+        result
+    }
     pub fn revision(&self, key: IVec2) -> u64 {
         self.revisions.get(&key).copied().unwrap_or(0)
     }
+    #[cfg(test)]
     pub fn local(
         core: Core,
         bind: Option<std::net::SocketAddr>,
@@ -152,7 +299,7 @@ impl Client {
                             Self {
                                 reset_view: false,
                                 world_resets: 0,
-                                io,
+                                io: Some(io),
                                 _host: host,
                                 id: player,
                                 sequence,
@@ -189,7 +336,7 @@ impl Client {
         Err("Server handshake timed out".into())
     }
     pub fn queue(&mut self, intent: Intent) {
-        if self.pending.len() < 64 {
+        if self.connected && self.pending.len() < 64 {
             self.pending.push_back(intent);
         }
     }
@@ -207,16 +354,21 @@ impl Client {
             }
             self.move_sounds.insert(self.sequence);
         }
-        self.io.send(&ClientMessage::Command {
-            sequence: self.sequence,
-            tick: self.tick,
-            intent,
-        })
+        self.io
+            .as_mut()
+            .ok_or("Disconnected")?
+            .send(&ClientMessage::Command {
+                sequence: self.sequence,
+                tick: self.tick,
+                intent,
+            })
     }
 }
 impl Drop for Client {
     fn drop(&mut self) {
-        let _ = self.io.send(&ClientMessage::Goodbye);
+        if let Err(error) = self.shutdown() {
+            eprintln!("Client shutdown: {error}");
+        }
     }
 }
 pub(crate) fn apply_chunk(world: &mut Terrain, data: ChunkData) -> Result<(), String> {
@@ -269,7 +421,8 @@ pub fn receive(
         return;
     }
     let mut messages = std::mem::take(&mut client.incoming);
-    match client.io.receive() {
+    let Some(io) = &mut client.io else { return };
+    match io.receive() {
         Ok(m) => {
             if !m.is_empty() {
                 client.received = Instant::now();

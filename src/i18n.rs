@@ -123,6 +123,15 @@ struct Preferences {
     locale: String,
 }
 impl I18n {
+    pub fn mode_name(&self, mode: crate::world_rules::Mode) -> String {
+        self.text(&format!("ui-mode-{}", mode.name().to_ascii_lowercase()))
+    }
+    pub fn mode_description(&self, mode: crate::world_rules::Mode) -> String {
+        self.text(&format!(
+            "ui-mode-{}-description",
+            mode.name().to_ascii_lowercase()
+        ))
+    }
     pub fn new(requested: Option<&str>, preference: Option<&Path>) -> Result<Self, String> {
         let saved = preference
             .and_then(|p| std::fs::read(p).ok())

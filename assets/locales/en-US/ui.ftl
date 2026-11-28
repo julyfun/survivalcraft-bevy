@@ -48,3 +48,33 @@ ui-death-message =
     Cause of death: { $cause }
 
     { $action }
+
+# World browser / lifecycle. Seeds and names remain untranslated save data.
+ui-world-leave = Save & Leave World
+ui-world-back = <
+ui-world-title = Existing Worlds
+ui-world-new-title = Start A New World
+ui-world-loading = Loading / Saving World...
+ui-world-empty = No worlds yet. Create a new world to begin.
+ui-world-damaged = Unable to read this save
+ui-world-details = { $mode } · { $players } players · { $size } KB
+ui-world-play = Play!
+ui-world-new = New World
+ui-world-create = Create World
+ui-world-name = Enter World Name:
+ui-world-seed = Enter Seed:
+ui-world-seed-hint = Leave blank for a random seed
+ui-world-mode = Game Mode:
+ui-world-invalid-name = Error: invalid world name!
+ui-mode-creative = Creative
+ui-mode-creative-description = In Creative mode you have an infinite supply of all items and all blocks can be mined infinitely fast. You are also immortal and can fly. This mode is ideal for pure building.
+ui-mode-harmless = Harmless
+ui-mode-harmless-description = Harmless is the easy survival mode. Animals will not attack unprovoked. Falls are less deadly. Health regeneration is very quick. Digging is 25% faster.
+ui-mode-survival = Survival
+ui-mode-survival-description = Survival is the default mode. There is danger, but you will be able to respawn at your last sleep position when you die. If you feel it's too easy, try Challenging mode.
+ui-mode-challenging = Challenging
+ui-mode-challenging-description = Challenging is the advanced survival mode. Dangerous animals will spawn more frequently. Temperature, hunger and health simulation is tougher. You cannot place blocks while in the air.
+ui-mode-cruel = Cruel
+ui-mode-cruel-description = Cruel mode is the same as Challenging, but you will not be able to respawn. Play wisely, because if you die, your world is lost! Once the mode is set to cruel, it cannot be changed back.
+ui-mode-adventure = Adventure
+ui-mode-adventure-description = Adventure mode is for players who want to create quest maps and share them with others. In this mode you cannot dig without tools and health does not regenerate. Create your quest map in Creative mode and change it to Adventure before uploading.

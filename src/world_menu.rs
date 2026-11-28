@@ -1,0 +1,802 @@
+//! Desktop presentation adapter for the device-independent world library.
+use crate::{
+    Page, Session,
+    client::{Client, Welcome},
+    i18n::{I18n, Localized},
+    world_browser::Settings,
+    world_library::{Entry, Library},
+};
+use bevy::{
+    input_focus::InputFocus,
+    prelude::*,
+    text::{EditableText, TextCursorStyle},
+    ui::InteractionDisabled,
+    ui_widgets::{Activate, Button, TextInput},
+};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{
+        Mutex,
+        mpsc::{self, Receiver},
+    },
+    time::Instant,
+};
+
+pub enum Request {
+    Refresh,
+    Create,
+    Load(PathBuf),
+    Leave,
+}
+type JobResult = Result<Option<(Client, Welcome)>, String>;
+struct Worker {
+    receiver: Mutex<Receiver<JobResult>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+#[derive(Resource)]
+pub struct Browser {
+    pub request: Option<Request>,
+    pub library: Library,
+    pub entries: Vec<Entry>,
+    pub selected: Option<usize>,
+    pub form: Settings,
+    pub error: String,
+    pub mode_open: bool,
+    worker: Option<Worker>,
+    entering: Option<Instant>,
+    entry_center: IVec2,
+    ready_frames: u8,
+    random: crate::noise::Random,
+    bind: Option<SocketAddr>,
+    started: Instant,
+    drawn: Option<Page>,
+    dirty: bool,
+}
+impl Browser {
+    pub fn new(root: PathBuf, bind: Option<SocketAddr>) -> Self {
+        Self {
+            request: None,
+            library: Library { root },
+            entries: Vec::new(),
+            selected: None,
+            form: Default::default(),
+            error: String::new(),
+            mode_open: false,
+            worker: None,
+            entering: None,
+            entry_center: IVec2::ZERO,
+            ready_frames: 0,
+            random: crate::noise::Random::new(9217),
+            bind,
+            started: Instant::now(),
+            drawn: None,
+            dirty: true,
+        }
+    }
+    fn reload(&mut self) {
+        match self.library.list() {
+            Ok(entries) => {
+                self.entries = entries;
+                self.selected = None;
+            }
+            Err(error) => self.error = error,
+        }
+        self.dirty = true;
+    }
+    pub fn busy(&self) -> bool {
+        self.worker.is_some() || self.entering.is_some()
+    }
+}
+#[derive(Component)]
+pub struct Root;
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Back,
+    New,
+    Select(usize),
+    Play,
+    Create,
+    Mode,
+    Choose(u8),
+}
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    Seed,
+}
+#[derive(Component)]
+pub struct ErrorLabel;
+#[derive(Component)]
+pub struct SeedHint;
+#[derive(Component)]
+pub struct CreateButton;
+
+/// The worker owns the Client and file lease. The UI only receives a fully
+/// handshaken transport; no mutable Core is exposed to presentation code.
+pub fn lifecycle(world: &mut World) {
+    let result = {
+        let mut browser = world.resource_mut::<Browser>();
+        let received = browser.worker.as_mut().and_then(|receiver| {
+            match receiver.receiver.get_mut().unwrap().try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("World worker terminated".into()))
+                }
+            }
+        });
+        if received.is_some() {
+            browser.worker = None;
+        }
+        received
+    };
+    if let Some(result) = result {
+        match result {
+            Ok(Some((client, welcome))) => {
+                let center =
+                    crate::terrain::key(Vec3::from_array(welcome.you.position).floor().as_ivec3());
+                crate::world_session::enter(world, client, welcome);
+                let mut browser = world.resource_mut::<Browser>();
+                browser.entering = Some(Instant::now());
+                browser.entry_center = center;
+                browser.ready_frames = 0;
+            }
+            Ok(None) => {
+                world.resource_mut::<Session>().page = Page::Worlds;
+                world.resource_mut::<Browser>().reload();
+            }
+            Err(error) => {
+                world.resource_mut::<Session>().page = Page::Worlds;
+                let mut browser = world.resource_mut::<Browser>();
+                browser.error = error;
+                browser.reload();
+            }
+        }
+    }
+    if world.resource::<Browser>().entering.is_some() {
+        let connected = world.resource::<Client>().connected;
+        if !connected {
+            let mut browser = world.resource_mut::<Browser>();
+            browser.entering = None;
+            browser.request = Some(Request::Leave);
+        } else {
+            let center = world.resource::<Browser>().entry_center;
+            let scene = world.resource::<crate::render::Landscape>();
+            let assets = world.resource::<AssetServer>();
+            let blocks = assets.load::<Image>("imported/Textures/Blocks.png");
+            let ready = scene.meshes.len() >= 49
+                && scene.meshes.contains_key(&center)
+                && assets.is_loaded_with_dependencies(blocks.id());
+            let mut browser = world.resource_mut::<Browser>();
+            browser.ready_frames = if ready {
+                browser.ready_frames.saturating_add(1)
+            } else {
+                0
+            };
+            if browser.ready_frames >= 12 && browser.entering.unwrap().elapsed().as_secs_f32() >= 1.
+            {
+                browser.entering = None;
+                world.resource_mut::<Session>().resume();
+            }
+        }
+    }
+    let request = world.resource_mut::<Browser>().request.take();
+    let Some(request) = request else { return };
+    if world.resource::<Browser>().busy() {
+        return;
+    }
+    if matches!(request, Request::Refresh) {
+        world.resource_mut::<Browser>().reload();
+        return;
+    }
+    let catalog = world.resource::<crate::catalog::Catalog>().clone();
+    let (library, settings, elapsed, bind) = {
+        let b = world.resource::<Browser>();
+        (
+            b.library.clone(),
+            b.form.clone(),
+            b.started.elapsed().as_millis() as u64,
+            b.bind,
+        )
+    };
+    let departing = if matches!(request, Request::Leave) {
+        let client = world.remove_resource::<Client>().unwrap();
+        world.insert_resource(Client::dormant());
+        crate::world_session::clear(world);
+        Some(client)
+    } else {
+        if world.resource::<Client>().connected {
+            return;
+        }
+        world.resource_mut::<Session>().page = Page::Loading;
+        None
+    };
+    let (tx, rx) = mpsc::sync_channel(1);
+    let job = std::thread::Builder::new()
+        .name("World lifecycle".into())
+        .spawn(move || {
+            let result = (|| {
+                if let Some(mut client) = departing {
+                    client.shutdown()?;
+                    return Ok(None);
+                }
+                let (core, lease) = match request {
+                    Request::Create => library.create(settings, catalog, elapsed)?,
+                    Request::Load(path) => library.load(&path, catalog)?,
+                    _ => return Err("Invalid world lifecycle request".into()),
+                };
+                Client::local_locked(core, bind, lease).map(Some)
+            })();
+            let _ = tx.send(result);
+        });
+    match job {
+        Ok(thread) => {
+            world.resource_mut::<Browser>().worker = Some(Worker {
+                receiver: Mutex::new(rx),
+                thread: Some(thread),
+            })
+        }
+        Err(error) => {
+            world.resource_mut::<Browser>().error = error.to_string();
+            world.resource_mut::<Session>().page = Page::Worlds;
+        }
+    }
+}
+fn text(value: &str, size: f32) -> impl Bundle {
+    (
+        Text::new(value),
+        TextFont::from_font_size(size),
+        Pickable::IGNORE,
+    )
+}
+fn localized(key: &'static str, size: f32) -> impl Bundle {
+    (text("", size), Localized(key))
+}
+fn button(
+    p: &mut ChildSpawnerCommands,
+    key: &'static str,
+    width: f32,
+    action: Action,
+    green: bool,
+) {
+    let mut entity = p.spawn((
+        Button,
+        action,
+        Node {
+            width: Val::Px(width),
+            height: Val::Px(60.),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border: UiRect::all(Val::Px(2.)),
+            flex_shrink: 0.,
+            ..default()
+        },
+        BackgroundColor(if green {
+            Color::srgb_u8(50, 150, 35)
+        } else {
+            Color::srgb_u8(42, 43, 42)
+        }),
+        BorderColor::all(Color::srgb_u8(125, 128, 125)),
+    ));
+    if action == Action::Create {
+        entity.insert(CreateButton);
+    }
+    entity.with_child(localized(key, 24.)).observe(activate);
+}
+fn field(p: &mut ChildSpawnerCommands, key: &'static str, field: Field, value: &str) {
+    p.spawn(Node {
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(20.),
+        ..default()
+    })
+    .with_children(|p| {
+        p.spawn((
+            localized(key, 24.),
+            Node {
+                width: Val::Px(280.),
+                ..default()
+            },
+        ));
+        p.spawn(Node {
+            width: Val::Px(400.),
+            height: Val::Px(60.),
+            position_type: PositionType::Relative,
+            ..default()
+        })
+        .with_children(|p| {
+            p.spawn((
+                TextInput,
+                bevy::input_focus::tab_navigation::TabIndex(if field == Field::Name {
+                    0
+                } else {
+                    1
+                }),
+                field,
+                EditableText::new(value),
+                TextCursorStyle::default(),
+                TextFont::from_font_size(30.),
+                TextColor(Color::WHITE),
+                Node {
+                    width: Val::Px(400.),
+                    height: Val::Px(50.),
+                    padding: UiRect::horizontal(Val::Px(10.)),
+                    border: UiRect::all(Val::Px(2.)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb_u8(28, 29, 28)),
+                BorderColor::all(Color::srgb_u8(100, 104, 100)),
+            ))
+            .observe(edited);
+            if field == Field::Seed {
+                p.spawn((
+                    SeedHint,
+                    localized("ui-world-seed-hint", 18.),
+                    TextColor(Color::srgb_u8(96, 96, 96)),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(10.),
+                        top: Val::Px(13.),
+                        ..default()
+                    },
+                ));
+            }
+        });
+    });
+}
+pub fn draw(
+    mut commands: Commands,
+    mut browser: ResMut<Browser>,
+    game: Res<Session>,
+    locale: Res<I18n>,
+    roots: Query<Entity, With<Root>>,
+    assets: Res<AssetServer>,
+) {
+    if browser.drawn == Some(game.page) && !browser.dirty {
+        return;
+    }
+    browser.drawn = Some(game.page);
+    browser.dirty = false;
+    for root in &roots {
+        commands.entity(root).despawn();
+    }
+    if !matches!(game.page, Page::Worlds | Page::NewWorld | Page::Loading) {
+        return;
+    }
+    commands
+        .spawn((
+            Root,
+            bevy::input_focus::tab_navigation::TabGroup::default(),
+            GlobalZIndex(100),
+            Node {
+                width: Val::Percent(100.),
+                height: Val::Percent(100.),
+                position_type: PositionType::Absolute,
+                ..default()
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Node {
+                    width: Val::Percent(100.),
+                    height: Val::Percent(100.),
+                    position_type: PositionType::Absolute,
+                    ..default()
+                },
+                ImageNode {
+                    image: assets.load("imported/Textures/Gui/Panorama.png"),
+                    image_mode: NodeImageMode::Stretch,
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ));
+            p.spawn((
+                Node {
+                    width: Val::Px(64.),
+                    height: Val::Percent(100.),
+                    padding: UiRect::top(Val::Px(10.)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb_u8(40, 90, 30)),
+            ))
+            .with_children(|p| button(p, "ui-world-back", 60., Action::Back, false));
+            p.spawn(Node {
+                flex_grow: 1.,
+                flex_basis: Val::Px(0.),
+                height: Val::Percent(100.),
+                padding: UiRect::all(Val::Px(10.)),
+                align_items: AlignItems::Center,
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(10.),
+                ..default()
+            })
+            .with_children(|p| {
+                p.spawn(localized(
+                    match game.page {
+                        Page::Worlds => "ui-world-title",
+                        Page::NewWorld => "ui-world-new-title",
+                        _ => "ui-world-loading",
+                    },
+                    30.,
+                ));
+                if game.page == Page::Worlds {
+                    p.spawn((
+                        Node {
+                            width: Val::Percent(100.),
+                            flex_grow: 1.,
+                            flex_basis: Val::Px(0.),
+                            flex_direction: FlexDirection::Column,
+                            overflow: Overflow::scroll_y(),
+                            border: UiRect::all(Val::Px(2.)),
+                            ..default()
+                        },
+                        ScrollPosition::default(),
+                        BackgroundColor(Color::srgba(0.05, 0.06, 0.04, 0.75)),
+                        BorderColor::all(Color::srgb_u8(100, 104, 100)),
+                    ))
+                    .with_children(|p| {
+                        if browser.entries.is_empty() {
+                            p.spawn(localized("ui-world-empty", 24.));
+                        }
+                        for (index, entry) in browser.entries.iter().enumerate() {
+                            p.spawn((
+                                Button,
+                                Action::Select(index),
+                                Node {
+                                    width: Val::Percent(100.),
+                                    height: Val::Px(56.),
+                                    flex_shrink: 0.,
+                                    padding: UiRect::horizontal(Val::Px(15.)),
+                                    align_items: AlignItems::Center,
+                                    justify_content: JustifyContent::SpaceBetween,
+                                    ..default()
+                                },
+                                BackgroundColor(if browser.selected == Some(index) {
+                                    Color::srgba_u8(10, 70, 0, 180)
+                                } else {
+                                    Color::NONE
+                                }),
+                            ))
+                            .with_children(|p| {
+                                p.spawn(text(&entry.name, 24.));
+                                let details = if entry.error.is_some() {
+                                    locale.text("ui-world-damaged")
+                                } else {
+                                    let mut args = fluent_bundle::FluentArgs::new();
+                                    args.set("mode", locale.mode_name(entry.mode));
+                                    args.set("players", entry.players);
+                                    args.set("size", format!("{:.1}", entry.bytes as f64 / 1024.));
+                                    locale.format("ui-world-details", Some(&args))
+                                };
+                                p.spawn((
+                                    text(&details, 18.),
+                                    TextColor(Color::srgb_u8(180, 180, 180)),
+                                ));
+                            })
+                            .observe(activate);
+                        }
+                    });
+                    p.spawn((
+                        ErrorLabel,
+                        text(&browser.error, 20.),
+                        TextColor(Color::srgb(1., 0.3, 0.3)),
+                    ));
+                    p.spawn(Node {
+                        column_gap: Val::Px(12.),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    })
+                    .with_children(|p| {
+                        button(p, "ui-world-play", 310., Action::Play, true);
+                        button(p, "ui-world-new", 310., Action::New, false);
+                    });
+                } else if game.page == Page::NewWorld {
+                    p.spawn(Node {
+                        flex_grow: 1.,
+                        justify_content: JustifyContent::Center,
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(12.),
+                        ..default()
+                    })
+                    .with_children(|p| {
+                        field(
+                            p,
+                            "ui-world-name",
+                            Field::Name,
+                            &String::from_utf16_lossy(&browser.form.name.0),
+                        );
+                        field(
+                            p,
+                            "ui-world-seed",
+                            Field::Seed,
+                            &String::from_utf16_lossy(&browser.form.seed.0),
+                        );
+                        p.spawn(Node {
+                            column_gap: Val::Px(20.),
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
+                        .with_children(|p| {
+                            p.spawn((
+                                localized("ui-world-mode", 24.),
+                                Node {
+                                    width: Val::Px(280.),
+                                    ..default()
+                                },
+                            ));
+                            let key = mode_key(browser.form.mode);
+                            button(p, key, 310., Action::Mode, false);
+                        });
+                        p.spawn((
+                            text(
+                                &locale.mode_description(
+                                    crate::world_rules::Mode::ALL[browser.form.mode as usize],
+                                ),
+                                20.,
+                            ),
+                            Node {
+                                max_width: Val::Px(700.),
+                                margin: UiRect::vertical(Val::Px(20.)),
+                                ..default()
+                            },
+                        ));
+                        p.spawn((
+                            ErrorLabel,
+                            text("", 20.),
+                            TextColor(Color::srgb(1., 0.2, 0.2)),
+                        ));
+                    });
+                    button(p, "ui-world-create", 310., Action::Create, true);
+                }
+            });
+            if browser.mode_open && game.page == Page::NewWorld {
+                p.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: Val::Percent(100.),
+                        height: Val::Percent(100.),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0., 0., 0., 0.6)),
+                ))
+                .with_children(|p| {
+                    p.spawn((
+                        Node {
+                            width: Val::Px(750.),
+                            height: Val::Px(420.),
+                            flex_direction: FlexDirection::Column,
+                            overflow: Overflow::scroll_y(),
+                            ..default()
+                        },
+                        ScrollPosition::default(),
+                        BackgroundColor(Color::srgb_u8(24, 25, 24)),
+                    ))
+                    .with_children(|p| {
+                        for mode in crate::world_browser::NEW_MODES {
+                            p.spawn((
+                                Button,
+                                Action::Choose(mode),
+                                Node {
+                                    height: Val::Px(140.),
+                                    width: Val::Percent(100.),
+                                    padding: UiRect::all(Val::Px(15.)),
+                                    flex_shrink: 0.,
+                                    flex_direction: FlexDirection::Column,
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|p| {
+                                p.spawn(localized(mode_key(mode), 26.));
+                                p.spawn(text(
+                                    &locale.mode_description(
+                                        crate::world_rules::Mode::ALL[mode as usize],
+                                    ),
+                                    20.,
+                                ));
+                            })
+                            .observe(activate);
+                        }
+                    });
+                });
+            }
+        });
+}
+fn mode_key(mode: u8) -> &'static str {
+    [
+        "ui-mode-creative",
+        "ui-mode-harmless",
+        "ui-mode-survival",
+        "ui-mode-challenging",
+        "ui-mode-cruel",
+        "ui-mode-adventure",
+    ][mode as usize]
+}
+fn activate(
+    event: On<Activate>,
+    actions: Query<&Action>,
+    mut browser: ResMut<Browser>,
+    mut game: ResMut<Session>,
+) {
+    if browser.busy() {
+        return;
+    }
+    let Ok(action) = actions.get(event.entity) else {
+        return;
+    };
+    if browser.mode_open && !matches!(action, Action::Choose(_) | Action::Back) {
+        return;
+    }
+    match *action {
+        Action::Back => {
+            if browser.mode_open {
+                browser.mode_open = false;
+            } else {
+                game.page = if game.page == Page::NewWorld {
+                    Page::Worlds
+                } else {
+                    Page::Home
+                };
+            }
+        }
+        Action::New if browser.entries.len() < crate::world_library::MAX_WORLDS => {
+            let mut form = Settings::default();
+            form.enter_new(false, &mut browser.random);
+            browser.form = form;
+            browser.error.clear();
+            game.page = Page::NewWorld;
+        }
+        Action::Select(index) => browser.selected = Some(index),
+        Action::Play => {
+            if let Some(entry) = browser
+                .selected
+                .and_then(|index| browser.entries.get(index))
+            {
+                if let Some(error) = &entry.error {
+                    browser.error = error.clone();
+                } else {
+                    browser.request = Some(Request::Load(entry.path.clone()));
+                }
+            }
+        }
+        Action::Create if browser.form.name.valid_name() => {
+            browser.error.clear();
+            browser.request = Some(Request::Create);
+        }
+        Action::Mode => browser.mode_open = true,
+        Action::Choose(mode) => {
+            browser.form.mode = mode;
+            browser.mode_open = false;
+        }
+        _ => {}
+    }
+    browser.dirty = true;
+}
+fn edited(
+    event: On<bevy::text::TextEditChange>,
+    mut inputs: Query<(&Field, &mut EditableText)>,
+    mut browser: ResMut<Browser>,
+) {
+    let Ok((field, mut editable)) = inputs.get_mut(event.event_target()) else {
+        return;
+    };
+    let value = editable.value().to_string();
+    let units: Vec<_> = value.encode_utf16().collect();
+    let target = if *field == Field::Name {
+        &mut browser.form.name
+    } else {
+        &mut browser.form.seed
+    };
+    // A UTF-16 truncation can split a surrogate. The UTF-8 editor displays a
+    // replacement glyph, but that projection must not silently change the seed.
+    if value == String::from_utf16_lossy(&target.0) {
+        return;
+    }
+    target.set(&units);
+    if units.len() > crate::world_browser::TEXT_LIMIT {
+        editable
+            .editor_mut()
+            .set_text(&String::from_utf16_lossy(&target.0));
+    }
+}
+#[expect(clippy::too_many_arguments, reason = "client form adapter resources")]
+pub fn refresh(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut browser: ResMut<Browser>,
+    mut game: ResMut<Session>,
+    focus: Res<InputFocus>,
+    inputs: Query<(Entity, &Field)>,
+    locale: Res<I18n>,
+    mut labels: Query<&mut Text, With<ErrorLabel>>,
+    mut create: Query<&mut Node, With<CreateButton>>,
+    mut hint: Query<&mut Visibility, With<SeedHint>>,
+    mut scroll: Query<&mut ScrollPosition>,
+    wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
+    mut buttons: Query<(
+        Entity,
+        &Action,
+        &mut BackgroundColor,
+        Has<InteractionDisabled>,
+    )>,
+) {
+    if !matches!(game.page, Page::Worlds | Page::NewWorld | Page::Loading) {
+        return;
+    }
+    for (entity, action, mut color, disabled) in &mut buttons {
+        let enabled = match action {
+            Action::Play => browser
+                .selected
+                .and_then(|index| browser.entries.get(index))
+                .is_some_and(|entry| entry.error.is_none()),
+            Action::New => browser.entries.len() < crate::world_library::MAX_WORLDS,
+            _ => continue,
+        };
+        if enabled && disabled {
+            commands.entity(entity).remove::<InteractionDisabled>();
+        }
+        if !enabled && !disabled {
+            commands.entity(entity).insert(InteractionDisabled);
+        }
+        color.0 = if !enabled {
+            Color::srgb_u8(26, 27, 26)
+        } else if *action == Action::Play {
+            Color::srgb_u8(50, 150, 35)
+        } else {
+            Color::srgb_u8(42, 43, 42)
+        };
+    }
+    if keys.just_pressed(KeyCode::Escape) && game.page != Page::Loading {
+        if browser.mode_open {
+            browser.mode_open = false;
+            browser.dirty = true;
+        } else {
+            game.page = if game.page == Page::NewWorld {
+                Page::Worlds
+            } else {
+                Page::Home
+            };
+        }
+    }
+    if game.page == Page::NewWorld {
+        for mut label in &mut labels {
+            label.0 = if browser.form.name.valid_name() {
+                String::new()
+            } else {
+                locale.text("ui-world-invalid-name")
+            };
+        }
+        for mut node in &mut create {
+            node.display = if browser.form.name.valid_name() {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
+        let seed_focused = inputs
+            .iter()
+            .any(|(entity, field)| *field == Field::Seed && focus.get() == Some(entity));
+        for mut visible in &mut hint {
+            *visible = if browser.form.new_status(seed_focused).blank_seed_visible {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+        }
+    }
+    for mut position in &mut scroll {
+        position.y = (position.y - wheel.delta.y * 40.).max(0.);
+    }
+    // Drop focus before hidden/despawned text fields can keep consuming input.
+    if game.page != Page::NewWorld && focus.get().is_some_and(|entity| inputs.get(entity).is_ok()) {
+        commands.queue(|world: &mut World| world.resource_mut::<InputFocus>().clear());
+    }
+}

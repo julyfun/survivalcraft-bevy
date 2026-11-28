@@ -179,3 +179,12 @@ impl Presentation {
         serde_json::json!({"vertices":self.vertices,"impact_totals":self.impact_totals,"active_particles":self.pools.each_ref().map(|p|p.particles.iter().filter(|p|p.active).count()),"dropped_nonfinite_quads":self.dropped_nonfinite_quads})
     }
 }
+
+/// End the view lifetime before a different world can reuse its IDs.
+pub fn clear(world: &mut World) {
+    let old = world.remove_resource::<Presentation>().unwrap();
+    for entity in old.entities {
+        world.despawn(entity);
+    }
+    world.insert_resource(Presentation::default());
+}

@@ -205,3 +205,29 @@ pub fn update(
         }
     }
 }
+
+/// Release per-animal materials along with the model tree when changing worlds.
+pub fn clear(world: &mut World) {
+    let owned: Vec<_> = world
+        .query::<(Entity, &Grazer)>()
+        .iter(world)
+        .map(|(entity, grazer)| {
+            (
+                entity,
+                grazer
+                    .materials
+                    .iter()
+                    .map(|m| m.handle.id())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    for (entity, materials) in owned {
+        for material in materials {
+            world
+                .resource_mut::<Assets<crate::air_fog_view::FogMaterial>>()
+                .remove(material);
+        }
+        world.despawn(entity);
+    }
+}

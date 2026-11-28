@@ -1,0 +1,415 @@
+//! Private native acceptance through picking WindowEvents, keyboard events and
+//! ordinary Button/TextInput adapters. No Core, Session or camera writes.
+use crate::{
+    Page, Session,
+    client::Client,
+    world_menu::{Action, Browser, Field},
+};
+use bevy::{
+    input::{
+        ButtonState,
+        keyboard::{Key, KeyboardInput},
+        mouse::MouseButtonInput,
+    },
+    prelude::*,
+    render::view::screenshot::{Screenshot, ScreenshotCaptured},
+    window::{CursorGrabMode, CursorMoved, CursorOptions, PrimaryWindow, WindowEvent},
+};
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Shot(&'static str),
+    Menu(bool),
+    Click(Action),
+    Edit(Field, &'static str),
+    Page(Page),
+    Playing(&'static str, u32, u8),
+    Escape,
+    Scroll(f32),
+    Done,
+}
+fn steps() -> Vec<Step> {
+    vec![
+        Step::Shot("home"),
+        Step::Menu(false),
+        Step::Page(Page::Worlds),
+        Step::Shot("empty"),
+        Step::Click(Action::New),
+        Step::Page(Page::NewWorld),
+        Step::Edit(Field::Name, " Bad"),
+        Step::Shot("invalid-name"),
+        Step::Edit(Field::Name, "Menu Alpha"),
+        Step::Edit(Field::Seed, "42"),
+        Step::Shot("new"),
+        Step::Click(Action::Mode),
+        Step::Shot("modes"),
+        Step::Scroll(-6.),
+        Step::Click(Action::Choose(1)),
+        Step::Click(Action::Create),
+        Step::Playing("Menu Alpha", 1552, 1),
+        Step::Shot("alpha"),
+        Step::Escape,
+        Step::Menu(true),
+        Step::Page(Page::Worlds),
+        Step::Shot("saved"),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Play),
+        Step::Playing("Menu Alpha", 1552, 1),
+        Step::Shot("reloaded"),
+        Step::Escape,
+        Step::Menu(true),
+        Step::Page(Page::Worlds),
+        Step::Click(Action::New),
+        Step::Page(Page::NewWorld),
+        Step::Edit(Field::Name, "Menu Beta"),
+        Step::Edit(Field::Seed, "0"),
+        Step::Click(Action::Mode),
+        Step::Click(Action::Choose(0)),
+        Step::Click(Action::Create),
+        Step::Playing("Menu Beta", 0, 0),
+        Step::Shot("beta"),
+        Step::Escape,
+        Step::Menu(true),
+        Step::Page(Page::Worlds),
+        Step::Shot("two-worlds"),
+        Step::Done,
+    ]
+}
+#[derive(Resource, Default)]
+pub struct Capture {
+    enabled: bool,
+    step: usize,
+    phase: u32,
+    pending: bool,
+    images: std::collections::BTreeMap<String, String>,
+    states: Vec<serde_json::Value>,
+    owner: Option<u64>,
+}
+impl Capture {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Default::default()
+        }
+    }
+}
+#[derive(Component)]
+struct Shot(String, String);
+type Targets<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        &'static InheritedVisibility,
+        Option<&'static Action>,
+        Option<&'static crate::ui::Action>,
+        Option<&'static Field>,
+    ),
+>;
+#[expect(
+    clippy::too_many_arguments,
+    reason = "read-only native UI observer and platform-event writers"
+)]
+pub fn drive(
+    mut commands: Commands,
+    mut state: ResMut<Capture>,
+    game: Res<Session>,
+    client: Res<Client>,
+    browser: Res<Browser>,
+    targets: Targets,
+    mut events: MessageWriter<WindowEvent>,
+    mut keyboard: MessageWriter<KeyboardInput>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut wheel: MessageWriter<bevy::input::mouse::MouseWheel>,
+    window: Single<(Entity, &Window, &CursorOptions), With<PrimaryWindow>>,
+    landscape: Res<crate::render::Landscape>,
+    world: Res<crate::terrain::Terrain>,
+    time: Res<Time>,
+    locale: Res<crate::i18n::I18n>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if !state.enabled {
+        return;
+    }
+    assert!(
+        time.elapsed_secs() < 150.,
+        "World menu native timeout at {:?}, phase {}, error {}",
+        steps().get(state.step),
+        state.phase,
+        browser.error
+    );
+    if time.elapsed_secs() < 3. || state.pending {
+        return;
+    }
+    assert_eq!(window.2.grab_mode, CursorGrabMode::None);
+    let step = steps()[state.step];
+    state.phase += 1;
+    if state.phase < 8 {
+        return;
+    }
+    let position = targets
+        .iter()
+        .find(|(node, _, visible, action, menu, field)| {
+            visible.get()
+                && node.size().min_element() > 1.
+                && match step {
+                    Step::Click(target) => action.is_some_and(|a| *a == target),
+                    Step::Menu(leave) => menu.is_some_and(|a| {
+                        matches!(
+                            (leave, *a),
+                            (true, crate::ui::Action::Leave) | (false, crate::ui::Action::Play)
+                        )
+                    }),
+                    Step::Edit(target, _) => field.is_some_and(|f| *f == target),
+                    _ => false,
+                }
+        })
+        .map(|(_, transform, _, _, _, _)| transform.translation / window.1.scale_factor());
+    let mouse = |events: &mut MessageWriter<WindowEvent>, pressed| {
+        events.write(WindowEvent::MouseButtonInput(MouseButtonInput {
+            window: window.0,
+            button: MouseButton::Left,
+            state: if pressed {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            },
+        }));
+    };
+    let key =
+        |writer: &mut MessageWriter<KeyboardInput>, code, logical, text: Option<&str>, pressed| {
+            writer.write(KeyboardInput {
+                window: window.0,
+                key_code: code,
+                logical_key: logical,
+                text: text.map(Into::into),
+                state: if pressed {
+                    ButtonState::Pressed
+                } else {
+                    ButtonState::Released
+                },
+                repeat: false,
+            });
+        };
+    let mut done = false;
+    match step {
+        Step::Shot(name) => {
+            if name == "home" {
+                assert!(!client.connected);
+                assert!(!browser.library.root.exists());
+                assert!(!game.started);
+                assert!(world.chunks.is_empty());
+            }
+            if name == "invalid-name" {
+                assert!(!browser.form.name.valid_name());
+            }
+            if name == "saved" {
+                assert_eq!(browser.entries.len(), 1);
+                assert!(!client.connected);
+                assert!(landscape.meshes.is_empty());
+                assert!(world.chunks.is_empty());
+            }
+            if name == "two-worlds" {
+                assert_eq!(browser.entries.len(), 2);
+                assert!(!client.connected);
+                assert!(world.chunks.is_empty());
+            }
+            state.states.push(serde_json::json!({"name":name,"connected":client.connected,"started":game.started,"playing":game.playing,"world_seed":world.seed,"chunks":world.chunks.len(),"meshes":landscape.meshes.len(),"owner":client.id,"tick":client.tick,"rules":game.rules,"inventory_creative":game.inventory.creative,"entries":browser.entries.iter().map(|e|serde_json::json!({"name":e.name,"mode":e.mode,"players":e.players,"error":e.error})).collect::<Vec<_>>(),"form":browser.form}));
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let filename = format!("world-menu-{}-{name}-{stamp}.png", locale.code());
+            commands
+                .spawn((Screenshot::primary_window(), Shot(name.into(), filename)))
+                .observe(captured);
+            state.pending = true;
+        }
+        Step::Click(_) | Step::Menu(_) | Step::Edit(_, _) => {
+            if state.phase <= 12 {
+                let Some(position) = position else {
+                    state.phase = 7;
+                    return;
+                };
+                if state.phase == 8 {
+                    events.write(WindowEvent::CursorMoved(CursorMoved {
+                        window: window.0,
+                        position,
+                        delta: None,
+                    }));
+                }
+                if state.phase == 10 {
+                    mouse(&mut events, true);
+                }
+                if state.phase == 12 {
+                    mouse(&mut events, false);
+                }
+            }
+            if let Step::Edit(field, value) = step {
+                if state.phase == 18 {
+                    key(
+                        &mut keyboard,
+                        KeyCode::ControlLeft,
+                        Key::Control,
+                        None,
+                        true,
+                    );
+                    key(
+                        &mut keyboard,
+                        KeyCode::KeyA,
+                        Key::Character("a".into()),
+                        None,
+                        true,
+                    );
+                }
+                if state.phase == 20 {
+                    key(
+                        &mut keyboard,
+                        KeyCode::KeyA,
+                        Key::Character("a".into()),
+                        None,
+                        false,
+                    );
+                    key(
+                        &mut keyboard,
+                        KeyCode::ControlLeft,
+                        Key::Control,
+                        None,
+                        false,
+                    );
+                }
+                if state.phase == 24 {
+                    key(
+                        &mut keyboard,
+                        KeyCode::KeyX,
+                        Key::Character(value.into()),
+                        Some(value),
+                        true,
+                    );
+                }
+                if state.phase == 26 {
+                    key(
+                        &mut keyboard,
+                        KeyCode::KeyX,
+                        Key::Character(value.into()),
+                        None,
+                        false,
+                    );
+                }
+                if state.phase >= 34 {
+                    let actual = if field == Field::Name {
+                        &browser.form.name
+                    } else {
+                        &browser.form.seed
+                    };
+                    assert_eq!(
+                        String::from_utf16_lossy(&actual.0),
+                        value,
+                        "Normal TextInput did not update form"
+                    );
+                    done = true;
+                }
+            } else {
+                done = state.phase >= 20;
+            }
+        }
+        Step::Page(page) => done = game.page == page && !browser.busy(),
+        Step::Playing(name, seed, mode) => {
+            if game.playing && client.connected && landscape.meshes.len() >= 49 && client.tick > 5 {
+                assert_eq!(game.rules.name, name);
+                assert_eq!(game.rules.mode as u8, mode);
+                assert_eq!(world.seed, seed);
+                assert_eq!(game.inventory.creative, mode == 0);
+                if name == "Menu Alpha" {
+                    if let Some(owner) = state.owner {
+                        assert_eq!(client.id, owner);
+                    } else {
+                        state.owner = Some(client.id);
+                    }
+                }
+                done = true;
+            }
+        }
+        Step::Scroll(y) => {
+            if state.phase == 8 {
+                let event = bevy::input::mouse::MouseWheel {
+                    window: window.0,
+                    unit: bevy::input::mouse::MouseScrollUnit::Line,
+                    phase: bevy::input::touch::TouchPhase::Moved,
+                    x: 0.,
+                    y,
+                };
+                events.write(WindowEvent::MouseWheel(event));
+                wheel.write(event);
+            }
+            done = state.phase >= 20;
+        }
+        Step::Escape => {
+            if state.phase == 8 {
+                keys.press(KeyCode::Escape);
+            }
+            if state.phase == 10 {
+                keys.release(KeyCode::Escape);
+            }
+            done = state.phase >= 20;
+        }
+        Step::Done => {
+            let report = serde_json::json!({"locale":locale.code(),"images":state.images,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len()});
+            std::fs::write(
+                format!("validation/world-menu-native-{}.json", locale.code()),
+                serde_json::to_vec_pretty(&report).unwrap(),
+            )
+            .unwrap();
+            state.enabled = false;
+            exit.write(AppExit::Success);
+        }
+    }
+    if done {
+        state.step += 1;
+        state.phase = 0;
+    }
+}
+fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
+    let image = event.image.clone().try_into_dynamic().unwrap();
+    // Shader/image preparation can outlive the first few native frames. A
+    // completed readback alone is not evidence that the menu was rendered.
+    if image
+        .to_rgb8()
+        .pixels()
+        .filter(|p| p.0.iter().any(|c| *c > 20))
+        .count()
+        < 10_000
+    {
+        state.states.pop();
+        state.pending = false;
+        state.phase = 0;
+        return;
+    }
+    let shot = shots.get(event.entity).unwrap();
+    if matches!(shot.0.as_str(), "alpha" | "reloaded" | "beta") {
+        let rgb = image.to_rgb8();
+        let ground = rgb
+            .enumerate_pixels()
+            .filter(|(x, y, p)| {
+                *x < 3 * rgb.width() / 4
+                    && *y > rgb.height() / 2
+                    && *y < rgb.height() - 110
+                    && ((u16::from(p[0]) * 10 > u16::from(p[2]) * 11
+                        && u16::from(p[1]) * 10 > u16::from(p[2]) * 8)
+                        || (u16::from(p[1]) * 10 > u16::from(p[2]) * 12
+                            && u16::from(p[1]) * 10 > u16::from(p[0]) * 9))
+            })
+            .count();
+        if ground < 5000 {
+            state.states.pop();
+            state.pending = false;
+            state.phase = 0;
+            return;
+        }
+    }
+    image.save(format!("validation/{}", shot.1)).unwrap();
+    state.images.insert(shot.0.clone(), shot.1.clone());
+    state.pending = false;
+    state.step += 1;
+    state.phase = 0;
+}

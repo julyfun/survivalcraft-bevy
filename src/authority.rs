@@ -120,6 +120,8 @@ impl Actor {
 #[derive(Serialize, Deserialize)]
 struct Stored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    world_settings: Option<crate::world_browser::Settings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     world_rules: Option<crate::world_rules::Rules>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<PathBuf>,
@@ -170,6 +172,7 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub world_settings: Option<crate::world_browser::Settings>,
     pub(crate) restart_requested: bool,
     pub world_rules: Option<crate::world_rules::Rules>,
     pub(crate) paths: crate::pathfinding::Scheduler,
@@ -246,6 +249,7 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            world_settings: None,
             restart_requested: false,
             world_rules: None,
             paths: Default::default(),
@@ -283,7 +287,7 @@ impl Core {
             naked_spawn: false,
         };
         if let Some(saved) = saved {
-            if !(2..=4).contains(&saved.version)
+            if !(2..=5).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -305,6 +309,16 @@ impl Core {
                 return Err("Original source world path mismatch".into());
             }
             core.world_rules = saved.world_rules;
+            if (saved.version == 5) != saved.world_settings.is_some() {
+                return Err("Saved world settings/version mismatch".into());
+            }
+            core.world_settings = saved.world_settings;
+            if let Some(settings) = &core.world_settings {
+                settings.validate_supported()?;
+                if saved.version != 5 || settings.rules()? != core.rules() {
+                    return Err("Saved world settings/rules mismatch".into());
+                }
+            }
             let mode = core.mode() as u8;
             core.spawn = saved.spawn;
             core.combat = saved.combat;
@@ -2205,13 +2219,16 @@ impl Core {
             .collect();
         edits.sort_unstable();
         Stored {
+            world_settings: self.world_settings.clone(),
             world_rules: self.world_rules.clone(),
             source: self.config.source.clone(),
             combat: self.combat.clone(),
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: if self.world_rules.is_some() || self.config.source.is_some() {
+            version: if self.world_settings.is_some() {
+                5
+            } else if self.world_rules.is_some() || self.config.source.is_some() {
                 4
             } else if self.chests.is_empty() {
                 2

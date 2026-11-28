@@ -1,0 +1,279 @@
+use crate::{
+    client::Client,
+    protocol::Intent,
+    server::WorldLock,
+    world_browser::{Settings, Text},
+    world_library::Library,
+    world_rules::Mode,
+};
+use std::{fs, time::Duration};
+fn catalog() -> crate::catalog::Catalog {
+    crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap()
+}
+fn settings(name: &str, mode: u8, seed: &str) -> Settings {
+    Settings {
+        name: name.into(),
+        seed: seed.into(),
+        mode,
+        original_version: "2.4".into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn world_library_empty_menu_and_invalid_creation_do_not_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("does-not-exist");
+    let library = Library { root: root.clone() };
+    assert!(library.list().unwrap().is_empty());
+    let mut client = Client::dormant();
+    client.queue(Intent::Save);
+    client.shutdown().unwrap();
+    assert!(!root.exists());
+    for mut invalid in [
+        settings(" invalid", 2, "42"),
+        settings("Valid", 5, "42"),
+        settings("Valid", 2, "this is too long"),
+        settings("Valid", 2, "42"),
+    ] {
+        if invalid.name == Text::from("Valid")
+            && invalid.seed == Text::from("42")
+            && invalid.mode == 2
+        {
+            invalid.starting_position = 2;
+        }
+        assert!(library.create(invalid, catalog(), 42).is_err());
+    }
+    assert!(!root.exists());
+    assert_eq!(settings("Seed", 2, "42").generator_seed(999), 1552);
+    assert_eq!(settings("Seed", 2, "0").generator_seed(999), 0);
+    assert_eq!(settings("Seed", 2, "").generator_seed(u64::MAX), u32::MAX);
+}
+
+#[test]
+fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
+    let directory = tempfile::tempdir().unwrap();
+    let library = Library {
+        root: directory.path().into(),
+    };
+    let (core, lease) = library
+        .create(settings("Alpha", 2, "42"), catalog(), 999)
+        .unwrap();
+    let path = core.config.save.clone();
+    assert!(path.ends_with("Worlds/World/world.server.json"));
+    assert_eq!(core.config.seed, 1552);
+    assert!(WorldLock::acquire(&path).is_err());
+    assert!(library.load(&path, catalog()).is_err());
+    let (mut client, welcome) = Client::local_locked(core, None, lease).unwrap();
+    let owner = client.id;
+    assert_eq!(welcome.rules.name, "Alpha");
+    assert_eq!(welcome.rules.mode, Mode::Survival);
+    // Still the same lease after handing the loaded Core into the actual ServerApp.
+    assert!(WorldLock::acquire(&path).is_err());
+    // A queued ordinary command must be acknowledged and saved before Goodbye.
+    let fish = welcome.you.inventory.slots[1];
+    assert_eq!((fish.value, fish.count), (162, 1));
+    client.queue(Intent::Input(crate::protocol::Input {
+        selected: 1,
+        ..client.input.clone()
+    }));
+    client.queue(Intent::Drop {
+        slot: 1,
+        expected: fish,
+    });
+    client.queue(Intent::HotbarSize { slots: 7 });
+    client.shutdown().unwrap();
+    assert!(!client.connected);
+    let stored: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(stored["version"], 5);
+    assert_eq!(stored["local_owner"], owner);
+    assert_eq!(stored["world_settings"]["WorldSeedString"], "42");
+    assert!(
+        stored["players"][owner.to_string()]["view"]["acknowledged"]
+            .as_u64()
+            .unwrap()
+            >= 5
+    );
+    assert_eq!(
+        stored["players"][owner.to_string()]["view"]["inventory"]["slots"][1]["count"],
+        0
+    );
+    let pickables = stored["pickables"]["items"].as_array().unwrap();
+    assert_eq!(pickables.len(), 1);
+    assert_eq!(pickables[0]["value"], 162);
+    assert_eq!(pickables[0]["count"], 1);
+    let (loaded, lease) = library.load(&path, catalog()).unwrap();
+    assert_eq!(loaded.config.seed, 1552);
+    assert_eq!(loaded.rules().name, "Alpha");
+    let (mut resumed, welcome) = Client::local_locked(loaded, None, lease).unwrap();
+    assert_eq!(resumed.id, owner);
+    assert_eq!(
+        welcome.you.inventory,
+        serde_json::from_value(stored["players"][owner.to_string()]["view"]["inventory"].clone())
+            .unwrap()
+    );
+    resumed.shutdown().unwrap();
+    let entries = library.list().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].players, 1);
+    assert!(entries[0].error.is_none());
+    let (beta, lease) = library
+        .create(settings("Beta", 0, "0"), catalog(), 999)
+        .unwrap();
+    assert!(
+        beta.config
+            .save
+            .ends_with("Worlds/World1/world.server.json")
+    );
+    assert_eq!(beta.config.seed, 0);
+    let (mut creative, welcome) = Client::local_locked(beta, None, lease).unwrap();
+    assert!(welcome.you.inventory.creative);
+    creative.shutdown().unwrap();
+    assert_eq!(library.list().unwrap().len(), 2);
+}
+
+#[test]
+fn world_library_lists_corruption_without_replacing_it_and_enforces_capacity() {
+    let directory = tempfile::tempdir().unwrap();
+    let library = Library {
+        root: directory.path().into(),
+    };
+    let path = directory.path().join("legacy.server.json");
+    fs::write(&path, b"not json").unwrap();
+    let entries = library.list().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].error.is_some());
+    assert!(library.load(&path, catalog()).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"not json");
+    for index in 1..30 {
+        fs::write(
+            directory.path().join(format!("broken-{index}.server.json")),
+            b"not json",
+        )
+        .unwrap();
+    }
+    assert!(
+        library
+            .create(settings("Thirty First", 2, "42"), catalog(), 999)
+            .is_err()
+    );
+    assert!(!directory.path().join("Worlds").exists());
+    assert_eq!(fs::read(&path).unwrap(), b"not json");
+}
+
+#[test]
+fn world_library_rejects_settings_drift_and_preserves_old_versions() {
+    let directory = tempfile::tempdir().unwrap();
+    let library = Library {
+        root: directory.path().into(),
+    };
+    let (core, lease) = library
+        .create(settings("Stable", 3, "42"), catalog(), 999)
+        .unwrap();
+    let path = core.config.save.clone();
+    drop(core);
+    drop(lease);
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    saved["world_settings"]["GameMode"] = 0.into();
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(library.load(&path, catalog()).is_err());
+    saved["world_settings"]["GameMode"] = 3.into();
+    saved.as_object_mut().unwrap().remove("world_settings");
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(library.load(&path, catalog()).is_err());
+    saved["version"] = 4.into();
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (legacy, lease) = library.load(&path, catalog()).unwrap();
+    assert!(legacy.world_settings.is_none());
+    legacy.save().unwrap();
+    drop(legacy);
+    drop(lease);
+    let old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(old["version"], 4);
+    assert!(old.get("world_settings").is_none());
+    // Deleted selections must fail, never generate a new world at the old path.
+    fs::remove_file(&path).unwrap();
+    assert!(library.load(&path, catalog()).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
+    use crate::{
+        protocol::{ClientMessage, ServerMessage, VERSION},
+        server::ClientIo,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let library = Library {
+        root: directory.path().into(),
+    };
+    let (core, lease) = library
+        .create(settings("Network", 1, "42"), catalog(), 999)
+        .unwrap();
+    let path = core.config.save.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let (mut owner, _) = Client::local_locked(core, Some(address), lease).unwrap();
+    let mut peers = Vec::new();
+    let mut ids = std::collections::BTreeSet::new();
+    for name in ["LAN One", "LAN Two"] {
+        let mut io = ClientIo::connect(address).unwrap();
+        io.send(&ClientMessage::Hello {
+            version: VERSION,
+            name: name.into(),
+            token: None,
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        let mut joined = false;
+        while std::time::Instant::now() < deadline && !joined {
+            for message in io.receive().unwrap() {
+                if let ServerMessage::Welcome {
+                    rules,
+                    player,
+                    seed,
+                    ..
+                } = message
+                {
+                    assert_eq!(rules.mode, Mode::Harmless);
+                    assert_eq!(seed, 1552);
+                    assert!(ids.insert(player));
+                    joined = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert!(joined);
+        peers.push(io);
+    }
+    assert!(!ids.contains(&owner.id));
+    assert!(library.load(&path, catalog()).is_err());
+    for peer in &mut peers {
+        peer.send(&ClientMessage::Goodbye).unwrap();
+    }
+    owner.shutdown().unwrap();
+    let (loaded, _lease) = library.load(&path, catalog()).unwrap();
+    assert_eq!(loaded.players.len(), 3);
+    assert!(loaded.connected.is_empty());
+}
+
+#[test]
+fn world_library_failed_exit_save_is_reported_and_server_still_releases_lease() {
+    let directory = tempfile::tempdir().unwrap();
+    let library = Library {
+        root: directory.path().into(),
+    };
+    let (core, lease) = library
+        .create(settings("Failure", 2, "42"), catalog(), 999)
+        .unwrap();
+    let path = core.config.save.clone();
+    let (mut client, _) = Client::local_locked(core, None, lease).unwrap();
+    // Private fault injection at the filesystem boundary, not the simulation:
+    // atomic rename cannot replace a directory with a saved world file.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(client.shutdown().is_err());
+    assert!(!client.connected);
+    assert!(WorldLock::acquire(&path).is_ok());
+}

@@ -156,13 +156,16 @@ pub fn update(
     overlay: Res<MiningOverlay>,
 ) {
     let value = game.held();
+    // Prepare first-person meshes/materials behind the opaque loading screen so
+    // their first visible frame does not wait for a new GPU pipeline.
+    let view_ready = game.playing || (game.started && game.page == crate::Page::Loading);
     // Source poke increment only; swap, movement bob and view lag remain separate.
     let amount = if game.poking > 0. {
         f64::from((f64::from(game.poking).sqrt() as f32) * std::f32::consts::PI).sin() as f32
     } else {
         0.
     };
-    if game.playing && game.health > 0. && game.intro.is_none() && value.is_none() {
+    if view_ready && game.health > 0. && game.intro.is_none() && value.is_none() {
         *hand.1 = Visibility::Visible;
         *hand.0 = Transform::from_translation(
             Vec3::new(0.25, -0.3, -0.05) + Vec3::new(-0.1, 0.2, -0.05) * amount,
@@ -176,7 +179,7 @@ pub fn update(
     } else {
         *hand.1 = Visibility::Hidden;
     }
-    if let Some(v) = value.filter(|_| game.playing && game.health > 0. && game.intro.is_none()) {
+    if let Some(v) = value.filter(|_| view_ready && game.health > 0. && game.intro.is_none()) {
         let key = crate::draw_models::model(v).map_or(v, |m| m.value);
         if *previous != Some(key) {
             *held.2 = Mesh3d(meshes.add(held_mesh(v, &catalog)));

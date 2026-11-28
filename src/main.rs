@@ -227,6 +227,9 @@ mod weather_ui;
 mod weather_view;
 mod wildlife;
 mod wire;
+mod world_browser;
+#[cfg(test)]
+mod world_browser_parity;
 mod world_drop;
 mod world_drop_capture;
 mod world_drop_parity;
@@ -236,12 +239,13 @@ mod world_fire_parity;
 mod world_fog;
 mod world_fog_ui;
 mod world_fog_view;
-// Source screen/settings replay precedes the live world-lifecycle integration.
+mod world_library;
 #[cfg(test)]
-mod world_browser;
-#[cfg(test)]
-mod world_browser_parity;
+mod world_library_tests;
+mod world_menu;
+mod world_menu_capture;
 mod world_rules;
+mod world_session;
 
 use bevy::{
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
@@ -253,13 +257,16 @@ use player::Player;
 use std::path::PathBuf;
 use terrain::Terrain;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Home,
     Craft,
     Content,
     Settings,
     Help,
+    Worlds,
+    NewWorld,
+    Loading,
 }
 #[derive(Resource)]
 struct Session {
@@ -301,6 +308,46 @@ struct Session {
     notice: String,
 }
 impl Session {
+    fn from_welcome(welcome: &client::Welcome) -> Self {
+        Self {
+            rules: welcome.rules.clone(),
+            lightning: welcome.lightning.clone(),
+            game_time: welcome.game_time,
+            weather: welcome.weather.clone(),
+            environment: welcome.environment.clone(),
+            survival: welcome.survival,
+            inventory: welcome.you.inventory.clone(),
+            bench: default(),
+            personal_crafting: welcome.you.personal_crafting.clone(),
+            clothes: welcome.you.clothes.clone(),
+            vitals: welcome.you.vitals.clone(),
+            metabolism: welcome.you.metabolism.clone(),
+            sickness: welcome.you.sickness.clone(),
+            life: welcome.you.life.clone(),
+            clothing_open: false,
+            crafting: welcome.you.personal_crafting.clone(),
+            furnace: Default::default(),
+            chest: Default::default(),
+            health: welcome.you.health,
+            food: welcome.you.food,
+            air: welcome.you.air,
+            intro: None,
+            allow_intro: true,
+            mining: None,
+            poking: welcome.you.poking,
+            dig_time: welcome.you.dig_time,
+            playing: false,
+            started: false,
+            just_entered: false,
+            page: Page::Home,
+            selected: welcome.you.selected as usize,
+            elapsed: welcome.elapsed,
+            save_now: false,
+            sensitivity: 1.,
+            sound: true,
+            notice: String::new(),
+        }
+    }
     fn held(&self) -> Option<u32> {
         self.inventory.item(self.selected)
     }
@@ -365,6 +412,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut world_drop_kind = None;
     let mut feeding_kind = None;
     let mut capture_feeding = false;
+    let mut capture_world_menu = false;
     let mut feeding_dpi = 1f32;
     let mut capture_world_drop = false;
     let mut world_drop_dpi = 1f32;
@@ -1449,6 +1497,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--capture-world-menu" => capture_world_menu = true,
             "--feeding-course" | "--capture-feeding-ui" => {
                 feeding_kind = Some(feeding_course::Kind::parse(
                     &args.next().ok_or("Missing feeding course kind")?,
@@ -1719,6 +1768,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Feeding DPI requires capture and a value in 1..3".into());
     }
+    if capture_world_menu
+        && (save_directory.as_ref().is_none_or(|path| path.exists())
+            || play
+            || movement_course
+            || load_save.is_some()
+            || source.is_some()
+            || server_address.is_some()
+            || host_address.is_some()
+            || connect_address.is_some())
+    {
+        return Err(
+            "World menu capture requires a fresh private --save-dir and the disconnected menu"
+                .into(),
+        );
+    }
     let creative_feeding = feeding_kind == Some(feeding_course::Kind::Creative);
     if world_drop_kind == Some(world_drop_capture::Kind::Creative) || creative_feeding {
         if requested_mode.is_some_and(|m| m != world_rules::Mode::Creative) {
@@ -1976,15 +2040,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Choose only one of --server, --host or --connect".into());
     }
     let make_core = || {
+        let config = load_config.clone().unwrap_or_else(|| authority::Config {
+            seed,
+            flat,
+            survival,
+            save: save_path.with_extension("server.json"),
+            legacy: Some(save_path.clone()),
+            source: source.as_ref().map(|s| s.path.clone()),
+        });
+        let lease = server::WorldLock::acquire(&config.save)?;
         let mut core = authority::Core::open(
-            load_config.clone().unwrap_or_else(|| authority::Config {
-                seed,
-                flat,
-                survival,
-                save: save_path.with_extension("server.json"),
-                legacy: Some(save_path.clone()),
-                source: source.as_ref().map(|s| s.path.clone()),
-            }),
+            config,
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         let mut rules = imported_rules.clone().unwrap_or_else(|| core.rules());
@@ -2167,15 +2233,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_parity::prepare_course(&mut core);
             }
         }
-        Ok::<_, String>(core)
+        Ok::<_, String>((core, lease))
     };
     if let Some(address) = server_address {
-        let core = make_core()?;
-        let runtime = server::Runtime::new(
+        let (core, lease) = make_core()?;
+        let runtime = server::Runtime::with_lock(
             core,
             Some(address),
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             server_ticks,
+            lease,
         )?;
         server::run(runtime, true)?;
         return Ok(());
@@ -2192,47 +2259,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|| dirs.data_local_dir())
             .join(format!("client-{identity:08x}.json"));
         client::Client::remote(address, player_name, &credential)?
+    } else if play
+        || movement_course
+        || source.is_some()
+        || load_config.is_some()
+        || host_address.is_some()
+    {
+        let (core, lease) = make_core()?;
+        client::Client::local_locked(core, host_address, lease)?
     } else {
-        client::Client::local(make_core()?, host_address)?
+        (client::Client::dormant(), client::Welcome::menu())
     };
-    let mut game = Session {
-        rules: welcome.rules.clone(),
-        lightning: welcome.lightning.clone(),
-        game_time: welcome.game_time,
-        weather: welcome.weather.clone(),
-        environment: welcome.environment.clone(),
-        survival: welcome.survival,
-        inventory: welcome.you.inventory.clone(),
-        bench: default(),
-        personal_crafting: welcome.you.personal_crafting.clone(),
-        clothes: welcome.you.clothes.clone(),
-        vitals: welcome.you.vitals.clone(),
-        metabolism: welcome.you.metabolism.clone(),
-        sickness: welcome.you.sickness.clone(),
-        life: welcome.you.life.clone(),
-        clothing_open: false,
-        crafting: welcome.you.personal_crafting.clone(),
-        furnace: Default::default(),
-        chest: Default::default(),
-        health: welcome.you.health,
-        food: welcome.you.food,
-        air: welcome.you.air,
-        intro: None,
-        allow_intro: !movement_course && connect_address.is_none() && source.is_none(),
-        mining: None,
-        poking: welcome.you.poking,
-        dig_time: welcome.you.dig_time,
-        playing: false,
-        started: false,
-        just_entered: false,
-        page: Page::Home,
-        selected: welcome.you.selected as usize,
-        elapsed: welcome.elapsed,
-        save_now: false,
-        sensitivity: 1.,
-        sound: true,
-        notice: String::new(),
-    };
+    let mut game = Session::from_welcome(&welcome);
+    game.allow_intro =
+        connection.connected && !movement_course && connect_address.is_none() && source.is_none();
     let mut world = Terrain::new(welcome.seed, welcome.flat);
     world.set_environment(welcome.environment.clone());
     world.weather = welcome.weather.clone();
@@ -2276,6 +2316,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resolution.set_scale_factor_override(Some(feeding_dpi));
     }
     App::new()
+        .insert_resource(world_menu_capture::Capture::new(capture_world_menu))
         .insert_resource(locale)
         .insert_resource(ui_layout::Settings::new(ui_scale))
         .insert_resource(i18n_capture::Capture::new(capture_i18n))
@@ -2298,7 +2339,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_modes
                 || capture_hotbar
                 || capture_world_drop
-                || capture_feeding,
+                || capture_feeding
+                || capture_world_menu,
+        ))
+        .insert_resource(world_menu::Browser::new(
+            save_directory
+                .clone()
+                .unwrap_or_else(|| dirs.data_local_dir().to_path_buf()),
+            host_address,
         ))
         .insert_resource(connection)
         .insert_resource(game)
@@ -2418,19 +2466,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_modes
                             && !capture_hotbar
                             && !capture_world_drop
-                            && !capture_feeding,
+                            && !capture_feeding
+                            && !capture_world_menu,
                         focused: !capture_i18n
                             && !capture_chest
                             && !capture_modes
                             && !capture_hotbar
                             && !capture_world_drop
-                            && !capture_feeding,
+                            && !capture_feeding
+                            && !capture_world_menu,
                         ..default()
                     }),
                     ..default()
                 })
                 .set(ImagePlugin::default_nearest()),
         )
+        .add_plugins(bevy::input_focus::tab_navigation::TabNavigationPlugin)
         .add_plugins(MaterialPlugin::<air_fog_view::FogMaterial>::default())
         .add_plugins(MaterialPlugin::<sky_material::SkyMaterial>::default())
         .add_observer(world_fog_view::ready)
@@ -2479,6 +2530,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 inventory_skin::setup,
                 inventory_ui::setup_drag,
             ),
+        )
+        .add_systems(
+            Update,
+            (world_menu::lifecycle, world_menu::draw)
+                .chain()
+                .before(client::receive)
+                .before(input),
+        )
+        .add_systems(
+            Update,
+            world_menu::refresh.after(world_menu::draw).before(input),
+        )
+        .add_systems(
+            Update,
+            world_menu_capture::drive
+                .after(world_menu::refresh)
+                .after(behavior_ui::capture_input)
+                .before(input),
         )
         .add_systems(Update, inventory_skin::update)
         .add_systems(
@@ -2757,6 +2826,9 @@ fn input(
     mut locale: ResMut<i18n::I18n>,
     capture: Res<CaptureWindow>,
 ) {
+    if matches!(game.page, Page::Worlds | Page::NewWorld | Page::Loading) {
+        return;
+    }
     if dialog.open && keys.just_pressed(KeyCode::Escape) {
         dialog.open = false;
         return;

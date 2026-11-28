@@ -252,3 +252,12 @@ impl Presentation {
         serde_json::json!({"shafts":self.shafts,"rain_vertices":self.vertices[0],"snow_vertices":self.vertices[1],"splash_events":splashes,"rain_sound":self.sound,"rain_sound_playing":self.sound_playing})
     }
 }
+
+/// End the view lifetime before a different world can reuse its IDs.
+pub fn clear(world: &mut World) {
+    let old = world.remove_resource::<Presentation>().unwrap();
+    for entity in old.entities {
+        world.despawn(entity);
+    }
+    world.insert_resource(Presentation::default());
+}

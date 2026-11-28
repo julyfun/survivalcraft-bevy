@@ -201,3 +201,12 @@ pub fn update(
     *meshes.get_mut(&display.mesh).unwrap() = mesh(&vertices);
     **bolt = Visibility::Visible;
 }
+
+impl Presentation {
+    pub fn reset(&mut self) {
+        self.last = 0;
+        self.visual = 0;
+        self.pending.clear();
+        self.last_sound = None;
+    }
+}
