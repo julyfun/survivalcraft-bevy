@@ -5,6 +5,7 @@ pub struct Bench {
     pub position: Option<[i32; 3]>,
     pub target: Option<crate::protocol::BenchTarget>,
     pub furnace: bool,
+    pub chest: bool,
 }
 impl Session {
     pub fn creative_inventory(&self) -> bool {
@@ -46,6 +47,10 @@ impl Session {
         }
         if index < 26 {
             self.inventory.slot(index)
+        } else if self.bench.chest {
+            self.chest
+                .index(index)
+                .map_or(Default::default(), |i| self.chest.slot(i))
         } else if self.bench.furnace {
             self.furnace
                 .index(index)
@@ -65,7 +70,9 @@ impl Session {
             return self.creative_slot(index).is_some();
         }
         index < 26
-            || if self.bench.furnace {
+            || if self.bench.chest {
+                self.chest.index(index).is_some()
+            } else if self.bench.furnace {
                 self.furnace.index(index).is_some()
             } else {
                 self.crafting.index(index).is_some()
@@ -80,6 +87,8 @@ impl Session {
         let indexes: Vec<_> = if source < 26 {
             if self.clothing_open {
                 (crate::clothing::FIRST..crate::clothing::FIRST + 4).collect()
+            } else if self.bench.chest {
+                (crate::chest::FIRST..crate::chest::FIRST + crate::chest::SLOTS).collect()
             } else if self.bench.furnace {
                 (0..self.furnace.slots.len())
                     .map(|i| self.furnace.address(i))
@@ -97,6 +106,10 @@ impl Session {
                 self.inventory.capacity(index, value)
             } else if self.clothing_open {
                 0
+            } else if self.bench.chest {
+                self.chest
+                    .index(index)
+                    .map_or(0, |i| self.chest.capacity(i, value))
             } else if self.bench.furnace {
                 self.furnace
                     .index(index)

@@ -1171,15 +1171,26 @@ impl projectiles::World for Environment<'_> {
         stop
     }
     fn on_hit_by(&mut self, hit: &RayHit, p: &mut Projectile) {
+        // Chest registers through SubsystemBlockBehavior.HandledBlocks, not Block.Behaviors.
+        if self.value(hit.cell) & 1023 == 45
+            && !p.removed
+            && self.core.add_chest(hit.cell).acquire(p.value, 1) == 0
+        {
+            p.removed = true;
+            self.core.save_requested = true;
+            self.core.emit_blast(Effect::Sound {
+                directory: "Audio/PickableCollected".into(),
+                pitch: 0.,
+                position: p.position,
+                minimum: 3.,
+            });
+        }
         let props = explosions::properties(self.value(hit.cell));
         for name in props.behaviors.split(',').map(str::trim) {
             if name == "CampfireBlockBehavior" && !p.removed {
                 p.removed = self.core.campfire_fuel(hit.cell, p.value, 1);
             }
-            if matches!(
-                name,
-                "ChestBlockBehavior" | "DispenserBlockBehavior" | "ElectricBlockBehavior"
-            ) {
+            if matches!(name, "DispenserBlockBehavior" | "ElectricBlockBehavior") {
                 self.core.blast.unsupported.insert(name.into());
             }
         }

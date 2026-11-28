@@ -15,9 +15,17 @@ inventory/crafting/furnace TCP probes. Complete storage UI, source hotbar capaci
 responsive scaling and full translation remain open.
 [Evidence and boundaries](validation/inventory-i18n-2026-11-28.md).
 
-Current protocol is **27**. Single-player, hosting and dedicated TCP servers
+Current protocol is **28**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+Authoritative 16-slot chests now support shared storage, drag/split/withdraw,
+original placement faces, physical item/projectile collection and one-time
+contents drops. Stable identities and save format 3 protect persistent chest
+contents; empty legacy worlds keep format 2. Desktop UI uses the original grids
+and Fluent labels. Mobile is a future target: input/UI remain separate from
+container rules and persistence; no mobile UI or touch work is included.
+[Chest evidence, commands and remaining limits](validation/chest-2026-11-28.md).
 
 Animals now run authoritative Chase, terrain A-star and the complete Pathfinding
 state machine. Automatic bull aggro drives real model-hit-frame NPC damage,

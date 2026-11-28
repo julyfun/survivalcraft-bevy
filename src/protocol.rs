@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 27;
+pub const VERSION: u32 = 28;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -151,6 +151,11 @@ pub struct FurnaceView {
     pub target: BenchTarget,
     pub furnace: crate::furnace::Furnace,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChestView {
+    pub target: BenchTarget,
+    pub chest: crate::chest::Chest,
+}
 pub fn initial_level() -> f32 {
     1.
 }
@@ -216,6 +221,8 @@ pub enum ServerMessage {
         workbench: Option<BenchView>,
         #[serde(default)]
         furnace: Option<FurnaceView>,
+        #[serde(default)]
+        chest: Option<ChestView>,
     },
     Chunk(ChunkData),
     Result {
@@ -228,6 +235,7 @@ pub enum ServerMessage {
     },
     OpenBench([i32; 3]),
     OpenFurnace([i32; 3]),
+    OpenChest([i32; 3]),
     Effect(String),
     Notification(String),
     VitalNotice {

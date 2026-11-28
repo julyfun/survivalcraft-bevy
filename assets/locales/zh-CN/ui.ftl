@@ -25,3 +25,4 @@ ui-controls-help =
     WASD 移动   /   鼠标转向   /   空格跳跃或游泳   /   Shift 切换潜行
     左键挖掘   /   右键放置   /   1-9 / 0 选择   /   E 背包与合成   /   C 衣物   /   F 创造飞行   /   Esc 暂停
 ui-item-count = { $count } 个物品
+ui-chest-title = 箱子

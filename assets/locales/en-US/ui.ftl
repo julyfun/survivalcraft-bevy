@@ -28,3 +28,4 @@ ui-item-count = { $count ->
     [one] { $count } item
    *[other] { $count } items
     }
+ui-chest-title = Chest

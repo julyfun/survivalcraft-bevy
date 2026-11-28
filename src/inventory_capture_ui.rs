@@ -37,7 +37,7 @@ pub fn observe(
     if !recorder.enabled {
         return;
     }
-    let kind = if game.page != Page::Craft || game.clothing_open {
+    let kind = if game.page != Page::Craft || game.clothing_open || game.bench.chest {
         0
     } else if game.bench.furnace {
         3

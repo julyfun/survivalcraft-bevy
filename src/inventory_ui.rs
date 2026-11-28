@@ -420,6 +420,8 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
 #[allow(clippy::too_many_arguments)] // Bevy system parameters.
 pub fn input(
     mut events: MessageReader<WindowEvent>,
+    mut commands: Commands,
+    assets: Option<Res<AssetServer>>,
     window: Single<&Window, With<PrimaryWindow>>,
     cells: Query<(
         &Cell,
@@ -439,6 +441,12 @@ pub fn input(
         gesture.split = None;
         return;
     }
+    let play_sound = game.sound;
+    let mut click = || {
+        if play_sound && let Some(assets) = &assets {
+            crate::player::sound(&mut commands, assets, "imported/Audio/UI/ButtonClick.wav");
+        }
+    };
     let creative_context = game
         .creative_inventory()
         .then_some((game.inventory.category, game.inventory.page));
@@ -553,6 +561,7 @@ pub fn input(
                         } else if gesture.split == Some(to) {
                             gesture.split = None;
                         } else if let Some(from) = gesture.split {
+                            click();
                             queue_move(
                                 &game,
                                 &mut client,
@@ -566,8 +575,9 @@ pub fn input(
                                     split: true,
                                 },
                             );
-                        } else if to < 10 {
+                        } else if to < 10 && game.selected != to {
                             game.selected = to;
+                            click();
                         }
                     }
                 }
@@ -587,8 +597,11 @@ pub fn input(
             p.held = true;
             p.from
         });
-    if let Some(from) = split {
+    if let Some(from) = split
+        && gesture.split != Some(from)
+    {
         gesture.split = Some(from);
+        click();
     }
     if gesture
         .split
@@ -634,7 +647,11 @@ pub fn display(
         gesture,
         catalog,
     } = view;
-    **panel = if game.page == Page::Craft && !game.creative_inventory() && !game.clothing_open {
+    **panel = if game.page == Page::Craft
+        && !game.creative_inventory()
+        && !game.clothing_open
+        && !game.bench.chest
+    {
         Visibility::Inherited
     } else {
         Visibility::Hidden
@@ -835,6 +852,10 @@ fn target_capacity(game: &Session, index: usize, value: u32) -> u32 {
         game.inventory.capacity(index, value)
     } else if game.clothing_open {
         0
+    } else if game.bench.chest {
+        game.chest
+            .index(index)
+            .map_or(0, |i| game.chest.capacity(i, value))
     } else if game.bench.furnace {
         game.furnace
             .index(index)
@@ -1011,6 +1032,7 @@ mod tests {
             clothing_open: false,
             crafting: Default::default(),
             furnace: Default::default(),
+            chest: Default::default(),
             health: 1.,
             food: 1.,
             air: 1.,

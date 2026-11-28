@@ -18,7 +18,7 @@ fn require(ok: bool, what: &str) -> Result<(), String> {
 }
 fn catalog() -> Catalog {
     let mut blocks = HashMap::new();
-    for id in [0, 1, 2, 3, 4, 8, 9, 21, 23, 27, 29, 49, 52, 73, 131] {
+    for id in [0, 1, 2, 3, 4, 8, 9, 21, 23, 27, 29, 45, 49, 52, 73, 131] {
         blocks.insert(
             id,
             Block {
@@ -112,6 +112,7 @@ struct Peer {
     blasts: Vec<crate::blast::Effect>,
     workbench: Option<BenchView>,
     furnace: Option<FurnaceView>,
+    chest: Option<ChestView>,
     vital_notices: Vec<String>,
 }
 impl Peer {
@@ -146,6 +147,7 @@ impl Peer {
             blasts: Vec::new(),
             workbench: None,
             furnace: None,
+            chest: None,
             vital_notices: Vec::new(),
         })
     }
@@ -187,6 +189,7 @@ impl Peer {
                     thermometers,
                     workbench,
                     furnace,
+                    chest,
                     ..
                 } => {
                     self.tick = tick;
@@ -202,6 +205,7 @@ impl Peer {
                     self.thermometers = thermometers;
                     self.workbench = workbench;
                     self.furnace = furnace;
+                    self.chest = chest;
                 }
                 ServerMessage::Result {
                     sequence,
@@ -317,7 +321,9 @@ fn container_intent(
 ) -> Intent {
     let a = &core.players[&id];
     let table: &dyn crate::crafting_table::Container =
-        if let Some(f) = bench.and_then(|p| core.furnaces.get(&p)) {
+        if let Some(c) = bench.and_then(|p| core.chests.get(&p)) {
+            c
+        } else if let Some(f) = bench.and_then(|p| core.furnaces.get(&p)) {
             f
         } else {
             bench
@@ -336,10 +342,16 @@ fn container_intent(
     Intent::ContainerMove {
         bench: bench.map(|cell| BenchTarget {
             cell,
-            identity: core.furnaces.get(&cell).map_or_else(
-                || core.tables.get(&cell).map_or(0, |t| t.identity),
-                |f| f.identity,
-            ),
+            identity: core
+                .chests
+                .get(&cell)
+                .map(|c| c.identity)
+                .unwrap_or_else(|| {
+                    core.furnaces.get(&cell).map_or_else(
+                        || core.tables.get(&cell).map_or(0, |t| t.identity),
+                        |f| f.identity,
+                    )
+                }),
         }),
         from,
         to,
@@ -7224,8 +7236,238 @@ pub fn run() -> Result<(), String> {
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
 }
+pub fn chests() -> Result<serde_json::Value, String> {
+    use crate::inventory::Inventory;
+    let mut reports = Vec::new();
+    for tcp_owner in [false, true] {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let mut c = core(dir.path(), true)?;
+        let cell = IVec3::new(0, 66, -3);
+        let p = cell.to_array();
+        c.edit(cell, 45);
+        let (id, token) = c.join("Owner".into(), None)?;
+        c.players.get_mut(&id).unwrap().view.inventory = Inventory::default();
+        c.players
+            .get_mut(&id)
+            .unwrap()
+            .view
+            .inventory
+            .add_slot(0, 9, 5);
+        c.disconnect(id);
+        let (other_id, other_token) = c.join("Observer".into(), None)?;
+        {
+            let a = c.players.get_mut(&other_id).unwrap();
+            a.view.position = [2.5, 65. + crate::locomotion::EYE, 0.5];
+            a.body = None;
+            a.view.inventory = Inventory::default();
+        }
+        c.disconnect(other_id);
+        let runtime = Runtime::new(
+            c,
+            Some("127.0.0.1:0".parse().unwrap()),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )?;
+        let mut h = Harness {
+            runtime,
+            peers: Vec::new(),
+            _dir: dir,
+        };
+        let owner = h.add(tcp_owner, Some(token))?;
+        let other = h.add(true, Some(other_token))?;
+        for (peer, yaw) in [(owner, 0.), (other, (2f32 / 3.).atan())] {
+            let target = h.target(cell);
+            inventory_command(
+                &mut h,
+                peer,
+                Intent::Input(Input {
+                    target: Some(target),
+                    use_item: true,
+                    active: true,
+                    yaw,
+                    ..Default::default()
+                }),
+                true,
+            )?;
+        }
+        h.wait(|h| h.peers[owner].chest.is_some() && h.peers[other].chest.is_some())?;
+        let move_in = container_intent(&h.runtime.core, id, Some(p), 0, 26, false, false);
+        inventory_command(&mut h, owner, move_in.clone(), true)?;
+        inventory_command(&mut h, owner, move_in, false)?;
+        h.wait(|h| h.peers[other].chest.as_ref().unwrap().chest.slot(0).count == 5)?;
+        // Both peers observed the same shared stack. Only one request may consume it.
+        let a = container_intent(&h.runtime.core, id, Some(p), 26, 0, false, false);
+        let b = container_intent(&h.runtime.core, other_id, Some(p), 26, 0, false, false);
+        let sa = h.peers[owner].send(a)?;
+        let sb = h.peers[other].send(b)?;
+        h.wait(|h| h.peers[owner].accepted(sa).is_some() && h.peers[other].accepted(sb).is_some())?;
+        require(
+            h.peers[owner].accepted(sa) != h.peers[other].accepted(sb),
+            "Shared chest duplicated a stack",
+        )?;
+        let winner = if h.peers[owner].accepted(sa) == Some(true) {
+            owner
+        } else {
+            other
+        };
+        let winner_id = h.peers[winner].id;
+        let put_back = container_intent(&h.runtime.core, winner_id, Some(p), 0, 26, false, false);
+        inventory_command(&mut h, winner, put_back, true)?;
+        let split = container_intent(&h.runtime.core, winner_id, Some(p), 26, 27, true, true);
+        inventory_command(&mut h, winner, split, true)?;
+        require(
+            h.runtime.core.chests[&p].slot(0).count == 4
+                && h.runtime.core.chests[&p].slot(1).count == 1,
+            "Chest split failed",
+        )?;
+        let saved = h.runtime.core.chests[&p].saved();
+        h.runtime.core.save()?;
+        let config = h.runtime.core.config.clone();
+        let bytes = std::fs::read(&config.save).map_err(|e| e.to_string())?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        require(
+            value["version"] == 3,
+            "Chest save must reject older readers",
+        )?;
+        let mut reloaded = Core::open(config.clone(), catalog())?;
+        require(
+            reloaded.chests[&p] == saved,
+            "Chest reload changed slots/RNG/identity",
+        )?;
+        let old_identity = reloaded.chests[&p].identity;
+        reloaded.edit(cell, 0);
+        let drops: u32 = reloaded
+            .pickables
+            .items
+            .iter()
+            .filter(|s| s.value == 9)
+            .map(|s| s.count)
+            .sum();
+        require(
+            drops == 5,
+            "Removing chest did not drop its five items exactly once",
+        )?;
+        reloaded.edit(cell, 45);
+        require(
+            reloaded.chests[&p].identity != old_identity && reloaded.chests[&p].slot(0).count == 0,
+            "Replacement chest retained old identity/items",
+        )?;
+        let mut invalid = value.clone();
+        invalid["chests"][0][1]["slots"][0]["count"] = serde_json::json!(99999);
+        crate::save::write_atomic(&config.save, &invalid)?;
+        require(
+            Core::open(config.clone(), catalog()).is_err(),
+            "Overfull saved chest accepted",
+        )?;
+        std::fs::write(&config.save, bytes).map_err(|e| e.to_string())?;
+        // No-container old worlds retain schema 2 and load without any chest side effects.
+        let legacy = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let old = core(legacy.path(), true)?;
+        old.save()?;
+        let v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&old.config.save).unwrap()).unwrap();
+        require(
+            v["version"] == 2 && v.get("chests").is_none(),
+            "Old empty world changed format",
+        )?;
+        reports.push(serde_json::json!({"owner":if tcp_owner{"TCP"}else{"local"},"observer":"TCP","initialization_before_runtime":true,"normal_input_opens_chest":true,"shared_stack_consumed_once":true,"stale_request_rejected":true,"split":true,"save_load_slots_rng_identity":true,"chest_save_version":3,"empty_legacy_save_version":2,"demolition_drops_once":true,"replacement_identity_changes":true,"invalid_saved_stack_rejected":true}));
+    }
+    let report = serde_json::json!({"cases":reports});
+    std::fs::write(
+        "validation/chest-authority-report.json",
+        serde_json::to_string_pretty(&report).unwrap(),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(report)
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn authority_chest_collects_real_flying_items() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = core(dir.path(), true).unwrap();
+        let cell = IVec3::new(0, 65, -3);
+        c.edit(cell, 45);
+        c.pickables
+            .add(9, 3, [0.5, 65.6, -1.5], Some([0., 0., -5.]), None, 0.);
+        c.blast
+            .projectiles
+            .items
+            .push(crate::projectiles::Projectile {
+                id: 1,
+                value: 21,
+                position: [0.8, 65.6, -1.5],
+                velocity: [0., 0., -5.],
+                rotation: [0.; 3],
+                angular: [0.; 3],
+                water: false,
+                last_noise: 0.,
+                creation_time: 0.,
+                removed: false,
+                no_chunk: false,
+                incendiary: false,
+                stop: 0,
+                trail: None,
+                owner: None,
+            });
+        c.blast.next_projectile = 2;
+        let runtime = Runtime::new(
+            c,
+            Some("127.0.0.1:0".parse().unwrap()),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        )
+        .unwrap();
+        let mut h = Harness {
+            runtime,
+            peers: Vec::new(),
+            _dir: dir,
+        };
+        let owner = h.add(true, None).unwrap();
+        let seq = h.peers[owner]
+            .send(Intent::Input(Input {
+                active: true,
+                ..Default::default()
+            }))
+            .unwrap();
+        h.wait(|h| h.peers[owner].accepted(seq) == Some(true))
+            .unwrap();
+        h.wait(|h| {
+            h.runtime.core.chests[&cell.to_array()]
+                .slots
+                .iter()
+                .map(|s| s.count)
+                .sum::<u32>()
+                == 4
+        })
+        .unwrap();
+        h.wait(|h|h.peers[owner].blasts.iter().filter(|e|matches!(e,crate::blast::Effect::Sound{directory,..} if directory=="Audio/PickableCollected")).count()==2 && h.runtime.core.blast.projectiles.items.is_empty() && h.runtime.core.pickables.items.iter().all(|s|s.value!=9 && s.value!=21)).unwrap();
+        let c = &h.runtime.core;
+        let chest = &c.chests[&cell.to_array()];
+        assert!(chest.slots.iter().any(|s| s.value == 9 && s.count == 3));
+        assert!(chest.slots.iter().any(|s| s.value == 21 && s.count == 1));
+        assert!(
+            c.pickables
+                .items
+                .iter()
+                .all(|s| s.value != 9 && s.value != 21)
+        );
+        assert!(c.blast.projectiles.items.is_empty());
+        assert!(!c.blast.unsupported.contains("ChestBlockBehavior"));
+        let sounds=h.peers[owner].blasts.iter().filter(|e|matches!(e,crate::blast::Effect::Sound{directory,..} if directory=="Audio/PickableCollected")).count();
+        assert_eq!(sounds, 2);
+        let report = serde_json::json!({"TCP":true,"initial_flight_before_runtime":true,"post_runtime_simulation_injection":false,"only_normal_active_input":true,"pickable_count":3,"projectile_count":1,"stored_count":4,"collect_sounds":sounds,"no_extra_pickable_or_projectile":true});
+        std::fs::write(
+            "validation/chest-flight-authority-report.json",
+            serde_json::to_string_pretty(&report).unwrap(),
+        )
+        .unwrap();
+    }
+    #[test]
+    fn authority_chest_shared_slots_concurrency_reload_and_demolition() {
+        super::chests().unwrap();
+    }
     #[test]
     fn authority_metabolism_normal_fatigue_recovery_and_water_local_tcp() {
         let r = super::metabolism().unwrap();

@@ -9,7 +9,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     fs,
     path::Path,
     time::{Duration, Instant},
@@ -36,6 +36,7 @@ pub struct Client {
     pub saves_received: u64,
     incoming: Vec<ServerMessage>,
     pending: VecDeque<Intent>,
+    move_sounds: BTreeSet<u64>,
     revisions: HashMap<IVec2, u64>,
     send_elapsed: f32,
     received: Instant,
@@ -163,6 +164,7 @@ impl Client {
                                 saves_received: 0,
                                 incoming,
                                 pending: VecDeque::new(),
+                                move_sounds: BTreeSet::new(),
                                 revisions: HashMap::new(),
                                 send_elapsed: 0.,
                                 received: Instant::now(),
@@ -186,6 +188,18 @@ impl Client {
     }
     fn send(&mut self, intent: Intent) -> Result<(), String> {
         self.sequence += 1;
+        if matches!(
+            &intent,
+            Intent::InventoryMove { split: false, .. }
+                | Intent::ContainerMove { split: false, .. }
+                | Intent::CreativeMove { split: false, .. }
+                | Intent::ClothingMove { split: false, .. }
+        ) {
+            if self.move_sounds.len() >= 256 {
+                self.move_sounds.pop_first();
+            }
+            self.move_sounds.insert(self.sequence);
+        }
         self.io.send(&ClientMessage::Command {
             sequence: self.sequence,
             tick: self.tick,
@@ -285,6 +299,7 @@ pub fn receive(
                 projectiles,
                 workbench,
                 furnace,
+                chest,
                 ..
             } => {
                 if you.id != client.id {
@@ -308,7 +323,12 @@ pub fn receive(
                 game.metabolism = you.metabolism;
                 game.life = you.life;
                 if let Some(position) = game.bench.position {
-                    if let Some(furnace) =
+                    if let Some(chest) =
+                        chest.filter(|v| v.target.cell == position && game.bench.chest)
+                    {
+                        game.bench.target = Some(chest.target);
+                        game.chest = chest.chest;
+                    } else if let Some(furnace) =
                         furnace.filter(|v| v.target.cell == position && game.bench.furnace)
                     {
                         game.bench.target = Some(furnace.target);
@@ -355,12 +375,23 @@ pub fn receive(
                 client.revisions.insert(k, revision);
             }
             ServerMessage::Result {
-                sequence: _,
+                sequence,
                 accepted,
                 reason,
             } => {
+                if client.move_sounds.remove(&sequence) && accepted && game.sound {
+                    sound(&mut commands, &assets, "imported/Audio/UI/ItemMoved.wav");
+                }
                 if !accepted {
                     game.notice = format!("Server rejected action: {reason}");
+                }
+            }
+            ServerMessage::OpenChest(p) => {
+                game.open_bench(3);
+                game.bench.position = Some(p);
+                game.bench.chest = true;
+                if game.sound {
+                    sound(&mut commands, &assets, "imported/Audio/UI/ButtonClick.wav");
                 }
             }
             ServerMessage::OpenBench(p) => {

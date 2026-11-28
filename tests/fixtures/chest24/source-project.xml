@@ -1,0 +1,21 @@
+<Project>
+  <Entities>
+    <Entity Name="Chest">
+      <Values Name="BlockEntity">
+        <Value Name="Coordinates" Type="Point3" Value="0,65,1" />
+      </Values>
+      <Values Name="Chest">
+        <Values Name="Slots">
+          <Values Name="Slot1">
+            <Value Name="Contents" Type="int" Value="45" />
+            <Value Name="Count" Type="int" Value="1" />
+          </Values>
+          <Values Name="Slot15">
+            <Value Name="Contents" Type="int" Value="278531" />
+            <Value Name="Count" Type="int" Value="3" />
+          </Values>
+        </Values>
+      </Values>
+    </Entity>
+  </Entities>
+</Project>

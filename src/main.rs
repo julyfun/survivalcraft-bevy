@@ -31,6 +31,10 @@ mod campfire_view;
 mod catalog;
 mod chase_server;
 mod chase_ui;
+mod chest;
+mod chest_capture;
+mod chest_parity;
+mod chest_ui;
 mod client;
 mod clothing;
 mod clothing_parity;
@@ -245,6 +249,7 @@ struct Session {
     clothing_open: bool,
     crafting: crafting_table::Table,
     furnace: furnace::Furnace,
+    chest: chest::Chest,
     health: f32,
     food: f32,
     air: f32,
@@ -312,6 +317,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut locale = None;
     let mut capture_i18n = false;
     let mut crafting_course = false;
+    let mut chest_course = false;
+    let mut open_chest = false;
+    let mut capture_chest = false;
     let mut blast_course = false;
     let mut fire_course = false;
     let mut light_fire = false;
@@ -562,6 +570,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--capture-i18n-ui" => capture_i18n = true,
             "--locale" => locale = Some(args.next().ok_or("Missing locale code")?),
+            "--verify-chest" => {
+                let r = chest_parity::verify()?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"source":r,"authority":acceptance::chests()?})
+                    )?
+                );
+                if r["differences"] != serde_json::json!([]) {
+                    return Err("Source chest mismatch".into());
+                }
+                return Ok(());
+            }
             "--verify-i18n" => {
                 let r = i18n::verify()?;
                 println!("{}", serde_json::to_string_pretty(&r)?);
@@ -1316,6 +1337,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 open_workbench = true;
                 play = true;
             }
+            "--capture-chest-ui" => {
+                capture_chest = true;
+                chest_course = true;
+                movement_course = true;
+                open_chest = true;
+                play = true;
+            }
+            "--chest-course" => {
+                chest_course = true;
+                movement_course = true;
+            }
+            "--open-chest" => {
+                open_chest = true;
+                play = true;
+            }
             "--crafting-course" => {
                 crafting_course = true;
                 movement_course = true;
@@ -1426,6 +1462,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
+                    "  --verify-chest  Original chest rules and authority checks\n  --chest-course [--open-chest]  Isolated 16-slot storage course\n  --capture-chest-ui  Hidden private window event/GPU acceptance"
+                );
+                println!(
                     "  --verify-liquid-fog  Original liquid haze and palette\n  --capture-liquid-fog  Actual 3D distance-fog pixel audit\n  --capture-liquid-fog-route  Isolated deep water input route"
                 );
                 println!(
@@ -1463,6 +1502,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if capture_i18n && (!crafting_course || locale.as_deref().is_some_and(|s| s != "en-US")) {
         return Err("--capture-i18n-ui requires --crafting-course and initial en-US".into());
     }
+    if open_chest && !chest_course {
+        return Err("--open-chest requires --chest-course".into());
+    }
     if open_workbench && !crafting_course {
         return Err("--open-workbench requires --crafting-course".into());
     }
@@ -1489,6 +1531,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             pickable_course,
             inventory_course,
             crafting_course,
+            chest_course,
             furnace_course,
             blast_course,
             fire_course,
@@ -1601,6 +1644,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         String::from("blast-course-42")
     } else if furnace_course {
         String::from("furnace-course-42")
+    } else if chest_course {
+        String::from("chest-course-42")
     } else if crafting_course {
         String::from("crafting-course-42")
     } else if inventory_course {
@@ -1770,6 +1815,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 blast::prepare_course(&mut core)?;
             } else if furnace_course {
                 furnace_parity::prepare_course(&mut core)?;
+            } else if chest_course {
+                chest_parity::prepare_course(&mut core)?;
             } else if crafting_course {
                 crafting_parity::prepare_course(&mut core)?;
             } else if inventory_course {
@@ -1836,6 +1883,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         clothing_open: false,
         crafting: welcome.you.personal_crafting.clone(),
         furnace: Default::default(),
+        chest: Default::default(),
         health: welcome.you.health,
         food: welcome.you.food,
         air: welcome.you.air,
@@ -1892,10 +1940,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     App::new()
         .insert_resource(locale)
         .insert_resource(i18n_capture::Capture::new(capture_i18n))
+        .insert_resource(chest_capture::Capture::new(capture_chest))
         .insert_resource(connection)
         .insert_resource(game)
         .insert_resource(CourseInteraction {
-            pending: open_workbench
+            pending: open_chest
+                || open_workbench
                 || open_furnace
                 || light_fire
                 || light_body
@@ -1924,7 +1974,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
         .insert_resource(behavior_ui::CaptureInput(
-            capture_chase
+            capture_chest
+                || capture_chase
                 || capture_fear
                 || capture_combat
                 || capture_behaviors
@@ -1990,7 +2041,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     primary_window: Some(Window {
                         title: format!("Survivalcraft 2 · Bevy 0.20.1 · {}", welcome.you.name),
                         resolution: (1180, 720).into(),
-                        visible: !capture_i18n,
+                        visible: !capture_i18n && !capture_chest,
+                        focused: !capture_i18n && !capture_chest,
                         ..default()
                     }),
                     ..default()
@@ -2019,7 +2071,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 setup,
                 render::setup,
                 ui::setup,
-                inventory_ui::setup,
+                (inventory_ui::setup, chest_ui::setup),
                 clothing_ui::setup,
                 (vitals_ui::setup, health_view::setup),
                 screen_overlays_ui::setup,
@@ -2047,6 +2099,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         )
         .add_systems(Update, inventory_skin::update)
+        .add_systems(
+            Update,
+            chest_capture::drive
+                .after(client::receive)
+                .before(inventory_ui::input),
+        )
+        .add_systems(
+            Update,
+            chest_capture::observe
+                .after(inventory_ui::drag_feedback)
+                .after(bitmap_ui::update),
+        )
         .add_systems(Update, i18n_capture::drive.before(input))
         .add_systems(
             Update,
@@ -2083,6 +2147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     inventory_ui::display,
                     inventory_ui::crafting_labels,
                     furnace_ui::update,
+                    chest_ui::update,
                     creative_ui::update,
                     clothing_ui::update,
                     inventory_ui::drag_feedback,
@@ -2198,7 +2263,7 @@ fn course_interaction(
                 } else if course.fire {
                     t.value & 1023 == 9
                 } else {
-                    matches!(t.value & 1023, 27 | 64 | 65)
+                    matches!(t.value & 1023, 45 | 27 | 64 | 65)
                 }
             })
         })
@@ -2250,6 +2315,7 @@ fn input(
     window: Single<&Window, With<PrimaryWindow>>,
     mut dialog: ResMut<creative_ui::CategoryDialog>,
     mut locale: ResMut<i18n::I18n>,
+    chest_capture: Res<chest_capture::Capture>,
 ) {
     if dialog.open && keys.just_pressed(KeyCode::Escape) {
         dialog.open = false;
@@ -2277,7 +2343,9 @@ fn input(
         client.queue(protocol::Intent::CloseCrafting);
         return;
     }
-    if game.playing && (keys.just_pressed(KeyCode::Escape) || !window.focused) {
+    if game.playing
+        && (keys.just_pressed(KeyCode::Escape) || (!window.focused && !chest_capture.enabled))
+    {
         game.playing = false;
         game.save_now = true;
         game.page = Page::Home;
@@ -2300,8 +2368,13 @@ fn input(
         }
     }
 }
-fn cursor(mut game: ResMut<Session>, mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>) {
-    let lock = if game.playing {
+fn cursor(
+    mut game: ResMut<Session>,
+    mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
+    capture: Res<chest_capture::Capture>,
+) {
+    let playing = game.playing && !capture.enabled;
+    let lock = if playing {
         CursorGrabMode::Locked
     } else {
         CursorGrabMode::None
@@ -2309,8 +2382,8 @@ fn cursor(mut game: ResMut<Session>, mut cursor: Single<&mut CursorOptions, With
     if cursor.grab_mode != lock {
         cursor.grab_mode = lock;
     }
-    if cursor.visible == game.playing {
-        cursor.visible = !game.playing;
+    if cursor.visible == playing {
+        cursor.visible = !playing;
     }
     game.just_entered = false;
 }

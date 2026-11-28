@@ -141,6 +141,8 @@ struct Stored {
     tables: Vec<([i32; 3], crate::crafting_table::Table)>,
     #[serde(default)]
     furnaces: Vec<([i32; 3], crate::furnace::SavedFurnace)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chests: Vec<([i32; 3], crate::chest::Chest)>,
     #[serde(default)]
     pending_explosions: Vec<crate::furnace::ExplosionRequest>,
     #[serde(default)]
@@ -183,6 +185,7 @@ pub struct Core {
     pub spread: Spread,
     pub pickables: Pickables,
     pub tables: BTreeMap<[i32; 3], crate::crafting_table::Table>,
+    pub chests: BTreeMap<[i32; 3], crate::chest::Chest>,
     pub furnaces: BTreeMap<[i32; 3], crate::furnace::Furnace>,
     pub pending_explosions: Vec<crate::furnace::ExplosionRequest>,
     pub(crate) furnace_chunks: BTreeSet<[i32; 2]>,
@@ -243,6 +246,7 @@ impl Core {
             pickables,
             tables: BTreeMap::new(),
             furnaces: BTreeMap::new(),
+            chests: BTreeMap::new(),
             pending_explosions: Vec::new(),
             furnace_chunks: BTreeSet::new(),
             meters: Some(crate::meters::State::default()),
@@ -250,7 +254,7 @@ impl Core {
             naked_spawn: false,
         };
         if let Some(saved) = saved {
-            if saved.version != 2
+            if !(2..=3).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -450,6 +454,22 @@ impl Core {
                 table.refresh(&core.catalog, table.level);
                 core.tables.insert(position, table);
             }
+            for (position, chest) in saved.chests {
+                let p = IVec3::from_array(position);
+                if !chest.valid()
+                    || !(0..256).contains(&p.y)
+                    || p.x.unsigned_abs() > 1_000_000
+                    || p.z.unsigned_abs() > 1_000_000
+                    || core.chests.contains_key(&position)
+                {
+                    return Err("Invalid saved chest".into());
+                }
+                core.world.ensure(key(p));
+                if core.world.get(p) != 45 {
+                    return Err("Chest block missing".into());
+                }
+                core.chests.insert(position, chest);
+            }
             for (position, saved_furnace) in saved.furnaces {
                 let furnace = crate::furnace::Furnace::load(saved_furnace);
                 if !furnace.valid()
@@ -507,6 +527,16 @@ impl Core {
             core.spawn = core.world.spawn().to_array();
             core.migrate_legacy()?;
             core.create_creatures();
+            if let Some(source) = &core.config.source {
+                for (cell, chest) in crate::chest::import_world(source)? {
+                    let p = IVec3::from_array(cell);
+                    core.world.ensure(key(p));
+                    if core.world.get(p) != 45 {
+                        return Err("Original chest block missing".into());
+                    }
+                    core.chests.insert(cell, chest);
+                }
+            }
         }
         core.world.set_environment(core.calendar.view(core.elapsed));
         core.world.weather = core.weather.view();
@@ -975,7 +1005,12 @@ impl Core {
                         && self
                             .furnaces
                             .get(&bench.cell)
-                            .is_some_and(|t| t.identity == bench.identity))
+                            .is_some_and(|t| t.identity == bench.identity)
+                    || self.world.get(p) == 45
+                        && self
+                            .chests
+                            .get(&bench.cell)
+                            .is_some_and(|c| c.identity == bench.identity))
             {
                 return Err("Container closed, removed or out of reach".into());
             }
@@ -985,7 +1020,9 @@ impl Core {
         };
         let a = self.players.get_mut(&id).unwrap();
         let table: &mut dyn crate::crafting_table::Container = if let Some(ref bench) = bench {
-            if let Some(furnace) = self.furnaces.get_mut(&bench.cell) {
+            if let Some(chest) = self.chests.get_mut(&bench.cell) {
+                chest
+            } else if let Some(furnace) = self.furnaces.get_mut(&bench.cell) {
                 furnace
             } else {
                 self.tables.get_mut(&bench.cell).unwrap()
@@ -1005,7 +1042,7 @@ impl Core {
             || stores.slot(from as usize) != source
             || stores.slot(to as usize) != target
         {
-            return Err("Crafting slots changed; refresh the container".into());
+            return Err("Container slots changed; refresh the container".into());
         }
         if !stores.transfer(from as usize, to as usize, single, split) {
             return Err("Cannot move container items".into());
@@ -1049,6 +1086,14 @@ impl Core {
             }
             self.furnace_chunks.insert(k.to_array());
         }
+    }
+    pub(crate) fn add_chest(&mut self, p: IVec3) -> &mut crate::chest::Chest {
+        self.chests.entry(p.to_array()).or_insert_with(|| {
+            crate::chest::Chest::new(
+                self.revision,
+                self.config.seed ^ (p.x as u32).wrapping_mul(397) ^ p.z as u32,
+            )
+        })
     }
     fn add_furnace(&mut self, p: IVec3) {
         self.furnaces.entry(p.to_array()).or_insert_with(|| {
@@ -1142,6 +1187,7 @@ impl Core {
             .expect("campfire initialized before pickables");
         let mut campfire_requests = Vec::new();
         let mut campfire_effects = Vec::new();
+        let mut chest_sounds = Vec::new();
         {
             let mut collectors: Vec<_> = self
                 .players
@@ -1173,6 +1219,27 @@ impl Core {
                 self.elapsed,
                 DT,
                 |world, hit, item| {
+                    if world.get(hit.cell) == 45 && !item.removed {
+                        let c = self.chests.entry(hit.cell.to_array()).or_insert_with(|| {
+                            crate::chest::Chest::new(
+                                self.revision,
+                                self.config.seed
+                                    ^ (hit.cell.x as u32).wrapping_mul(397)
+                                    ^ hit.cell.z as u32,
+                            )
+                        });
+                        let left = c.acquire(item.value, item.count);
+                        if left < item.count {
+                            chest_sounds.push(item.position);
+                            self.save_requested = true;
+                        }
+                        if left == 0 {
+                            item.removed = true;
+                        } else {
+                            item.count = left;
+                        }
+                    }
+
                     if world.get(hit.cell) == 209 && !item.removed {
                         item.removed = campfire.fuel(
                             &mut crate::campfire::PickableWorld {
@@ -1191,6 +1258,15 @@ impl Core {
             );
         }
         self.blast.campfire = Some(campfire);
+        for position in chest_sounds {
+            self.emit_blast(crate::blast::Effect::Sound {
+                directory: "Audio/PickableCollected".into(),
+                pitch: 0.,
+                position,
+                minimum: 3.,
+            });
+        }
+
         for request in campfire_requests {
             self.queue_explosion(request);
         }
@@ -1649,6 +1725,13 @@ impl Core {
                 self.finish_match(a, None);
                 return;
             }
+            if id == 45 {
+                self.add_chest(block);
+                a.open_bench = Some(block.to_array());
+                self.events
+                    .push((a.view.id, ServerMessage::OpenChest(block.to_array())));
+                return;
+            }
             if matches!(id, 64 | 65) {
                 self.add_furnace(block);
                 a.open_bench = Some(block.to_array());
@@ -1876,6 +1959,26 @@ impl Core {
             if self.world.get(p) != 104 {
                 self.blast.fires.retain(|(q, _)| *q != p.to_array());
             }
+            if self.world.get(p) != 45
+                && let Some(mut chest) = self.chests.remove(&p.to_array())
+            {
+                for (s, v) in chest.drop_all() {
+                    self.pickables.add(
+                        s.value,
+                        s.count,
+                        (p.as_vec3() + Vec3::splat(0.5)).to_array(),
+                        Some(v),
+                        None,
+                        self.elapsed,
+                    );
+                }
+                for actor in self.players.values_mut() {
+                    if actor.open_bench == Some(p.to_array()) {
+                        actor.open_bench = None;
+                    }
+                }
+                self.save_requested = true;
+            }
             if self.world.get(p) != 27
                 && let Some(mut table) = self.tables.remove(&p.to_array())
             {
@@ -1918,6 +2021,9 @@ impl Core {
             }
             self.revision += 1;
             self.chunk_revisions.insert(key(p), self.revision);
+            if self.world.get(p) == 45 {
+                self.add_chest(p);
+            }
             if matches!(self.world.get(p), 64 | 65) {
                 self.add_furnace(p);
             }
@@ -1992,6 +2098,15 @@ impl Core {
                     furnace: furnace.clone(),
                 })
             }),
+            chest: self.players[&id].open_bench.and_then(|cell| {
+                self.chests.get(&cell).map(|chest| ChestView {
+                    target: BenchTarget {
+                        cell,
+                        identity: chest.identity,
+                    },
+                    chest: chest.clone(),
+                })
+            }),
             creatures: self.creatures.iter().map(|a| a.view.clone()).collect(),
             burning: self.burning_views(center),
             thermometers: self.meter_views(center.to_array()),
@@ -2025,7 +2140,7 @@ impl Core {
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: 2,
+            version: if self.chests.is_empty() { 2 } else { 3 },
             physics_version: 1,
             seed: self.config.seed,
             flat: self.config.flat,
@@ -2044,6 +2159,7 @@ impl Core {
             pickables: Some(self.pickables.clone()),
             blast: Some(self.blast.save()),
             meters: self.meters.clone(),
+            chests: self.chests.iter().map(|(&p, c)| (p, c.saved())).collect(),
             tables: self.tables.iter().map(|(&p, t)| (p, t.clone())).collect(),
             furnaces: self.furnaces.iter().map(|(&p, f)| (p, f.save())).collect(),
             pending_explosions: self.pending_explosions.clone(),

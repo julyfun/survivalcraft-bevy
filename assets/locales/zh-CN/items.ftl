@@ -16,3 +16,4 @@ item-v-91 = 水桶
 item-v-93 = 岩浆桶
 item-v-162 = 熟鱼肉
 item-v-203 = 旧裤子
+item-v-45 = 木箱

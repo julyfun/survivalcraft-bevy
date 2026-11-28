@@ -168,11 +168,14 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
     if item & 1023 == 209 {
         return (209 | (3 << 14), false);
     }
-    if matches!(item & 1023, 64 | 65) {
+    if matches!(item & 1023, 45 | 64 | 65) {
         let scores = [forward.z, forward.x, -forward.z, -forward.x];
         let best = scores.into_iter().fold(f32::NEG_INFINITY, f32::max);
         let rotation = [2, 3, 0, 1][scores.iter().position(|v| *v == best).unwrap_or(0)];
-        return (64 | (rotation << 14), false);
+        return (
+            (if item & 1023 == 45 { 45 } else { 64 }) | (rotation << 14),
+            false,
+        );
     }
     let Some(b) = block((item & 1023) as u16) else {
         return (item, false);
