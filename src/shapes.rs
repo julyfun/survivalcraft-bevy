@@ -128,6 +128,9 @@ pub fn corner(value: u32, front: u32, back: u32) -> u32 {
 pub const CUBE: [[f32; 6]; 1] = [[0., 0., 0., 1., 1., 1.]];
 const SNOW: [[f32; 6]; 1] = [[0., 0., 0., 1., 0.125, 1.]];
 pub fn boxes(value: u32) -> &'static [[f32; 6]] {
+    if let Some(boxes) = crate::torch::boxes(value) {
+        return boxes;
+    }
     if let Some(boxes) = crate::pathfinding::extra_boxes(value) {
         return boxes;
     }

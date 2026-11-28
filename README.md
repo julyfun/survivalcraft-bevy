@@ -29,6 +29,11 @@ Player setup, non-default starting positions and world-options UI remain open.
 [Properties evidence and unsupported transitions](validation/world-properties-2026-11-29.md).
 [Lifecycle evidence](validation/world-lifecycle-2026-11-29.md).
 
+Sleep remains pending in live gameplay. A source execution gate now verifies
+fatigue, waking, persistence, spawn search and the all-player sleep time policy.
+It also corrected generic torch ray boxes: a torch no longer acts as a cube roof.
+[Source evidence and runtime integration requirements](validation/sleep-source-2026-11-29.md).
+
 Current protocol is **32**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).

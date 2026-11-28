@@ -175,6 +175,8 @@ mod perspective;
 mod pickable_parity;
 mod pickables;
 mod player;
+#[cfg(test)]
+mod player_spawn;
 mod precipitation;
 mod projectile_parity;
 mod projectiles;
@@ -201,6 +203,10 @@ mod sky;
 mod sky_material;
 mod sky_parity;
 mod sky_ui;
+#[cfg(test)]
+mod sleep;
+#[cfg(test)]
+mod sleep_parity;
 mod spread;
 mod spread_parity;
 mod stance_parity;
@@ -211,6 +217,7 @@ mod thermal;
 mod thermal_parity;
 mod thermometer;
 mod thermometer_view;
+mod torch;
 mod ui;
 mod ui_layout;
 mod underground;
