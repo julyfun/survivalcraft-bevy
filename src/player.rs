@@ -32,7 +32,14 @@ pub fn move_player(
 ) {
     let (keys, motion, scroll, mouse) = controls;
     let (pos, p) = &mut *camera;
-    let control = game.playing && game.intro.is_none() && !game.just_entered;
+    let control = game.playing && game.health > 0. && game.intro.is_none() && !game.just_entered;
+    if game.playing
+        && game.health <= 0.
+        && game.life.as_ref().is_some_and(|s| s.respawn_ready)
+        && (keys.get_just_pressed().next().is_some() || mouse.get_just_pressed().next().is_some())
+    {
+        client.queue(crate::protocol::Intent::Respawn);
+    }
     if control {
         p.yaw =
             (p.yaw - motion.delta.x * 0.002 * game.sensitivity).rem_euclid(std::f32::consts::TAU);

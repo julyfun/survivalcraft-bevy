@@ -1509,6 +1509,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
         ..Default::default()
     });
     h.runtime.core.creatures.push(crate::authority::Creature {
+        life: None,
         view: CreatureView {
             id: 700,
             health: 1.,
@@ -3544,6 +3545,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             a.view.inventory.add_slot(0, 108, 2);
         }
         h.runtime.core.creatures.push(crate::authority::Creature {
+            life: None,
             view: CreatureView {
                 id: 900,
                 model: "Cow".into(),
@@ -3915,6 +3917,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             a.view.inventory = Inventory::default();
         }
         h.runtime.core.creatures.push(crate::authority::Creature {
+            life: None,
             view: CreatureView {
                 id: 900,
                 model: "Cow".into(),
@@ -4016,6 +4019,29 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         // A remote peer receives actual server projectile entities, never reconstructs physics.
         h.wait(|h| !h.peers[observer].projectiles.is_empty())?;
         let snapshots = h.peers[observer].projectiles.len();
+        // A fatal blast now leaves a corpse. Continue this older multi-scenario test
+        // through the ordinary authority-owned respawn flow, without healing the actor.
+        if h.runtime.core.players[&id].view.health <= 0. {
+            for _ in 0..90 {
+                if h.runtime.core.players[&id]
+                    .life
+                    .as_ref()
+                    .is_some_and(|s| s.view(h.runtime.core.tick).respawn_ready)
+                {
+                    break;
+                }
+                inventory_command(
+                    &mut h,
+                    owner,
+                    Intent::Input(Input {
+                        active: true,
+                        ..Default::default()
+                    }),
+                    true,
+                )?;
+            }
+            inventory_command(&mut h, owner, Intent::Respawn, true)?;
+        }
         // A second keg uses ordinary right-use with a real match, not a privileged explosion RPC.
         for peer in &mut h.peers {
             peer.blasts.clear();

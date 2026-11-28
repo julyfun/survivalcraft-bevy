@@ -1,0 +1,308 @@
+//! Port of 2.4.40.8 ComponentHealth.Update ordering and scalar arithmetic.
+//! Inputs describe the previous Body frame; transport and presentation live elsewhere.
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, sync::OnceLock};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Profile {
+    pub breathing: String,
+    pub air_capacity: f32,
+    pub can_strand: bool,
+    pub attack: f32,
+    pub fall: f32,
+    pub fire: f32,
+    pub corpse: f32,
+}
+pub fn profile(name: &str) -> &'static Profile {
+    static ALL: OnceLock<HashMap<String, Profile>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        let doc =
+            roxmltree::Document::parse(include_str!("../assets/imported/Database.xml")).unwrap();
+        let by = doc
+            .descendants()
+            .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
+            .collect();
+        doc.descendants()
+            .filter(|n| n.has_tag_name("EntityTemplate"))
+            .filter_map(|n| {
+                let v = crate::body_profile::component(n, "Health", &by, 0).unwrap();
+                if v.is_empty() {
+                    return None;
+                }
+                let number = |key: &str| v.get(key).and_then(|v| v.parse::<f32>().ok()).unwrap();
+                Some((
+                    n.attribute("Name")?.into(),
+                    Profile {
+                        breathing: v.get("BreathingMode").cloned().unwrap(),
+                        air_capacity: number("AirCapacity"),
+                        can_strand: v
+                            .get("CanStrand")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+                        attack: number("AttackResilience"),
+                        fall: number("FallResilience"),
+                        fire: number("FireResilience"),
+                        corpse: number("CorpseDuration"),
+                    },
+                ))
+            })
+            .collect()
+    });
+    all.get(name)
+        .or_else(|| all.get("Player"))
+        .expect("Original health profile")
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct State {
+    #[serde(default = "crate::protocol::initial_level")]
+    pub air: f32,
+    pub death_time: Option<f64>,
+    pub cause: String,
+    /// Persisted authority clock: reconnecting cannot skip the respawn delay.
+    pub death_tick: Option<u64>,
+    #[serde(default)]
+    pub despawn_time: Option<f64>,
+    #[serde(default)]
+    pub drop_random: Option<crate::noise::Random>,
+    #[serde(skip)]
+    pub last: f32,
+    #[serde(skip)]
+    pub was_standing: bool,
+    #[serde(skip)]
+    pub red: f32,
+    #[serde(skip)]
+    pub change: f32,
+    #[serde(skip)]
+    pub flash: i32,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            air: 1.,
+            death_time: None,
+            cause: String::new(),
+            death_tick: None,
+            despawn_time: None,
+            drop_random: None,
+            last: 0.,
+            was_standing: false,
+            red: 0.,
+            change: 0.,
+            flash: 0,
+        }
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub center: [f32; 3],
+    pub red: f32,
+    pub change: f32,
+    pub flash: i32,
+    pub cause: String,
+    pub respawn_ready: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Context {
+    pub time: f64,
+    pub age: f64,
+    pub dt: f32,
+    pub age_delta: f32,
+    pub player: bool,
+    pub mode: i32,
+    pub food: f32,
+    pub sleep: f32,
+    pub resilience: f32,
+    pub invulnerable: bool,
+    pub y: f32,
+    pub eye_fluid: bool,
+    pub immersion: f32,
+    pub magma: bool,
+    pub embedded: bool,
+    pub crushed: f32,
+    pub collision: f32,
+    pub standing: Option<u32>,
+    pub standing_body: bool,
+    pub burning: bool,
+}
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    Pain,
+    Death,
+    Despawn,
+    ComeBack,
+}
+impl State {
+    pub fn valid(&self) -> bool {
+        self.death_time.is_none_or(|t| t.is_finite() && t >= 0.)
+            && self.despawn_time.is_none_or(|t| t.is_finite() && t >= 0.)
+            && self.air.is_finite()
+            && (0. ..=1.).contains(&self.air)
+            && self.cause.len() <= 256
+    }
+    pub fn view(&self, tick: u64) -> View {
+        View {
+            center: [0.; 3],
+            red: self.red,
+            change: self.change,
+            flash: self.flash,
+            cause: self.cause.clone(),
+            respawn_ready: self
+                .death_tick
+                .is_some_and(|t| tick.saturating_sub(t) as f64 > 1.5 * crate::protocol::HZ),
+        }
+    }
+    pub fn injure(
+        &mut self,
+        health: &mut f32,
+        amount: f32,
+        invulnerable: bool,
+        ignore: bool,
+        cause: &str,
+    ) {
+        if amount.partial_cmp(&0.) != Some(std::cmp::Ordering::Greater) || (invulnerable && !ignore)
+        {
+            return;
+        }
+        if *health > 0. {
+            *health = (*health - amount).clamp(0., 1.);
+            if *health <= 0. {
+                self.cause = cause.into();
+            }
+        }
+    }
+    pub fn update(
+        &mut self,
+        health: &mut f32,
+        air: &mut f32,
+        p: &Profile,
+        c: &Context,
+    ) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        self.red = if self.red > 0.01 {
+            self.red * (f64::from(0.2_f32).powf(f64::from(c.dt)) as f32)
+        } else {
+            0.
+        };
+        if *health > 0. && *health < 1. {
+            let rate = if !c.player {
+                0.0011111111
+            } else if c.mode == 1 {
+                1. / 60.
+            } else if c.sleep == 1. && c.food > 0. {
+                0.0016666667
+            } else if c.food > 0.5 {
+                0.0011111111
+            } else {
+                0.
+            };
+            let amount = c.age_delta * rate;
+            if amount > 0. {
+                *health = (*health + amount).clamp(0., 1.);
+            }
+        }
+        match p.breathing.as_str() {
+            "Air" => {
+                *air = if c.eye_fluid || c.y > 259. {
+                    (*air - c.dt / p.air_capacity).clamp(0., 1.)
+                } else {
+                    1.
+                }
+            }
+            "Water" => {
+                *air = if c.immersion > 0.25 || c.embedded {
+                    1.
+                } else {
+                    (*air - c.dt / p.air_capacity).clamp(0., 1.)
+                }
+            }
+            _ => {}
+        }
+        if c.immersion > 0. && c.magma {
+            self.injure(
+                health,
+                2. * c.immersion * c.dt,
+                c.invulnerable,
+                false,
+                "Burned by magma",
+            );
+            self.red = self
+                .red
+                .max((1.1 + 0.1 * (12. * c.time).sin() as f32) * 1.5 * c.immersion);
+        }
+        let periodic = |period| crate::vitals::periodic(c.time, c.dt, period, 0.);
+        if c.crushed > 0. {
+            if periodic(1.) && c.crushed > 0.2 {
+                self.injure(health, 0.2, c.invulnerable, true, "Crushed");
+            }
+            self.red = 1.;
+        }
+        let collision = c.collision.abs();
+        if !self.was_standing && collision > p.fall {
+            let difference = (collision - p.fall).max(0.);
+            let mut amount = difference * difference / 15.;
+            if c.player {
+                amount /= c.resilience;
+            }
+            self.injure(
+                health,
+                amount,
+                c.invulnerable,
+                false,
+                "Impact with the ground",
+            );
+        }
+        self.was_standing = c.standing.is_some() || c.standing_body;
+        if (c.y < 0. || c.y > 296.) && periodic(2.) {
+            self.injure(health, 0.1, c.invulnerable, true, "Left the world");
+            if c.player {
+                effects.push(Effect::ComeBack);
+            }
+        }
+        if periodic(1.) {
+            let resilience = if c.player { c.resilience } else { 1. };
+            if *air == 0. {
+                self.injure(
+                    health,
+                    0.12 / resilience,
+                    c.invulnerable,
+                    false,
+                    "Suffocated",
+                );
+            }
+            if c.burning {
+                self.injure(
+                    health,
+                    (1. / p.fire) / resilience,
+                    c.invulnerable,
+                    false,
+                    "Burned to death",
+                );
+            }
+            if p.can_strand && c.immersion < 0.25 && (c.standing != Some(0) || c.standing_body) {
+                self.injure(health, 0.05, c.invulnerable, false, "Stranded on land");
+            }
+        }
+        self.change = *health - self.last;
+        self.last = *health;
+        self.flash = 0;
+        if self.change < 0. {
+            effects.push(Effect::Pain);
+            self.red += -4. * self.change;
+            if c.player {
+                self.flash = ((-self.change * 30.) as i32).clamp(0, 10);
+            }
+        }
+        if *health == 0. && self.change < 0. {
+            self.death_time = Some(c.age);
+            effects.push(Effect::Death);
+        }
+        if *health <= 0.
+            && p.corpse > 0.
+            && self
+                .death_time
+                .is_some_and(|t| c.age - t > f64::from(p.corpse))
+        {
+            effects.push(Effect::Despawn);
+        }
+        effects
+    }
+}

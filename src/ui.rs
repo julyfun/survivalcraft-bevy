@@ -313,7 +313,7 @@ pub fn refresh(
         };
     }
     for mut v in &mut hud {
-        *v = if game.playing && game.intro.is_none() {
+        *v = if game.playing && game.health > 0. && game.intro.is_none() {
             Visibility::Inherited
         } else {
             Visibility::Hidden

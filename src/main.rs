@@ -60,6 +60,12 @@ mod furnace;
 mod furnace_parity;
 mod furnace_ui;
 mod generation;
+mod health;
+mod health_parity;
+mod health_presentation_parity;
+mod health_server;
+mod health_ui;
+mod health_view;
 mod intro;
 mod inventory;
 mod inventory_parity;
@@ -190,6 +196,7 @@ struct Session {
     clothes: clothing::View,
     vitals: vitals::View,
     metabolism: Option<metabolism::View>,
+    life: Option<health::View>,
     clothing_open: bool,
     crafting: crafting_table::Table,
     furnace: furnace::Furnace,
@@ -283,6 +290,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_ladders = false;
     let mut levels_course = false;
     let mut capture_levels = false;
+    let mut health_course = false;
+    let mut capture_health = false;
     let mut metabolism_course = false;
     let mut capture_metabolism = false;
     let mut footsteps_course = false;
@@ -420,6 +429,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
+            "--verify-health" => {
+                let mut report = health_parity::verify()?;
+                report["presentation"] = health_presentation_parity::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([])
+                    || report["presentation"]["differences"] != serde_json::json!([])
+                {
+                    return Err("Original health mismatch".into());
+                }
+                return Ok(());
+            }
             "--verify-metabolism" => {
                 let mut report = metabolism_parity::verify()?;
                 report["body"] = metabolism_body::verify()?;
@@ -430,6 +450,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Original food/stamina mismatch".into());
                 }
                 return Ok(());
+            }
+            "--health-course" | "--capture-health" => {
+                movement_course = true;
+                health_course = true;
+                if arg == "--capture-health" {
+                    capture_health = true;
+                    play = true;
+                }
             }
             "--metabolism-course" | "--capture-metabolism" => {
                 movement_course = true;
@@ -1266,6 +1294,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ladders_course,
             levels_course,
             metabolism_course,
+            health_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1299,6 +1328,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if health_course {
+        String::from("health-course-42")
     } else if metabolism_course {
         String::from("metabolism-course-42")
     } else if levels_course {
@@ -1390,7 +1421,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if metabolism_course || levels_course {
+            if health_course {
+                if !core.config.save.exists() {
+                    health_ui::prepare_course(&mut core)?;
+                }
+            } else if metabolism_course || levels_course {
                 if !core.config.save.exists() {
                     level_ui::prepare_course(&mut core)?;
                 }
@@ -1534,6 +1569,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         clothes: welcome.you.clothes.clone(),
         vitals: welcome.you.vitals.clone(),
         metabolism: welcome.you.metabolism.clone(),
+        life: welcome.you.life.clone(),
         clothing_open: false,
         crafting: welcome.you.personal_crafting.clone(),
         furnace: Default::default(),
@@ -1598,6 +1634,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init_resource::<burnt_view::Presentation>()
         .init_resource::<block_debris_view::Presentation>()
         .init_resource::<material_audio_view::Presentation>()
+        .init_resource::<health_view::DeathCamera>()
         .init_resource::<metabolism_view::Presentation>()
         .insert_resource(block_debris_ui::Audit::new(capture_block_debris_world))
         .insert_resource(miner_ui::Audit::new(capture_miner_world))
@@ -1605,6 +1642,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(footsteps_ui::Audit::new(capture_footsteps))
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
+        .insert_resource(health_ui::Audit::new(capture_health))
         .insert_resource(metabolism_ui::Audit::new(capture_metabolism))
         .init_resource::<on_fire_view::Presentation>()
         .init_resource::<campfire_view::Presentation>()
@@ -1685,7 +1723,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui::setup,
                 inventory_ui::setup,
                 clothing_ui::setup,
-                vitals_ui::setup,
+                (vitals_ui::setup, health_view::setup),
                 screen_overlays_ui::setup,
                 water_view_ui::setup,
                 liquid_fog_ui::setup,
@@ -1737,11 +1775,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ladder_ui::audit,
                     level_ui::audit,
                     metabolism_ui::audit,
+                    health_ui::audit,
                 )
                     .chain(),
                 client::send_input,
                 (client::avatars, clothing_view::update).chain(),
                 (
+                    health_view::update,
                     first_person::update,
                     miner_ui::observe_gate,
                     material_audio_view::update,
@@ -1875,12 +1915,14 @@ fn input(
         dialog.open = false;
         return;
     }
-    if game.playing && game.intro.is_none() && keys.just_pressed(KeyCode::KeyE) {
+    if game.playing && game.health > 0. && game.intro.is_none() && keys.just_pressed(KeyCode::KeyE)
+    {
         game.open_bench(2);
         client.queue(protocol::Intent::CloseCrafting);
         return;
     }
-    if game.playing && game.intro.is_none() && keys.just_pressed(KeyCode::KeyC) {
+    if game.playing && game.health > 0. && game.intro.is_none() && keys.just_pressed(KeyCode::KeyC)
+    {
         game.open_bench(2);
         game.clothing_open = true;
         client.queue(protocol::Intent::CloseCrafting);

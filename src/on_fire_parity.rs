@@ -244,6 +244,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     }
     core.tables.clear();
     core.creatures.push(crate::authority::Creature {
+        life: None,
         view: crate::protocol::CreatureView {
             id: 900,
             model: "Cow".into(),

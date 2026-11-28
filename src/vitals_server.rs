@@ -141,8 +141,14 @@ impl Core {
                             notify,
                         },
                     )),
-                    Effect::Injury { amount, .. } => {
-                        a.view.health = (a.view.health - amount).clamp(0., 1.)
+                    Effect::Injury { amount, cause } => {
+                        a.life.get_or_insert_with(Default::default).injure(
+                            &mut a.view.health,
+                            amount,
+                            !self.config.survival,
+                            false,
+                            cause,
+                        );
                     }
                     Effect::Flash => a.vitals.flash_serial = a.vitals.flash_serial.wrapping_add(1),
                     Effect::Moan => {

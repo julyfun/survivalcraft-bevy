@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 23;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -82,6 +82,7 @@ pub enum Intent {
         expected: crate::inventory::Slot,
     },
     Save,
+    Respawn,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -109,6 +110,8 @@ pub struct PlayerView {
     #[serde(default)]
     pub crouch: f32,
     pub health: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub life: Option<crate::health::View>,
     pub food: f32,
     #[serde(default = "initial_level")]
     pub level: f32,

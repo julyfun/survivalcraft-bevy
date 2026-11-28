@@ -162,7 +162,7 @@ pub fn update(
     } else {
         0.
     };
-    if game.playing && game.intro.is_none() && value.is_none() {
+    if game.playing && game.health > 0. && game.intro.is_none() && value.is_none() {
         *hand.1 = Visibility::Visible;
         *hand.0 = Transform::from_translation(
             Vec3::new(0.25, -0.3, -0.05) + Vec3::new(-0.1, 0.2, -0.05) * amount,
@@ -176,7 +176,7 @@ pub fn update(
     } else {
         *hand.1 = Visibility::Hidden;
     }
-    if let Some(v) = value.filter(|_| game.playing && game.intro.is_none()) {
+    if let Some(v) = value.filter(|_| game.playing && game.health > 0. && game.intro.is_none()) {
         let key = crate::draw_models::model(v).map_or(v, |m| m.value);
         if *previous != Some(key) {
             *held.2 = Mesh3d(meshes.add(held_mesh(v, &catalog)));

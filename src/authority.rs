@@ -30,6 +30,8 @@ pub struct Config {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Actor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub life: Option<crate::health::State>,
     pub view: PlayerView,
     pub token: String,
     #[serde(default)]
@@ -61,12 +63,29 @@ pub struct Actor {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Creature {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub life: Option<crate::health::State>,
     pub view: CreatureView,
     pub home: [f32; 2],
     #[serde(default)]
     pub body: Option<Body>,
 }
 impl Actor {
+    pub fn network_view(&self, tick: u64) -> PlayerView {
+        let mut view = self.view.clone();
+        view.life = self.life.as_ref().map(|state| {
+            let mut life = state.view(tick);
+            let body = self
+                .body
+                .clone()
+                .unwrap_or_else(|| Body::from_eye(Vec3::from_array(view.position)));
+            let (min, max) = body.bounds();
+            life.center = ((min + max) / 2.).to_array();
+            life
+        });
+        view
+    }
+
     pub(crate) fn level_factors(&self, survival: bool) -> crate::level::Factors {
         self.metabolism
             .as_ref()
@@ -277,7 +296,10 @@ impl Core {
             }
             let mut creature_ids = BTreeSet::new();
             for a in &core.creatures {
-                if !creature_ids.insert(a.view.id)
+                if a.life.as_ref().is_some_and(|s| !s.valid())
+                    || !a.view.health.is_finite()
+                    || !(0. ..=1.).contains(&a.view.health)
+                    || !creature_ids.insert(a.view.id)
                     || !Vec3::from_array(a.view.position).is_finite()
                     || !Vec2::from_array(a.home).is_finite()
                     || a.body.as_ref().is_some_and(|b| !b.valid())
@@ -298,6 +320,15 @@ impl Core {
                     return Err("Invalid saved clothing".into());
                 }
                 actor.view.clothes = clothing.into();
+                if actor.life.as_ref().is_some_and(|s| !s.valid())
+                    || !actor.view.health.is_finite()
+                    || !(0. ..=1.).contains(&actor.view.health)
+                    || !actor.view.air.is_finite()
+                    || !(0. ..=1.).contains(&actor.view.air)
+                {
+                    return Err("Invalid saved health".into());
+                }
+                actor.view.life = actor.life.as_ref().map(|s| s.view(core.tick));
                 if !actor.vitals.valid() {
                     return Err("Invalid saved body temperature/wetness".into());
                 }
@@ -454,13 +485,14 @@ impl Core {
         core.world.weather = core.weather.view();
         Ok(core)
     }
-    fn new_actor(&self, id: PlayerId, name: String) -> Result<Actor, String> {
+    pub(crate) fn new_actor(&self, id: PlayerId, name: String) -> Result<Actor, String> {
         let clothing = if !self.naked_spawn && self.catalog.blocks.contains_key(&203) {
             crate::clothing::State::starter(id as u32)
         } else {
             crate::clothing::State::new(id as u32)
         };
         Ok(Actor {
+            life: None,
             view: PlayerView {
                 id,
                 name,
@@ -490,6 +522,7 @@ impl Core {
                 clothes: (&clothing).into(),
                 vitals: Default::default(),
                 metabolism: None,
+                life: None,
                 acknowledged: 0,
                 lightning_strikes: 0,
             },
@@ -560,7 +593,7 @@ impl Core {
         // The original v1 file remains untouched; v2 has a separate filename.
         Ok(())
     }
-    fn free_spawn(&mut self) -> [f32; 3] {
+    pub(crate) fn free_spawn(&mut self) -> [f32; 3] {
         let origin = Vec3::from_array(self.spawn);
         for (dx, dz) in [
             (0, 0),
@@ -664,6 +697,14 @@ impl Core {
         if tick > self.tick + 120 || tick.saturating_add(120) < self.tick {
             return Err("Stale or future tick".into());
         }
+        if a.view.health <= 0.
+            && !matches!(intent, Intent::Input(_) | Intent::Save | Intent::Respawn)
+        {
+            return Err("Player is dead".into());
+        }
+        if matches!(intent, Intent::Respawn) {
+            return self.respawn(id);
+        }
         if let Intent::ContainerMove {
             bench,
             from,
@@ -762,6 +803,15 @@ impl Core {
                 if input.toggle_flight && self.config.survival {
                     return Err("Flight is not allowed in survival".into());
                 }
+                if a.view.health <= 0. {
+                    input = Input {
+                        active: input.active,
+                        yaw: a.view.yaw,
+                        pitch: a.view.pitch,
+                        selected: a.view.selected,
+                        ..Default::default()
+                    };
+                }
                 input.yaw = input.yaw.rem_euclid(std::f32::consts::TAU);
                 input.pitch = input.pitch.clamp(-1.553, 1.553);
                 // Keep rising edges if multiple inputs arrive before the same simulation tick.
@@ -841,6 +891,7 @@ impl Core {
             Intent::ContainerMove { .. } => unreachable!(),
             Intent::CloseCrafting => a.open_bench = None,
             Intent::Save => self.save_requested = true,
+            Intent::Respawn => unreachable!(),
         }
         Ok(())
     }
@@ -1039,6 +1090,7 @@ impl Core {
         self.update_fire();
         self.update_campfires();
         self.update_on_fire();
+        self.update_health();
         self.spread
             .update(&mut self.world, &self.catalog, self.elapsed, DT);
         let modified = self.flush_spread_writes();
@@ -1276,7 +1328,13 @@ impl Core {
             fluid_phase: (a.view.id % 1000) as f64,
             game_time: self.calendar.game_time,
         };
-        body.drive(&self.world, &control, DT);
+        if a.view.health > 0. {
+            body.drive(&self.world, &control, DT);
+        } else {
+            body.motion.gravity = true;
+            body.motion.ground_drag = true;
+            body.motion.water_drag = true;
+        }
         if let Some(state) = a.metabolism.as_mut() {
             let axes = Vec3::from_array(input.axes).clamp_length_max(1.);
             let crouch = if body.crouch > 0. { 0.66 } else { 1. };
@@ -1311,8 +1369,7 @@ impl Core {
         );
         self.apply_neighbors(neighbors);
         self.apply_body_result(id, &result);
-        let mut pos;
-        pos = body.eye_with_yaw(input.yaw);
+        let pos = body.eye_with_yaw(input.yaw);
         a.view.crouch = body.crouch;
         if body.target_crouch > 0. {
             a.view.flying = false;
@@ -1321,47 +1378,17 @@ impl Core {
             self.events
                 .push((a.view.id, ServerMessage::Effect("crushed".into())));
         }
-        if self.config.survival
-            && body.crushed > 0.2
-            && self.elapsed.floor() > (self.elapsed - f64::from(DT)).floor()
-        {
-            a.view.health = (a.view.health - 0.2).max(0.);
-        }
         a.grounded = body.standing.is_some();
-        if self.config.survival && result.landing_speed > 7.5 && body.immersion_factor <= 0. {
-            a.view.health = (a.view.health - (result.landing_speed - 7.5).powi(2) / 15.).max(0.);
-        }
         a.body = Some(body);
-        if self.config.survival {
-            a.view.air =
-                if crate::fluids::max_level(self.world.get(pos.floor().as_ivec3())).is_some() {
-                    (a.view.air - DT / 15.).max(0.)
-                } else {
-                    1.
-                };
-            if a.view.air == 0. {
-                a.view.health = (a.view.health - DT * 0.12).max(0.);
-            }
-        }
-        if a.view.health <= 0. || pos.y < -10. {
-            a.metabolism = None;
-            a.view.metabolism = None;
-            a.vitals = Default::default();
-            a.view.vitals = (&a.vitals).into();
-            self.blast.on_fire.remove(&(a.view.id << 1));
-            self.blast.player_fire.remove(&a.view.id);
-            pos = Vec3::from_array(self.spawn);
-            a.body = Some(Body::from_eye(pos));
-            a.view.health = 1.;
-            a.view.food = 0.9;
-            a.view.air = 1.;
-            a.view.crouch = 0.;
-        }
         a.view.position = pos.to_array();
         self.body_space
             .update(id, Vec3::from_array(a.body.as_ref().unwrap().position));
     }
     fn interact(&mut self, a: &mut Actor) {
+        if a.view.health <= 0. {
+            a.view.mining = None;
+            return;
+        }
         if !a.input.dig && !a.input.use_item {
             a.view.mining = None;
             return;
@@ -1855,13 +1882,13 @@ impl Core {
             tick: self.tick,
             elapsed: self.elapsed,
             revision: self.revision,
-            you: self.players[&id].view.clone(),
+            you: self.players[&id].network_view(self.tick),
             others: self
                 .connected
                 .iter()
                 .filter(|&&other| other != id)
                 .filter_map(|other| {
-                    let mut v = self.players[other].view.clone();
+                    let mut v = self.players[other].network_view(self.tick);
                     if center.distance_squared(Vec3::from_array(v.position)) > 128f32.powi(2) {
                         return None;
                     }
@@ -1976,6 +2003,7 @@ impl Core {
                 continue;
             }
             self.creatures.push(Creature {
+                life: None,
                 home: home.to_array(),
                 body: None,
                 view: CreatureView {
@@ -2052,6 +2080,10 @@ impl Core {
             };
             if a.view.health > 0. {
                 body.drive(&self.world, &control, DT);
+            } else {
+                body.motion.gravity = true;
+                body.motion.ground_drag = true;
+                body.motion.water_drag = true;
             }
             a.body = Some(body);
             controls.push(control);

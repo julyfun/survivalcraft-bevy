@@ -11,6 +11,13 @@ impl Core {
             if a.view.health <= 0. {
                 if let Some(state) = a.metabolism.as_mut() {
                     state.breath.playing = false;
+                    a.view.metabolism = Some(
+                        state.view(
+                            state
+                                .factors
+                                .unwrap_or_else(|| crate::level::calculate(Default::default())),
+                        ),
+                    );
                 }
                 continue;
             }
@@ -60,8 +67,14 @@ impl Core {
                             notify,
                         },
                     )),
-                    Effect::Injury { amount, .. } => {
-                        a.view.health = (a.view.health - amount).clamp(0., 1.)
+                    Effect::Injury { amount, cause } => {
+                        a.life.get_or_insert_with(Default::default).injure(
+                            &mut a.view.health,
+                            amount,
+                            !self.config.survival,
+                            false,
+                            cause,
+                        );
                     }
                     Effect::FoodFlash => {}
                 }

@@ -1,0 +1,275 @@
+//! Health is simulated inside Core for both local and TCP Runtime transports.
+use crate::{
+    authority::Core,
+    health::{self, Context, Effect},
+    locomotion::{Body, BodyId},
+    protocol::{DT, ServerMessage},
+};
+use bevy::math::{IVec3, Vec3};
+
+fn context(core: &Core, body: &Body, eye_y: f32, encoded: u64) -> Context {
+    let feet = Vec3::from_array(body.position);
+    let eye = IVec3::new(
+        feet.x.floor() as i32,
+        eye_y.floor() as i32,
+        feet.z.floor() as i32,
+    );
+    Context {
+        time: core.calendar.game_time,
+        age: core.elapsed,
+        dt: DT,
+        age_delta: DT,
+        player: false,
+        mode: 2,
+        food: 0.,
+        sleep: 0.,
+        resilience: 1.,
+        invulnerable: false,
+        y: feet.y,
+        eye_fluid: crate::fluids::max_level(core.world.get(eye)).is_some(),
+        immersion: body.immersion_factor,
+        magma: body.immersion_fluid == Some(92),
+        embedded: false,
+        crushed: body.crushed,
+        collision: body.motion.collision[1],
+        standing: body.standing,
+        standing_body: body.standing_body.is_some(),
+        burning: core
+            .blast
+            .on_fire
+            .get(&encoded)
+            .is_some_and(|s| s.duration > 0. || s.touches),
+    }
+}
+impl Core {
+    pub(crate) fn injure_body(&mut self, id: BodyId, amount: f32, ignore: bool, cause: &str) {
+        match id {
+            BodyId::Player(id) => {
+                let a = self.players.get_mut(&id).unwrap();
+                a.life.get_or_insert_with(Default::default).injure(
+                    &mut a.view.health,
+                    amount,
+                    !self.config.survival,
+                    ignore,
+                    cause,
+                );
+            }
+            BodyId::Creature(id) => {
+                let a = self.creatures.iter_mut().find(|a| a.view.id == id).unwrap();
+                a.life.get_or_insert_with(Default::default).injure(
+                    &mut a.view.health,
+                    amount,
+                    false,
+                    ignore,
+                    cause,
+                );
+            }
+        }
+    }
+    pub(crate) fn update_health(&mut self) {
+        let ids: Vec<_> = self.connected.iter().copied().collect();
+        for id in ids {
+            let a = &self.players[&id];
+            let Some(body) = a.body.as_ref() else {
+                continue;
+            };
+            let mut c = context(self, body, body.eye_with_yaw(a.view.yaw).y, id << 1);
+            c.player = true;
+            c.mode = if self.config.survival { 2 } else { 0 };
+            c.food = a.view.food;
+            c.resilience = a.calculate_level_factors(self.config.survival).resilience;
+            c.invulnerable = !self.config.survival;
+            let a = self.players.get_mut(&id).unwrap();
+            let state = a.life.get_or_insert_with(Default::default);
+            let effects = state.update(
+                &mut a.view.health,
+                &mut a.view.air,
+                health::profile("Player"),
+                &c,
+            );
+            if a.view.health <= 0. && state.death_tick.is_none() {
+                state.death_tick = Some(self.tick);
+                a.view.level = (a.view.level / 2.).floor().max(1.);
+                a.view.mining = None;
+                a.open_bench = None;
+            }
+            let mut view = state.view(self.tick);
+            let (min, max) = a.body.as_ref().unwrap().bounds();
+            view.center = ((min + max) / 2.).to_array();
+            a.view.life = Some(view);
+            for effect in effects {
+                match effect {
+                    Effect::Death => self.drop_dead_player(id),
+                    Effect::ComeBack => self.events.push((
+                        id,
+                        ServerMessage::VitalNotice {
+                            text: "Come back!".into(),
+                            blinking: true,
+                            notify: false,
+                        },
+                    )),
+                    Effect::Pain => {
+                        let a = self.players.get_mut(&id).unwrap();
+                        let (last, random) = a
+                            .vital_sounds
+                            .get_or_insert_with(|| (-1000., crate::noise::Random::new(id as u32)));
+                        if c.time > *last + 1. {
+                            *last = c.time;
+                            let pitch = -0.1 + 0.2 * random.unit();
+                            let effect = crate::blast::Effect::CreatureSound {
+                                directory: "Audio/Creatures/MalePain".into(),
+                                pitch,
+                                position: a.body.as_ref().unwrap().position,
+                                minimum: 4.,
+                            };
+                            self.emit_blast(effect);
+                        }
+                    }
+                    Effect::Despawn => {} // PlayerData owns removal of the player entity.
+                }
+            }
+        }
+        let ids: Vec<_> = self.creatures.iter().map(|a| a.view.id).collect();
+        let mut remove = Vec::new();
+        for id in ids {
+            let a = self.creatures.iter().find(|a| a.view.id == id).unwrap();
+            let Some(body) = a.body.as_ref() else {
+                continue;
+            };
+            // Current animal model eye offset is the existing body-relative view.
+            let c = context(
+                self,
+                body,
+                body.position[1] + body.profile.size[1] * 0.95,
+                (id << 1) | 1,
+            );
+            let a = self.creatures.iter_mut().find(|a| a.view.id == id).unwrap();
+            let state = a.life.get_or_insert_with(Default::default);
+            let mut air = state.air;
+            let effects = state.update(
+                &mut a.view.health,
+                &mut air,
+                health::profile(&a.view.model),
+                &c,
+            );
+            state.air = air;
+            if effects.contains(&Effect::Despawn) {
+                state.despawn_time.get_or_insert(self.elapsed);
+            }
+            if state.despawn_time.is_some_and(|t| self.elapsed >= t + 2.) {
+                remove.push(id);
+            }
+        }
+        self.creatures.retain(|a| !remove.contains(&a.view.id));
+        for id in remove {
+            self.body_space.remove(BodyId::Creature(id));
+        }
+    }
+    fn drop_dead_player(&mut self, id: u64) {
+        let a = self.players.get_mut(&id).unwrap();
+        let body = a.body.as_ref().unwrap();
+        let (min, max) = body.bounds();
+        let point = ((min + max) / 2.).to_array();
+        let state = a.life.as_mut().unwrap();
+        let random = state.drop_random.get_or_insert_with(|| {
+            crate::noise::Random::new(self.config.seed ^ id as u32 ^ self.tick as u32 ^ 0x44454144)
+        });
+        let mut drops = Vec::new();
+        drops.extend(drop_inventory(&mut a.view.inventory, random));
+        drops.extend(a.view.personal_crafting.drop_all(&self.catalog));
+        if let Some(clothes) = a.clothing.as_mut() {
+            let mut clothes_random = crate::noise::Random::new(
+                self.config.seed ^ id as u32 ^ self.tick as u32 ^ 0x434c4f54,
+            );
+            drops.extend(drop_clothes(clothes, &mut clothes_random));
+            a.view.clothes = (&*clothes).into();
+        }
+        for (slot, velocity) in drops {
+            self.pickables.add(
+                slot.value,
+                slot.count,
+                point,
+                Some(velocity),
+                None,
+                self.elapsed,
+            );
+        }
+    }
+    pub(crate) fn respawn(&mut self, id: u64) -> Result<(), String> {
+        let a = &self.players[&id];
+        if a.view.health > 0. {
+            return Err("Player is alive".into());
+        }
+        if !a
+            .life
+            .as_ref()
+            .is_some_and(|s| s.view(self.tick).respawn_ready)
+        {
+            return Err("Respawn delay".into());
+        }
+        // Entity recreation is server-owned. Identity and level belong to PlayerData.
+        let level = a.view.level;
+        let token = a.token.clone();
+        let acknowledged = a.view.acknowledged;
+        let name = a.view.name.clone();
+        let strikes = a.view.lightning_strikes;
+        let mut fresh = self.new_actor(id, name)?;
+        fresh.token = token;
+        fresh.view.level = level;
+        fresh.view.acknowledged = acknowledged;
+        fresh.view.lightning_strikes = strikes;
+        fresh.clothing = Some(crate::clothing::State::new(id as u32));
+        fresh.view.clothes = fresh.clothing.as_ref().unwrap().into();
+        fresh.view.position = self.free_spawn();
+        self.blast.on_fire.remove(&(id << 1));
+        self.blast.player_fire.remove(&id);
+        self.players.insert(id, fresh);
+        self.save_requested = true;
+        Ok(())
+    }
+}
+pub fn drop_velocity(random: &mut crate::noise::Random) -> [f32; 3] {
+    let speed = 5. + 5. * random.unit();
+    let v = Vec3::new(
+        -1. + 2. * random.unit(),
+        1. + random.unit(),
+        -1. + 2. * random.unit(),
+    );
+    (crate::explosions::normalized(v) * speed).to_array()
+}
+
+pub fn drop_inventory(
+    inventory: &mut crate::inventory::Inventory,
+    random: &mut crate::noise::Random,
+) -> Vec<(crate::inventory::Slot, [f32; 3])> {
+    // ComponentCreativeInventory.DropAllItems is deliberately empty.
+    if inventory.creative {
+        return Vec::new();
+    }
+    let mut drops = Vec::new();
+    for i in 0..inventory.slots.len() {
+        let velocity = drop_velocity(random);
+        let s = inventory.slot(i);
+        let count = inventory.remove_slot(i, s.count);
+        if count > 0 {
+            drops.push((crate::inventory::Slot { count, ..s }, velocity));
+        }
+    }
+    drops
+}
+pub fn drop_clothes(
+    clothes: &mut crate::clothing::State,
+    random: &mut crate::noise::Random,
+) -> Vec<(crate::inventory::Slot, [f32; 3])> {
+    let mut drops = Vec::new();
+    for i in 0..4 {
+        if let Some(&value) = clothes.layers[i].last() {
+            let count = clothes.remove(i, 1);
+            drops.push((
+                crate::inventory::Slot { value, count },
+                drop_velocity(random),
+            ));
+        }
+    }
+    drops
+}

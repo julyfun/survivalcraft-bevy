@@ -304,6 +304,7 @@ pub fn receive(
                 game.clothes = you.clothes;
                 game.vitals = you.vitals;
                 game.metabolism = you.metabolism;
+                game.life = you.life;
                 if let Some(position) = game.bench.position {
                     if let Some(furnace) =
                         furnace.filter(|v| v.target.cell == position && game.bench.furnace)
@@ -327,7 +328,7 @@ pub fn receive(
                 game.mining = you.mining.map(|(p, n)| (IVec3::from_array(p), n));
                 game.poking = you.poking;
                 game.dig_time = you.dig_time;
-                if game.intro.is_none() {
+                if game.intro.is_none() && game.health > 0. {
                     camera.0.translation = Vec3::from_array(you.position);
                 }
                 client.others = others;

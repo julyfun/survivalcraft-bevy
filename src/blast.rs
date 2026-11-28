@@ -30,6 +30,12 @@ pub enum Effect {
         position: [f32; 3],
         minimum: f32,
     },
+    CreatureSound {
+        directory: String,
+        pitch: f32,
+        position: [f32; 3],
+        minimum: f32,
+    },
     Debris(crate::block_debris::Emission),
     Splash {
         magma: bool,
@@ -46,9 +52,9 @@ impl Effect {
             Self::Explosion { center, .. } => IVec3::from_array(*center).as_vec3(),
             Self::Debris(e) => Vec3::from_array(e.position),
             Self::BurntDebris { cell, .. } => IVec3::from_array(*cell).as_vec3(),
-            Self::Sound { position, .. } | Self::Splash { position, .. } => {
-                Vec3::from_array(*position)
-            }
+            Self::Sound { position, .. }
+            | Self::CreatureSound { position, .. }
+            | Self::Splash { position, .. } => Vec3::from_array(*position),
         }
     }
 }
@@ -189,7 +195,6 @@ impl State {
 }
 struct Health {
     attack: f32,
-    fire: f32,
     has_fire: bool,
 }
 fn health(name: &str) -> &'static Health {
@@ -212,10 +217,6 @@ fn health(name: &str) -> &'static Health {
                     Health {
                         attack: h
                             .get("AttackResilience")
-                            .and_then(|v| v.parse().ok())
-                            .unwrap_or(1.),
-                        fire: h
-                            .get("FireResilience")
                             .and_then(|v| v.parse().ok())
                             .unwrap_or(1.),
                         has_fire: fire
@@ -362,17 +363,18 @@ fn apply_bodies(core: &mut Core, bodies: &[BlastBody]) {
         b.total_impulse = state.impulse;
         b.shaking = state.shaking;
         if let Some(h) = state.health {
-            match id {
-                BodyId::Player(id) => core.players.get_mut(&id).unwrap().view.health = h,
+            let current = match id {
+                BodyId::Player(id) => core.players[&id].view.health,
                 BodyId::Creature(id) => {
                     core.creatures
-                        .iter_mut()
+                        .iter()
                         .find(|c| c.view.id == id)
                         .unwrap()
                         .view
-                        .health = h
+                        .health
                 }
-            }
+            };
+            core.injure_body(id, (current - h).max(0.), false, "Blasted by explosion");
         }
         if let Some(duration) = state.fire
             && duration > fire(core, id)
@@ -431,7 +433,7 @@ impl Core {
         Some(pitch)
     }
     pub(crate) fn update_on_fire(&mut self) {
-        use crate::on_fire::{Body, Health};
+        use crate::on_fire::Body;
         self.initialize_blast_bodies();
         for id in ids(self) {
             if !health(template(self, id)).has_fire {
@@ -449,44 +451,9 @@ impl Core {
                 magma: body.immersion_fluid == Some(92),
                 added: true,
             };
-            let current = match id {
-                BodyId::Player(id) => self.players[&id].view.health,
-                BodyId::Creature(id) => {
-                    self.creatures
-                        .iter()
-                        .find(|c| c.view.id == id)
-                        .unwrap()
-                        .view
-                        .health
-                }
-            };
-            let resilience = match id {
-                BodyId::Player(id) => {
-                    let level = self.players[&id].view.level;
-                    (1. + 0.05 * (level.clamp(1., 21.) - 1.).floor()) * 1.25
-                }
-                BodyId::Creature(_) => 1.,
-            };
-            let params = Health {
-                fire_resilience: health(template(self, id)).fire,
-                level_resilience: resilience,
-                invulnerable: matches!(id, BodyId::Player(_)) && !self.config.survival,
-            };
             let mut state = self.blast.on_fire.remove(&encoded(id)).unwrap();
             let time = self.elapsed;
             state.update(&mut Environment { core: self }, data, time, time, DT);
-            let next = state.injure(current, data, params, time, DT);
-            match id {
-                BodyId::Player(id) => self.players.get_mut(&id).unwrap().view.health = next,
-                BodyId::Creature(id) => {
-                    self.creatures
-                        .iter_mut()
-                        .find(|c| c.view.id == id)
-                        .unwrap()
-                        .view
-                        .health = next
-                }
-            };
             self.blast.on_fire.insert(encoded(id), state);
         }
     }
@@ -847,6 +814,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.edit(IVec3::new(4, 65, 1), 105);
     core.creatures.clear();
     core.creatures.push(crate::authority::Creature {
+        life: None,
         view: crate::protocol::CreatureView {
             id: 900,
             model: "Cow".into(),
@@ -1219,23 +1187,7 @@ impl projectiles::World for Environment<'_> {
             }
             self.core.blast.attack_random.range(0, 5);
             let damage = power / profile.attack;
-            match id {
-                BodyId::Player(id) => {
-                    if self.core.config.survival {
-                        let a = self.core.players.get_mut(&id).unwrap();
-                        a.view.health = (a.view.health - damage).clamp(0., 1.);
-                    }
-                }
-                BodyId::Creature(id) => {
-                    let c = self
-                        .core
-                        .creatures
-                        .iter_mut()
-                        .find(|c| c.view.id == id)
-                        .unwrap();
-                    c.view.health = (c.view.health - damage).clamp(0., 1.);
-                }
-            }
+            self.core.injure_body(id, damage, false, "Attacked");
             if damage > 0. {
                 self.core.blast.attack_random.unit();
             }

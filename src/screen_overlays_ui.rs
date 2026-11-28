@@ -21,6 +21,10 @@ use bevy::{
 pub struct OverlayMaterial {
     #[uniform(0)]
     factors: Vec4,
+    #[uniform(3)]
+    red_inner: Vec4,
+    #[uniform(4)]
+    red_outer: Vec4,
     #[texture(1, filterable = false)]
     field: Handle<Image>,
     #[texture(2)]
@@ -77,6 +81,8 @@ pub fn setup(
     }
     let material = materials.add(OverlayMaterial {
         factors: Vec4::ZERO,
+        red_inner: Vec4::ZERO,
+        red_outer: Vec4::ZERO,
         field: images.add(field_image(1, 1, vec![2.])),
         ice: assets
             .load_builder()
@@ -118,8 +124,13 @@ pub fn update(
     } else {
         (game.vitals.ice, game.vitals.blackout)
     };
+    let red = if audit.enabled && !audit.natural {
+        0.
+    } else {
+        game.life.as_ref().map_or(0., |s| s.red)
+    };
     let show = audit.enabled || (game.started && matches!(game.page, Page::Home | Page::Craft));
-    **visibility = if show && (ice > 0. || black > 0.01) {
+    **visibility = if show && (ice > 0. || black > 0.01 || red > 0.01) {
         Visibility::Visible
     } else {
         Visibility::Hidden
@@ -144,6 +155,14 @@ pub fn update(
         [0.; 2]
     };
     material.factors = Vec4::new(ice, inner, outer, 1.);
+    let channel =
+        |f: f32| Vec4::from_array([255., 64., 0., 255.].map(|c| (c * f) as u8 as f32 / 255.));
+    material.red_inner = channel(if red > 0.01 {
+        (2. * (red - 0.5)).clamp(0., 1.)
+    } else {
+        0.
+    });
+    material.red_outer = channel(if red > 0.01 { red } else { 0. });
 }
 struct Case {
     name: &'static str,

@@ -4,9 +4,16 @@ A playable, partial desktop port of the Windows Store game **Survivalcraft 2.4.4
 
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
-Current protocol is **22**. Single-player, hosting and dedicated TCP servers
+Current protocol is **23**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+Health, oxygen, recovery, environmental injuries, death drops and delayed respawn
+now run on that shared authority. Death preserves a corpse instead of immediately
+refilling the player; Respawn is a parameterless, server-validated request.
+11,170 actual original update frames, death camera/overlay/drop probes, 120 tests,
+strict Clippy, 41 authority groups, real TCP restart and native routes pass.
+[Evidence and unfinished death/combat presentation](validation/health-2026-11-28.md).
 
 Food and stamina now run on the authority, feeding fatigue into movement, jumps
 and digging, with original recovery, periodic starvation, water exhaustion,

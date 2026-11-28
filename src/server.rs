@@ -225,7 +225,7 @@ impl Runtime {
                                     survival: self.core.config.survival,
                                     tick: self.core.tick,
                                     elapsed: self.core.elapsed,
-                                    you: self.core.players[&id].view.clone(),
+                                    you: self.core.players[&id].network_view(self.core.tick),
                                 };
                                 if peer.io.send(&m).is_err() {
                                     dead.push(i);

@@ -193,6 +193,7 @@ pub fn update(
         display.graphics = Some(Graphics { fire, quads });
     }
     for effect in std::mem::take(&mut client.blast_effects) {
+        let immediate = matches!(&effect, Effect::CreatureSound { .. });
         match effect {
             Effect::BurntDebris { cell, batch } => burnt.pending.push((cell, batch)),
             Effect::Debris(event) => fragments.pending.push(event),
@@ -228,6 +229,12 @@ pub fn update(
                 pitch,
                 position,
                 minimum,
+            }
+            | Effect::CreatureSound {
+                directory,
+                pitch,
+                position,
+                minimum,
             } => {
                 let paths = display
                     .choices
@@ -244,7 +251,12 @@ pub fn update(
                         1.
                     };
                     display.audio.push(PendingSound {
-                        at: game.elapsed + f64::from((distance / 120.).min(3.)),
+                        at: game.elapsed
+                            + if immediate {
+                                0.
+                            } else {
+                                f64::from((distance / 120.).min(3.))
+                            },
                         path: paths[i].clone(),
                         pitch,
                         volume,
