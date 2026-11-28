@@ -110,13 +110,12 @@ pub fn setup(mut commands: Commands) {
             });
             p.spawn(Node {
                 position_type: PositionType::Absolute,
-                bottom: Val::Px(12.),
-                column_gap: Val::Px(2.),
+                bottom: Val::Px(0.),
                 ..default()
             })
             .with_children(|p| {
                 for i in 0..10 {
-                    inventory_ui::cell(p, i, 46.);
+                    inventory_ui::cell(p, i, 72.);
                 }
             });
             p.spawn((
@@ -128,7 +127,7 @@ pub fn setup(mut commands: Commands) {
                 },
                 Node {
                     position_type: PositionType::Absolute,
-                    bottom: Val::Px(70.),
+                    bottom: Val::Px(94.),
                     ..default()
                 },
                 Pickable::IGNORE,

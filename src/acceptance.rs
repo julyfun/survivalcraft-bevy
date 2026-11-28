@@ -2539,7 +2539,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         inv.add_slot(0, 9, 5);
         inv.add_slot(1, 3, 12);
         inv.add_slot(2, 9, max - 1);
-        inv.add_slot(9, item_damage::set(29, 39), 1);
+        inv.add_slot(6, item_damage::set(29, 39), 1);
         c.disconnect(id);
         c.disconnect(other);
         let runtime = Runtime::new(
@@ -2630,7 +2630,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         let drop_id = drop.id;
         h.wait(|h| h.peers[observer].pickables.iter().any(|p| p.id == drop_id))?;
         inventory_command(&mut h, peer, Intent::Drop { slot: 0, expected }, false)?;
-        // Mine through normal local/TCP inputs with a worn stone axe in the tenth slot.
+        // Mine through normal local/TCP inputs with a worn stone axe in the seventh slot.
         let block = IVec3::new(0, 66, -2);
         h.runtime.core.edit(block, 3);
         let target = h.target(block);
@@ -2638,7 +2638,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
             &mut h,
             peer,
             Intent::Input(Input {
-                selected: 9,
+                selected: 6,
                 active: true,
                 dig: true,
                 yaw: 0.,
@@ -2651,7 +2651,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         h.wait(|h| h.runtime.core.world.get(block) == 0)?;
         let inv = &h.runtime.core.players[&id].view.inventory;
         require(
-            item_damage::get(inv.slot(9).value) == 40 && inv.slot(9).count == 1,
+            item_damage::get(inv.slot(6).value) == 40 && inv.slot(6).count == 1,
             "Tool broke at Durability rather than after it",
         )?;
         h.runtime.core.save()?;
@@ -2667,7 +2667,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
             &mut h,
             peer,
             Intent::Input(Input {
-                selected: 9,
+                selected: 6,
                 active: true,
                 dig: true,
                 yaw: 0.,
@@ -2679,7 +2679,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         )?;
         h.wait(|h| h.runtime.core.world.get(block) == 0)?;
         require(
-            h.runtime.core.players[&id].view.inventory.slot(9).count == 0,
+            h.runtime.core.players[&id].view.inventory.slot(6).count == 0,
             "Second normal dig did not break worn tool",
         )?;
         inventory_command(&mut h, peer, Intent::Input(Input::default()), true)?;
@@ -7396,6 +7396,147 @@ pub fn chests() -> Result<serde_json::Value, String> {
     .map_err(|e| e.to_string())?;
     Ok(report)
 }
+pub fn hotbars() -> Result<serde_json::Value, String> {
+    use crate::{
+        inventory::{Inventory, Slot},
+        locomotion::{Body, EYE},
+    };
+    let mut cases = Vec::new();
+    for creative in [false, true] {
+        for tcp in [false, true] {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let mut c = core(dir.path(), !creative)?;
+            let (id, token) = c.join("Legacy toolbar".into(), None)?;
+            let a = c.players.get_mut(&id).unwrap();
+            a.view.inventory = if creative {
+                Inventory::creative()
+            } else {
+                Inventory::default()
+            };
+            for (i, value, count) in [(0, 9, 4), (7, 9, 5), (8, 3 | (1 << 14), 2), (9, 29, 1)] {
+                a.view.inventory.add_slot(i, value, count);
+            }
+            a.view.selected = 9;
+            a.view.yaw = 0.7;
+            a.view.position = [0.5, 65. + EYE, 0.5];
+            a.body = Some(Body {
+                position: [0.5, 65., 0.5],
+                ..Default::default()
+            });
+            c.elapsed = 123.5;
+            c.disconnect(id);
+            c.save()?;
+            let c = Core::open(c.config.clone(), catalog())?;
+            require(
+                c.players[&id].view.inventory.visible == 10,
+                "Legacy reader must retain stored slots until authority adoption",
+            )?;
+            let runtime = Runtime::new(
+                c,
+                Some("127.0.0.1:0".parse().unwrap()),
+                Arc::new(AtomicBool::new(false)),
+                None,
+            )?;
+            let mut h = Harness {
+                runtime,
+                peers: Vec::new(),
+                _dir: dir,
+            };
+            let owner = h.add(tcp, Some(token.clone()))?;
+            let observer = h.add(true, None)?;
+            require(
+                h.peers[owner].you.as_ref().unwrap().inventory.visible
+                    == if creative { 10 } else { 7 },
+                "Welcome toolbar family",
+            )?;
+            for who in [owner, observer] {
+                inventory_command(
+                    &mut h,
+                    who,
+                    Intent::Input(Input {
+                        yaw: 0.7,
+                        selected: 6,
+                        ..Default::default()
+                    }),
+                    true,
+                )?;
+            }
+            if creative {
+                inventory_command(&mut h, owner, Intent::HotbarSize { slots: 7 }, true)?;
+            }
+            h.wait(|h| {
+                h.peers[owner].pickables.len() == 3 && h.peers[observer].pickables.len() == 3
+            })?;
+            let expected_counts = if creative { [1, 1, 1] } else { [5, 2, 1] };
+            for (i, p) in h.peers[owner].pickables.iter().enumerate() {
+                require(
+                    p.value == [9, 3 | (1 << 14), 29][i]
+                        && p.count == expected_counts[i]
+                        && p.position == [0.5, 65.5, 0.5]
+                        && p.velocity == crate::hotbar::forward(0.7)
+                        && p.creation_time == 123.5,
+                    "Source hidden-slot fixed drop data",
+                )?;
+            }
+            require(
+                h.peers[owner].you.as_ref().unwrap().selected == 6
+                    && (7..10)
+                        .all(|i| h.peers[owner].you.as_ref().unwrap().inventory.slot(i).count == 0),
+                "Active slot clamp or hidden content clear",
+            )?;
+            let ids: Vec<_> = h.peers[owner].pickables.iter().map(|p| p.id).collect();
+            for count in [7, 7, 10, 9, 7] {
+                inventory_command(
+                    &mut h,
+                    owner,
+                    Intent::HotbarSize { slots: count },
+                    creative || count == 7,
+                )?;
+            }
+            inventory_command(&mut h, owner, Intent::HotbarSize { slots: 0 }, false)?;
+            inventory_command(&mut h, owner, Intent::HotbarSize { slots: 11 }, false)?;
+            let source = h.peers[owner].you.as_ref().unwrap().inventory.slot(0);
+            inventory_command(
+                &mut h,
+                owner,
+                Intent::InventoryMove {
+                    from: 0,
+                    to: 9,
+                    source,
+                    target: Slot::default(),
+                    single: false,
+                    split: false,
+                },
+                false,
+            )?;
+            require(
+                h.peers[owner]
+                    .pickables
+                    .iter()
+                    .map(|p| p.id)
+                    .collect::<Vec<_>>()
+                    == ids,
+                "Repeated layout duplicated hidden items",
+            )?;
+            inventory_command(&mut h, owner, Intent::Save, true)?;
+            let saved = Core::open(h.runtime.core.config.clone(), catalog())?;
+            require(
+                saved.players[&id].view.inventory.visible == 7
+                    && saved.pickables.items.len() == 3
+                    && saved.players[&id].token == token,
+                "Migration save/identity readback",
+            )?;
+            cases.push(serde_json::json!({"creative":creative,"owner_transport":if tcp{"TCP"}else{"local"},"observer_transport":"TCP","legacy_actual_save_read_before_runtime":true,"post_runtime_simulation_injection":false,"visible":7,"active":6,"fixed_velocity_hidden_drops":expected_counts,"repeat_layout_no_duplicate":true,"hidden_target_rejected":true,"saved_inventory_and_credentials":true}));
+        }
+    }
+    let r = serde_json::json!({"cases":cases});
+    std::fs::write(
+        "validation/hotbar-authority-report.json",
+        serde_json::to_string_pretty(&r).unwrap() + "\n",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(r)
+}
 pub fn modes() -> Result<serde_json::Value, String> {
     use crate::world_rules::{Mode, Rules};
     let mut reports = Vec::new();
@@ -7618,6 +7759,10 @@ pub fn modes() -> Result<serde_json::Value, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn authority_hotbar_legacy_resize_drops_capacity_local_and_tcp() {
+        super::hotbars().unwrap();
+    }
     #[test]
     fn adventure_reset_restores_players_joined_after_snapshot_twice() {
         use super::*;

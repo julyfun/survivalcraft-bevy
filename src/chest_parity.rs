@@ -136,7 +136,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.edit(p, 45);
     for a in core.players.values_mut() {
         a.view.inventory.add_slot(6, 37, 1);
-        a.view.inventory.add_slot(7, 45, 1);
+        a.view.inventory.add_slot(12, 45, 1);
     }
     core.save()
 }

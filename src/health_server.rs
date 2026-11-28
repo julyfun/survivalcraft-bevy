@@ -277,6 +277,7 @@ impl Core {
         self.blast.on_fire.remove(&(id << 1));
         self.blast.player_fire.remove(&id);
         self.players.insert(id, fresh);
+        self.adopt_hotbar(id)?;
         self.save_requested = true;
         Ok(())
     }

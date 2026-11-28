@@ -12,7 +12,7 @@ impl Session {
         !self.survival && self.bench.position.is_none() && !self.clothing_open
     }
     pub fn creative_slot(&self, index: usize) -> Option<usize> {
-        if index < 10 {
+        if index < self.inventory.visible as usize {
             Some(index)
         } else if (64..96).contains(&index) {
             crate::creative::page_slots(self.inventory.category, self.inventory.page)
@@ -62,6 +62,9 @@ impl Session {
         }
     }
     pub fn slot_exists(&self, index: usize) -> bool {
+        if index < 10 && index >= self.inventory.visible as usize {
+            return false;
+        }
         if self.clothing_open {
             return index < 26
                 || (crate::clothing::FIRST..crate::clothing::FIRST + 4).contains(&index);

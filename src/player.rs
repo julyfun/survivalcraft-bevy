@@ -32,6 +32,9 @@ pub fn move_player(
 ) {
     let (keys, motion, scroll, mouse) = controls;
     let (pos, p) = &mut *camera;
+    game.selected = game
+        .selected
+        .min(game.inventory.visible.saturating_sub(1) as usize);
     let control = game.playing && game.health > 0. && game.intro.is_none() && !game.just_entered;
     if game.playing
         && game.health <= 0.
@@ -67,12 +70,18 @@ pub fn move_player(
         .enumerate()
         {
             if keys.just_pressed(*k) {
-                game.selected = i;
+                game.selected = i.min(game.inventory.visible.saturating_sub(1) as usize);
             }
         }
         if scroll.delta.y != 0. {
-            game.selected =
-                (game.selected as i32 - scroll.delta.y.signum() as i32).rem_euclid(10) as usize;
+            let steps = match scroll.unit {
+                bevy::input::mouse::MouseScrollUnit::Line => scroll.delta.y,
+                bevy::input::mouse::MouseScrollUnit::Pixel => scroll.delta.y / 120.,
+            } as i32;
+            game.selected = crate::hotbar::selected(
+                (game.selected as i32).saturating_sub(steps),
+                game.inventory.visible,
+            ) as usize;
         }
     }
     let dir = |plus, minus| (keys.pressed(plus) as i8 - keys.pressed(minus) as i8) as f32;

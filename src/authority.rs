@@ -765,6 +765,7 @@ impl Core {
         if !self.connected.insert(id) {
             return Err("Player is already connected".into());
         }
+        self.adopt_hotbar(id)?;
         let a = self.players.get_mut(&id).unwrap();
         a.input = Input::default();
         a.last_input = self.tick;
@@ -806,6 +807,9 @@ impl Core {
         }
         if matches!(intent, Intent::Respawn) {
             return self.respawn(id);
+        }
+        if let Intent::HotbarSize { slots } = intent {
+            return self.set_hotbar_visible(id, slots);
         }
         if let Intent::ContainerMove {
             bench,
@@ -915,6 +919,9 @@ impl Core {
                     };
                 }
                 input.yaw = input.yaw.rem_euclid(std::f32::consts::TAU);
+                input.selected =
+                    crate::hotbar::selected(i32::from(input.selected), a.view.inventory.visible)
+                        as u8;
                 input.pitch = input.pitch.clamp(-1.553, 1.553);
                 if !input.dig
                     && let Some(combat) = a.combat.as_mut()
@@ -930,7 +937,9 @@ impl Core {
                 a.last_input = self.tick;
             }
             Intent::Equip { slot, item } => {
-                if slot >= 10 || !a.view.inventory.counts().contains_key(&item) {
+                if slot >= a.view.inventory.visible
+                    || !a.view.inventory.counts().contains_key(&item)
+                {
                     return Err("Item is not owned".into());
                 }
                 if !a.view.inventory.equip(slot as usize, item) {
@@ -999,6 +1008,7 @@ impl Core {
             Intent::CloseCrafting => a.open_bench = None,
             Intent::Save => self.save_requested = true,
             Intent::Respawn => unreachable!(),
+            Intent::HotbarSize { .. } => unreachable!(),
         }
         Ok(())
     }
@@ -2292,6 +2302,9 @@ impl Core {
             if self.connected.contains(&id) {
                 fresh.connected.insert(id);
             }
+        }
+        for id in fresh.connected.iter().copied().collect::<Vec<_>>() {
+            fresh.adopt_hotbar(id)?;
         }
         for table in fresh.tables.values_mut() {
             table.identity = fresh.revision;

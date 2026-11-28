@@ -175,13 +175,12 @@ pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 });
             p.spawn(Node {
                 position_type: PositionType::Absolute,
-                bottom: Val::Px(12.),
-                column_gap: Val::Px(2.),
+                bottom: Val::Px(0.),
                 ..default()
             })
             .with_children(|p| {
                 for i in 0..10 {
-                    cell(p, i, 46.);
+                    cell(p, i, 72.);
                 }
             });
             p.spawn((
@@ -189,7 +188,7 @@ pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 label("", 16.),
                 Node {
                     position_type: PositionType::Absolute,
-                    bottom: Val::Px(70.),
+                    bottom: Val::Px(94.),
                     max_width: Val::Percent(85.),
                     ..default()
                 },
@@ -347,7 +346,13 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
     ))
     .with_children(|p| {
         p.spawn((
-            crate::inventory_skin::Skin(if size < 72. { "hot-slot" } else { "slot" }),
+            crate::inventory_skin::Skin(if size < 72. {
+                "hot-slot"
+            } else if i < 10 {
+                "short-slot"
+            } else {
+                "slot"
+            }),
             Pickable::IGNORE,
         ));
         p.spawn((
@@ -656,9 +661,6 @@ pub fn display(
     } else {
         Visibility::Hidden
     };
-    if game.page != Page::Craft {
-        return;
-    }
     for (cell, mut border, mut node) in &mut cells {
         node.display = if game.slot_exists(cell.0)
             || (game.creative_inventory() && (64..96).contains(&cell.0))

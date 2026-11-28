@@ -20,7 +20,14 @@ pub struct Shape {
 }
 pub fn shapes() -> &'static [Shape] {
     static DATA: OnceLock<Vec<Shape>> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("data/inventory-skin24.json")).unwrap())
+    DATA.get_or_init(|| {
+        let mut shapes: Vec<Shape> =
+            serde_json::from_str(include_str!("data/inventory-skin24.json")).unwrap();
+        shapes.extend(
+            serde_json::from_str::<Vec<Shape>>(include_str!("data/hotbar-skin24.json")).unwrap(),
+        );
+        shapes
+    })
 }
 fn edge(a: Vec2, b: Vec2, p: Vec2) -> f32 {
     (b - a).perp_dot(p - a)

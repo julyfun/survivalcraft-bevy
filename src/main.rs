@@ -96,6 +96,10 @@ mod health_view;
 mod hit_value_view;
 mod hit_values;
 mod hit_values_parity;
+mod hotbar;
+mod hotbar_capture;
+mod hotbar_parity;
+mod hotbar_server;
 mod i18n;
 mod i18n_capture;
 mod intro;
@@ -195,6 +199,7 @@ mod thermal_parity;
 mod thermometer;
 mod thermometer_view;
 mod ui;
+mod ui_layout;
 mod underground;
 mod vitals;
 mod vitals_parity;
@@ -304,6 +309,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut seed = 9217;
     let mut flat = false;
     let mut survival = true;
+    let mut ui_scale = 0.7f32;
     let mut requested_mode = None;
     let mut requested_name = None;
     let mut requested_respawn = None;
@@ -334,6 +340,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut open_chest = false;
     let mut capture_chest = false;
     let mut capture_modes = false;
+    let mut hotbar_course = false;
+    let mut capture_hotbar = false;
+    let mut hotbar_dpi = 1f32;
     let mut blast_course = false;
     let mut fire_course = false;
     let mut light_fire = false;
@@ -584,6 +593,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--capture-i18n-ui" => capture_i18n = true,
             "--locale" => locale = Some(args.next().ok_or("Missing locale code")?),
+            "--ui-scale" => ui_scale = args.next().ok_or("Missing UI scale")?.parse()?,
+            "--verify-hotbar" => {
+                let r = hotbar_parity::verify()?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"source":r,"authority":acceptance::hotbars()?})
+                    )?
+                );
+                if r["differences"] != serde_json::json!([]) {
+                    return Err("Source hotbar mismatch".into());
+                }
+                return Ok(());
+            }
             "--verify-chest" => {
                 let r = chest_parity::verify()?;
                 println!(
@@ -1381,6 +1404,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--hotbar-course" => {
+                hotbar_course = true;
+                movement_course = true;
+            }
+            "--capture-hotbar-ui" => {
+                capture_hotbar = true;
+                hotbar_course = true;
+                movement_course = true;
+                play = true;
+            }
+            "--capture-hotbar-dpi" => {
+                hotbar_dpi = args.next().ok_or("Missing capture DPI")?.parse()?
+            }
             "--open-chest" => {
                 open_chest = true;
                 play = true;
@@ -1527,6 +1563,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
+                    "  --ui-scale SCALE  Original virtual UI scale, 0.5..1 (default 0.7)\n  --verify-hotbar  Original toolbar layout and authority checks\n  --hotbar-course  Isolated legacy toolbar migration course\n  --capture-hotbar-ui [--creative] [--capture-hotbar-dpi 1..3]  Hidden private toolbar GPU acceptance"
+                );
+                println!(
                     "  --verify-modes  Original settings/miner modes and authoritative death/restart checks\n  --capture-modes-ui  Hidden private fall/death UI capture [--mode Cruel|Adventure] [--locale CODE]"
                 );
                 println!(
@@ -1591,6 +1630,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Calendar overrides require --calendar-course".into());
     }
+    if !hotbar_dpi.is_finite()
+        || !(1.0..=3.0).contains(&hotbar_dpi)
+        || (!capture_hotbar && hotbar_dpi != 1.)
+    {
+        return Err("Capture DPI requires --capture-hotbar-ui and a value in 1..3".into());
+    }
+    if !ui_scale.is_finite() || !(0.5..=1.).contains(&ui_scale) {
+        return Err("UI scale must be between 0.5 and 1".into());
+    }
     if capture_modes && requested_mode.is_none() {
         requested_mode = Some(world_rules::Mode::Cruel);
     }
@@ -1618,7 +1666,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(mode) = requested_mode {
         survival = mode != world_rules::Mode::Creative;
     }
-    if movement_course && requested_mode == Some(world_rules::Mode::Creative) {
+    if movement_course && !hotbar_course && requested_mode == Some(world_rules::Mode::Creative) {
         return Err("This survival acceptance course does not support Creative inventory".into());
     }
     let load_config = load_save
@@ -1649,6 +1697,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             inventory_course,
             crafting_course,
             chest_course,
+            hotbar_course,
             furnace_course,
             blast_course,
             fire_course,
@@ -1689,7 +1738,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         flat = true;
         seed = 42;
-        survival = true;
+        if !hotbar_course {
+            survival = true;
+        }
     }
     let mut locations = vec![std::env::current_dir()?.join("assets")];
     if let Some(path) = std::env::current_exe()?.parent() {
@@ -1763,6 +1814,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         String::from("furnace-course-42")
     } else if chest_course {
         String::from("chest-course-42")
+    } else if hotbar_course {
+        String::from("hotbar-course-42")
     } else if crafting_course {
         String::from("crafting-course-42")
     } else if inventory_course {
@@ -1970,6 +2023,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 furnace_parity::prepare_course(&mut core)?;
             } else if chest_course {
                 chest_parity::prepare_course(&mut core)?;
+            } else if hotbar_course {
+                if !core.config.save.exists() {
+                    hotbar_capture::prepare(&mut core)?;
+                }
             } else if crafting_course {
                 crafting_parity::prepare_course(&mut core)?;
             } else if inventory_course {
@@ -2091,13 +2148,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(&language_preference)
         },
     )?;
+    let mut resolution: bevy::window::WindowResolution = (1180, 720).into();
+    if capture_hotbar {
+        resolution.set_scale_factor_override(Some(hotbar_dpi));
+    }
     App::new()
         .insert_resource(locale)
+        .insert_resource(ui_layout::Settings::new(ui_scale))
         .insert_resource(i18n_capture::Capture::new(capture_i18n))
         .insert_resource(chest_capture::Capture::new(capture_chest))
         .insert_resource(modes_capture::Capture::new(capture_modes))
+        .insert_resource(hotbar_capture::Capture::new(capture_hotbar))
         .insert_resource(CaptureWindow(
-            capture_i18n || capture_chest || capture_modes,
+            capture_i18n || capture_chest || capture_modes || capture_hotbar,
         ))
         .insert_resource(connection)
         .insert_resource(game)
@@ -2132,7 +2195,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
         .insert_resource(behavior_ui::CaptureInput(
-            capture_modes
+            capture_hotbar
+                || capture_modes
                 || capture_chest
                 || capture_chase
                 || capture_fear
@@ -2199,9 +2263,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: format!("Survivalcraft 2 · Bevy 0.20.1 · {}", welcome.you.name),
-                        resolution: (1180, 720).into(),
-                        visible: !capture_i18n && !capture_chest && !capture_modes,
-                        focused: !capture_i18n && !capture_chest && !capture_modes,
+                        resolution,
+                        visible: !capture_i18n
+                            && !capture_chest
+                            && !capture_modes
+                            && !capture_hotbar,
+                        focused: !capture_i18n
+                            && !capture_chest
+                            && !capture_modes
+                            && !capture_hotbar,
                         ..default()
                     }),
                     ..default()
@@ -2258,6 +2328,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         )
         .add_systems(Update, inventory_skin::update)
+        .add_systems(
+            Update,
+            hotbar_capture::drive
+                .after(chase_ui::audit)
+                .before(client::send_input),
+        )
+        .add_systems(
+            Update,
+            hotbar_capture::observe
+                .after(bitmap_ui::update)
+                .after(ui::refresh),
+        )
+        .add_systems(
+            Update,
+            ui_layout::update
+                .after(client::receive)
+                .before(inventory_ui::input),
+        )
         .add_systems(
             Update,
             modes_capture::drive
@@ -2390,7 +2478,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .chain(),
                 (
                     ui::refresh,
-                    ui::inventory_counts,
                     vitals_ui::update,
                     messages_ui::update,
                     screen_overlays_ui::update,

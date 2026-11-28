@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 29;
+pub const VERSION: u32 = 30;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -35,6 +35,9 @@ pub struct Input {
 #[serde(deny_unknown_fields)]
 pub enum Intent {
     Input(Input),
+    HotbarSize {
+        slots: u8,
+    },
     Equip {
         slot: u8,
         item: u32,

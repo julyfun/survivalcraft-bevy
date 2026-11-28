@@ -24,6 +24,7 @@ pub struct Capture {
     states: Vec<serde_json::Value>,
     sinks: std::collections::BTreeSet<Entity>,
     audio: Vec<serde_json::Value>,
+    images: std::collections::BTreeMap<u8, String>,
 }
 impl Capture {
     pub fn new(enabled: bool) -> Self {
@@ -34,7 +35,7 @@ impl Capture {
     }
 }
 #[derive(Component)]
-struct Shot(u8);
+struct Shot(String);
 type Cells<'w, 's> = Query<
     'w,
     's,
@@ -86,7 +87,7 @@ pub fn drive(
     let center = |index| {
         cells
             .iter()
-            .find(|(cell, _, _, v)| cell.0 == index && v.get())
+            .find(|(cell, n, _, v)| cell.0 == index && v.get() && n.size().min_element() > 1.)
             .map(|(_, _, t, _)| t.translation / window.1.scale_factor())
     };
     let cursor = |events: &mut MessageWriter<WindowEvent>, point| {
@@ -176,7 +177,8 @@ pub fn observe(
     cells: Cells,
     sinks: Query<(Entity, &AudioPlayer, &AudioSink)>,
     assets: Res<AssetServer>,
-    cursor: Single<&CursorOptions, With<PrimaryWindow>>,
+    window: Single<(&CursorOptions, &Window), With<PrimaryWindow>>,
+    settings: Res<crate::ui_layout::Settings>,
 ) {
     if state.enabled {
         for (entity, player, sink) in &sinks {
@@ -223,22 +225,28 @@ pub fn observe(
         return;
     }
     assert_eq!(
-        cursor.grab_mode,
+        window.0.grab_mode,
         CursorGrabMode::None,
         "Hidden replay must not grab the desktop cursor"
     );
-    let visible:Vec<_>=cells.iter().filter(|(_,_,_,v)|v.get()).map(|(c,n,t,_)|serde_json::json!({"index":c.0,"size":n.size().to_array(),"center":t.translation.to_array()})).collect();
+    let visible:Vec<_>=cells.iter().filter(|(_,n,_,v)|v.get() && n.size().min_element()>1.).map(|(c,n,t,_)|serde_json::json!({"index":c.0,"size":n.size().to_array(),"center":t.translation.to_array()})).collect();
     assert_eq!(
         visible.len(),
-        42,
+        32 + usize::from(game.inventory.visible),
         "Hidden panel cells leaked or chest slots are missing"
     );
     let stage = state.stage;
     state.states.push(serde_json::json!({"stage":stage,"tick":client.tick,"inventory":game.inventory,"chest":game.chest,"bench":game.bench.target,"drag":{"visible":drag.visible,"count":drag.count,"target_ring":drag.target_ring},"normal_window_events":true,"visible_cells":visible}));
     if matches!(stage, 0 | 1 | 3 | 4 | 6) {
         state.pending = true;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let image = format!("chest-ui-{stage}-{stamp}.png");
+        state.images.insert(stage, image.clone());
         commands
-            .spawn((Screenshot::primary_window(), Shot(stage)))
+            .spawn((Screenshot::primary_window(), Shot(image)))
             .observe(captured);
     } else {
         advance(&mut state);
@@ -248,7 +256,7 @@ pub fn observe(
             game.inventory.slot(0).count + game.chest.slot(0).count + game.chest.slot(1).count,
             5
         );
-        let r = serde_json::json!({"scripted_gpu_and_window_event_replay":true,"physical_input_claimed":false,"initialization_before_runtime":true,"post_runtime_inventory_or_core_injection":false,"states":state.states,"audio":state.audio,"saved":true,"native_cursor_grab":format!("{:?}",cursor.grab_mode)});
+        let r = serde_json::json!({"scripted_gpu_and_window_event_replay":true,"physical_input_claimed":false,"initialization_before_runtime":true,"post_runtime_inventory_or_core_injection":false,"states":state.states,"audio":state.audio,"saved":true,"native_cursor_grab":format!("{:?}",window.0.grab_mode),"images":state.images,"physical_size":[window.1.physical_width(),window.1.physical_height()],"dpi":window.1.scale_factor(),"ui_scale":settings.scale});
         std::fs::write(
             "validation/chest-native-report.json",
             serde_json::to_string_pretty(&r).unwrap(),
@@ -265,13 +273,13 @@ fn advance(state: &mut Capture) {
     state.pending = false;
 }
 fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
-    let stage = shots.get(event.entity).unwrap().0;
+    let shot = shots.get(event.entity).unwrap();
     event
         .image
         .clone()
         .try_into_dynamic()
         .unwrap()
-        .save(format!("validation/chest-ui-{stage}.png"))
+        .save(format!("validation/{}", shot.0))
         .unwrap();
     advance(&mut state);
 }

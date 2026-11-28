@@ -11,13 +11,20 @@ and licensed Unicode fonts. Use `--locale zh-CN`, or press L on the Settings pag
 Inventory labels use original bitmap metrics and imported rounded draw queues,
 with drag/split feedback and hidden-panel hit-test filtering. The i18n foundation
 passes 137 tests, strict Clippy, six native language-switch captures and independent
-inventory/crafting/furnace TCP probes. Complete storage UI, source hotbar capacity,
-responsive scaling and full translation remain open.
+inventory/crafting/furnace TCP probes. Later phases below add chests, source
+hotbar capacity and root UI scaling; full inventory/HUD parity and translation remain open.
 [Evidence and boundaries](validation/inventory-i18n-2026-11-28.md).
 
-Current protocol is **29**. Single-player, hosting and dedicated TCP servers
+Current protocol is **30**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+The toolbar now follows the source seven survival slots and seven to ten creative
+slots, with original 72-unit cells and virtual root scaling (`--ui-scale 0.5..1`,
+default 0.7). The authority clamps selection and drops hidden contents once when
+capacity shrinks, preserving the sixteen bag addresses and legacy saves. Clients
+request logical capacity; device pixels and DPI remain client concerns. Use
+`cargo dev -- --verify-hotbar`. [Evidence and limits](validation/hotbar-2026-11-29.md).
 
 World rules now distinguish the six original modes, including Harmless factors,
 Cruel death persistence and a real authority-owned AdventureRestart snapshot.
