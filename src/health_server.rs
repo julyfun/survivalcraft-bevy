@@ -135,6 +135,7 @@ impl Core {
         let ids: Vec<_> = self.creatures.iter().map(|a| a.view.id).collect();
         let mut remove = Vec::new();
         let mut deaths = Vec::new();
+        let mut pains = Vec::new();
         for id in ids {
             let a = self.creatures.iter().find(|a| a.view.id == id).unwrap();
             let Some(body) = a.body.as_ref() else {
@@ -160,6 +161,9 @@ impl Core {
             if effects.contains(&Effect::Death) {
                 deaths.push(BodyId::Creature(id));
             }
+            if effects.contains(&Effect::Pain) {
+                pains.push(id);
+            }
             if effects.contains(&Effect::Despawn) {
                 state.despawn_time.get_or_insert(self.elapsed);
             }
@@ -169,6 +173,9 @@ impl Core {
         }
         for id in deaths {
             self.emit_death_particles(id);
+        }
+        for id in pains {
+            self.creature_pain(id);
         }
         self.update_loot();
         self.creatures.retain(|a| !remove.contains(&a.view.id));
@@ -246,6 +253,9 @@ impl Core {
         fresh.clothing = Some(crate::clothing::State::new(id as u32));
         fresh.view.clothes = fresh.clothing.as_ref().unwrap().into();
         fresh.view.position = self.free_spawn();
+        // A respawn creates a new entity. Remembered attacker bodies refer to
+        // the removed corpse, even though the player's network identity is reused.
+        self.remove_creature_attacker(BodyId::Player(id));
         self.blast.on_fire.remove(&(id << 1));
         self.blast.player_fire.remove(&id);
         self.players.insert(id, fresh);

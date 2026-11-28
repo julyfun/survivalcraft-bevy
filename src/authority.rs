@@ -697,6 +697,7 @@ impl Core {
         Ok((id, a.token.clone()))
     }
     pub fn disconnect(&mut self, id: PlayerId) {
+        self.remove_creature_attacker(BodyId::Player(id));
         self.connected.remove(&id);
         self.body_space.remove(BodyId::Player(id));
         if let Some(a) = self.players.get_mut(&id) {
@@ -2136,9 +2137,39 @@ impl Core {
                 })
             })
             .collect();
+        let reaction_bodies: BTreeMap<_, _> = bodies
+            .iter()
+            .map(|b| {
+                let health = match b.id {
+                    BodyId::Player(id) => self.players[&id].view.health,
+                    BodyId::Creature(id) => {
+                        self.creatures
+                            .iter()
+                            .find(|c| c.view.id == id)
+                            .unwrap()
+                            .view
+                            .health
+                    }
+                };
+                (b.id, (b.position, health))
+            })
+            .collect();
+        let mut herds: BTreeMap<&str, Vec<Vec3>> = BTreeMap::new();
+        for a in &self.creatures {
+            if a.view.health > 0.
+                && let Some(p) = crate::creature_fear::data().profiles.get(&a.view.model)
+                && !p.herd.is_empty()
+            {
+                herds
+                    .entry(&p.herd)
+                    .or_default()
+                    .push(Vec3::from_array(a.body.as_ref().unwrap().position));
+            }
+        }
         let mut controls = Vec::new();
         let mut sounds = Vec::new();
         let mut voices = Vec::new();
+        let mut pains = Vec::new();
         for a in &mut self.creatures {
             let body = a.body.as_mut().unwrap();
             let position = Vec3::from_array(body.position);
@@ -2173,7 +2204,19 @@ impl Core {
                             seed ^ 0x4c4f4f50,
                         ])
                     });
-                    let idle = behavior.update(
+                    behavior.initialize(&mut state.pilot, position);
+                    let fear_profile = crate::creature_fear::data().profiles.get(&a.view.model);
+                    let fear = fear_profile.filter(|p| p.run).map(|_| {
+                        state.fear.get_or_insert_with(|| {
+                            crate::creature_fear::State::new(seed ^ 0x46454152)
+                        })
+                    });
+                    let importance = fear.as_ref().map_or(0., |f| f.importance);
+                    let fear_active = a.view.health > 0.
+                        && importance > 0.
+                        && importance > behavior.walk.importance
+                        && importance > behavior.look.importance;
+                    let idle = behavior.update_with_other(
                         &self.world,
                         &mut state.pilot,
                         &crate::creature_behavior::Context {
@@ -2185,7 +2228,46 @@ impl Core {
                             time: self.calendar.game_time,
                             dt: DT,
                         },
+                        importance,
                     );
+                    if let Some(fear) = fear {
+                        fear.active = fear_active;
+                        let attacker = fear.attacker.and_then(|id| reaction_bodies.get(&id)).map(
+                            |&(position, health)| crate::creature_fear::Attacker {
+                                position,
+                                health,
+                                added: true,
+                            },
+                        );
+                        let p = fear_profile.unwrap();
+                        let herd = herds.get(p.herd.as_str()).and_then(|members| {
+                            let mut sum = Vec3::ZERO;
+                            let mut count = 0;
+                            for &member in members {
+                                if crate::navigation::dot(position - member, position - member)
+                                    < p.herd_range * p.herd_range
+                                {
+                                    sum += member;
+                                    count += 1;
+                                }
+                            }
+                            (count > 0).then(|| sum / count as f32)
+                        });
+                        if fear.update(
+                            &self.world,
+                            &mut behavior.path,
+                            &crate::creature_fear::Context {
+                                position,
+                                health: a.view.health,
+                                change: a.life.as_ref().map_or(0., |l| l.change),
+                                dt: DT,
+                                attacker,
+                                herd,
+                            },
+                        ) {
+                            pains.push((a.view.id, position));
+                        }
+                    }
                     if idle > 0 {
                         voices.push((a.view.id, idle));
                     }
@@ -2261,6 +2343,10 @@ impl Core {
             for _ in 0..calls {
                 self.creature_idle(id);
             }
+        }
+        for (id, position) in pains {
+            self.creature_pain(id);
+            self.make_noise(Some(BodyId::Creature(id)), position, 0.25, 6.);
         }
         for (id, loudness) in sounds {
             self.creature_footfall(id, loudness);

@@ -1,0 +1,125 @@
+//! Health/attack/noise callbacks for server-owned creature behaviors.
+use crate::{
+    authority::Core, creature_behavior::Voice, creature_fear, creature_navigation,
+    locomotion::BodyId, material_audio, protocol::ServerMessage,
+};
+use bevy::math::Vec3;
+impl Core {
+    pub(crate) fn creature_attacked(&mut self, id: u64, attacker: BodyId, position: Vec3) {
+        let Some(a) = self.creatures.iter_mut().find(|a| a.view.id == id) else {
+            return;
+        };
+        if !creature_fear::data()
+            .profiles
+            .get(&a.view.model)
+            .is_some_and(|p| p.run)
+        {
+            return;
+        }
+        let seed = self.config.seed ^ id as u32;
+        let navigation = a.navigation.get_or_insert_with(|| {
+            creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, a.view.yaw)
+        });
+        navigation
+            .fear
+            .get_or_insert_with(|| creature_fear::State::new(seed ^ 0x46454152))
+            .attacked(attacker, position);
+    }
+    pub(crate) fn remove_creature_attacker(&mut self, id: BodyId) {
+        for c in &mut self.creatures {
+            if let Some(fear) = c.navigation.as_mut().and_then(|n| n.fear.as_mut()) {
+                fear.entity_removed(id);
+            }
+        }
+    }
+    pub(crate) fn creature_pain(&mut self, id: u64) {
+        let Some(a) = self.creatures.iter_mut().find(|a| a.view.id == id) else {
+            return;
+        };
+        let Some(profile) = creature_fear::data().profiles.get(&a.view.model) else {
+            return;
+        };
+        let seed = self.config.seed ^ id as u32;
+        let navigation = a.navigation.get_or_insert_with(|| {
+            creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, a.view.yaw)
+        });
+        let voice = navigation
+            .voice
+            .get_or_insert_with(|| Voice::new(seed ^ 0x564f4943));
+        let Some((directory, pitch, minimum)) =
+            voice.call(&profile.pain, profile.pain_minimum, self.calendar.game_time)
+        else {
+            return;
+        };
+        let position = Vec3::from_array(a.view.position);
+        let audio = self.blast.material_audio.get_or_insert_with(|| {
+            material_audio::State::new(self.config.seed ^ 0x534d5049, self.config.seed ^ 0x534d434c)
+        });
+        if let Some(sound) = audio.select_paths(
+            &creature_fear::data().directories[directory],
+            1.,
+            pitch,
+            position,
+            minimum,
+            self.calendar.game_time,
+        ) {
+            self.save_requested = true;
+            for &id in &self.connected {
+                if let Some(player) = self.players.get(&id) {
+                    self.events.push((
+                        id,
+                        ServerMessage::MaterialSound(sound.for_listeners(std::iter::once(
+                            Vec3::from_array(player.view.position),
+                        ))),
+                    ));
+                }
+            }
+        }
+    }
+    pub(crate) fn make_noise(
+        &mut self,
+        source: Option<BodyId>,
+        position: Vec3,
+        loudness: f32,
+        range: f32,
+    ) {
+        // RunAway is the currently supported listener and ignores quieter calls.
+        if loudness < 1. {
+            return;
+        }
+        // Original broad phase uses eight-metre areas; the final strict radius is 3D.
+        let recipients: Vec<_> = self
+            .body_space
+            .around(position, range)
+            .into_iter()
+            .filter_map(|id| {
+                if Some(id) == source {
+                    return None;
+                }
+                let BodyId::Creature(id) = id else {
+                    return None;
+                };
+                let a = self.creatures.iter().find(|a| a.view.id == id)?;
+                let delta = Vec3::from_array(a.body.as_ref()?.position) - position;
+                (crate::navigation::dot(delta, delta) < range * range).then_some(id)
+            })
+            .collect();
+        for id in recipients {
+            let a = self.creatures.iter_mut().find(|a| a.view.id == id).unwrap();
+            if !creature_fear::data()
+                .profiles
+                .get(&a.view.model)
+                .is_some_and(|p| p.run)
+            {
+                continue;
+            }
+            let seed = self.config.seed ^ id as u32;
+            let n = a.navigation.get_or_insert_with(|| {
+                creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, a.view.yaw)
+            });
+            n.fear
+                .get_or_insert_with(|| creature_fear::State::new(seed ^ 0x46454152))
+                .hear(position, loudness);
+        }
+    }
+}

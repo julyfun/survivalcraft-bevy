@@ -8,12 +8,22 @@ Current protocol is **26**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 
+Ordinary melee now triggers the original RunAway behavior and shared pain/idle
+voice cooldown. Safe-place scoring, attacker memory, path completion and removal
+follow the source; reconnecting a player cannot revive its removed body reference.
+7,500 original frames match with zero error. Two real server processes verify
+flight, per-listener sounds and reload; the existing three-process melee/death
+probe also passes with reactions enabled. Autonomous attacks and the remaining
+fear/herd/chase behaviors remain open.
+[Evidence and adaptation boundaries](validation/fear-2026-11-28.md).
+
 Ordinary melee now uses server-selected body targets, two-metre reach, terrain
 occlusion, original hit chance/cooldown, armor, impulse, tool wear and kill XP.
 Source hit-value particles use the decoded original font. Three real server
 processes with two TCP clients verify injury/death saves, corpse rewards,
 PVP, restart and respawn; native captures include actual audio sinks.
-Animal chase/flee reactions and autonomous attacks remain open.
+The RunAway phase above adds flee reactions; chase and autonomous
+attacks remain open.
 [Evidence and limits](validation/combat-2026-11-28.md).
 
 Animals now choose original random-walk destinations, switch their walk/look

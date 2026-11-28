@@ -64,6 +64,19 @@ impl Voice {
             None
         }
     }
+    pub fn call<'a>(
+        &mut self,
+        directory: &'a str,
+        minimum: f32,
+        time: f64,
+    ) -> Option<(&'a str, f32, f32)> {
+        if !directory.is_empty() && time > self.last + 1. {
+            self.last = time;
+            Some((directory, float(&mut self.random, -0.1, 0.1), minimum))
+        } else {
+            None
+        }
+    }
 }
 
 fn float(random: &mut Random, min: f32, max: f32) -> f32 {
@@ -276,11 +289,25 @@ impl State {
     /// look, path. Original Default-order ties use process-specific hash codes.
     /// Returns calls to PlayIdleSound(false), including transition-frame calls.
     pub fn update(&mut self, world: &Terrain, pilot: &mut Pilot, c: &Context) -> u8 {
+        self.update_with_other(world, pilot, c, 0.)
+    }
+    pub fn update_with_other(
+        &mut self,
+        world: &Terrain,
+        pilot: &mut Pilot,
+        c: &Context,
+        other: f32,
+    ) -> u8 {
         self.initialize(pilot, c.position);
         let alive = c.health > 0. && !c.embedded;
-        self.walk.active =
-            alive && self.walk.importance > 0. && self.walk.importance >= self.look.importance;
-        self.look.active = alive && self.look.importance > 0. && !self.walk.active;
+        self.walk.active = alive
+            && self.walk.importance > 0.
+            && self.walk.importance >= self.look.importance
+            && self.walk.importance >= other;
+        self.look.active = alive
+            && self.look.importance > 0.
+            && !self.walk.active
+            && self.look.importance >= other;
         let mut idle = 0;
         if !self.walk.running {
             if self.walk_random.unit() < 0.05 * c.dt {

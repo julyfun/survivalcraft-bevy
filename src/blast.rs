@@ -757,6 +757,14 @@ impl Core {
                 self.add_blast_projectile(debris);
             }
             let post = batch.post;
+            if post.noise_range > 0. {
+                self.make_noise(
+                    None,
+                    IVec3::from_array(post.sound_position).as_vec3(),
+                    1.,
+                    post.noise_range,
+                );
+            }
             self.emit_blast(Effect::Explosion {
                 center: batch.processed[0].cell,
                 particles: post.particles,
@@ -1258,8 +1266,10 @@ impl projectiles::World for Environment<'_> {
             projectiles::Effect::Debris { value, position } => {
                 self.core.emit_debris(value, position, 1., position, 160.);
             }
-            projectiles::Effect::Noise { .. }
-            | projectiles::Effect::Impact { .. }
+            projectiles::Effect::Noise { position } => {
+                self.core.make_noise(None, position, 0.25, 6.)
+            }
+            projectiles::Effect::Impact { .. }
             | projectiles::Effect::Trail { .. }
             | projectiles::Effect::Removed { .. } => {}
         }

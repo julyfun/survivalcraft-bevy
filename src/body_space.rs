@@ -65,8 +65,11 @@ impl BodySpace {
             .collect()
     }
     pub fn nearby(&self, position: Vec3) -> Vec<BodyId> {
-        let lo = IVec2::from_array(key(position - Vec3::splat(4.)));
-        let hi = IVec2::from_array(key(position + Vec3::splat(4.)));
+        self.around(position, 4.)
+    }
+    pub fn around(&self, position: Vec3, range: f32) -> Vec<BodyId> {
+        let lo = IVec2::from_array(key(position - Vec3::splat(range)));
+        let hi = IVec2::from_array(key(position + Vec3::splat(range)));
         self.areas
             .iter()
             .filter(|a| {

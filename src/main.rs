@@ -48,9 +48,12 @@ mod creative_parity;
 mod creative_ui;
 mod creature_behavior;
 mod creature_behavior_parity;
+mod creature_fear;
+mod creature_fear_parity;
 mod creature_motion;
 mod creature_motion_parity;
 mod creature_navigation;
+mod creature_reactions;
 mod death_ui;
 mod decoration;
 mod draw_models;
@@ -58,6 +61,7 @@ mod dropped;
 mod explosion_parity;
 mod explosion_particles;
 mod explosions;
+mod fear_ui;
 mod fire;
 mod fire_atlas;
 mod fire_geometry;
@@ -316,6 +320,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_ladders = false;
     let mut levels_course = false;
     let mut capture_levels = false;
+    let mut fear_course = false;
+    let mut capture_fear = false;
     let mut combat_course = false;
     let mut capture_combat = false;
     let mut behavior_course = false;
@@ -517,6 +523,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
+            "--verify-fear" => {
+                let report = creature_fear_parity::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Original fear mismatch".into());
+                }
+                return Ok(());
+            }
             "--verify-combat" => {
                 let mut report = combat_parity::verify()?;
                 report["hit_values"] = hit_values_parity::verify()?;
@@ -535,6 +549,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Original basic behavior differences".into());
                 }
                 return Ok(());
+            }
+            "--fear-course" | "--capture-fear" => {
+                movement_course = true;
+                fear_course = true;
+                if arg == "--capture-fear" {
+                    capture_fear = true;
+                    play = true;
+                }
             }
             "--combat-course" | "--capture-combat" => {
                 movement_course = true;
@@ -1425,6 +1447,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             navigation_course,
             behavior_course,
             combat_course,
+            fear_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1458,6 +1481,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if fear_course {
+        String::from("fear-course-42")
     } else if combat_course {
         String::from("combat-course-42")
     } else if behavior_course {
@@ -1561,7 +1586,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if combat_course {
+            if fear_course {
+                if !core.config.save.exists() {
+                    fear_ui::prepare_course(&mut core)?;
+                }
+            } else if combat_course {
                 if !core.config.save.exists() {
                     combat_ui::prepare_course(&mut core)?;
                 }
@@ -1805,11 +1834,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
         .insert_resource(behavior_ui::CaptureInput(
-            capture_combat || capture_behaviors || capture_navigation,
+            capture_fear || capture_combat || capture_behaviors || capture_navigation,
         ))
         .insert_resource(behavior_ui::Audit::new(capture_behaviors))
         .init_resource::<hit_value_view::Presentation>()
         .insert_resource(combat_ui::Audit::new(capture_combat))
+        .insert_resource(fear_ui::Audit::new(capture_fear))
         .insert_resource(navigation_ui::Audit::new(capture_navigation))
         .insert_resource(quadruped_ui::Audit::new(capture_quadruped))
         .insert_resource(death_ui::Audit::new(capture_death))
@@ -1953,7 +1983,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     quadruped_ui::audit,
                     navigation_ui::audit,
                     behavior_ui::audit,
-                    combat_ui::audit,
+                    (combat_ui::audit, fear_ui::audit).chain(),
                 )
                     .chain(),
                 client::send_input,

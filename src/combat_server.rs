@@ -190,6 +190,15 @@ impl Core {
                 },
             );
             debug_assert!(!result.killed || result.attacked);
+            if result.attacked
+                && let BodyId::Creature(id) = target_id
+            {
+                self.creature_attacked(
+                    id,
+                    BodyId::Player(a.view.id),
+                    Vec3::from_array(a.body.as_ref().unwrap().position),
+                );
+            }
             self.injure_body(
                 target_id,
                 power / resilience,

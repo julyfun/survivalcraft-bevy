@@ -68,7 +68,7 @@ struct Frame {
     rotation: [f32; 4],
     sounds: Value,
 }
-fn compare(
+pub(crate) fn compare(
     actual: &Value,
     expected: &Value,
     path: &str,
