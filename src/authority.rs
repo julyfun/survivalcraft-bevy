@@ -2042,7 +2042,7 @@ impl Core {
         }
     }
     fn prepare_creatures(&mut self) -> Vec<Control> {
-        use crate::navigation::{BodyInfo, Context, JumpContext, Orders, Target};
+        use crate::navigation::{BodyInfo, Context, JumpContext, Orders};
         self.creatures.sort_by_key(|a| a.view.id);
         // All bodies exist before Pilot queries. Locomotion changes velocities,
         // not positions; real Body integration still follows for every entity.
@@ -2092,6 +2092,7 @@ impl Core {
             .collect();
         let mut controls = Vec::new();
         let mut sounds = Vec::new();
+        let mut voices = Vec::new();
         for a in &mut self.creatures {
             let body = a.body.as_mut().unwrap();
             let position = Vec3::from_array(body.position);
@@ -2113,29 +2114,37 @@ impl Core {
                 });
                 state.initialize(profile);
                 body.profile.walk = state.motion.speeds[0];
-                // This is still the previous grazing target generator. Pilot,
-                // AutoJump and locomotion replace its direct yaw/velocity drive;
-                // original behavior selection/path search is a separate stage.
-                let beat = self.elapsed as f32 * 0.31 + a.home[0];
-                let goal =
-                    Vec2::from_array(a.home) + Vec2::new(beat.cos() * 3., (beat * 0.68).sin() * 3.);
-                if a.view.health > 0. && beat.sin() > -0.3 && (goal - position.xz()).length() > 0.15
+                if crate::creature_behavior::data()
+                    .profiles
+                    .get(&a.view.model)
+                    .is_some_and(|p| p.walk && p.look)
                 {
-                    state.pilot.set(
-                        Target {
-                            point: Some(Vec3::new(goal.x, position.y, goal.y)),
-                            speed: if profile.walk_speed > 0. {
-                                0.9 / profile.walk_speed
-                            } else {
-                                0.
-                            },
-                            range: 0.15,
-                            ignore_height: true,
-                            ..Default::default()
+                    let behavior = state.behavior.get_or_insert_with(|| {
+                        crate::creature_behavior::State::new([
+                            seed ^ 0x57414c4b,
+                            seed ^ 0x4c4f4f4b,
+                            seed ^ 0x50415448,
+                            seed ^ 0x4c4f4f50,
+                        ])
+                    });
+                    let idle = behavior.update(
+                        &self.world,
+                        &mut state.pilot,
+                        &crate::creature_behavior::Context {
+                            position,
+                            standing: body.standing.is_some(),
+                            immersion: body.immersion_factor,
+                            health: a.view.health,
+                            embedded: false,
+                            time: self.calendar.game_time,
+                            dt: DT,
                         },
-                        position,
                     );
+                    if idle > 0 {
+                        voices.push((a.view.id, idle));
+                    }
                 } else {
+                    // No invented high-level behavior for unsupported templates.
                     state.pilot.stop(position);
                 }
                 let context = Context {
@@ -2201,6 +2210,11 @@ impl Core {
                 sounds.push((a.view.id, footfall.loudness));
             }
             controls.push(control);
+        }
+        for (id, calls) in voices {
+            for _ in 0..calls {
+                self.creature_idle(id);
+            }
         }
         for (id, loudness) in sounds {
             self.creature_footfall(id, loudness);

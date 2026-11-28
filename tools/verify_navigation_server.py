@@ -35,13 +35,15 @@ try:
  initial=json.loads(save.read_bytes());tokens=[initial['players'][str(i)]['token'] for i in (1,2)]
  assert all('navigation' not in c for c in initial['creatures'])
  owner,observer=(Peer(address,t) for t in tokens);peers=[owner,observer];wait(peers,lambda:all(p.welcome for p in peers))
- drive(lambda:900 in creatures() and creatures()[900]['position'][2]<-2.8)
+ drive(lambda:910 in creatures() and creatures()[910]['position'][2]<-2.8)
  first=pause_save();samples=[c for s in owner.snapshots for c in s['creatures']]
- peaks={i:max(c['position'][1] for c in samples if c['id']==i) for i in (900,901,902)}
- assert peaks[900]>=66 and peaks[901]<65.01 and peaks[902]<65.01,peaks
- saved={c['view']['id']:c for c in first['creatures']};assert saved[901]['view']['position'][2]>-.8 and saved[902]['view']['position'][2]>-.1
+ peaks={i:max(c['position'][1] for c in samples if c['id']==i) for i in (910,938,997)}
+ assert peaks[910]>=66 and peaks[938]<65.01 and peaks[997]<65.01,peaks
+ saved={c['view']['id']:c for c in first['creatures']};assert saved[938]['view']['position'][2]>-.8 and saved[997]['view']['position'][2]>-.1
  assert all(c['view']['health']==1 for c in first['creatures']) and all(p.you['health']==1 for p in peers)
- for c in first['creatures']:assert set(c['navigation'])=={'pilot_random','motion_random','rotation'}
+ for c in first['creatures']:
+  assert set(c['navigation']) <= {'pilot_random','motion_random','rotation','behavior','voice'}
+  assert set(c['navigation']['behavior']) == {'walk_random','look_random','path_random','model_random'}
  left={s['tick']:s['creatures'] for s in owner.snapshots};right={s['tick']:s['creatures'] for s in observer.snapshots};common=left.keys()&right.keys();assert len(common)>40 and all(left[t]==right[t] for t in common)
  assert owner.material_sounds and observer.material_sounds
  for peer in peers:peer.close()
@@ -55,8 +57,8 @@ try:
  for old,new in zip(restored['creatures'],final['creatures']):
   assert old['navigation']['motion_random']!=new['navigation']['motion_random']
   assert 3.4<=new['body']['profile']['walk']<=4 and new['view']['health']==1
- r=dict(protocol=VERSION,real_production_server_processes=2,independent_tcp_clients=2,initialization_before_runtime=True,post_transfer_state_injection=False,only_ordinary_input_and_save=True,autonomous_server_one_metre_jump=True,peaks_feet_y=peaks,two_metre_wall_and_cactus_not_crossed=True,matching_snapshot_ticks=len(common),both_peers_identical_creature_views=True,body_quaternion_and_rng_preserved_by_actual_restart=True,paused_reload_does_not_advance_world=True,source_locomotion_load_draws_fresh_speed_factors_on_resume=True,source_pilot_and_autojump_transients_not_saved=True,actual_authoritative_footstep_events=True,players_and_animals_uninjured=True,high_level_target_generator_still_legacy=True,complete_animal_ai_or_public_security=False)
- Path('validation/navigation-server-probe.json').write_text(json.dumps(r,indent=2)+'\n',encoding='utf8');print(json.dumps(r,indent=2))
+ r=dict(protocol=VERSION,real_production_server_processes=2,independent_tcp_clients=2,initialization_before_runtime=True,post_transfer_state_injection=False,only_ordinary_input_and_save=True,autonomous_server_one_metre_jump=True,peaks_feet_y=peaks,two_metre_wall_and_cactus_not_crossed=True,matching_snapshot_ticks=len(common),both_peers_identical_creature_views=True,body_quaternion_and_rng_preserved_by_actual_restart=True,paused_reload_does_not_advance_world=True,source_locomotion_load_draws_fresh_speed_factors_on_resume=True,source_pilot_and_autojump_transients_not_saved=True,actual_authoritative_footstep_events=True,players_and_animals_uninjured=True,high_level_target_generator_still_legacy=False,complete_animal_ai_or_public_security=False)
+ Path('validation/behavior-navigation-server-probe.json').write_text(json.dumps(r,indent=2)+'\n',encoding='utf8');print(json.dumps(r,indent=2))
 finally:
  for peer in peers:
   try:peer.close()

@@ -200,7 +200,7 @@ impl State {
             clock,
         )
     }
-    fn select_paths(
+    pub(crate) fn select_paths(
         &mut self,
         paths: &[String],
         volume: f32,

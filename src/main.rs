@@ -4,6 +4,7 @@ mod air_fog_ui;
 mod air_fog_view;
 mod audio_queue;
 mod authority;
+mod behavior_ui;
 mod blast;
 mod blast_view;
 mod block_debris;
@@ -41,6 +42,8 @@ mod crafting_ui;
 mod creative;
 mod creative_parity;
 mod creative_ui;
+mod creature_behavior;
+mod creature_behavior_parity;
 mod creature_motion;
 mod creature_motion_parity;
 mod creature_navigation;
@@ -306,6 +309,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_ladders = false;
     let mut levels_course = false;
     let mut capture_levels = false;
+    let mut behavior_course = false;
+    let mut capture_behaviors = false;
     let mut navigation_course = false;
     let mut capture_navigation = false;
     let mut quadruped_course = false;
@@ -502,6 +507,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Original food/stamina mismatch".into());
                 }
                 return Ok(());
+            }
+            "--verify-behaviors" => {
+                let report = creature_behavior_parity::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Original basic behavior differences".into());
+                }
+                return Ok(());
+            }
+            "--behavior-course" | "--capture-behaviors" => {
+                movement_course = true;
+                behavior_course = true;
+                if arg == "--capture-behaviors" {
+                    capture_behaviors = true;
+                    play = true;
+                }
             }
             "--navigation-course" | "--capture-navigation" => {
                 movement_course = true;
@@ -1374,6 +1395,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             death_course,
             quadruped_course,
             navigation_course,
+            behavior_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1407,6 +1429,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if behavior_course {
+        String::from("behavior-course-42")
     } else if navigation_course {
         String::from("navigation-course-42")
     } else if quadruped_course {
@@ -1506,7 +1530,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if navigation_course {
+            if behavior_course {
+                if !core.config.save.exists() {
+                    behavior_ui::prepare_course(&mut core)?;
+                }
+            } else if navigation_course {
                 if !core.config.save.exists() {
                     navigation_ui::prepare_course(&mut core)?;
                 }
@@ -1741,6 +1769,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(footsteps_ui::Audit::new(capture_footsteps))
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
+        .insert_resource(behavior_ui::CaptureInput(
+            capture_behaviors || capture_navigation,
+        ))
+        .insert_resource(behavior_ui::Audit::new(capture_behaviors))
         .insert_resource(navigation_ui::Audit::new(capture_navigation))
         .insert_resource(quadruped_ui::Audit::new(capture_quadruped))
         .insert_resource(death_ui::Audit::new(capture_death))
@@ -1846,6 +1878,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             (
+                behavior_ui::capture_input,
                 (client::receive, item_icons::request, item_icons::render).chain(),
                 ui::buttons,
                 (
@@ -1881,6 +1914,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     death_ui::audit,
                     quadruped_ui::audit,
                     navigation_ui::audit,
+                    behavior_ui::audit,
                 )
                     .chain(),
                 client::send_input,

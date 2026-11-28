@@ -191,6 +191,17 @@ impl Terrain {
         let h = (i32::from(h) + self.environment.season_humidity).max(0) as u8;
         tint_color(id, t, h, p.y, top)
     }
+    /// Current loaded shaft, including edits and water; never generated height.
+    pub fn top_height(&self, x: i32, z: i32) -> i32 {
+        self.chunks
+            .get(&key(IVec3::new(x, 0, z)))
+            .map_or(0, |chunk| {
+                (0..256)
+                    .rev()
+                    .find(|&y| chunk.id(x & 15, y, z & 15) != 0)
+                    .unwrap_or(0)
+            })
+    }
     pub fn height(&self, x: i32, z: i32) -> i32 {
         if self.flat {
             return if x >= -199 && z >= -199 { 64 } else { 1 };

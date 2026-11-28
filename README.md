@@ -8,12 +8,19 @@ Current protocol is **25**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 
+Animals now choose original random-walk destinations, switch their walk/look
+behavior pair, turn their heads and emit authoritative idle/rare calls. The old
+circle target generator is removed. 6,300 original frames (2,400 coupled to real
+bodies) and 5,544 voice calls match with zero numerical error. Full fear/chase,
+attack/feeding behavior and A-star remain open.
+[Evidence and scheduling boundaries](validation/behavior-2026-11-28.md).
+
 Animals now use original authoritative Pilot, AutoJump and NPC Locomotion:
 turning, body avoidance, hazard checks and fractional jumping. Original coupled
 Cow/Horse routes cross a one-metre block and stop at two metres or dangerous
 blocks. 127 tests, strict Clippy, 41 authority groups, dual TCP/restart and native
-captures pass. High-level grazing goals still use the previous generator;
-original behavior selection and pathfinding remain open.
+captures pass. The later phase above replaces grazing goals with the original
+walk/look pair; complete behavior AI and path search remain open.
 [Evidence and adaptation boundaries](validation/navigation-2026-11-28.md).
 
 Four-legged animals now use original walk/trot/canter phases, bob and head/leg

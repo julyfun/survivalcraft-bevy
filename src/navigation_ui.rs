@@ -35,7 +35,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             core.edit(IVec3::new(x, y, -2), 127);
         }
     }
-    for (id, x) in [(900, -5.5), (901, 5.5), (902, std::f32::consts::FRAC_PI_2)] {
+    for (id, x) in [(910, -5.5), (938, 5.5), (997, std::f32::consts::FRAC_PI_2)] {
         core.creatures.push(Creature {
             navigation: None,
             model_state: None,
@@ -117,14 +117,13 @@ pub fn audit(
         ..default()
     };
     for c in &client.creatures {
-        if (900..=902).contains(&c.id) {
-            let i = (c.id - 900) as usize;
+        if let Some(i) = [910, 938, 997].iter().position(|&id| id == c.id) {
             audit.peaks[i] = audit.peaks[i].max(c.position[1]);
         }
     }
-    let left = client.creatures.iter().find(|c| c.id == 900);
-    let right = client.creatures.iter().find(|c| c.id == 901);
-    let cactus = client.creatures.iter().find(|c| c.id == 902);
+    let left = client.creatures.iter().find(|c| c.id == 910);
+    let right = client.creatures.iter().find(|c| c.id == 938);
+    let cactus = client.creatures.iter().find(|c| c.id == 997);
     let capture = match audit.phase {
         0 => left.is_some_and(|c| c.position[1] > 65.7),
         1 => left.is_some_and(|c| c.position[2] < -2.8),
@@ -156,9 +155,9 @@ pub fn audit(
         audit.phase = 4;
     }
     if audit.phase == 4 && client.saves_received > audit.saves {
-        let r = serde_json::json!({"initialization_before_runtime":true,"post_transfer_state_injection":false,"only_ordinary_input_and_save":true,"autonomous_server_movement":true,"peaks_feet_y":audit.peaks,"states":audit.states,"player_health":view.game.health,"audio":view.audio.report(),"confirmed_save":true,"high_level_grazing_target_still_legacy":true,"images":["validation/navigation-one-metre-world.png","validation/navigation-crossed-world.png","validation/navigation-blocked-world.png"]});
+        let r = serde_json::json!({"initialization_before_runtime":true,"post_transfer_state_injection":false,"only_ordinary_input_and_save":true,"autonomous_server_movement":true,"peaks_feet_y":audit.peaks,"states":audit.states,"player_health":view.game.health,"audio":view.audio.report(),"confirmed_save":true,"high_level_grazing_target_still_legacy":false,"original_walk_look_pair":true,"images":["validation/behavior-navigation-one-metre-world.png","validation/behavior-navigation-crossed-world.png","validation/behavior-navigation-blocked-world.png"]});
         std::fs::write(
-            "validation/navigation-native-report.json",
+            "validation/behavior-navigation-native-report.json",
             serde_json::to_string_pretty(&r).unwrap(),
         )
         .unwrap();
@@ -175,7 +174,7 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut audit: ResMu
             .clone()
             .try_into_dynamic()
             .unwrap()
-            .save(format!("validation/navigation-{name}-world.png"))
+            .save(format!("validation/behavior-navigation-{name}-world.png"))
             .unwrap();
     }
 }

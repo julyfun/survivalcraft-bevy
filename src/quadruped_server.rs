@@ -7,6 +7,46 @@ use crate::{
 };
 use bevy::math::{Quat, Vec3};
 impl Core {
+    pub(crate) fn creature_idle(&mut self, id: u64) {
+        let Some(a) = self.creatures.iter_mut().find(|a| a.view.id == id) else {
+            return;
+        };
+        let Some(profile) = crate::creature_behavior::data().profiles.get(&a.view.model) else {
+            return;
+        };
+        let Some(navigation) = a.navigation.as_mut() else {
+            return;
+        };
+        let voice = navigation.voice.get_or_insert_with(|| {
+            crate::creature_behavior::Voice::new(self.config.seed ^ id as u32 ^ 0x564f4943)
+        });
+        let Some((directory, pitch, minimum)) = voice.idle(profile, false, self.calendar.game_time)
+        else {
+            return;
+        };
+        let Some(paths) = crate::creature_behavior::data().directories.get(directory) else {
+            return;
+        };
+        let audio = self.blast.material_audio.get_or_insert_with(|| {
+            material_audio::State::new(self.config.seed ^ 0x534d5049, self.config.seed ^ 0x534d434c)
+        });
+        let position = Vec3::from_array(a.view.position);
+        if let Some(sound) =
+            audio.select_paths(paths, 1., pitch, position, minimum, self.calendar.game_time)
+        {
+            self.save_requested = true;
+            for &player_id in &self.connected {
+                if let Some(player) = self.players.get(&player_id) {
+                    self.events.push((
+                        player_id,
+                        ServerMessage::MaterialSound(sound.for_listeners(std::iter::once(
+                            Vec3::from_array(player.view.position),
+                        ))),
+                    ));
+                }
+            }
+        }
+    }
     pub(crate) fn creature_footfall(&mut self, id: u64, loudness: f32) {
         let Some(a) = self.creatures.iter().find(|a| a.view.id == id) else {
             return;
@@ -67,6 +107,16 @@ impl Core {
                 continue;
             };
             let position = Vec3::from_array(body.position);
+            if let Some(navigation) = a.navigation.as_mut()
+                && let Some(behavior) = navigation.behavior.as_mut()
+            {
+                behavior.update_look(
+                    position,
+                    Vec3::from_array(body.profile.size),
+                    &mut navigation.motion,
+                    DT,
+                );
+            }
             let forward = Quat::from_rotation_y(a.view.yaw) * Vec3::NEG_Z;
             let v = body.velocity;
             let speed = v[0] * forward.x + v[1] * forward.y + v[2] * forward.z;

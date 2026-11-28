@@ -10,6 +10,10 @@ pub struct State {
     pub pilot_random: Random,
     pub motion_random: Random,
     pub rotation: Rotation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<crate::creature_behavior::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::creature_behavior::Voice>,
     #[serde(skip)]
     pub pilot: Pilot,
     #[serde(skip)]
@@ -25,6 +29,8 @@ impl State {
             pilot_random: Random::new(pilot_seed),
             motion_random: Random::new(motion_seed),
             rotation: Rotation::yaw(yaw),
+            behavior: None,
+            voice: None,
             pilot: Pilot::default(),
             auto: AutoJump::default(),
             motion: Motion::default(),
