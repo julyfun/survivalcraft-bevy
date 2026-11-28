@@ -85,6 +85,14 @@ pub fn request(view: RequestView, icons: Res<Icons>, mut renderer: ResMut<Render
             }
         }
     }
+    // A processed food bucket returns to the same visible slot. Warm its model
+    // alongside the food so the first drink does not flash the atlas fallback.
+    let returns: Vec<_> = values
+        .iter()
+        .filter(|&&v| crate::food::properties(v).is_some_and(|p| p.bucket && p.nutrition > 0.))
+        .map(|&v| (v & !1023) | 90)
+        .collect();
+    values.extend(returns);
     for v in values {
         if let Some(model) = draw_models::model(v) {
             if !icons.items.contains_key(&model.value) && renderer.queued.insert(model.value) {

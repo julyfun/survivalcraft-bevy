@@ -4,6 +4,8 @@ import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 @group(1) @binding(2) var ice_texture: texture_2d<f32>;
 @group(1) @binding(3) var<uniform> red_inner: vec4<f32>;
 @group(1) @binding(4) var<uniform> red_outer: vec4<f32>;
+@group(1) @binding(5) var<uniform> green_inner: vec4<f32>;
+@group(1) @binding(6) var<uniform> green_outer: vec4<f32>;
 fn linear(rgb: vec3<f32>) -> vec3<f32> {
     return select(pow((rgb + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), rgb / 12.92, rgb <= vec3<f32>(0.04045));
 }
@@ -37,5 +39,11 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     }
     let alpha = mix(factors.y, factors.z, corner);
     color = vec4<f32>(color.rgb * (1.0 - alpha), alpha + color.a * (1.0 - alpha));
+    // Original greenout follows blackout, using its own byte-quantized fan.
+    let green = mix(green_inner, green_outer, corner);
+    if green.a > 0.0 {
+        let rgb = linear(green.rgb / green.a) * green.a;
+        color = vec4<f32>(rgb + color.rgb * (1.0-green.a), green.a + color.a*(1.0-green.a));
+    }
     return color;
 }

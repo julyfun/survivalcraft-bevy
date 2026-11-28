@@ -262,6 +262,7 @@ pub fn receive(
     mut commands: Commands,
     assets: Res<AssetServer>,
     mut notices: crate::messages_ui::Incoming,
+    locale: Res<crate::i18n::I18n>,
     mut landscape: Option<ResMut<crate::render::Landscape>>,
 ) {
     if !client.connected {
@@ -359,6 +360,16 @@ pub fn receive(
                 game.clothes = you.clothes;
                 game.vitals = you.vitals;
                 game.metabolism = you.metabolism;
+                game.sickness = you.sickness;
+                if game
+                    .sickness
+                    .as_ref()
+                    .is_some_and(|s| s.look_order.is_some())
+                {
+                    camera.1.pitch = you.pitch;
+                    camera.0.rotation =
+                        Quat::from_euler(EulerRot::YXZ, camera.1.yaw, you.pitch, 0.);
+                }
                 game.life = you.life;
                 if let Some(position) = game.bench.position {
                     if let Some(chest) =
@@ -463,6 +474,16 @@ pub fn receive(
                 notify,
                 blinking,
             } => {
+                notices
+                    .queue
+                    .display(notices.time.elapsed_secs_f64(), text.clone(), blinking);
+                game.notice = text;
+                if notify && game.sound {
+                    sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
+                }
+            }
+            ServerMessage::PhysiologyNotice(reason) => {
+                let (text, blinking, notify) = crate::food_view::notice(reason, &locale);
                 notices
                     .queue
                     .display(notices.time.elapsed_secs_f64(), text.clone(), blinking);

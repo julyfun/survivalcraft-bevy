@@ -258,6 +258,7 @@ impl Core {
         let acknowledged = a.view.acknowledged;
         let name = a.view.name.clone();
         let strikes = a.view.lightning_strikes;
+        let food_statistics = a.food_statistics.clone();
         let mut fresh = self.new_actor(id, name)?;
         fresh.view.inventory = if self.config.survival {
             Default::default()
@@ -268,6 +269,7 @@ impl Core {
         fresh.view.level = level;
         fresh.view.acknowledged = acknowledged;
         fresh.view.lightning_strikes = strikes;
+        fresh.food_statistics = food_statistics;
         fresh.clothing = Some(crate::clothing::State::new(id as u32));
         fresh.view.clothes = fresh.clothing.as_ref().unwrap().into();
         fresh.view.position = self.free_spawn();

@@ -26,6 +26,16 @@ ui-controls-help =
     左键挖掘   /   右键放置   /   1-9 / 0 选择   /   E 背包与合成   /   C 衣物   /   F 创造飞行   /   Esc 暂停
 ui-item-count = { $count } 个物品
 ui-chest-title = 箱子
+ui-body-food-title = 身体/食物
+ui-food-too-sick = 你病得太重，吃不下这个
+ui-food-full = 你已经吃饱了，不能再吃了！
+ui-food-very-risky = 味道糟透了，别再吃了！
+ui-food-risky = 味道不对劲，别再吃了
+ui-food-over-satiated = 换点别的吃，再吃就要生病了！
+ui-food-repeated = 你吃这种食物太频繁了
+ui-food-well-fed = 你已经吃得很饱了
+ui-food-good = 味道不错，但还想再吃点
+ui-food-nausea = 你感到恶心
 ui-death-respawn = 点击重生
 ui-death-restart = 点击重新开始冒险
 ui-death-cruel = 残酷模式无法重生

@@ -62,6 +62,10 @@ pub struct Actor {
     pub vital_sounds: Option<(f64, crate::noise::Random)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metabolism: Option<crate::metabolism::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sickness: Option<crate::sickness::State>,
+    #[serde(default)]
+    pub food_statistics: crate::sickness::Statistics,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Creature {
@@ -81,6 +85,7 @@ pub struct Creature {
 impl Actor {
     pub fn network_view(&self, tick: u64) -> PlayerView {
         let mut view = self.view.clone();
+        view.sickness = self.sickness.as_ref().map(|s| s.view());
         view.life = self.life.as_ref().map(|state| {
             let mut life = state.view(tick);
             let body = self
@@ -106,6 +111,8 @@ impl Actor {
             stamina: self.metabolism.as_ref().map_or(1., |m| m.stamina),
             clothing: self.clothing.as_ref().map_or(1., |c| c.movement_factor()),
             mode,
+            sick: self.sickness.as_ref().is_some_and(|s| s.sick()),
+            puking: self.sickness.as_ref().is_some_and(|s| s.puke.is_some()),
             ..Default::default()
         })
     }
@@ -400,6 +407,10 @@ impl Core {
                     return Err("Invalid saved body temperature/wetness".into());
                 }
                 actor.view.vitals = (&actor.vitals).into();
+                if actor.sickness.as_ref().is_some_and(|s| !s.valid()) {
+                    return Err("Invalid saved sickness".into());
+                }
+                actor.view.sickness = actor.sickness.as_ref().map(|s| s.view());
                 if let Some(state) = actor.metabolism.as_mut() {
                     if !state.valid()
                         || !actor.view.food.is_finite()
@@ -623,6 +634,7 @@ impl Core {
                 clothes: (&clothing).into(),
                 vitals: Default::default(),
                 metabolism: None,
+                sickness: None,
                 life: None,
                 acknowledged: 0,
                 lightning_strikes: 0,
@@ -641,6 +653,8 @@ impl Core {
             vitals: Default::default(),
             vital_sounds: None,
             metabolism: None,
+            sickness: None,
+            food_statistics: Default::default(),
         })
     }
     fn migrate_legacy(&mut self) -> Result<(), String> {
@@ -833,34 +847,19 @@ impl Core {
         {
             return self.container_move(id, bench, from, to, source, target, single, split);
         }
+        if let Intent::ClothingMove {
+            from,
+            to,
+            source,
+            target,
+            single,
+            split,
+        } = intent
+        {
+            return self.clothing_move(id, from, to, source, target, single, split);
+        }
         match intent {
-            Intent::ClothingMove {
-                from,
-                to,
-                source,
-                target,
-                single,
-                split,
-            } => {
-                if a.open_bench.is_some() {
-                    return Err("Close the container before changing clothes".into());
-                }
-                let state = a.clothing.as_mut().expect("clothing initialized");
-                if !crate::clothing_server::transfer(
-                    state,
-                    &mut a.view.inventory,
-                    from as usize,
-                    to as usize,
-                    source,
-                    target,
-                    single,
-                    split,
-                ) {
-                    return Err("Clothing slots changed or layering is invalid".into());
-                }
-                a.view.clothes = (&*state).into();
-                self.save_requested = true;
-            }
+            Intent::ClothingMove { .. } => unreachable!(),
             Intent::CreativePage { category, page } => {
                 if self.config.survival || a.open_bench.is_some() {
                     return Err("Creative inventory is unavailable".into());
@@ -1235,6 +1234,7 @@ impl Core {
         self.update_fire();
         self.update_campfires();
         self.update_on_fire();
+        self.update_sickness();
         self.update_health();
         self.spread
             .update(&mut self.world, &self.catalog, self.elapsed, DT);
@@ -1474,7 +1474,12 @@ impl Core {
         let pos = Vec3::from_array(a.view.position);
         let input = &a.input;
         a.view.yaw = input.yaw;
-        a.view.pitch = input.pitch;
+        a.view.pitch = if let Some(order) = a.sickness.as_ref().and_then(|s| s.look_order) {
+            (a.view.pitch + DT * crate::body_profile::look_speed("Player") * order)
+                .clamp(-1.553, 1.553)
+        } else {
+            input.pitch
+        };
         a.view.selected = input.selected;
         if input.toggle_flight && !self.config.survival {
             a.view.flying = !a.view.flying;
@@ -1506,7 +1511,7 @@ impl Core {
             speed_factor: a.level_factors(self.mode() as u8).speed,
             axes: input.axes,
             yaw: input.yaw,
-            pitch: input.pitch,
+            pitch: a.view.pitch,
             jump: input.jump || a.metabolism.as_ref().is_some_and(|s| s.auto_jump),
             flying: a.view.flying,
             horizontal_flight: true,
@@ -1586,23 +1591,6 @@ impl Core {
             return;
         }
         let held = self.held(a);
-        if a.input.use_item
-            && self.config.survival
-            && let Some(item) = held
-        {
-            let nutrition = self
-                .catalog
-                .blocks
-                .get(&((item & 1023) as u16))
-                .map_or(0., |b| b.nutrition);
-            if nutrition > 0.
-                && a.view.food < 0.99
-                && a.view.inventory.remove_slot(a.view.selected as usize, 1) == 1
-            {
-                a.view.food = (a.view.food + nutrition).min(1.);
-                return;
-            }
-        }
         let eye = Vec3::from_array(a.view.position);
         let dir =
             Quat::from_euler(bevy::math::EulerRot::YXZ, a.view.yaw, a.view.pitch, 0.) * Vec3::NEG_Z;

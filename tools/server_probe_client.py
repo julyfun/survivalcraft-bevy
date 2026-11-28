@@ -18,6 +18,8 @@ class Peer:
         self.material_sounds = []
         self.hit_values = []
         self.saved = False
+        self.saved_ticks = []
+        self.physiology_notices = []
         self.world_resets = []
         self.send({'Hello': dict(version=VERSION, name='Protocol probe', token=token)})
 
@@ -67,6 +69,9 @@ class Peer:
                 self.results[result['sequence']] = result['accepted']
             if 'Saved' in message:
                 self.saved = True
+                self.saved_ticks.append(message['Saved']['tick'])
+            if 'PhysiologyNotice' in message:
+                self.physiology_notices.append(message['PhysiologyNotice'])
 
     def command(self, intent):
         self.seq += 1

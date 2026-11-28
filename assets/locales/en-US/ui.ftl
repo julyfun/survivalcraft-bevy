@@ -29,6 +29,16 @@ ui-item-count = { $count ->
    *[other] { $count } items
     }
 ui-chest-title = Chest
+ui-body-food-title = Body/Food
+ui-food-too-sick = You feel too sick to eat this
+ui-food-full = You are full, no more food!
+ui-food-very-risky = It tastes horrible, no more!
+ui-food-risky = It tastes odd, no more
+ui-food-over-satiated = Eat something else, you will get sick!
+ui-food-repeated = You eat this too often
+ui-food-well-fed = You have eaten well
+ui-food-good = Good, but you want more
+ui-food-nausea = You feel nauseous
 ui-death-respawn = Tap to respawn
 ui-death-restart = Tap to restart adventure
 ui-death-cruel = Cannot respawn in "Cruel" game mode

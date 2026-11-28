@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 31;
+pub const VERSION: u32 = 32;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -146,6 +146,8 @@ pub struct PlayerView {
     pub vitals: crate::vitals::View,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metabolism: Option<crate::metabolism::View>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sickness: Option<crate::sickness::View>,
     pub mining: Option<([i32; 3], f32)>,
     #[serde(default)]
     pub poking: f32,
@@ -263,6 +265,7 @@ pub enum ServerMessage {
     OpenChest([i32; 3]),
     Effect(String),
     Notification(String),
+    PhysiologyNotice(crate::sickness::Notice),
     VitalNotice {
         text: String,
         blinking: bool,

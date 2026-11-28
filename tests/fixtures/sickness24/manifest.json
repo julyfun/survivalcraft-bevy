@@ -1,0 +1,19 @@
+{
+  "format": "SICKNESS24-MANIFEST/1",
+  "files": [
+    {
+      "file": "tests/fixtures/sickness24/reference.json",
+      "bytes": 5041928,
+      "sha256": "5e27b492d6b78ecf057ed6ef239844bc34cd6063b5b4debe789d6fff62627743",
+      "repeat": "target/sickness-reference-repeat/reference.json",
+      "independently_reexported_identical": true
+    },
+    {
+      "file": "tests/fixtures/sickness24/audio.json",
+      "bytes": 4483,
+      "sha256": "33ca71dc238a6a63eea1a292c78d194606104afddd81aab05da482eef992be5b",
+      "repeat": "target/feeding-audio-reference-repeat/reference.json",
+      "independently_reexported_identical": true
+    }
+  ]
+}

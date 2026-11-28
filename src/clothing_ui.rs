@@ -8,8 +8,6 @@ use bevy::{prelude::*, ui_widgets::Button};
 pub struct Panel;
 #[derive(Component)]
 pub struct Portrait;
-#[derive(Component)]
-pub struct Status;
 fn node(x: f32, y: f32, width: f32, height: f32) -> Node {
     Node {
         position_type: PositionType::Absolute,
@@ -21,14 +19,7 @@ fn node(x: f32, y: f32, width: f32, height: f32) -> Node {
     }
 }
 fn label(s: &str) -> impl Bundle {
-    (
-        Text::new(s),
-        TextFont {
-            font_size: FontSize::Px(24.),
-            ..default()
-        },
-        Pickable::IGNORE,
-    )
+    (crate::bitmap_ui::BitmapText::new(s, 24), Pickable::IGNORE)
 }
 pub fn setup(mut commands: Commands) {
     commands
@@ -61,8 +52,16 @@ pub fn setup(mut commands: Commands) {
                 },
             ))
             .with_children(|p| {
-                p.spawn((label("Body/Food"), node(108., 14., 170., 32.)));
-                p.spawn((label("Inventory"), node(286., 14., 200., 32.)));
+                p.spawn((
+                    label("Body/Food"),
+                    crate::i18n::Localized("ui-body-food-title"),
+                    node(108., 14., 170., 32.),
+                ));
+                p.spawn((
+                    label("Inventory"),
+                    crate::i18n::Localized("ui-inventory-title"),
+                    node(286., 14., 200., 32.),
+                ));
                 p.spawn((
                     Portrait,
                     ImageNode {
@@ -118,20 +117,6 @@ pub fn setup(mut commands: Commands) {
                     inventory_ui::cell(p, i, 72.);
                 }
             });
-            p.spawn((
-                Status,
-                Text::new(""),
-                TextFont {
-                    font_size: FontSize::Px(16.),
-                    ..default()
-                },
-                Node {
-                    position_type: PositionType::Absolute,
-                    bottom: Val::Px(94.),
-                    ..default()
-                },
-                Pickable::IGNORE,
-            ));
         });
 }
 pub fn update(
@@ -139,7 +124,6 @@ pub fn update(
     display: Res<clothing_view::Presentation>,
     mut panel: Single<&mut Visibility, With<Panel>>,
     mut portrait: Single<&mut ImageNode, With<Portrait>>,
-    mut status: Single<&mut Text, With<Status>>,
 ) {
     **panel = if game.page == Page::Craft && game.clothing_open {
         Visibility::Inherited
@@ -150,5 +134,4 @@ pub fn update(
         portrait.image = target.clone();
         portrait.color = Color::WHITE;
     }
-    status.0 = game.notice.clone();
 }

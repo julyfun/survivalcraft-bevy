@@ -1,4 +1,6 @@
 //! Executable headless acceptance. Real TCP sockets and local queues use the production runtime.
+#[path = "feeding_acceptance.rs"]
+mod feeding_scenarios;
 use crate::{
     authority::{Config, Core},
     catalog::{Block, Catalog, Recipe},
@@ -8,6 +10,7 @@ use crate::{
     terrain::{Terrain, key},
 };
 use bevy::math::{IVec2, IVec3, Vec3};
+pub use feeding_scenarios::verify as feeding;
 use std::{
     collections::HashMap,
     sync::{Arc, atomic::AtomicBool},
@@ -41,7 +44,6 @@ fn catalog() -> Catalog {
                 tool_level: 0,
                 ray_flags: 3,
                 placeable: id != 0,
-                nutrition: if id == 131 { 0.15 } else { 0. },
                 dig: 2,
                 resilience: DT * 0.5,
                 power: [1.; 3],
@@ -116,6 +118,7 @@ struct Peer {
     furnace: Option<FurnaceView>,
     chest: Option<ChestView>,
     vital_notices: Vec<String>,
+    physiology_notices: Vec<crate::sickness::Notice>,
 }
 impl Peer {
     fn new(mut io: ClientIo, name: &str, token: Option<String>) -> Result<Self, String> {
@@ -153,6 +156,7 @@ impl Peer {
             furnace: None,
             chest: None,
             vital_notices: Vec::new(),
+            physiology_notices: Vec::new(),
         })
     }
     fn receive(&mut self) -> Result<(), String> {
@@ -240,6 +244,7 @@ impl Peer {
                     .extend(events.into_iter().map(crate::blast::Effect::Debris)),
                 ServerMessage::Error(e) => self.errors.push(e),
                 ServerMessage::VitalNotice { text, .. } => self.vital_notices.push(text),
+                ServerMessage::PhysiologyNotice(reason) => self.physiology_notices.push(reason),
                 _ => {}
             }
         }
@@ -988,17 +993,17 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
     a.view.inventory.add(131, 1);
     assert!(a.view.inventory.equip(0, 131));
     a.view.food = 0.5;
-    c.command(
-        id,
-        5,
-        c.tick,
-        Intent::Input(Input {
-            active: true,
-            yaw: 0.,
-            use_item: true,
-            ..Default::default()
-        }),
-    )?;
+    c.command(id, 5, c.tick, Intent::CloseCrafting)?;
+    let actor = &c.players[&id];
+    let food_request = Intent::ClothingMove {
+        from: 0,
+        to: 49,
+        source: actor.view.inventory.slot(0),
+        target: actor.view.clothes.slot(1),
+        single: true,
+        split: false,
+    };
+    c.command(id, 6, c.tick, food_request)?;
     c.step();
     require(
         c.players[&id].view.food > 0.64
@@ -1007,7 +1012,7 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
     )?;
     c.command(
         id,
-        6,
+        7,
         c.tick,
         Intent::Input(Input {
             active: true,
@@ -1027,7 +1032,7 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
         "Forged remote target altered world",
     )?;
     Ok(
-        serde_json::json!({"occluded_workbench_rejected":true,"visible_3x3_workbench":true,"food_consumed_by_server":true,"forged_dig_target_rejected":true}),
+        serde_json::json!({"occluded_workbench_rejected":true,"visible_3x3_workbench":true,"food_consumed_by_server":true,"food_through_body_slot":true,"forged_dig_target_rejected":true}),
     )
 }
 pub fn movement() -> Result<serde_json::Value, String> {
@@ -8045,6 +8050,10 @@ pub fn modes() -> Result<serde_json::Value, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn authority_feeding_disease_local_and_tcp() {
+        super::feeding().unwrap();
+    }
     #[test]
     fn authority_world_drop_all_stores_local_and_tcp() {
         super::world_drops().unwrap();

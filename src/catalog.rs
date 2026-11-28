@@ -17,7 +17,6 @@ pub struct Block {
     pub tool_level: u32,
     pub ray_flags: u8,
     pub placeable: bool,
-    pub nutrition: f32,
     pub dig: usize,
     pub resilience: f32,
     pub power: [f32; 3],
@@ -144,7 +143,6 @@ impl Catalog {
                         },
                         |p| p.power,
                     ),
-                    nutrition: get("DefaultNutritionalValue").parse().unwrap_or(0.),
                 },
             );
         }
@@ -286,7 +284,7 @@ mod tests {
         let catalog = Catalog::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")).unwrap();
         assert_eq!(catalog.recipes.len(), 594);
         assert_eq!(catalog.blocks[&8].drop_id, 2);
-        assert_eq!(catalog.blocks[&131].nutrition, 0.15);
+        assert_eq!(crate::food::properties(131).unwrap().nutrition, 0.15);
         for (name, expected) in crate::body_parity::reference_profiles() {
             assert_eq!(
                 &catalog.bodies[name], expected,

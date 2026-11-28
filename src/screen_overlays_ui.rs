@@ -25,6 +25,10 @@ pub struct OverlayMaterial {
     red_inner: Vec4,
     #[uniform(4)]
     red_outer: Vec4,
+    #[uniform(5)]
+    green_inner: Vec4,
+    #[uniform(6)]
+    green_outer: Vec4,
     #[texture(1, filterable = false)]
     field: Handle<Image>,
     #[texture(2)]
@@ -83,6 +87,8 @@ pub fn setup(
         factors: Vec4::ZERO,
         red_inner: Vec4::ZERO,
         red_outer: Vec4::ZERO,
+        green_inner: Vec4::ZERO,
+        green_outer: Vec4::ZERO,
         field: images.add(field_image(1, 1, vec![2.])),
         ice: assets
             .load_builder()
@@ -130,7 +136,12 @@ pub fn update(
         game.life.as_ref().map_or(0., |s| s.red)
     };
     let show = audit.enabled || (game.started && matches!(game.page, Page::Home | Page::Craft));
-    **visibility = if show && (ice > 0. || black > 0.01 || red > 0.01) {
+    let green = if audit.enabled && !audit.natural {
+        0.
+    } else {
+        game.sickness.as_ref().map_or(0., |s| s.greenout)
+    };
+    **visibility = if show && (ice > 0. || black > 0.01 || red > 0.01 || green > 0.01) {
         Visibility::Visible
     } else {
         Visibility::Hidden
@@ -163,6 +174,14 @@ pub fn update(
         0.
     });
     material.red_outer = channel(if red > 0.01 { red } else { 0. });
+    let channel =
+        |f: f32| Vec4::from_array([166., 175., 103., 255.].map(|c| (c * f) as u8 as f32 / 255.));
+    material.green_inner = channel(if green > 0.01 { green } else { 0. });
+    material.green_outer = channel(if green > 0.01 {
+        (2. * green).clamp(0., 1.)
+    } else {
+        0.
+    });
 }
 struct Case {
     name: &'static str,

@@ -15,9 +15,19 @@ inventory/crafting/furnace TCP probes. Later phases below add chests, source
 hotbar capacity and root UI scaling; full inventory/HUD parity and translation remain open.
 [Evidence and boundaries](validation/inventory-i18n-2026-11-28.md).
 
-Current protocol is **31**. Single-player, hosting and dedicated TCP servers
+Current protocol is **32**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+Drag food onto the body in the C panel to eat. The authority now applies original
+nutrition, repeated-food satiation, risky-food refusal and bucket returns;
+held right-click no longer bypasses that processing. Disease duration, nausea,
+delayed injury, movement restrictions, forced look, voice sounds and statistics
+are server-owned. Save/load retains disease duration and resets original transient
+effects. Notices use language-independent reasons and client Fluent catalogs.
+Use `--verify-feeding`. Mobile input remains future work; the domain code has
+no UI, renderer or device dependency.
+[Feeding, sickness and acceptance limits](validation/feeding-2026-11-29.md).
 
 Inventory items can now be dragged into the world from bags, creative entries,
 crafting results, furnaces, chests and clothing. The server validates the observed

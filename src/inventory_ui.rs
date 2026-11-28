@@ -875,34 +875,11 @@ pub struct DragWidgets<'w, 's> {
     >,
     splits: SplitLabels<'w, 's>,
 }
-fn target_capacity(game: &Session, index: usize, value: u32) -> u32 {
-    if game.creative_inventory() {
-        return game
-            .creative_slot(index)
-            .map_or(0, |i| game.inventory.capacity(i, value));
-    }
-    if index < 26 {
-        game.inventory.capacity(index, value)
-    } else if game.clothing_open {
-        0
-    } else if game.bench.chest {
-        game.chest
-            .index(index)
-            .map_or(0, |i| game.chest.capacity(i, value))
-    } else if game.bench.furnace {
-        game.furnace
-            .index(index)
-            .map_or(0, |i| game.furnace.capacity(i, value))
-    } else {
-        game.crafting
-            .index(index)
-            .map_or(0, |i| game.crafting.capacity(i, value))
-    }
-}
 pub fn drag_feedback(
     view: View,
     locale: Res<crate::i18n::I18n>,
     window: Single<&Window, With<PrimaryWindow>>,
+    scale: Res<UiScale>,
     cells: Query<(
         &Cell,
         &ComputedNode,
@@ -959,8 +936,11 @@ pub fn drag_feedback(
             (window.height() - 1.).max(0.),
         ),
     );
-    node.left = Val::Px(cursor.x - 80.);
-    node.top = Val::Px(cursor.y - 80.);
+    // CursorMoved is in logical window pixels. Absolute Node coordinates use
+    // virtual root units, scaled by UiScale and DPI during layout.
+    let ui_cursor = cursor / scale.0;
+    node.left = Val::Px(ui_cursor.x - 80.);
+    node.top = Val::Px(ui_cursor.y - 80.);
     let count = if press.button == MouseButton::Right || gesture.split == Some(press.from) {
         1
     } else {
@@ -996,10 +976,10 @@ pub fn drag_feedback(
             && game.slot_exists(cell.0)
             && node.contains_point(**transform, cursor * window.scale_factor())
     });
-    if let Some((cell, node, transform, _)) = over
-        && target_capacity(&game, cell.0, press.source.value) > 0
-    {
-        let center = transform.translation / window.scale_factor();
+    // Original Draw uses process capacity >= 0. Every implemented inventory
+    // returns a nonnegative processing capacity, including full/invalid targets.
+    if let Some((_cell, node, transform, _)) = over {
+        let center = transform.translation / (window.scale_factor() * scale.0);
         widgets.target.1.left = Val::Px(center.x - 80.);
         widgets.target.1.top = Val::Px(center.y - 80.);
         *widgets.target.0 = Visibility::Inherited;
@@ -1010,7 +990,7 @@ pub fn drag_feedback(
     diagnostics.from = Some(press.from);
     diagnostics.count = count;
     diagnostics.over = over.map(|(cell, _, _, _)| cell.0);
-    diagnostics.origin = cursor - Vec2::splat(80.);
+    diagnostics.origin = ui_cursor - Vec2::splat(80.);
 }
 
 #[cfg(test)]
@@ -1062,6 +1042,7 @@ mod tests {
             clothes: Default::default(),
             vitals: Default::default(),
             metabolism: None,
+            sickness: None,
             life: None,
             clothing_open: false,
             crafting: Default::default(),

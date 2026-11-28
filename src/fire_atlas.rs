@@ -9,6 +9,9 @@ use bevy::{
     render::render_resource::TextureFormat,
 };
 use serde::{Deserialize, Serialize};
+// Layer 2 belongs to the wardrobe preview. Atlas sprites and its camera must
+// share their own layer or fire quads also cover the player's portrait.
+const ATLAS_LAYER: usize = 3;
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Particle {
     pub active: bool,
@@ -123,7 +126,7 @@ pub fn setup(
             MeshMaterial3d(material.clone()),
             Transform::default(),
             Visibility::Hidden,
-            RenderLayers::layer(2),
+            RenderLayers::layer(ATLAS_LAYER),
         ));
     }
     commands.spawn((
@@ -145,7 +148,7 @@ pub fn setup(
         Tonemapping::None,
         DebandDither::Disabled,
         Msaa::Off,
-        RenderLayers::layer(2),
+        RenderLayers::layer(ATLAS_LAYER),
     ));
     commands.insert_resource(atlas);
     target

@@ -185,3 +185,29 @@ pub fn load(xml: &str) -> Result<BTreeMap<String, BodyProfile>, String> {
     }
     Ok(profiles)
 }
+pub fn look_speed(name: &str) -> f32 {
+    static VALUES: std::sync::OnceLock<BTreeMap<String, f32>> = std::sync::OnceLock::new();
+    let values = VALUES.get_or_init(|| {
+        let doc = Document::parse(include_str!("../assets/imported/Database.xml"))
+            .expect("original entity database");
+        let by = doc
+            .descendants()
+            .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
+            .collect();
+        doc.descendants()
+            .filter(|n| n.has_tag_name("EntityTemplate"))
+            .filter_map(|n| {
+                let values =
+                    component(n, "Locomotion", &by, 0).expect("original locomotion inheritance");
+                Some((
+                    n.attribute("Name")?.to_owned(),
+                    values
+                        .get("LookSpeed")?
+                        .parse()
+                        .expect("original look speed"),
+                ))
+            })
+            .collect()
+    });
+    *values.get(name).expect("entity locomotion look speed")
+}

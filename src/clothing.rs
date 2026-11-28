@@ -65,7 +65,6 @@ pub struct Garment {
 #[derive(Deserialize)]
 struct Metadata {
     metadata: Vec<Garment>,
-    nutrition: Vec<f32>,
     starter: [Vec<u32>; 4],
 }
 fn metadata() -> &'static Metadata {
@@ -89,7 +88,7 @@ pub fn garment(value: u32) -> Option<&'static Garment> {
         .filter(|g| g.index == index)
 }
 pub fn nutrition(value: u32) -> f32 {
-    metadata().nutrition[(value & 1023) as usize]
+    crate::food::properties(value).map_or(0., |p| p.nutrition)
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {

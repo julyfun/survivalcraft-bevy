@@ -47,6 +47,7 @@ impl Core {
                 immersion_factor: immersion,
                 standing,
                 digging: a.view.mining.is_some(),
+                sick: a.sickness.as_ref().is_some_and(|s| s.sick()),
                 ..Default::default()
             };
             let state = a.metabolism.get_or_insert_with(|| {
