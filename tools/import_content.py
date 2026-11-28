@@ -114,6 +114,9 @@ def unpack(source, output):
         records.append(dict(name=name, type=kind, file=name + ext, bytes=length,
                             sha256=hashlib.sha256(raw).hexdigest()))
     for entry in records:
+        if entry["type"] == "Engine.Media.BitmapFont":
+            from import_font import export
+            export(output / entry["file"])
         if entry["type"] != "Engine.Graphics.Model":
             continue
         model = output / entry["file"]

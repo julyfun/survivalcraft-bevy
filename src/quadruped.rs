@@ -37,6 +37,8 @@ pub struct View {
     pub head: [f32; 2],
     pub neck: [f32; 2],
     pub death: f32,
+    #[serde(default)]
+    pub death_side: f32,
     pub injury: f32,
     pub opacity: f32,
 }
@@ -254,7 +256,11 @@ impl State {
 impl View {
     pub fn delta(&self, name: &str, height: f32) -> Mat4 {
         match name {
-            "Body" if self.death > 0. => crate::corpse_pose::body_delta(height, self.death, -1.),
+            "Body" if self.death > 0. => crate::corpse_pose::body_delta(
+                height,
+                self.death,
+                if self.death_side > 0. { 1. } else { -1. },
+            ),
             "Body" => Mat4::from_translation(Vec3::Y * self.bob),
             "Head" => Mat4::from_rotation_z(-self.head[0]) * Mat4::from_rotation_x(self.head[1]),
             "Neck" => Mat4::from_rotation_z(-self.neck[0]) * Mat4::from_rotation_x(self.neck[1]),

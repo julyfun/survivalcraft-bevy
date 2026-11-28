@@ -31,6 +31,8 @@ pub struct Config {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Actor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combat: Option<crate::combat::Miner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub life: Option<crate::health::State>,
     pub view: PlayerView,
     pub token: String,
@@ -43,7 +45,7 @@ pub struct Actor {
     #[serde(skip)]
     pub last_input: u64,
     #[serde(skip)]
-    miner: crate::miner::State,
+    pub(crate) miner: crate::miner::State,
     #[serde(default)]
     step_distance: f32, // Retained legacy save field; original phase below replaces it.
     #[serde(skip)]
@@ -110,6 +112,8 @@ impl Actor {
 }
 #[derive(Serialize, Deserialize)]
 struct Stored {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    combat: Option<crate::combat::Shared>,
     version: u32,
     #[serde(default)]
     physics_version: u32,
@@ -153,6 +157,7 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub combat: Option<crate::combat::Shared>,
     pub lightning: crate::lightning::State,
     pub weather: crate::weather::State,
     pub calendar: crate::calendar::State,
@@ -210,6 +215,7 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            combat: None,
             lightning: crate::lightning::State::new(config.seed ^ 0x4c4954),
             calendar: crate::calendar::State::default(),
             weather: crate::weather::State::new(config.seed),
@@ -252,6 +258,7 @@ impl Core {
                 return Err("Server save settings/version mismatch".into());
             }
             core.spawn = saved.spawn;
+            core.combat = saved.combat;
             if saved.physics_version == 0 {
                 core.spawn[1] += EYE - 1.62;
             }
@@ -510,6 +517,7 @@ impl Core {
             crate::clothing::State::new(id as u32)
         };
         Ok(Actor {
+            combat: None,
             life: None,
             view: PlayerView {
                 id,
@@ -832,6 +840,11 @@ impl Core {
                 }
                 input.yaw = input.yaw.rem_euclid(std::f32::consts::TAU);
                 input.pitch = input.pitch.clamp(-1.553, 1.553);
+                if !input.dig
+                    && let Some(combat) = a.combat.as_mut()
+                {
+                    combat.dig_blocked = false;
+                }
                 // Keep rising edges if multiple inputs arrive before the same simulation tick.
                 input.jump |= a.input.jump;
                 input.use_item |= a.input.use_item;
@@ -1404,6 +1417,11 @@ impl Core {
             .update(id, Vec3::from_array(a.body.as_ref().unwrap().position));
     }
     fn interact(&mut self, a: &mut Actor) {
+        if !a.input.dig
+            && let Some(combat) = a.combat.as_mut()
+        {
+            combat.dig_blocked = false;
+        }
         if a.view.health <= 0. {
             a.view.mining = None;
             return;
@@ -1435,6 +1453,33 @@ impl Core {
             Quat::from_euler(bevy::math::EulerRot::YXZ, a.view.yaw, a.view.pitch, 0.) * Vec3::NEG_Z;
         let reach = crate::raycast::reach(self.config.survival);
         let nearest = self.nearest_body(a.view.id, eye, dir, reach);
+        if a.input.dig {
+            let (_, actor_hit) = crate::raycast::select(
+                self.world_cast(eye, dir, crate::raycast::Mode::Interaction, reach),
+                nearest,
+            );
+            if actor_hit
+                && let Some((target, distance)) = self.nearest_body_hit(a.view.id, eye, dir, reach)
+            {
+                a.combat
+                    .get_or_insert_with(|| {
+                        crate::combat::Miner::new(self.config.seed ^ a.view.id as u32 ^ 0x4d454c45)
+                    })
+                    .dig_blocked = true;
+                a.miner.cell = None;
+                let normalized = crate::navigation::normalize(dir);
+                let segment = crate::navigation::normalize((eye + normalized * 15.) - eye);
+                let point = eye + distance * segment;
+                if crate::material_audio::distance(point, eye) <= 2. {
+                    self.player_melee(a, target, point, dir);
+                }
+                return;
+            }
+            if a.combat.as_ref().is_some_and(|c| c.dig_blocked) {
+                a.miner.cell = None;
+                return;
+            }
+        }
         if !a.input.dig
             && a.input.use_item
             && let Some(item) = held
@@ -1963,6 +2008,7 @@ impl Core {
             .collect();
         edits.sort_unstable();
         let data = Stored {
+            combat: self.combat.clone(),
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),

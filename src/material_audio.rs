@@ -213,9 +213,20 @@ impl State {
             return None;
         }
         let name = paths[self.clips.range(0, paths.len() as i32 - 1) as usize].clone();
+        Some(self.fixed(name, volume, pitch, position, minimum, clock))
+    }
+    pub(crate) fn fixed(
+        &mut self,
+        name: String,
+        volume: f32,
+        pitch: f32,
+        position: Vec3,
+        minimum: f32,
+        clock: f64,
+    ) -> Sound {
         let id = self.next;
         self.next += 1;
-        Some(Sound {
+        Sound {
             id,
             name,
             volume,
@@ -224,7 +235,7 @@ impl State {
             at: clock,
             position: position.to_array(),
             minimum,
-        })
+        }
     }
 }
 pub fn verify() -> Result<serde_json::Value, String> {

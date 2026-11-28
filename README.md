@@ -4,9 +4,17 @@ A playable, partial desktop port of the Windows Store game **Survivalcraft 2.4.4
 
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
-Current protocol is **25**. Single-player, hosting and dedicated TCP servers
+Current protocol is **26**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+Ordinary melee now uses server-selected body targets, two-metre reach, terrain
+occlusion, original hit chance/cooldown, armor, impulse, tool wear and kill XP.
+Source hit-value particles use the decoded original font. Three real server
+processes with two TCP clients verify injury/death saves, corpse rewards,
+PVP, restart and respawn; native captures include actual audio sinks.
+Animal chase/flee reactions and autonomous attacks remain open.
+[Evidence and limits](validation/combat-2026-11-28.md).
 
 Animals now choose original random-walk destinations, switch their walk/look
 behavior pair, turn their heads and emit authoritative idle/rare calls. The old

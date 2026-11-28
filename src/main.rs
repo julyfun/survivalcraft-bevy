@@ -34,6 +34,10 @@ mod clothing_parity;
 mod clothing_server;
 mod clothing_ui;
 mod clothing_view;
+mod combat;
+mod combat_parity;
+mod combat_server;
+mod combat_ui;
 mod corpse_pose;
 mod craft;
 mod crafting_parity;
@@ -74,6 +78,9 @@ mod health_presentation_parity;
 mod health_server;
 mod health_ui;
 mod health_view;
+mod hit_value_view;
+mod hit_values;
+mod hit_values_parity;
 mod intro;
 mod inventory;
 mod inventory_parity;
@@ -309,6 +316,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_ladders = false;
     let mut levels_course = false;
     let mut capture_levels = false;
+    let mut combat_course = false;
+    let mut capture_combat = false;
     let mut behavior_course = false;
     let mut capture_behaviors = false;
     let mut navigation_course = false;
@@ -508,6 +517,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
+            "--verify-combat" => {
+                let mut report = combat_parity::verify()?;
+                report["hit_values"] = hit_values_parity::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([])
+                    || report["hit_values"]["differences"] != serde_json::json!([])
+                {
+                    return Err("Original melee differences".into());
+                }
+                return Ok(());
+            }
             "--verify-behaviors" => {
                 let report = creature_behavior_parity::verify()?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -515,6 +535,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Original basic behavior differences".into());
                 }
                 return Ok(());
+            }
+            "--combat-course" | "--capture-combat" => {
+                movement_course = true;
+                combat_course = true;
+                if arg == "--capture-combat" {
+                    capture_combat = true;
+                    play = true;
+                }
             }
             "--behavior-course" | "--capture-behaviors" => {
                 movement_course = true;
@@ -1396,6 +1424,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             quadruped_course,
             navigation_course,
             behavior_course,
+            combat_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1429,6 +1458,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if combat_course {
+        String::from("combat-course-42")
     } else if behavior_course {
         String::from("behavior-course-42")
     } else if navigation_course {
@@ -1530,7 +1561,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if behavior_course {
+            if combat_course {
+                if !core.config.save.exists() {
+                    combat_ui::prepare_course(&mut core)?;
+                }
+            } else if behavior_course {
                 if !core.config.save.exists() {
                     behavior_ui::prepare_course(&mut core)?;
                 }
@@ -1770,9 +1805,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
         .insert_resource(behavior_ui::CaptureInput(
-            capture_behaviors || capture_navigation,
+            capture_combat || capture_behaviors || capture_navigation,
         ))
         .insert_resource(behavior_ui::Audit::new(capture_behaviors))
+        .init_resource::<hit_value_view::Presentation>()
+        .insert_resource(combat_ui::Audit::new(capture_combat))
         .insert_resource(navigation_ui::Audit::new(capture_navigation))
         .insert_resource(quadruped_ui::Audit::new(capture_quadruped))
         .insert_resource(death_ui::Audit::new(capture_death))
@@ -1846,6 +1883,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(sky_ui::Audit::new(capture_sky, capture_sky_world))
         .insert_resource(stars_ui::Audit::new(capture_stars, capture_stars_world))
         .add_plugins(MaterialPlugin::<clothing_view::ClothingMaterial>::default())
+        .add_plugins(MaterialPlugin::<hit_value_view::FontMaterial>::default())
         .add_plugins(MaterialPlugin::<weather_splash_view::SplashMaterial>::default())
         .add_plugins(UiMaterialPlugin::<screen_overlays_ui::OverlayMaterial>::default())
         .add_plugins(UiMaterialPlugin::<water_view_ui::SplashMaterial>::default())
@@ -1915,6 +1953,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     quadruped_ui::audit,
                     navigation_ui::audit,
                     behavior_ui::audit,
+                    combat_ui::audit,
                 )
                     .chain(),
                 client::send_input,
@@ -1924,6 +1963,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     first_person::update,
                     miner_ui::observe_gate,
                     material_audio_view::update,
+                    hit_value_view::update,
                     metabolism_view::update,
                 )
                     .chain(),

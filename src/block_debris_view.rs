@@ -71,6 +71,9 @@ pub fn vertices(pool: &Pool, direction: Vec3) -> Vec<crate::sky_parity::Vertex> 
 }
 fn mesh(pool: &Pool, direction: Vec3) -> Mesh {
     let v = vertices(pool, direction);
+    vertices_mesh(&v, direction)
+}
+pub(crate) fn vertices_mesh(v: &[crate::sky_parity::Vertex], direction: Vec3) -> Mesh {
     let indices: Vec<u32> = (0..v.len() as u32 / 4)
         .flat_map(|i| [4 * i, 4 * i + 1, 4 * i + 2, 4 * i + 2, 4 * i + 3, 4 * i])
         .collect();

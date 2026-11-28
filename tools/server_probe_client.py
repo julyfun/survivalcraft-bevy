@@ -16,6 +16,7 @@ class Peer:
         self.snapshots = []
         self.effects = []
         self.material_sounds = []
+        self.hit_values = []
         self.saved = False
         self.send({'Hello': dict(version=VERSION, name='Protocol probe', token=token)})
 
@@ -52,6 +53,8 @@ class Peer:
                 self.effects.append(message['BlastEffect'])
             if 'MaterialSound' in message:
                 self.material_sounds.append(message['MaterialSound'])
+            if 'HitValue' in message:
+                self.hit_values.append(message['HitValue'])
             if 'Chunk' in message:
                 chunk = message['Chunk']
                 self.chunks[tuple(chunk['key'])] = chunk

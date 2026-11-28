@@ -309,15 +309,12 @@ pub fn body_distance(
     max: Vec3,
     reach: f32,
 ) -> Option<f32> {
-    let direction = direction.normalize();
+    let direction = crate::navigation::normalize(direction);
     let displacement = (start + direction * 15.) - start;
-    let dir = displacement.normalize();
+    let dir = crate::navigation::normalize(displacement);
     let distance = ray_box(start, dir, min - Vec3::splat(0.35), max + Vec3::splat(0.35))?;
     if (start + distance * direction - start).length_squared() <= reach * reach
-        && ((min + max) * 0.5 - start)
-            .normalize_or_zero()
-            .dot(direction)
-            > 0.7
+        && crate::navigation::normalize((min + max) * 0.5 - start).dot(direction) > 0.7
     {
         Some(distance)
     } else {
