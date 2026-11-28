@@ -18,6 +18,7 @@ pub struct State {
     pub gravity: bool,
     pub ground_drag: bool,
     pub water_drag: bool,
+    pub smooth_rise: bool,
     pub stopped: f32,
     pub footfalls: Vec<Footfall>,
 }
@@ -31,6 +32,7 @@ impl Default for State {
             gravity: true,
             ground_drag: true,
             water_drag: true,
+            smooth_rise: true,
             stopped: 0.,
             footfalls: Vec::new(),
         }

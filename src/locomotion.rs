@@ -434,15 +434,19 @@ impl Body {
             while remaining > 0. {
                 let sub_dt = remaining.min(max_dt);
                 let mut movement = velocity * sub_dt;
-                let rising = handle_smooth_rise(
-                    world,
-                    pos,
-                    &mut velocity,
-                    &mut movement,
-                    sub_dt,
-                    size,
-                    self.profile.rise,
-                );
+                let rising = if self.motion.smooth_rise {
+                    handle_smooth_rise(
+                        world,
+                        pos,
+                        &mut velocity,
+                        &mut movement,
+                        sub_dt,
+                        size,
+                        self.profile.rise,
+                    )
+                } else {
+                    None
+                };
                 if let Some(value) = rising {
                     self.standing = Some(value);
                 }

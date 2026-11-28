@@ -244,6 +244,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     }
     core.tables.clear();
     core.creatures.push(crate::authority::Creature {
+        navigation: None,
         model_state: None,
         loot: None,
         life: None,

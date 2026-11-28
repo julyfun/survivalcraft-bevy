@@ -1,0 +1,9 @@
+{
+  "sha256": "6804f418edce811be554c6fe05e56f706928fffcb04f75e53ddfca06f6f542b4",
+  "registered_blocks": 258,
+  "avoid_calls": 67633152,
+  "profiles": 77,
+  "traces": 14,
+  "frames": 1404.0,
+  "safety": 176
+}

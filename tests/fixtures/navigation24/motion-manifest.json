@@ -1,0 +1,7 @@
+{
+  "sha256": "2c40293ea99eb37d8864dd86cf3399e772cecc853252e20a569deb84d7e2f017",
+  "traces": 12,
+  "motion_frames": 1440.0,
+  "coupled": 5,
+  "coupled_frames": 1500.0
+}

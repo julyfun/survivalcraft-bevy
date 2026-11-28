@@ -1509,6 +1509,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
         ..Default::default()
     });
     h.runtime.core.creatures.push(crate::authority::Creature {
+        navigation: None,
         model_state: None,
         loot: None,
         life: None,
@@ -3548,6 +3549,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             a.view.inventory.add_slot(0, 108, 2);
         }
         h.runtime.core.creatures.push(crate::authority::Creature {
+            navigation: None,
             model_state: None,
             loot: None,
             life: None,
@@ -3923,6 +3925,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             a.view.inventory = Inventory::default();
         }
         h.runtime.core.creatures.push(crate::authority::Creature {
+            navigation: None,
             model_state: None,
             loot: None,
             life: None,

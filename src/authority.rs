@@ -64,6 +64,8 @@ pub struct Actor {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Creature {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<crate::creature_navigation::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_state: Option<crate::quadruped::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loot: Option<crate::loot::State>,
@@ -311,7 +313,8 @@ impl Core {
                     a.view.pose = Some(model.view.clone());
                     a.view.phase = 0.;
                 }
-                if a.life.as_ref().is_some_and(|s| !s.valid())
+                if a.navigation.as_ref().is_some_and(|s| !s.valid())
+                    || a.life.as_ref().is_some_and(|s| !s.valid())
                     || !a.view.health.is_finite()
                     || !(0. ..=1.).contains(&a.view.health)
                     || !creature_ids.insert(a.view.id)
@@ -2019,6 +2022,7 @@ impl Core {
                 continue;
             }
             self.creatures.push(Creature {
+                navigation: None,
                 model_state: None,
                 loot: None,
                 life: None,
@@ -2038,10 +2042,11 @@ impl Core {
         }
     }
     fn prepare_creatures(&mut self) -> Vec<Control> {
+        use crate::navigation::{BodyInfo, Context, JumpContext, Orders, Target};
         self.creatures.sort_by_key(|a| a.view.id);
-        let mut controls = Vec::new();
+        // All bodies exist before Pilot queries. Locomotion changes velocities,
+        // not positions; real Body integration still follows for every entity.
         for a in &mut self.creatures {
-            let home = Vec2::from_array(a.home);
             let mut body = a.body.take().unwrap_or_else(|| Body {
                 position: a.view.position,
                 ..Default::default()
@@ -2052,67 +2057,153 @@ impl Core {
                 .get(&a.view.model)
                 .copied()
                 .unwrap_or(body.profile);
-            let pos = Vec3::from_array(body.position);
-            let center = key(pos.floor().as_ivec3());
-            for dx in -1..=1 {
-                for dz in -1..=1 {
-                    self.world.ensure(center + IVec2::new(dx, dz));
+            let center = key(Vec3::from_array(body.position).floor().as_ivec3());
+            for x in -1..=1 {
+                for z in -1..=1 {
+                    self.world.ensure(center + IVec2::new(x, z));
                 }
             }
-            let beat = self.elapsed as f32 * 0.31 + home.x;
-            let mut speed = if beat.sin() > -0.3 { 0.9 } else { 0. };
-            let delta = home + Vec2::new(beat.cos() * 3., (beat * 0.68).sin() * 3.) - pos.xz();
-            if delta.length() > 0.15 && speed > 0. {
-                let d = delta.normalize();
-                let next = pos.xz() + d * speed * DT;
-                // The existing grazing controller must inspect current cells,
-                // including edits/imports; generated height is not support.
-                let feet = pos.y.floor() as i32;
-                let below = (feet - 2..=feet).rev().find(|&y| {
-                    solid(self.world.get(IVec3::new(
-                        next.x.floor() as i32,
-                        y,
-                        next.y.floor() as i32,
-                    )))
-                });
-                if below.is_some_and(|y| ((y + 1) as f32 - pos.y).abs() < 1.1) {
-                    let target = Quat::from_rotation_y((-d.x).atan2(-d.y));
-                    a.view.yaw = Quat::from_rotation_y(a.view.yaw)
-                        .slerp(target, DT * 2.)
-                        .to_euler(bevy::math::EulerRot::YXZ)
-                        .0;
-                } else {
-                    speed = 0.;
-                }
-            } else {
-                speed = 0.;
+            self.body_space
+                .update(BodyId::Creature(a.view.id), Vec3::from_array(body.position));
+            a.body = Some(body);
+        }
+        for &id in &self.connected {
+            if let Some(b) = self.players[&id].body.as_ref() {
+                self.body_space
+                    .update(BodyId::Player(id), Vec3::from_array(b.position));
             }
-            // Existing simple grazing intent now drives the real body, never a direct pose write.
+        }
+        let bodies: Vec<_> = self
+            .body_space
+            .all_ids()
+            .into_iter()
+            .filter_map(|id| {
+                if let BodyId::Player(player) = id
+                    && !self.connected.contains(&player)
+                {
+                    return None;
+                }
+                self.body(id).map(|b| BodyInfo {
+                    id,
+                    position: Vec3::from_array(b.position),
+                    width: b.profile.size[0],
+                })
+            })
+            .collect();
+        let mut controls = Vec::new();
+        let mut sounds = Vec::new();
+        for a in &mut self.creatures {
+            let body = a.body.as_mut().unwrap();
+            let position = Vec3::from_array(body.position);
             let control = Control {
-                axes: [
-                    0.,
-                    0.,
-                    if body.profile.walk > 0. {
-                        -speed / body.profile.walk
-                    } else {
-                        0.
-                    },
-                ],
                 yaw: a.view.yaw,
-                walk_order: speed > 0.,
+                walk_order: false,
                 fluid_phase: (a.view.id % 1000) as f64,
                 game_time: self.calendar.game_time,
                 ..Default::default()
             };
-            if a.view.health > 0. {
+            if let Some(profile) = crate::navigation::data().profiles.get(&a.view.model) {
+                let seed = self.config.seed ^ a.view.id as u32;
+                let state = a.navigation.get_or_insert_with(|| {
+                    crate::creature_navigation::State::new(
+                        seed ^ 0x50494c54,
+                        seed ^ 0x4c4f434f,
+                        a.view.yaw,
+                    )
+                });
+                state.initialize(profile);
+                body.profile.walk = state.motion.speeds[0];
+                // This is still the previous grazing target generator. Pilot,
+                // AutoJump and locomotion replace its direct yaw/velocity drive;
+                // original behavior selection/path search is a separate stage.
+                let beat = self.elapsed as f32 * 0.31 + a.home[0];
+                let goal =
+                    Vec2::from_array(a.home) + Vec2::new(beat.cos() * 3., (beat * 0.68).sin() * 3.);
+                if a.view.health > 0. && beat.sin() > -0.3 && (goal - position.xz()).length() > 0.15
+                {
+                    state.pilot.set(
+                        Target {
+                            point: Some(Vec3::new(goal.x, position.y, goal.y)),
+                            speed: if profile.walk_speed > 0. {
+                                0.9 / profile.walk_speed
+                            } else {
+                                0.
+                            },
+                            range: 0.15,
+                            ignore_height: true,
+                            ..Default::default()
+                        },
+                        position,
+                    );
+                } else {
+                    state.pilot.stop(position);
+                }
+                let context = Context {
+                    time: self.calendar.game_time,
+                    me: BodyInfo {
+                        id: BodyId::Creature(a.view.id),
+                        position,
+                        width: body.profile.size[0],
+                    },
+                    forward: state.motion.rotation.forward(),
+                    collision: Vec3::from_array(body.motion.collision),
+                    standing: body.standing.is_some(),
+                    immersion: body.immersion_factor,
+                    walk: state.motion.speeds[0],
+                    fly: state.motion.speeds[1],
+                    swim: state.motion.speeds[2],
+                    air_walk: profile.in_air_walk_factor,
+                    bodies: &bodies,
+                };
+                let mut orders = state.pilot.update(
+                    &mut state.pilot_random,
+                    &context,
+                    &self.world,
+                    &mut body.motion.smooth_rise,
+                    &Orders::default(),
+                );
+                orders.jump = state.auto.update(
+                    &self.world,
+                    &JumpContext {
+                        time: self.calendar.game_time,
+                        position,
+                        right: state.motion.rotation.right(),
+                        forward: state.motion.rotation.forward(),
+                        collision: Vec3::from_array(body.motion.collision),
+                        last_walk: state.motion.last_walk,
+                        crouch: body.crouch,
+                        enabled: profile.auto_jump,
+                        strength: profile.jump_strength,
+                        jump: orders.jump,
+                    },
+                );
+                state.motion.update(
+                    body,
+                    &self.world,
+                    &crate::creature_motion::Drive {
+                        profile,
+                        orders: &orders,
+                        dt: DT,
+                        health: a.view.health,
+                        embedded: false,
+                    },
+                );
+                state.rotation = state.motion.rotation;
+                a.view.yaw = state.rotation.angle();
+            } else if a.view.health > 0. {
                 body.drive(&self.world, &control, DT);
             } else {
                 body.motion.gravity = true;
                 body.motion.ground_drag = true;
                 body.motion.water_drag = true;
             }
-            a.body = Some(body);
+            for footfall in std::mem::take(&mut body.motion.footfalls) {
+                sounds.push((a.view.id, footfall.loudness));
+            }
             controls.push(control);
+        }
+        for (id, loudness) in sounds {
+            self.creature_footfall(id, loudness);
         }
         controls
     }
@@ -2177,6 +2268,19 @@ impl Core {
         }
     }
     fn apply_body_result(&mut self, id: BodyId, result: &crate::locomotion::Outcome) {
+        for &other in &result.contacts {
+            for actor in [id, other] {
+                if let BodyId::Creature(creature) = actor
+                    && let Some(state) = self
+                        .creatures
+                        .iter_mut()
+                        .find(|a| a.view.id == creature)
+                        .and_then(|a| a.navigation.as_mut())
+                {
+                    state.auto.collided = true;
+                }
+            }
+        }
         self.body_contacts
             .extend(result.contacts.iter().map(|other| (id, *other)));
         for &position in &result.positions {

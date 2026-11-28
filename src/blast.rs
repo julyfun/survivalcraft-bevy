@@ -821,6 +821,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.edit(IVec3::new(4, 65, 1), 105);
     core.creatures.clear();
     core.creatures.push(crate::authority::Creature {
+        navigation: None,
         model_state: None,
         loot: None,
         life: None,

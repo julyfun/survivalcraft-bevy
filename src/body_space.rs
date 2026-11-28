@@ -58,6 +58,12 @@ impl BodySpace {
         }
         self.areas.retain(|a| !a.members.is_empty());
     }
+    pub fn all_ids(&self) -> Vec<BodyId> {
+        self.areas
+            .iter()
+            .flat_map(|a| a.members.iter().copied())
+            .collect()
+    }
     pub fn nearby(&self, position: Vec3) -> Vec<BodyId> {
         let lo = IVec2::from_array(key(position - Vec3::splat(4.)));
         let hi = IVec2::from_array(key(position + Vec3::splat(4.)));
