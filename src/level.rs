@@ -1,7 +1,7 @@
 //! ComponentLevel factor arithmetic, in original single-precision evaluation order.
-//! Vital-stat and disease inputs belong to the server. The current actor model is
-//! healthy Male1 with stamina 1; other branches are reference-tested kernels until
-//! their respective authoritative state machines are integrated.
+//! Vital-stat and disease inputs belong to the server. Runtime stamina comes from
+//! authoritative physiology; female/disease branches remain reference kernels
+//! until their respective state machines are integrated.
 #[derive(Clone, Copy, Debug)]
 pub struct Inputs {
     pub female: bool,

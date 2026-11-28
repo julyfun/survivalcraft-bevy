@@ -4,17 +4,25 @@ A playable, partial desktop port of the Windows Store game **Survivalcraft 2.4.4
 
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
-Current protocol is **21**. Single-player, hosting and dedicated TCP servers
+Current protocol is **22**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+Food and stamina now run on the authority, feeding fatigue into movement, jumps
+and digging, with original recovery, periodic starvation, water exhaustion,
+temporary density and the owning player's panting loop. 15,250 original update
+frames and 3,841 coupled body frames pass; 118 tests, strict Clippy and 41 authority
+groups pass. Real tired-state server restart, dual TCP and native fatigue/recovery
+routes pass. Client intents and the normal HUD remain unchanged; protocol 22
+only adds a read-only view. [Evidence, clock/RNG adaptations and limits](validation/metabolism-2026-11-28.md).
 
 Server-owned level/clothing factors now drive walking, pitched water movement,
 ordinary jump height and digging strength. Ladders keep their original base jump
 speed. 78,984 original factor comparisons, 60 dig-time calls and 3,600 movement
 frames pass; 115 tests, strict Clippy and 40 authority groups pass. Real dual TCP
 and native routes cover taking shoes off/on, jump height, a one-metre wall and
-server restart. Full stamina/disease progression and hunger/health integration
-remain unfinished. [Evidence and scope](validation/level-2026-11-28.md).
+server restart. Full disease, sleep, Eat and health systems remain unfinished.
+[Evidence and scope](validation/level-2026-11-28.md).
 
 Wood/iron ladders now use original thin meshes/collision, side placement,
 support removal, attachment/cooldowns, climb/down/jump and authoritative sounds.

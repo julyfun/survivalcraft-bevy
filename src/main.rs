@@ -88,6 +88,12 @@ mod material_audio_server;
 mod material_audio_ui;
 mod material_audio_view;
 mod messages_ui;
+mod metabolism;
+mod metabolism_body;
+mod metabolism_parity;
+mod metabolism_server;
+mod metabolism_ui;
+mod metabolism_view;
 mod meters;
 mod meters_parity;
 mod meters_server;
@@ -183,6 +189,7 @@ struct Session {
     personal_crafting: crafting_table::Table,
     clothes: clothing::View,
     vitals: vitals::View,
+    metabolism: Option<metabolism::View>,
     clothing_open: bool,
     crafting: crafting_table::Table,
     furnace: furnace::Furnace,
@@ -276,6 +283,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_ladders = false;
     let mut levels_course = false;
     let mut capture_levels = false;
+    let mut metabolism_course = false;
+    let mut capture_metabolism = false;
     let mut footsteps_course = false;
     let mut capture_footsteps = false;
     let mut material_audio_course = false;
@@ -410,6 +419,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Original level factor mismatch".into());
                 }
                 return Ok(());
+            }
+            "--verify-metabolism" => {
+                let mut report = metabolism_parity::verify()?;
+                report["body"] = metabolism_body::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([])
+                    || report["body"]["differences"] != serde_json::json!([])
+                {
+                    return Err("Original food/stamina mismatch".into());
+                }
+                return Ok(());
+            }
+            "--metabolism-course" | "--capture-metabolism" => {
+                movement_course = true;
+                metabolism_course = true;
+                if arg == "--capture-metabolism" {
+                    capture_metabolism = true;
+                    play = true;
+                }
             }
             "--levels-course" | "--capture-levels" => {
                 movement_course = true;
@@ -1237,6 +1265,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             footsteps_course,
             ladders_course,
             levels_course,
+            metabolism_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1270,6 +1299,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if metabolism_course {
+        String::from("metabolism-course-42")
     } else if levels_course {
         String::from("levels-course-42")
     } else if ladders_course {
@@ -1359,7 +1390,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if levels_course {
+            if metabolism_course || levels_course {
                 if !core.config.save.exists() {
                     level_ui::prepare_course(&mut core)?;
                 }
@@ -1502,6 +1533,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         personal_crafting: welcome.you.personal_crafting.clone(),
         clothes: welcome.you.clothes.clone(),
         vitals: welcome.you.vitals.clone(),
+        metabolism: welcome.you.metabolism.clone(),
         clothing_open: false,
         crafting: welcome.you.personal_crafting.clone(),
         furnace: Default::default(),
@@ -1566,12 +1598,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init_resource::<burnt_view::Presentation>()
         .init_resource::<block_debris_view::Presentation>()
         .init_resource::<material_audio_view::Presentation>()
+        .init_resource::<metabolism_view::Presentation>()
         .insert_resource(block_debris_ui::Audit::new(capture_block_debris_world))
         .insert_resource(miner_ui::Audit::new(capture_miner_world))
         .insert_resource(material_audio_ui::Audit::new(capture_material_audio))
         .insert_resource(footsteps_ui::Audit::new(capture_footsteps))
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
+        .insert_resource(metabolism_ui::Audit::new(capture_metabolism))
         .init_resource::<on_fire_view::Presentation>()
         .init_resource::<campfire_view::Presentation>()
         .init_resource::<thermometer_view::Presentation>()
@@ -1702,6 +1736,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     footsteps_ui::audit,
                     ladder_ui::audit,
                     level_ui::audit,
+                    metabolism_ui::audit,
                 )
                     .chain(),
                 client::send_input,
@@ -1710,6 +1745,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     first_person::update,
                     miner_ui::observe_gate,
                     material_audio_view::update,
+                    metabolism_view::update,
                 )
                     .chain(),
                 dropped::update,

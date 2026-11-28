@@ -684,6 +684,7 @@ mod tests {
             personal_crafting: Default::default(),
             clothes: Default::default(),
             vitals: Default::default(),
+            metabolism: None,
             clothing_open: false,
             crafting: Default::default(),
             furnace: Default::default(),

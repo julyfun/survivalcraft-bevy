@@ -303,6 +303,7 @@ pub fn receive(
                 game.personal_crafting = you.personal_crafting;
                 game.clothes = you.clothes;
                 game.vitals = you.vitals;
+                game.metabolism = you.metabolism;
                 if let Some(position) = game.bench.position {
                     if let Some(furnace) =
                         furnace.filter(|v| v.target.cell == position && game.bench.furnace)

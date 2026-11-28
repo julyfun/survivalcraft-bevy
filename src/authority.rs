@@ -56,6 +56,8 @@ pub struct Actor {
     pub vitals: crate::vitals::State,
     #[serde(default)]
     pub vital_sounds: Option<(f64, crate::noise::Random)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metabolism: Option<crate::metabolism::State>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Creature {
@@ -66,8 +68,15 @@ pub struct Creature {
 }
 impl Actor {
     pub(crate) fn level_factors(&self, survival: bool) -> crate::level::Factors {
+        self.metabolism
+            .as_ref()
+            .and_then(|s| s.factors)
+            .unwrap_or_else(|| self.calculate_level_factors(survival))
+    }
+    pub(crate) fn calculate_level_factors(&self, survival: bool) -> crate::level::Factors {
         crate::level::calculate(crate::level::Inputs {
             level: self.view.level,
+            stamina: self.metabolism.as_ref().map_or(1., |m| m.stamina),
             clothing: self.clothing.as_ref().map_or(1., |c| c.movement_factor()),
             mode: if survival { 2 } else { 0 },
             ..Default::default()
@@ -293,6 +302,18 @@ impl Core {
                     return Err("Invalid saved body temperature/wetness".into());
                 }
                 actor.view.vitals = (&actor.vitals).into();
+                if let Some(state) = actor.metabolism.as_mut() {
+                    if !state.valid()
+                        || !actor.view.food.is_finite()
+                        || !(0. ..=1.).contains(&actor.view.food)
+                    {
+                        return Err("Invalid saved metabolism".into());
+                    }
+                    state.restore(actor.view.food, clothing.density);
+                    actor.clothing_motion = false;
+                }
+                let factors = actor.calculate_level_factors(core.config.survival);
+                actor.view.metabolism = actor.metabolism.as_ref().map(|s| s.view(factors));
                 if core.config.survival && actor.view.inventory.creative {
                     return Err("Creative inventory in survival save".into());
                 }
@@ -316,6 +337,10 @@ impl Core {
                 }
                 if actor.body.as_ref().is_some_and(|b| !b.valid()) {
                     return Err("Invalid saved body".into());
+                }
+                if let (Some(state), Some(body)) = (actor.metabolism.as_ref(), actor.body.as_mut())
+                {
+                    body.profile.density = state.density;
                 }
                 for extra in std::mem::take(&mut actor.view.inventory.overflow) {
                     let position = Vec3::from_array(actor.view.position) - Vec3::Y * (EYE - 0.5);
@@ -464,6 +489,7 @@ impl Core {
                 dig_time: 0.,
                 clothes: (&clothing).into(),
                 vitals: Default::default(),
+                metabolism: None,
                 acknowledged: 0,
                 lightning_strikes: 0,
             },
@@ -480,6 +506,7 @@ impl Core {
             clothing_motion: false,
             vitals: Default::default(),
             vital_sounds: None,
+            metabolism: None,
         })
     }
     fn migrate_legacy(&mut self) -> Result<(), String> {
@@ -1019,6 +1046,7 @@ impl Core {
             self.update_shapes(p);
         }
         self.update_meters();
+        self.update_metabolism();
         self.update_vitals();
         self.update_clothing();
         let mut campfire = self
@@ -1226,7 +1254,12 @@ impl Core {
             .copied()
             .unwrap_or_default();
         let clothing = a.clothing.as_ref().expect("clothing initialized");
-        body.profile.density = clothing.density;
+        body.profile.density = if let Some(state) = a.metabolism.as_mut() {
+            state.sync_clothing(clothing.density);
+            state.density
+        } else {
+            clothing.density
+        };
         if input.toggle_flight && a.view.flying {
             body.target_crouch = 0.;
         }
@@ -1235,7 +1268,7 @@ impl Core {
             axes: input.axes,
             yaw: input.yaw,
             pitch: input.pitch,
-            jump: input.jump,
+            jump: input.jump || a.metabolism.as_ref().is_some_and(|s| s.auto_jump),
             flying: a.view.flying,
             horizontal_flight: true,
             toggle_crouch: input.toggle_crouch && !input.toggle_flight,
@@ -1244,8 +1277,18 @@ impl Core {
             game_time: self.calendar.game_time,
         };
         body.drive(&self.world, &control, DT);
+        if let Some(state) = a.metabolism.as_mut() {
+            let axes = Vec3::from_array(input.axes).clamp_length_max(1.);
+            let crouch = if body.crouch > 0. { 0.66 } else { 1. };
+            state.last_walk = [axes.x * crouch, -axes.z * crouch];
+            state.last_jump = if control.jump { 1. } else { 0. };
+            state.auto_jump = false;
+            if let Some(factors) = state.factors {
+                a.view.metabolism = Some(state.view(factors));
+            }
+        }
         let footfalls = std::mem::take(&mut body.motion.footfalls);
-        a.clothing_motion = input.axes[0] != 0. || input.axes[2] != 0. || input.jump;
+        a.clothing_motion = input.axes[0] != 0. || input.axes[2] != 0. || control.jump;
         a.body = Some(body);
         for footfall in footfalls {
             self.play_body_footfall(a, footfall.ladder, footfall.loudness);
@@ -1254,7 +1297,6 @@ impl Core {
     }
     fn move_actor(&mut self, a: &mut Actor, control: &Control) {
         let input = &a.input;
-        let local = Vec3::new(input.axes[0], 0., input.axes[2]).clamp_length_max(1.);
         let mut body = a.body.take().expect("prepared player body");
         let initial = Vec3::from_array(body.position);
         let id = BodyId::Player(a.view.id);
@@ -1291,18 +1333,19 @@ impl Core {
         }
         a.body = Some(body);
         if self.config.survival {
-            a.view.food = (a.view.food - DT * (1. + local.length() * 2.) / 2880.).max(0.);
             a.view.air =
                 if crate::fluids::max_level(self.world.get(pos.floor().as_ivec3())).is_some() {
                     (a.view.air - DT / 15.).max(0.)
                 } else {
                     1.
                 };
-            if a.view.air == 0. || a.view.food == 0. {
+            if a.view.air == 0. {
                 a.view.health = (a.view.health - DT * 0.12).max(0.);
             }
         }
         if a.view.health <= 0. || pos.y < -10. {
+            a.metabolism = None;
+            a.view.metabolism = None;
             a.vitals = Default::default();
             a.view.vitals = (&a.vitals).into();
             self.blast.on_fire.remove(&(a.view.id << 1));

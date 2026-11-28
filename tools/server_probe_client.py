@@ -1,0 +1,89 @@
+"""Ordinary framed-JSON client for independent production server probes."""
+import json
+import socket
+import time
+from protocol_version import VERSION
+
+
+class Peer:
+    def __init__(self, address, token=None):
+        self.socket = socket.create_connection(address, timeout=4)
+        self.socket.settimeout(.004)
+        self.buf = b''
+        self.seq = self.tick = 0
+        self.welcome = self.view = None
+        self.results, self.chunks = {}, {}
+        self.snapshots = []
+        self.saved = False
+        self.send({'Hello': dict(version=VERSION, name='Protocol probe', token=token)})
+
+    def send(self, value):
+        raw = json.dumps(value, separators=(',', ':')).encode()
+        self.socket.sendall(len(raw).to_bytes(4, 'little')+raw)
+
+    def read(self):
+        try:
+            raw = self.socket.recv(1024*1024)
+            if not raw:
+                raise AssertionError('Unexpected TCP disconnect')
+            self.buf += raw
+        except socket.timeout:
+            pass
+        while len(self.buf) >= 4:
+            n = int.from_bytes(self.buf[:4], 'little')
+            assert n <= 16*1024*1024
+            if len(self.buf) < n+4:
+                break
+            message = json.loads(self.buf[4:n+4])
+            self.buf = self.buf[n+4:]
+            assert 'Error' not in message, message
+            if 'Welcome' in message:
+                self.welcome = self.view = message['Welcome']
+                assert self.welcome['version'] == VERSION
+                self.seq = self.welcome['you']['acknowledged']
+            if 'Snapshot' in message:
+                self.view = message['Snapshot']
+                self.snapshots.append(self.view)
+            if self.view:
+                self.tick = self.view['tick']
+            if 'Chunk' in message:
+                chunk = message['Chunk']
+                self.chunks[tuple(chunk['key'])] = chunk
+            if 'Result' in message:
+                result = message['Result']
+                self.results[result['sequence']] = result['accepted']
+            if 'Saved' in message:
+                self.saved = True
+
+    def command(self, intent):
+        self.seq += 1
+        self.send({'Command': dict(sequence=self.seq, tick=self.tick, intent=intent)})
+        return self.seq
+
+    def input(self, axes=(0, 0, 0), active=False, jump=False, yaw=0):
+        return self.command({'Input': dict(target=None, axes=axes, yaw=yaw, pitch=0,
+                            jump=jump, toggle_flight=False, toggle_crouch=False,
+                            dig=False, use_item=False, selected=0, active=active)})
+
+    @property
+    def you(self):
+        return self.view['you']
+
+    @property
+    def position(self):
+        return self.you['position']
+
+    def close(self):
+        self.send('Goodbye')
+        self.socket.close()
+
+
+def wait(peers, predicate, timeout=5):
+    deadline = time.monotonic()+timeout
+    while time.monotonic() < deadline:
+        for peer in peers:
+            peer.read()
+        if predicate():
+            return
+        time.sleep(.003)
+    raise AssertionError('Level TCP probe timed out')

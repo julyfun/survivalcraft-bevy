@@ -703,7 +703,7 @@ fn validation() -> Result<serde_json::Value, String> {
     }
     let end = c.players[&id].view.position;
     require(
-        (end[0] - start[0] - 2.5946949).abs() < 0.001,
+        (end[0] - start[0] - crate::metabolism_body::initial_walk_distance()?).abs() < 0.00003,
         "Movement is not fixed-step bounded",
     )?;
     // Stale commands are rejected but consume their envelope sequence, allowing recovery.
@@ -1315,13 +1315,20 @@ pub fn fluids() -> Result<serde_json::Value, String> {
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         restored.connected = h.runtime.core.connected.clone();
+        // Source load clears LastWalkOrder/LastJumpOrder; compare two real loads,
+        // rather than expecting an uninterrupted live actor to keep the same fatigue.
+        let mut loaded_twin = Core::open(
+            h.runtime.core.config.clone(),
+            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+        )?;
+        loaded_twin.connected = restored.connected.clone();
         require(
             serde_json::to_value(&restored.fluids).unwrap()
                 == serde_json::to_value(&h.runtime.core.fluids).unwrap(),
             "Save lost shared water-flow cache",
         )?;
         for _ in 0..90 {
-            for c in [&mut h.runtime.core, &mut restored] {
+            for c in [&mut loaded_twin, &mut restored] {
                 c.command(
                     id,
                     c.players[&id].view.acknowledged + 1,
@@ -1337,13 +1344,13 @@ pub fn fluids() -> Result<serde_json::Value, String> {
             }
             require(
                 serde_json::to_value(&restored.players[&id].body).unwrap()
-                    == serde_json::to_value(&h.runtime.core.players[&id].body).unwrap(),
-                "Loaded water body diverged",
+                    == serde_json::to_value(&loaded_twin.players[&id].body).unwrap(),
+                "Two loaded survival water bodies diverged",
             )?;
             require(
                 serde_json::to_value(&restored.fluids).unwrap()
-                    == serde_json::to_value(&h.runtime.core.fluids).unwrap(),
-                "Loaded water-flow cache diverged",
+                    == serde_json::to_value(&loaded_twin.fluids).unwrap(),
+                "Two loaded water-flow caches diverged",
             )?;
         }
         let mut old: serde_json::Value = serde_json::from_slice(
@@ -1374,7 +1381,7 @@ pub fn fluids() -> Result<serde_json::Value, String> {
                 && migrated_body.profile.water_drag == [5., 4.],
             "Old v2 body fields did not default compatibly",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"floating_y":floating_y,"dive_depth":submerged,"water_jump":true,"replica_matches":true,"air_consumed_when_submerged":true,"identical_90_tick_save_continuation":true,"pre_fluid_v2_save_loads":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"floating_y":floating_y,"dive_depth":submerged,"water_jump":true,"replica_matches":true,"air_consumed_when_submerged":true,"two_loaded_survival_copies_continue_identically_90_ticks":true,"pre_fluid_v2_save_loads":true}));
     }
     require(
         serde_json::from_value::<Input>(serde_json::json!({"immersion_factor":1.})).is_err(),
@@ -6281,6 +6288,364 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({"protocol":VERSION,"cases":reports}))
 }
 
+pub fn metabolism() -> Result<serde_json::Value, String> {
+    use crate::locomotion::{Body, EYE};
+    let mut reports = Vec::new();
+    for tcp in [false, true] {
+        for scenario in ["fatigue", "water-low", "starvation"] {
+            let water = scenario == "water-low";
+            let starving = scenario == "starvation";
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let mut c = Core::open(
+                Config {
+                    seed: 42,
+                    flat: true,
+                    survival: true,
+                    save: dir.path().join("metabolism.server.json"),
+                    legacy: None,
+                    source: None,
+                },
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            )?;
+            crate::level_ui::prepare_course(&mut c)?;
+            if water {
+                c.naked_spawn = true;
+                for x in 0..=12 {
+                    for z in 0..=12 {
+                        for y in 65..=68 {
+                            c.edit(IVec3::new(x, y, z), 18);
+                        }
+                    }
+                }
+            }
+            let (id, token) = c.join("Metabolism owner".into(), None)?;
+            if water {
+                let a = c.players.get_mut(&id).unwrap();
+                a.view.position = [4.5, 66. + EYE, 4.5];
+                a.body = Some(Body {
+                    position: [4.5, 66., 4.5],
+                    ..Default::default()
+                });
+                let mut m = crate::metabolism::State::new(a.view.food, 42, 0.8);
+                m.stamina = 0.05;
+                m.last_stamina = 0.05;
+                a.metabolism = Some(m);
+            }
+            if starving {
+                c.players.get_mut(&id).unwrap().view.food = 0.;
+            }
+            c.disconnect(id);
+            let (observer_id, observer_token) = c.join("Metabolism observer".into(), None)?;
+            let a = c.players.get_mut(&observer_id).unwrap();
+            a.view.position = [-5.5, 65. + EYE, -5.5];
+            a.body = Some(Body {
+                position: [-5.5, 65., -5.5],
+                standing: Some(3),
+                ..Default::default()
+            });
+            c.disconnect(observer_id);
+            // The isolated low-water source context above is initialized before Runtime.
+            // Dry fatigue starts with the ordinary stamina 1 and uses only normal requests.
+            let runtime = Runtime::new(
+                c,
+                Some("127.0.0.1:0".parse().unwrap()),
+                Arc::new(AtomicBool::new(false)),
+                None,
+            )?;
+            let mut h = Harness {
+                runtime,
+                peers: Vec::new(),
+                _dir: dir,
+            };
+            let owner = h.add(tcp, Some(token))?;
+            let observer = h.add(!tcp, Some(observer_token))?;
+            for p in [owner, observer] {
+                let s = h.peers[p].send(Intent::Input(Input::default()))?;
+                h.wait(|h| h.peers[p].accepted(s) == Some(true))?;
+            }
+            let mut forced = 0;
+            let mut heavy = false;
+            let mut min_stamina = 1f32;
+            let mut tired_rate = 0.;
+            let mut recovered_rate = 0.;
+            let mut mining_checks = 0;
+            if water {
+                for _ in 0..150 {
+                    let seq = h.peers[owner].send(Intent::Input(Input {
+                        active: true,
+                        ..Default::default()
+                    }))?;
+                    h.wait(|h| {
+                        h.peers[owner]
+                            .you
+                            .as_ref()
+                            .is_some_and(|v| v.acknowledged >= seq)
+                    })?;
+                    let m = h.runtime.core.players[&id].metabolism.as_ref().unwrap();
+                    forced += usize::from(m.last_jump > 0.);
+                    heavy |= m.density_modifier == 0.6;
+                    min_stamina = min_stamina.min(m.stamina);
+                }
+                require(
+                    forced > 0 && heavy && min_stamina < 0.05,
+                    "Low-water fatigue did not drive server-only jump/density mechanics",
+                )?;
+            } else if starving {
+                while h.runtime.core.calendar.game_time < 50.2 {
+                    let seq = h.peers[owner].send(Intent::Input(Input {
+                        active: true,
+                        ..Default::default()
+                    }))?;
+                    h.wait(|h| {
+                        h.peers[owner]
+                            .you
+                            .as_ref()
+                            .is_some_and(|v| v.acknowledged >= seq)
+                    })?;
+                    if h.runtime.core.calendar.game_time < 49.9 {
+                        require(
+                            h.peers[owner].you.as_ref().unwrap().health == 1.,
+                            "Starvation injured before the source 50-second event",
+                        )?;
+                    }
+                }
+                let v = h.peers[owner].you.as_ref().unwrap();
+                require(
+                    v.health == 0.95
+                        && v.food == 0.
+                        && v.metabolism.as_ref().unwrap().food_flash == 1,
+                    "Starvation did not produce one source periodic injury/food flash",
+                )?;
+                require(
+                    h.peers[owner]
+                        .vital_notices
+                        .iter()
+                        .any(|text| text == "You are starving, find food!"),
+                    "Source starvation notice was not replicated",
+                )?;
+            } else {
+                for frame in 0..420 {
+                    let seq = h.peers[owner].send(Intent::Input(Input {
+                        active: true,
+                        jump: frame % 3 == 0,
+                        ..Default::default()
+                    }))?;
+                    h.wait(|h| {
+                        h.peers[owner]
+                            .you
+                            .as_ref()
+                            .is_some_and(|v| v.acknowledged >= seq)
+                    })?;
+                    let m = h.peers[owner]
+                        .you
+                        .as_ref()
+                        .unwrap()
+                        .metabolism
+                        .as_ref()
+                        .unwrap();
+                    min_stamina = min_stamina.min(m.stamina);
+                    if m.stamina < 0.04 {
+                        break;
+                    }
+                }
+                require(
+                    min_stamina < 0.04,
+                    "Normal jump requests did not consume stamina",
+                )?;
+                for _ in 0..30 {
+                    let seq = h.peers[owner].send(Intent::Input(Input {
+                        active: true,
+                        ..Default::default()
+                    }))?;
+                    h.wait(|h| {
+                        h.peers[owner]
+                            .you
+                            .as_ref()
+                            .is_some_and(|v| v.acknowledged >= seq)
+                    })?;
+                }
+                require(
+                    h.peers[owner]
+                        .you
+                        .as_ref()
+                        .unwrap()
+                        .metabolism
+                        .as_ref()
+                        .unwrap()
+                        .breath
+                        .playing,
+                    "Tired player did not start panting",
+                )?;
+                let cell = IVec3::new(0, 66, -2);
+                h.wait(|h| h.peers[owner].chunks.contains_key(&key(cell)))?;
+                let mut replica = Terrain::new(42, true);
+                apply_chunk(&mut replica, h.peers[owner].chunks[&key(cell)].clone())?;
+                let observed = Target {
+                    cell: cell.to_array(),
+                    value: replica.value(cell),
+                    revision: h.peers[owner].chunks[&key(cell)].revision,
+                };
+                require(
+                    observed.value == 15,
+                    "Fatigue mining target was not observed glass",
+                )?;
+                for _ in 0..6 {
+                    let seq = h.peers[owner].send(Intent::Input(Input {
+                        active: true,
+                        dig: true,
+                        target: Some(observed.clone()),
+                        ..Default::default()
+                    }))?;
+                    h.wait(|h| {
+                        h.peers[owner]
+                            .you
+                            .as_ref()
+                            .is_some_and(|v| v.acknowledged >= seq)
+                    })?;
+                    let v = h.peers[owner].you.as_ref().unwrap();
+                    let strength = v.metabolism.as_ref().unwrap().strength;
+                    if let Some((_, progress)) = v.mining {
+                        require(
+                            strength < 0.9
+                                && progress == (v.dig_time / (3. / strength)).clamp(0., 1.),
+                            "Mining did not consume the current authoritative fatigue strength",
+                        )?;
+                        mining_checks += 1;
+                    }
+                }
+                require(mining_checks > 0, "No replicated tired mining progress")?;
+                let mut rates = Vec::new();
+                for recovered in [false, true] {
+                    if recovered {
+                        for _ in 0..420 {
+                            let seq = h.peers[owner].send(Intent::Input(Input {
+                                active: true,
+                                ..Default::default()
+                            }))?;
+                            h.wait(|h| {
+                                h.peers[owner]
+                                    .you
+                                    .as_ref()
+                                    .is_some_and(|v| v.acknowledged >= seq)
+                            })?;
+                            if h.peers[owner]
+                                .you
+                                .as_ref()
+                                .unwrap()
+                                .metabolism
+                                .as_ref()
+                                .unwrap()
+                                .stamina
+                                > 0.85
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    let start = h.peers[owner].you.as_ref().unwrap().position[2];
+                    let began = h.peers[owner].game_time;
+                    for _ in 0..60 {
+                        let seq = h.peers[owner].send(Intent::Input(Input {
+                            active: true,
+                            axes: [0., 0., 1.],
+                            ..Default::default()
+                        }))?;
+                        h.wait(|h| {
+                            h.peers[owner]
+                                .you
+                                .as_ref()
+                                .is_some_and(|v| v.acknowledged >= seq)
+                        })?;
+                    }
+                    rates.push(
+                        (h.peers[owner].you.as_ref().unwrap().position[2] - start)
+                            / (h.peers[owner].game_time - began) as f32,
+                    );
+                }
+                tired_rate = rates[0];
+                recovered_rate = rates[1];
+                require(
+                    recovered_rate > 1.2 * tired_rate,
+                    "Recovery did not restore authoritative walking speed",
+                )?;
+                let m = h.peers[owner]
+                    .you
+                    .as_ref()
+                    .unwrap()
+                    .metabolism
+                    .as_ref()
+                    .unwrap();
+                require(
+                    m.stamina > 0.8 && !m.breath.playing,
+                    "Rest did not recover stamina and stop panting",
+                )?;
+            }
+            let pause = h.peers[owner].send(Intent::Input(Input::default()))?;
+            h.wait(|h| h.peers[owner].accepted(pause) == Some(true))?;
+            h.wait(|h| {
+                h.peers[observer].others.iter().any(|v| {
+                    v.id == id && v.metabolism == h.runtime.core.players[&id].view.metabolism
+                })
+            })?;
+            h.peers[owner].saved = false;
+            let save = h.peers[owner].send(Intent::Save)?;
+            h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(save) == Some(true))?;
+            let saved = &h.runtime.core.players[&id];
+            let old = saved.metabolism.as_ref().unwrap();
+            let loaded = Core::open(
+                h.runtime.core.config.clone(),
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            )?;
+            let new = loaded.players[&id].metabolism.as_ref().unwrap();
+            require(
+                new.stamina == old.stamina
+                    && new.random.state() == old.random.state()
+                    && new.satiation == old.satiation,
+                "Physiology save lost stamina/satiation/random state",
+            )?;
+            require(
+                new.last_walk == [0.; 2]
+                    && new.last_jump == 0.
+                    && new.density_modifier == 0.
+                    && !new.breath.playing
+                    && new.factors.is_none(),
+                "Load retained original transient physiology state",
+            )?;
+            let serialized = serde_json::to_value(old).unwrap();
+            require(
+                serialized.as_object().unwrap().len() == 3
+                    && !serialized.as_object().unwrap().contains_key("last_jump"),
+                "Transient physiology leaked into save",
+            )?;
+            reports.push(serde_json::json!({"owner":if tcp{"TCP"}else{"local"},"low_water_source_context":water,"starvation_source_context":starving,"initial_state_before_runtime":true,"normal_input_and_save_only_after_transfer":true,"minimum_stamina":min_stamina,"forced_water_jump_orders":forced,"temporary_heavy_density_observed":heavy,"tired_walk_rate":tired_rate,"recovered_walk_rate":recovered_rate,"tired_mining_progress_checks":mining_checks,"observer_readonly_state_matches":true,"stamina_satiation_rng_saved":true,"load_clears_original_transients":true,"save_acknowledged":true}));
+        }
+    }
+    let valid = serde_json::to_value(Input::default()).unwrap();
+    require(
+        serde_json::from_value::<Input>(valid.clone()).is_ok(),
+        "Baseline input invalid",
+    )?;
+    for key in [
+        "metabolism",
+        "stamina",
+        "speed_factor",
+        "density",
+        "auto_jump",
+        "last_walk",
+        "breath",
+        "clock",
+    ] {
+        let mut forged = valid.clone();
+        forged[key] = serde_json::json!(0);
+        require(
+            serde_json::from_value::<Input>(forged).is_err(),
+            "Client supplied physiology state",
+        )?;
+    }
+    Ok(
+        serde_json::json!({"protocol":VERSION,"cases":reports,"forged_physiology_fields_rejected":true}),
+    )
+}
 pub fn levels() -> Result<serde_json::Value, String> {
     use crate::locomotion::{Body, EYE};
     let source: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(
@@ -6302,7 +6667,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                     Config {
                         seed: 42,
                         flat: true,
-                        survival: true,
+                        survival: false, // Source fixed-factor movement world is Creative.
                         save: dir.path().join("world.server.json"),
                         legacy: None,
                         source: None,
@@ -6549,7 +6914,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
                 Config {
                     seed: 42,
                     flat: true,
-                    survival: true,
+                    survival: false, // Original full-body ladder fixture uses Creative mode.
                     save: dir.path().join("world.server.json"),
                     legacy: None,
                     source: None,
@@ -6809,11 +7174,21 @@ pub fn ladders() -> Result<serde_json::Value, String> {
 pub fn run() -> Result<(), String> {
     let mut report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"material_impacts":material_impacts()?,"footsteps":footsteps()?,"ladders":ladders()?,"creative":creative()?});
     report["levels"] = levels()?;
+    report["metabolism"] = metabolism()?;
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
     Ok(())
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn authority_metabolism_normal_fatigue_recovery_and_water_local_tcp() {
+        let r = super::metabolism().unwrap();
+        std::fs::write(
+            "validation/metabolism-authority-report.json",
+            serde_json::to_string_pretty(&r).unwrap(),
+        )
+        .unwrap();
+    }
     #[test]
     fn authority_level_clothes_jump_original_peaks_and_one_metre() {
         let report = super::levels().unwrap();

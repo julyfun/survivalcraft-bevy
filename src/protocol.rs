@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 21;
+pub const VERSION: u32 = 22;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -121,6 +121,8 @@ pub struct PlayerView {
     pub clothes: crate::clothing::View,
     #[serde(default)]
     pub vitals: crate::vitals::View,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metabolism: Option<crate::metabolism::View>,
     pub mining: Option<([i32; 3], f32)>,
     #[serde(default)]
     pub poking: f32,
