@@ -64,6 +64,8 @@ pub struct Actor {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Creature {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loot: Option<crate::loot::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub life: Option<crate::health::State>,
     pub view: CreatureView,
     pub home: [f32; 2],
@@ -2003,6 +2005,7 @@ impl Core {
                 continue;
             }
             self.creatures.push(Creature {
+                loot: None,
                 life: None,
                 home: home.to_array(),
                 body: None,

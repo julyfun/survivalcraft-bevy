@@ -36,6 +36,12 @@ pub enum Effect {
         position: [f32; 3],
         minimum: f32,
     },
+    DeathParticles {
+        position: [f32; 3],
+        size: f32,
+        seed: u32,
+        serial: u64,
+    },
     Debris(crate::block_debris::Emission),
     Splash {
         magma: bool,
@@ -50,6 +56,7 @@ impl Effect {
     fn position(&self) -> Vec3 {
         match self {
             Self::Explosion { center, .. } => IVec3::from_array(*center).as_vec3(),
+            Self::DeathParticles { position, .. } => Vec3::from_array(*position),
             Self::Debris(e) => Vec3::from_array(e.position),
             Self::BurntDebris { cell, .. } => IVec3::from_array(*cell).as_vec3(),
             Self::Sound { position, .. }
@@ -814,6 +821,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.edit(IVec3::new(4, 65, 1), 105);
     core.creatures.clear();
     core.creatures.push(crate::authority::Creature {
+        loot: None,
         life: None,
         view: crate::protocol::CreatureView {
             id: 900,

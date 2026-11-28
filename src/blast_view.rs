@@ -80,6 +80,7 @@ pub struct View<'w> {
     time: Res<'w, Time>,
     display: ResMut<'w, Presentation>,
     burnt: ResMut<'w, crate::burnt_view::Presentation>,
+    killed: ResMut<'w, crate::kill_view::Presentation>,
     fragments: ResMut<'w, crate::block_debris_view::Presentation>,
 }
 pub(crate) fn quad(slot: usize) -> Mesh {
@@ -175,6 +176,7 @@ pub fn update(
         time,
         mut display,
         mut burnt,
+        mut killed,
         mut fragments,
     } = view;
     if display.graphics.is_none() {
@@ -196,6 +198,12 @@ pub fn update(
         let immediate = matches!(&effect, Effect::CreatureSound { .. });
         match effect {
             Effect::BurntDebris { cell, batch } => burnt.pending.push((cell, batch)),
+            Effect::DeathParticles {
+                position,
+                size,
+                seed,
+                serial,
+            } => killed.pending.push((position, size, seed, serial)),
             Effect::Debris(event) => fragments.pending.push(event),
             Effect::Explosion {
                 particles,

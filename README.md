@@ -4,9 +4,16 @@ A playable, partial desktop port of the Windows Store game **Survivalcraft 2.4.4
 
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
-Current protocol is **23**. Single-player, hosting and dedicated TCP servers
+Current protocol is **24**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+Animal loot now uses 73 original inherited profiles, the fire state at the corpse
+deadline and persisted one-time drops. The authority emits death puffs; clients
+render the original particle texture and four-legged corpse bones. 584 loot cases,
+18,000 particle states and 432 original bone matrices pass, alongside real TCP
+restart and native captures. Full animal AI, live gaits and corpse fade remain open.
+[Evidence and scope](validation/death-2026-11-28.md).
 
 Health, oxygen, recovery, environmental injuries, death drops and delayed respawn
 now run on that shared authority. Death preserves a corpse instead of immediately

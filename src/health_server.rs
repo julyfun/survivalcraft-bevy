@@ -99,7 +99,10 @@ impl Core {
             a.view.life = Some(view);
             for effect in effects {
                 match effect {
-                    Effect::Death => self.drop_dead_player(id),
+                    Effect::Death => {
+                        self.drop_dead_player(id);
+                        self.emit_death_particles(BodyId::Player(id));
+                    }
                     Effect::ComeBack => self.events.push((
                         id,
                         ServerMessage::VitalNotice {
@@ -131,6 +134,7 @@ impl Core {
         }
         let ids: Vec<_> = self.creatures.iter().map(|a| a.view.id).collect();
         let mut remove = Vec::new();
+        let mut deaths = Vec::new();
         for id in ids {
             let a = self.creatures.iter().find(|a| a.view.id == id).unwrap();
             let Some(body) = a.body.as_ref() else {
@@ -153,6 +157,9 @@ impl Core {
                 &c,
             );
             state.air = air;
+            if effects.contains(&Effect::Death) {
+                deaths.push(BodyId::Creature(id));
+            }
             if effects.contains(&Effect::Despawn) {
                 state.despawn_time.get_or_insert(self.elapsed);
             }
@@ -160,10 +167,28 @@ impl Core {
                 remove.push(id);
             }
         }
+        for id in deaths {
+            self.emit_death_particles(id);
+        }
+        self.update_loot();
         self.creatures.retain(|a| !remove.contains(&a.view.id));
         for id in remove {
             self.body_space.remove(BodyId::Creature(id));
         }
+    }
+    fn emit_death_particles(&mut self, id: BodyId) {
+        let body = self.body(id).expect("dead entity body");
+        let position =
+            (Vec3::from_array(body.position) + Vec3::Y * (body.height() / 2.)).to_array();
+        let size = body.profile.size[0];
+        let serial = self.blast.next_debris;
+        self.blast.next_debris += 1;
+        self.emit_blast(crate::blast::Effect::DeathParticles {
+            position,
+            size,
+            serial,
+            seed: self.config.seed ^ serial as u32 ^ 0x4b494c4c,
+        });
     }
     fn drop_dead_player(&mut self, id: u64) {
         let a = self.players.get_mut(&id).unwrap();

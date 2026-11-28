@@ -14,6 +14,7 @@ class Peer:
         self.welcome = self.view = None
         self.results, self.chunks = {}, {}
         self.snapshots = []
+        self.effects = []
         self.saved = False
         self.send({'Hello': dict(version=VERSION, name='Protocol probe', token=token)})
 
@@ -46,6 +47,8 @@ class Peer:
                 self.snapshots.append(self.view)
             if self.view:
                 self.tick = self.view['tick']
+            if 'BlastEffect' in message:
+                self.effects.append(message['BlastEffect'])
             if 'Chunk' in message:
                 chunk = message['Chunk']
                 self.chunks[tuple(chunk['key'])] = chunk

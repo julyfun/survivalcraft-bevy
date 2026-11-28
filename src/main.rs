@@ -33,6 +33,7 @@ mod clothing_parity;
 mod clothing_server;
 mod clothing_ui;
 mod clothing_view;
+mod corpse_pose;
 mod craft;
 mod crafting_parity;
 mod crafting_table;
@@ -40,6 +41,7 @@ mod crafting_ui;
 mod creative;
 mod creative_parity;
 mod creative_ui;
+mod death_ui;
 mod decoration;
 mod draw_models;
 mod dropped;
@@ -73,6 +75,8 @@ mod inventory_ui;
 mod item_damage;
 mod item_icons;
 mod item_models;
+mod kill_particles;
+mod kill_view;
 mod ladder_parity;
 mod ladder_ui;
 mod ladders;
@@ -89,6 +93,8 @@ mod liquid_fog;
 mod liquid_fog_ui;
 mod locomotion;
 mod locomotion_state;
+mod loot;
+mod loot_server;
 mod material_audio;
 mod material_audio_server;
 mod material_audio_ui;
@@ -290,6 +296,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_ladders = false;
     let mut levels_course = false;
     let mut capture_levels = false;
+    let mut death_course = false;
+    let mut capture_death = false;
     let mut health_course = false;
     let mut capture_health = false;
     let mut metabolism_course = false;
@@ -429,6 +437,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
+            "--verify-death-effects" => {
+                let report = serde_json::json!({"loot":loot::verify()?,"kill":kill_particles::verify()?,"corpse":corpse_pose::verify()?});
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["loot"]["differences"] != serde_json::json!([])
+                    || report["kill"]["differences"] != serde_json::json!([])
+                    || report["corpse"]["differences"] != serde_json::json!([])
+                {
+                    return Err("Original death effects mismatch".into());
+                }
+                return Ok(());
+            }
             "--verify-health" => {
                 let mut report = health_parity::verify()?;
                 report["presentation"] = health_presentation_parity::verify()?;
@@ -450,6 +469,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Original food/stamina mismatch".into());
                 }
                 return Ok(());
+            }
+            "--death-course" | "--capture-death-effects" => {
+                movement_course = true;
+                death_course = true;
+                if arg == "--capture-death-effects" {
+                    capture_death = true;
+                    play = true;
+                }
             }
             "--health-course" | "--capture-health" => {
                 movement_course = true;
@@ -1295,6 +1322,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             levels_course,
             metabolism_course,
             health_course,
+            death_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1328,6 +1356,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if death_course {
+        String::from("death-course-42")
     } else if health_course {
         String::from("health-course-42")
     } else if metabolism_course {
@@ -1421,7 +1451,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if health_course {
+            if death_course {
+                if !core.config.save.exists() {
+                    death_ui::prepare_course(&mut core)?;
+                }
+            } else if health_course {
                 if !core.config.save.exists() {
                     health_ui::prepare_course(&mut core)?;
                 }
@@ -1634,6 +1668,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init_resource::<burnt_view::Presentation>()
         .init_resource::<block_debris_view::Presentation>()
         .init_resource::<material_audio_view::Presentation>()
+        .init_resource::<wildlife::Diagnostics>()
+        .init_resource::<kill_view::Presentation>()
         .init_resource::<health_view::DeathCamera>()
         .init_resource::<metabolism_view::Presentation>()
         .insert_resource(block_debris_ui::Audit::new(capture_block_debris_world))
@@ -1642,6 +1678,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(footsteps_ui::Audit::new(capture_footsteps))
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
+        .insert_resource(death_ui::Audit::new(capture_death))
         .insert_resource(health_ui::Audit::new(capture_health))
         .insert_resource(metabolism_ui::Audit::new(capture_metabolism))
         .init_resource::<on_fire_view::Presentation>()
@@ -1776,6 +1813,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     level_ui::audit,
                     metabolism_ui::audit,
                     health_ui::audit,
+                    death_ui::audit,
                 )
                     .chain(),
                 client::send_input,
@@ -1795,6 +1833,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     campfire_view::update,
                     on_fire_view::update,
                     burnt_view::update,
+                    kill_view::update,
                     block_debris_view::update,
                     thermometer_view::update,
                     weather_view::update,
