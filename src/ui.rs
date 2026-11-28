@@ -1,9 +1,11 @@
+use crate::i18n::{I18n, Localized};
 use crate::{Page, Session, render::tile};
 use bevy::{
     picking::hover::Hovered,
     prelude::*,
     ui_widgets::{Activate, Button},
 };
+use fluent_bundle::FluentArgs;
 
 #[derive(Component)]
 pub struct Menu;
@@ -100,8 +102,14 @@ pub fn setup(
             ..default()
         },));
         for row in [
-            [("Play", Action::Play), ("Content", Action::Content)],
-            [("Settings", Action::Settings), ("Help", Action::Help)],
+            [
+                ("ui-menu-play", Action::Play),
+                ("ui-menu-content", Action::Content),
+            ],
+            [
+                ("ui-menu-settings", Action::Settings),
+                ("ui-menu-help", Action::Help),
+            ],
         ] {
             p.spawn(Node {
                 width: Val::Percent(72.),
@@ -128,7 +136,7 @@ pub fn setup(
                         BorderColor::all(Color::srgb(0.55, 0.56, 0.55)),
                         BackgroundColor(Color::srgba(0.18, 0.19, 0.18, 0.96)),
                     ))
-                    .with_child(label(title, 25.))
+                    .with_child((label("", 25.), Localized(title)))
                     .observe(activate);
                 }
             });
@@ -296,6 +304,7 @@ fn activate(
 #[allow(clippy::too_many_arguments)] // Bevy system parameters.
 pub fn refresh(
     game: Res<Session>,
+    locale: Res<I18n>,
     cat: Res<crate::catalog::Catalog>,
     item_icons: Res<crate::item_models::Icons>,
     mut icons: Query<(&SlotIcon, &mut ImageNode)>,
@@ -320,37 +329,56 @@ pub fn refresh(
         };
     }
     for mut t in &mut info {
-        let s=match game.page {
-            Page::Home=>game.notice.clone(),
-            Page::Craft=>String::new(),
-            Page::Help=>"WASD move   /   Mouse look   /   Space jump or swim   /   Shift toggle crouch\nLeft click dig   /   Right click build   /   1-9 / 0 select   /   E inventory / craft   /   C body / clothing   /   F creative flight   /   Esc pause".into(),
-            Page::Content=>format!("{} block definitions  /  {} packaged recipes",cat.blocks.len(),cat.recipes.len()),
-            Page::Settings=>format!("Mouse sensitivity {:.1}   [ - / = ]\nSound {}   [ M ]",game.sensitivity,if game.sound{"on"}else{"off"}),
+        let s = match game.page {
+            Page::Home => game.notice.clone(),
+            Page::Craft => String::new(),
+            Page::Help => locale.text("ui-controls-help"),
+            Page::Content => {
+                let mut args = FluentArgs::new();
+                args.set("blocks", cat.blocks.len());
+                args.set("recipes", cat.recipes.len());
+                locale.format("ui-content-count", Some(&args))
+            }
+            Page::Settings => {
+                let mut args = FluentArgs::new();
+                args.set("sensitivity", format!("{:.1}", game.sensitivity));
+                args.set(
+                    "sound",
+                    locale.text(if game.sound {
+                        "ui-sound-on"
+                    } else {
+                        "ui-sound-off"
+                    }),
+                );
+                args.set("language", locale.text("ui-language-name"));
+                locale.format("ui-settings", Some(&args))
+            }
         };
         if t.0 != s {
             t.0 = s;
         }
     }
     for mut t in &mut selected {
+        let held = game.held().map_or_else(
+            || locale.text("ui-empty-hand"),
+            |v| locale.item_name(v, cat.name(v)),
+        );
         let label = if game.survival {
-            let held = game.held().map_or_else(
-                || "Empty hand".into(),
-                |v| {
-                    format!(
-                        "{} x{}",
-                        cat.name(v),
-                        game.inventory.slot(game.selected).count
-                    )
-                },
-            );
-            format!(
-                "Health {:.0}%   Food {:.0}%   |   {held}",
-                game.health * 100.,
-                game.food * 100.
-            )
+            let held = if game.held().is_some() {
+                let mut args = FluentArgs::new();
+                args.set("item", held);
+                args.set("count", game.inventory.slot(game.selected).count);
+                locale.format("ui-held-count", Some(&args))
+            } else {
+                held
+            };
+            let mut args = FluentArgs::new();
+            args.set("health", format!("{:.0}", game.health * 100.));
+            args.set("food", format!("{:.0}", game.food * 100.));
+            args.set("held", held);
+            locale.format("ui-health-food-held", Some(&args))
         } else {
-            game.held()
-                .map_or("Empty hand".into(), |v| cat.name(v).to_string())
+            held
         };
         if t.0 != label {
             t.0 = label;

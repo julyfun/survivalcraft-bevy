@@ -1,4 +1,4 @@
-"""Independent protocol-10 client for the isolated --inventory-course production server."""
+"""Independent current-protocol client for the isolated --inventory-course production server."""
 from protocol_version import VERSION
 import argparse
 import json
@@ -101,7 +101,7 @@ def input_value(selected=0, active=False):
                       'dig': False, 'use_item': False, 'selected': selected, 'active': active}}
 
 
-send({'Hello': {'version': 13, 'name': 'Inventory probe', 'token': owner['token']}})
+send({'Hello': {'version': VERSION, 'name': 'Inventory probe', 'token': owner['token']}})
 wait(lambda: you is not None)
 seq = you['acknowledged']
 command(input_value())
@@ -131,7 +131,7 @@ command('Save')
 wait(lambda: saved)
 stored = json.loads(args.save.read_bytes())
 assert stored['players'][str(you['id'])]['view']['inventory'] == you['inventory']
-report = {'protocol': 13, 'transport': 'independent TCP -> production ServerApp',
+report = {'protocol': VERSION, 'transport': 'independent TCP -> production ServerApp',
           'canonical_slots': 26, 'toolbar_slots': 10, 'merge_partial': True,
           'split_single': True, 'whole_swap': True, 'partial_swap_rejected': True,
           'stale_request_rejected_without_mutation': True, 'Q_drop_single_server_entity': True,

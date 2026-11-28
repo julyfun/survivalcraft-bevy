@@ -83,14 +83,14 @@ pub fn font() -> &'static Font {
     FONT.get_or_init(|| serde_json::from_str(include_str!("data/hit-font24.json")).unwrap())
 }
 impl Font {
-    fn glyph(&self, c: char) -> &Glyph {
+    pub(crate) fn glyph(&self, c: char) -> &Glyph {
         self.glyphs
             .iter()
             .find(|g| g.code.starts_with(c))
             .or_else(|| self.glyphs.iter().find(|g| g.code == self.fallback))
             .unwrap()
     }
-    fn kerning(&self, c: char, next: Option<char>) -> f32 {
+    pub(crate) fn kerning(&self, c: char, next: Option<char>) -> f32 {
         next.and_then(|n| {
             self.kernings
                 .iter()

@@ -5,6 +5,7 @@ mod air_fog_view;
 mod audio_queue;
 mod authority;
 mod behavior_ui;
+mod bitmap_ui;
 mod blast;
 mod blast_view;
 mod block_debris;
@@ -91,9 +92,14 @@ mod health_view;
 mod hit_value_view;
 mod hit_values;
 mod hit_values_parity;
+mod i18n;
+mod i18n_capture;
 mod intro;
 mod inventory;
+mod inventory_capture_ui;
 mod inventory_parity;
+mod inventory_presentation_parity;
+mod inventory_skin;
 mod inventory_ui;
 mod item_damage;
 mod item_icons;
@@ -302,6 +308,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut bucket_course = false;
     let mut pickable_course = false;
     let mut inventory_course = false;
+    let mut record_inventory_ui = false;
+    let mut locale = None;
+    let mut capture_i18n = false;
     let mut crafting_course = false;
     let mut blast_course = false;
     let mut fire_course = false;
@@ -548,6 +557,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         && report["states"]["differences"] != serde_json::json!([]))
                 {
                     return Err("Original chase/pathfinding mismatch".into());
+                }
+                return Ok(());
+            }
+            "--capture-i18n-ui" => capture_i18n = true,
+            "--locale" => locale = Some(args.next().ok_or("Missing locale code")?),
+            "--verify-i18n" => {
+                let r = i18n::verify()?;
+                println!("{}", serde_json::to_string_pretty(&r)?);
+                if r["differences"] != serde_json::json!([]) {
+                    return Err("Localization validation failed".into());
+                }
+                return Ok(());
+            }
+            "--record-inventory-ui" => record_inventory_ui = true,
+            "--verify-inventory-presentation" => {
+                let r = inventory_presentation_parity::verify()?;
+                println!("{}", serde_json::to_string_pretty(&r)?);
+                if r["differences"] != serde_json::json!([]) {
+                    return Err("Original inventory UI geometry mismatch".into());
                 }
                 return Ok(());
             }
@@ -1407,7 +1435,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --verify-overlays  Original frost geometry and blackout byte colors\n  --capture-overlays  Isolated render/resize pixel audit, then exit\n  --capture-cold-overlay  Isolated authoritative cold-body scene, then exit"
                 );
                 println!(
-                    "survivalcraft-bevy [--play] [--creative] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY]\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --verify-lightning  Original strike/line/color and authority checks\n  --lightning-course  Isolated natural storm initial world\n  --capture-lightning | --capture-lightning-world  Separate render/production captures\n  --verify-multiplayer  Headless authority/transport acceptance\n  --verify-movement  Original movement/shapes/interaction and authority acceptance\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --verify-creative  Original catalog/inventory and authority acceptance\n  --verify-crafting  Original recipes and persistent container acceptance\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --verify-explosions  Original explosion replay and authoritative blast acceptance\n  --verify-vitals  Original body temperature/wetness, messages and authority acceptance\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --verify-clothing  Original clothing inventory, armor and wear\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --verify-thermal  Original temperature, thermometer lifecycle and authority acceptance\n  --thermal-course  Isolated cool/warm wall gauges\n  --verify-world-fire-effects  Original furnace flames, fire sound and burnt debris\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --verify-campfire  Original campfire fuel, decay, particles and authority acceptance\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --verify-on-fire  Original body burning, particles, match and authority acceptance\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --verify-fire  Original fire scanning/geometry and authority acceptance\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --verify-furnace  Original furnace replay and shared authority acceptance\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --verify-inventory  Original slots and item damage plus authority acceptance\n  --inventory-course  Reset and open the inventory and durability course\n  --verify-pickables  Original pickable trajectories and authority acceptance\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --verify-buckets  Original bucket/ray and authority acceptance\n  --bucket-course  Reset and open the isolated bucket pools\n  --verify-spread  Original water/magma grids, queues and authority acceptance\n  --spread-course  Reset and open the water/magma waterfall course\n  --verify-fluids  Original buoyancy/flow and authority acceptance\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --verify-bodies  Original dynamic body/contact and authority acceptance\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --verify-stance  Original stance/camera/recovery and authority acceptance\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
+                    "survivalcraft-bevy [--play] [--creative] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY] [--locale CODE]\n  --verify-i18n  Validate Fluent catalogs, variables and fallback\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --verify-lightning  Original strike/line/color and authority checks\n  --lightning-course  Isolated natural storm initial world\n  --capture-lightning | --capture-lightning-world  Separate render/production captures\n  --verify-multiplayer  Headless authority/transport acceptance\n  --verify-movement  Original movement/shapes/interaction and authority acceptance\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --verify-creative  Original catalog/inventory and authority acceptance\n  --verify-crafting  Original recipes and persistent container acceptance\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --verify-explosions  Original explosion replay and authoritative blast acceptance\n  --verify-vitals  Original body temperature/wetness, messages and authority acceptance\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --verify-clothing  Original clothing inventory, armor and wear\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --verify-thermal  Original temperature, thermometer lifecycle and authority acceptance\n  --thermal-course  Isolated cool/warm wall gauges\n  --verify-world-fire-effects  Original furnace flames, fire sound and burnt debris\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --verify-campfire  Original campfire fuel, decay, particles and authority acceptance\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --verify-on-fire  Original body burning, particles, match and authority acceptance\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --verify-fire  Original fire scanning/geometry and authority acceptance\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --verify-furnace  Original furnace replay and shared authority acceptance\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --verify-inventory  Original slots and item damage plus authority acceptance\n  --inventory-course  Reset and open the inventory and durability course\n  --verify-pickables  Original pickable trajectories and authority acceptance\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --verify-buckets  Original bucket/ray and authority acceptance\n  --bucket-course  Reset and open the isolated bucket pools\n  --verify-spread  Original water/magma grids, queues and authority acceptance\n  --spread-course  Reset and open the water/magma waterfall course\n  --verify-fluids  Original buoyancy/flow and authority acceptance\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --verify-bodies  Original dynamic body/contact and authority acceptance\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --verify-stance  Original stance/camera/recovery and authority acceptance\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
                 );
                 return Ok(());
             }
@@ -1431,6 +1459,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if open_furnace && !furnace_course && !blast_course {
         return Err("--open-furnace requires --furnace-course or --blast-course".into());
+    }
+    if capture_i18n && (!crafting_course || locale.as_deref().is_some_and(|s| s != "en-US")) {
+        return Err("--capture-i18n-ui requires --crafting-course and initial en-US".into());
     }
     if open_workbench && !crafting_course {
         return Err("--open-workbench requires --crafting-course".into());
@@ -1845,7 +1876,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         game.open_bench(2);
         game.clothing_open = true;
     }
+    let language_preference = dirs.config_dir().join("client-settings.json");
+    let locale = i18n::I18n::new(
+        if capture_i18n {
+            Some("en-US")
+        } else {
+            locale.as_deref()
+        },
+        if capture_i18n {
+            None
+        } else {
+            Some(&language_preference)
+        },
+    )?;
     App::new()
+        .insert_resource(locale)
+        .insert_resource(i18n_capture::Capture::new(capture_i18n))
         .insert_resource(connection)
         .insert_resource(game)
         .insert_resource(CourseInteraction {
@@ -1867,6 +1913,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init_resource::<block_debris_view::Presentation>()
         .init_resource::<material_audio_view::Presentation>()
         .init_resource::<wildlife::Diagnostics>()
+        .insert_resource(inventory_capture_ui::Recorder::new(record_inventory_ui))
         .init_resource::<kill_view::Presentation>()
         .init_resource::<health_view::DeathCamera>()
         .init_resource::<metabolism_view::Presentation>()
@@ -1943,6 +1990,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     primary_window: Some(Window {
                         title: format!("Survivalcraft 2 · Bevy 0.20.1 · {}", welcome.you.name),
                         resolution: (1180, 720).into(),
+                        visible: !capture_i18n,
                         ..default()
                     }),
                     ..default()
@@ -1990,6 +2038,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 item_icons::setup,
             ),
         )
+        .add_systems(
+            Startup,
+            (
+                bitmap_ui::setup,
+                inventory_skin::setup,
+                inventory_ui::setup_drag,
+            ),
+        )
+        .add_systems(Update, inventory_skin::update)
+        .add_systems(Update, i18n_capture::drive.before(input))
+        .add_systems(
+            Update,
+            i18n_capture::observe
+                .after(bitmap_ui::update)
+                .after(ui::refresh),
+        )
+        .add_systems(Update, i18n::labels.after(input))
+        .add_systems(
+            Update,
+            i18n::unicode_text.after(i18n::labels).after(ui::refresh),
+        )
+        .add_systems(
+            Update,
+            bitmap_ui::update
+                .after(i18n::labels)
+                .after(inventory_ui::crafting_labels)
+                .after(inventory_ui::drag_feedback),
+        )
+        .add_systems(
+            Update,
+            inventory_capture_ui::observe.after(inventory_ui::drag_feedback),
+        )
         .add_systems(PostStartup, first_person::setup)
         .add_systems(
             Update,
@@ -2005,6 +2085,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     furnace_ui::update,
                     creative_ui::update,
                     clothing_ui::update,
+                    inventory_ui::drag_feedback,
                 )
                     .chain(),
                 wildlife::bind_legs,
@@ -2168,6 +2249,7 @@ fn input(
     mut game: ResMut<Session>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut dialog: ResMut<creative_ui::CategoryDialog>,
+    mut locale: ResMut<i18n::I18n>,
 ) {
     if dialog.open && keys.just_pressed(KeyCode::Escape) {
         dialog.open = false;
@@ -2207,6 +2289,11 @@ fn input(
         }
         if keys.just_pressed(KeyCode::Equal) {
             game.sensitivity = (game.sensitivity + 0.1).min(3.);
+        }
+        if keys.just_pressed(KeyCode::KeyL)
+            && let Err(error) = locale.cycle()
+        {
+            game.notice = error;
         }
         if keys.just_pressed(KeyCode::KeyM) {
             game.sound = !game.sound;

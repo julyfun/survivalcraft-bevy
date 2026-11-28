@@ -9,7 +9,7 @@ rust-version = "1.97.1"
 dev = ["bevy/dynamic_linking"]
 
 [dependencies]
-bevy = { version = "=0.20.1", default-features = false, features = ["std", "default_app", "3d_bevy_render", "ui_bevy_render", "bevy_ui_widgets", "bevy_winit", "default_font", "multi_threaded", "x11", "keyboard", "mouse", "bevy_audio", "wav", "vorbis", "bevy_world_serialization", "bevy_picking", "ui_picking"] }
+bevy = { version = "=0.20.1", default-features = false, features = ["std", "default_app", "3d_bevy_render", "ui_bevy_render", "bevy_ui_widgets", "bevy_winit", "default_font", "complex_script_segmentation", "multi_threaded", "x11", "keyboard", "mouse", "bevy_audio", "wav", "vorbis", "bevy_world_serialization", "bevy_picking", "ui_picking"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 directories = "6"
@@ -17,6 +17,9 @@ tempfile = "3"
 roxmltree = "0.20"
 flate2 = "1"
 getrandom = "0.4"
+fluent-bundle = "=0.16.0"
+fluent-syntax = "=0.12.0"
+unic-langid = "=0.9.6"
 
 [profile.dev]
 opt-level = 1

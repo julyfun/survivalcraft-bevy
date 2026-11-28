@@ -13,3 +13,8 @@ tests/fixtures/** -text -whitespace
 src/data/** -text -whitespace
 *.gz binary
 *.png binary
+
+# Third-party font provenance hashes cover the upstream license bytes too.
+assets/fonts/** -text -whitespace
+*.ttf binary
+*.ftl text eol=lf

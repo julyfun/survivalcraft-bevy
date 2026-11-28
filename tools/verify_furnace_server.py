@@ -1,4 +1,4 @@
-"""Independent protocol-10 furnace acceptance against production ServerApp."""
+"""Independent current-protocol furnace acceptance against production ServerApp."""
 from protocol_version import VERSION
 import argparse
 import json
@@ -134,7 +134,7 @@ def cell(point):
 
 
 assert args.save.name == 'survival-furnace-course-42.server.json', 'Use the isolated --furnace-course save'
-send({'Hello': {'version':13,'name':'Furnace probe','token':owner['token']}})
+send({'Hello': {'version':VERSION,'name':'Furnace probe','token':owner['token']}})
 wait(lambda:you is not None)
 seq=you['acknowledged']
 command(input_value())

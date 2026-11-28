@@ -1,4 +1,4 @@
-"""Independent protocol-10 personal and shared crafting acceptance against production ServerApp."""
+"""Independent current-protocol personal and shared crafting acceptance against production ServerApp."""
 from protocol_version import VERSION
 import argparse
 import json
@@ -137,7 +137,7 @@ def cell(point):
     raise RuntimeError('Short authoritative chunk')
 
 
-send({'Hello': {'version': 13, 'name': 'Crafting probe', 'token': owner['token']}})
+send({'Hello': {'version': VERSION, 'name': 'Crafting probe', 'token': owner['token']}})
 wait(lambda: you is not None)
 seq = you['acknowledged']
 command(input_value())
@@ -178,7 +178,7 @@ command('Save')
 wait(lambda: saved)
 stored = json.loads(args.save.read_bytes())
 assert stored['players'][str(you['id'])]['view']['inventory'] == you['inventory']
-report = {'protocol': 13, 'transport': 'independent TCP -> production ServerApp',
+report = {'protocol': VERSION, 'transport': 'independent TCP -> production ServerApp',
           'personal_material_stacks': True, 'output_batch_rounding': True,
           'partial_capacity_does_not_consume': True, 'personal_5_wood_to_20_planks': True,
           'normal_input_opens_workbench': True, 'shared_3_wood_to_12_planks': True,

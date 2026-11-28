@@ -4,6 +4,17 @@ A playable, partial desktop port of the Windows Store game **Survivalcraft 2.4.4
 
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
+Client text uses Fluent catalogs with per-message English fallback, stable item IDs,
+and licensed Unicode fonts. Use `--locale zh-CN`, or press L on the Settings page.
+[Internationalization conventions and checks](docs/i18n.zh-CN.md).
+
+Inventory labels use original bitmap metrics and imported rounded draw queues,
+with drag/split feedback and hidden-panel hit-test filtering. The i18n foundation
+passes 137 tests, strict Clippy, six native language-switch captures and independent
+inventory/crafting/furnace TCP probes. Complete storage UI, source hotbar capacity,
+responsive scaling and full translation remain open.
+[Evidence and boundaries](validation/inventory-i18n-2026-11-28.md).
+
 Current protocol is **27**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).

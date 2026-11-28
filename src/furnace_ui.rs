@@ -71,14 +71,27 @@ fn at(x: f32, y: f32) -> Node {
     }
 }
 pub fn contents(p: &mut ChildSpawnerCommands) {
+    p.spawn((
+        Only,
+        crate::bitmap_ui::BitmapText {
+            spacing: Vec2::new(8., 0.),
+            ..crate::bitmap_ui::BitmapText::centered("Batch", 24)
+        },
+        crate::i18n::Localized("ui-furnace-batch"),
+        TextColor(Color::srgba(0., 0., 0., 64. / 255.)),
+        Pickable::IGNORE,
+        Node {
+            width: Val::Px(144.),
+            height: Val::Px(72.),
+            ..at(28., 52.)
+        },
+    ));
+
     p.spawn((Only, at(64., 180.))).with_children(|p| {
         crate::inventory_ui::cell(p, crate::furnace::FUEL, 72.);
         p.spawn((
-            Text::new("Fuel"),
-            TextFont {
-                font_size: FontSize::Px(24.),
-                ..default()
-            },
+            crate::bitmap_ui::BitmapText::centered("Fuel", 24),
+            crate::i18n::Localized("ui-furnace-fuel"),
             TextColor(Color::srgba(0., 0., 0., 64. / 255.)),
             Pickable::IGNORE,
             Node {
@@ -86,7 +99,7 @@ pub fn contents(p: &mut ChildSpawnerCommands) {
                 height: Val::Px(72.),
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                ..at(0., 22.)
+                ..at(0., 0.)
             },
             TextLayout::justify(Justify::Center),
         ));

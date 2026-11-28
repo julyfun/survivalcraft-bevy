@@ -1,5 +1,7 @@
 //! Inventory presentation sends observed-slot intents. It never edits the client replica.
-use crate::{Page, Session, client::Client, inventory::Slot, protocol::Intent};
+use crate::{
+    Page, Session, bitmap_ui::BitmapText, client::Client, inventory::Slot, protocol::Intent,
+};
 use bevy::{
     ecs::system::SystemParam,
     input::ButtonState,
@@ -14,7 +16,7 @@ pub struct Cell(pub usize);
 #[derive(Component)]
 pub struct CellImage(usize);
 #[derive(Component)]
-pub struct CellText(usize);
+pub struct CellText(pub usize);
 #[derive(Component)]
 pub struct HealthBar(pub usize);
 #[derive(Component)]
@@ -41,14 +43,19 @@ pub struct Gesture {
 }
 fn label(text: &str, size: f32) -> impl Bundle {
     (
-        Text::new(text),
-        TextFont {
-            font_size: FontSize::Px(size),
-            ..default()
-        },
+        BitmapText::new(text, if size >= 20. { 24 } else { 12 }),
+        TextColor(if size >= 20. {
+            Color::srgba(1., 1., 1., 192. / 255.)
+        } else {
+            Color::WHITE
+        }),
         Pickable::IGNORE,
     )
 }
+#[derive(Component)]
+pub struct CellHighlight(pub usize);
+#[derive(Component)]
+pub struct SplitLabel(pub usize);
 #[derive(Component)]
 pub struct CraftTitle;
 #[derive(Component)]
@@ -90,89 +97,82 @@ pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             BackgroundColor(Color::srgba(0.02, 0.025, 0.02, 0.55)),
         ))
         .with_children(|p| {
-            p.spawn((
-                Node {
-                    width: Val::Px(layout.panel[0]),
-                    height: Val::Px(layout.panel[1]),
+            p.spawn((Node {
+                width: Val::Px(layout.panel[0]),
+                height: Val::Px(layout.panel[1]),
 
-                    ..default()
-                },
-                BackgroundColor(Color::srgb_u8(108, 103, 92)),
-                Outline {
-                    width: Val::Px(3.),
-                    offset: Val::Px(-3.),
-                    color: Color::srgb(0.42, 0.44, 0.40),
-                },
-            ))
-            .with_children(|p| {
-                for (size, image) in &arrows {
-                    p.spawn((
-                        CraftArrow(*size),
-                        ImageNode::new(image.clone()),
-                        Pickable::IGNORE,
-                        Node {
-                            width: Val::Px(layout.panel[0]),
-                            height: Val::Px(layout.panel[1]),
-                            ..placed(0., 0.)
-                        },
-                    ));
-                }
-                p.spawn((
-                    CraftTitle,
-                    label(&layout.title, 24.),
-                    placed(layout.title_position[0], layout.title_position[1]),
-                ));
-                p.spawn((
-                    label("Inventory", 24.),
-                    placed(layout.inventory[0], layout.title_position[1]),
-                ));
-                for row in 0..4 {
-                    for col in 0..4 {
-                        p.spawn(placed(
-                            layout.inventory[0] + layout.slot[0] * col as f32,
-                            layout.inventory[1] + layout.slot[1] * row as f32,
-                        ))
-                        .with_children(|p| cell(p, 10 + row * 4 + col, layout.slot[0]));
-                    }
-                }
-                for row in 0..3 {
-                    for col in 0..3 {
-                        p.spawn((
-                            CraftInput(row * 3 + col),
-                            placed(
-                                layout.grid[0] + layout.slot[0] * col as f32,
-                                layout.grid[1] + layout.slot[1] * row as f32,
-                            ),
-                        ))
-                        .with_children(|p| cell(p, 26 + row * 3 + col, layout.slot[0]));
-                    }
-                }
-                crate::furnace_ui::contents(p);
-                p.spawn((
-                    CraftOutput(false),
-                    placed(layout.result[0], layout.result[1]),
-                ))
-                .with_children(|p| cell(p, 35, 72.));
-                p.spawn((
-                    CraftOutput(true),
-                    placed(layout.remains[0], layout.remains[1]),
-                ))
+                ..default()
+            },))
                 .with_children(|p| {
-                    cell(p, 36, 72.);
+                    p.spawn((crate::inventory_skin::Skin("panel"), Pickable::IGNORE));
+                    for (size, image) in &arrows {
+                        p.spawn((
+                            CraftArrow(*size),
+                            ImageNode::new(image.clone()),
+                            Pickable::IGNORE,
+                            Node {
+                                width: Val::Px(layout.panel[0]),
+                                height: Val::Px(layout.panel[1]),
+                                ..placed(0., 0.)
+                            },
+                        ));
+                    }
                     p.spawn((
-                        Ellipsis,
-                        label("...", 24.),
-                        TextLayout::justify(Justify::Center),
-                        TextColor(Color::srgba(0., 0., 0., 0.25)),
-                        Node {
-                            width: Val::Px(72.),
-                            height: Val::Px(72.),
-                            padding: UiRect::top(Val::Px(22.)),
-                            ..placed(0., 0.)
-                        },
+                        CraftTitle,
+                        label(&layout.title, 24.),
+                        placed(layout.title_position[0], layout.title_position[1]),
                     ));
+                    p.spawn((
+                        label("Inventory", 24.),
+                        crate::i18n::Localized("ui-inventory-title"),
+                        placed(layout.inventory[0], layout.title_position[1]),
+                    ));
+                    for row in 0..4 {
+                        for col in 0..4 {
+                            p.spawn(placed(
+                                layout.inventory[0] + layout.slot[0] * col as f32,
+                                layout.inventory[1] + layout.slot[1] * row as f32,
+                            ))
+                            .with_children(|p| cell(p, 10 + row * 4 + col, layout.slot[0]));
+                        }
+                    }
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            p.spawn((
+                                CraftInput(row * 3 + col),
+                                placed(
+                                    layout.grid[0] + layout.slot[0] * col as f32,
+                                    layout.grid[1] + layout.slot[1] * row as f32,
+                                ),
+                            ))
+                            .with_children(|p| cell(p, 26 + row * 3 + col, layout.slot[0]));
+                        }
+                    }
+                    crate::furnace_ui::contents(p);
+                    p.spawn((
+                        CraftOutput(false),
+                        placed(layout.result[0], layout.result[1]),
+                    ))
+                    .with_children(|p| cell(p, 35, 72.));
+                    p.spawn((
+                        CraftOutput(true),
+                        placed(layout.remains[0], layout.remains[1]),
+                    ))
+                    .with_children(|p| {
+                        cell(p, 36, 72.);
+                        p.spawn((
+                            Ellipsis,
+                            BitmapText::centered("...", 24),
+                            TextColor(Color::srgba(0., 0., 0., 0.25)),
+                            Node {
+                                width: Val::Px(72.),
+                                height: Val::Px(72.),
+
+                                ..placed(0., 0.)
+                            },
+                        ));
+                    });
                 });
-            });
             p.spawn(Node {
                 position_type: PositionType::Absolute,
                 bottom: Val::Px(12.),
@@ -266,12 +266,14 @@ type TitleFilter = (
 );
 type OutputFilter = (Without<CraftTitle>, Without<CraftInput>);
 type InputFilter = (Without<CraftTitle>, Without<CraftOutput>);
+#[allow(clippy::too_many_arguments)] // Independent Bevy UI queries.
 pub fn crafting_labels(
     game: Res<Session>,
-    mut titles: Query<(&mut Text, &mut Node), TitleFilter>,
+    locale: Res<crate::i18n::I18n>,
+    mut titles: Query<(&mut BitmapText, &mut Node), TitleFilter>,
     mut outputs: Query<(&CraftOutput, &mut Node), OutputFilter>,
     mut inputs: Query<(&CraftInput, &mut Node), InputFilter>,
-    mut message: Query<&mut Text, (With<Info>, Without<CraftTitle>)>,
+    mut message: Query<&mut BitmapText, (With<Info>, Without<CraftTitle>)>,
     mut arrows: Query<(&CraftArrow, &mut Visibility)>,
     mut remains_labels: Query<&mut TextColor, With<Ellipsis>>,
 ) {
@@ -282,7 +284,14 @@ pub fn crafting_labels(
     };
     let layout = crate::crafting_ui::layout(size);
     for (mut title, mut node) in &mut titles {
-        title.0 = layout.title.clone();
+        let value = locale.text(match size {
+            4 => "ui-furnace-title",
+            3 => "ui-crafting-table",
+            _ => "ui-crafting-hand",
+        });
+        if title.value != value {
+            title.value = value;
+        }
         node.left = Val::Px(layout.title_position[0]);
         node.top = Val::Px(layout.title_position[1]);
     }
@@ -310,12 +319,15 @@ pub fn crafting_labels(
         color.0 = Color::srgba(0., 0., 0., if size == 3 { 96. } else { 64. } / 255.);
     }
     for mut text in &mut message {
-        text.0 = if game.bench.furnace {
+        let next = if game.bench.furnace {
             game.furnace.message.clone()
         } else {
             game.crafting.message.clone()
         }
         .unwrap_or_default();
+        if text.value != next {
+            text.value = next;
+        }
     }
 }
 
@@ -325,15 +337,44 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
         Node {
             width: Val::Px(size),
             height: Val::Px(size),
-            border: UiRect::all(Val::Px(2.)),
+            border: UiRect::ZERO,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             ..default()
         },
         BackgroundColor(Color::NONE),
-        BorderColor::all(Color::srgb(0.5, 0.52, 0.47)),
+        BorderColor::all(Color::NONE),
     ))
     .with_children(|p| {
+        p.spawn((
+            crate::inventory_skin::Skin(if size < 72. { "hot-slot" } else { "slot" }),
+            Pickable::IGNORE,
+        ));
+        p.spawn((
+            CellHighlight(i),
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.),
+                height: Val::Percent(100.),
+                border: UiRect::all(Val::Px(1.)),
+                ..default()
+            },
+            BorderColor::all(Color::NONE),
+            BackgroundColor(Color::NONE),
+        ));
+        p.spawn((
+            SplitLabel(i),
+            crate::i18n::Localized("ui-inventory-split"),
+            BitmapText {
+                scale: size / 72.,
+                ..BitmapText::new("Split", 12)
+            },
+            TextColor(Color::srgb_u8(255, 64, 0)),
+            Pickable::IGNORE,
+            Visibility::Hidden,
+            placed(2. * size / 72., 0.),
+        ));
         p.spawn((
             CellImage(i),
             ImageNode::default(),
@@ -346,11 +387,16 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
         ));
         p.spawn((
             CellText(i),
-            label("", size / 3.),
+            BitmapText {
+                scale: size / 72.,
+                ..BitmapText::new("", 24)
+            },
+            TextColor(Color::WHITE),
+            Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(2.),
-                bottom: Val::Px(1.),
+                right: Val::Px(6. * size / 72.),
+                bottom: Val::Px(2. * size / 72.),
                 ..default()
             },
         ));
@@ -375,7 +421,12 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
 pub fn input(
     mut events: MessageReader<WindowEvent>,
     window: Single<&Window, With<PrimaryWindow>>,
-    cells: Query<(&Cell, &ComputedNode, &UiGlobalTransform)>,
+    cells: Query<(
+        &Cell,
+        &ComputedNode,
+        &UiGlobalTransform,
+        Option<&InheritedVisibility>,
+    )>,
     time: Res<Time>,
     mut game: ResMut<Session>,
     mut client: ResMut<Client>,
@@ -401,11 +452,12 @@ pub fn input(
     let hit = |point: Vec2| {
         cells
             .iter()
-            .find(|(cell, node, transform)| {
-                valid.get(cell.0).copied().unwrap_or(false)
+            .find(|(cell, node, transform, visible)| {
+                visible.is_none_or(|v| v.get())
+                    && valid.get(cell.0).copied().unwrap_or(false)
                     && node.contains_point(**transform, point * window.scale_factor())
             })
-            .map(|(cell, _, _)| cell.0)
+            .map(|(cell, _, _, _)| cell.0)
     };
     for event in events.read() {
         if let WindowEvent::CursorMoved(event) = event {
@@ -545,6 +597,22 @@ pub fn input(
         gesture.split = None;
     }
 }
+fn visible_slot(game: &Session, gesture: &Gesture, index: usize) -> Slot {
+    let mut slot = game.inventory_slot(index);
+    if !game.inventory.creative
+        && let Some(press) = gesture
+            .pressed
+            .as_ref()
+            .filter(|p| p.dragging && p.from == index && p.source.count > 0)
+    {
+        slot.count = if press.button == MouseButton::Right || gesture.split == Some(index) {
+            slot.count.saturating_sub(1)
+        } else {
+            0
+        };
+    }
+    slot
+}
 #[derive(SystemParam)]
 pub struct View<'w> {
     game: Res<'w, Session>,
@@ -557,7 +625,7 @@ pub fn display(
     mut panel: Single<&mut Visibility, With<Panel>>,
     mut cells: Query<(&Cell, &mut BorderColor, &mut Node), Without<HealthBar>>,
     mut images: Query<(&CellImage, &mut ImageNode)>,
-    mut counts: Query<(&CellText, &mut Text)>,
+    mut counts: Query<(&CellText, &mut BitmapText)>,
     mut bars: Query<(&HealthBar, &mut Node), Without<Cell>>,
 ) {
     let View {
@@ -582,20 +650,10 @@ pub fn display(
         } else {
             Display::None
         };
-        *border = BorderColor::all(
-            if (crate::clothing::FIRST..crate::clothing::FIRST + 4).contains(&cell.0) {
-                Color::NONE
-            } else if gesture.split == Some(cell.0) {
-                Color::srgb(1., 0.72, 0.12)
-            } else if cell.0 == game.selected {
-                Color::WHITE
-            } else {
-                Color::srgb(0.5, 0.52, 0.47)
-            },
-        );
+        *border = BorderColor::all(Color::NONE);
     }
     for (cell, mut image) in &mut images {
-        let slot = game.inventory_slot(cell.0);
+        let slot = visible_slot(&game, &gesture, cell.0);
         let value = (slot.count > 0).then_some(slot.value);
         image.color = value.map_or(Color::NONE, |v| catalog.icon_tint(v));
         if let Some(value) = value {
@@ -613,16 +671,19 @@ pub fn display(
         }
     }
     for (cell, mut text) in &mut counts {
-        let n = game.inventory_slot(cell.0).count;
-        text.0 =
+        let n = visible_slot(&game, &gesture, cell.0).count;
+        let next =
             if n > 1 && !(game.inventory.creative && (cell.0 < 26 || game.creative_inventory())) {
                 n.to_string()
             } else {
                 String::new()
             };
+        if text.value != next {
+            text.value = next;
+        }
     }
     for (cell, mut node) in &mut bars {
-        let s = game.inventory_slot(cell.0);
+        let s = visible_slot(&game, &gesture, cell.0);
         let p = crate::item_damage::properties(s.value);
         node.display = if game.survival && s.count > 0 && p.durability > 0 {
             Display::Flex
@@ -635,6 +696,267 @@ pub fn display(
             0.
         });
     }
+}
+
+#[derive(Component)]
+pub struct DragRoot;
+#[derive(Component)]
+pub struct DragIcon;
+#[derive(Component)]
+pub struct DragName;
+#[derive(Component)]
+pub struct DragCount;
+#[derive(Component)]
+pub struct DragTarget;
+#[derive(Resource, Default)]
+pub struct DragDiagnostics {
+    pub visible: bool,
+    pub from: Option<usize>,
+    pub count: u32,
+    pub over: Option<usize>,
+    pub origin: Vec2,
+    pub target_ring: bool,
+}
+pub fn setup_drag(mut commands: Commands) {
+    commands.init_resource::<DragDiagnostics>();
+    commands
+        .spawn((
+            DragRoot,
+            Visibility::Hidden,
+            ZIndex(120),
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Px(160.),
+                height: Val::Px(160.),
+                ..default()
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                DragIcon,
+                Pickable::IGNORE,
+                ImageNode::default(),
+                Node {
+                    width: Val::Px(160.),
+                    height: Val::Px(160.),
+                    ..placed(0., 0.)
+                },
+            ));
+            p.spawn((
+                DragName,
+                Pickable::IGNORE,
+                BitmapText {
+                    anchor: Vec2::new(0.5, 0.),
+                    autosize: false,
+                    ..BitmapText::new("", 24)
+                },
+                TextColor(Color::WHITE),
+                Node {
+                    width: Val::Px(160.),
+                    height: Val::Px(160.),
+                    ..placed(0., 0.)
+                },
+            ));
+            p.spawn((
+                DragCount,
+                Pickable::IGNORE,
+                BitmapText {
+                    anchor: Vec2::new(0., 0.5),
+                    autosize: false,
+                    ..BitmapText::new("", 24)
+                },
+                TextColor(Color::WHITE),
+                Node {
+                    width: Val::Px(160.),
+                    height: Val::Px(160.),
+                    ..placed(0., 0.)
+                },
+            ));
+        });
+    commands
+        .spawn((
+            DragTarget,
+            Visibility::Hidden,
+            ZIndex(119),
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Px(160.),
+                height: Val::Px(160.),
+                ..default()
+            },
+        ))
+        .with_child((crate::inventory_skin::Skin("drag-target"), Pickable::IGNORE));
+}
+type DragBox<'w, 's> = Single<
+    'w,
+    's,
+    (&'static mut Visibility, &'static mut Node),
+    (With<DragRoot>, Without<DragTarget>),
+>;
+type TargetBox<'w, 's> = Single<
+    'w,
+    's,
+    (&'static mut Visibility, &'static mut Node),
+    (With<DragTarget>, Without<DragRoot>),
+>;
+type SplitLabels<'w, 's> = Query<
+    'w,
+    's,
+    (&'static SplitLabel, &'static mut Visibility),
+    (Without<DragRoot>, Without<DragTarget>),
+>;
+#[derive(SystemParam)]
+pub struct DragWidgets<'w, 's> {
+    root: DragBox<'w, 's>,
+    target: TargetBox<'w, 's>,
+    image: Single<'w, 's, &'static mut ImageNode, With<DragIcon>>,
+    name: Single<'w, 's, &'static mut BitmapText, (With<DragName>, Without<DragCount>)>,
+    count: Single<'w, 's, &'static mut BitmapText, (With<DragCount>, Without<DragName>)>,
+    highlights: Query<
+        'w,
+        's,
+        (
+            &'static CellHighlight,
+            &'static mut BorderColor,
+            &'static mut BackgroundColor,
+        ),
+    >,
+    splits: SplitLabels<'w, 's>,
+}
+fn target_capacity(game: &Session, index: usize, value: u32) -> u32 {
+    if game.creative_inventory() {
+        return game
+            .creative_slot(index)
+            .map_or(0, |i| game.inventory.capacity(i, value));
+    }
+    if index < 26 {
+        game.inventory.capacity(index, value)
+    } else if game.clothing_open {
+        0
+    } else if game.bench.furnace {
+        game.furnace
+            .index(index)
+            .map_or(0, |i| game.furnace.capacity(i, value))
+    } else {
+        game.crafting
+            .index(index)
+            .map_or(0, |i| game.crafting.capacity(i, value))
+    }
+}
+pub fn drag_feedback(
+    view: View,
+    locale: Res<crate::i18n::I18n>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    cells: Query<(
+        &Cell,
+        &ComputedNode,
+        &UiGlobalTransform,
+        Option<&InheritedVisibility>,
+    )>,
+    mut widgets: DragWidgets,
+    mut diagnostics: ResMut<DragDiagnostics>,
+) {
+    let View {
+        game,
+        icons,
+        gesture,
+        catalog,
+    } = view;
+    for (cell, mut border, mut fill) in &mut widgets.highlights {
+        border.set_if_neq(BorderColor::all(if gesture.split == Some(cell.0) {
+            Color::srgb_u8(255, 64, 0)
+        } else if game.selected == cell.0 {
+            Color::BLACK
+        } else {
+            Color::NONE
+        }));
+        fill.set_if_neq(BackgroundColor(if game.selected == cell.0 {
+            Color::srgba(0., 0., 0., 80. / 255.)
+        } else {
+            Color::NONE
+        }));
+    }
+    for (cell, mut visible) in &mut widgets.splits {
+        visible.set_if_neq(if gesture.split == Some(cell.0) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+    let press = gesture
+        .pressed
+        .as_ref()
+        .filter(|p| p.dragging && p.source.count > 0 && game.page == Page::Craft);
+    let (root_visible, node) = &mut *widgets.root;
+    **root_visible = if press.is_some() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    *widgets.target.0 = Visibility::Hidden;
+    *diagnostics = DragDiagnostics::default();
+    let Some(press) = press else { return };
+    let cursor = gesture.cursor.clamp(
+        Vec2::ZERO,
+        Vec2::new(
+            (window.width() - 1.).max(0.),
+            (window.height() - 1.).max(0.),
+        ),
+    );
+    node.left = Val::Px(cursor.x - 80.);
+    node.top = Val::Px(cursor.y - 80.);
+    let count = if press.button == MouseButton::Right || gesture.split == Some(press.from) {
+        1
+    } else {
+        press.source.count
+    };
+    let name = locale.item_name(press.source.value, catalog.name(press.source.value));
+    if widgets.name.value != name {
+        widgets.name.value = name;
+    }
+    let number = if game.inventory.creative {
+        String::new()
+    } else {
+        count.to_string()
+    };
+    if widgets.count.value != number {
+        widgets.count.value = number;
+    }
+    let image = &mut *widgets.image;
+    image.color = Color::WHITE;
+    if let Some(icon) = icons.image(press.source.value) {
+        image.image = icon.clone();
+        image.texture_atlas = None;
+    } else {
+        image.image = icons.blocks.clone();
+        image.color = catalog.icon_tint(press.source.value);
+        image.texture_atlas = Some(TextureAtlas {
+            layout: icons.layout.clone(),
+            index: catalog.icon_slot(press.source.value) as usize,
+        });
+    }
+    let over = cells.iter().find(|(cell, node, transform, visible)| {
+        visible.is_none_or(|v| v.get())
+            && game.slot_exists(cell.0)
+            && node.contains_point(**transform, cursor * window.scale_factor())
+    });
+    if let Some((cell, node, transform, _)) = over
+        && target_capacity(&game, cell.0, press.source.value) > 0
+    {
+        let center = transform.translation / window.scale_factor();
+        widgets.target.1.left = Val::Px(center.x - 80.);
+        widgets.target.1.top = Val::Px(center.y - 80.);
+        *widgets.target.0 = Visibility::Inherited;
+        let _ = node;
+        diagnostics.target_ring = true;
+    }
+    diagnostics.visible = true;
+    diagnostics.from = Some(press.from);
+    diagnostics.count = count;
+    diagnostics.over = over.map(|(cell, _, _, _)| cell.0);
+    diagnostics.origin = cursor - Vec2::splat(80.);
 }
 
 #[cfg(test)]
@@ -718,6 +1040,15 @@ mod tests {
         let mut window = Window::default();
         window.resolution.set_scale_factor_override(Some(2.));
         let window = app.world_mut().spawn((window, PrimaryWindow)).id();
+        app.world_mut().spawn((
+            Cell(1),
+            ComputedNode {
+                size: Vec2::splat(80.),
+                ..default()
+            },
+            UiGlobalTransform::from_xy(400., 200.),
+            InheritedVisibility::HIDDEN,
+        ));
         for (slot, x) in [(0, 100.), (2, 200.), (3, 300.)] {
             app.world_mut().spawn((
                 Cell(slot),
