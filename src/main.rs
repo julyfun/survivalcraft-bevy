@@ -163,6 +163,7 @@ mod on_fire_view;
 mod parity;
 mod pathfinding;
 mod pathfinding_parity;
+mod perspective;
 mod pickable_parity;
 mod pickables;
 mod player;
@@ -215,6 +216,10 @@ mod weather_ui;
 mod weather_view;
 mod wildlife;
 mod wire;
+mod world_drop;
+mod world_drop_capture;
+mod world_drop_parity;
+mod world_drop_server;
 mod world_fire_effects;
 mod world_fire_parity;
 mod world_fog;
@@ -340,6 +345,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut open_chest = false;
     let mut capture_chest = false;
     let mut capture_modes = false;
+    let mut world_drop_kind = None;
+    let mut capture_world_drop = false;
+    let mut world_drop_dpi = 1f32;
     let mut hotbar_course = false;
     let mut capture_hotbar = false;
     let mut hotbar_dpi = 1f32;
@@ -594,6 +602,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--capture-i18n-ui" => capture_i18n = true,
             "--locale" => locale = Some(args.next().ok_or("Missing locale code")?),
             "--ui-scale" => ui_scale = args.next().ok_or("Missing UI scale")?.parse()?,
+            "--verify-world-drop" => {
+                let source = world_drop_parity::verify()?;
+                if source["differences"] != serde_json::json!([]) {
+                    return Err("Source world drop mismatch".into());
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"source":source,"authority":acceptance::world_drops()?})
+                    )?
+                );
+                return Ok(());
+            }
             "--verify-hotbar" => {
                 let r = hotbar_parity::verify()?;
                 println!(
@@ -1404,6 +1425,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--world-drop-course" | "--capture-world-drop-ui" => {
+                world_drop_kind = Some(world_drop_capture::Kind::parse(
+                    &args.next().ok_or("Missing world drop inventory kind")?,
+                )?);
+                movement_course = true;
+                if arg == "--capture-world-drop-ui" {
+                    capture_world_drop = true;
+                    play = true;
+                }
+            }
+            "--capture-world-drop-dpi" => {
+                world_drop_dpi = args.next().ok_or("Missing capture DPI")?.parse()?
+            }
             "--hotbar-course" => {
                 hotbar_course = true;
                 movement_course = true;
@@ -1563,6 +1597,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
+                    "  --verify-world-drop  Source view throws, perspective and authoritative inventory drops\n  --world-drop-course KIND  Isolated bag|creative|personal|clothing|table|furnace|chest course\n  --capture-world-drop-ui KIND [--capture-world-drop-dpi 1..3]  Hidden normal UI drag-to-world replay"
+                );
+                println!(
                     "  --ui-scale SCALE  Original virtual UI scale, 0.5..1 (default 0.7)\n  --verify-hotbar  Original toolbar layout and authority checks\n  --hotbar-course  Isolated legacy toolbar migration course\n  --capture-hotbar-ui [--creative] [--capture-hotbar-dpi 1..3]  Hidden private toolbar GPU acceptance"
                 );
                 println!(
@@ -1630,6 +1667,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Calendar overrides require --calendar-course".into());
     }
+    if !world_drop_dpi.is_finite()
+        || !(1.0..=3.0).contains(&world_drop_dpi)
+        || (!capture_world_drop && world_drop_dpi != 1.)
+    {
+        return Err("World drop DPI requires its capture and a value in 1..3".into());
+    }
+    if world_drop_kind == Some(world_drop_capture::Kind::Creative) {
+        if requested_mode.is_some_and(|m| m != world_rules::Mode::Creative) {
+            return Err("Creative drop course requires Creative mode".into());
+        }
+        survival = false;
+    }
     if !hotbar_dpi.is_finite()
         || !(1.0..=3.0).contains(&hotbar_dpi)
         || (!capture_hotbar && hotbar_dpi != 1.)
@@ -1666,7 +1715,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(mode) = requested_mode {
         survival = mode != world_rules::Mode::Creative;
     }
-    if movement_course && !hotbar_course && requested_mode == Some(world_rules::Mode::Creative) {
+    if movement_course
+        && !hotbar_course
+        && world_drop_kind != Some(world_drop_capture::Kind::Creative)
+        && requested_mode == Some(world_rules::Mode::Creative)
+    {
         return Err("This survival acceptance course does not support Creative inventory".into());
     }
     let load_config = load_save
@@ -1698,6 +1751,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             crafting_course,
             chest_course,
             hotbar_course,
+            world_drop_kind.is_some(),
             furnace_course,
             blast_course,
             fire_course,
@@ -1738,7 +1792,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         flat = true;
         seed = 42;
-        if !hotbar_course {
+        if !hotbar_course && world_drop_kind != Some(world_drop_capture::Kind::Creative) {
             survival = true;
         }
     }
@@ -1814,6 +1868,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         String::from("furnace-course-42")
     } else if chest_course {
         String::from("chest-course-42")
+    } else if let Some(kind) = world_drop_kind {
+        format!("world-drop-{}-42", kind.name())
     } else if hotbar_course {
         String::from("hotbar-course-42")
     } else if crafting_course {
@@ -2023,6 +2079,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 furnace_parity::prepare_course(&mut core)?;
             } else if chest_course {
                 chest_parity::prepare_course(&mut core)?;
+            } else if let Some(kind) = world_drop_kind {
+                if !core.config.save.exists() {
+                    world_drop_capture::prepare(&mut core, kind)?;
+                }
             } else if hotbar_course {
                 if !core.config.save.exists() {
                     hotbar_capture::prepare(&mut core)?;
@@ -2151,6 +2211,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut resolution: bevy::window::WindowResolution = (1180, 720).into();
     if capture_hotbar {
         resolution.set_scale_factor_override(Some(hotbar_dpi));
+    } else if capture_world_drop {
+        resolution.set_scale_factor_override(Some(world_drop_dpi));
     }
     App::new()
         .insert_resource(locale)
@@ -2159,13 +2221,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(chest_capture::Capture::new(capture_chest))
         .insert_resource(modes_capture::Capture::new(capture_modes))
         .insert_resource(hotbar_capture::Capture::new(capture_hotbar))
+        .insert_resource(world_drop_capture::Capture::new(if capture_world_drop {
+            world_drop_kind
+        } else {
+            None
+        }))
         .insert_resource(CaptureWindow(
-            capture_i18n || capture_chest || capture_modes || capture_hotbar,
+            capture_i18n || capture_chest || capture_modes || capture_hotbar || capture_world_drop,
         ))
         .insert_resource(connection)
         .insert_resource(game)
         .insert_resource(CourseInteraction {
-            pending: open_chest
+            pending: capture_world_drop
+                && world_drop_kind.is_some_and(|k| {
+                    matches!(
+                        k,
+                        world_drop_capture::Kind::Table
+                            | world_drop_capture::Kind::Furnace
+                            | world_drop_capture::Kind::Chest
+                    )
+                })
+                || open_chest
                 || open_workbench
                 || open_furnace
                 || light_fire
@@ -2195,7 +2271,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
         .insert_resource(behavior_ui::CaptureInput(
-            capture_hotbar
+            capture_world_drop
+                || capture_hotbar
                 || capture_modes
                 || capture_chest
                 || capture_chase
@@ -2267,11 +2344,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         visible: !capture_i18n
                             && !capture_chest
                             && !capture_modes
-                            && !capture_hotbar,
+                            && !capture_hotbar
+                            && !capture_world_drop,
                         focused: !capture_i18n
                             && !capture_chest
                             && !capture_modes
-                            && !capture_hotbar,
+                            && !capture_hotbar
+                            && !capture_world_drop,
                         ..default()
                     }),
                     ..default()
@@ -2358,6 +2437,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .after(health_view::update)
                 .after(render::stream)
                 .after(i18n::unicode_text),
+        )
+        .add_systems(
+            Update,
+            world_drop_capture::drive
+                .after(behavior_ui::capture_input)
+                .after(client::receive)
+                .before(inventory_ui::input),
+        )
+        .add_systems(
+            Update,
+            world_drop_capture::observe
+                .after(dropped::update)
+                .after(inventory_ui::drag_feedback)
+                .after(bitmap_ui::update),
         )
         .add_systems(
             Update,
@@ -2543,8 +2636,8 @@ fn setup(mut commands: Commands, mut view: ResMut<InitialView>) {
         Tonemapping::None,
         DebandDither::Disabled,
         Projection::Perspective(PerspectiveProjection {
-            fov: 75f32.to_radians(),
-            far: 2400.,
+            fov: 80f32.to_radians(),
+            far: 2048.,
             ..default()
         }),
         Transform::from_translation(view.0).with_rotation(rotation),

@@ -808,6 +808,16 @@ impl Core {
         if matches!(intent, Intent::Respawn) {
             return self.respawn(id);
         }
+        if let Intent::WorldDrop {
+            inventory,
+            slot,
+            expected,
+            single,
+            direction,
+        } = intent
+        {
+            return self.world_drop(id, inventory, slot, expected, single, direction);
+        }
         if let Intent::HotbarSize { slots } = intent {
             return self.set_hotbar_visible(id, slots);
         }
@@ -1008,9 +1018,51 @@ impl Core {
             Intent::CloseCrafting => a.open_bench = None,
             Intent::Save => self.save_requested = true,
             Intent::Respawn => unreachable!(),
-            Intent::HotbarSize { .. } => unreachable!(),
+            Intent::HotbarSize { .. } | Intent::WorldDrop { .. } => unreachable!(),
         }
         Ok(())
+    }
+    pub(crate) fn validate_bench(&self, id: PlayerId, bench: &BenchTarget) -> Result<f32, String> {
+        let actor = self.players.get(&id).ok_or("Unknown player")?;
+        let p = IVec3::from_array(bench.cell);
+
+        let eye = Vec3::from_array(actor.view.position);
+        let forward = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            actor.view.yaw,
+            actor.view.pitch,
+            0.,
+        ) * Vec3::NEG_Z;
+        let visible = crate::raycast::cast(
+            &self.world,
+            eye,
+            forward,
+            crate::raycast::Mode::Interaction,
+            crate::raycast::reach(self.config.survival),
+        )
+        .is_some_and(|hit| hit.cell == p);
+        if !visible
+            || actor.open_bench != Some(bench.cell)
+            || Vec3::from_array(actor.view.position).distance(p.as_vec3() + Vec3::splat(0.5)) > 6.
+            || !(self.world.get(p) == 27
+                && self
+                    .tables
+                    .get(&bench.cell)
+                    .is_some_and(|t| t.identity == bench.identity)
+                || matches!(self.world.get(p), 64 | 65)
+                    && self
+                        .furnaces
+                        .get(&bench.cell)
+                        .is_some_and(|t| t.identity == bench.identity)
+                || self.world.get(p) == 45
+                    && self
+                        .chests
+                        .get(&bench.cell)
+                        .is_some_and(|c| c.identity == bench.identity))
+        {
+            return Err("Container closed, removed or out of reach".into());
+        }
+        Ok(self.interacting_level(bench.cell))
     }
     #[expect(
         clippy::too_many_arguments,
@@ -1027,49 +1079,10 @@ impl Core {
         single: bool,
         split: bool,
     ) -> Result<(), String> {
-        let actor = self.players.get(&id).ok_or("Unknown player")?;
         let level = if let Some(ref bench) = bench {
-            let p = IVec3::from_array(bench.cell);
-            let eye = Vec3::from_array(actor.view.position);
-            let forward = Quat::from_euler(
-                bevy::math::EulerRot::YXZ,
-                actor.view.yaw,
-                actor.view.pitch,
-                0.,
-            ) * Vec3::NEG_Z;
-            let visible = crate::raycast::cast(
-                &self.world,
-                eye,
-                forward,
-                crate::raycast::Mode::Interaction,
-                crate::raycast::reach(self.config.survival),
-            )
-            .is_some_and(|hit| hit.cell == p);
-            if !visible
-                || actor.open_bench != Some(bench.cell)
-                || Vec3::from_array(actor.view.position).distance(p.as_vec3() + Vec3::splat(0.5))
-                    > 6.
-                || !(self.world.get(p) == 27
-                    && self
-                        .tables
-                        .get(&bench.cell)
-                        .is_some_and(|t| t.identity == bench.identity)
-                    || matches!(self.world.get(p), 64 | 65)
-                        && self
-                            .furnaces
-                            .get(&bench.cell)
-                            .is_some_and(|t| t.identity == bench.identity)
-                    || self.world.get(p) == 45
-                        && self
-                            .chests
-                            .get(&bench.cell)
-                            .is_some_and(|c| c.identity == bench.identity))
-            {
-                return Err("Container closed, removed or out of reach".into());
-            }
-            self.interacting_level(bench.cell)
+            self.validate_bench(id, bench)?
         } else {
-            actor.view.level
+            self.players.get(&id).ok_or("Unknown player")?.view.level
         };
         let a = self.players.get_mut(&id).unwrap();
         let table: &mut dyn crate::crafting_table::Container = if let Some(ref bench) = bench {

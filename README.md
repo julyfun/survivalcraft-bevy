@@ -15,9 +15,17 @@ inventory/crafting/furnace TCP probes. Later phases below add chests, source
 hotbar capacity and root UI scaling; full inventory/HUD parity and translation remain open.
 [Evidence and boundaries](validation/inventory-i18n-2026-11-28.md).
 
-Current protocol is **30**. Single-player, hosting and dedicated TCP servers
+Current protocol is **31**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+Inventory items can now be dragged into the world from bags, creative entries,
+crafting results, furnaces, chests and clothing. The server validates the observed
+source and owns removal, eye origin and the original 12 m/s throw. Whole recipe
+batches and outer clothing layers remain intact. Q also works inside inventory
+panels through its separate original 8 m/s player action. Source perspective and
+unprojection replace the fixed 75-degree camera. Use `--verify-world-drop`.
+[Evidence and remaining interaction limits](validation/world-drop-2026-11-29.md).
 
 The toolbar now follows the source seven survival slots and seven to ten creative
 slots, with original 72-unit cells and virtual root scaling (`--ui-scale 0.5..1`,

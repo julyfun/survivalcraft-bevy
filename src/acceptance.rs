@@ -7396,6 +7396,292 @@ pub fn chests() -> Result<serde_json::Value, String> {
     .map_err(|e| e.to_string())?;
     Ok(report)
 }
+pub fn world_drops() -> Result<serde_json::Value, String> {
+    use crate::{
+        inventory::{Inventory, Slot},
+        protocol::WorldDropSource as Source,
+    };
+    let mut cases = Vec::new();
+    for kind in [
+        "bag", "creative", "personal", "clothing", "table", "furnace", "chest",
+    ] {
+        for tcp in [false, true] {
+            let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let mut c = core(dir.path(), kind != "creative")?;
+            c.creatures.clear();
+            let cell = IVec3::new(0, 66, -3);
+            let p = cell.to_array();
+            if matches!(kind, "table" | "furnace" | "chest") {
+                c.edit(
+                    cell,
+                    match kind {
+                        "table" => 27,
+                        "furnace" => 64,
+                        _ => 45,
+                    },
+                );
+                match kind {
+                    "table" => {
+                        let t = c.tables.entry(p).or_insert_with(|| {
+                            crate::crafting_table::Table::new(3, c.revision, 42)
+                        });
+                        t.add(0, 9, 5, &c.catalog, 1.);
+                    }
+                    "furnace" => {
+                        c.furnaces.get_mut(&p).unwrap().slots[3] = Slot {
+                            value: 40,
+                            count: 7,
+                        };
+                    }
+                    _ => {
+                        c.chests.get_mut(&p).unwrap().add(0, 9, 5);
+                    }
+                }
+            }
+            let (id, token) = c.join("World drop owner".into(), None)?;
+            {
+                let a = c.players.get_mut(&id).unwrap();
+                a.view.inventory = if kind == "creative" {
+                    Inventory::creative()
+                } else {
+                    Inventory::default()
+                };
+                a.view.inventory.add_slot(0, 9, 5);
+                a.view.personal_crafting.add(0, 9, 5, &c.catalog, 1.);
+                let mut state = crate::clothing::State::new(42);
+                state.set(1, vec![203 | (37 << 14), 203 | (1 << 14)]);
+                a.view.clothes = (&state).into();
+                a.clothing = Some(state);
+            }
+            c.disconnect(id);
+            let (observer_id, observer_token) = c.join("Observer".into(), None)?;
+            {
+                let a = c.players.get_mut(&observer_id).unwrap();
+                a.view.position = [2.5, 65. + crate::locomotion::EYE, 0.5];
+                a.body = None;
+            }
+            c.disconnect(observer_id);
+            let random = serde_json::to_value(&c.pickables).unwrap()["random"].clone();
+            let runtime = Runtime::new(
+                c,
+                Some("127.0.0.1:0".parse().unwrap()),
+                Arc::new(AtomicBool::new(false)),
+                None,
+            )?;
+            let mut h = Harness {
+                runtime,
+                peers: Vec::new(),
+                _dir: dir,
+            };
+            let owner = h.add(tcp, Some(token.clone()))?;
+            let observer = h.add(true, Some(observer_token))?;
+            for peer in [owner, observer] {
+                inventory_command(&mut h, peer, Intent::Input(Input::default()), true)?;
+            }
+            if matches!(kind, "table" | "furnace" | "chest") {
+                for (peer, yaw) in [(owner, 0.), (observer, (2f32 / 3.).atan())] {
+                    let target = h.target(cell);
+                    inventory_command(
+                        &mut h,
+                        peer,
+                        Intent::Input(Input {
+                            active: true,
+                            use_item: true,
+                            target: Some(target),
+                            yaw,
+                            ..Default::default()
+                        }),
+                        true,
+                    )?;
+                }
+                h.wait(|h| match kind {
+                    "table" => {
+                        h.peers[owner].workbench.is_some() && h.peers[observer].workbench.is_some()
+                    }
+                    "furnace" => {
+                        h.peers[owner].furnace.is_some() && h.peers[observer].furnace.is_some()
+                    }
+                    _ => h.peers[owner].chest.is_some() && h.peers[observer].chest.is_some(),
+                })?;
+                for (peer, yaw) in [(owner, 0.), (observer, (2f32 / 3.).atan())] {
+                    inventory_command(
+                        &mut h,
+                        peer,
+                        Intent::Input(Input {
+                            yaw,
+                            ..Default::default()
+                        }),
+                        true,
+                    )?;
+                }
+            }
+            let (inventory, slot, expected) = match kind {
+                "bag" => (
+                    Source::Bag,
+                    0,
+                    h.peers[owner].you.as_ref().unwrap().inventory.slot(0),
+                ),
+                "creative" => (
+                    Source::Creative,
+                    0,
+                    h.peers[owner].you.as_ref().unwrap().inventory.slot(0),
+                ),
+                "personal" => (
+                    Source::PersonalCrafting,
+                    4,
+                    h.peers[owner]
+                        .you
+                        .as_ref()
+                        .unwrap()
+                        .personal_crafting
+                        .slot(4),
+                ),
+                "clothing" => (
+                    Source::Clothing,
+                    1,
+                    h.peers[owner].you.as_ref().unwrap().clothes.slot(1),
+                ),
+                "table" => {
+                    let v = h.peers[owner].workbench.as_ref().unwrap();
+                    (
+                        Source::Container(v.target.clone()),
+                        v.table.result_index() as u16,
+                        v.table.slot(v.table.result_index()),
+                    )
+                }
+                "furnace" => {
+                    let v = h.peers[owner].furnace.as_ref().unwrap();
+                    (Source::Container(v.target.clone()), 3, v.furnace.slot(3))
+                }
+                _ => {
+                    let v = h.peers[owner].chest.as_ref().unwrap();
+                    (Source::Container(v.target.clone()), 0, v.chest.slot(0))
+                }
+            };
+            let make = |single, direction| Intent::WorldDrop {
+                inventory: inventory.clone(),
+                slot,
+                expected,
+                single,
+                direction,
+            };
+            for direction in [[0., 0., 0.], [0., 0., -2.]] {
+                inventory_command(&mut h, owner, make(false, direction), false)?;
+            }
+            let position = h.peers[owner].you.as_ref().unwrap().position;
+            let batch = matches!(kind, "personal" | "table");
+            inventory_command(&mut h, owner, make(true, [0., 0., -1.]), !batch)
+                .map_err(|e| format!("{kind} single: {e}"))?;
+            if batch {
+                inventory_command(&mut h, owner, make(false, [0., 0., -1.]), true)?;
+            }
+            h.wait(|h| {
+                h.peers[owner].pickables.len() == 1 && h.peers[observer].pickables.len() == 1
+            })?;
+            let drop = h.peers[owner].pickables[0].clone();
+            require(
+                drop.position == position
+                    && drop.velocity == [0., 0., -12.]
+                    && drop.value == expected.value
+                    && drop.count == if batch { 20 } else { 1 },
+                "Source world drop origin/speed/count",
+            )?;
+            if kind != "creative" {
+                inventory_command(&mut h, owner, make(false, [0., 0., -1.]), false)?;
+            }
+            if let Source::Container(mut bench) = inventory.clone() {
+                bench.identity += 1;
+                inventory_command(
+                    &mut h,
+                    owner,
+                    Intent::WorldDrop {
+                        inventory: Source::Container(bench),
+                        slot,
+                        expected,
+                        single: false,
+                        direction: [0., 0., -1.],
+                    },
+                    false,
+                )?;
+                inventory_command(
+                    &mut h,
+                    owner,
+                    Intent::WorldDrop {
+                        inventory: inventory.clone(),
+                        slot: 65535,
+                        expected,
+                        single: false,
+                        direction: [0., 0., -1.],
+                    },
+                    false,
+                )?;
+            }
+            let mut forged = serde_json::to_value(make(false, [0., 0., -1.])).unwrap();
+            forged["WorldDrop"]["position"] = serde_json::json!([99, 99, 99]);
+            require(
+                serde_json::from_value::<Intent>(forged).is_err(),
+                "Client can forge drop position",
+            )?;
+            if kind == "chest" {
+                let expected = h.peers[owner].chest.as_ref().unwrap().chest.slot(0);
+                let request = Intent::WorldDrop {
+                    inventory: inventory.clone(),
+                    slot,
+                    expected,
+                    single: false,
+                    direction: [0., 0., -1.],
+                };
+                let left = h.peers[owner].send(request.clone())?;
+                let right = h.peers[observer].send(request)?;
+                h.wait(|h| {
+                    h.peers[owner].accepted(left).is_some()
+                        && h.peers[observer].accepted(right).is_some()
+                })?;
+                require(
+                    h.peers[owner].accepted(left) != h.peers[observer].accepted(right),
+                    "Shared world drop duplicated items",
+                )?;
+                h.wait(|h| {
+                    h.peers[owner].pickables.len() == 2 && h.peers[observer].pickables.len() == 2
+                })?;
+                require(
+                    h.peers[owner]
+                        .pickables
+                        .iter()
+                        .map(|p| p.count)
+                        .sum::<u32>()
+                        == 5,
+                    "Shared world drop lost items",
+                )?;
+            }
+            let drops = h.peers[owner].pickables.clone();
+            inventory_command(&mut h, owner, Intent::Save, true)?;
+            h.wait(|h| h.peers[owner].saved)?;
+            let saved = Core::open(h.runtime.core.config.clone(), catalog())?;
+            require(
+                saved.pickables.items == drops
+                    && serde_json::to_value(&saved.pickables).unwrap()["random"] == random
+                    && saved.players[&id].token == token,
+                "World drop save/RNG/identity",
+            )?;
+            if batch {
+                require(
+                    saved.players[&id].view.personal_crafting.slot(0).count
+                        == if kind == "personal" { 0 } else { 5 },
+                    "Crafting virtual output duplication",
+                )?;
+            }
+            cases.push(serde_json::json!({"inventory":kind,"owner_transport":if tcp{"TCP"}else{"local"},"observer_transport":"TCP","normal_world_use_to_open_container":matches!(kind,"table"|"furnace"|"chest"),"source_batch_single_item_rejected":batch,"server_owned_eye_origin_and_speed_12":true,"source_count":if batch{20}else{1},"shared_identical_drop_race_once":kind=="chest","invalid_direction_and_stale_source_rejected":true,"container_identity_and_index_checked":true,"forged_position_rejected":true,"pickable_rng_and_credentials_persisted":true,"post_runtime_core_inventory_pose_injection":false}));
+        }
+    }
+    let report = serde_json::json!({"cases":cases});
+    std::fs::write(
+        "validation/world-drop-authority-report.json",
+        serde_json::to_string_pretty(&report).unwrap() + "\n",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(report)
+}
 pub fn hotbars() -> Result<serde_json::Value, String> {
     use crate::{
         inventory::{Inventory, Slot},
@@ -7759,6 +8045,10 @@ pub fn modes() -> Result<serde_json::Value, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn authority_world_drop_all_stores_local_and_tcp() {
+        super::world_drops().unwrap();
+    }
     #[test]
     fn authority_hotbar_legacy_resize_drops_capacity_local_and_tcp() {
         super::hotbars().unwrap();

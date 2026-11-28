@@ -29,6 +29,7 @@ pub fn move_player(
     mut client: ResMut<Client>,
     world: Res<crate::terrain::Terrain>,
     mut camera: Single<(&mut Transform, &mut Player)>,
+    dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
 ) {
     let (keys, motion, scroll, mouse) = controls;
     let (pos, p) = &mut *camera;
@@ -97,7 +98,15 @@ pub fn move_player(
     client.input.yaw = p.yaw;
     client.input.pitch = p.pitch;
     client.input.selected = game.selected as u8;
-    if control && keys.just_pressed(KeyCode::KeyQ) {
+    // ComponentInput keeps Q available while a modal inventory panel is open;
+    // actual dialogs and the pause/menu still suppress it.
+    let can_drop = (game.playing || game.page == Page::Craft)
+        && game.health > 0.
+        && game.intro.is_none()
+        && !game.just_entered
+        && dialog.is_none_or(|d| !d.open);
+    if can_drop && keys.just_pressed(KeyCode::KeyQ) && game.inventory.slot(game.selected).count > 0
+    {
         client.queue(crate::protocol::Intent::Drop {
             slot: game.selected as u8,
             expected: game.inventory.slot(game.selected),

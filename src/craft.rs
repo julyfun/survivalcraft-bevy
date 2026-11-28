@@ -8,6 +8,51 @@ pub struct Bench {
     pub chest: bool,
 }
 impl Session {
+    pub fn world_drop_source(
+        &self,
+        index: usize,
+    ) -> Option<(crate::protocol::WorldDropSource, u16)> {
+        use crate::protocol::WorldDropSource as Source;
+        if !self.slot_exists(index) {
+            return None;
+        }
+        if self.clothing_open {
+            return if index < 26 {
+                Some((Source::Bag, index as u16))
+            } else {
+                Some((Source::Clothing, (index - crate::clothing::FIRST) as u16))
+            };
+        }
+        if self.creative_inventory() {
+            let slot = self.creative_slot(index)?;
+            return Some((
+                if slot < 26 {
+                    Source::Bag
+                } else {
+                    Source::Creative
+                },
+                slot as u16,
+            ));
+        }
+        if index < 26 {
+            return Some((Source::Bag, index as u16));
+        }
+        let slot = if self.bench.chest {
+            self.chest.index(index)?
+        } else if self.bench.furnace {
+            self.furnace.index(index)?
+        } else {
+            self.crafting.index(index)?
+        };
+        let source = if let Some(bench) = self.bench.target.clone() {
+            Source::Container(bench)
+        } else if self.bench.position.is_none() {
+            Source::PersonalCrafting
+        } else {
+            return None;
+        };
+        Some((source, slot as u16))
+    }
     pub fn creative_inventory(&self) -> bool {
         !self.survival && self.bench.position.is_none() && !self.clothing_open
     }

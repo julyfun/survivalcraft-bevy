@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 30;
+pub const VERSION: u32 = 31;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -35,6 +35,13 @@ pub struct Input {
 #[serde(deny_unknown_fields)]
 pub enum Intent {
     Input(Input),
+    WorldDrop {
+        inventory: WorldDropSource,
+        slot: u16,
+        expected: crate::inventory::Slot,
+        single: bool,
+        direction: [f32; 3],
+    },
     HotbarSize {
         slots: u8,
     },
@@ -86,6 +93,16 @@ pub enum Intent {
     },
     Save,
     Respawn,
+}
+/// Logical inventory identity; no UI cell addresses, pixels or client-chosen spawn position.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum WorldDropSource {
+    Bag,
+    Creative,
+    Clothing,
+    PersonalCrafting,
+    Container(BenchTarget),
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,0 +1,8 @@
+{
+  "format": "WORLDDROP24/1",
+  "sha256": "675707c1f1cca46d35d1ac8f8afcb1c5674602b90a4fb7afc338d2f747b55def",
+  "cases": 24,
+  "frames": 72.0,
+  "projection": 15,
+  "rays": 100
+}

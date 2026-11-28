@@ -40,6 +40,7 @@ pub fn update(
     mut scale: ResMut<UiScale>,
     game: Res<crate::Session>,
     mut client: ResMut<crate::client::Client>,
+    mut cameras: Query<&mut Projection, With<crate::Player>>,
 ) {
     let width = window.physical_width();
     let height = window.physical_height();
@@ -47,6 +48,11 @@ pub fn update(
         return;
     }
     let (physical, available) = root(width as f32, height as f32, settings.scale);
+    for mut projection in &mut cameras {
+        if let Projection::Perspective(ref mut p) = *projection {
+            p.fov = crate::perspective::fov(width as f32 / height as f32, 1.);
+        }
+    }
     scale.0 = physical / window.scale_factor();
     let desired = visible(available.x, game.inventory.creative);
     if game.inventory.visible == desired {

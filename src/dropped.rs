@@ -11,7 +11,7 @@ use bevy::{
 use std::collections::{BTreeSet, HashMap};
 #[derive(Component)]
 pub struct Dropped {
-    id: u64,
+    pub(crate) id: u64,
     value: u32,
     material: Handle<crate::weather_splash_view::SplashMaterial>,
 }
@@ -185,7 +185,10 @@ pub fn update(
         let delta = Vec3::from_array(item.position) - camera.translation;
         let distance = delta.length();
         let forward = camera.forward().dot(delta);
-        *visibility = if game.playing && distance <= 48. && (-0.5..=48.).contains(&forward) {
+        *visibility = if (game.playing || game.page == crate::Page::Craft)
+            && distance <= 48.
+            && (-0.5..=48.).contains(&forward)
+        {
             Visibility::Visible
         } else {
             Visibility::Hidden

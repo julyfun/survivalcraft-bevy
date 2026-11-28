@@ -439,6 +439,7 @@ pub fn input(
     mut client: ResMut<Client>,
     mut gesture: ResMut<Gesture>,
     dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
+    cameras: Query<&GlobalTransform, With<crate::Player>>,
 ) {
     if dialog.as_ref().is_some_and(|d| d.open) {
         events.clear();
@@ -525,6 +526,36 @@ pub fn input(
                         continue;
                     }
                     let Some(to) = hit(gesture.cursor) else {
+                        if press.dragging
+                            && press.source.count > 0
+                            && let Some((inventory, slot)) = game.world_drop_source(press.from)
+                            && let Ok(camera) = cameras.single()
+                            && window.physical_width() > 0
+                            && window.physical_height() > 0
+                        {
+                            let viewport = Vec2::new(
+                                window.physical_width() as f32,
+                                window.physical_height() as f32,
+                            );
+                            let point = (gesture.cursor * window.scale_factor())
+                                .clamp(Vec2::ZERO, viewport - Vec2::ONE);
+                            let direction = crate::perspective::ray(
+                                camera.translation().to_array(),
+                                camera.forward().to_array(),
+                                camera.up().to_array(),
+                                viewport.to_array(),
+                                point.to_array(),
+                                1.,
+                            );
+                            client.queue(Intent::WorldDrop {
+                                inventory,
+                                slot,
+                                expected: press.source,
+                                single: press.button == MouseButton::Right
+                                    || gesture.split == Some(press.from),
+                                direction,
+                            });
+                        }
                         continue;
                     };
                     if press.dragging {
