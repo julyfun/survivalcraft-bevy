@@ -43,9 +43,11 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         (901, "Horse", [2.5, 65., -14.5]),
     ] {
         core.creatures.push(crate::authority::Creature {
+            model_state: None,
             loot: None,
             life: None,
             view: crate::protocol::CreatureView {
+                pose: None,
                 id,
                 model: model.into(),
                 position,

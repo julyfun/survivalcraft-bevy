@@ -169,6 +169,16 @@ impl State {
         }
         (true, sounds)
     }
+    pub fn canter(&mut self, pitch: f32, position: Vec3, clock: f64) -> Option<Sound> {
+        self.select_paths(
+            &crate::quadruped::data().canter,
+            0.75,
+            pitch,
+            position,
+            3.,
+            clock,
+        )
+    }
     fn select(
         &mut self,
         directory: &str,
@@ -178,7 +188,27 @@ impl State {
         minimum: f32,
         clock: f64,
     ) -> Option<Sound> {
-        let paths = data().directories.get(directory)?;
+        self.select_paths(
+            data()
+                .directories
+                .get(directory)
+                .or_else(|| crate::quadruped::data().directories.get(directory))?,
+            volume,
+            pitch,
+            position,
+            minimum,
+            clock,
+        )
+    }
+    fn select_paths(
+        &mut self,
+        paths: &[String],
+        volume: f32,
+        pitch: f32,
+        position: Vec3,
+        minimum: f32,
+        clock: f64,
+    ) -> Option<Sound> {
         if paths.is_empty() {
             return None;
         }

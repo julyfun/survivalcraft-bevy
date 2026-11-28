@@ -26,11 +26,13 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.spawn = [0.5, 65. + EYE, -5.5];
     for (id, x) in [(900, -3.5), (901, 5.5), (902, 0.5)] {
         core.creatures.push(Creature {
+            model_state: None,
             loot: None,
             life: None,
             home: [x, if id == 902 { 7.5 } else { 4.5 }],
             body: None,
             view: CreatureView {
+                pose: None,
                 id,
                 model: "Cow".into(),
                 position: [x, 95., if id == 902 { 7.5 } else { 4.5 }],

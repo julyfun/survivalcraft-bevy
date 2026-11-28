@@ -4,9 +4,16 @@ A playable, partial desktop port of the Windows Store game **Survivalcraft 2.4.4
 
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
-Current protocol is **24**. Single-player, hosting and dedicated TCP servers
+Current protocol is **25**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
+
+Four-legged animals now use original walk/trot/canter phases, bob and head/leg
+poses, with authoritative footsteps, independent injury tint and corpse fade.
+2,700 original frames have zero scalar error; 17,100 bone matrices, source sound
+queues and load-reset checks pass. Native walking, injury, fade/removal and real
+TCP mid-fade restart pass. Full behavior AI and attack damage remain open.
+[Evidence and limits](validation/quadruped-2026-11-28.md).
 
 Animal loot now uses 73 original inherited profiles, the fire state at the corpse
 deadline and persisted one-time drops. The authority emits death puffs; clients

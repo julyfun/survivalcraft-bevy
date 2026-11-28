@@ -1,57 +1,53 @@
-//! Creature transforms are server snapshots; client only interpolates models and animates legs.
-use crate::client::Client;
+//! Read-only authoritative creature pose; per-animal injury/fade materials.
+use crate::{air_fog_view::FogMaterial, client::Client};
 use bevy::prelude::*;
 #[derive(Component)]
 pub struct Grazer {
     id: u64,
-    phase: f32,
-    speed: f32,
-    death: f32,
     height: f32,
     alive: bool,
+    pose: crate::quadruped::View,
+    materials: Vec<OwnedMaterial>,
+}
+struct OwnedMaterial {
+    source: AssetId<FogMaterial>,
+    handle: Handle<FogMaterial>,
+    color: Color,
+    alpha: AlphaMode,
 }
 #[derive(Component)]
-pub struct Leg {
-    rest: Transform,
-    offset: f32,
-    angle: f32,
-}
+pub struct Leg;
 #[derive(Component)]
-pub struct DeathBone {
+pub struct Bone {
     rest: Transform,
-    body: bool,
-    head: bool,
+    name: String,
 }
 #[derive(Resource, Default)]
 pub struct Diagnostics {
     pub dead_bones: usize,
     pub laid_bodies: usize,
+    pub living_bones: usize,
+    pub fading_materials: usize,
+    pub injured_materials: usize,
+    pub material_instances: usize,
 }
 type NewBoneNodes<'w, 's> =
     Query<'w, 's, (Entity, &'static Name, &'static Transform), (Added<Name>, Without<Mesh3d>)>;
 pub fn bind_legs(mut commands: Commands, nodes: NewBoneNodes) {
-    // glTF primitives inherit the mesh's bone-like name too. Animate only the
-    // hierarchy node: applying the override to its mesh child doubles the pose.
     for (e, name, t) in &nodes {
-        if matches!(name.as_str(), "Body" | "Head" | "Neck") {
-            commands.entity(e).insert(DeathBone {
+        // Primitive names can equal the bones above them. Never animate both.
+        if matches!(
+            name.as_str(),
+            "Body" | "Head" | "Neck" | "Leg1" | "Leg2" | "Leg3" | "Leg4"
+        ) {
+            commands.entity(e).insert(Bone {
                 rest: *t,
-                body: name.as_str() == "Body",
-                head: name.as_str() == "Head",
+                name: name.to_string(),
             });
+            if name.as_str().starts_with("Leg") {
+                commands.entity(e).insert(Leg);
+            }
         }
-        let offset = match name.as_str() {
-            "Leg1" => 0.,
-            "Leg2" => 0.5,
-            "Leg3" => 0.25,
-            "Leg4" => 0.75,
-            _ => continue,
-        };
-        commands.entity(e).insert(Leg {
-            rest: *t,
-            offset,
-            angle: 0.,
-        });
     }
 }
 #[derive(bevy::ecs::system::SystemParam)]
@@ -60,49 +56,45 @@ pub struct View<'w> {
     client: Res<'w, Client>,
     assets: Res<'w, AssetServer>,
     catalog: Res<'w, crate::catalog::Catalog>,
-    game: Res<'w, crate::Session>,
     diagnostics: ResMut<'w, Diagnostics>,
 }
-type AnimatedNodes<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static mut Transform,
-        Option<&'static mut Leg>,
-        Option<&'static DeathBone>,
-    ),
-    (Without<Grazer>, Or<(With<Leg>, With<DeathBone>)>),
->;
+type AnimatedNodes<'w, 's> =
+    Query<'w, 's, (Entity, &'static mut Transform, &'static Bone), Without<Grazer>>;
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Materials<'w, 's> {
+    assets: ResMut<'w, Assets<FogMaterial>>,
+    meshes: Query<'w, 's, (Entity, &'static mut MeshMaterial3d<FogMaterial>), With<Mesh3d>>,
+}
 pub fn update(
     mut commands: Commands,
     view: View,
     mut herd: Query<(Entity, &mut Transform, &mut Grazer)>,
     mut nodes: AnimatedNodes,
     parents: Query<&ChildOf>,
+    mut materials: Materials,
 ) {
     let View {
         time,
         client,
         assets,
         catalog,
-        game,
         mut diagnostics,
     } = view;
-    diagnostics.dead_bones = 0;
-    diagnostics.laid_bodies = 0;
+    *diagnostics = Diagnostics::default();
     for (e, mut t, mut animal) in &mut herd {
         if let Some(v) = client.creatures.iter().find(|v| v.id == animal.id) {
             let blend = (time.delta_secs() * 15.).min(1.);
             t.translation = t.translation.lerp(Vec3::from_array(v.position), blend);
             t.rotation = t.rotation.slerp(Quat::from_rotation_y(v.yaw), blend);
-            animal.phase = v.phase;
-            animal.speed = v.speed;
             animal.alive = v.health > 0.;
-            if !animal.alive && (game.playing || game.page == crate::Page::Craft) {
-                animal.death = (animal.death + 3. * time.delta_secs()).min(1.);
-            }
+            animal.pose = v.pose.clone().unwrap_or(crate::quadruped::View {
+                opacity: 1.,
+                ..default()
+            });
         } else {
+            for owned in &animal.materials {
+                materials.assets.remove(owned.handle.id());
+            }
             commands.entity(e).despawn();
         }
     }
@@ -112,54 +104,88 @@ pub fn update(
         }
         commands.spawn((
             WorldAssetRoot(assets.load(format!("imported/Models/{}.glb#Scene0", v.model))),
-            Transform::from_translation(Vec3::from_array(v.position)),
+            Transform::from_translation(Vec3::from_array(v.position))
+                .with_rotation(Quat::from_rotation_y(v.yaw)),
             Grazer {
                 id: v.id,
-                phase: v.phase,
-                speed: v.speed,
-                death: 0.,
-                alive: v.health > 0.,
                 height: catalog.bodies.get(&v.model).map_or(1., |p| p.size[1]),
+                alive: v.health > 0.,
+                pose: v.pose.clone().unwrap_or(crate::quadruped::View {
+                    opacity: 1.,
+                    ..default()
+                }),
+                materials: Vec::new(),
             },
         ));
     }
-    for (e, mut t, leg, bone) in &mut nodes {
+    for (e, mut t, bone) in &mut nodes {
         let Some((_, _, animal)) = parents.iter_ancestors(e).find_map(|id| herd.get(id).ok())
         else {
             continue;
         };
-        if let Some(mut leg) = leg {
-            let angle =
-                (std::f32::consts::TAU * (animal.phase + leg.offset)).sin() * 0.4 * animal.speed;
-            if animal.alive {
-                leg.angle = angle;
-                t.rotation = leg.rest.rotation * Quat::from_rotation_x(angle);
-            } else {
-                // Original death branch damps the last living leg angle; the existing
-                // grazing animation is still a separate, approximate live gait.
-                *t = Transform::from_matrix(crate::corpse_pose::apply(
-                    leg.rest.to_matrix(),
-                    Mat4::from_rotation_x(leg.angle * (1. - animal.death)),
-                ));
-                diagnostics.dead_bones += 1;
+        *t = Transform::from_matrix(crate::corpse_pose::apply(
+            bone.rest.to_matrix(),
+            animal.pose.delta(&bone.name, animal.height),
+        ));
+        if animal.alive {
+            diagnostics.living_bones += 1;
+        } else {
+            diagnostics.dead_bones += 1;
+            if bone.name == "Body" && animal.pose.death >= 0.99 {
+                diagnostics.laid_bodies += 1;
             }
         }
-        if let Some(bone) = bone {
-            if animal.alive {
-                *t = bone.rest;
-                continue;
-            }
-            let delta = if bone.body {
-                crate::corpse_pose::body_delta(animal.height, animal.death, -1.)
-            } else if bone.head {
-                crate::corpse_pose::head(animal.death)
-            } else {
-                Mat4::IDENTITY
+    }
+    for (e, mut mesh) in &mut materials.meshes {
+        let Some(root) = parents.iter_ancestors(e).find(|id| herd.contains(*id)) else {
+            continue;
+        };
+        let Ok((_, _, mut animal)) = herd.get_mut(root) else {
+            continue;
+        };
+        if animal.materials.iter().any(|m| m.handle.id() == mesh.id()) {
+            continue;
+        }
+        if let Some(owned) = animal.materials.iter().find(|m| m.source == mesh.id()) {
+            mesh.0 = owned.handle.clone();
+            continue;
+        }
+        if let Some(base) = materials.assets.get(&mesh.0).cloned() {
+            let owned = OwnedMaterial {
+                source: mesh.id(),
+                color: base.base.base_color,
+                alpha: base.base.alpha_mode,
+                handle: materials.assets.add(base),
             };
-            *t = Transform::from_matrix(crate::corpse_pose::apply(bone.rest.to_matrix(), delta));
-            diagnostics.dead_bones += 1;
-            if bone.body && animal.death >= 0.99 {
-                diagnostics.laid_bodies += 1;
+            mesh.0 = owned.handle.clone();
+            animal.materials.push(owned);
+        }
+    }
+    for (_, _, animal) in &herd {
+        for owned in &animal.materials {
+            let Some(mut material) = materials.assets.get_mut(&owned.handle) else {
+                continue;
+            };
+            let tint = owned.color.to_linear();
+            let injury = animal.pose.injury;
+            let opacity = animal.pose.opacity;
+            material.base.base_color = Color::linear_rgba(
+                tint.red,
+                tint.green * (1. - injury),
+                tint.blue * (1. - injury),
+                tint.alpha * opacity,
+            );
+            material.base.alpha_mode = if opacity < 1. {
+                AlphaMode::Premultiplied
+            } else {
+                owned.alpha
+            };
+            diagnostics.material_instances += 1;
+            if opacity < 1. {
+                diagnostics.fading_materials += 1;
+            }
+            if injury > 0. {
+                diagnostics.injured_materials += 1;
             }
         }
     }

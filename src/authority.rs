@@ -64,6 +64,8 @@ pub struct Actor {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Creature {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_state: Option<crate::quadruped::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loot: Option<crate::loot::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub life: Option<crate::health::State>,
@@ -297,7 +299,18 @@ impl Core {
                 return Err("Invalid saved body areas".into());
             }
             let mut creature_ids = BTreeSet::new();
-            for a in &core.creatures {
+            for a in &mut core.creatures {
+                if let Some(model) = &mut a.model_state {
+                    if !model.spawn_time.is_finite() {
+                        return Err("Invalid saved model spawn time".into());
+                    }
+                    model.refresh_opacity(
+                        core.elapsed,
+                        a.life.as_ref().and_then(|life| life.despawn_time),
+                    );
+                    a.view.pose = Some(model.view.clone());
+                    a.view.phase = 0.;
+                }
                 if a.life.as_ref().is_some_and(|s| !s.valid())
                     || !a.view.health.is_finite()
                     || !(0. ..=1.).contains(&a.view.health)
@@ -1228,6 +1241,7 @@ impl Core {
             self.footstep_sound(&mut a);
             self.players.insert(id, a);
         }
+        self.update_quadrupeds();
         for id in ids {
             let mut a = self.players.remove(&id).unwrap();
             // Stable server phase order replaces original Default-order ties.
@@ -2005,11 +2019,13 @@ impl Core {
                 continue;
             }
             self.creatures.push(Creature {
+                model_state: None,
                 loot: None,
                 life: None,
                 home: home.to_array(),
                 body: None,
                 view: CreatureView {
+                    pose: None,
                     id: i as u64,
                     model: model.into(),
                     position: [home.x, (h + 1) as f32, home.y],
@@ -2049,10 +2065,17 @@ impl Core {
             if delta.length() > 0.15 && speed > 0. {
                 let d = delta.normalize();
                 let next = pos.xz() + d * speed * DT;
-                let below = self
-                    .world
-                    .height(next.x.floor() as i32, next.y.floor() as i32);
-                if below > 64 && ((below + 1) as f32 - pos.y).abs() < 1.1 {
+                // The existing grazing controller must inspect current cells,
+                // including edits/imports; generated height is not support.
+                let feet = pos.y.floor() as i32;
+                let below = (feet - 2..=feet).rev().find(|&y| {
+                    solid(self.world.get(IVec3::new(
+                        next.x.floor() as i32,
+                        y,
+                        next.y.floor() as i32,
+                    )))
+                });
+                if below.is_some_and(|y| ((y + 1) as f32 - pos.y).abs() < 1.1) {
                     let target = Quat::from_rotation_y((-d.x).atan2(-d.y));
                     a.view.yaw = Quat::from_rotation_y(a.view.yaw)
                         .slerp(target, DT * 2.)
@@ -2116,7 +2139,6 @@ impl Core {
             let a = &mut self.creatures[i];
             a.view.position = body.position;
             a.view.speed = speed;
-            a.view.phase += speed * DT * (1.05 / 0.9);
             a.body = Some(body);
         }
     }

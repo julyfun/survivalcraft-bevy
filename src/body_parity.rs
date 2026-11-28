@@ -341,9 +341,11 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
         (1, "Horse", [9.5, 65., 7.5], [4.5, 7.5]),
     ] {
         core.creatures.push(crate::authority::Creature {
+            model_state: None,
             loot: None,
             life: None,
             view: crate::protocol::CreatureView {
+                pose: None,
                 id,
                 model: model.into(),
                 health: 1.,

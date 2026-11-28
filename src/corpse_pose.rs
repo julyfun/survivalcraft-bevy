@@ -15,7 +15,7 @@ pub fn apply(rest: Mat4, delta: Mat4) -> Mat4 {
     result
 }
 pub fn head(phase: f32) -> Mat4 {
-    Mat4::from_rotation_x(50_f32.to_radians() * phase)
+    Mat4::from_rotation_x((50_f32 / 180. * std::f32::consts::PI) * phase)
 }
 pub fn verify() -> Result<serde_json::Value, String> {
     use serde::Deserialize;

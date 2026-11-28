@@ -1,0 +1,68 @@
+{
+  "source": "Actual unmodified Engine.MathUtils.DegToRad reflection invocation and original IL",
+  "engine_sha256": "785a029edade565db29ad1aa6044cdb04674943c4dfdbf437d7ab2c0e7919fcc",
+  "method_il": "0222000034435B22DB0F49405A2A",
+  "operation_order": "degrees / 180f * PI",
+  "cases": [
+    {
+      "degrees": 0.0,
+      "radians": 0.0,
+      "bits": 0
+    },
+    {
+      "degrees": 3.0,
+      "radians": 0.052359883,
+      "bits": 1029076817
+    },
+    {
+      "degrees": 8.0,
+      "radians": 0.13962635,
+      "bits": 1041168950
+    },
+    {
+      "degrees": 25.0,
+      "radians": 0.43633235,
+      "bits": 1054828276
+    },
+    {
+      "degrees": 40.0,
+      "radians": 0.69813174,
+      "bits": 1060288707
+    },
+    {
+      "degrees": 50.0,
+      "radians": 0.8726647,
+      "bits": 1063216884
+    },
+    {
+      "degrees": 55.0,
+      "radians": 0.9599311,
+      "bits": 1064680971
+    },
+    {
+      "degrees": 65.0,
+      "radians": 1.134464,
+      "bits": 1066481182
+    },
+    {
+      "degrees": -65.0,
+      "radians": -1.134464,
+      "bits": -1081002466
+    },
+    {
+      "degrees": 0.1,
+      "radians": 0.0017453294,
+      "bits": 988070793
+    },
+    {
+      "degrees": 89.9,
+      "radians": 1.569051,
+      "bits": 1070126762
+    },
+    {
+      "degrees": 180.0,
+      "radians": 3.1415927,
+      "bits": 1078530011
+    }
+  ]
+}

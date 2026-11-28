@@ -244,9 +244,11 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     }
     core.tables.clear();
     core.creatures.push(crate::authority::Creature {
+        model_state: None,
         loot: None,
         life: None,
         view: crate::protocol::CreatureView {
+            pose: None,
             id: 900,
             model: "Cow".into(),
             position: [0.5, 65., 1.],

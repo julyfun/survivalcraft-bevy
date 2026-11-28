@@ -125,6 +125,10 @@ mod precipitation;
 mod projectile_parity;
 mod projectiles;
 mod protocol;
+mod quadruped;
+mod quadruped_parity;
+mod quadruped_server;
+mod quadruped_ui;
 mod rain_sound;
 mod raycast;
 mod regions;
@@ -296,6 +300,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_ladders = false;
     let mut levels_course = false;
     let mut capture_levels = false;
+    let mut quadruped_course = false;
+    let mut capture_quadruped = false;
     let mut death_course = false;
     let mut capture_death = false;
     let mut health_course = false;
@@ -437,6 +443,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
+            "--verify-quadruped" => {
+                let report = quadruped_parity::verify()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Original quadruped mismatch".into());
+                }
+                return Ok(());
+            }
             "--verify-death-effects" => {
                 let report = serde_json::json!({"loot":loot::verify()?,"kill":kill_particles::verify()?,"corpse":corpse_pose::verify()?});
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -469,6 +483,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Original food/stamina mismatch".into());
                 }
                 return Ok(());
+            }
+            "--quadruped-course" | "--capture-quadruped" => {
+                movement_course = true;
+                quadruped_course = true;
+                if arg == "--capture-quadruped" {
+                    capture_quadruped = true;
+                    play = true;
+                }
             }
             "--death-course" | "--capture-death-effects" => {
                 movement_course = true;
@@ -1323,6 +1345,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             metabolism_course,
             health_course,
             death_course,
+            quadruped_course,
         ]
         .into_iter()
         .filter(|v| *v)
@@ -1356,6 +1379,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if quadruped_course {
+        String::from("quadruped-course-42")
     } else if death_course {
         String::from("death-course-42")
     } else if health_course {
@@ -1451,7 +1476,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             catalog::Catalog::load(&assets).map_err(|e| e.to_string())?,
         )?;
         if movement_course {
-            if death_course {
+            if quadruped_course {
+                if !core.config.save.exists() {
+                    quadruped_ui::prepare_course(&mut core)?;
+                }
+            } else if death_course {
                 if !core.config.save.exists() {
                     death_ui::prepare_course(&mut core)?;
                 }
@@ -1678,6 +1707,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(footsteps_ui::Audit::new(capture_footsteps))
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
+        .insert_resource(quadruped_ui::Audit::new(capture_quadruped))
         .insert_resource(death_ui::Audit::new(capture_death))
         .insert_resource(health_ui::Audit::new(capture_health))
         .insert_resource(metabolism_ui::Audit::new(capture_metabolism))
@@ -1814,6 +1844,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     metabolism_ui::audit,
                     health_ui::audit,
                     death_ui::audit,
+                    quadruped_ui::audit,
                 )
                     .chain(),
                 client::send_input,
