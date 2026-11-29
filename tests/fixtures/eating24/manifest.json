@@ -1,0 +1,12 @@
+{
+  "sha256": "0e7d7d6a0b8edd0e001da60dd5680c913073cf31a878d0dab50efe05f0ec91f0",
+  "profiles": 73,
+  "food_types": 1024,
+  "selector": 1080,
+  "cache_courses": 12,
+  "cache_events": 228.0,
+  "traces": 48,
+  "frames": 34560.0,
+  "coupled": 6,
+  "coupled_frames": 5400.0
+}

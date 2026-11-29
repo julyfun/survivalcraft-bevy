@@ -7,6 +7,7 @@ use bevy::math::Vec3;
 #[derive(Clone, Copy)]
 pub(crate) enum VoiceCall {
     Idle,
+    IdleRecent,
     Pain,
     Attack,
 }
@@ -19,9 +20,9 @@ pub(crate) fn select_voice(
 ) -> Option<(&'static str, f32, f32)> {
     let voice = voice.get_or_insert_with(|| Voice::new(seed));
     match call {
-        VoiceCall::Idle => voice.idle(
+        VoiceCall::Idle | VoiceCall::IdleRecent => voice.idle(
             crate::creature_behavior::data().profiles.get(template)?,
-            false,
+            matches!(call, VoiceCall::IdleRecent),
             time,
         ),
         VoiceCall::Pain | VoiceCall::Attack => {

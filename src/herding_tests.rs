@@ -78,7 +78,7 @@ fn original_herding_periodic_phases_and_all_five_way_selector_weights() {
     }
     for row in r["selector"].as_array().unwrap() {
         assert_eq!(
-            selected(
+            selected::<5>(
                 row["alive"].as_bool().unwrap(),
                 std::array::from_fn(|i| f(&row["levels"][i]))
             ),

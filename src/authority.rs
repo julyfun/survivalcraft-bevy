@@ -1583,6 +1583,7 @@ impl Core {
         self.discard_distant_chunks();
     }
     fn simulate(&mut self) {
+        self.dispatch_animal_food_events();
         self.body_contacts.clear();
         self.elapsed += f64::from(self.sim_dt);
         self.calendar.advance(self.sim_dt);
@@ -1625,6 +1626,7 @@ impl Core {
         self.update_vitals();
         self.update_sleep();
         self.update_clothing();
+        self.dispatch_animal_food_events();
         let mut campfire = self
             .blast
             .campfire
@@ -1753,6 +1755,7 @@ impl Core {
             a.body
                 .get_or_insert_with(|| Body::from_eye(Vec3::from_array(a.view.position)));
         }
+        self.dispatch_animal_food_events();
         self.prepare_creature_bodies();
         self.update_creature_brains();
         // Original phase order: all locomotion (1), then all body integration (2).
@@ -1851,6 +1854,7 @@ impl Core {
         self.fire_modified();
         self.campfires_modified();
         self.meters_modified();
+        self.dispatch_animal_food_events();
     }
     fn discard_distant_chunks(&mut self) {
         // Keep only terrain near connected players; immutable generation can be rerun.

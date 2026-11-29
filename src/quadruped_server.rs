@@ -103,7 +103,11 @@ impl Core {
                     slip: body.motion.slip,
                     standing: body.standing.is_some(),
                     immersion: body.immersion_factor,
-                    feed: false,
+                    feed: a
+                        .navigation
+                        .as_ref()
+                        .and_then(|n| n.eating.as_ref())
+                        .is_some_and(|e| e.feed),
                     attack: a.navigation.as_ref().is_some_and(|n| n.attack_order),
                     health: a.view.health,
                     change: a.life.as_ref().map_or(0., |s| s.change),

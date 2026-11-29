@@ -32,7 +32,7 @@ pub fn center<'a>(
 }
 /// Declared stable order for process-dependent original equal-priority components:
 /// Walk, Look, RunAway, Chase, Herd. Strictly higher importance wins.
-pub fn selected(alive: bool, levels: [f32; 5]) -> Option<usize> {
+pub fn selected<const N: usize>(alive: bool, levels: [f32; N]) -> Option<usize> {
     let mut result = None;
     let mut best = 0.;
     if alive {

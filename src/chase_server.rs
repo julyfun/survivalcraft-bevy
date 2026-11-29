@@ -139,6 +139,13 @@ impl Core {
                     .map(|p| (BodyId::Creature(a.view.id), p.herd.as_str()))
             })
             .collect();
+        let food_index: std::collections::HashMap<_, _> = self
+            .pickables
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.id, i))
+            .collect();
         for index in 0..self.creatures.len() {
             let id = self.creatures[index].view.id;
             let name = self.creatures[index].view.model.clone();
@@ -216,14 +223,19 @@ impl Core {
             if hp.is_some() && n.herd.is_none() {
                 n.herd = Some(crate::herding::State::new(seed ^ 0x48455244));
             }
+            let ep = crate::animal_eating::data().profiles.get(&name);
+            if ep.is_some() && n.eating.is_none() {
+                n.eating = Some(crate::animal_eating::State::new(seed ^ 0x45415450));
+            }
+            let ei = n.eating.as_ref().map_or(0., |e| e.importance);
             let fi = n.fear.as_ref().map_or(0., |f| f.importance);
             let ci = n.chase.as_ref().map_or(0., |c| c.importance);
-            // Stable equal-priority order: Walk, Look, RunAway, Chase, Herd.
+            // Stable equal-priority order: Walk, Look, RunAway, Chase, Herd, EatPickable.
             // Original hash-code ordering is process dependent.
             let hi = n.herd.as_ref().map_or(0., |h| h.importance);
             let selected = crate::herding::selected(
                 me.health > 0.,
-                [b.walk.importance, b.look.importance, fi, ci, hi],
+                [b.walk.importance, b.look.importance, fi, ci, hi, ei],
             );
             let fear_active = selected == Some(2);
             let chase_active = selected == Some(3);
@@ -239,7 +251,7 @@ impl Core {
                     time: self.calendar.game_time,
                     dt,
                 },
-                fi.max(ci).max(hi),
+                fi.max(ci).max(hi).max(ei),
             );
             for _ in 0..idle {
                 let tone = select_voice(
@@ -392,6 +404,38 @@ impl Core {
                 } else {
                     0
                 };
+            let eating = if let (Some(e), Some(p)) = (n.eating.as_mut(), ep) {
+                e.update(
+                    &mut b.path,
+                    &mut crate::animal_eating::Items {
+                        all: &mut self.pickables.items,
+                        index: &food_index,
+                    },
+                    p,
+                    &crate::animal_eating::Context {
+                        position: me.position,
+                        eye: me.eye,
+                        time: self.calendar.game_time,
+                        dt,
+                        active: selected == Some(5),
+                        periodic: crate::vitals::periodic(
+                            self.calendar.game_time,
+                            dt,
+                            0.25,
+                            f64::from(me.hash % 100) * 0.01,
+                        ),
+                    },
+                )
+            } else {
+                crate::animal_eating::Actions::default()
+            };
+            if eating.consumed {
+                self.save_requested = true;
+            }
+            if eating.look_at.is_some() {
+                n.look_at = eating.look_at;
+            }
+            b.look_random_order |= eating.look_random;
             n.behavior = Some(b);
             self.creatures[index].navigation = Some(n);
             for voice in voices {
@@ -402,6 +446,14 @@ impl Core {
             }
             for _ in 0..herd_idle {
                 self.creature_idle(id);
+            }
+            for sound in eating.sounds {
+                match sound {
+                    crate::animal_eating::Sound::IdleRecent => {
+                        self.creature_voice(id, VoiceCall::IdleRecent)
+                    }
+                    crate::animal_eating::Sound::Footstep => self.creature_footfall(id, 2.),
+                }
             }
         }
     }

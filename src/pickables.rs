@@ -86,8 +86,19 @@ pub struct Effect {
     pub kind: &'static str,
     pub position: [f32; 3],
 }
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Event {
+    Added {
+        id: u64,
+        value: u32,
+        position: [f32; 3],
+    },
+    Removed(u64),
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Pickables {
+    #[serde(skip)]
+    pub(crate) events: Vec<Event>,
     pub items: Vec<Pickable>,
     next_id: u64,
     random: Random,
@@ -103,6 +114,7 @@ impl Pickables {
     pub fn new(seed: u32) -> Self {
         Self {
             items: Vec::new(),
+            events: Vec::new(),
             next_id: 1,
             random: Random::new(seed),
             effects: Vec::new(),
@@ -176,6 +188,11 @@ impl Pickables {
             stuck,
             splash: true,
             removed: false,
+        });
+        self.events.push(Event::Added {
+            id,
+            value,
+            position,
         });
         id
     }
@@ -391,6 +408,12 @@ impl Pickables {
             item.velocity = velocity.to_array();
         }
         // Only items already marked at entry are removed this frame.
+        self.events.extend(
+            self.items
+                .iter()
+                .filter(|p| dead.contains(&p.id))
+                .map(|p| Event::Removed(p.id)),
+        );
         self.items.retain(|p| !dead.contains(&p.id));
     }
 }
