@@ -13,6 +13,9 @@ pub fn placement(item: u32, face: usize, forward: [f32; 3]) -> Option<u32> {
     if !supported(item) {
         return None;
     }
+    Some(mounted_placement(item, face, forward))
+}
+pub fn mounted_placement(item: u32, face: usize, forward: [f32; 3]) -> u32 {
     let rotation = if face < 4 {
         0
     } else {
@@ -21,7 +24,7 @@ pub fn placement(item: u32, face: usize, forward: [f32; 3]) -> Option<u32> {
         [2, 1, 0, 3][scores.iter().position(|v| *v == max).unwrap_or(0)]
     };
     let data = (((item >> 14) & !28) | (face as u32) << 2) & !3 | rotation;
-    Some((item & 1023) | (data << 14))
+    (item & 1023) | (data << 14)
 }
 pub fn output(id: u16, inputs: &[f32]) -> f32 {
     let bits = |v: f32| (v * 15.).round_ties_even() as i32;

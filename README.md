@@ -20,6 +20,12 @@ original strict three-metre edit reach; ordinary save/reload preserves the data.
 Use `--voltage-editor-course --save-dir <new-private-directory>` for a private
 playable scene. [Voltage editing rules and acceptance](docs/voltage-editor.zh-CN.md).
 
+Fixed and adjustable delay gates now use the same authoritative event scheduler.
+Direct chains, wire separation, bounded signal histories, rotation, tuned drops
+and restart rebuilding follow the original game. Press G on an adjustable gate to
+edit its delay, or use `--delay-gates-course --save-dir <new-private-directory>`.
+[Delay rules and verification](docs/delay-gates.zh-CN.md).
+
 Client text uses Fluent catalogs with per-message English fallback, stable item IDs,
 and licensed Unicode fonts. Use `--locale zh-CN`, or press L on the Settings page.
 [Internationalization conventions and checks](docs/i18n.zh-CN.md).

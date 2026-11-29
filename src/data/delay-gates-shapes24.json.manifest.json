@@ -1,0 +1,10 @@
+{
+  "format": "DELAY-GATE-SHAPES24/1",
+  "source_sha256": "9f68df9ed8ee1caf4e7f56d9a607be84e10a8479fa29159dc86d064354e4dbb5",
+  "packed_sha256": "4336544598a9ce9db7cdb78b22039db7a6342d051ddb04bdb05c5fc6757f1eee",
+  "gzip_sha256": "47e3afa6e3114c966e3d116307b5f93561aea31b3d3f71df3805da12cb8f5dee",
+  "blocks": 2,
+  "variants": 48,
+  "source_world_vertices": 864,
+  "simulation_traces_embedded": false
+}

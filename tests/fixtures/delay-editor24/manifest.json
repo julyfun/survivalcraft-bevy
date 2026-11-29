@@ -1,0 +1,9 @@
+{
+  "sha256": "336caad6643c3352a84d934d34f0055af2b9ee25cc8d961cf9618c3cbd876471",
+  "items": 240,
+  "levels": 256,
+  "steps": 768,
+  "quantization": 2816,
+  "world_courses": 24,
+  "world_frames": 2400
+}

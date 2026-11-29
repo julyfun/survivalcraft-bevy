@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 37;
+pub const VERSION: u32 = 38;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -40,6 +40,10 @@ pub struct Input {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Intent {
+    EditDelay {
+        target: VoltageTarget,
+        delay: u8,
+    },
     EditVoltage {
         target: VoltageTarget,
         level: u8,

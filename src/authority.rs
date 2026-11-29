@@ -1000,8 +1000,16 @@ impl Core {
         if let Intent::HotbarSize { slots } = intent {
             return self.set_hotbar_visible(id, slots);
         }
+        if let Intent::EditDelay { target, delay } = intent {
+            return self.edit_parameter(id, target, delay, crate::electric_parameter::Kind::Delay);
+        }
         if let Intent::EditVoltage { target, level } = intent {
-            return self.edit_voltage(id, target, level);
+            return self.edit_parameter(
+                id,
+                target,
+                level,
+                crate::electric_parameter::Kind::Voltage,
+            );
         }
         if let Intent::ContainerMove {
             bench,
@@ -1223,7 +1231,7 @@ impl Core {
                 self.save_requested = true;
             }
             Intent::ContainerMove { .. } => unreachable!(),
-            Intent::EditVoltage { .. } => unreachable!(),
+            Intent::EditVoltage { .. } | Intent::EditDelay { .. } => unreachable!(),
             Intent::CloseCrafting => {
                 a.crossbow_drag = None;
                 a.open_bench = None;
@@ -1242,14 +1250,15 @@ impl Core {
         }
         Ok(())
     }
-    fn edit_voltage(
+    fn edit_parameter(
         &mut self,
         id: PlayerId,
         target: VoltageTarget,
         level: u8,
+        kind: crate::electric_parameter::Kind,
     ) -> Result<(), String> {
-        if level > 15 {
-            return Err("voltage:invalid".into());
+        if level > kind.maximum() {
+            return Err(kind.invalid().into());
         }
         match target {
             VoltageTarget::Item { slot, expected } => {
@@ -1260,10 +1269,11 @@ impl Core {
                     || inventory.slot(index) != expected
                     || expected.count == 0
                 {
-                    return Err("voltage:changed".into());
+                    return Err(kind.changed().into());
                 }
-                let next = crate::voltage_editor::edited_slot(expected, level, inventory.creative)
-                    .ok_or("voltage:invalid")?;
+                let next = kind
+                    .edited_slot(expected, level, inventory.creative)
+                    .ok_or(kind.invalid())?;
                 if next != expected {
                     inventory.remove_slot(index, expected.count);
                     assert!(inventory.add_slot(index, next.value, 1));
@@ -1285,7 +1295,7 @@ impl Core {
                 let hit = hit
                     .filter(|hit| hit.distance < 3.)
                     .filter(|_| !body)
-                    .ok_or("voltage:reach")?;
+                    .ok_or(kind.reach())?;
                 if hit.cell.to_array() != target.cell
                     || self.world.value(hit.cell) != target.value
                     || self
@@ -1295,14 +1305,22 @@ impl Core {
                         .unwrap_or(0)
                         != target.revision
                 {
-                    return Err("voltage:changed".into());
+                    return Err(kind.changed().into());
                 }
-                if !crate::voltage_editor::supported(target.value) {
-                    return Err("voltage:invalid".into());
+                if crate::electric_parameter::Kind::for_value(target.value) != Some(kind) {
+                    return Err(kind.invalid().into());
                 }
-                let next = crate::electricity::set_voltage(target.value, u32::from(level));
+                let next = kind.apply(target.value, level).ok_or(kind.invalid())?;
                 if next != target.value {
                     self.edit(hit.cell, next);
+                    if kind == crate::electric_parameter::Kind::Delay {
+                        self.electricity
+                            .state
+                            .queue_cell(crate::electricity::CellFace::new(
+                                hit.cell.to_array(),
+                                crate::electricity::mounted_face(target.value),
+                            ));
+                    }
                     self.save_requested = true;
                 }
             }
@@ -2211,9 +2229,15 @@ impl Core {
                 return;
             }
             let (placed, merge) = if let Some(value) =
-                crate::logic_gates::placement(item, hit.face, dir.to_array()).or_else(|| {
-                    crate::electricity::placement(item, self.world.value(adjacent), hit.face)
-                }) {
+                crate::logic_gates::placement(item, hit.face, dir.to_array())
+                    .or_else(|| {
+                        crate::delay_gates::supported(item).then(|| {
+                            crate::logic_gates::mounted_placement(item, hit.face, dir.to_array())
+                        })
+                    })
+                    .or_else(|| {
+                        crate::electricity::placement(item, self.world.value(adjacent), hit.face)
+                    }) {
                 (value, false)
             } else {
                 crate::shapes::placement(

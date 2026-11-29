@@ -136,3 +136,7 @@ ui-voltage-cancel = Cancel
 ui-voltage-changed = The item or block changed. Open the editor again.
 ui-voltage-reach = Move closer and look directly at the block.
 ui-voltage-invalid = This voltage or item cannot be edited.
+
+ui-delay-title = Adjust Delay
+ui-delay-value = { $seconds } seconds
+ui-delay-invalid = This delay or item cannot be edited.

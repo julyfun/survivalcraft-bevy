@@ -104,3 +104,21 @@ pub fn prepare_voltage(core: &mut Core) -> Result<(), String> {
     }
     core.save()
 }
+
+pub fn prepare_delay(core: &mut Core) -> Result<(), String> {
+    prepare_voltage(core)?;
+    core.edit(IVec3::new(0, 65, 0), 141 | (9 << 14));
+    core.edit(IVec3::new(2, 65, 0), 224 | ((17 | (20 << 5)) << 14));
+    core.edit(IVec3::new(3, 65, 0), 133 | (16 << 14));
+    core.edit(IVec3::new(4, 65, 0), 139 | (4 << 14));
+    core.spawn[0] = 2.5;
+    for (i, actor) in core.players.values_mut().enumerate() {
+        actor.view.position = [2.5 + i as f32 * 6., 65. + EYE, 2.5];
+        actor.view.pitch = ((0.025 - EYE) / 2.).atan();
+        actor.body = Some(Body::from_eye(Vec3::from_array(actor.view.position)));
+        actor.view.inventory.remove_slot(5, crate::creative::COUNT);
+        assert!(actor.view.inventory.add_slot(5, 145, 8));
+        assert!(actor.view.inventory.add_slot(6, 224, 8));
+    }
+    core.save()
+}

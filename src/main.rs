@@ -70,10 +70,14 @@ mod death_inventory_course;
 mod death_inventory_parity;
 mod death_ui;
 mod decoration;
+mod delay_capture;
+mod delay_gates;
+mod delay_shapes;
 mod draw_models;
 mod dropped;
 mod electric_capture;
 mod electric_course;
+mod electric_parameter;
 mod electric_server;
 mod electric_shapes;
 mod electricity;
@@ -491,6 +495,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut ranged_course = false;
     let mut electricity_course = false;
     let mut logic_course = false;
+    let mut delay_course = false;
+    let mut capture_delay = false;
     let mut voltage_course = false;
     let mut capture_voltage = false;
     let mut capture_electricity = false;
@@ -1595,6 +1601,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--delay-gates-course" | "--capture-delay-gates" => {
+                delay_course = true;
+                electricity_course = true;
+                movement_course = true;
+                play = true;
+                capture_delay = arg == "--capture-delay-gates";
+            }
             "--voltage-editor-course" | "--capture-voltage-editor" => {
                 voltage_course = true;
                 electricity_course = true;
@@ -1632,7 +1645,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--capture-item-processing-dpi"
             | "--capture-weapon-editor-dpi"
             | "--capture-ranged-dpi"
-            | "--capture-voltage-editor-dpi" => {
+            | "--capture-voltage-editor-dpi"
+            | "--capture-delay-gates-dpi" => {
                 item_processing_dpi = args.next().ok_or("Missing item processing DPI")?.parse()?;
             }
             "--death-inventory-course" => {
@@ -1995,6 +2009,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             && !capture_weapon_editor
             && !capture_ranged
             && !capture_voltage
+            && !capture_delay
             && item_processing_dpi != 1.)
     {
         return Err("Capture DPI requires an item-processing, weapon-editor or ranged capture and a value in 1..2".into());
@@ -2276,7 +2291,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if shape_course {
         String::from("shape-course-42")
     } else if electricity_course {
-        String::from(if voltage_course {
+        String::from(if delay_course {
+            "delay-gates-course-42"
+        } else if voltage_course {
             "voltage-editor-course-42"
         } else if logic_course {
             "logic-gates-course-42"
@@ -2364,7 +2381,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if movement_course {
             if electricity_course {
                 if !core.config.save.exists() {
-                    if voltage_course {
+                    if delay_course {
+                        electric_course::prepare_delay(&mut core)?;
+                    } else if voltage_course {
                         electric_course::prepare_voltage(&mut core)?;
                     } else if logic_course {
                         electric_course::prepare_logic(&mut core)?;
@@ -2634,7 +2653,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let mut resolution: bevy::window::WindowResolution = (1180, 720).into();
-    if capture_item_processing || capture_weapon_editor || capture_ranged || capture_voltage {
+    if capture_item_processing
+        || capture_weapon_editor
+        || capture_ranged
+        || capture_voltage
+        || capture_delay
+    {
         resolution.set_scale_factor_override(Some(item_processing_dpi));
     } else if capture_stats_inventory {
         resolution.set_scale_factor_override(Some(stats_inventory_dpi));
@@ -2647,6 +2671,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     App::new()
         .insert_resource(voltage_capture::Capture::new(capture_voltage))
+        .insert_resource(delay_capture::Capture::new(capture_delay))
         .insert_resource(electric_capture::Capture::new(
             capture_electricity,
             logic_course,
@@ -2673,7 +2698,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_weapon_editor
                 || capture_ranged
                 || capture_electricity
-                || capture_voltage,
+                || capture_voltage
+                || capture_delay,
         ))
         .insert_resource(sleep_capture::Capture::new(if capture_sleep {
             sleep_kind
@@ -2711,7 +2737,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_weapon_editor
                 || capture_ranged
                 || capture_electricity
-                || capture_voltage,
+                || capture_voltage
+                || capture_delay,
         ))
         .insert_resource(browser)
         .insert_resource(connection)
@@ -2847,7 +2874,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_weapon_editor
                             && !capture_ranged
                             && !capture_electricity
-                            && !capture_voltage,
+                            && !capture_voltage
+                            && !capture_delay,
                         focused: !capture_i18n
                             && !capture_chest
                             && !capture_modes
@@ -2862,7 +2890,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_weapon_editor
                             && !capture_ranged
                             && !capture_electricity
-                            && !capture_voltage,
+                            && !capture_voltage
+                            && !capture_delay,
                         ..default()
                     }),
                     ..default()
@@ -3122,6 +3151,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             voltage_capture::observe
+                .after(client::send_input)
+                .after(voltage_ui::controls)
+                .after(bitmap_ui::update)
+                .after(lamp_view::update),
+        )
+        .add_systems(
+            Update,
+            delay_capture::drive
+                .after(client::receive)
+                .before(voltage_ui::navigation)
+                .before(player::move_player),
+        )
+        .add_systems(
+            Update,
+            delay_capture::observe
                 .after(client::send_input)
                 .after(voltage_ui::controls)
                 .after(bitmap_ui::update)

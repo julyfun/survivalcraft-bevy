@@ -270,7 +270,7 @@ pub fn observe(
         window.scale_factor()
     );
     let ui_rects:serde_json::Map<String,serde_json::Value>=geometry.iter().map(|(part,n,t)| {
-        let name=match part {Part::Frame=>"frame",Part::Track=>"track",Part::Thumb=>"thumb",Part::Ok=>"ok",Part::Cancel=>"cancel",Part::Title=>"title",Part::Value=>"value"};
+        let name=match part {Part::Frame=>"frame",Part::Track=>"track",Part::Thumb=>"thumb",Part::Ok=>"ok",Part::Cancel=>"cancel",Part::Title=>"title",Part::Value=>"value",Part::Rail=>"rail",Part::Minus=>"minus",Part::Plus=>"plus"};
         (name.into(),serde_json::json!({"min":(t.translation-n.size()/2.).to_array(),"max":(t.translation+n.size()/2.).to_array()}))
     }).collect();
     let snapshot = s.snapshot;

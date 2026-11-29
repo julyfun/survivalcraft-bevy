@@ -1,4 +1,5 @@
 //! Desktop voltage dialog adapter. Only logical commands cross the authority boundary.
+use crate::electric_parameter::Kind;
 use crate::{
     Session,
     bitmap_ui::BitmapText,
@@ -38,6 +39,7 @@ impl Plugin for VoltageUiPlugin {
 struct Draft {
     target: VoltageTarget,
     level: u8,
+    kind: Kind,
 }
 #[derive(Resource, Default)]
 pub struct State {
@@ -54,6 +56,9 @@ impl State {
     }
     pub fn blocks(&self) -> bool {
         self.open() || self.closed
+    }
+    pub fn kind(&self) -> Option<Kind> {
+        self.draft.as_ref().map(|d| d.kind)
     }
     pub fn level(&self) -> Option<u8> {
         self.draft.as_ref().map(|d| d.level)
@@ -76,6 +81,9 @@ pub enum Part {
     Cancel,
     Title,
     Value,
+    Rail,
+    Minus,
+    Plus,
 }
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
     Node {
@@ -87,7 +95,7 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
         ..default()
     }
 }
-fn setup(mut c: Commands) {
+fn setup(mut c: Commands, assets: Res<AssetServer>) {
     c.spawn((
         Panel,
         Visibility::Hidden,
@@ -131,6 +139,7 @@ fn setup(mut c: Commands) {
             ))
             .with_children(|s| {
                 s.spawn((
+                    Part::Rail,
                     rect(10., 25.785332, 300., 6.),
                     BackgroundColor(Color::srgb_u8(24, 112, 0)),
                     Pickable::IGNORE,
@@ -150,6 +159,31 @@ fn setup(mut c: Commands) {
                 rect(360., 127.90001, 100., 21.488),
                 Pickable::IGNORE,
             ));
+            for (part, left) in [(Part::Minus, 375.), (Part::Plus, 341.)] {
+                p.spawn((
+                    part,
+                    Node {
+                        display: Display::None,
+                        ..rect(0., 0., 70., 60.)
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|b| {
+                    b.spawn((
+                        crate::inventory_skin::Skin("vital-button"),
+                        Pickable::IGNORE,
+                    ));
+                    b.spawn((
+                        ImageNode {
+                            image: assets.load("imported/Atlases/AtlasTexture.png"),
+                            rect: Some(Rect::new(left, 661., left + 32., 693.)),
+                            ..default()
+                        },
+                        rect(19., 14., 32., 32.),
+                        Pickable::IGNORE,
+                    ));
+                });
+            }
             for (part, x) in [(Part::Ok, 70.), (Part::Cancel, 270.)] {
                 p.spawn((part, rect(x, 225., 160., 60.), Pickable::IGNORE))
                     .with_children(|b| {
@@ -172,9 +206,10 @@ fn setup(mut c: Commands) {
 }
 pub fn rejection(reason: &str, locale: &crate::i18n::I18n) -> Option<String> {
     Some(locale.text(match reason {
-        "voltage:changed" => "ui-voltage-changed",
-        "voltage:reach" => "ui-voltage-reach",
+        "voltage:changed" | "delay:changed" => "ui-voltage-changed",
+        "voltage:reach" | "delay:reach" => "ui-voltage-reach",
         "voltage:invalid" => "ui-voltage-invalid",
+        "delay:invalid" => "ui-delay-invalid",
         _ => return None,
     }))
 }
@@ -255,7 +290,7 @@ pub fn navigation(
         if let Some(hit) = hit.filter(|h| crate::voltage_editor::editable(world.value(h.cell))) {
             keys.clear_just_pressed(KeyCode::KeyG);
             let value = world.value(hit.cell);
-            if !crate::voltage_editor::supported(value) {
+            if Kind::for_value(value).is_none() {
                 return;
             }
             VoltageTarget::Block(crate::protocol::Target {
@@ -265,7 +300,7 @@ pub fn navigation(
             })
         } else {
             let expected = game.inventory.slot(game.selected);
-            if expected.count == 0 || !crate::voltage_editor::supported(expected.value) {
+            if expected.count == 0 || Kind::for_value(expected.value).is_none() {
                 return;
             }
             keys.clear_just_pressed(KeyCode::KeyG);
@@ -278,9 +313,11 @@ pub fn navigation(
         VoltageTarget::Block(t) => t.value,
         VoltageTarget::Item { expected, .. } => expected.value,
     };
+    let kind = Kind::for_value(value).unwrap();
     state.draft = Some(Draft {
         target,
-        level: crate::electricity::voltage_level(value),
+        level: kind.read(value),
+        kind,
     });
     client.input.axes = [0.; 3];
     client.input.dig = false;
@@ -310,6 +347,8 @@ pub fn controls(
 ) {
     let mut accept = false;
     let mut cancel = false;
+    let mut minus = false;
+    let mut plus = false;
     for e in events.read() {
         if let WindowEvent::CursorMoved(e) = e {
             state.cursor = e.position;
@@ -328,15 +367,29 @@ pub fn controls(
         {
             if e.state == ButtonState::Pressed {
                 state.dragging = hit(Part::Thumb, state.cursor);
-                state.pressed = [Part::Ok, Part::Cancel]
+                state.pressed = [Part::Ok, Part::Cancel, Part::Minus, Part::Plus]
                     .into_iter()
-                    .find(|p| hit(*p, state.cursor));
+                    .find(|p| {
+                        hit(*p, state.cursor)
+                            && match p {
+                                Part::Minus => {
+                                    state.kind() == Some(Kind::Delay) && state.level().unwrap() > 0
+                                }
+                                Part::Plus => {
+                                    state.kind() == Some(Kind::Delay)
+                                        && state.level().unwrap() < 255
+                                }
+                                _ => true,
+                            }
+                    });
             } else {
                 if let Some(p) = state.pressed.take()
                     && hit(p, state.cursor)
                 {
                     accept |= p == Part::Ok;
                     cancel |= p == Part::Cancel;
+                    minus |= p == Part::Minus;
+                    plus |= p == Part::Plus;
                 }
                 state.dragging = false;
             }
@@ -346,8 +399,9 @@ pub fn controls(
         {
             let x = state.cursor.x * window.scale_factor()
                 - (transform.translation.x - node.size().x / 2.);
-            let level =
-                crate::voltage_editor::dragged(x, node.size().x, node.size().x * 30. / 320.);
+            let kind = state.kind().unwrap();
+            let width = if kind == Kind::Delay { 540. } else { 320. };
+            let level = kind.dragged(x, node.size().x, node.size().x * 30. / width);
             let draft = state.draft.as_mut().unwrap();
             if draft.level != level {
                 draft.level = level;
@@ -360,6 +414,9 @@ pub fn controls(
                 }
             }
         }
+    }
+    if let Some(draft) = state.draft.as_mut() {
+        draft.level = draft.kind.adjusted(draft.level, minus, plus);
     }
     if accept && let Some(mut draft) = state.draft.clone() {
         let valid = if let VoltageTarget::Block(t) = &mut draft.target {
@@ -374,9 +431,15 @@ pub fn controls(
             true
         };
         if valid {
-            state.pending = client.queue_tracked(Intent::EditVoltage {
-                target: draft.target,
-                level: draft.level,
+            state.pending = client.queue_tracked(match draft.kind {
+                Kind::Voltage => Intent::EditVoltage {
+                    target: draft.target,
+                    level: draft.level,
+                },
+                Kind::Delay => Intent::EditDelay {
+                    target: draft.target,
+                    delay: draft.level,
+                },
             });
         } else {
             game.notice = locale.text("ui-voltage-changed");
@@ -389,52 +452,137 @@ pub fn controls(
         state.close();
     }
 }
+
 fn update(
     state: Res<State>,
     locale: Res<crate::i18n::I18n>,
     mut panel: Single<&mut Visibility, With<Panel>>,
     mut parts: Query<(&Part, &mut Node, Option<&mut BitmapText>)>,
+    mut skin: Single<&mut crate::inventory_skin::SkinSize>,
+    mut layout: Local<Option<Kind>>,
 ) {
     panel.set_if_neq(if state.open() {
         Visibility::Visible
     } else {
         Visibility::Hidden
     });
-    if !state.open() {
+    let Some(kind) = state.kind() else {
         return;
+    };
+    let level = state.level().unwrap();
+    let delay = kind == Kind::Delay;
+    let dimensions = if delay {
+        Vec2::new(600., 360.)
+    } else {
+        Vec2::new(500., 300.)
+    };
+    if skin.0 != dimensions {
+        skin.0 = dimensions;
     }
-    let level = state.level().unwrap_or(0);
     for (part, mut node, text) in &mut parts {
+        if *layout != Some(kind) {
+            let position = match part {
+                Part::Frame => {
+                    node.width = Val::Px(dimensions.x);
+                    node.height = Val::Px(dimensions.y);
+                    None
+                }
+                Part::Title => Some(if delay {
+                    (0., 15., 600., 37.92)
+                } else {
+                    (0., 20., 500., 45.)
+                }),
+                Part::Track => Some(if delay {
+                    (30., 198.64401, 540., 43.17801)
+                } else {
+                    (40., 109.85867, 320., 57.570663)
+                }),
+                Part::Rail => Some(if delay {
+                    (10., 18.589005, 520., 6.)
+                } else {
+                    (10., 25.785332, 300., 6.)
+                }),
+                Part::Thumb => Some(if delay {
+                    (0., 0., 30., 45.)
+                } else {
+                    (0., 6.285335, 30., 45.)
+                }),
+                Part::Value => Some(if delay {
+                    (200., 100.466, 200., 50.)
+                } else {
+                    (360., 127.90001, 100., 21.488)
+                }),
+                Part::Ok => Some(if delay {
+                    (120., 285.00003, 160., 60.)
+                } else {
+                    (70., 225., 160., 60.)
+                }),
+                Part::Cancel => Some(if delay {
+                    (320., 285.00003, 160., 60.)
+                } else {
+                    (270., 225., 160., 60.)
+                }),
+                Part::Minus => Some((128., 95.466, 70., 60.)),
+                Part::Plus => Some((402., 95.466, 70., 60.)),
+            };
+            if let Some((x, y, w, h)) = position {
+                *node = rect(x, y, w, h);
+            }
+            if matches!(part, Part::Minus | Part::Plus) && !delay {
+                node.display = Display::None;
+            }
+        }
         if *part == Part::Thumb {
-            let left = Val::Px(290. * f32::from(level) / 15.);
+            let left = Val::Px(
+                (if delay { 510. } else { 290. }) * f32::from(level) / f32::from(kind.maximum()),
+            );
             if node.left != left {
                 node.left = left;
             }
         }
         if let Some(mut text) = text {
             let value = match part {
-                Part::Title => locale.text("ui-voltage-title"),
+                Part::Title => locale.text(if delay {
+                    "ui-delay-title"
+                } else {
+                    "ui-voltage-title"
+                }),
                 Part::Value => {
                     let mut args = FluentArgs::new();
-                    args.set(
-                        "volts",
-                        format!("{:.1}", crate::voltage_editor::volts(level)),
-                    );
-                    args.set(
-                        "state",
-                        locale.text(if level >= 8 {
-                            "ui-voltage-high"
-                        } else {
-                            "ui-voltage-low"
-                        }),
-                    );
-                    locale.format("ui-voltage-value", Some(&args))
+                    if delay {
+                        args.set(
+                            "seconds",
+                            format!("{:.2}", crate::electric_parameter::seconds(level)),
+                        );
+                        locale.format("ui-delay-value", Some(&args))
+                    } else {
+                        args.set(
+                            "volts",
+                            format!("{:.1}", crate::voltage_editor::volts(level)),
+                        );
+                        args.set(
+                            "state",
+                            locale.text(if level >= 8 {
+                                "ui-voltage-high"
+                            } else {
+                                "ui-voltage-low"
+                            }),
+                        );
+                        locale.format("ui-voltage-value", Some(&args))
+                    }
                 }
                 _ => continue,
             };
+            if *part == Part::Value {
+                let font = if delay { 24 } else { 18 };
+                if text.font != font {
+                    text.font = font;
+                }
+            }
             if text.value != value {
                 text.value = value;
             }
         }
     }
+    *layout = Some(kind);
 }

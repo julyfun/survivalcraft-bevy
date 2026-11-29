@@ -129,3 +129,7 @@ ui-voltage-cancel = 取消
 ui-voltage-changed = 物品或方块已改变，请重新打开编辑界面。
 ui-voltage-reach = 请靠近并直接看向方块。
 ui-voltage-invalid = 无法编辑此电压或物品。
+
+ui-delay-title = 调整延时
+ui-delay-value = { $seconds } 秒
+ui-delay-invalid = 无法编辑此延时或物品。

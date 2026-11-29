@@ -1,0 +1,146 @@
+use super::*;
+use serde_json::{Value, json};
+fn reference() -> Value {
+    serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!("../tests/fixtures/delay-editor24/reference.json.gz")[..],
+    ))
+    .unwrap()
+}
+fn u(v: &Value) -> u32 {
+    v.as_u64().unwrap() as u32
+}
+fn label(locale: &crate::i18n::I18n, level: u8) -> String {
+    let mut args = fluent_bundle::FluentArgs::new();
+    args.set("seconds", format!("{:.2}", seconds(level)));
+    crate::i18n::without_isolation(&locale.format("ui-delay-value", Some(&args)))
+}
+#[test]
+fn original_adjustable_delay_editor_inventory_labels_buttons_and_rounding() {
+    let r = reference();
+    let kind = Kind::Delay;
+    let locale = crate::i18n::I18n::new(Some("en-US"), None).unwrap();
+    for row in r["items"].as_array().unwrap() {
+        let old = Slot {
+            value: u(&row["before"][0]),
+            count: u(&row["before"][1]),
+        };
+        assert_eq!(kind.read(old.value), u(&row["initial"]) as u8);
+        let next = if row["cancel"] == true {
+            old
+        } else {
+            kind.edited_slot(
+                old,
+                u(&row["delay"]) as u8,
+                row["creative"].as_bool().unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            [next.value, next.count],
+            [u(&row["after"][0]), u(&row["after"][1])]
+        );
+        assert_eq!(
+            label(&locale, u(&row["delay"]) as u8),
+            row["label"].as_str().unwrap()
+        );
+    }
+    for row in r["levels"].as_array().unwrap() {
+        let delay = u(&row["delay"]) as u8;
+        assert_eq!(label(&locale, delay), row["text"].as_str().unwrap());
+        assert_eq!(delay > 0, row["minus"].as_bool().unwrap());
+        assert_eq!(delay < 255, row["plus"].as_bool().unwrap());
+    }
+    for row in r["steps"].as_array().unwrap() {
+        let action = row["action"].as_str().unwrap();
+        let actual = kind.adjusted(
+            u(&row["initial"]) as u8,
+            action != "plus",
+            action != "minus",
+        );
+        assert_eq!(actual, u(&row["delay"]) as u8);
+        assert_eq!(label(&locale, actual), row["text"].as_str().unwrap());
+    }
+    for row in r["quantization"].as_array().unwrap() {
+        assert_eq!(
+            kind.snap(row["requested"].as_f64().unwrap() as f32),
+            row["actual"].as_f64().unwrap() as u8
+        );
+    }
+    assert!(kind.apply(138, 7).is_none());
+    assert!(Kind::Voltage.apply(224, 7).is_none());
+    std::fs::write("validation/delay-editor-source-rules.json",serde_json::to_vec_pretty(&json!({"items":240,"labels":256,"button_queries":768,"quantization":2816,"differences":0})).unwrap()).unwrap();
+}
+#[test]
+fn delay_parameter_wire_is_typed_and_rejects_extra_state() {
+    use crate::protocol::Intent;
+    let valid = json!({"EditDelay":{"target":{"Item":{"slot":4,"expected":{"value":224,"count":8}}},"delay":255}});
+    assert!(serde_json::from_value::<Intent>(valid.clone()).is_ok());
+    for delay in [json!(-1), json!(256), json!(1.5), json!("20")] {
+        let mut bad = valid.clone();
+        bad["EditDelay"]["delay"] = delay;
+        assert!(serde_json::from_value::<Intent>(bad).is_err());
+    }
+    let mut bad = valid;
+    bad["EditDelay"]["target"]["Item"]["position"] = json!([0, 0, 0]);
+    assert!(serde_json::from_value::<Intent>(bad).is_err());
+}
+
+#[test]
+fn delay_editor_g_uses_world_priority_and_owned_item_inside_inventory() {
+    use bevy::{ecs::system::RunSystemOnce, prelude::*};
+    for placed in [false, true] {
+        let catalog = crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap();
+        let mut terrain = crate::terrain::Terrain::new(42, true);
+        terrain.ensure(IVec2::ZERO);
+        if placed {
+            terrain.edit(
+                IVec3::new(2, 65, 0),
+                crate::delay_gates::set_parameter(224 | (17 << 14), 80),
+            );
+        }
+        let mut game = crate::Session::from_welcome(&crate::client::Welcome::menu());
+        game.started = true;
+        game.playing = placed;
+        game.page = if placed {
+            crate::Page::Home
+        } else {
+            crate::Page::Craft
+        };
+        game.selected = 0;
+        let item = if placed {
+            crate::electricity::set_voltage(138, 7)
+        } else {
+            crate::delay_gates::set_parameter(224, 7)
+        };
+        assert!(game.inventory.add_slot(0, item, 8));
+        let mut client = crate::client::Client::dormant();
+        client.connected = true;
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::KeyG);
+        let mut world = bevy::prelude::World::new();
+        world.insert_resource(game);
+        world.insert_resource(client);
+        world.insert_resource(keys);
+        world.insert_resource(terrain);
+        world.insert_resource(catalog);
+        world.init_resource::<crate::voltage_ui::State>();
+        world.init_resource::<crate::creative_ui::CategoryDialog>();
+        world.init_resource::<crate::vital_stats_ui::DialogState>();
+        world.spawn((
+            crate::Player::default(),
+            Transform::from_xyz(2.5, 65. + crate::locomotion::EYE, 2.5)
+                .looking_at(Vec3::new(2.5, 65.025, 0.5), Vec3::Y),
+        ));
+        world
+            .run_system_once(crate::voltage_ui::navigation)
+            .unwrap();
+        let ui = world.resource::<crate::voltage_ui::State>();
+        assert_eq!(ui.kind(), Some(Kind::Delay));
+        assert_eq!(ui.level(), Some(if placed { 80 } else { 7 }));
+        assert!(
+            !world
+                .resource::<ButtonInput<KeyCode>>()
+                .just_pressed(KeyCode::KeyG)
+        );
+    }
+}

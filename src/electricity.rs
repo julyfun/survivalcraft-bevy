@@ -23,7 +23,6 @@ pub trait World {
 struct Tables {
     ids: [u16; 12],
     paths: Vec<Option<[i8; 6]>>,
-    #[cfg(test)]
     directions: Vec<u8>,
     #[cfg(test)]
     faces: Vec<u8>,
@@ -57,7 +56,6 @@ fn tables() -> &'static Tables {
         Tables {
             ids,
             paths,
-            #[cfg(test)]
             directions: _directions,
             #[cfg(test)]
             faces: _faces,
@@ -70,6 +68,9 @@ pub fn connector(value: u32, mount: u8, face: u8) -> Option<u8> {
     if mount > 5 || face > 5 {
         return None;
     }
+    if crate::delay_gates::supported(value) {
+        return crate::delay_gates::connector(value, mount, face);
+    }
     let t = tables();
     let index = t.ids.iter().position(|&id| u32::from(id) == value & 1023)?;
     let port = t.ports[index * 256 * 36
@@ -78,7 +79,6 @@ pub fn connector(value: u32, mount: u8, face: u8) -> Option<u8> {
         + face as usize];
     (port != 255).then_some(port)
 }
-#[cfg(test)]
 pub fn connector_direction(mount: u8, rotation: u8, face: u8) -> Option<u8> {
     if mount > 5 || face > 5 {
         return None;
@@ -139,14 +139,18 @@ pub fn intensity(value: u32) -> u8 {
     ((value >> 17) & 15) as u8
 }
 pub fn supported(value: u32) -> bool {
-    matches!(value & 1023, 133 | 138 | 139 | 141 | 142) || crate::logic_gates::supported(value)
+    matches!(value & 1023, 133 | 138 | 139 | 141 | 142)
+        || crate::logic_gates::supported(value)
+        || crate::delay_gates::supported(value)
 }
 pub fn mounted_face(value: u32) -> u8 {
     let data = value >> 14;
     match value & 1023 {
         138 => 4,
         141 => ((data >> 1) & 7) as u8,
-        _ if crate::logic_gates::supported(value) => crate::logic_gates::mounted_face(value),
+        _ if crate::logic_gates::supported(value) || crate::delay_gates::supported(value) => {
+            crate::logic_gates::mounted_face(value)
+        }
         _ => (data & 7) as u8,
     }
 }
@@ -216,6 +220,7 @@ pub enum Kind {
     Switch,
     Button,
     Gate(u16),
+    Delay(u16),
 }
 #[derive(Clone, Debug)]
 pub struct Connection {
@@ -235,6 +240,7 @@ pub struct Node {
     pub pressed: bool,
     pub intensity: u8,
     pub last_change: i32,
+    pub timing: Option<Box<crate::delay_gates::Timing>>,
 }
 #[derive(Default)]
 pub struct State {
@@ -318,6 +324,8 @@ impl State {
             pressed: false,
             intensity: intensity(value),
             last_change: self.step,
+            timing: matches!(kind, Kind::Delay(_))
+                .then(|| Box::new(crate::delay_gates::Timing::new(value))),
         };
         self.nodes.insert(id, node);
         for cf in cells {
@@ -467,9 +475,16 @@ impl State {
                 141 => Kind::Switch,
                 142 => Kind::Button,
                 id if crate::logic_gates::supported(id) => Kind::Gate(id as u16),
+                id if crate::delay_gates::supported(id) => Kind::Delay(id as u16),
                 _ => continue,
             };
             self.add(world, kind, vec![CellFace::new(point, face)]);
+        }
+    }
+    /// Original editor callbacks may queue the old element before terrain notification.
+    pub fn queue_cell(&mut self, cf: CellFace) {
+        if let Some(&id) = self.by_face.get(&cf) {
+            self.schedule(id, self.step + 1);
         }
     }
     /// A successful press queues one original 10-step pulse; holding does not extend it.
@@ -498,6 +513,15 @@ impl State {
             })
             .filter_map(|c| self.nodes.get(&c.other).map(|n| n.voltage))
             .collect();
+        let predecessors = if node
+            .timing
+            .as_ref()
+            .is_some_and(|t| t.requires_predecessors(self.step))
+        {
+            self.delay_predecessors(id)
+        } else {
+            0
+        };
         let node = self.nodes.get_mut(&id).unwrap();
         let old = node.voltage;
         let mut again = None;
@@ -538,6 +562,12 @@ impl State {
             }
             Kind::Battery | Kind::Switch => {}
             Kind::Gate(id) => node.voltage = crate::logic_gates::output(id, &inputs),
+            Kind::Delay(_) => {
+                let timing = node.timing.as_mut().unwrap();
+                let delay = timing.delay(self.step, predecessors);
+                again = timing.advance(self.step, inputs.first().copied().unwrap_or(0.), delay);
+                node.voltage = timing.output;
+            }
         }
         let changed = node.voltage != old;
         if let Some(step) = again {
@@ -546,6 +576,26 @@ impl State {
         if changed {
             self.schedule_outputs(id, self.step + 1)
         }
+    }
+    fn delay_predecessors(&self, mut id: u64) -> usize {
+        let mut count = 0;
+        while count < 2 {
+            let Some(node) = self.nodes.get(&id) else {
+                break;
+            };
+            let Some(other) = node.connections.iter().find(|c| {
+                c.port == 0
+                    && self
+                        .nodes
+                        .get(&c.other)
+                        .is_some_and(|n| n.kind == Kind::Delay(145))
+            }) else {
+                break;
+            };
+            id = other.other;
+            count += 1;
+        }
+        count
     }
     fn run_due(&mut self, world: &mut impl World) {
         if let Some(due) = self.queue.remove(&self.step) {

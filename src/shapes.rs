@@ -44,6 +44,9 @@ fn registry() -> &'static Registry {
     })
 }
 pub fn block(id: u16) -> Option<&'static BlockShape> {
+    if crate::delay_gates::supported(u32::from(id)) {
+        return crate::delay_shapes::block(id);
+    }
     if crate::logic_gates::supported(u32::from(id)) {
         return crate::logic_shapes::block(id);
     }
@@ -74,6 +77,9 @@ pub fn block(id: u16) -> Option<&'static BlockShape> {
     registry().blocks.get(&id)
 }
 pub fn variant(value: u32) -> Option<&'static Variant> {
+    if crate::delay_gates::supported(value) {
+        return crate::delay_shapes::variant(value);
+    }
     if crate::logic_gates::supported(value) {
         return crate::logic_shapes::variant(value);
     }
