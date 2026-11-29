@@ -2,6 +2,9 @@
 #[cfg(test)]
 #[path = "death_inventory_acceptance.rs"]
 mod death_inventory_scenarios;
+#[cfg(test)]
+#[path = "electric_acceptance.rs"]
+mod electric_scenarios;
 #[path = "feeding_acceptance.rs"]
 mod feeding_scenarios;
 #[cfg(test)]

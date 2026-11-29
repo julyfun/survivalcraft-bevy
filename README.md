@@ -4,6 +4,13 @@ A playable, partial desktop port of the Windows Store game **Survivalcraft 2.4.4
 
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
+Basic electricity now runs in the shared authoritative server: wire, battery,
+switch, button and bulb, including four-bit signals, pulses, partial-face mining,
+support loss, replicated state and save/reload. Settled circuits use no per-element
+polling. Open `--electricity-course --save-dir <new-private-directory>` for a playable
+scene. [Architecture, acceptance and remaining scope](docs/electricity-runtime.zh-CN.md).
+Mechanism completion takes priority over exact visual/audio polish.
+
 Client text uses Fluent catalogs with per-message English fallback, stable item IDs,
 and licensed Unicode fonts. Use `--locale zh-CN`, or press L on the Settings page.
 [Internationalization conventions and checks](docs/i18n.zh-CN.md).

@@ -1,0 +1,26 @@
+{
+  "format": "ELECTRICITY-DATA24/1",
+  "source_sha256": "a591ff12dd2d117979f01faba969072254c1b342428aea5b9eaa6d73dd071ffb",
+  "packed_sha256": "5f3b164b76243783853546f57948740ca0c42cb9f729a8b0f2d67c516cb48d24",
+  "gzip_sha256": "9c08e76ec82fbeba8c78af00cde3e77efb29611fc0920fed0c1e383279555eb1",
+  "ids": [
+    133,
+    138,
+    139,
+    141,
+    142,
+    152,
+    140,
+    137,
+    143,
+    156,
+    134,
+    135
+  ],
+  "paths": 120,
+  "directions": 36,
+  "faces": 30,
+  "wire_masks": 384,
+  "port_queries": 110592,
+  "simulation_traces_embedded": false
+}

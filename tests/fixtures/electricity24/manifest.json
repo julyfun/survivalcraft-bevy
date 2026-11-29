@@ -1,0 +1,12 @@
+{
+  "sha256": "a591ff12dd2d117979f01faba969072254c1b342428aea5b9eaa6d73dd071ffb",
+  "connector_rows": 3072,
+  "connector_queries": 110592,
+  "clock_frames": 720,
+  "button_frames": 144,
+  "voltage_setters": 378,
+  "color_queries": 51,
+  "paths": 120,
+  "network_traces": 3,
+  "network_frames": 270
+}

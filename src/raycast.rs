@@ -107,16 +107,18 @@ pub fn segment_matching(
         if value & 1023 != 0 && accepts(value) {
             let p = start - cell.as_vec3();
             let mut best = None;
-            for b in crate::shapes::boxes(value) {
+            for (box_index, b) in crate::shapes::boxes(value).iter().enumerate() {
                 let min = Vec3::new(b[0], b[1], b[2]);
                 let max = Vec3::new(b[3], b[4], b[5]);
                 if let Some(d) = box_distance(p, dir, min, max)
-                    && best.as_ref().is_none_or(|(previous, _, _)| d < *previous)
+                    && best
+                        .as_ref()
+                        .is_none_or(|(previous, _, _, _)| d < *previous)
                 {
-                    best = Some((d, min, max));
+                    best = Some((d, min, max, box_index));
                 }
             }
-            if let Some((d, min, max)) = best
+            if let Some((d, min, max, box_index)) = best
                 && d <= length
             {
                 let face = face(p + d * dir, min, max);
@@ -129,6 +131,7 @@ pub fn segment_matching(
                     IVec3::NEG_Y,
                 ][face];
                 return Some(RayHit {
+                    box_index,
                     cell,
                     adjacent: cell + normal,
                     face,
@@ -236,13 +239,15 @@ pub fn cast_from_eye(
             let origin = cell.as_vec3();
             let hit = crate::shapes::boxes(value)
                 .iter()
-                .filter_map(|b| {
+                .enumerate()
+                .filter_map(|(box_index, b)| {
                     let min = Vec3::new(b[0], b[1], b[2]);
                     let max = Vec3::new(b[3], b[4], b[5]);
-                    ray_box(start - origin, dir, min, max).map(|distance| (distance, min, max))
+                    ray_box(start - origin, dir, min, max)
+                        .map(|distance| (distance, min, max, box_index))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((distance, min, max)) = hit {
+            if let Some((distance, min, max, box_index)) = hit {
                 let reach_point = start + distance * direction;
                 let local = start - origin + distance * dir;
                 if (reach_point - eye).length_squared() <= reach * reach
@@ -252,6 +257,7 @@ pub fn cast_from_eye(
                 {
                     let face = face(local, min, max);
                     return Some(RayHit {
+                        box_index,
                         cell,
                         adjacent: cell + NORMALS[face],
                         face,

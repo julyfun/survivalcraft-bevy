@@ -1,0 +1,16 @@
+{
+  "format": "ELECTRIC-SHAPES-DATA24/1",
+  "source_sha256": "b17a242b8b0a77e28dafc25860d317e44d71c86048c0c7faf6857b5cb108ae83",
+  "packed_sha256": "20e603c3906befa6b232315495caf7e34ca239f23c1f3ee77ddf47a2e7167067",
+  "gzip_sha256": "f81410736081a628b438f1c355bcee15f2c26cdac3419654942454d1a51e4ea2",
+  "blocks": 5,
+  "variants": 95,
+  "source_meshes_for": [
+    138,
+    139,
+    141,
+    142
+  ],
+  "wire_display_adapted": true,
+  "wire_collision_boxes_original": true
+}

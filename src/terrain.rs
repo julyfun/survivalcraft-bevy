@@ -7,6 +7,7 @@ pub fn solid(id: u16) -> bool {
     id != 0 && id != 18
 }
 pub struct RayHit {
+    pub box_index: usize,
     pub cell: IVec3,
     pub adjacent: IVec3,
     pub face: usize,

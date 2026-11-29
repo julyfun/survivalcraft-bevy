@@ -221,6 +221,7 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub(crate) electricity: crate::electric_server::Runtime,
     pub(crate) weapon_randoms: [crate::noise::Random; 3],
     pub(crate) sim_dt: f32,
     pub(crate) clock: crate::sleep::TimePolicy,
@@ -301,6 +302,7 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            electricity: Default::default(),
             weapon_randoms: std::array::from_fn(|i| {
                 crate::noise::Random::new(config.seed ^ (0x57455000 + i as u32))
             }),
@@ -1496,6 +1498,7 @@ impl Core {
             self.update_shapes(p);
         }
         self.update_meters();
+        self.update_electricity();
         self.update_metabolism();
         self.update_fatigue();
         self.update_vitals();
@@ -1509,6 +1512,7 @@ impl Core {
         let mut campfire_requests = Vec::new();
         let mut campfire_effects = Vec::new();
         let mut chest_sounds = Vec::new();
+        let mut button_hits = Vec::new();
         {
             let mut collectors: Vec<_> = self
                 .players
@@ -1540,6 +1544,9 @@ impl Core {
                 self.elapsed,
                 self.sim_dt,
                 |world, hit, item| {
+                    if world.get(hit.cell) == 142 && !item.removed {
+                        button_hits.push(hit.cell);
+                    }
                     if world.get(hit.cell) == 45 && !item.removed {
                         let c = self.chests.entry(hit.cell.to_array()).or_insert_with(|| {
                             crate::chest::Chest::new(
@@ -1579,6 +1586,9 @@ impl Core {
             );
         }
         self.blast.campfire = Some(campfire);
+        for cell in button_hits {
+            self.electric_projectile_hit(cell);
+        }
         for position in chest_sounds {
             self.emit_blast(crate::blast::Effect::Sound {
                 directory: "Audio/PickableCollected".into(),
@@ -1746,6 +1756,7 @@ impl Core {
                 .collect();
             self.discard_campfires(&retained);
             self.discard_meters(&retained);
+            self.discard_electricity(&retained);
             self.world
                 .chunks
                 .retain(|k, _| retained.contains(&k.to_array()));
@@ -2048,8 +2059,13 @@ impl Core {
                 .blocks
                 .get(&((held.unwrap_or(0) & 1023) as u16))
                 .map_or(0, |b| b.tool_level);
+            let next = if id == 133 {
+                crate::electricity::dig_wire(value, hit.box_index)
+            } else {
+                0
+            };
             self.spread
-                .destroy_with_tool(&mut self.world, &self.catalog, block, 0, tool_level);
+                .destroy_with_tool(&mut self.world, &self.catalog, block, next, tool_level);
             for p in self.flush_spread_writes() {
                 self.update_shapes(p);
             }
@@ -2079,6 +2095,9 @@ impl Core {
             }
             if held.is_some_and(|v| v & 1023 == 108) && self.light_match(block) {
                 self.finish_match(a, None);
+                return;
+            }
+            if self.electric_interact(a, block) {
                 return;
             }
             if id == 45 {
@@ -2120,13 +2139,19 @@ impl Core {
             {
                 return;
             }
-            let (placed, merge) = crate::shapes::placement(
-                item,
-                self.world.value(block),
-                hit.face,
-                hit.point.y - block.y as f32,
-                dir,
-            );
+            let (placed, merge) = if let Some(value) =
+                crate::electricity::placement(item, self.world.value(adjacent), hit.face)
+            {
+                (value, false)
+            } else {
+                crate::shapes::placement(
+                    item,
+                    self.world.value(block),
+                    hit.face,
+                    hit.point.y - block.y as f32,
+                    dir,
+                )
+            };
             if placed & 1023 == 0 {
                 return;
             }
@@ -2270,6 +2295,10 @@ impl Core {
                     self.write_edit(cell, next);
                     pending.extend(NEIGHBORS.map(|d| (cell + d, true)));
                 }
+            } else if neighbor_changed && self.electric_support_changed(cell, value) {
+                for changed in self.flush_spread_writes() {
+                    pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
+                }
             } else if neighbor_changed && crate::locomotion_state::is_ladder(value) {
                 let face = (value >> 14 & 3) as usize;
                 let support = self.world.value(cell - NEIGHBORS[face]);
@@ -2312,6 +2341,12 @@ impl Core {
         let mut cells = Vec::with_capacity(writes.len());
         for p in writes {
             let p = IVec3::from_array(p);
+            if self.electricity.detached
+                || crate::electricity::supported(self.world.value(p))
+                || self.electricity.state.observes(p.to_array())
+            {
+                self.electricity.state.changed(p.to_array());
+            }
             self.fire_changed(p);
             self.campfire_changed(p);
             self.meters_changed(p);

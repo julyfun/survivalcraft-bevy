@@ -1,0 +1,570 @@
+//! Device-independent, event-driven electric simulation. Terrain is supplied by the authority.
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    io::Read,
+    sync::OnceLock,
+};
+pub type Point = [i32; 3];
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CellFace {
+    pub cell: Point,
+    pub face: u8,
+}
+impl CellFace {
+    pub fn new(cell: Point, face: u8) -> Self {
+        Self { cell, face }
+    }
+}
+pub trait World {
+    fn value(&self, cell: Point) -> u32;
+    fn loaded(&self, cell: Point) -> bool;
+    fn change(&mut self, cell: Point, value: u32);
+}
+struct Tables {
+    ids: [u16; 12],
+    paths: Vec<Option<[i8; 6]>>,
+    #[cfg(test)]
+    directions: Vec<u8>,
+    #[cfg(test)]
+    faces: Vec<u8>,
+    wire: Vec<u8>,
+    ports: Vec<u8>,
+}
+fn tables() -> &'static Tables {
+    static TABLES: OnceLock<Tables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut raw = Vec::new();
+        flate2::read::GzDecoder::new(&include_bytes!("data/electricity24.bin.gz")[..])
+            .read_to_end(&mut raw)
+            .unwrap();
+        assert_eq!(&raw[..6], b"ECT24\0");
+        let ids = std::array::from_fn(|i| u16::from_le_bytes([raw[6 + i * 2], raw[7 + i * 2]]));
+        let mut at = 30;
+        let mut take = |n| {
+            let data = raw[at..at + n].to_vec();
+            at += n;
+            data
+        };
+        let paths = take(720)
+            .chunks_exact(6)
+            .map(|p| (p[0] != 128).then(|| std::array::from_fn(|i| p[i] as i8)))
+            .collect();
+        let _directions = take(36);
+        let _faces = take(30);
+        let wire = take(384);
+        let ports = take(110592);
+        assert_eq!(at, raw.len());
+        Tables {
+            ids,
+            paths,
+            #[cfg(test)]
+            directions: _directions,
+            #[cfg(test)]
+            faces: _faces,
+            wire,
+            ports,
+        }
+    })
+}
+pub fn connector(value: u32, mount: u8, face: u8) -> Option<u8> {
+    if mount > 5 || face > 5 {
+        return None;
+    }
+    let t = tables();
+    let index = t.ids.iter().position(|&id| u32::from(id) == value & 1023)?;
+    let port = t.ports[index * 256 * 36
+        + ((value >> 14) & 255) as usize * 36
+        + mount as usize * 6
+        + face as usize];
+    (port != 255).then_some(port)
+}
+#[cfg(test)]
+pub fn connector_direction(mount: u8, rotation: u8, face: u8) -> Option<u8> {
+    if mount > 5 || face > 5 {
+        return None;
+    }
+    let direction = tables().directions[mount as usize * 6 + face as usize];
+    (direction != 255).then(|| {
+        if direction < 4 {
+            (direction + rotation) % 4
+        } else {
+            direction
+        }
+    })
+}
+#[cfg(test)]
+pub fn connector_face(mount: u8, direction: u8) -> u8 {
+    tables().faces[mount as usize * 5 + direction as usize]
+}
+pub fn connected_wire_faces(value: u32, face: u8) -> u8 {
+    if value & 1023 != 133 || face > 5 {
+        return 0;
+    }
+    tables().wire[((value >> 14) & 63) as usize * 6 + face as usize]
+}
+pub fn connection_mask(value: u32) -> u32 {
+    let data = value >> 14;
+    if value & 1023 == 133 && data & 64 != 0 {
+        1 << ((data >> 7) & 15)
+    } else {
+        i32::MAX as u32
+    }
+}
+pub fn voltage_level(value: u32) -> u8 {
+    let data = value >> 14;
+    let shift = match value & 1023 {
+        138 => 0,
+        141 => 4,
+        142 => 3,
+        _ => return 15,
+    };
+    15 - ((data >> shift) & 15) as u8
+}
+pub fn set_data(value: u32, data: u32) -> u32 {
+    (value & 16383) | (data << 14)
+}
+#[cfg(test)]
+pub fn set_voltage(value: u32, level: u32) -> u32 {
+    let shift = match value & 1023 {
+        138 => 0,
+        141 => 4,
+        142 => 3,
+        _ => return value,
+    };
+    set_data(
+        value,
+        ((value >> 14) & !(15 << shift)) | ((15 - (level & 15)) << shift),
+    )
+}
+pub fn intensity(value: u32) -> u8 {
+    ((value >> 17) & 15) as u8
+}
+pub fn supported(value: u32) -> bool {
+    matches!(value & 1023, 133 | 138 | 139 | 141 | 142)
+}
+pub fn mounted_face(value: u32) -> u8 {
+    let data = value >> 14;
+    match value & 1023 {
+        138 => 4,
+        141 => ((data >> 1) & 7) as u8,
+        _ => (data & 7) as u8,
+    }
+}
+pub fn placement(item: u32, adjacent: u32, face: usize) -> Option<u32> {
+    let data = item >> 14;
+    Some(match item & 1023 {
+        138 => item,
+        133 => {
+            let old = if adjacent & 1023 == 133 {
+                adjacent >> 14 & 63
+            } else {
+                0
+            };
+            let next = old | (1 << face);
+            if old == next && adjacent & 1023 == 133 {
+                return Some(0);
+            }
+            set_data(item, (data & !63) | next)
+        }
+        141 => set_data(item, (face as u32) << 1),
+        142 => set_data(item, face as u32),
+        139 => 139 | (((data & !7) | face as u32) << 14),
+        _ => return None,
+    })
+}
+pub fn dig_wire(value: u32, index: usize) -> u32 {
+    let mask = (value >> 14) & 63 & !(1 << index);
+    if mask == 0 {
+        0
+    } else {
+        set_data(value, ((value >> 14) & !63) | mask)
+    }
+}
+fn offset(a: Point, b: [i8; 3]) -> Point {
+    std::array::from_fn(|i| a[i] + i32::from(b[i]))
+}
+fn paths(world: &impl World, from: CellFace) -> Vec<([i8; 6], u8, u8)> {
+    let mut found = Vec::new();
+    let value = world.value(from.cell);
+    for direction in 0..5 {
+        for i in 0..4 {
+            let Some(path) = tables().paths[from.face as usize * 20 + direction * 4 + i] else {
+                break;
+            };
+            let Some(port) = connector(value, from.face, path[4] as u8) else {
+                break;
+            };
+            let neighbor = world.value(offset(from.cell, [path[0], path[1], path[2]]));
+            let Some(other) = connector(neighbor, path[3] as u8, path[5] as u8) else {
+                continue;
+            };
+            if (port == other && port < 2)
+                || connection_mask(value) & connection_mask(neighbor) == 0
+            {
+                continue;
+            }
+            found.push((path, port, other));
+        }
+    }
+    found
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Wire,
+    Battery,
+    Lamp,
+    Switch,
+    Button,
+}
+#[derive(Clone, Debug)]
+pub struct Connection {
+    pub other: u64,
+    pub port: u8,
+    pub other_port: u8,
+    pub face: u8,
+    pub other_face: u8,
+}
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub kind: Kind,
+    pub cells: Vec<CellFace>,
+    pub connections: Vec<Connection>,
+    pub voltage: f32,
+    pub pressed_voltage: f32,
+    pub pressed: bool,
+    pub intensity: u8,
+    pub last_change: i32,
+}
+#[derive(Default)]
+pub struct State {
+    pub step: i32,
+    pub frame_start: i32,
+    pub remaining: f32,
+    pub simulated: usize,
+    pub nodes: BTreeMap<u64, Node>,
+    pub by_face: BTreeMap<CellFace, u64>,
+    next_id: u64,
+    pending: VecDeque<Point>,
+    pending_set: BTreeSet<Point>,
+    queue: BTreeMap<i32, Vec<u64>>,
+    queued: BTreeSet<(i32, u64)>,
+}
+impl State {
+    pub fn observes(&self, cell: Point) -> bool {
+        self.by_face
+            .range(CellFace::new(cell, 0)..=CellFace::new(cell, 5))
+            .next()
+            .is_some()
+    }
+    pub fn changed(&mut self, cell: Point) {
+        if self.pending_set.insert(cell) {
+            self.pending.push_back(cell)
+        }
+    }
+    pub fn drain_changes(&mut self) -> Vec<Point> {
+        self.pending_set.clear();
+        self.pending.drain(..).collect()
+    }
+    fn schedule(&mut self, id: u64, step: i32) {
+        if step > self.step && self.queued.insert((step, id)) {
+            self.queue.entry(step).or_default().push(id)
+        }
+    }
+    fn schedule_outputs(&mut self, id: u64, step: i32) {
+        let ids: Vec<_> = self
+            .nodes
+            .get(&id)
+            .into_iter()
+            .flat_map(|n| &n.connections)
+            .filter(|c| c.port != 0 && c.other_port != 1)
+            .map(|c| c.other)
+            .collect();
+        for id in ids {
+            self.schedule(id, step)
+        }
+    }
+    fn remove(&mut self, id: u64) {
+        self.schedule_outputs(id, self.step + 1);
+        if let Some(node) = self.nodes.remove(&id) {
+            for cf in node.cells {
+                self.by_face.remove(&cf);
+            }
+            for other in node.connections {
+                if let Some(neighbor) = self.nodes.get_mut(&other.other) {
+                    neighbor.connections.retain(|c| c.other != id)
+                }
+            }
+        }
+    }
+    fn add(&mut self, world: &impl World, kind: Kind, cells: Vec<CellFace>) {
+        if cells.is_empty() {
+            return;
+        }
+        let value = world.value(cells[0].cell);
+        self.next_id += 1;
+        let id = self.next_id;
+        let voltage = match kind {
+            Kind::Battery => f32::from(voltage_level(value)) / 15.,
+            Kind::Switch if value >> 14 & 1 != 0 => f32::from(voltage_level(value)) / 15.,
+            _ => 0.,
+        };
+        let node = Node {
+            kind,
+            cells: cells.clone(),
+            connections: Vec::new(),
+            voltage,
+            pressed_voltage: f32::from(voltage_level(value)) / 15.,
+            pressed: false,
+            intensity: intensity(value),
+            last_change: self.step,
+        };
+        self.nodes.insert(id, node);
+        for cf in cells {
+            self.by_face.insert(cf, id);
+            for (p, port, other_port) in paths(world, cf) {
+                let other_cf = CellFace::new(offset(cf.cell, [p[0], p[1], p[2]]), p[3] as u8);
+                let Some(&other) = self.by_face.get(&other_cf) else {
+                    continue;
+                };
+                if id == other {
+                    continue;
+                }
+                self.nodes
+                    .get_mut(&id)
+                    .unwrap()
+                    .connections
+                    .push(Connection {
+                        other,
+                        port,
+                        other_port,
+                        face: p[4] as u8,
+                        other_face: p[5] as u8,
+                    });
+                self.nodes
+                    .get_mut(&other)
+                    .unwrap()
+                    .connections
+                    .push(Connection {
+                        other: id,
+                        port: other_port,
+                        other_port: port,
+                        face: p[5] as u8,
+                        other_face: p[4] as u8,
+                    });
+            }
+        }
+        self.schedule(id, self.step + 1);
+        self.schedule_outputs(id, self.step + 2);
+    }
+    fn topology(&mut self, world: &impl World) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let points = self.drain_changes();
+        let mut wires = Vec::new();
+        let mut wire_set = BTreeSet::new();
+        let mut removed = Vec::new();
+        let mut removed_set = BTreeSet::new();
+        let mut normals = Vec::new();
+        for &point in &points {
+            for face in 0..6 {
+                if let Some(&id) = self.by_face.get(&CellFace::new(point, face)) {
+                    if self.nodes[&id].kind == Kind::Wire {
+                        if wire_set.insert(point) {
+                            wires.push(point)
+                        }
+                    } else if removed_set.insert(id) {
+                        removed.push(id)
+                    }
+                }
+            }
+            let value = world.value(point);
+            if value & 1023 == 133 {
+                if wire_set.insert(point) {
+                    wires.push(point)
+                }
+            } else if supported(value) {
+                normals.push(point)
+            }
+        }
+        // Original wire edits invalidate nearby domains, including a previously
+        // disconnected domain which the new wire has just joined.
+        let mut wire_removed = Vec::new();
+        let mut wire_removed_set = BTreeSet::new();
+        for &point in &wires {
+            for x in -1..=1 {
+                for y in -1..=1 {
+                    for z in -1..=1 {
+                        for face in 0..6 {
+                            if let Some(&id) = self
+                                .by_face
+                                .get(&CellFace::new(offset(point, [x, y, z]), face))
+                                && self.nodes[&id].kind == Kind::Wire
+                                && wire_removed_set.insert(id)
+                            {
+                                wire_removed.push(id)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for id in wire_removed {
+            self.remove(id)
+        }
+        for id in removed {
+            self.remove(id)
+        }
+        let mut starts = Vec::new();
+        for point in wires {
+            for x in -1..=1 {
+                for y in -1..=1 {
+                    for z in -1..=1 {
+                        starts.push(offset(point, [x, y, z]));
+                    }
+                }
+            }
+        }
+        let mut visited = BTreeSet::new();
+        for point in starts {
+            for face in 0..6 {
+                let mut stack = vec![CellFace::new(point, face)];
+                let mut cells = Vec::new();
+                while let Some(cf) = stack.pop() {
+                    if visited.contains(&cf) || !world.loaded(cf.cell) {
+                        continue;
+                    }
+                    let mask = connected_wire_faces(world.value(cf.cell), cf.face);
+                    for face in 0..6 {
+                        if mask & (1 << face) != 0 {
+                            let cf = CellFace::new(cf.cell, face);
+                            visited.insert(cf);
+                            cells.push(cf);
+                            for (p, _, _) in paths(world, cf) {
+                                stack.push(CellFace::new(
+                                    offset(cf.cell, [p[0], p[1], p[2]]),
+                                    p[3] as u8,
+                                ))
+                            }
+                        }
+                    }
+                }
+                if !cells.is_empty() {
+                    self.add(world, Kind::Wire, cells)
+                }
+            }
+        }
+        for point in normals {
+            let value = world.value(point);
+            let face = mounted_face(value);
+            if face > 5 {
+                continue;
+            }
+            let kind = match value & 1023 {
+                138 => Kind::Battery,
+                139 => Kind::Lamp,
+                141 => Kind::Switch,
+                142 => Kind::Button,
+                _ => continue,
+            };
+            self.add(world, kind, vec![CellFace::new(point, face)]);
+        }
+    }
+    /// A successful press queues one original 10-step pulse; holding does not extend it.
+    pub fn press(&mut self, cf: CellFace) -> bool {
+        let Some(&id) = self.by_face.get(&cf) else {
+            return false;
+        };
+        let node = self.nodes.get_mut(&id).unwrap();
+        if node.kind != Kind::Button || node.pressed || node.voltage != 0. {
+            return false;
+        }
+        node.pressed = true;
+        self.schedule(id, self.step + 1);
+        true
+    }
+    fn simulate(&mut self, world: &mut impl World, id: u64) {
+        let Some(node) = self.nodes.get(&id) else {
+            return;
+        };
+        let inputs: Vec<_> = node
+            .connections
+            .iter()
+            .filter(|c| {
+                debug_assert!(c.face < 6 && c.other_face < 6);
+                c.port != 1 && c.other_port != 0
+            })
+            .filter_map(|c| self.nodes.get(&c.other).map(|n| n.voltage))
+            .collect();
+        let node = self.nodes.get_mut(&id).unwrap();
+        let old = node.voltage;
+        let mut again = None;
+        match node.kind {
+            Kind::Wire => {
+                let bits = inputs
+                    .into_iter()
+                    .fold(0, |v, n| v | ((n * 15.).round_ties_even() as i32));
+                node.voltage = bits as f32 / 15.;
+            }
+            Kind::Button => {
+                if node.pressed {
+                    node.pressed = false;
+                    node.voltage = node.pressed_voltage;
+                    again = Some(self.step + 10)
+                } else {
+                    node.voltage = 0.
+                }
+            }
+            Kind::Lamp => {
+                let elapsed = self.step - node.last_change;
+                let input = inputs.into_iter().fold(0f32, f32::max);
+                let intensity = (((input - 0.5) * 30.).round_ties_even() as i32).clamp(0, 15) as u8;
+                if intensity != node.intensity {
+                    node.last_change = self.step
+                }
+                node.intensity = intensity;
+                if elapsed >= 10 {
+                    let cell = node.cells[0].cell;
+                    let value = world.value(cell);
+                    world.change(
+                        cell,
+                        set_data(value, ((value >> 14) & !120) | (u32::from(intensity) << 3)),
+                    );
+                } else {
+                    again = Some(self.step + 10 - elapsed)
+                }
+            }
+            Kind::Battery | Kind::Switch => {}
+        }
+        let changed = node.voltage != old;
+        if let Some(step) = again {
+            self.schedule(id, step)
+        }
+        if changed {
+            self.schedule_outputs(id, self.step + 1)
+        }
+    }
+    fn run_due(&mut self, world: &mut impl World) {
+        if let Some(due) = self.queue.remove(&self.step) {
+            self.simulated += due.len();
+            for id in due {
+                self.queued.remove(&(self.step, id));
+                self.simulate(world, id)
+            }
+        }
+    }
+    pub fn update(&mut self, world: &mut impl World, dt: f32) {
+        self.frame_start = self.step;
+        self.simulated = 0;
+        self.remaining = (self.remaining + dt).min(0.1);
+        while self.remaining >= 0.01 {
+            self.topology(world);
+            self.step += 1;
+            self.remaining -= 0.01;
+            self.run_due(world);
+        }
+    }
+}
+#[cfg(test)]
+#[path = "electricity_tests.rs"]
+mod tests;

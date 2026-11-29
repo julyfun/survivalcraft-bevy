@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 #[derive(Resource)]
 pub struct Landscape {
+    pub(crate) lamp_sources: HashMap<IVec2, Vec<(IVec3, u8, u8)>>,
     material: Handle<crate::air_fog_view::FogMaterial>,
     fire_material: Handle<crate::air_fog_view::FogMaterial>,
     fire_meshes: HashMap<IVec2, Entity>,
@@ -21,6 +22,7 @@ impl Landscape {
         self.material.id().untyped()
     }
     pub fn reset(&mut self, commands: &mut Commands) {
+        self.lamp_sources.clear();
         for (_, entity) in self.meshes.drain().chain(self.fire_meshes.drain()) {
             commands.entity(entity).despawn();
         }
@@ -50,6 +52,7 @@ pub fn setup(
         ..default()
     }));
     commands.insert_resource(Landscape {
+        lamp_sources: default(),
         material,
         fire_material: fog_materials.add(crate::air_fog_view::material(StandardMaterial {
             base_color_texture: Some(fire_texture),
@@ -199,7 +202,8 @@ pub(crate) const CORNERS: [[[i32; 3]; 4]; 6] = [
     [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]],
     [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
 ];
-fn chunk_mesh(world: &Terrain, k: IVec2) -> Mesh {
+fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
+    let mut lamps = Vec::new();
     let mut pos = Vec::new();
     let mut normals = Vec::new();
     let mut uv = Vec::new();
@@ -220,6 +224,13 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> Mesh {
                 }
                 let data = world.chunks[&k].data(x, y as i32, z);
                 let value = u32::from(id) | (data << 14);
+                if id == 139 && crate::electricity::intensity(value) > 0 && data & 7 < 6 {
+                    lamps.push((
+                        IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z),
+                        crate::electricity::intensity(value),
+                        (data & 7) as u8,
+                    ));
+                }
                 let fluid_surface = if crate::fluids::max_level(id).is_some() {
                     let p = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
                     Some(
@@ -425,15 +436,18 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> Mesh {
             }
         }
     }
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
+    (
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+        .with_inserted_indices(Indices::U32(indices)),
+        lamps,
     )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-    .with_inserted_indices(Indices::U32(indices))
 }
 fn fire_mesh(world: &Terrain, k: IVec2) -> Option<Mesh> {
     let points = world.chunks[&k].positions_of(104);
@@ -505,6 +519,9 @@ pub fn stream(
         .chunks
         .retain(|k, _| (*k - center).abs().max_element() <= radius + 1);
     let mut needed = Vec::new();
+    scene
+        .lamp_sources
+        .retain(|k, _| (*k - center).abs().max_element() <= radius);
     for z in -radius..=radius {
         for x in -radius..=radius {
             let k = center + IVec2::new(x, z);
@@ -524,7 +541,9 @@ pub fn stream(
         {
             continue;
         }
-        let mesh = Mesh3d(meshes.add(chunk_mesh(&world, k)));
+        let (terrain_mesh, lamps) = chunk_mesh(&world, k);
+        scene.lamp_sources.insert(k, lamps);
+        let mesh = Mesh3d(meshes.add(terrain_mesh));
         if let Some(mesh) = fire_mesh(&world, k) {
             let mesh = Mesh3d(meshes.add(mesh));
             if let Some(&entity) = scene.fire_meshes.get(&k) {

@@ -1,0 +1,17 @@
+{
+  "sha256": "b17a242b8b0a77e28dafc25860d317e44d71c86048c0c7faf6857b5cb108ae83",
+  "blocks": 5,
+  "variants": 95.0,
+  "boxes": 415,
+  "vertices": 1166,
+  "fence_support_ids": [
+    94,
+    163,
+    164,
+    193,
+    202
+  ],
+  "placement_queries": 1260,
+  "dig_queries": 768,
+  "ray_queries": 2280
+}

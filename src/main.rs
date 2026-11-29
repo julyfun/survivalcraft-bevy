@@ -72,6 +72,11 @@ mod death_ui;
 mod decoration;
 mod draw_models;
 mod dropped;
+mod electric_capture;
+mod electric_course;
+mod electric_server;
+mod electric_shapes;
+mod electricity;
 mod explosion_parity;
 mod explosion_particles;
 mod explosions;
@@ -135,6 +140,7 @@ mod kill_view;
 mod ladder_parity;
 mod ladder_ui;
 mod ladders;
+mod lamp_view;
 mod level;
 mod level_details;
 mod level_movement;
@@ -478,6 +484,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_entry_readiness = false;
     let mut item_processing_course = false;
     let mut ranged_course = false;
+    let mut electricity_course = false;
+    let mut capture_electricity = false;
     let mut capture_ranged = false;
     let mut weapon_editor_course = false;
     let mut capture_weapon_editor = false;
@@ -1579,6 +1587,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--electricity-course" | "--capture-electricity" => {
+                capture_electricity = arg == "--capture-electricity";
+                electricity_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--ranged-course" | "--capture-ranged-ui" => {
                 ranged_course = true;
                 capture_ranged = arg == "--capture-ranged-ui";
@@ -1838,7 +1852,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --item-processing-course  Fresh private weapon-loading inventory scene\n  --capture-item-processing-ui [--capture-item-processing-dpi 1..2]  Ordinary drag, save and snapshot replay"
                 );
                 println!(
-                    "  --ranged-course  Fresh private authoritative shooting scene\n  --capture-ranged-ui [--capture-ranged-dpi 1..2]  Ordinary aim/fire/reload GPU replay"
+                    "  --electricity-course  Fresh private switch/wire/button/bulb scene\n  --capture-electricity  Ordinary native switch/light/save replay\n  --ranged-course  Fresh private authoritative shooting scene\n  --capture-ranged-ui [--capture-ranged-dpi 1..2]  Ordinary aim/fire/reload GPU replay"
                 );
                 println!(
                     "  --capture-entry-readiness [--capture-stats-inventory-dpi 1..2]  Private first-view GPU and inventory replay\n  --capture-entry-world-menu  Private create/load/switch render-readiness replay"
@@ -1941,7 +1955,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Stats inventory capture needs DPI 1..2 and a separate private course".into());
     }
-    if (sleep_kind.is_some() || stats_course || death_inventory_course || ranged_course)
+    if (sleep_kind.is_some()
+        || stats_course
+        || death_inventory_course
+        || ranged_course
+        || electricity_course)
         && (save_directory.as_ref().is_none_or(|p| p.exists())
             || source.is_some()
             || connect_address.is_some())
@@ -2035,6 +2053,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         && !stats_course
         && !death_inventory_course
         && !ranged_course
+        && !electricity_course
         && world_drop_kind != Some(world_drop_capture::Kind::Creative)
         && !creative_feeding
         && requested_mode == Some(world_rules::Mode::Creative)
@@ -2076,6 +2095,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             stats_course,
             death_inventory_course,
             ranged_course,
+            electricity_course,
             furnace_course,
             blast_course,
             fire_course,
@@ -2120,6 +2140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             && !stats_course
             && !death_inventory_course
             && !ranged_course
+            && !electricity_course
             && world_drop_kind != Some(world_drop_capture::Kind::Creative)
             && !creative_feeding
         {
@@ -2230,6 +2251,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         String::from("stance-course-42")
     } else if shape_course {
         String::from("shape-course-42")
+    } else if electricity_course {
+        String::from("electricity-course-42")
     } else if ranged_course {
         String::from("ranged-course-42")
     } else if movement_course {
@@ -2309,7 +2332,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             core.apply_initial_rules(rules)?;
         }
         if movement_course {
-            if ranged_course {
+            if electricity_course {
+                if !core.config.save.exists() {
+                    electric_course::prepare(&mut core)?;
+                }
+            } else if ranged_course {
                 if !core.config.save.exists() {
                     ranged_course::prepare(&mut core)?;
                 }
@@ -2583,6 +2610,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resolution.set_scale_factor_override(Some(feeding_dpi));
     }
     App::new()
+        .insert_resource(electric_capture::Capture::new(capture_electricity))
         .insert_resource(ranged_capture::Capture::new(capture_ranged))
         .insert_resource(weapon_editor_capture::Capture::new(capture_weapon_editor))
         .insert_resource(item_processing_capture::Capture::new(
@@ -2603,7 +2631,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_entry_menu
                 || capture_item_processing
                 || capture_weapon_editor
-                || capture_ranged,
+                || capture_ranged
+                || capture_electricity,
         ))
         .insert_resource(sleep_capture::Capture::new(if capture_sleep {
             sleep_kind
@@ -2639,7 +2668,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_stats_inventory
                 || capture_item_processing
                 || capture_weapon_editor
-                || capture_ranged,
+                || capture_ranged
+                || capture_electricity,
         ))
         .insert_resource(browser)
         .insert_resource(connection)
@@ -2773,7 +2803,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_stats_inventory
                             && !capture_item_processing
                             && !capture_weapon_editor
-                            && !capture_ranged,
+                            && !capture_ranged
+                            && !capture_electricity,
                         focused: !capture_i18n
                             && !capture_chest
                             && !capture_modes
@@ -2786,7 +2817,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_stats_inventory
                             && !capture_item_processing
                             && !capture_weapon_editor
-                            && !capture_ranged,
+                            && !capture_ranged
+                            && !capture_electricity,
                         ..default()
                     }),
                     ..default()
@@ -3015,6 +3047,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .add_systems(PostStartup, first_person::setup)
         .add_systems(Startup, weapon_view::setup)
+        .add_systems(Update, lamp_view::update.after(render::stream))
+        .add_systems(
+            Update,
+            electric_capture::drive
+                .after(client::receive)
+                .before(input)
+                .before(player::move_player),
+        )
+        .add_systems(
+            Update,
+            electric_capture::observe
+                .after(lamp_view::update)
+                .after(client::send_input),
+        )
         .add_systems(
             Update,
             weapon_view::update

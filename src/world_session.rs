@@ -34,6 +34,7 @@ pub fn clear(world: &mut World) {
     despawn::<crate::burnt_view::Sprite>(world);
     despawn::<crate::kill_view::Sprite>(world);
     despawn::<crate::gun_smoke_view::Sprite>(world);
+    despawn::<crate::lamp_view::Light>(world);
     despawn::<crate::block_debris_view::Fragments>(world);
     despawn::<crate::on_fire_view::Flame>(world);
     despawn::<crate::on_fire_view::FireLoop>(world);

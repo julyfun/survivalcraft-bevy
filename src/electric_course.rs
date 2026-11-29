@@ -1,0 +1,76 @@
+//! Fresh private initial scene. Runtime owns every subsequent action.
+use crate::{
+    authority::Core,
+    inventory::Inventory,
+    locomotion::{Body, EYE},
+};
+use bevy::math::{IVec2, IVec3, Vec3};
+pub fn prepare(core: &mut Core) -> Result<(), String> {
+    if core.players.is_empty() {
+        let (id, _) = core.join("Player".into(), None)?;
+        core.disconnect(id);
+        core.local_owner = Some(id)
+    }
+    core.creatures.clear();
+    core.chests.clear();
+    core.furnaces.clear();
+    core.weather.enabled = false;
+    core.calendar.game_time = 50.;
+    core.elapsed = 50.;
+    core.calendar.mode = 1;
+    for x in -2..=2 {
+        for z in -2..=2 {
+            core.world.ensure(IVec2::new(x, z));
+        }
+    }
+    for x in -10..=20 {
+        for z in -10..=12 {
+            core.edit(IVec3::new(x, 64, z), 3);
+            for y in 65..=73 {
+                core.edit(IVec3::new(x, y, z), 0)
+            }
+        }
+    }
+    for (p, v) in [
+        ([0, 65, 0], 141 | (8 << 14)),
+        ([1, 65, 0], 133 | (16 << 14)),
+        ([2, 65, 0], 133 | (16 << 14)),
+        ([3, 65, 0], 139 | (4 << 14)),
+        ([6, 65, 0], 142 | (4 << 14)),
+        ([7, 65, 0], 133 | (16 << 14)),
+        ([8, 65, 0], 139 | (4 << 14)),
+    ] {
+        core.edit(IVec3::from_array(p), v)
+    }
+    core.spawn = [0.5, 65. + EYE, 3.5];
+    for (i, a) in core.players.values_mut().enumerate() {
+        let mut inventory = if core.config.survival {
+            Inventory::default()
+        } else {
+            Inventory::creative()
+        };
+        inventory.visible = 7;
+        for (slot, value, count) in [
+            (0, 133, 32),
+            (1, 141, 8),
+            (2, 142, 8),
+            (3, 139, 8),
+            (4, 138, 8),
+            (5, 162, 1),
+            (10, 3, 32),
+        ] {
+            assert!(inventory.add_slot(slot, value, count))
+        }
+        a.view.inventory = inventory;
+        a.view.level = 100.;
+        a.view.health = 1.;
+        a.view.food = 0.9;
+        a.view.selected = 0;
+        a.view.position = [0.5 + i as f32 * 6., 65. + EYE, 3.5];
+        a.view.yaw = 0.;
+        a.view.pitch = ((0.1 - EYE) / 3.).atan();
+        a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
+        a.fatigue = Some(crate::sleep::Fatigue::new(1.));
+    }
+    core.save()
+}

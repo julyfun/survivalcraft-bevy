@@ -44,6 +44,9 @@ fn registry() -> &'static Registry {
     })
 }
 pub fn block(id: u16) -> Option<&'static BlockShape> {
+    if matches!(id, 133 | 138 | 139 | 141 | 142) {
+        return crate::electric_shapes::block(id);
+    }
     if matches!(id, 59 | 213) {
         return crate::ladders::block(id);
     }
@@ -68,6 +71,9 @@ pub fn block(id: u16) -> Option<&'static BlockShape> {
     registry().blocks.get(&id)
 }
 pub fn variant(value: u32) -> Option<&'static Variant> {
+    if crate::electricity::supported(value) {
+        return crate::electric_shapes::variant(value);
+    }
     let b = block((value & 1023) as u16)?;
     let data = value >> 14;
     b.variants.get(if b.kind == "ladder" {
@@ -81,6 +87,9 @@ pub fn variant(value: u32) -> Option<&'static Variant> {
     } as usize)
 }
 pub fn paint(value: u32) -> Option<[f32; 4]> {
+    if crate::electricity::supported(value) {
+        return None;
+    }
     let b = block((value & 1023) as u16)?;
     if matches!(b.kind.as_str(), "furnace" | "campfire" | "ladder") {
         return None;

@@ -1253,6 +1253,9 @@ impl projectiles::World for Environment<'_> {
         stop
     }
     fn on_hit_by(&mut self, hit: &RayHit, p: &mut Projectile) {
+        if self.value(hit.cell) & 1023 == 142 {
+            self.core.electric_projectile_hit(hit.cell);
+        }
         // Chest registers through SubsystemBlockBehavior.HandledBlocks, not Block.Behaviors.
         if self.value(hit.cell) & 1023 == 45
             && !p.removed
@@ -1272,7 +1275,10 @@ impl projectiles::World for Environment<'_> {
             if name == "CampfireBlockBehavior" && !p.removed {
                 p.removed = self.core.campfire_fuel(hit.cell, p.value, 1);
             }
-            if matches!(name, "DispenserBlockBehavior" | "ElectricBlockBehavior") {
+            if name == "DispenserBlockBehavior"
+                || (name == "ElectricBlockBehavior"
+                    && !crate::electricity::supported(self.value(hit.cell)))
+            {
                 self.core.blast.unsupported.insert(name.into());
             }
         }
