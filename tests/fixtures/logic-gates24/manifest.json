@@ -1,0 +1,12 @@
+{
+  "sha256": "38fe9d56265b54e4dbd7d2a8e93406a9839e7fc6a7ea6d75048a453d8bb2b703",
+  "truth_queries": 1662,
+  "shapes": 144,
+  "boxes": 144,
+  "vertices": 6864,
+  "rays": 3456,
+  "placements": 900,
+  "rotations": 156,
+  "networks": 6,
+  "network_frames": 720
+}

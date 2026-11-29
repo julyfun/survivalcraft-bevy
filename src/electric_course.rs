@@ -74,3 +74,21 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
     }
     core.save()
 }
+pub fn prepare_logic(core: &mut Core) -> Result<(), String> {
+    prepare(core)?;
+    core.edit(IVec3::new(2, 65, 0), 140 | (17 << 14));
+    for actor in core.players.values_mut() {
+        actor.view.inventory.remove_slot(5, 1);
+        for (slot, id) in [
+            (5, 140),
+            (6, 137),
+            (11, 143),
+            (12, 156),
+            (13, 134),
+            (14, 135),
+        ] {
+            assert!(actor.view.inventory.add_slot(slot, id, 8));
+        }
+    }
+    core.save()
+}

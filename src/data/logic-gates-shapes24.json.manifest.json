@@ -1,0 +1,10 @@
+{
+  "format": "LOGIC-GATE-SHAPES24/1",
+  "source_sha256": "38fe9d56265b54e4dbd7d2a8e93406a9839e7fc6a7ea6d75048a453d8bb2b703",
+  "packed_sha256": "5aece31ffc34d2ad6b517c417c2d46a24910c9026c596e8407332bf4239fbadc",
+  "gzip_sha256": "b674ce789da1accd11f86eb761ad6edc03baed9bdab177921aeab9e9c90b8fde",
+  "blocks": 6,
+  "variants": 144,
+  "source_world_vertices": 6864,
+  "simulation_traces_embedded": false
+}

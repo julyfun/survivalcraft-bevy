@@ -1,4 +1,6 @@
 //! Real local/TCP production intents after a declared initial scene.
+#[path = "logic_acceptance.rs"]
+mod gates;
 use super::*;
 fn setup(survival: bool, tcp: bool) -> (Harness, usize, usize) {
     setup_with(survival, tcp, |_| {})
@@ -80,6 +82,7 @@ fn aim(h: &Harness, who: usize, p: IVec3, use_item: bool, dig: bool, slot: u8) -
     let eye = Vec3::from_array(h.peers[who].you.as_ref().unwrap().position);
     let height = match observed(h, who, p).map(|t| t.value & 1023) {
         Some(133) => 0.025,
+        Some(id) if crate::logic_gates::supported(id) => 0.025,
         Some(3) => 0.9999,
         _ => 0.1,
     };

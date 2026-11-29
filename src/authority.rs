@@ -2140,8 +2140,9 @@ impl Core {
                 return;
             }
             let (placed, merge) = if let Some(value) =
-                crate::electricity::placement(item, self.world.value(adjacent), hit.face)
-            {
+                crate::logic_gates::placement(item, hit.face, dir.to_array()).or_else(|| {
+                    crate::electricity::placement(item, self.world.value(adjacent), hit.face)
+                }) {
                 (value, false)
             } else {
                 crate::shapes::placement(

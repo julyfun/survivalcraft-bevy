@@ -140,13 +140,14 @@ pub fn intensity(value: u32) -> u8 {
     ((value >> 17) & 15) as u8
 }
 pub fn supported(value: u32) -> bool {
-    matches!(value & 1023, 133 | 138 | 139 | 141 | 142)
+    matches!(value & 1023, 133 | 138 | 139 | 141 | 142) || crate::logic_gates::supported(value)
 }
 pub fn mounted_face(value: u32) -> u8 {
     let data = value >> 14;
     match value & 1023 {
         138 => 4,
         141 => ((data >> 1) & 7) as u8,
+        _ if crate::logic_gates::supported(value) => crate::logic_gates::mounted_face(value),
         _ => (data & 7) as u8,
     }
 }
@@ -215,6 +216,7 @@ pub enum Kind {
     Lamp,
     Switch,
     Button,
+    Gate(u16),
 }
 #[derive(Clone, Debug)]
 pub struct Connection {
@@ -465,6 +467,7 @@ impl State {
                 139 => Kind::Lamp,
                 141 => Kind::Switch,
                 142 => Kind::Button,
+                id if crate::logic_gates::supported(id) => Kind::Gate(id as u16),
                 _ => continue,
             };
             self.add(world, kind, vec![CellFace::new(point, face)]);
@@ -535,6 +538,7 @@ impl State {
                 }
             }
             Kind::Battery | Kind::Switch => {}
+            Kind::Gate(id) => node.voltage = crate::logic_gates::output(id, &inputs),
         }
         let changed = node.voltage != old;
         if let Some(step) = again {

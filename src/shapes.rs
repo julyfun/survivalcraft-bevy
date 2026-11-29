@@ -44,6 +44,9 @@ fn registry() -> &'static Registry {
     })
 }
 pub fn block(id: u16) -> Option<&'static BlockShape> {
+    if crate::logic_gates::supported(u32::from(id)) {
+        return crate::logic_shapes::block(id);
+    }
     if matches!(id, 133 | 138 | 139 | 141 | 142) {
         return crate::electric_shapes::block(id);
     }
@@ -71,6 +74,9 @@ pub fn block(id: u16) -> Option<&'static BlockShape> {
     registry().blocks.get(&id)
 }
 pub fn variant(value: u32) -> Option<&'static Variant> {
+    if crate::logic_gates::supported(value) {
+        return crate::logic_shapes::variant(value);
+    }
     if crate::electricity::supported(value) {
         return crate::electric_shapes::variant(value);
     }

@@ -155,6 +155,8 @@ mod liquid_fog;
 mod liquid_fog_ui;
 mod locomotion;
 mod locomotion_state;
+mod logic_gates;
+mod logic_shapes;
 mod loot;
 mod loot_server;
 mod material_audio;
@@ -485,6 +487,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut item_processing_course = false;
     let mut ranged_course = false;
     let mut electricity_course = false;
+    let mut logic_course = false;
     let mut capture_electricity = false;
     let mut capture_ranged = false;
     let mut weapon_editor_course = false;
@@ -1587,6 +1590,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--logic-gates-course" | "--capture-logic-gates" => {
+                logic_course = true;
+                electricity_course = true;
+                capture_electricity = arg == "--capture-logic-gates";
+                movement_course = true;
+                play = true;
+            }
             "--electricity-course" | "--capture-electricity" => {
                 capture_electricity = arg == "--capture-electricity";
                 electricity_course = true;
@@ -1852,7 +1862,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --item-processing-course  Fresh private weapon-loading inventory scene\n  --capture-item-processing-ui [--capture-item-processing-dpi 1..2]  Ordinary drag, save and snapshot replay"
                 );
                 println!(
-                    "  --electricity-course  Fresh private switch/wire/button/bulb scene\n  --capture-electricity  Ordinary native switch/light/save replay\n  --ranged-course  Fresh private authoritative shooting scene\n  --capture-ranged-ui [--capture-ranged-dpi 1..2]  Ordinary aim/fire/reload GPU replay"
+                    "  --logic-gates-course  Fresh private inverter and gate inventory scene\n  --capture-logic-gates  Ordinary native NOT signal replay\n  --electricity-course  Fresh private switch/wire/button/bulb scene\n  --capture-electricity  Ordinary native switch/light/save replay\n  --ranged-course  Fresh private authoritative shooting scene\n  --capture-ranged-ui [--capture-ranged-dpi 1..2]  Ordinary aim/fire/reload GPU replay"
                 );
                 println!(
                     "  --capture-entry-readiness [--capture-stats-inventory-dpi 1..2]  Private first-view GPU and inventory replay\n  --capture-entry-world-menu  Private create/load/switch render-readiness replay"
@@ -2252,7 +2262,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if shape_course {
         String::from("shape-course-42")
     } else if electricity_course {
-        String::from("electricity-course-42")
+        String::from(if logic_course {
+            "logic-gates-course-42"
+        } else {
+            "electricity-course-42"
+        })
     } else if ranged_course {
         String::from("ranged-course-42")
     } else if movement_course {
@@ -2334,7 +2348,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if movement_course {
             if electricity_course {
                 if !core.config.save.exists() {
-                    electric_course::prepare(&mut core)?;
+                    if logic_course {
+                        electric_course::prepare_logic(&mut core)?;
+                    } else {
+                        electric_course::prepare(&mut core)?;
+                    }
                 }
             } else if ranged_course {
                 if !core.config.save.exists() {
@@ -2610,7 +2628,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resolution.set_scale_factor_override(Some(feeding_dpi));
     }
     App::new()
-        .insert_resource(electric_capture::Capture::new(capture_electricity))
+        .insert_resource(electric_capture::Capture::new(
+            capture_electricity,
+            logic_course,
+        ))
         .insert_resource(ranged_capture::Capture::new(capture_ranged))
         .insert_resource(weapon_editor_capture::Capture::new(capture_weapon_editor))
         .insert_resource(item_processing_capture::Capture::new(

@@ -10,6 +10,7 @@ use bevy::{
 #[derive(Resource, Default)]
 pub struct Capture {
     pub enabled: bool,
+    inverted: bool,
     stage: usize,
     frame: u32,
     pending: bool,
@@ -18,9 +19,10 @@ pub struct Capture {
     states: Vec<serde_json::Value>,
 }
 impl Capture {
-    pub fn new(enabled: bool) -> Self {
+    pub fn new(enabled: bool, inverted: bool) -> Self {
         Self {
             enabled,
+            inverted,
             ..default()
         }
     }
@@ -80,7 +82,7 @@ pub fn observe(
     }
     let bulb = world.value(IVec3::new(3, 65, 0));
     let level = crate::electricity::intensity(bulb);
-    let lit = state.stage == 1;
+    let lit = (state.stage == 1) ^ state.inverted;
     if level != if lit { 15 } else { 0 } || (lights.iter().count() > 0) != lit {
         return;
     }
@@ -102,8 +104,13 @@ pub fn observe(
         return;
     }
     let stage = state.stage;
+    let prefix = if state.inverted {
+        "logic-gates"
+    } else {
+        "electricity"
+    };
     let file = format!(
-        "electricity-native-{}-{stage}.png",
+        "{prefix}-native-{}-{stage}.png",
         if game.survival {
             "Survival"
         } else {
@@ -137,7 +144,12 @@ fn captured(
     state.saved = None;
     state.snapshot = None;
     if state.stage == 3 {
-        std::fs::write(format!("validation/electricity-native-{}.json",if game.survival {"Survival"}else{"Creative"}),serde_json::to_vec_pretty(&serde_json::json!({"states":state.states,"normal_mouse_adapter":true,"physical_input_claimed":false,"post_runtime_authority_or_camera_writes":false})).unwrap()).unwrap();
+        let prefix = if state.inverted {
+            "logic-gates"
+        } else {
+            "electricity"
+        };
+        std::fs::write(format!("validation/{prefix}-native-{}.json",if game.survival {"Survival"}else{"Creative"}),serde_json::to_vec_pretty(&serde_json::json!({"states":state.states,"normal_mouse_adapter":true,"physical_input_claimed":false,"post_runtime_authority_or_camera_writes":false})).unwrap()).unwrap();
         state.enabled = false;
         exit.write(AppExit::Success);
     }

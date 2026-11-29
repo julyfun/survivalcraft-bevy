@@ -80,7 +80,7 @@ impl Core {
                     electricity::set_data(value, ((value >> 14) & !63) | mask)
                 }
             }
-            138 | 139 | 141 | 142 => {
+            id if matches!(id, 138 | 139 | 141 | 142) || crate::logic_gates::supported(value) => {
                 let face = electricity::mounted_face(value) as usize;
                 if face > 5 || valid(face) {
                     return false;
@@ -166,6 +166,10 @@ impl Core {
             142 => {
                 let cf = CellFace::new(cell.to_array(), ((value >> 14) & 7) as u8);
                 self.electricity.state.press(cf)
+            }
+            _ if crate::logic_gates::supported(value) => {
+                self.edit(cell, crate::logic_gates::rotate(value));
+                true
             }
             _ => return false,
         };
