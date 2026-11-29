@@ -199,6 +199,9 @@ impl Core {
                 false,
                 target.cause.as_deref().unwrap_or(""),
             );
+            if result.attacked {
+                self.sleep_attacked(target_id);
+            }
             if result.attacked
                 && let BodyId::Creature(id) = target_id
             {

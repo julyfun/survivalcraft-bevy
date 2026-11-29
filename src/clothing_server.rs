@@ -3,7 +3,7 @@ use crate::{
     authority::Core,
     clothing::{self, Effect, State},
     inventory::{Inventory, Slot},
-    protocol::{DT, ServerMessage},
+    protocol::ServerMessage,
 };
 use bevy::math::Vec3;
 #[allow(clippy::too_many_arguments)] // Observed source and target are protocol invariants.
@@ -121,6 +121,7 @@ impl Core {
         }
     }
     pub(crate) fn update_clothing(&mut self) {
+        let dt = self.sim_dt;
         let mechanics = self.mechanics();
         let ids: Vec<_> = self.connected.iter().copied().collect();
         for id in ids {
@@ -128,7 +129,7 @@ impl Core {
             let state = a.clothing.as_mut().expect("clothing initialized");
             let effects = state.update(
                 self.elapsed,
-                DT,
+                dt,
                 a.view.level,
                 !self.config.survival,
                 mechanics,

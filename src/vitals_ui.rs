@@ -171,7 +171,12 @@ pub fn update(
     mut bar: Single<(&mut ImageNode, &mut Visibility), With<TemperatureBar>>,
 ) {
     let (ref mut image, ref mut visible) = *bar;
-    **visible = if game.survival && game.health > 0. && game.started && game.page == Page::Home {
+    **visible = if game.survival
+        && game.health > 0.
+        && game.started
+        && game.page == Page::Home
+        && !game.sleep.as_ref().is_some_and(|s| s.factor > 0.)
+    {
         Visibility::Visible
     } else {
         Visibility::Hidden

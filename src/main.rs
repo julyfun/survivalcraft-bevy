@@ -175,7 +175,6 @@ mod perspective;
 mod pickable_parity;
 mod pickables;
 mod player;
-#[cfg(test)]
 mod player_spawn;
 mod precipitation;
 mod projectile_parity;
@@ -203,10 +202,17 @@ mod sky;
 mod sky_material;
 mod sky_parity;
 mod sky_ui;
-#[cfg(test)]
 mod sleep;
 #[cfg(test)]
+mod sleep_authority_tests;
+mod sleep_capture;
+mod sleep_course;
+#[cfg(test)]
+mod sleep_font_parity;
+#[cfg(test)]
 mod sleep_parity;
+mod sleep_server;
+mod sleep_ui;
 mod spread;
 mod spread_parity;
 mod stance_parity;
@@ -294,6 +300,7 @@ struct Session {
     vitals: vitals::View,
     metabolism: Option<metabolism::View>,
     sickness: Option<sickness::View>,
+    sleep: Option<sleep::View>,
     life: Option<health::View>,
     clothing_open: bool,
     crafting: crafting_table::Table,
@@ -334,6 +341,7 @@ impl Session {
             vitals: welcome.you.vitals.clone(),
             metabolism: welcome.you.metabolism.clone(),
             sickness: welcome.you.sickness.clone(),
+            sleep: welcome.you.sleep.clone(),
             life: welcome.you.life.clone(),
             clothing_open: false,
             crafting: welcome.you.personal_crafting.clone(),
@@ -422,6 +430,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_modes = false;
     let mut world_drop_kind = None;
     let mut feeding_kind = None;
+    let mut sleep_kind = None;
+    let mut capture_sleep = false;
     let mut capture_feeding = false;
     let mut capture_world_menu = false;
     let mut capture_world_properties = false;
@@ -1509,6 +1519,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--sleep-course" | "--capture-sleep-ui" => {
+                capture_sleep = arg == "--capture-sleep-ui";
+                sleep_kind = Some(sleep_course::Kind::parse(
+                    &args.next().ok_or("Missing sleep course kind")?,
+                )?);
+                movement_course = true;
+                flat = true;
+                seed = 42;
+                survival = true;
+                play = true;
+            }
             "--capture-world-menu" => capture_world_menu = true,
             "--capture-world-properties" => {
                 capture_world_menu = true;
@@ -1699,6 +1720,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
+                    "  --sleep-course KIND  Fresh private manual|forced|open sleep scene\n  --capture-sleep-ui KIND  Hidden ordinary-input sleep GPU acceptance"
+                );
+                println!(
                     "  --verify-feeding  Authority body-panel feeding, disease and save acceptance\n  --feeding-course KIND  Private cooked|milk|soup|full|creative|sick|rejection scene\n  --capture-feeding-ui KIND [--capture-feeding-dpi 1..3]  Hidden body-panel feeding replay"
                 );
                 println!(
@@ -1783,6 +1807,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || (!capture_feeding && feeding_dpi != 1.)
     {
         return Err("Feeding DPI requires capture and a value in 1..3".into());
+    }
+    if sleep_kind.is_some()
+        && (save_directory.as_ref().is_none_or(|p| p.exists())
+            || source.is_some()
+            || connect_address.is_some())
+    {
+        return Err("Sleep course requires a fresh private --save-dir".into());
     }
     if capture_world_menu
         && (save_directory.as_ref().is_none_or(|path| path.exists())
@@ -1881,6 +1912,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hotbar_course,
             world_drop_kind.is_some(),
             feeding_kind.is_some(),
+            sleep_kind.is_some(),
             furnace_course,
             blast_course,
             fire_course,
@@ -1946,6 +1978,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if sleep_kind.is_some() {
+        String::from("sleep-course-42")
     } else if chase_course {
         String::from("chase-course-42")
     } else if fear_course {
@@ -2128,6 +2162,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else if death_course {
                 if !core.config.save.exists() {
                     death_ui::prepare_course(&mut core)?;
+                }
+            } else if let Some(kind) = sleep_kind {
+                if !core.config.save.exists() {
+                    sleep_course::prepare(&mut core, kind)?;
                 }
             } else if health_course {
                 if !core.config.save.exists() {
@@ -2338,6 +2376,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_world_menu,
             capture_world_properties,
         ))
+        .insert_resource(sleep_capture::Capture::new(if capture_sleep {
+            sleep_kind
+        } else {
+            None
+        }))
         .insert_resource(locale)
         .insert_resource(ui_layout::Settings::new(ui_scale))
         .insert_resource(i18n_capture::Capture::new(capture_i18n))
@@ -2361,7 +2404,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_hotbar
                 || capture_world_drop
                 || capture_feeding
-                || capture_world_menu,
+                || capture_world_menu
+                || capture_sleep,
         ))
         .insert_resource(world_menu::Browser::new(
             save_directory
@@ -2411,7 +2455,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
         .insert_resource(behavior_ui::CaptureInput(
-            capture_feeding
+            capture_sleep
+                || capture_feeding
                 || capture_world_drop
                 || capture_hotbar
                 || capture_modes
@@ -2488,14 +2533,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_hotbar
                             && !capture_world_drop
                             && !capture_feeding
-                            && !capture_world_menu,
+                            && !capture_world_menu
+                            && !capture_sleep,
                         focused: !capture_i18n
                             && !capture_chest
                             && !capture_modes
                             && !capture_hotbar
                             && !capture_world_drop
                             && !capture_feeding
-                            && !capture_world_menu,
+                            && !capture_world_menu
+                            && !capture_sleep,
                         ..default()
                     }),
                     ..default()
@@ -2527,7 +2574,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui::setup,
                 (inventory_ui::setup, chest_ui::setup),
                 clothing_ui::setup,
-                (vitals_ui::setup, health_view::setup),
+                (vitals_ui::setup, health_view::setup, sleep_ui::setup),
                 screen_overlays_ui::setup,
                 water_view_ui::setup,
                 liquid_fog_ui::setup,
@@ -2562,6 +2609,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             world_menu::refresh.after(world_menu::draw).before(input),
+        )
+        .add_systems(
+            Update,
+            sleep_capture::drive
+                .after(client::receive)
+                .before(input)
+                .before(inventory_ui::input),
         )
         .add_systems(
             Update,
@@ -2673,6 +2727,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (client::receive, item_icons::request, item_icons::render).chain(),
                 ui::buttons,
                 (
+                    sleep_ui::close_panels,
                     creative_ui::input,
                     inventory_ui::input,
                     inventory_ui::display,
@@ -2749,6 +2804,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .chain(),
                 (
                     ui::refresh,
+                    sleep_ui::update,
                     vitals_ui::update,
                     messages_ui::update,
                     screen_overlays_ui::update,
@@ -2857,13 +2913,21 @@ fn input(
         dialog.open = false;
         return;
     }
-    if game.playing && game.health > 0. && game.intro.is_none() && keys.just_pressed(KeyCode::KeyE)
+    if game.playing
+        && game.health > 0.
+        && !game.sleep.as_ref().is_some_and(|s| s.blocked())
+        && game.intro.is_none()
+        && keys.just_pressed(KeyCode::KeyE)
     {
         game.open_bench(2);
         client.queue(protocol::Intent::CloseCrafting);
         return;
     }
-    if game.playing && game.health > 0. && game.intro.is_none() && keys.just_pressed(KeyCode::KeyC)
+    if game.playing
+        && game.health > 0.
+        && !game.sleep.as_ref().is_some_and(|s| s.blocked())
+        && game.intro.is_none()
+        && keys.just_pressed(KeyCode::KeyC)
     {
         game.open_bench(2);
         game.clothing_open = true;

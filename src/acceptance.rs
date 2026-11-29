@@ -7347,8 +7347,8 @@ pub fn chests() -> Result<serde_json::Value, String> {
         let bytes = std::fs::read(&config.save).map_err(|e| e.to_string())?;
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         require(
-            value["version"] == 3,
-            "Chest save must reject older readers",
+            value["version"] == 7,
+            "Chest and fatigue save must reject older readers",
         )?;
         let mut reloaded = Core::open(config.clone(), catalog())?;
         require(
@@ -7391,7 +7391,7 @@ pub fn chests() -> Result<serde_json::Value, String> {
             v["version"] == 2 && v.get("chests").is_none(),
             "Old empty world changed format",
         )?;
-        reports.push(serde_json::json!({"owner":if tcp_owner{"TCP"}else{"local"},"observer":"TCP","initialization_before_runtime":true,"normal_input_opens_chest":true,"shared_stack_consumed_once":true,"stale_request_rejected":true,"split":true,"save_load_slots_rng_identity":true,"chest_save_version":3,"empty_legacy_save_version":2,"demolition_drops_once":true,"replacement_identity_changes":true,"invalid_saved_stack_rejected":true}));
+        reports.push(serde_json::json!({"owner":if tcp_owner{"TCP"}else{"local"},"observer":"TCP","initialization_before_runtime":true,"normal_input_opens_chest":true,"shared_stack_consumed_once":true,"stale_request_rejected":true,"split":true,"save_load_slots_rng_identity":true,"chest_save_version":7,"empty_legacy_save_version":2,"demolition_drops_once":true,"replacement_identity_changes":true,"invalid_saved_stack_rejected":true}));
     }
     let report = serde_json::json!({"cases":reports});
     std::fs::write(
@@ -8026,9 +8026,14 @@ pub fn modes() -> Result<serde_json::Value, String> {
                 &std::fs::read(&loaded.config.save).map_err(|e| e.to_string())?,
             )
             .unwrap();
+            let has_sleep = saved["players"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|a| a.get("sleep").is_some());
             require(
-                saved["version"] == 4,
-                "Modes save must refuse older readers",
+                saved["version"] == if has_sleep { 7 } else { 4 },
+                "Persisted sleep fields require the new reader; untouched snapshots retain their original format",
             )?;
             let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
             forged["Input"]["mode"] = serde_json::json!("Creative");
@@ -8036,7 +8041,7 @@ pub fn modes() -> Result<serde_json::Value, String> {
                 serde_json::from_value::<Intent>(forged).is_err(),
                 "Client can forge game mode",
             )?;
-            reports.push(serde_json::json!({"mode":mode,"mechanics":mechanics,"adventure_respawn":adventure_respawn,"owner_transport":if mechanics{"TCP"}else{"Local"},"observer_transport":"TCP","shared_rules":true,"normal_chest_transfer":true,"real_fall_health":health,"restart_count":h.peers[owner].resets,"rules_and_credentials_reload":true,"format":4,"client_mode_forgery_rejected":true,"post_runtime_simulation_injection":false}));
+            reports.push(serde_json::json!({"mode":mode,"mechanics":mechanics,"adventure_respawn":adventure_respawn,"owner_transport":if mechanics{"TCP"}else{"Local"},"observer_transport":"TCP","shared_rules":true,"normal_chest_transfer":true,"real_fall_health":health,"restart_count":h.peers[owner].resets,"rules_and_credentials_reload":true,"format":saved["version"],"client_mode_forgery_rejected":true,"post_runtime_simulation_injection":false}));
         }
     }
     let report =
@@ -8050,6 +8055,13 @@ pub fn modes() -> Result<serde_json::Value, String> {
 }
 #[cfg(test)]
 mod tests {
+    fn write_report(
+        path: impl AsRef<std::path::Path>,
+        bytes: impl AsRef<[u8]>,
+    ) -> Result<(), String> {
+        crate::save::write_bytes_atomic(path.as_ref(), bytes.as_ref())
+    }
+
     #[test]
     fn authority_feeding_disease_local_and_tcp() {
         super::feeding().unwrap();
@@ -8233,7 +8245,7 @@ mod tests {
         let sounds=h.peers[owner].blasts.iter().filter(|e|matches!(e,crate::blast::Effect::Sound{directory,..} if directory=="Audio/PickableCollected")).count();
         assert_eq!(sounds, 2);
         let report = serde_json::json!({"TCP":true,"initial_flight_before_runtime":true,"post_runtime_simulation_injection":false,"only_normal_active_input":true,"pickable_count":3,"projectile_count":1,"stored_count":4,"collect_sounds":sounds,"no_extra_pickable_or_projectile":true});
-        std::fs::write(
+        write_report(
             "validation/chest-flight-authority-report.json",
             serde_json::to_string_pretty(&report).unwrap(),
         )
@@ -8246,7 +8258,7 @@ mod tests {
     #[test]
     fn authority_metabolism_normal_fatigue_recovery_and_water_local_tcp() {
         let r = super::metabolism().unwrap();
-        std::fs::write(
+        write_report(
             "validation/metabolism-authority-report.json",
             serde_json::to_string_pretty(&r).unwrap(),
         )
@@ -8255,7 +8267,7 @@ mod tests {
     #[test]
     fn authority_level_clothes_jump_original_peaks_and_one_metre() {
         let report = super::levels().unwrap();
-        std::fs::write(
+        write_report(
             "validation/level-authority-report.json",
             serde_json::to_string_pretty(&report).unwrap(),
         )
@@ -8265,7 +8277,7 @@ mod tests {
     #[ignore = "requires original imported metadata"]
     fn authority_ladders_original_bodies_local_tcp_placement_and_support() {
         let report = super::ladders().unwrap();
-        std::fs::write(
+        write_report(
             "validation/ladders-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8275,7 +8287,7 @@ mod tests {
     #[ignore = "requires original imported metadata"]
     fn authority_original_footsteps_local_tcp_water_wetness_pause_reload() {
         let report = super::footsteps().unwrap();
-        std::fs::write(
+        write_report(
             "validation/footsteps-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8285,7 +8297,7 @@ mod tests {
     #[ignore = "requires original imported metadata"]
     fn authority_source_material_audio_local_tcp_distances_and_save() {
         let report = super::material_impacts().unwrap();
-        std::fs::write(
+        write_report(
             "validation/material-audio-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8295,7 +8307,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_original_miner_phase_hits_local_tcp_and_reload() {
         let r = super::mining_phase().unwrap();
-        std::fs::write(
+        write_report(
             "validation/miner-authority-report.json",
             serde_json::to_vec_pretty(&r).unwrap(),
         )
@@ -8305,7 +8317,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_fragments_normal_dig_local_tcp_distance_and_save() {
         let r = super::block_fragments().unwrap();
-        std::fs::write(
+        write_report(
             "validation/block-debris-authority-report.json",
             serde_json::to_vec_pretty(&r).unwrap(),
         )
@@ -8315,7 +8327,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_lightning_natural_strike_local_tcp_and_reload() {
         let r = super::lightning().unwrap();
-        std::fs::write(
+        write_report(
             "validation/lightning-authority-report.json",
             serde_json::to_vec_pretty(&r).unwrap(),
         )
@@ -8324,7 +8336,7 @@ mod tests {
     #[test]
     fn authority_sky_clock_late_tcp_pause_and_load() {
         let r = super::sky_clock().unwrap();
-        std::fs::write(
+        write_report(
             "validation/sky-clock-authority-report.json",
             serde_json::to_vec_pretty(&r).unwrap(),
         )
@@ -8334,7 +8346,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_weather_rain_roof_snow_pause_and_reload() {
         let r = super::weather().unwrap();
-        std::fs::write(
+        write_report(
             "validation/weather-authority-report.json",
             serde_json::to_vec_pretty(&r).unwrap(),
         )
@@ -8343,7 +8355,7 @@ mod tests {
     #[test]
     fn authority_calendar_pause_climate_replication_and_reload() {
         let report = super::calendar().unwrap();
-        std::fs::write(
+        write_report(
             "validation/calendar-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8353,7 +8365,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_thermometer_replication_support_and_schedule_save() {
         let r = super::thermal().unwrap();
-        std::fs::write(
+        write_report(
             "validation/thermal-authority-report.json",
             serde_json::to_vec_pretty(&r).unwrap(),
         )
@@ -8363,7 +8375,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_world_fire_effects_and_independent_view_budgets() {
         let r = super::world_fire_effects().unwrap();
-        std::fs::write(
+        write_report(
             "validation/worldfire-authority-report.json",
             serde_json::to_vec_pretty(&r).unwrap(),
         )
@@ -8373,7 +8385,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_campfire_inputs_pickables_decay_and_save() {
         let r = super::campfires().unwrap();
-        std::fs::write(
+        write_report(
             "validation/campfire-authority-report.json",
             serde_json::to_vec_pretty(&r).unwrap(),
         )
@@ -8383,7 +8395,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_body_fire_contact_match_water_replication_and_save() {
         let r = super::body_fire().unwrap();
-        std::fs::write(
+        write_report(
             "validation/onfire-authority-report.json",
             serde_json::to_vec_pretty(&r).unwrap(),
         )
@@ -8393,7 +8405,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_match_fire_spread_container_and_save() {
         let report = super::fires().unwrap();
-        std::fs::write(
+        write_report(
             "validation/fire-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8404,7 +8416,7 @@ mod tests {
     #[ignore = "requires original imported metadata"]
     fn authority_explosion_furnace_container_damage_projectiles_and_reload() {
         let report = explosions().unwrap();
-        std::fs::write(
+        write_report(
             "validation/blast-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8414,7 +8426,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_original_drop_overrides_replication_and_rng_migration() {
         let report = drop_overrides().unwrap();
-        std::fs::write(
+        write_report(
             "validation/block-drops-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8424,7 +8436,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_furnace_shared_output_fuel_save_and_demolition() {
         let report = furnaces().unwrap();
-        std::fs::write(
+        write_report(
             "validation/furnace-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8433,7 +8445,7 @@ mod tests {
     #[test]
     fn authority_creative_catalog_transfer_placement_and_save() {
         let report = creative().unwrap();
-        std::fs::write(
+        write_report(
             "validation/creative-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8443,7 +8455,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_crafting_containers_concurrency_save_and_demolition() {
         let report = crafting().unwrap();
-        std::fs::write(
+        write_report(
             "validation/crafting-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8452,7 +8464,7 @@ mod tests {
     #[test]
     fn authority_inventory_slots_stale_moves_drops_durability_and_migration() {
         let report = inventory().unwrap();
-        std::fs::write(
+        write_report(
             "validation/inventory-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8462,7 +8474,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_pickables_mining_replication_pickup_and_save() {
         let report = pickables().unwrap();
-        std::fs::write(
+        write_report(
             "validation/pickables-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8472,7 +8484,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_buckets_gather_pour_replication_concurrency_and_save() {
         let report = buckets().unwrap();
-        std::fs::write(
+        write_report(
             "validation/buckets-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8511,7 +8523,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_fluids_buoyancy_dive_jump_and_save() {
         let report = fluids().unwrap();
-        std::fs::write(
+        write_report(
             "validation/fluids-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )
@@ -8521,7 +8533,7 @@ mod tests {
     #[ignore = "requires original imported block metadata"]
     fn authority_spread_placement_replication_and_pending_save() {
         let report = spreading().unwrap();
-        std::fs::write(
+        write_report(
             "validation/spread-authority-report.json",
             serde_json::to_vec_pretty(&report).unwrap(),
         )

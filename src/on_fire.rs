@@ -156,6 +156,17 @@ impl State {
         real_time: f64,
         dt: f32,
     ) {
+        self.update_clocks(world, body, time, real_time, dt, dt);
+    }
+    pub fn update_clocks(
+        &mut self,
+        world: &mut impl World,
+        body: Body,
+        time: f64,
+        real_time: f64,
+        dt: f32,
+        frame_dt: f32,
+    ) {
         if !body.added {
             return;
         }
@@ -168,7 +179,7 @@ impl State {
                 self.extinguish();
                 world.sizzle(Vec3::from_array(self.particle_position));
             }
-            if crate::spread::periodic(real_time, dt, 0.5) {
+            if crate::spread::periodic(real_time, frame_dt, 0.5) {
                 let d = world.listener(body.feet);
                 self.sound_volume = if d > 2. {
                     2. / (2. + (5. * (d - 2.)).max(0.))

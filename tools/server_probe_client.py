@@ -13,6 +13,8 @@ class Peer:
         self.seq = self.tick = 0
         self.welcome = self.view = None
         self.results, self.chunks = {}, {}
+        self.result_reasons = {}
+        self.sleep_notices = []
         self.snapshots = []
         self.effects = []
         self.material_sounds = []
@@ -67,9 +69,12 @@ class Peer:
             if 'Result' in message:
                 result = message['Result']
                 self.results[result['sequence']] = result['accepted']
+                self.result_reasons[result['sequence']] = result['reason']
             if 'Saved' in message:
                 self.saved = True
                 self.saved_ticks.append(message['Saved']['tick'])
+            if 'SleepNotice' in message:
+                self.sleep_notices.append(message['SleepNotice'])
             if 'PhysiologyNotice' in message:
                 self.physiology_notices.append(message['PhysiologyNotice'])
 

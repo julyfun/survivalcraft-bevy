@@ -1,7 +1,7 @@
 //! Player physiology is owned by the same fixed-step authority as clothing and bodies.
 use crate::{
     authority::Core,
-    protocol::{DT, HZ, ServerMessage},
+    protocol::{HZ, ServerMessage},
     thermal,
     vitals::{self, Effect},
 };
@@ -69,6 +69,7 @@ impl Core {
         }
     }
     pub(crate) fn update_vitals(&mut self) {
+        let dt = self.sim_dt;
         let ids: Vec<_> = self.connected.iter().copied().collect();
         let mode = self.mode() as u8;
         let mechanics = self.mechanics();
@@ -86,7 +87,7 @@ impl Core {
                     world: &self.world,
                     time: self.elapsed,
                 };
-                let query = vitals::periodic(self.elapsed, DT, 1., (id % 1000) as f64 / 1000.)
+                let query = vitals::periodic(self.elapsed, dt, 1., (id % 1000) as f64 / 1000.)
                     .then(|| {
                         thermal::calculate(
                             &world,
@@ -98,7 +99,7 @@ impl Core {
                 effects.extend(a.vitals.update_temperature(
                     vitals::Temperature {
                         time: self.elapsed,
-                        dt: DT,
+                        dt,
                         mode,
                         mechanics,
                     },
@@ -114,7 +115,7 @@ impl Core {
                     .is_some_and(|v| thermal::properties(u32::from(v)).water);
                 a.vitals.update_wetness(vitals::Wetness {
                     time: real_time,
-                    dt: DT,
+                    dt,
                     immersion,
                     water,
                     rain: if kind == 0 { rain } else { 0. },

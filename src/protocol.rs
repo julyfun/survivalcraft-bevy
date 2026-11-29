@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 32;
+pub const VERSION: u32 = 33;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -92,6 +92,8 @@ pub enum Intent {
         expected: crate::inventory::Slot,
     },
     Save,
+    Sleep,
+    WakeUp,
     Respawn,
 }
 /// Logical inventory identity; no UI cell addresses, pixels or client-chosen spawn position.
@@ -148,6 +150,8 @@ pub struct PlayerView {
     pub metabolism: Option<crate::metabolism::View>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sickness: Option<crate::sickness::View>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep: Option<crate::sleep::View>,
     pub mining: Option<([i32; 3], f32)>,
     #[serde(default)]
     pub poking: f32,
@@ -266,6 +270,11 @@ pub enum ServerMessage {
     Effect(String),
     Notification(String),
     PhysiologyNotice(crate::sickness::Notice),
+    SleepNotice {
+        reason: crate::sleep::Notice,
+        blinking: bool,
+        notify: bool,
+    },
     VitalNotice {
         text: String,
         blinking: bool,

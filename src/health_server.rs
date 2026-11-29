@@ -3,7 +3,7 @@ use crate::{
     authority::Core,
     health::{self, Context, Effect},
     locomotion::{Body, BodyId},
-    protocol::{DT, ServerMessage},
+    protocol::ServerMessage,
 };
 use bevy::math::{IVec3, Vec3};
 
@@ -17,8 +17,8 @@ fn context(core: &Core, body: &Body, eye_y: f32, encoded: u64) -> Context {
     Context {
         time: core.calendar.game_time,
         age: core.elapsed,
-        dt: DT,
-        age_delta: DT,
+        dt: core.sim_dt,
+        age_delta: core.sim_dt,
         player: false,
         mode: 2,
         food: 0.,
@@ -77,6 +77,7 @@ impl Core {
             c.player = true;
             c.mode = self.mode() as i32;
             c.food = a.view.food;
+            c.sleep = a.sleep.as_ref().map_or(0., |s| s.factor);
             c.resilience = a.calculate_level_factors(self.mode() as u8).resilience;
             c.invulnerable = !self.config.survival;
             let a = self.players.get_mut(&id).unwrap();
@@ -259,6 +260,9 @@ impl Core {
         let name = a.view.name.clone();
         let strikes = a.view.lightning_strikes;
         let food_statistics = a.food_statistics.clone();
+        let sleep_statistics = a.sleep_statistics.clone();
+        let personal_spawn = a.personal_spawn;
+        let respawn_position = self.respawn_position(id);
         let mut fresh = self.new_actor(id, name)?;
         fresh.view.inventory = if self.config.survival {
             Default::default()
@@ -270,9 +274,11 @@ impl Core {
         fresh.view.acknowledged = acknowledged;
         fresh.view.lightning_strikes = strikes;
         fresh.food_statistics = food_statistics;
+        fresh.sleep_statistics = sleep_statistics;
+        fresh.personal_spawn = personal_spawn;
         fresh.clothing = Some(crate::clothing::State::new(id as u32));
         fresh.view.clothes = fresh.clothing.as_ref().unwrap().into();
-        fresh.view.position = self.free_spawn();
+        fresh.view.position = respawn_position;
         // A respawn creates a new entity. Remembered attacker bodies refer to
         // the removed corpse, even though the player's network identity is reused.
         self.remove_creature_attacker(BodyId::Player(id));

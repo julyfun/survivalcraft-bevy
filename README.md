@@ -29,12 +29,16 @@ Player setup, non-default starting positions and world-options UI remain open.
 [Properties evidence and unsupported transitions](validation/world-properties-2026-11-29.md).
 [Lifecycle evidence](validation/world-lifecycle-2026-11-29.md).
 
-Sleep remains pending in live gameplay. A source execution gate now verifies
-fatigue, waking, persistence, spawn search and the all-player sleep time policy.
-It also corrected generic torch ray boxes: a torch no longer acts as a cube roof.
-[Source evidence and runtime integration requirements](validation/sleep-source-2026-11-29.md).
+Sleep and fatigue now run in the shared authority. The C body panel submits logical
+sleep requests; terrain eligibility, forced sleep, waking, rest, healing and personal
+respawn points stay on the server. All living players must be asleep for the original
+20 × 0.05-second world updates. Saves containing this state use format 7 and older
+formats 2..6 remain readable. Original 18/32 fonts and centered overlays are integrated;
+Unicode text entities survive fades. Lying animations and the full VitalStats panel remain open.
+[Runtime evidence and clock adaptations](validation/sleep-runtime-2026-11-29.md).
+[Historical source execution gate](validation/sleep-source-2026-11-29.md).
 
-Current protocol is **32**. Single-player, hosting and dedicated TCP servers
+Current protocol is **33**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 
@@ -157,7 +161,7 @@ ordinary jump height and digging strength. Ladders keep their original base jump
 speed. 78,984 original factor comparisons, 60 dig-time calls and 3,600 movement
 frames pass; 115 tests, strict Clippy and 40 authority groups pass. Real dual TCP
 and native routes cover taking shoes off/on, jump height, a one-metre wall and
-server restart. Full disease, sleep, Eat and health systems remain unfinished.
+server restart. Later phases integrate physiology and sleep; full game parity remains unfinished.
 [Evidence and scope](validation/level-2026-11-28.md).
 
 Wood/iron ladders now use original thin meshes/collision, side placement,

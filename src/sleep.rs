@@ -1,10 +1,10 @@
 //! 2.4.40.8 sleep and fatigue scalar rules. Clocks, terrain queries, logical wake
 //! input, statistics and the shared VitalStats random stream are explicit inputs.
-//! Runtime integration follows the source execution gate; currently test-only.
+//! Runtime adapters own protocol, storage and presentation; this model owns no devices.
 use crate::{noise::Random, vitals::periodic};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notice {
     DryLand,
     Uncomfortable,
@@ -19,7 +19,7 @@ pub enum Notice {
     WetWake,
     EarlyWake,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
     Sleep,
     Faint,
@@ -55,10 +55,28 @@ impl Overlay {
         }
     }
 }
-#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Statistics {
     pub went: u64,
     pub slept: f64,
+}
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub rest: f32,
+    pub sleeping: bool,
+    pub factor: f32,
+    pub blackout: f32,
+    pub floating: Option<Message>,
+    pub floating_factor: f32,
+    pub message: Option<Message>,
+    pub message_factor: f32,
+    pub manual_wake: bool,
+    pub statistics: Statistics,
+}
+impl View {
+    pub fn blocked(&self) -> bool {
+        self.sleeping || self.factor > 0.
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Pending {
@@ -96,6 +114,9 @@ pub struct Context {
     pub position: [f32; 3],
 }
 impl State {
+    pub fn valid(&self, age: f64) -> bool {
+        self.start.is_none_or(|t| t.is_finite() && t <= age)
+    }
     pub fn sleeping(&self) -> bool {
         self.start.is_some()
     }
@@ -249,6 +270,12 @@ pub struct FatigueContext {
     pub immersion: f32,
 }
 impl Fatigue {
+    pub fn valid(&self) -> bool {
+        self.rest.is_finite() && (0. ..=1.).contains(&self.rest)
+    }
+    pub fn restore(&mut self) {
+        *self = Self::new(self.rest);
+    }
     pub fn new(rest: f32) -> Self {
         Self {
             rest,

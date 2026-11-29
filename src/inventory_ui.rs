@@ -1043,6 +1043,7 @@ mod tests {
             vitals: Default::default(),
             metabolism: None,
             sickness: None,
+            sleep: None,
             life: None,
             clothing_open: false,
             crafting: Default::default(),

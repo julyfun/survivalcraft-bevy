@@ -26,6 +26,7 @@ impl Core {
         self.deliver_material_sound(actor, sound);
     }
     pub(crate) fn footstep_sound(&mut self, actor: &mut Actor) {
+        let dt = self.sim_dt;
         let body = actor.body.as_ref().expect("integrated body");
         if !actor.footsteps.advance(crate::footsteps::Motion {
             velocity: Vec3::from_array(body.velocity),
@@ -34,7 +35,7 @@ impl Core {
             flying: actor.view.flying,
             slip: body.motion.slip,
             speed: 0.48, // Original Player HumanModel template, cycles per metre.
-            dt: crate::protocol::DT,
+            dt,
         }) {
             return;
         }

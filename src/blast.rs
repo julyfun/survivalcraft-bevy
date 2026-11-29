@@ -6,7 +6,7 @@ use crate::{
     locomotion::{Body, BodyId},
     noise::Random,
     projectiles::{self, BodyHit, Projectile},
-    protocol::{DT, ServerMessage},
+    protocol::ServerMessage,
     terrain::{RayHit, key},
 };
 use bevy::math::{IVec3, Vec3};
@@ -440,6 +440,7 @@ impl Core {
         Some(pitch)
     }
     pub(crate) fn update_on_fire(&mut self) {
+        let dt = self.sim_dt;
         use crate::on_fire::Body;
         self.initialize_blast_bodies();
         for id in ids(self) {
@@ -460,7 +461,15 @@ impl Core {
             };
             let mut state = self.blast.on_fire.remove(&encoded(id)).unwrap();
             let time = self.elapsed;
-            state.update(&mut Environment { core: self }, data, time, time, DT);
+            let clock = self.tick as f64 / crate::protocol::HZ;
+            state.update_clocks(
+                &mut Environment { core: self },
+                data,
+                time,
+                clock,
+                dt,
+                crate::protocol::DT,
+            );
             self.blast.on_fire.insert(encoded(id), state);
         }
     }
@@ -532,6 +541,7 @@ impl Core {
         self.blast.fire = Some(fire);
     }
     pub(crate) fn update_fire(&mut self) {
+        let dt = self.sim_dt;
         // Migrate first: generated-chunk registration must not overwrite legacy expandability.
         if !self.blast.fires.is_empty() {
             let mut fire = self.take_fire();
@@ -546,7 +556,7 @@ impl Core {
         self.sync_fire_chunks();
         let mut fire = self.take_fire();
         let time = self.elapsed;
-        fire.update(&mut Environment { core: self }, time, DT);
+        fire.update(&mut Environment { core: self }, time, dt);
         self.blast.fire = Some(fire);
     }
     pub(crate) fn fire_modified(&mut self) {
@@ -567,6 +577,7 @@ impl Core {
         }
     }
     pub(crate) fn update_campfires(&mut self) {
+        let dt = self.sim_dt;
         let loaded: BTreeSet<_> = self.world.chunks.keys().map(|k| k.to_array()).collect();
         let mut state = self.take_campfire();
         for k in loaded.difference(&self.blast.campfire_chunks) {
@@ -577,7 +588,14 @@ impl Core {
         }
         self.blast.campfire_chunks = loaded;
         let time = self.elapsed;
-        state.update(&mut Environment { core: self }, time, DT, time, DT);
+        let clock = self.tick as f64 / crate::protocol::HZ;
+        state.update(
+            &mut Environment { core: self },
+            time,
+            dt,
+            clock,
+            crate::protocol::DT,
+        );
         state.process_modified(&mut Environment { core: self });
         self.blast.campfire = Some(state);
     }
@@ -699,6 +717,7 @@ impl Core {
         }
     }
     pub(crate) fn update_blasts(&mut self) {
+        let dt = self.sim_dt;
         if self.pending_explosions.is_empty()
             && !self.blast.has_work()
             && !self
@@ -714,7 +733,7 @@ impl Core {
         self.queue_pending_blasts();
         let mut expired = Vec::new();
         for f in &mut self.blast.fuses {
-            f.remaining -= DT;
+            f.remaining -= dt;
             if f.remaining <= 0. {
                 expired.push(f.cell);
             }
@@ -777,7 +796,7 @@ impl Core {
         let mut projectiles =
             std::mem::replace(&mut self.blast.projectiles, projectiles::State::new(0));
         let elapsed = self.elapsed;
-        projectiles.update(&mut Environment { core: self }, elapsed, DT);
+        projectiles.update(&mut Environment { core: self }, elapsed, dt);
         self.blast.projectiles = projectiles;
     }
     fn add_blast_projectile(&mut self, debris: Debris) {

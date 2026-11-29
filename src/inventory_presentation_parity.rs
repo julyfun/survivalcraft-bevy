@@ -41,12 +41,16 @@ struct Text {
     indices: Vec<usize>,
 }
 pub fn verify() -> Result<Value, String> {
-    let mut raw = String::new();
-    flate2::read::GzDecoder::new(
-        include_bytes!("../tests/fixtures/inventory-presentation24/reference.json.gz").as_slice(),
+    verify_source(
+        include_bytes!("../tests/fixtures/inventory-presentation24/reference.json.gz"),
+        "validation/inventory-presentation-source-report.json",
     )
-    .read_to_string(&mut raw)
-    .map_err(|e| e.to_string())?;
+}
+pub(crate) fn verify_source(bytes: &[u8], report: &str) -> Result<Value, String> {
+    let mut raw = String::new();
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_string(&mut raw)
+        .map_err(|e| e.to_string())?;
     let source: Source = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
     let mut differences = Vec::new();
     let mut maximum = 0_f32;
@@ -154,11 +158,7 @@ pub fn verify() -> Result<Value, String> {
         );
     }
     let r = json!({"fonts":source.fonts.len(),"glyphs":glyphs,"text_cases":source.texts.len(),"font_vertices":vertices,"source_bevel_assets":source.bevels.len(),"maximum_error":maximum,"differences":differences});
-    std::fs::write(
-        "validation/inventory-presentation-source-report.json",
-        serde_json::to_string_pretty(&r).unwrap(),
-    )
-    .map_err(|e| e.to_string())?;
+    std::fs::write(report, serde_json::to_string_pretty(&r).unwrap()).map_err(|e| e.to_string())?;
     Ok(r)
 }
 #[cfg(test)]

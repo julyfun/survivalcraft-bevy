@@ -2,10 +2,11 @@
 use crate::{
     authority::Core,
     metabolism::{self, Effect},
-    protocol::{DT, HZ, ServerMessage},
+    protocol::{HZ, ServerMessage},
 };
 impl Core {
     pub(crate) fn update_metabolism(&mut self) {
+        let dt = self.sim_dt;
         let mode = self.mode() as u8;
         let mechanics = self.mechanics();
         for id in self.connected.iter().copied() {
@@ -39,7 +40,7 @@ impl Core {
             let context = metabolism::Context {
                 time: self.calendar.game_time,
                 clock: self.tick as f64 / HZ,
-                dt: DT,
+                dt,
                 mode,
                 mechanics,
                 eye_height,
@@ -47,6 +48,7 @@ impl Core {
                 immersion_factor: immersion,
                 standing,
                 digging: a.view.mining.is_some(),
+                sleeping: a.sleep.as_ref().is_some_and(|s| s.sleeping()),
                 sick: a.sickness.as_ref().is_some_and(|s| s.sick()),
                 ..Default::default()
             };

@@ -389,11 +389,10 @@ pub fn verify() -> Result<serde_json::Value, String> {
         differences.push("Invalid resource accepted".into());
     }
     let r = serde_json::json!({"catalogs":2,"required_ui_keys":english.catalogs["en-US"].schema.keys().filter(|k|k.starts_with("ui-")).count(),"source_item_keys":english.catalogs["en-US"].schema.keys().filter(|k|k.starts_with("item-")).count(),"chinese_item_keys":i.catalogs["zh-CN"].schema.keys().filter(|k|k.starts_with("item-")).count(),"requested":i.requested,"resolved":i.current,"differences":differences});
-    std::fs::write(
-        "validation/i18n-catalog-report.json",
-        serde_json::to_string_pretty(&r).unwrap(),
-    )
-    .map_err(|e| e.to_string())?;
+    crate::save::write_bytes_atomic(
+        std::path::Path::new("validation/i18n-catalog-report.json"),
+        serde_json::to_string_pretty(&r).unwrap().as_bytes(),
+    )?;
     Ok(r)
 }
 #[cfg(test)]

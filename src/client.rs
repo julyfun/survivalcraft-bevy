@@ -88,6 +88,7 @@ impl Welcome {
                 vitals: Default::default(),
                 metabolism: None,
                 sickness: None,
+                sleep: None,
                 life: None,
                 mining: None,
                 poking: 0.,
@@ -514,6 +515,12 @@ pub fn receive(
                 game.vitals = you.vitals;
                 game.metabolism = you.metabolism;
                 game.sickness = you.sickness;
+                game.sleep = you.sleep;
+                if game.sleep.as_ref().is_some_and(|s| s.blocked()) {
+                    camera.1.yaw = you.yaw;
+                    camera.1.pitch = you.pitch;
+                    camera.0.rotation = Quat::from_euler(EulerRot::YXZ, you.yaw, you.pitch, 0.);
+                }
                 if game
                     .sickness
                     .as_ref()
@@ -627,6 +634,20 @@ pub fn receive(
                 notify,
                 blinking,
             } => {
+                notices
+                    .queue
+                    .display(notices.time.elapsed_secs_f64(), text.clone(), blinking);
+                game.notice = text;
+                if notify && game.sound {
+                    sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
+                }
+            }
+            ServerMessage::SleepNotice {
+                reason,
+                blinking,
+                notify,
+            } => {
+                let text = crate::sleep_ui::notice(reason, &locale);
                 notices
                     .queue
                     .display(notices.time.elapsed_secs_f64(), text.clone(), blinking);

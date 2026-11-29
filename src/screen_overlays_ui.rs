@@ -49,6 +49,7 @@ impl UiMaterial for OverlayMaterial {
 #[derive(Component)]
 pub struct Panel {
     size: [u32; 2],
+    warmup_frames: u8,
 }
 fn field_image(width: u32, height: u32, field: Vec<f32>) -> Image {
     Image::new(
@@ -98,7 +99,10 @@ pub fn setup(
             .load("imported/Textures/IceOverlay.png"),
     });
     commands.spawn((
-        Panel { size: [1, 1] },
+        Panel {
+            size: [1, 1],
+            warmup_frames: 0,
+        },
         MaterialNode(material),
         Node {
             position_type: PositionType::Absolute,
@@ -128,7 +132,12 @@ pub fn update(
     let (ice, black) = if let Some(case) = audit.case() {
         (case.ice, case.black)
     } else {
-        (game.vitals.ice, game.vitals.blackout)
+        (
+            game.vitals.ice,
+            game.vitals
+                .blackout
+                .max(game.sleep.as_ref().map_or(0., |s| s.blackout)),
+        )
     };
     let red = if audit.enabled && !audit.natural {
         0.
@@ -141,7 +150,12 @@ pub fn update(
     } else {
         game.sickness.as_ref().map_or(0., |s| s.greenout)
     };
-    **visibility = if show && (ice > 0. || black > 0.01 || red > 0.01 || green > 0.01) {
+    // Submit an alpha-zero quad during startup so the material pipeline is
+    // prepared before a player's first blackout. Hide idle overlays afterward.
+    let warming = state.warmup_frames < 8;
+    state.warmup_frames = state.warmup_frames.saturating_add(1);
+    **visibility = if warming || (show && (ice > 0. || black > 0.01 || red > 0.01 || green > 0.01))
+    {
         Visibility::Visible
     } else {
         Visibility::Hidden

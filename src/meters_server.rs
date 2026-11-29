@@ -114,6 +114,7 @@ impl Core {
         }
     }
     pub(crate) fn update_meters(&mut self) {
+        let dt = self.sim_dt;
         let loaded: BTreeSet<_> = self.world.chunks.keys().map(|k| k.to_array()).collect();
         let mut state = self.take_meters();
         let stale: BTreeSet<_> = state
@@ -137,7 +138,7 @@ impl Core {
         }
         self.meter_chunks = loaded;
         let time = self.elapsed;
-        state.update(&mut Environment { core: self }, time, crate::protocol::DT);
+        state.update(&mut Environment { core: self }, time, dt);
         state.process_modified(&mut Environment { core: self });
         self.meters = Some(state);
     }

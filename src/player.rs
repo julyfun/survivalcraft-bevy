@@ -36,7 +36,22 @@ pub fn move_player(
     game.selected = game
         .selected
         .min(game.inventory.visible.saturating_sub(1) as usize);
-    let control = game.playing && game.health > 0. && game.intro.is_none() && !game.just_entered;
+    let sleep_blocked = game.sleep.as_ref().is_some_and(|s| s.blocked());
+    let wake_input =
+        keys.get_just_pressed().next().is_some() || mouse.get_just_pressed().next().is_some();
+    if game.playing
+        && game.health > 0.
+        && wake_input
+        && game.sleep.as_ref().is_some_and(|s| s.manual_wake)
+        && dialog.as_ref().is_none_or(|d| !d.open)
+    {
+        client.queue(crate::protocol::Intent::WakeUp);
+    }
+    let control = !sleep_blocked
+        && game.playing
+        && game.health > 0.
+        && game.intro.is_none()
+        && !game.just_entered;
     if game.playing
         && game.health <= 0.
         && game.life.as_ref().is_some_and(|s| s.respawn_ready)
@@ -100,7 +115,8 @@ pub fn move_player(
     client.input.selected = game.selected as u8;
     // ComponentInput keeps Q available while a modal inventory panel is open;
     // actual dialogs and the pause/menu still suppress it.
-    let can_drop = (game.playing || game.page == Page::Craft)
+    let can_drop = !sleep_blocked
+        && (game.playing || game.page == Page::Craft)
         && game.health > 0.
         && game.intro.is_none()
         && !game.just_entered

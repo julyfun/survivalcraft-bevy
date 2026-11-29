@@ -3,12 +3,18 @@
 use crate::{
     authority::Core,
     inventory::Slot,
-    protocol::{DT, HZ, ServerMessage},
+    protocol::{HZ, ServerMessage},
     sickness::{self, Effect},
 };
 use bevy::math::Vec3;
 impl Core {
-    fn physiology_sound(&mut self, directory: &str, pitch: f32, position: [f32; 3], minimum: f32) {
+    pub(crate) fn physiology_sound(
+        &mut self,
+        directory: &str,
+        pitch: f32,
+        position: [f32; 3],
+        minimum: f32,
+    ) {
         let paths =
             crate::feeding_audio::paths(directory).expect("registered physiology sound directory");
         let audio = self.blast.material_audio.get_or_insert_with(|| {
@@ -53,6 +59,7 @@ impl Core {
         single: bool,
         split: bool,
     ) -> Result<(), String> {
+        let dt = self.sim_dt;
         let mode = self.mode() as u8;
         let mechanics = self.mechanics();
         let actor = self.players.get_mut(&id).ok_or("Unknown player")?;
@@ -134,11 +141,11 @@ impl Core {
         let context = sickness::Context {
             time: self.calendar.game_time,
             clock: self.tick as f64 / HZ,
-            dt: DT,
+            dt,
             mode,
             mechanics,
             health: actor.view.health,
-            sleeping: false,
+            sleeping: actor.sleep.as_ref().is_some_and(|s| s.sleeping()),
             pitch: actor.view.pitch,
         };
         let mut effects = Vec::new();
@@ -221,6 +228,7 @@ impl Core {
         }
     }
     pub(crate) fn update_sickness(&mut self) {
+        let dt = self.sim_dt;
         let time = self.calendar.game_time;
         let clock = self.tick as f64 / HZ;
         let mode = self.mode() as u8;
@@ -237,16 +245,16 @@ impl Core {
             let context = sickness::Context {
                 time,
                 clock,
-                dt: DT,
+                dt,
                 mode,
                 mechanics,
                 health: actor.view.health,
-                sleeping: false,
+                sleeping: actor.sleep.as_ref().is_some_and(|s| s.sleeping()),
                 pitch: actor.view.pitch,
             };
             let disease = actor.sickness.as_mut().unwrap();
             let effects = disease.update(&context, &mut actor.food_statistics);
-            disease.simulate_puke(DT);
+            disease.simulate_puke(dt);
             actor.view.sickness = Some(disease.view());
             self.sickness_effects(id, effects);
         }

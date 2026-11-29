@@ -99,11 +99,11 @@ pub(crate) fn chase_profile(name: &str) -> Option<&'static creature_chase::Profi
 
 impl Core {
     pub(crate) fn update_creature_brains(&mut self) {
+        let dt = self.sim_dt;
         let mode = self.mode() as u8;
         use crate::{
             creature_behavior as behavior, creature_fear as fear,
             creature_reactions::{VoiceCall, select_voice},
-            protocol::DT,
         };
         if let Some((id, result)) = self.paths.poll(&self.world, self.calendar.game_time)
             && let Some(b) = self
@@ -230,7 +230,7 @@ impl Core {
                     health: me.health,
                     embedded: false,
                     time: self.calendar.game_time,
-                    dt: DT,
+                    dt,
                 },
                 fi.max(ci),
             );
@@ -290,7 +290,7 @@ impl Core {
                         position: me.position,
                         health: me.health,
                         change,
-                        dt: DT,
+                        dt,
                         attacker,
                         herd: (count > 0).then(|| sum / count as f32),
                     },
@@ -313,7 +313,7 @@ impl Core {
                     me: &me,
                     bodies: &bodies,
                     time: self.calendar.game_time,
-                    dt: DT,
+                    dt,
                     light: self.calendar.view(self.elapsed).sky,
                     mode,
                     fixed: true,
@@ -358,6 +358,7 @@ impl Core {
         }
     }
     pub(crate) fn update_creature_contacts(&mut self) {
+        let dt = self.sim_dt;
         let mode = self.mode() as u8;
         // Original Body collision invokes both components on every contact.
         let contacts = self.body_contacts.clone();
@@ -384,7 +385,7 @@ impl Core {
                     me: &me,
                     bodies: &[],
                     time: self.calendar.game_time,
-                    dt: crate::protocol::DT,
+                    dt,
                     light: self.calendar.view(self.elapsed).sky,
                     mode,
                     fixed: true,

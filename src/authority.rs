@@ -33,6 +33,16 @@ pub struct Config {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Actor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep: Option<crate::sleep::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fatigue: Option<crate::sleep::Fatigue>,
+    #[serde(default)]
+    pub sleep_statistics: crate::sleep::Statistics,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_spawn: Option<[f32; 3]>,
+    #[serde(skip)]
+    pub sleep_overlay: crate::sleep::Overlay,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inactive_inventory: Option<crate::inventory_modes::Inactive>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combat: Option<crate::combat::Miner>,
@@ -87,6 +97,31 @@ pub struct Creature {
     pub body: Option<Body>,
 }
 impl Actor {
+    pub(crate) fn sleep_blocked(&self) -> bool {
+        self.sleep
+            .as_ref()
+            .is_some_and(|s| s.sleeping() || s.factor > 0.)
+    }
+    pub(crate) fn sleep_view(&self, age: f64) -> Option<crate::sleep::View> {
+        let fatigue = self.fatigue.as_ref()?;
+        let state = self.sleep.as_ref();
+        Some(crate::sleep::View {
+            rest: fatigue.rest,
+            sleeping: state.is_some_and(|s| s.sleeping()),
+            factor: state.map_or(0., |s| s.factor),
+            blackout: self
+                .sleep_overlay
+                .blackout
+                .max(state.map_or(0., |s| s.factor)),
+            floating: self.sleep_overlay.floating,
+            floating_factor: self.sleep_overlay.floating_factor,
+            message: self.sleep_overlay.message,
+            message_factor: self.sleep_overlay.message_factor,
+            manual_wake: state
+                .is_some_and(|s| s.manual && s.start.is_some_and(|t| (age - t) as f32 > 10.)),
+            statistics: self.sleep_statistics.clone(),
+        })
+    }
     pub fn network_view(&self, tick: u64) -> PlayerView {
         let mut view = self.view.clone();
         view.sickness = self.sickness.as_ref().map(|s| s.view());
@@ -176,6 +211,8 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub(crate) sim_dt: f32,
+    pub(crate) clock: crate::sleep::TimePolicy,
     pub world_settings: Option<crate::world_browser::Settings>,
     pub(crate) restart_requested: bool,
     pub world_rules: Option<crate::world_rules::Rules>,
@@ -253,6 +290,8 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            sim_dt: DT,
+            clock: crate::sleep::TimePolicy::new(),
             world_settings: None,
             restart_requested: false,
             world_rules: None,
@@ -291,7 +330,7 @@ impl Core {
             naked_spawn: false,
         };
         if let Some(saved) = saved {
-            if !(2..=6).contains(&saved.version)
+            if !(2..=7).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -438,6 +477,34 @@ impl Core {
                     return Err("Invalid saved sickness".into());
                 }
                 actor.view.sickness = actor.sickness.as_ref().map(|s| s.view());
+                if actor.sleep.is_some() != actor.fatigue.is_some()
+                    || actor
+                        .sleep
+                        .as_ref()
+                        .is_some_and(|state| !state.valid(core.elapsed))
+                    || actor.fatigue.as_ref().is_some_and(|state| !state.valid())
+                    || !actor.sleep_statistics.slept.is_finite()
+                    || actor.sleep_statistics.slept < 0.
+                    || actor
+                        .personal_spawn
+                        .is_some_and(|p| !Vec3::from_array(p).is_finite())
+                    || (saved.version < 7
+                        && (actor.sleep.is_some()
+                            || actor.fatigue.is_some()
+                            || actor.personal_spawn.is_some()
+                            || actor.sleep_statistics.went != 0
+                            || actor.sleep_statistics.slept != 0.))
+                {
+                    return Err("Invalid saved sleep state".into());
+                }
+                if let Some(state) = actor.sleep.as_mut() {
+                    state.restore();
+                }
+                if let Some(state) = actor.fatigue.as_mut() {
+                    state.restore();
+                }
+                actor.sleep_overlay = Default::default();
+                actor.view.sleep = actor.sleep_view(core.elapsed);
                 if let Some(state) = actor.metabolism.as_mut() {
                     if !state.valid()
                         || !actor.view.food.is_finite()
@@ -634,6 +701,11 @@ impl Core {
             inventory.add_slot(1, 162, 1);
         }
         Ok(Actor {
+            sleep: None,
+            fatigue: None,
+            sleep_statistics: Default::default(),
+            personal_spawn: None,
+            sleep_overlay: Default::default(),
             inactive_inventory: None,
             combat: None,
             life: None,
@@ -663,6 +735,7 @@ impl Core {
                 vitals: Default::default(),
                 metabolism: None,
                 sickness: None,
+                sleep: None,
                 life: None,
                 acknowledged: 0,
                 lightning_strikes: 0,
@@ -847,6 +920,25 @@ impl Core {
         {
             return Err("Player is dead".into());
         }
+        if a.sleep_blocked()
+            && !matches!(
+                intent,
+                Intent::Input(_)
+                    | Intent::Save
+                    | Intent::WakeUp
+                    | Intent::Respawn
+                    | Intent::CloseCrafting
+                    | Intent::HotbarSize { .. }
+            )
+        {
+            return Err("Player input is locked during sleep".into());
+        }
+        if matches!(intent, Intent::Sleep) {
+            return self.request_sleep(id);
+        }
+        if matches!(intent, Intent::WakeUp) {
+            return self.request_wake(id);
+        }
         if matches!(intent, Intent::Respawn) {
             return self.respawn(id);
         }
@@ -946,7 +1038,7 @@ impl Core {
                 if input.toggle_flight && self.config.survival {
                     return Err("Flight is not allowed in survival".into());
                 }
-                if a.view.health <= 0. {
+                if a.view.health <= 0. || a.sleep_blocked() {
                     input = Input {
                         active: input.active,
                         yaw: a.view.yaw,
@@ -1044,7 +1136,7 @@ impl Core {
             Intent::ContainerMove { .. } => unreachable!(),
             Intent::CloseCrafting => a.open_bench = None,
             Intent::Save => self.save_requested = true,
-            Intent::Respawn => unreachable!(),
+            Intent::Respawn | Intent::Sleep | Intent::WakeUp => unreachable!(),
             Intent::HotbarSize { .. } | Intent::WorldDrop { .. } => unreachable!(),
         }
         Ok(())
@@ -1204,7 +1296,7 @@ impl Core {
             let furnace = self.furnaces.get_mut(&cell).unwrap();
             let before = furnace.slots.clone();
             let previous_heat = furnace.heat;
-            let explosion = furnace.tick(&self.catalog, level, DT);
+            let explosion = furnace.tick(&self.catalog, level, self.sim_dt);
             if before != furnace.slots || previous_heat != furnace.heat {
                 self.save_requested = true;
             }
@@ -1226,24 +1318,48 @@ impl Core {
     }
     pub fn step(&mut self) {
         self.tick += 1;
-        self.lightning.synchronize_view();
-        self.body_contacts.clear();
         self.update_vital_notices();
+        self.lightning.synchronize_view();
         let active = self.connected.iter().any(|id| {
             self.players[id].input.active && self.tick - self.players[id].last_input <= 15
         });
         if !active {
             return;
         }
-        self.elapsed += f64::from(DT);
-        self.calendar.advance(DT);
+        let mut update = 0;
+        while update < self.clock.updates {
+            let players: Vec<_> = self
+                .connected
+                .iter()
+                .map(|id| {
+                    let actor = &self.players[id];
+                    (
+                        actor.view.health,
+                        actor.sleep.as_ref().map_or(0., |s| s.factor),
+                        false,
+                    )
+                })
+                .collect();
+            self.clock.time = self.calendar.game_time;
+            self.clock.next(DT, &players);
+            self.sim_dt = self.clock.delta;
+            self.simulate();
+            update += 1;
+        }
+        self.lightning
+            .finish_frame(self.calendar.game_time, self.sim_dt);
+        self.discard_distant_chunks();
+    }
+    fn simulate(&mut self) {
+        self.body_contacts.clear();
+        self.elapsed += f64::from(self.sim_dt);
+        self.calendar.advance(self.sim_dt);
         let environment = self.calendar.view(self.elapsed);
         self.weather
-            .update_precipitation(self.elapsed, DT, environment.season);
+            .update_precipitation(self.elapsed, self.sim_dt, environment.season);
         self.update_lightning();
         self.weather
-            .update_fog(self.elapsed, DT, environment.season);
-        self.lightning.finish_frame(self.calendar.game_time, DT);
+            .update_fog(self.elapsed, self.sim_dt, environment.season);
         self.world.weather = self.weather.view();
         self.world.set_environment(environment);
         for &id in &self.connected {
@@ -1265,14 +1381,16 @@ impl Core {
         self.update_sickness();
         self.update_health();
         self.spread
-            .update(&mut self.world, &self.catalog, self.elapsed, DT);
+            .update(&mut self.world, &self.catalog, self.elapsed, self.sim_dt);
         let modified = self.flush_spread_writes();
         for p in modified {
             self.update_shapes(p);
         }
         self.update_meters();
         self.update_metabolism();
+        self.update_fatigue();
         self.update_vitals();
+        self.update_sleep();
         self.update_clothing();
         let mut campfire = self
             .blast
@@ -1311,7 +1429,7 @@ impl Core {
                 &mut self.fluids,
                 &mut collectors,
                 self.elapsed,
-                DT,
+                self.sim_dt,
                 |world, hit, item| {
                     if world.get(hit.cell) == 45 && !item.removed {
                         let c = self.chests.entry(hit.cell.to_array()).or_insert_with(|| {
@@ -1400,8 +1518,9 @@ impl Core {
         // Original phase order: all locomotion (1), then all body integration (2).
         for &id in &ids {
             let mut a = self.players.remove(&id).unwrap();
-            if self.tick - a.last_input > 15 || !a.input.active {
+            if self.tick - a.last_input > 15 || !a.input.active || a.sleep_blocked() {
                 a.input = Input {
+                    active: a.input.active,
                     yaw: a.view.yaw,
                     pitch: a.view.pitch,
                     selected: a.view.selected,
@@ -1444,8 +1563,9 @@ impl Core {
         for id in ids {
             let mut a = self.players.remove(&id).unwrap();
             // Stable server phase order replaces original Default-order ties.
-            a.miner.update(DT, self.tick, !self.config.survival, 0.2);
-            if a.input.active {
+            a.miner
+                .update(self.sim_dt, self.tick, !self.config.survival, 0.2);
+            if a.input.active && !a.sleep_blocked() {
                 self.interact(&mut a);
             }
             a.view.poking = a.miner.phase;
@@ -1465,6 +1585,8 @@ impl Core {
         self.fire_modified();
         self.campfires_modified();
         self.meters_modified();
+    }
+    fn discard_distant_chunks(&mut self) {
         // Keep only terrain near connected players; immutable generation can be rerun.
         if self.tick.is_multiple_of(300) {
             let centers: Vec<_> = self
@@ -1506,7 +1628,7 @@ impl Core {
         let input = &a.input;
         a.view.yaw = input.yaw;
         a.view.pitch = if let Some(order) = a.sickness.as_ref().and_then(|s| s.look_order) {
-            (a.view.pitch + DT * crate::body_profile::look_speed("Player") * order)
+            (a.view.pitch + self.sim_dt * crate::body_profile::look_speed("Player") * order)
                 .clamp(-1.553, 1.553)
         } else {
             input.pitch
@@ -1552,7 +1674,7 @@ impl Core {
             game_time: self.calendar.game_time,
         };
         if a.view.health > 0. {
-            body.drive(&self.world, &control, DT);
+            body.drive(&self.world, &control, self.sim_dt);
         } else {
             body.motion.gravity = true;
             body.motion.ground_drag = true;
@@ -1585,7 +1707,7 @@ impl Core {
         let result = body.integrate(
             &self.world,
             control,
-            DT,
+            self.sim_dt,
             &mut neighbors,
             &mut self.fluids,
             self.elapsed,
@@ -2243,7 +2365,15 @@ impl Core {
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: if self
+            version: if self.players.values().any(|a| {
+                a.sleep.is_some()
+                    || a.fatigue.is_some()
+                    || a.personal_spawn.is_some()
+                    || a.sleep_statistics.went != 0
+                    || a.sleep_statistics.slept != 0.
+            }) {
+                7
+            } else if self
                 .players
                 .values()
                 .any(|actor| actor.inactive_inventory.is_some())
@@ -2542,7 +2672,7 @@ impl Core {
                     &crate::creature_motion::Drive {
                         profile,
                         orders: &orders,
-                        dt: DT,
+                        dt: self.sim_dt,
                         health: a.view.health,
                         embedded: false,
                     },
@@ -2550,7 +2680,7 @@ impl Core {
                 state.rotation = state.motion.rotation;
                 a.view.yaw = state.rotation.angle();
             } else if a.view.health > 0. {
-                body.drive(&self.world, &control, DT);
+                body.drive(&self.world, &control, self.sim_dt);
             } else {
                 body.motion.gravity = true;
                 body.motion.ground_drag = true;
@@ -2578,14 +2708,14 @@ impl Core {
             let result = body.integrate(
                 &self.world,
                 control,
-                DT,
+                self.sim_dt,
                 &mut neighbors,
                 &mut self.fluids,
                 self.elapsed,
             );
             self.apply_neighbors(neighbors);
             self.apply_body_result(id, &result);
-            let speed = (Vec3::from_array(body.position) - initial).xz().length() / DT;
+            let speed = (Vec3::from_array(body.position) - initial).xz().length() / self.sim_dt;
             let a = &mut self.creatures[i];
             a.view.position = body.position;
             a.view.speed = speed;

@@ -91,7 +91,7 @@ impl Library {
                 let header: Header =
                     serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
                         .map_err(|e| e.to_string())?;
-                if !(2..=6).contains(&header.version) {
+                if !(2..=7).contains(&header.version) {
                     return Err("Unsupported save version".into());
                 }
                 if (header.version == 5 && header.world_settings.is_none())

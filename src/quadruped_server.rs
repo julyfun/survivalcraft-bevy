@@ -2,7 +2,7 @@
 use crate::{
     authority::Core,
     material_audio,
-    protocol::{DT, ServerMessage},
+    protocol::ServerMessage,
     quadruped::{self, Context, State},
 };
 use bevy::math::{Quat, Vec3};
@@ -61,6 +61,7 @@ impl Core {
         }
     }
     pub(crate) fn update_quadrupeds(&mut self) {
+        let dt = self.sim_dt;
         for a in &mut self.creatures {
             let Some(profile) = quadruped::data().profiles.get(&a.view.model) else {
                 continue;
@@ -77,7 +78,7 @@ impl Core {
                     position,
                     Vec3::from_array(body.profile.size),
                     &mut navigation.motion,
-                    DT,
+                    dt,
                     navigation.look_at.take(),
                 );
             }
@@ -95,7 +96,7 @@ impl Core {
             let crossing = state.update(
                 profile,
                 &Context {
-                    dt: DT,
+                    dt,
                     time: self.calendar.game_time,
                     speed,
                     walk_speed: body.profile.walk,

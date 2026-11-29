@@ -21,7 +21,7 @@ fn node(x: f32, y: f32, width: f32, height: f32) -> Node {
 fn label(s: &str) -> impl Bundle {
     (crate::bitmap_ui::BitmapText::new(s, 24), Pickable::IGNORE)
 }
-pub fn setup(mut commands: Commands) {
+pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     commands
         .spawn((
             Panel,
@@ -52,6 +52,7 @@ pub fn setup(mut commands: Commands) {
                 },
             ))
             .with_children(|p| {
+                crate::sleep_ui::button(p, &assets);
                 p.spawn((
                     label("Body/Food"),
                     crate::i18n::Localized("ui-body-food-title"),

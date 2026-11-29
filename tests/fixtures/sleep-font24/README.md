@@ -1,0 +1,1 @@
+Original 2.4.40.8 font reader, glyph metadata, MeasureText and FontBatch2D.QueueText executed with offscreen D3D11 WARP. Two independent exports match byte for byte. 18/32 fonts, 190 ASCII glyphs, 48 queues. Queue geometry is compared; this is not an original framebuffer comparison. Reproduce with tools/export_sleep_font_reference.ps1 and tools/import_sleep_fonts.py --check.

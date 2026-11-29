@@ -16,8 +16,9 @@ fn decoded(id: u64) -> BodyId {
 }
 impl Core {
     pub(crate) fn update_lightning(&mut self) {
+        let dt = self.sim_dt;
         if self.weather.precipitation != 1.
-            || !crate::spread::periodic(self.calendar.game_time, crate::protocol::DT, 1.)
+            || !crate::spread::periodic(self.calendar.game_time, dt, 1.)
         {
             return;
         }
@@ -36,7 +37,7 @@ impl Core {
             self.weather.precipitation,
             self.weather.lightning,
             self.calendar.game_time,
-            crate::protocol::DT,
+            dt,
             &chunks,
             |x, z| {
                 let key = IVec2::new(x >> 4, z >> 4);

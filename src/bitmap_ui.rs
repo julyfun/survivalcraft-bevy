@@ -16,7 +16,14 @@ pub struct Face {
 }
 pub fn faces() -> &'static [Face] {
     static DATA: OnceLock<Vec<Face>> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("data/ui-fonts24.json")).unwrap())
+    DATA.get_or_init(|| {
+        let mut faces: Vec<Face> =
+            serde_json::from_str(include_str!("data/ui-fonts24.json")).unwrap();
+        faces.extend(
+            serde_json::from_str::<Vec<Face>>(include_str!("data/sleep-fonts24.json")).unwrap(),
+        );
+        faces
+    })
 }
 pub fn face(size: u8) -> &'static Face {
     faces()
@@ -201,7 +208,22 @@ type Labels<'w, 's> = Query<
         &'static mut Node,
         Option<&'static Children>,
     ),
-    Or<(Changed<BitmapText>, Changed<TextColor>)>,
+    (
+        Or<(Changed<BitmapText>, Changed<TextColor>)>,
+        Without<GlyphNode>,
+    ),
+>;
+type UnicodeLabels<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Text,
+        &'static mut TextColor,
+        &'static mut TextFont,
+        &'static mut TextLayout,
+        &'static mut Node,
+    ),
+    With<GlyphNode>,
 >;
 pub fn update(
     mut commands: Commands,
@@ -210,15 +232,9 @@ pub fn update(
     locale: Res<crate::i18n::I18n>,
     mut labels: Labels,
     glyphs: Query<(), With<GlyphNode>>,
+    mut unicode: UnicodeLabels,
 ) {
-    for (entity, label, color, mut node, children) in &mut labels {
-        if let Some(children) = children {
-            for child in children.iter() {
-                if glyphs.contains(child) {
-                    commands.entity(child).despawn();
-                }
-            }
-        }
+    'labels: for (entity, label, color, mut node, children) in &mut labels {
         let f = &face(label.font).font;
         if crate::i18n::needs_unicode(&label.value) {
             if label.autosize {
@@ -247,22 +263,55 @@ pub fn update(
                     ..default()
                 }
             };
+            let font = TextFont {
+                font: assets
+                    .load::<bevy::text::Font>(locale.unicode_font().to_owned())
+                    .into(),
+                font_size: FontSize::Px(label.font as f32 * label.scale),
+                ..default()
+            };
+            // Preserve Unicode text entities during fades. Recreating them each
+            // frame prevents Bevy's text layout from reaching the renderer.
+            if let Some(children) = children {
+                for c in children.iter() {
+                    if let Ok((mut text, mut tint, mut old_font, mut layout, mut old_node)) =
+                        unicode.get_mut(c)
+                    {
+                        if text.0 != label.value {
+                            text.0.clone_from(&label.value);
+                        }
+                        tint.set_if_neq(*color);
+                        old_font.set_if_neq(font);
+                        *layout = TextLayout::justify(justify);
+                        *old_node = child;
+                        continue 'labels;
+                    }
+                }
+            }
+            if let Some(children) = children {
+                for c in children.iter() {
+                    if glyphs.contains(c) {
+                        commands.entity(c).despawn();
+                    }
+                }
+            }
             commands.entity(entity).with_child((
                 GlyphNode,
                 Pickable::IGNORE,
                 Text::new(&label.value),
-                TextFont {
-                    font: assets
-                        .load::<bevy::text::Font>(locale.unicode_font().to_owned())
-                        .into(),
-                    font_size: FontSize::Px(label.font as f32 * label.scale),
-                    ..default()
-                },
+                font,
                 TextLayout::justify(justify),
                 *color,
                 child,
             ));
             continue;
+        }
+        if let Some(children) = children {
+            for child in children.iter() {
+                if glyphs.contains(child) {
+                    commands.entity(child).despawn();
+                }
+            }
         }
         let value = crate::i18n::without_isolation(&label.value);
         let measured = measure(f, &value, label.scale, label.spacing);
@@ -294,7 +343,7 @@ pub fn update(
         } else if label.anchor.y == 1. {
             anchor |= 8;
         }
-        let atlas = atlases.0[&label.font].clone();
+        let atlas = atlases.0[&face(label.font).size].clone();
         commands.entity(entity).with_children(|p| {
             for q in quads(f, &value, origin, label.scale, label.spacing, anchor) {
                 p.spawn((
@@ -320,5 +369,32 @@ pub fn update(
                 ));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unicode_text_entity_survives_fades_and_language_updates() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<bevy::text::Font>()
+            .insert_resource(Atlases(Default::default()))
+            .insert_resource(crate::i18n::I18n::new(Some("zh-CN"), None).unwrap())
+            .add_systems(Update, update);
+        let label = app.world_mut().spawn(BitmapText::new("睡眠", 18)).id();
+        app.update();
+        let child = app.world().get::<Children>(label).unwrap()[0];
+        for frame in 0..30 {
+            app.world_mut().get_mut::<TextColor>(label).unwrap().0 =
+                Color::srgba(1., 1., 1., frame as f32 / 30.);
+            app.update();
+            assert_eq!(app.world().get::<Children>(label).unwrap()[0], child);
+        }
+        app.world_mut().get_mut::<BitmapText>(label).unwrap().value = "醒来".into();
+        app.update();
+        assert_eq!(app.world().get::<Children>(label).unwrap()[0], child);
+        assert_eq!(app.world().get::<Text>(child).unwrap().0, "醒来");
     }
 }

@@ -1,5 +1,7 @@
 # 睡眠、疲劳和时间策略的源执行门禁
 
+这是提交 `7042b78` 的历史源执行阶段。正式玩法接入和当前边界见[睡眠运行时验收](sleep-runtime-2026-11-29.md)；旧架构审计脚本仅用于该历史阶段。
+
 本阶段为正式睡眠接入准备可重复的原版证据和设备无关领域模型。`sleep`、`player_spawn`、`sleep_parity` 当前只在 cfg(test) 编译；没有给当前游戏增加睡眠按钮、疲劳字段或睡眠命令。唯一正式运行时变化是修正通用火把碰撞/射线盒，协议仍为 32。此前世界属性与独立背包阶段的功能保持，整个复现目标继续进行。
 
 `tools/export_sleep_reference.ps1` 执行未修改的 Survivalcraft 2.4.40.8 程序集。实际调用 Sleep 的 CanSleep/Sleep/WakeUp/Update/Load/Save、VitalStats.UpdateSleep、SubsystemTime.NextFrame，以及 PlayerData.FindNoIntroSpawnPosition。提供明确的身体、生命/受伤、湿度、时钟、逻辑输入和对话框依赖；地形射线、提示、音频队列、随机流、延迟委托和统计是原版实际结果。没有改方法体，也没有把源文件、UI/GPU、声音设备或完整原版调度器称为执行通过。
