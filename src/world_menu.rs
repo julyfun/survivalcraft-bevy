@@ -37,6 +37,14 @@ enum Job {
     Closed,
 }
 type JobResult = Result<Job, String>;
+/// Only presentation intent survives loading. Player state continues to arrive
+/// from the authoritative transport while the cover is up.
+struct Destination {
+    playing: bool,
+    started: bool,
+    page: Page,
+    clothing: bool,
+}
 struct Worker {
     receiver: Mutex<Receiver<JobResult>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -61,8 +69,7 @@ pub struct Browser {
     pub discard_open: bool,
     worker: Option<Worker>,
     entering: Option<Instant>,
-    entry_center: IVec2,
-    ready_frames: u8,
+    destination: Option<Destination>,
     random: crate::noise::Random,
     bind: Option<SocketAddr>,
     started: Instant,
@@ -83,8 +90,7 @@ impl Browser {
             discard_open: false,
             worker: None,
             entering: None,
-            entry_center: IVec2::ZERO,
-            ready_frames: 0,
+            destination: None,
             random: crate::noise::Random::new(9217),
             bind,
             started: Instant::now(),
@@ -104,6 +110,28 @@ impl Browser {
     }
     pub fn busy(&self) -> bool {
         self.worker.is_some() || self.entering.is_some()
+    }
+    pub fn begin_entry(&mut self, game: &mut Session) {
+        self.destination = Some(Destination {
+            playing: game.playing,
+            started: game.started,
+            page: game.page,
+            clothing: game.clothing_open,
+        });
+        self.entering = Some(Instant::now());
+        game.playing = false;
+        game.started = true;
+        game.just_entered = false;
+        game.page = Page::Loading;
+    }
+    fn cancel_entry(&mut self) -> bool {
+        if self.entering.take().is_some() {
+            self.destination = None;
+            self.request = Some(Request::Leave);
+            true
+        } else {
+            false
+        }
     }
 }
 #[derive(Component)]
@@ -157,13 +185,12 @@ pub fn lifecycle(world: &mut World) {
         match result {
             Ok(Job::World(connection)) => {
                 let (client, welcome) = *connection;
-                let center =
-                    crate::terrain::key(Vec3::from_array(welcome.you.position).floor().as_ivec3());
                 crate::world_session::enter(world, client, welcome);
-                let mut browser = world.resource_mut::<Browser>();
-                browser.entering = Some(Instant::now());
-                browser.entry_center = center;
-                browser.ready_frames = 0;
+                world.resource_scope(|world, mut browser: Mut<Browser>| {
+                    let mut game = world.resource_mut::<Session>();
+                    game.resume();
+                    browser.begin_entry(&mut game);
+                });
             }
             Ok(Job::Properties(draft)) => {
                 let rules = &draft.rules;
@@ -200,25 +227,28 @@ pub fn lifecycle(world: &mut World) {
         if !connected {
             let mut browser = world.resource_mut::<Browser>();
             browser.entering = None;
+            browser.destination = None;
             browser.request = Some(Request::Leave);
         } else {
-            let center = world.resource::<Browser>().entry_center;
-            let scene = world.resource::<crate::render::Landscape>();
-            let assets = world.resource::<AssetServer>();
-            let blocks = assets.load::<Image>("imported/Textures/Blocks.png");
-            let ready = scene.meshes.len() >= 49
-                && scene.meshes.contains_key(&center)
-                && assets.is_loaded_with_dependencies(blocks.id());
+            let ready = world
+                .resource::<crate::world_ready::Bridge>()
+                .status()
+                .ready;
             let mut browser = world.resource_mut::<Browser>();
-            browser.ready_frames = if ready {
-                browser.ready_frames.saturating_add(1)
-            } else {
-                0
-            };
-            if browser.ready_frames >= 12 && browser.entering.unwrap().elapsed().as_secs_f32() >= 1.
-            {
+            if ready && browser.entering.unwrap().elapsed().as_secs_f32() >= 1. {
                 browser.entering = None;
-                world.resource_mut::<Session>().resume();
+                let destination = browser.destination.take().unwrap();
+                let mut game = world.resource_mut::<Session>();
+                if destination.playing {
+                    game.resume();
+                } else {
+                    game.started = destination.started;
+                    game.page = destination.page;
+                }
+                if destination.clothing {
+                    game.open_bench(2);
+                    game.clothing_open = true;
+                }
             }
         }
     }
@@ -721,12 +751,15 @@ fn activate(
     mut browser: ResMut<Browser>,
     mut game: ResMut<Session>,
 ) {
-    if browser.busy() {
-        return;
-    }
     let Ok(action) = actions.get(event.entity) else {
         return;
     };
+    if browser.busy() {
+        if *action == Action::Back {
+            browser.cancel_entry();
+        }
+        return;
+    }
     if (browser.mode_open && !matches!(action, Action::Choose(_) | Action::Back))
         || (browser.discard_open && !matches!(action, Action::Discard | Action::KeepEditing))
     {
@@ -822,6 +855,7 @@ fn back(browser: &mut Browser, game: &mut Session) {
     }
     browser.dirty = true;
 }
+
 fn edited(
     event: On<bevy::text::TextEditChange>,
     mut inputs: Query<(&Field, &mut EditableText)>,
@@ -904,9 +938,13 @@ pub fn refresh(
             Color::srgb_u8(42, 43, 42)
         };
     }
-    if keys.just_pressed(KeyCode::Escape) && game.page != Page::Loading {
-        back(&mut browser, &mut game);
-        browser.dirty = true;
+    if keys.just_pressed(KeyCode::Escape) {
+        if game.page == Page::Loading {
+            browser.cancel_entry();
+        } else {
+            back(&mut browser, &mut game);
+            browser.dirty = true;
+        }
     }
     if matches!(game.page, Page::NewWorld | Page::Properties) {
         for mut label in &mut labels {
@@ -942,5 +980,47 @@ pub fn refresh(
         && focus.get().is_some_and(|entity| inputs.get(entity).is_ok())
     {
         commands.queue(|world: &mut World| world.resource_mut::<InputFocus>().clear());
+    }
+}
+
+#[cfg(test)]
+mod loading_tests {
+    use super::*;
+    #[test]
+    fn loading_retains_only_presentation_intent_and_can_cancel() {
+        for presentation in 0..3 {
+            let mut game = Session::from_welcome(&Welcome::menu());
+            if presentation == 1 {
+                game.resume();
+            }
+            if presentation == 2 {
+                game.open_bench(2);
+                game.clothing_open = true;
+            }
+            let expected = (game.playing, game.started, game.page, game.clothing_open);
+            let mut browser = Browser::new(PathBuf::new(), None);
+            browser.begin_entry(&mut game);
+            assert!(!game.playing && game.started && !game.just_entered);
+            assert_eq!(game.page, Page::Loading);
+            let destination = browser.destination.as_ref().unwrap();
+            assert_eq!(
+                (
+                    destination.playing,
+                    destination.started,
+                    destination.page,
+                    destination.clothing
+                ),
+                expected
+            );
+            // A newer authoritative replica arriving under the loading cover
+            // must survive cancellation; Destination never stores player data.
+            game.health = 0.375;
+            game.selected = 3;
+            assert!(browser.cancel_entry());
+            assert!(!browser.busy() && browser.destination.is_none());
+            assert!(matches!(browser.request, Some(Request::Leave)));
+            assert!(!browser.cancel_entry());
+            assert_eq!((game.health, game.selected), (0.375, 3));
+        }
     }
 }

@@ -16,6 +16,9 @@ fn reset<T: Resource + Default>(world: &mut World) {
     world.insert_resource(T::default());
 }
 pub fn clear(world: &mut World) {
+    if let Some(mut ready) = world.get_resource_mut::<crate::world_ready::Bridge>() {
+        ready.invalidate();
+    }
     world.resource_scope(|world, mut scene: Mut<crate::render::Landscape>| {
         scene.reset(&mut world.commands());
     });
@@ -72,6 +75,9 @@ pub fn clear(world: &mut World) {
     world.insert_resource(session);
 }
 pub fn enter(world: &mut World, client: crate::client::Client, welcome: Welcome) {
+    if let Some(mut ready) = world.get_resource_mut::<crate::world_ready::Bridge>() {
+        ready.invalidate();
+    }
     let replica = welcome.replica(world.resource::<crate::catalog::Catalog>());
     let mut game = Session::from_welcome(&welcome);
     let previous = world.resource::<Session>();

@@ -75,6 +75,13 @@ old contents and readonly attributes stay intact. The change passes 193 tests an
 strict Clippy, real handle faults, four dedicated two-client cases and an old reader.
 [Failure reproduction, policy and limits](validation/atomic-save-2026-11-29.md).
 
+World entry now waits for current terrain GPU resources and queued render/compute
+pipelines, with epoch checks across world replacement and a cancellable loading
+cover. Six native runs verify direct entry, creation, saved-world reload and world
+switches; 116 captures, 60 source inventory frames, 196 tests and strict Clippy pass.
+The input replays wait for real authority/save/snapshot boundaries before comparing
+inventory. [Reproduction, negative controls and remaining scope](validation/entry-readiness-2026-11-29.md).
+
 Current protocol is **34**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).

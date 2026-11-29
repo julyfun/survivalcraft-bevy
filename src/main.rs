@@ -276,6 +276,7 @@ mod world_library;
 mod world_library_tests;
 mod world_menu;
 mod world_menu_capture;
+mod world_ready;
 mod world_rules;
 mod world_session;
 
@@ -456,9 +457,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_stats = false;
     let mut stats_inventory_course = false;
     let mut capture_stats_inventory = false;
+    let mut capture_entry_readiness = false;
     let mut stats_inventory_dpi = 1.;
     let mut capture_feeding = false;
     let mut capture_world_menu = false;
+    let mut capture_entry_menu = false;
     let mut capture_world_properties = false;
     let mut feeding_dpi = 1f32;
     let mut capture_world_drop = false;
@@ -1549,9 +1552,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
-            "--stats-inventory-course" | "--capture-stats-inventory-ui" => {
+            "--stats-inventory-course"
+            | "--capture-stats-inventory-ui"
+            | "--capture-entry-readiness" => {
                 stats_inventory_course = true;
-                capture_stats_inventory = arg == "--capture-stats-inventory-ui";
+                capture_entry_readiness = arg == "--capture-entry-readiness";
+                capture_stats_inventory = arg != "--stats-inventory-course";
                 stats_course = true;
                 movement_course = true;
                 play = true;
@@ -1582,6 +1588,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 play = true;
             }
             "--capture-world-menu" => capture_world_menu = true,
+            "--capture-entry-world-menu" => {
+                capture_world_menu = true;
+                capture_entry_menu = true;
+            }
             "--capture-world-properties" => {
                 capture_world_menu = true;
                 capture_world_properties = true;
@@ -1770,6 +1780,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "--help" | "-h" => {
+                println!(
+                    "  --capture-entry-readiness [--capture-stats-inventory-dpi 1..2]  Private first-view GPU and inventory replay\n  --capture-entry-world-menu  Private create/load/switch render-readiness replay"
+                );
                 println!(
                     "  --stats-inventory-course  Fresh private statistics toolbar scene\n  --capture-stats-inventory-ui [--capture-stats-inventory-dpi 1..2]  Hidden ordinary inventory event replay"
                 );
@@ -2438,6 +2451,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         game.open_bench(2);
         game.clothing_open = true;
     }
+    let mut browser = world_menu::Browser::new(
+        save_directory
+            .clone()
+            .unwrap_or_else(|| dirs.data_local_dir().to_path_buf()),
+        host_address,
+    );
+    if connection.connected {
+        browser.begin_entry(&mut game);
+    }
     let language_preference = dirs.config_dir().join("client-settings.json");
     let locale = i18n::I18n::new(
         if capture_i18n {
@@ -2465,10 +2487,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(world_menu_capture::Capture::new(
             capture_world_menu,
             capture_world_properties,
+            capture_entry_menu,
         ))
         .insert_resource(vital_stats_capture::Capture::new(capture_stats))
         .insert_resource(stats_inventory_capture::Capture::new(
             capture_stats_inventory,
+            capture_entry_readiness,
+        ))
+        .insert_resource(world_ready::Diagnostics(
+            capture_entry_readiness || capture_entry_menu,
         ))
         .insert_resource(sleep_capture::Capture::new(if capture_sleep {
             sleep_kind
@@ -2503,12 +2530,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_stats
                 || capture_stats_inventory,
         ))
-        .insert_resource(world_menu::Browser::new(
-            save_directory
-                .clone()
-                .unwrap_or_else(|| dirs.data_local_dir().to_path_buf()),
-            host_address,
-        ))
+        .insert_resource(browser)
         .insert_resource(connection)
         .insert_resource(game)
         .insert_resource(CourseInteraction {
@@ -2654,6 +2676,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .add_plugins(bevy::input_focus::tab_navigation::TabNavigationPlugin)
         .add_plugins(MaterialPlugin::<air_fog_view::FogMaterial>::default())
+        .add_plugins(world_ready::ReadyPlugin)
         .add_plugins(MaterialPlugin::<sky_material::SkyMaterial>::default())
         .add_observer(world_fog_view::ready)
         .init_resource::<sky::Override>()

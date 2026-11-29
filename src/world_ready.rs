@@ -1,0 +1,368 @@
+//! Client-only main/render-world handshake for the current terrain view.
+use crate::{
+    Player, Session,
+    client::Client,
+    render::Landscape,
+    terrain::{Terrain, key},
+};
+use bevy::{
+    asset::{AssetId, UntypedAssetId},
+    pbr::{
+        PreparedMaterial, RenderMaterialInstances, RenderMeshInstances,
+        SpecializedMaterialPipelineCache,
+    },
+    prelude::*,
+    render::{
+        Render, RenderApp, RenderSystems,
+        erased_render_asset::ErasedRenderAssets,
+        extract_resource::{ExtractResource, ExtractResourcePlugin},
+        mesh::{RenderMesh, allocator::MeshAllocator},
+        render_asset::RenderAssets,
+        render_resource::{CachedPipeline, CachedPipelineState, PipelineCache, PipelineDescriptor},
+        sync_world::MainEntity,
+        view::{ExtractedView, visibility::RenderVisibleEntities},
+    },
+};
+use std::sync::{Arc, Mutex};
+#[derive(Resource, Default)]
+pub struct Diagnostics(pub bool);
+#[derive(Clone, PartialEq)]
+struct Target {
+    entity: Entity,
+    mesh: AssetId<Mesh>,
+}
+#[derive(Clone, Default, serde::Serialize)]
+pub struct Status {
+    pub epoch: u64,
+    pub cpu_ready: bool,
+    pub total_meshes: usize,
+    pub required_meshes: usize,
+    pub gpu_meshes: usize,
+    pub instances: usize,
+    pub view_found: bool,
+    pub material_ready: bool,
+    pub visible_meshes: usize,
+    pub ready_pipelines: usize,
+    pub missing_pipelines: usize,
+    pub pending_render_pipelines: usize,
+    pub pending_compute_pipelines: usize,
+    pub pending_labels: Vec<String>,
+    pub errors: Vec<String>,
+    pub ready: bool,
+}
+#[derive(Resource, Clone, Default, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct Bridge {
+    active: bool,
+    epoch: u64,
+    cpu_ready: bool,
+    total_meshes: usize,
+    camera: Option<Entity>,
+    material: Option<UntypedAssetId>,
+    targets: Vec<Target>,
+    feedback: Arc<Mutex<Status>>,
+}
+impl Bridge {
+    /// Reject feedback already in flight when leaving or replacing a world.
+    pub fn invalidate(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.active = false;
+        self.cpu_ready = false;
+        self.targets.clear();
+    }
+    pub fn status(&self) -> Status {
+        let mut report = self.feedback.lock().unwrap().clone();
+        report.ready &= self.active && self.cpu_ready && report.epoch == self.epoch;
+        report
+    }
+}
+pub struct ReadyPlugin;
+impl Plugin for ReadyPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Bridge>()
+            .init_resource::<Diagnostics>()
+            .add_plugins(ExtractResourcePlugin::<Bridge>::default())
+            .add_systems(PostUpdate, request);
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(Render, acknowledge.in_set(RenderSystems::Cleanup));
+        }
+    }
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "client view and terrain identities only"
+)]
+fn request(
+    mut bridge: ResMut<Bridge>,
+    game: Res<Session>,
+    client: Res<Client>,
+    scene: Res<Landscape>,
+    world: Res<Terrain>,
+    camera: Single<(Entity, &Transform), With<Player>>,
+    meshes: Query<&Mesh3d>,
+    diagnostics: Res<Diagnostics>,
+) {
+    let active =
+        client.connected && game.started && (diagnostics.0 || game.page == crate::Page::Loading);
+    if !active {
+        if bridge.active {
+            bridge.invalidate();
+        }
+        return;
+    }
+    let center = key(camera.1.translation.floor().as_ivec3());
+    let mut targets = Vec::new();
+    let mut cpu_ready = active && scene.meshes.len() >= 49;
+    for z in -1..=1 {
+        for x in -1..=1 {
+            let k = center + IVec2::new(x, z);
+            if let Some(&entity) = scene.meshes.get(&k)
+                && let Ok(mesh) = meshes.get(entity)
+            {
+                targets.push(Target {
+                    entity,
+                    mesh: mesh.0.id(),
+                });
+            } else {
+                cpu_ready = false;
+            }
+            cpu_ready &= world.chunks.contains_key(&k) && !world.dirty.contains(&k);
+        }
+    }
+    let material = Some(scene.material_id());
+    let view = Some(camera.0);
+    if bridge.active != active
+        || bridge.camera != view
+        || bridge.material != material
+        || bridge.targets != targets
+        || bridge.cpu_ready != cpu_ready
+    {
+        bridge.epoch = bridge.epoch.wrapping_add(1);
+        bridge.active = active;
+        bridge.camera = view;
+        bridge.material = material;
+        bridge.targets = targets;
+        bridge.cpu_ready = cpu_ready;
+    }
+    bridge.total_meshes = scene.meshes.len();
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "read-only render resource readiness"
+)]
+fn acknowledge(
+    bridge: Res<Bridge>,
+    meshes: Res<RenderAssets<RenderMesh>>,
+    allocator: Res<MeshAllocator>,
+    instances: Res<RenderMeshInstances>,
+    materials: Res<ErasedRenderAssets<PreparedMaterial>>,
+    material_instances: Res<RenderMaterialInstances>,
+    pipelines: Res<SpecializedMaterialPipelineCache>,
+    cache: Res<PipelineCache>,
+    views: Query<(&ExtractedView, &RenderVisibleEntities)>,
+) {
+    if !bridge.active {
+        return;
+    }
+    let mut report = Status {
+        epoch: bridge.epoch,
+        cpu_ready: bridge.cpu_ready,
+        total_meshes: bridge.total_meshes,
+        required_meshes: bridge.targets.len(),
+        ..default()
+    };
+    // Material specialization alone does not mean meshes can draw: Bevy's GPU
+    // uniform allocation, bin unpacking and indirect-parameter compute passes
+    // also return early while their pipelines compile. Wait for the currently
+    // queued renderer work, retaining the normal CPU fallback on other devices.
+    pending_pipelines(cache.pipelines(), &mut report);
+    report.material_ready = bridge
+        .material
+        .is_some_and(|id| materials.get(id).is_some());
+    for target in &bridge.targets {
+        if meshes.get(target.mesh).is_some_and(|mesh| {
+            mesh.vertex_count == 0 || allocator.mesh_slabs(&target.mesh).is_some()
+        }) {
+            report.gpu_meshes += 1;
+        }
+        let entity = MainEntity::from(target.entity);
+        if instances.mesh_asset_id(entity) == Some(target.mesh)
+            && material_instances
+                .instances
+                .get(&entity)
+                .is_some_and(|m| Some(m.asset_id) == bridge.material)
+        {
+            report.instances += 1;
+        }
+    }
+    if let Some((view, visible)) = views.iter().find(|(view, _)| {
+        Some(view.retained_view_entity.main_entity) == bridge.camera.map(MainEntity::from)
+    }) {
+        report.view_found = true;
+        if let Some(entities) = visible.get::<Mesh3d>() {
+            for (_, entity) in entities.iter_visible() {
+                let Some(target) = bridge
+                    .targets
+                    .iter()
+                    .find(|target| MainEntity::from(target.entity) == *entity)
+                else {
+                    continue;
+                };
+                // An empty chunk has no draw call and no pipeline to wait for.
+                if meshes
+                    .get(target.mesh)
+                    .is_some_and(|mesh| mesh.vertex_count == 0)
+                {
+                    continue;
+                }
+                report.visible_meshes += 1;
+                if instances.mesh_asset_id(*entity) != Some(target.mesh)
+                    || !material_instances
+                        .instances
+                        .get(entity)
+                        .is_some_and(|m| Some(m.asset_id) == bridge.material)
+                {
+                    report.missing_pipelines += 1;
+                    continue;
+                }
+                if let Some(id) = pipelines
+                    .get(&view.retained_view_entity)
+                    .and_then(|p| p.get(entity))
+                {
+                    if cache.get_render_pipeline(*id).is_some() {
+                        report.ready_pipelines += 1;
+                    } else {
+                        report.missing_pipelines += 1;
+                        if let CachedPipelineState::Err(error) =
+                            cache.get_render_pipeline_state(*id)
+                        {
+                            report.errors.push(error.to_string());
+                        }
+                    }
+                } else {
+                    report.missing_pipelines += 1;
+                }
+            }
+        }
+    }
+    report.ready = report.cpu_ready
+        && report.required_meshes == 9
+        && report.gpu_meshes == 9
+        && report.material_ready
+        && report.view_found
+        && report.missing_pipelines == 0
+        && report.pending_render_pipelines == 0
+        && report.pending_compute_pipelines == 0
+        && report.errors.is_empty();
+    *bridge.feedback.lock().unwrap() = report;
+}
+
+fn pending_pipelines<'a>(pipelines: impl Iterator<Item = &'a CachedPipeline>, report: &mut Status) {
+    for pipeline in pipelines {
+        let (compute, label) = match &pipeline.descriptor {
+            PipelineDescriptor::RenderPipelineDescriptor(d) => (false, d.label.as_deref()),
+            PipelineDescriptor::MeshPipelineDescriptor(d) => (false, d.label.as_deref()),
+            PipelineDescriptor::ComputePipelineDescriptor(d) => (true, d.label.as_deref()),
+        };
+        match &pipeline.state {
+            CachedPipelineState::Ok(_) => {}
+            CachedPipelineState::Err(error) => report.errors.push(error.to_string()),
+            CachedPipelineState::Queued | CachedPipelineState::Creating(_) => {
+                if compute {
+                    report.pending_compute_pipelines += 1;
+                } else {
+                    report.pending_render_pipelines += 1;
+                }
+                report
+                    .pending_labels
+                    .push(label.unwrap_or("unlabelled pipeline").to_owned());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pipeline_probe_includes_compute_work_needed_before_mesh_draws() {
+        use bevy::render::render_resource::{ComputePipelineDescriptor, RenderPipelineDescriptor};
+        let pipelines = [
+            CachedPipeline {
+                descriptor: PipelineDescriptor::ComputePipelineDescriptor(Box::new(
+                    ComputePipelineDescriptor {
+                        label: Some("mesh uniform allocation".into()),
+                        ..default()
+                    },
+                )),
+                state: CachedPipelineState::Queued,
+            },
+            CachedPipeline {
+                descriptor: PipelineDescriptor::RenderPipelineDescriptor(Box::new(
+                    RenderPipelineDescriptor {
+                        label: Some("terrain".into()),
+                        ..default()
+                    },
+                )),
+                state: CachedPipelineState::Queued,
+            },
+        ];
+        let mut report = Status::default();
+        pending_pipelines(pipelines.iter(), &mut report);
+        assert_eq!(
+            (
+                report.pending_compute_pipelines,
+                report.pending_render_pipelines
+            ),
+            (1, 1)
+        );
+        assert_eq!(
+            report.pending_labels,
+            ["mesh uniform allocation", "terrain"]
+        );
+    }
+    /// The render thread can finish an old extraction after the main world has
+    /// already been replaced. Its Arc stays alive; its readiness must not.
+    #[test]
+    fn in_flight_ack_cannot_release_a_replaced_world() {
+        let mut bridge = Bridge {
+            active: true,
+            cpu_ready: true,
+            epoch: 7,
+            ..default()
+        };
+        let extracted = bridge.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            receive.recv().unwrap();
+            *extracted.feedback.lock().unwrap() = Status {
+                epoch: extracted.epoch,
+                cpu_ready: true,
+                ready: true,
+                ..default()
+            };
+        });
+        bridge.invalidate();
+        bridge.active = true;
+        bridge.cpu_ready = true;
+        send.send(()).unwrap();
+        thread.join().unwrap();
+        assert_eq!(bridge.status().epoch, 7);
+        assert!(
+            !bridge.status().ready,
+            "late old-world render completion released the new view"
+        );
+        *bridge.feedback.lock().unwrap() = Status {
+            epoch: bridge.epoch,
+            cpu_ready: true,
+            ready: true,
+            ..default()
+        };
+        assert!(bridge.status().ready);
+        bridge.cpu_ready = false;
+        assert!(
+            !bridge.status().ready,
+            "new dirty terrain must revoke the previous acknowledgement"
+        );
+    }
+}

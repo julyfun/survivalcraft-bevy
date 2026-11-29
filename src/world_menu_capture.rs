@@ -176,6 +176,8 @@ fn properties_steps() -> Vec<Step> {
 pub struct Capture {
     enabled: bool,
     properties: bool,
+    readiness: bool,
+    render_samples: Vec<serde_json::Value>,
     snapshot: Option<Vec<u8>>,
     step: usize,
     phase: u32,
@@ -185,10 +187,11 @@ pub struct Capture {
     owner: Option<u64>,
 }
 impl Capture {
-    pub fn new(enabled: bool, properties: bool) -> Self {
+    pub fn new(enabled: bool, properties: bool, readiness: bool) -> Self {
         Self {
             enabled,
             properties,
+            readiness,
             ..Default::default()
         }
     }
@@ -207,6 +210,12 @@ type Targets<'w, 's> = Query<
         Option<&'static Field>,
     ),
 >;
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct TerrainView<'w> {
+    landscape: Res<'w, crate::render::Landscape>,
+    world: Res<'w, crate::terrain::Terrain>,
+    readiness: Res<'w, crate::world_ready::Bridge>,
+}
 #[expect(
     clippy::too_many_arguments,
     reason = "read-only native UI observer and platform-event writers"
@@ -223,14 +232,19 @@ pub fn drive(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut wheel: MessageWriter<bevy::input::mouse::MouseWheel>,
     window: Single<(Entity, &Window, &CursorOptions), With<PrimaryWindow>>,
-    landscape: Res<crate::render::Landscape>,
-    world: Res<crate::terrain::Terrain>,
+    scene: TerrainView,
     time: Res<Time>,
     locale: Res<crate::i18n::I18n>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    let landscape = &scene.landscape;
+    let world = &scene.world;
+    let readiness = &scene.readiness;
     if !state.enabled {
         return;
+    }
+    if state.readiness {
+        state.render_samples.push(serde_json::json!({"time":time.elapsed_secs_f64(),"page":format!("{:?}",game.page),"playing":game.playing,"world":game.rules.name,"render":readiness.status()}));
     }
     assert!(
         time.elapsed_secs() < 150.,
@@ -483,6 +497,12 @@ pub fn drive(
         Step::Page(page) => done = game.page == page && !browser.busy(),
         Step::Playing(name, seed, mode) => {
             if game.playing && client.connected && landscape.meshes.len() >= 49 && client.tick > 5 {
+                if state.readiness {
+                    assert!(
+                        readiness.status().ready,
+                        "world entered before terrain render confirmation"
+                    );
+                }
                 assert_eq!(game.rules.name, name);
                 assert_eq!(game.rules.mode as u8, mode);
                 assert_eq!(world.seed, seed);
@@ -524,11 +544,13 @@ pub fn drive(
             done = state.phase >= 20;
         }
         Step::Done => {
-            let report = serde_json::json!({"locale":locale.code(),"images":state.images,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties});
+            let report = serde_json::json!({"locale":locale.code(),"images":state.images,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties,"render_samples":state.render_samples});
             std::fs::write(
                 format!(
                     "validation/{}-native-{}.json",
-                    if state.properties {
+                    if state.readiness {
+                        "entry-world-menu"
+                    } else if state.properties {
                         "world-properties"
                     } else {
                         "world-menu"

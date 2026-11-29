@@ -19,6 +19,12 @@ use bevy::{
 #[derive(Resource, Default)]
 pub struct Capture {
     enabled: bool,
+    diagnostic: bool,
+    render_samples: Vec<serde_json::Value>,
+    entry_images: Vec<serde_json::Value>,
+    entry_bits: u8,
+    barrier_save: Option<u64>,
+    barrier_tick: Option<u64>,
     stage: u8,
     frame: u32,
     since: f64,
@@ -31,10 +37,18 @@ pub struct Capture {
     images: Vec<serde_json::Value>,
 }
 impl Capture {
-    pub fn new(enabled: bool) -> Self {
+    pub fn new(enabled: bool, diagnostic: bool) -> Self {
         Self {
             enabled,
+            diagnostic,
             ..default()
+        }
+    }
+    fn prefix(&self) -> &'static str {
+        if self.diagnostic {
+            "entry-readiness"
+        } else {
+            "stats-inventory"
         }
     }
 }
@@ -43,6 +57,8 @@ struct Shot {
     file: String,
     advance: bool,
 }
+#[derive(Component)]
+struct EntryShot(String);
 fn key(
     keys: &mut ButtonInput<KeyCode>,
     keyboard: &mut MessageWriter<KeyboardInput>,
@@ -131,12 +147,19 @@ pub fn drive(
     );
     assert_eq!(window.2.grab_mode, CursorGrabMode::None);
     if state.stage == 0
+        && state.frame == 0
         && !(client.connected
+            && game.playing
             && landscape.meshes.len() >= 49
             && icons.image(9).is_some()
             && icons.image(3).is_some()
             && time.elapsed_secs() > 3.)
     {
+        return;
+    }
+    // Let the passive observer request the first uncovered frame before C opens
+    // the clothing panel. This does not alter the normal loading controller.
+    if state.stage == 0 && state.frame == 0 && state.diagnostic && state.entry_bits & 2 == 0 {
         return;
     }
     if state.frame == 0 {
@@ -292,7 +315,7 @@ pub fn observe(
     mut commands: Commands,
     mut state: ResMut<Capture>,
     game: Res<Session>,
-    client: Res<Client>,
+    mut client: ResMut<Client>,
     dialog: Res<DialogState>,
     drag: Res<DragDiagnostics>,
     time: Res<Time<Real>>,
@@ -300,7 +323,42 @@ pub fn observe(
     locale: Res<crate::i18n::I18n>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut exit: MessageWriter<AppExit>,
+    readiness: Res<crate::world_ready::Bridge>,
+    camera: Single<&Transform, With<crate::Player>>,
 ) {
+    if state.enabled && state.diagnostic {
+        let status = readiness.status();
+        state.render_samples.push(serde_json::json!({"time":time.elapsed_secs_f64(),"page":format!("{:?}",game.page),"playing":game.playing,"camera":camera.translation.to_array(),"tick":client.tick,"server_time":game.game_time,"render":status}));
+        let shot = if status.cpu_ready && status.missing_pipelines > 0 && state.entry_bits & 1 == 0
+        {
+            Some((1, "loading"))
+        } else if game.playing && status.ready && state.entry_bits & 2 == 0 {
+            Some((2, "first-play"))
+        } else {
+            None
+        };
+        if let Some((bit, name)) = shot {
+            state.entry_bits |= bit;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let file = format!(
+                "entry-readiness-ui-{}-{}-dpi{}-{name}-{stamp}.png",
+                if game.survival {
+                    "Survival"
+                } else {
+                    "Creative"
+                },
+                locale.code(),
+                window.scale_factor()
+            );
+            state.entry_images.push(serde_json::json!({"name":name,"file":file,"time":time.elapsed_secs_f64(),"page":format!("{:?}",game.page),"playing":game.playing,"render":status}));
+            commands
+                .spawn((Screenshot::primary_window(), EntryShot(file)))
+                .observe(entry_captured);
+        }
+    }
     if !state.enabled || state.pending {
         return;
     }
@@ -342,12 +400,34 @@ pub fn observe(
     if state.stage == 18 && client.saves_received <= state.saved {
         return;
     }
+    if !preview && state.stage < 18 {
+        // A wall-clock pause is not a transport acknowledgement. Save is an
+        // ordinary ordered authority command behind the UI operation. Then
+        // require a snapshot received after its result before comparing state.
+        if let Some(saved) = state.barrier_save {
+            if client.saves_received <= saved {
+                return;
+            }
+        } else {
+            state.barrier_save = Some(client.saves_received);
+            client.queue(Intent::Save);
+            return;
+        }
+        if let Some(tick) = state.barrier_tick {
+            if client.tick <= tick {
+                return;
+            }
+        } else {
+            state.barrier_tick = Some(client.tick);
+            return;
+        }
+    }
     let split = splits
         .iter()
         .find(|(_, v, g)| **v == Visibility::Inherited && g.get())
         .map(|(c, _, _)| c.0);
     let stage = state.stage;
-    let data = serde_json::json!({"stage":stage,"page":format!("{:?}",game.page),"selected":game.selected,"inventory":game.inventory,"personal_crafting":game.personal_crafting,"dialog":dialog.open(),"split":split,"drag":{"visible":drag.visible,"from":drag.from,"count":drag.count,"over":drag.over},"pickables":client.pickables,"tick":client.tick});
+    let data = serde_json::json!({"stage":stage,"page":format!("{:?}",game.page),"selected":game.selected,"inventory":game.inventory,"personal_crafting":game.personal_crafting,"dialog":dialog.open(),"split":split,"drag":{"visible":drag.visible,"from":drag.from,"count":drag.count,"over":drag.over},"pickables":client.pickables,"tick":client.tick,"save_barrier_snapshot_tick":state.barrier_tick,"save_results":client.saves_received,"camera":camera.translation.to_array(),"render":readiness.status()});
     if preview {
         state.preview_bits |= 1 << stage;
         state.previews.push(data);
@@ -355,10 +435,11 @@ pub fn observe(
         state.states.push(data);
     }
     if stage == 18 {
-        let report = serde_json::json!({"normal_window_events_and_keyboard_adapter":true,"physical_input_claimed":false,"post_runtime_core_inventory_or_camera_writes":false,"save_acknowledged":true,"locale":locale.code(),"creative":!game.survival,"dpi":window.scale_factor(),"physical_size":[window.physical_width(),window.physical_height()],"states":state.states,"previews":state.previews,"images":state.images});
+        let report = serde_json::json!({"normal_window_events_and_keyboard_adapter":true,"physical_input_claimed":false,"post_runtime_core_inventory_or_camera_writes":false,"save_acknowledged":true,"locale":locale.code(),"creative":!game.survival,"dpi":window.scale_factor(),"physical_size":[window.physical_width(),window.physical_height()],"states":state.states,"previews":state.previews,"images":state.images,"entry_images":state.entry_images,"render_samples":state.render_samples});
         std::fs::write(
             format!(
-                "validation/stats-inventory-native-{}-{}-dpi{}.json",
+                "validation/{}-native-{}-{}-dpi{}.json",
+                state.prefix(),
                 if game.survival {
                     "Survival"
                 } else {
@@ -379,7 +460,8 @@ pub fn observe(
         .unwrap()
         .as_nanos();
     let file = format!(
-        "stats-inventory-ui-{}-{}-dpi{}-{stage}-{}-{stamp}.png",
+        "{}-ui-{}-{}-dpi{}-{stage}-{}-{stamp}.png",
+        state.prefix(),
         if game.survival {
             "Survival"
         } else {
@@ -403,6 +485,16 @@ pub fn observe(
         ))
         .observe(captured);
 }
+fn entry_captured(event: On<ScreenshotCaptured>, shots: Query<&EntryShot>) {
+    let shot = shots.get(event.entity).unwrap();
+    event
+        .image
+        .clone()
+        .try_into_dynamic()
+        .unwrap()
+        .save(format!("validation/{}", shot.0))
+        .unwrap();
+}
 fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
     let shot = shots.get(event.entity).unwrap();
     event
@@ -416,6 +508,8 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMu
         state.stage += 1;
         state.frame = 0;
         state.sent = false;
+        state.barrier_save = None;
+        state.barrier_tick = None;
     }
     state.pending = false;
 }

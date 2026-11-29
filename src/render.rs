@@ -17,6 +17,9 @@ pub struct Landscape {
     pub meshes: HashMap<IVec2, Entity>,
 }
 impl Landscape {
+    pub fn material_id(&self) -> bevy::asset::UntypedAssetId {
+        self.material.id().untyped()
+    }
     pub fn reset(&mut self, commands: &mut Commands) {
         for (_, entity) in self.meshes.drain().chain(self.fire_meshes.drain()) {
             commands.entity(entity).despawn();
