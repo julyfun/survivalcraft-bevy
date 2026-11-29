@@ -1,0 +1,9 @@
+{
+  "sha256": "d9e16e3a10b17c6fff83ea3771b90127977f82278e5ece55b630e2810391662d",
+  "profiles": 41,
+  "centers": 35,
+  "periodic": 3072,
+  "selector": 15552,
+  "traces": 36,
+  "frames": 8640.0
+}

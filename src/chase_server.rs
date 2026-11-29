@@ -212,14 +212,21 @@ impl Core {
             if cp.is_some() && n.chase.is_none() {
                 n.chase = Some(creature_chase::State::new(seed ^ 0x43484153));
             }
+            let hp = crate::milking::profile(&name).and_then(|p| p.herd.as_ref());
+            if hp.is_some() && n.herd.is_none() {
+                n.herd = Some(crate::herding::State::new(seed ^ 0x48455244));
+            }
             let fi = n.fear.as_ref().map_or(0., |f| f.importance);
             let ci = n.chase.as_ref().map_or(0., |c| c.importance);
-            // Stable selector order: Walk, Look, RunAway, Chase. Strictly higher
-            // importance wins. Original hash-code ties are process dependent.
-            let alive = me.health > 0.;
-            let pair = b.walk.importance.max(b.look.importance);
-            let fear_active = alive && fi > 0. && fi > pair && fi >= ci;
-            let chase_active = alive && ci > 0. && ci > pair && ci > fi;
+            // Stable equal-priority order: Walk, Look, RunAway, Chase, Herd.
+            // Original hash-code ordering is process dependent.
+            let hi = n.herd.as_ref().map_or(0., |h| h.importance);
+            let selected = crate::herding::selected(
+                me.health > 0.,
+                [b.walk.importance, b.look.importance, fi, ci, hi],
+            );
+            let fear_active = selected == Some(2);
+            let chase_active = selected == Some(3);
             let idle = b.update_pair(
                 &self.world,
                 &mut n.pilot,
@@ -232,7 +239,7 @@ impl Core {
                     time: self.calendar.game_time,
                     dt,
                 },
-                fi.max(ci),
+                fi.max(ci).max(hi),
             );
             for _ in 0..idle {
                 let tone = select_voice(
@@ -347,6 +354,44 @@ impl Core {
                 n.look_at = actions.look;
                 voices = actions.voices;
             }
+            let herd_idle =
+                if let (Some(h), Some(p)) = (n.herd.as_mut(), fear::data().profiles.get(&name)) {
+                    let idle = h.update(
+                        &mut b.path,
+                        &crate::herding::Context {
+                            active: selected == Some(4),
+                            periodic: crate::vitals::periodic(
+                                self.calendar.game_time,
+                                dt,
+                                1.,
+                                f64::from((me.hash % 256) as f32 / 256.),
+                            ),
+                            dt,
+                            position: me.position,
+                            look: n.motion.look,
+                        },
+                        || {
+                            crate::herding::center(
+                                &p.herd,
+                                p.herd_range,
+                                me.position,
+                                frames.iter().filter_map(|(id, b)| {
+                                    matches!(id, BodyId::Creature(_)).then_some((
+                                        b.position,
+                                        b.health,
+                                        herds.get(id).copied(),
+                                    ))
+                                }),
+                            )
+                        },
+                    );
+                    if let Some(order) = h.look_order {
+                        n.motion.look_order = order;
+                    }
+                    idle
+                } else {
+                    0
+                };
             n.behavior = Some(b);
             self.creatures[index].navigation = Some(n);
             for voice in voices {
@@ -354,6 +399,9 @@ impl Core {
                     creature_chase::Voice::Idle => self.creature_idle(id),
                     creature_chase::Voice::Attack => self.creature_attack_voice(id),
                 }
+            }
+            for _ in 0..herd_idle {
+                self.creature_idle(id);
             }
         }
     }

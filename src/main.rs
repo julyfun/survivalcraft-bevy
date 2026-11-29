@@ -117,6 +117,9 @@ mod health_presentation_parity;
 mod health_server;
 mod health_ui;
 mod health_view;
+mod herding;
+mod herding_capture;
+mod herding_course;
 mod hit_value_view;
 mod hit_values;
 mod hit_values_parity;
@@ -507,6 +510,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut ranged_course = false;
     let mut electricity_course = false;
     let mut logic_course = false;
+    let mut herding_course = false;
+    let mut capture_herding = false;
     let mut milking_course = false;
     let mut capture_milking = false;
     let mut converter_course = false;
@@ -1619,6 +1624,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--herding-course" | "--capture-herding" => {
+                herding_course = true;
+                electricity_course = true;
+                movement_course = true;
+                play = true;
+                capture_herding = arg == "--capture-herding";
+            }
             "--milking-course" | "--capture-milking" => {
                 milking_course = true;
                 electricity_course = true;
@@ -1687,6 +1699,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             | "--capture-voltage-editor-dpi"
             | "--capture-delay-gates-dpi"
             | "--capture-stateful-electric-dpi"
+            | "--capture-herding-dpi"
             | "--capture-milking-dpi"
             | "--capture-converters-dpi" => {
                 item_processing_dpi = args.next().ok_or("Missing item processing DPI")?.parse()?;
@@ -1931,7 +1944,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --item-processing-course  Fresh private weapon-loading inventory scene\n  --capture-item-processing-ui [--capture-item-processing-dpi 1..2]  Ordinary drag, save and snapshot replay"
                 );
                 println!(
-                    "  --milking-course  Fresh private cow and empty buckets\n  --capture-milking [--capture-milking-dpi 1..2]  Ordinary bucket use and dry retry\n  --converters-course  Fresh private through-wall DAC/ADC rig\n  --capture-converters  Ordinary native four-bit conversion replay\n  --stateful-electric-course  Fresh private counter and clocked latch scene\n  --capture-stateful-electric  Ordinary native stateful circuit replay\n  --logic-gates-course  Fresh private inverter and gate inventory scene\n  --capture-logic-gates  Ordinary native NOT signal replay\n  --electricity-course  Fresh private switch/wire/button/bulb scene\n  --capture-electricity  Ordinary native switch/light/save replay\n  --ranged-course  Fresh private authoritative shooting scene\n  --capture-ranged-ui [--capture-ranged-dpi 1..2]  Ordinary aim/fire/reload GPU replay"
+                    "  --herding-course  Fresh private separated cattle herd\n  --capture-herding [--capture-herding-dpi 1..2]  Ordinary active observation of herd rejoining\n  --milking-course  Fresh private cow and empty buckets\n  --capture-milking [--capture-milking-dpi 1..2]  Ordinary bucket use and dry retry\n  --converters-course  Fresh private through-wall DAC/ADC rig\n  --capture-converters  Ordinary native four-bit conversion replay\n  --stateful-electric-course  Fresh private counter and clocked latch scene\n  --capture-stateful-electric  Ordinary native stateful circuit replay\n  --logic-gates-course  Fresh private inverter and gate inventory scene\n  --capture-logic-gates  Ordinary native NOT signal replay\n  --electricity-course  Fresh private switch/wire/button/bulb scene\n  --capture-electricity  Ordinary native switch/light/save replay\n  --ranged-course  Fresh private authoritative shooting scene\n  --capture-ranged-ui [--capture-ranged-dpi 1..2]  Ordinary aim/fire/reload GPU replay"
                 );
                 println!(
                     "  --capture-entry-readiness [--capture-stats-inventory-dpi 1..2]  Private first-view GPU and inventory replay\n  --capture-entry-world-menu  Private create/load/switch render-readiness replay"
@@ -2053,6 +2066,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             && !capture_voltage
             && !capture_delay
             && !capture_stateful
+            && !capture_herding
             && !capture_milking
             && !capture_converters
             && item_processing_dpi != 1.)
@@ -2078,6 +2092,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         stateful_course,
         converter_course,
         milking_course,
+        herding_course,
     ]
     .into_iter()
     .filter(|v| *v)
@@ -2351,7 +2366,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if shape_course {
         String::from("shape-course-42")
     } else if electricity_course {
-        String::from(if milking_course {
+        String::from(if herding_course {
+            "herding-course-42"
+        } else if milking_course {
             "milking-course-42"
         } else if converter_course {
             "converters-course-42"
@@ -2447,7 +2464,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if movement_course {
             if electricity_course {
                 if !core.config.save.exists() {
-                    if milking_course {
+                    if herding_course {
+                        herding_course::prepare(&mut core)?;
+                    } else if milking_course {
                         milking_course::prepare(&mut core)?;
                     } else if converter_course {
                         electric_course::prepare_converters(&mut core, 153)?;
@@ -2731,6 +2750,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || capture_voltage
         || capture_delay
         || capture_stateful
+        || capture_herding
         || capture_milking
         || capture_converters
     {
@@ -2748,6 +2768,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(voltage_capture::Capture::new(capture_voltage))
         .insert_resource(delay_capture::Capture::new(capture_delay))
         .insert_resource(stateful_capture::Capture::new(capture_stateful))
+        .insert_resource(herding_capture::Capture::new(capture_herding))
         .insert_resource(milking_capture::Capture::new(capture_milking))
         .insert_resource(converter_capture::Capture::new(capture_converters))
         .insert_resource(electric_capture::Capture::new(
@@ -2779,6 +2800,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_voltage
                 || capture_delay
                 || capture_stateful
+                || capture_herding
                 || capture_milking
                 || capture_converters,
         ))
@@ -2821,6 +2843,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_voltage
                 || capture_delay
                 || capture_stateful
+                || capture_herding
                 || capture_milking
                 || capture_converters,
         ))
@@ -2961,6 +2984,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_voltage
                             && !capture_delay
                             && !capture_stateful
+                            && !capture_herding
                             && !capture_milking
                             && !capture_converters,
                         focused: !capture_i18n
@@ -2980,6 +3004,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_voltage
                             && !capture_delay
                             && !capture_stateful
+                            && !capture_herding
                             && !capture_milking
                             && !capture_converters,
                         ..default()
@@ -3293,6 +3318,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .before(input),
         )
         .add_systems(Update, milking_capture::observe.after(client::send_input))
+        .add_systems(
+            Update,
+            herding_capture::drive
+                .after(client::receive)
+                .before(player::move_player)
+                .before(input),
+        )
+        .add_systems(Update, herding_capture::observe.after(client::send_input))
         .add_plugins(voltage_ui::VoltageUiPlugin)
         .add_plugins(weapon_ui::WeaponUiPlugin)
         .add_systems(

@@ -20,6 +20,8 @@ pub struct State {
     pub chase: Option<crate::creature_chase::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combat: Option<crate::combat::Miner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub herd: Option<crate::herding::State>,
     #[serde(skip)]
     pub attack_order: bool,
     #[serde(skip)]
@@ -46,6 +48,7 @@ impl State {
             fear: None,
             chase: None,
             combat: None,
+            herd: None,
             attack_order: false,
             look_at: None,
             collision_jump: 0.,

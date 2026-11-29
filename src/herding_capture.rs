@@ -1,0 +1,166 @@
+//! Ordinary native mouse-motion replay. Authority, camera and replicas are read only.
+use crate::{Session, client::Client, protocol::Intent};
+use bevy::{
+    input::mouse::AccumulatedMouseMotion,
+    prelude::*,
+    render::view::screenshot::{Screenshot, ScreenshotCaptured},
+    window::PrimaryWindow,
+};
+#[derive(Resource, Default)]
+pub struct Capture {
+    enabled: bool,
+    stage: usize,
+    frame: u32,
+    pending: bool,
+    saved: Option<u64>,
+    snapshot: Option<u64>,
+    states: Vec<serde_json::Value>,
+}
+impl Capture {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..default()
+        }
+    }
+}
+#[derive(Component)]
+struct Shot(String);
+pub fn drive(
+    mut s: ResMut<Capture>,
+    game: Res<Session>,
+    client: Res<Client>,
+    ready: Res<crate::world_ready::Bridge>,
+    time: Res<Time<Real>>,
+    camera: Single<(&Transform, &crate::player::Player)>,
+    mut motion: ResMut<AccumulatedMouseMotion>,
+) {
+    if !s.enabled || s.pending {
+        return;
+    }
+    assert!(
+        time.elapsed_secs() < 300.,
+        "herding native timeout stage {}",
+        s.stage
+    );
+    if !game.playing || !ready.status().ready {
+        return;
+    }
+    s.frame += 1;
+    {
+        let Some(cow) = client.creatures.iter().find(|a| a.id == 900) else {
+            return;
+        };
+        let d = Vec3::from_array(cow.position) + Vec3::Y * 0.9 - camera.0.translation;
+        let (yaw, pitch) = ((-d.x).atan2(-d.z), (d.y / d.length()).asin());
+        let yaw_delta = (yaw - camera.1.yaw + std::f32::consts::PI)
+            .rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        motion.delta =
+            Vec2::new(-yaw_delta, -(pitch - camera.1.pitch)) / (0.002 * game.sensitivity);
+    }
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "read-only state and save/snapshot barriers"
+)]
+pub fn observe(
+    mut commands: Commands,
+    mut s: ResMut<Capture>,
+    game: Res<Session>,
+    mut client: ResMut<Client>,
+    ready: Res<crate::world_ready::Bridge>,
+    locale: Res<crate::i18n::I18n>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    camera: Single<&Transform, With<crate::player::Player>>,
+) {
+    if !s.enabled || s.pending || s.frame < 3 || !ready.status().ready {
+        return;
+    }
+    let Some(cow) = client
+        .creatures
+        .iter()
+        .find(|c| c.id == 900)
+        .map(|c| Vec3::from_array(c.position))
+    else {
+        return;
+    };
+    let group: Vec<_> = client
+        .creatures
+        .iter()
+        .filter(|c| (900..=903).contains(&c.id))
+        .collect();
+    if group.len() != 4 {
+        return;
+    }
+    let center = group
+        .iter()
+        .map(|c| Vec3::from_array(c.position))
+        .sum::<Vec3>()
+        * 0.25;
+    let distance = cow.distance(center);
+    if (s.stage == 1 && cow.x < 8.5) || (s.stage == 2 && (cow.x < 12.5 || distance > 10.)) {
+        return;
+    }
+    if let Some(saved) = s.saved {
+        if client.saves_received <= saved {
+            return;
+        }
+    } else {
+        s.saved = Some(client.saves_received);
+        client.queue(Intent::Save);
+        return;
+    }
+    if let Some(tick) = s.snapshot {
+        if client.tick <= tick {
+            return;
+        }
+    } else {
+        s.snapshot = Some(client.tick);
+        return;
+    }
+    let stage = s.stage;
+    let snapshot = s.snapshot;
+    let file = format!(
+        "herding-native-{}-{}-dpi{}-{stage}.png",
+        if game.survival {
+            "Survival"
+        } else {
+            "Creative"
+        },
+        locale.code(),
+        window.scale_factor()
+    );
+    s.states.push(serde_json::json!({"stage":stage,"tick":client.tick,"snapshot_after_save":snapshot,"camera_position":camera.translation.to_array(),"inventory":game.inventory,"creatures":client.creatures,"cow":cow.to_array(),"center":center.to_array(),"distance":distance,"render":ready.status(),"image":file}));
+    s.pending = true;
+    commands
+        .spawn((Screenshot::primary_window(), Shot(file)))
+        .observe(captured);
+}
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut s: ResMut<Capture>,
+    game: Res<Session>,
+    locale: Res<crate::i18n::I18n>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    event
+        .image
+        .clone()
+        .try_into_dynamic()
+        .unwrap()
+        .save(format!("validation/{}", shots.get(event.entity).unwrap().0))
+        .unwrap();
+    s.pending = false;
+    s.stage += 1;
+    s.frame = 0;
+    s.saved = None;
+    s.snapshot = None;
+    if s.stage == 3 {
+        std::fs::write(format!("validation/herding-native-{}-{}-dpi{}.json",if game.survival {"Survival"}else{"Creative"},locale.code(),window.scale_factor()),serde_json::to_vec_pretty(&serde_json::json!({"states":s.states,"normal_input_adapter":true,"physical_input_claimed":false,"post_runtime_authority_or_camera_writes":false})).unwrap()).unwrap();
+        s.enabled = false;
+        exit.write(AppExit::Success);
+    }
+}

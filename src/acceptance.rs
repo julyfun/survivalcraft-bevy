@@ -8,6 +8,9 @@ mod electric_scenarios;
 #[path = "feeding_acceptance.rs"]
 mod feeding_scenarios;
 #[cfg(test)]
+#[path = "herding_acceptance.rs"]
+mod herding_scenarios;
+#[cfg(test)]
 #[path = "item_processing_acceptance.rs"]
 mod item_processing_scenarios;
 #[cfg(test)]
