@@ -252,6 +252,8 @@ mod vitals_server;
 mod vitals_ui;
 mod water_view;
 mod water_view_ui;
+#[cfg(test)]
+mod weapon_aim;
 mod weapon_editor;
 mod weapon_editor_capture;
 mod weapon_presentation;

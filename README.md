@@ -99,6 +99,13 @@ and four native courses with 68 source states and 44 captures. Protocol is now 3
 saves remain format 7.
 [Source execution, native replays and remaining limits](validation/weapon-editor-2026-11-29.md).
 
+A separate cfg(test) aiming/launch gate compares captures from actual original
+bow, crossbow and musket calls: 206 traces / 566 frames, 102 launch cases and repeat
+exports. Inventory, randomness, sights/model orders and projectile outputs are
+compared before runtime wiring. Playable aiming/firing and owner-attributed ranged
+combat remain open.
+[Source gate and required runtime acceptance](validation/weapon-aim-source-2026-11-29.md).
+
 Current protocol is **35**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
