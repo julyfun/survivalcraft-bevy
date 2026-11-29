@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 34;
+pub const VERSION: u32 = 35;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -34,6 +34,11 @@ pub struct Input {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Intent {
+    CrossbowDraw {
+        slot: u8,
+        expected: crate::inventory::Slot,
+        action: crate::weapon_editor::CrossbowAction,
+    },
     Input(Input),
     WorldDrop {
         inventory: WorldDropSource,

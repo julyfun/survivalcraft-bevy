@@ -1,6 +1,20 @@
 //! Fresh private initial state. Runtime loading is performed only through the
 //! ordinary inventory intents and the authoritative ServerApp.
 use crate::{authority::Core, inventory::Inventory};
+pub fn prepare_editor(core: &mut Core) -> Result<(), String> {
+    prepare(core)?;
+    for actor in core.players.values_mut() {
+        actor.view.inventory.remove_slot(3, 1);
+        assert!(
+            actor
+                .view
+                .inventory
+                .add_slot(3, crate::item_damage::set(200, 19), 1)
+        );
+        actor.view.selected = 3;
+    }
+    core.save()
+}
 pub fn prepare(core: &mut Core) -> Result<(), String> {
     crate::sleep_course::prepare(core, crate::sleep_course::Kind::Manual)?;
     core.furnaces.clear();

@@ -68,6 +68,8 @@ pub struct Actor {
     pub(crate) footsteps: crate::footsteps::Phase,
     #[serde(skip)]
     pub open_bench: Option<[i32; 3]>,
+    #[serde(skip)]
+    pub crossbow_drag: Option<usize>,
     #[serde(default)]
     pub clothing: Option<crate::clothing::State>,
     #[serde(default)]
@@ -752,6 +754,7 @@ impl Core {
             step_distance: 0.,
             footsteps: Default::default(),
             open_bench: None,
+            crossbow_drag: None,
             clothing: Some(clothing),
             clothing_motion: false,
             vitals: Default::default(),
@@ -895,6 +898,7 @@ impl Core {
         self.connected.remove(&id);
         self.body_space.remove(BodyId::Player(id));
         if let Some(a) = self.players.get_mut(&id) {
+            a.crossbow_drag = None;
             a.input = Input::default();
             a.inspecting_stats = false;
             a.view.mining = None;
@@ -943,6 +947,7 @@ impl Core {
         if matches!(intent, Intent::InspectStats) {
             let actor = self.players.get_mut(&id).unwrap();
             actor.inspecting_stats = true;
+            actor.crossbow_drag = None;
             actor.open_bench = None;
             return Ok(());
         }
@@ -997,6 +1002,36 @@ impl Core {
             return self.clothing_move(id, from, to, source, target, single, split);
         }
         match intent {
+            Intent::CrossbowDraw {
+                slot,
+                expected,
+                action,
+            } => {
+                let slot = usize::from(slot);
+                let inv = &mut a.view.inventory;
+                if a.open_bench.is_some()
+                    || slot >= crate::inventory::SLOTS
+                    || expected.count == 0
+                    || inv.slot(slot) != expected
+                    || (!inv.creative && expected.count != 1)
+                {
+                    return Err("Crossbow inventory slot changed".into());
+                }
+                use crate::weapon_editor::CrossbowAction;
+                if !matches!(action, CrossbowAction::Begin) && a.crossbow_drag != Some(slot) {
+                    return Err("Crossbow pull has not begun".into());
+                }
+                let value = crate::weapon_editor::transition(expected.value, action)?;
+                a.crossbow_drag = match action {
+                    CrossbowAction::Release => None,
+                    _ => Some(slot),
+                };
+                inv.remove_slot(slot, 1);
+                if !inv.add_slot(slot, value, 1) {
+                    return Err("Cannot update crossbow".into());
+                }
+                self.save_requested = true;
+            }
             Intent::ClothingMove { .. } => unreachable!(),
             Intent::CreativePage { category, page } => {
                 if self.config.survival || a.open_bench.is_some() {
@@ -1074,6 +1109,15 @@ impl Core {
                     && let Some(combat) = a.combat.as_mut()
                 {
                     combat.dig_blocked = false;
+                }
+                if input.axes != [0.; 3]
+                    || input.jump
+                    || input.dig
+                    || input.use_item
+                    || input.toggle_flight
+                    || input.toggle_crouch
+                {
+                    a.crossbow_drag = None;
                 }
                 // Keep rising edges if multiple inputs arrive before the same simulation tick.
                 input.jump |= a.input.jump;
@@ -1153,6 +1197,7 @@ impl Core {
             }
             Intent::ContainerMove { .. } => unreachable!(),
             Intent::CloseCrafting => {
+                a.crossbow_drag = None;
                 a.open_bench = None;
                 a.inspecting_stats = false;
             }
@@ -1259,6 +1304,7 @@ impl Core {
         }
         if bench.is_none() {
             a.open_bench = None;
+            a.crossbow_drag = None;
         }
         self.save_requested = true;
         Ok(())
@@ -2222,6 +2268,7 @@ impl Core {
                 for actor in self.players.values_mut() {
                     if actor.open_bench == Some(p.to_array()) {
                         actor.open_bench = None;
+                        actor.crossbow_drag = None;
                     }
                 }
                 self.save_requested = true;
@@ -2242,6 +2289,7 @@ impl Core {
                 for actor in self.players.values_mut() {
                     if actor.open_bench == Some(p.to_array()) {
                         actor.open_bench = None;
+                        actor.crossbow_drag = None;
                     }
                 }
                 self.save_requested = true;
@@ -2262,6 +2310,7 @@ impl Core {
                 for actor in self.players.values_mut() {
                     if actor.open_bench == Some(p.to_array()) {
                         actor.open_bench = None;
+                        actor.crossbow_drag = None;
                     }
                 }
                 self.save_requested = true;
@@ -2502,6 +2551,7 @@ impl Core {
             actor.input = Input::default();
             actor.last_input = fresh.tick;
             actor.open_bench = None;
+            actor.crossbow_drag = None;
             if self.connected.contains(&id) {
                 fresh.connected.insert(id);
             }

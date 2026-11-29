@@ -24,6 +24,7 @@ ui-content-count = { $blocks } 种方块定义  /  { $recipes } 个内置配方
 ui-controls-help =
     WASD 移动   /   鼠标转向   /   空格跳跃或游泳   /   Shift 切换潜行
     左键挖掘   /   右键放置   /   1-9 / 0 选择   /   E 背包与合成   /   C 衣物   /   F 创造飞行   /   Esc 暂停
+    G 武器面板   /   拖动弩弦上弦
 ui-item-count = { $count } 个物品
 ui-chest-title = 箱子
 ui-body-food-title = 身体/食物
@@ -101,3 +102,13 @@ ui-sleep-zzz = 呼……
 ui-sleep-aaa = 啊……
 ui-sleep-wake-prompt = 按键或点击以提前醒来
 ui-sleep-unconscious = 你因缺乏睡眠而昏倒了
+ui-weapon-bow-title = 弓
+ui-weapon-crossbow-title = 弩
+ui-weapon-musket-title = 火枪
+ui-weapon-load-arrow = 装填箭矢
+ui-weapon-pull = 拉弦
+ui-weapon-load-bolt = 装填弩箭
+ui-weapon-load-powder = 装填火药
+ui-weapon-load-wad = 装填棉塞
+ui-weapon-load-bullet = 装填弹丸
+ui-weapon-ready = 可以发射

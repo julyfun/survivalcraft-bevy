@@ -65,6 +65,7 @@ impl Core {
             a.view.level = (a.view.level / 2.).floor().max(1.);
             a.view.mining = None;
             a.open_bench = None;
+            a.crossbow_drag = None;
             a.inspecting_stats = false;
             self.drop_dead_player(id);
             self.emit_death_particles(BodyId::Player(id));
@@ -125,6 +126,7 @@ impl Core {
                 a.view.level = (a.view.level / 2.).floor().max(1.);
                 a.view.mining = None;
                 a.open_bench = None;
+                a.crossbow_drag = None;
                 a.inspecting_stats = false;
             }
             let mut view = state.view(self.tick);

@@ -1,0 +1,11 @@
+{
+  "sha256": "a96a102aa77f4d10bb062cfabf64dbf39e2030eb8728422c5c10401b531f609b",
+  "layouts": 3,
+  "instructions": 36,
+  "positions": 16,
+  "rounds": 117,
+  "bars": 25,
+  "traces": 14,
+  "course_frames": 34,
+  "frames": 56.0
+}

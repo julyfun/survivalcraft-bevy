@@ -21,6 +21,7 @@ pub struct Client {
     _host: Option<LocalHost>,
     pub id: PlayerId,
     pub sequence: u64,
+    pub snapshot_acknowledged: u64,
     pub tick: u64,
     pub input: Input,
     pub others: Vec<PlayerView>,
@@ -37,6 +38,7 @@ pub struct Client {
     incoming: Vec<ServerMessage>,
     pending: VecDeque<Intent>,
     move_sounds: BTreeSet<u64>,
+    tracked: std::collections::BTreeMap<u64, Option<bool>>,
     revisions: HashMap<IVec2, u64>,
     send_elapsed: f32,
     received: Instant,
@@ -121,6 +123,7 @@ impl Client {
             _host: None,
             id: 0,
             sequence: 0,
+            snapshot_acknowledged: 0,
             tick: 0,
             input: Input::default(),
             others: Vec::new(),
@@ -137,6 +140,7 @@ impl Client {
             incoming: Vec::new(),
             pending: VecDeque::new(),
             move_sounds: BTreeSet::new(),
+            tracked: Default::default(),
             revisions: HashMap::new(),
             send_elapsed: 0.,
             received: Instant::now(),
@@ -308,6 +312,7 @@ impl Client {
                                 _host: host,
                                 id: player,
                                 sequence,
+                                snapshot_acknowledged: sequence,
                                 tick,
                                 input,
                                 others: Vec::new(),
@@ -324,6 +329,7 @@ impl Client {
                                 incoming,
                                 pending: VecDeque::new(),
                                 move_sounds: BTreeSet::new(),
+                                tracked: Default::default(),
                                 revisions: HashMap::new(),
                                 send_elapsed: 0.,
                                 received: Instant::now(),
@@ -344,6 +350,27 @@ impl Client {
         if self.connected && self.pending.len() < 64 {
             self.pending.push_back(intent);
         }
+    }
+    /// send_input always sends one Input before draining this FIFO. Only use
+    /// this receipt for UI coalescing; snapshots remain the item authority.
+    pub fn queue_tracked(&mut self, intent: Intent) -> Option<u64> {
+        if !self.connected || self.pending.len() >= 64 || self.tracked.len() >= 64 {
+            return None;
+        }
+        let sequence = self.sequence + self.pending.len() as u64 + 2;
+        self.pending.push_back(intent);
+        self.tracked.insert(sequence, None);
+        Some(sequence)
+    }
+    pub fn tracked_result(&mut self, sequence: u64) -> Option<bool> {
+        let result = self.tracked.get(&sequence).copied().flatten();
+        if result.is_some() {
+            self.tracked.remove(&sequence);
+        }
+        result
+    }
+    pub fn forget_tracked(&mut self, sequence: u64) {
+        self.tracked.remove(&sequence);
     }
     fn send(&mut self, intent: Intent) -> Result<(), String> {
         self.sequence += 1;
@@ -516,6 +543,7 @@ pub fn receive(
                 world.weather = weather.clone();
                 game.weather = weather;
                 game.inventory = you.inventory;
+                client.snapshot_acknowledged = you.acknowledged;
                 game.personal_crafting = you.personal_crafting;
                 game.clothes = you.clothes;
                 game.vitals = you.vitals;
@@ -594,6 +622,9 @@ pub fn receive(
                 accepted,
                 reason,
             } => {
+                if let Some(receipt) = client.tracked.get_mut(&sequence) {
+                    *receipt = Some(accepted);
+                }
                 if client.move_sounds.remove(&sequence) && accepted && game.sound {
                     sound(&mut commands, &assets, "imported/Audio/UI/ItemMoved.wav");
                 }

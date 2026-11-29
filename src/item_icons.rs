@@ -17,15 +17,32 @@ const CELL: u32 = 192;
 const ICON: u32 = 96;
 const WIDTH: u32 = COLS * CELL;
 const HEIGHT: u32 = ROWS * CELL;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Item(u32),
+    Editor(u32),
+}
+impl Key {
+    fn model(self) -> &'static draw_models::Model {
+        match self {
+            Self::Item(v) => draw_models::model(v),
+            Self::Editor(v) => draw_models::editor_model(v),
+        }
+        .unwrap()
+    }
+    fn editor(self) -> bool {
+        matches!(self, Self::Editor(_))
+    }
+}
 #[derive(Resource, Default)]
 pub struct Precache(pub bool);
 #[derive(Resource, Default)]
 pub struct Renderer {
-    queue: VecDeque<u32>,
-    queued: BTreeSet<u32>,
+    queue: VecDeque<Key>,
+    queued: BTreeSet<Key>,
     textures: BTreeMap<String, Handle<Image>>,
     materials: BTreeMap<String, Handle<StandardMaterial>>,
-    meshes: BTreeMap<u32, Handle<Mesh>>,
+    meshes: BTreeMap<Key, Handle<Mesh>>,
     busy: bool,
     audit: bool,
     precache_complete: bool,
@@ -33,7 +50,13 @@ pub struct Renderer {
 }
 #[derive(Component)]
 pub struct Job {
-    values: Vec<u32>,
+    complete: bool,
+    values: Vec<Key>,
+    width: u32,
+    height: u32,
+    cell: u32,
+    icon: u32,
+    cols: u32,
     frame: u32,
     previous: Vec<u8>,
     stable: u8,
@@ -56,6 +79,7 @@ pub fn setup(
             None,
         )),
         items: BTreeMap::new(),
+        editors: BTreeMap::new(),
     });
 }
 #[derive(bevy::ecs::system::SystemParam)]
@@ -118,10 +142,39 @@ pub fn request(view: RequestView, icons: Res<Icons>, mut renderer: ResMut<Render
             }
         }
     }
+    if let Some(binding) = view.game.weapon_edit {
+        let current = view.game.inventory.slot(binding.slot);
+        let mut editor_values = BTreeSet::from([current.value]);
+        if binding.contents == 200 {
+            for draw in 0..16 {
+                editor_values.insert((current.value & !(15 << 14)) | (draw << 14));
+            }
+        }
+        for &incoming in &values {
+            if let Some(value) = crate::item_processing::replacement(current, incoming) {
+                editor_values.insert(value);
+            }
+        }
+        for value in editor_values {
+            if let Some(model) = draw_models::editor_model(value) {
+                let key = Key::Editor(model.value);
+                if !icons.editors.contains_key(&model.value) && renderer.queued.insert(key) {
+                    renderer.queue.push_back(key);
+                }
+                let texture = &model.projected().texture;
+                renderer
+                    .textures
+                    .entry(texture.clone())
+                    .or_insert_with(|| view.assets.load(format!("imported/{texture}")));
+            }
+        }
+    }
     for v in values {
         if let Some(model) = draw_models::model(v) {
-            if !icons.items.contains_key(&model.value) && renderer.queued.insert(model.value) {
-                renderer.queue.push_back(model.value);
+            if !icons.items.contains_key(&model.value)
+                && renderer.queued.insert(Key::Item(model.value))
+            {
+                renderer.queue.push_back(Key::Item(model.value));
             }
             let texture = &model.projected().texture;
             renderer
@@ -150,22 +203,34 @@ pub fn render(
     if renderer.busy || renderer.queue.is_empty() {
         return;
     }
+    let editor = renderer.queue[0].editor();
+    let (cols, rows, cell, icon) = if editor {
+        (4, 4, 384, 384)
+    } else {
+        (COLS, ROWS, CELL, ICON)
+    };
+    let (width, height) = if editor {
+        (cols * cell, rows * cell)
+    } else {
+        (WIDTH, HEIGHT)
+    };
     let values: Vec<_> = renderer
         .queue
         .iter()
-        .take((COLS * ROWS) as usize)
+        .take_while(|key| key.editor() == editor)
+        .take((cols * rows) as usize)
         .copied()
         .collect();
     if values.iter().any(|&v| {
-        !view.assets.is_loaded_with_dependencies(
-            &renderer.textures[&draw_models::model(v).unwrap().projected().texture],
-        )
+        !view
+            .assets
+            .is_loaded_with_dependencies(&renderer.textures[&v.model().projected().texture])
     }) {
         return;
     }
     let mut image = Image::new_target_texture(
-        WIDTH,
-        HEIGHT,
+        width,
+        height,
         TextureFormat::Rgba8Unorm,
         Some(TextureFormat::Rgba8UnormSrgb),
     );
@@ -173,7 +238,7 @@ pub fn render(
     let target = view.images.add(image);
     let mut objects = Vec::new();
     for (i, &value) in values.iter().enumerate() {
-        let g = draw_models::model(value).unwrap().projected();
+        let g = value.model().projected();
         let mesh = renderer
             .meshes
             .entry(value)
@@ -192,14 +257,18 @@ pub fn render(
             renderer.materials.insert(g.texture.clone(), h.clone());
             h
         };
-        let x = (i as u32 % COLS) as f32 - (COLS - 1) as f32 / 2.;
-        let y = (ROWS - 1) as f32 / 2. - (i as u32 / COLS) as f32;
+        let x = (i as u32 % cols) as f32 - (cols - 1) as f32 / 2.;
+        let y = (rows - 1) as f32 / 2. - (i as u32 / cols) as f32;
         objects.push(
             commands
                 .spawn((
                     Mesh3d(mesh),
                     MeshMaterial3d(material),
-                    Transform::from_xyz(x * 3.6, y * 3.6, 0.),
+                    Transform::from_xyz(x * 3.6, y * 3.6, 0.).with_scale(Vec3::splat(if editor {
+                        2.
+                    } else {
+                        1.
+                    })),
                     RenderLayers::layer(1),
                     Visibility::Visible,
                     // These are preprojected widget tiles, deliberately all included in this capture.
@@ -216,7 +285,13 @@ pub fn render(
     commands
         .spawn((
             Job {
+                complete: false,
                 values,
+                width,
+                height,
+                cell,
+                icon,
+                cols,
                 frame: 0,
                 previous: Vec::new(),
                 stable: 0,
@@ -233,8 +308,8 @@ pub fn render(
             RenderTarget::Image(target.into()),
             Projection::Orthographic(OrthographicProjection {
                 scaling_mode: ScalingMode::Fixed {
-                    width: 3.6 * COLS as f32,
-                    height: 3.6 * ROWS as f32,
+                    width: 3.6 * cols as f32,
+                    height: 3.6 * rows as f32,
                 },
                 ..OrthographicProjection::default_3d()
             }),
@@ -256,7 +331,10 @@ fn finish(
     let Ok(mut job) = jobs.get_mut(event.entity) else {
         return;
     };
-    if job.frame < 6 || event.data.len() != WIDTH as usize * HEIGHT as usize * 4 {
+    if job.complete {
+        return;
+    }
+    if job.frame < 6 || event.data.len() != job.width as usize * job.height as usize * 4 {
         return;
     }
     if job.previous == event.data {
@@ -271,12 +349,12 @@ fn finish(
     let mut tiles = Vec::new();
     let mut empty = Vec::new();
     for (i, &value) in job.values.iter().enumerate() {
-        let x = (i as u32 % COLS) * CELL + (CELL - ICON) / 2;
-        let y = (i as u32 / COLS) * CELL + (CELL - ICON) / 2;
-        let mut rgba = Vec::with_capacity((ICON * ICON * 4) as usize);
-        for row in y..y + ICON {
-            let start = ((row * WIDTH + x) * 4) as usize;
-            rgba.extend_from_slice(&event.data[start..start + (ICON * 4) as usize]);
+        let x = (i as u32 % job.cols) * job.cell + (job.cell - job.icon) / 2;
+        let y = (i as u32 / job.cols) * job.cell + (job.cell - job.icon) / 2;
+        let mut rgba = Vec::with_capacity((job.icon * job.icon * 4) as usize);
+        for row in y..y + job.icon {
+            let start = ((row * job.width + x) * 4) as usize;
+            rgba.extend_from_slice(&event.data[start..start + (job.icon * 4) as usize]);
         }
         if !rgba.chunks_exact(4).any(|p| p[3] > 0) {
             empty.push(value);
@@ -292,18 +370,21 @@ fn finish(
         }
         return;
     }
+    job.complete = true;
     for (value, rgba) in tiles {
         let opaque = rgba.chunks_exact(4).filter(|p| p[3] > 0).count();
         let hash = rgba.iter().fold(0xcbf29ce484222325u64, |h, &b| {
             (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
         });
-        renderer
-            .pixels
-            .insert(value, (opaque, format!("{hash:016x}")));
+        if let Key::Item(value) = value {
+            renderer
+                .pixels
+                .insert(value, (opaque, format!("{hash:016x}")));
+        }
         let image = Image::new(
             Extent3d {
-                width: ICON,
-                height: ICON,
+                width: job.icon,
+                height: job.icon,
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
@@ -311,7 +392,15 @@ fn finish(
             TextureFormat::Rgba8UnormSrgb,
             RenderAssetUsages::default(),
         );
-        icons.items.insert(value, images.add(image));
+        let image = images.add(image);
+        match value {
+            Key::Item(v) => {
+                icons.items.insert(v, image);
+            }
+            Key::Editor(v) => {
+                icons.editors.insert(v, image);
+            }
+        }
     }
     info!(
         "Cached {} original DrawBlock icons ({} total)",

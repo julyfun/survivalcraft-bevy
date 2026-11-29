@@ -54,7 +54,10 @@ impl Session {
         Some((source, slot as u16))
     }
     pub fn creative_inventory(&self) -> bool {
-        !self.survival && self.bench.position.is_none() && !self.clothing_open
+        !self.survival
+            && self.bench.position.is_none()
+            && !self.clothing_open
+            && self.weapon_edit.is_none()
     }
     pub fn creative_slot(&self, index: usize) -> Option<usize> {
         if index < self.inventory.visible as usize {
@@ -68,6 +71,7 @@ impl Session {
         }
     }
     pub fn open_bench(&mut self, size: usize) {
+        self.weapon_edit = None;
         self.clothing_open = false;
         self.page = Page::Craft;
         self.playing = false;
@@ -77,6 +81,9 @@ impl Session {
         }
     }
     pub fn inventory_slot(&self, index: usize) -> crate::inventory::Slot {
+        if self.weapon_edit.is_some() {
+            return self.inventory.slot(index);
+        }
         if self.clothing_open {
             return if index < 26 {
                 self.inventory.slot(index)
@@ -107,6 +114,9 @@ impl Session {
         }
     }
     pub fn slot_exists(&self, index: usize) -> bool {
+        if self.weapon_edit.is_some() {
+            return index < 26 && (index >= 10 || index < self.inventory.visible as usize);
+        }
         if self.page == Page::Stats {
             return index < self.inventory.visible as usize;
         }
@@ -130,6 +140,9 @@ impl Session {
             }
     }
     pub fn acquire_other_slot(&self, source: usize) -> Option<usize> {
+        if self.weapon_edit.is_some() {
+            return None;
+        }
         // VitalStatsWidget exposes only the same short inventory. Hidden
         // crafting/body/catalog slots are not special-click destinations.
         if self.page == Page::Stats {

@@ -20,9 +20,15 @@ pub struct Geometry {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
 }
+#[derive(Clone, Copy)]
+enum Source {
+    Canonical,
+    Weapon,
+    Editor,
+}
 pub struct Model {
     pub value: u32,
-    weapon: bool,
+    source: Source,
     geometry: [usize; 6],
     pub billboard: bool,
     pub icon_view: [f32; 3],
@@ -57,13 +63,32 @@ fn vector(c: &mut Cursor<Vec<u8>>) -> [f32; 3] {
 }
 pub fn data() -> &'static Data {
     static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| decode(include_bytes!("data/draw-models24.bin.gz"), false))
+    DATA.get_or_init(|| {
+        decode(
+            include_bytes!("data/draw-models24.bin.gz"),
+            Source::Canonical,
+        )
+    })
 }
 pub fn weapon_data() -> &'static Data {
     static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| decode(include_bytes!("data/weapon-draw24.bin.gz"), true))
+    DATA.get_or_init(|| decode(include_bytes!("data/weapon-draw24.bin.gz"), Source::Weapon))
 }
-fn decode(compressed: &[u8], weapon: bool) -> Data {
+pub fn editor_data() -> &'static Data {
+    static DATA: OnceLock<Data> = OnceLock::new();
+    DATA.get_or_init(|| {
+        decode(
+            include_bytes!("data/weapon-editor-draw24.bin.gz"),
+            Source::Editor,
+        )
+    })
+}
+pub fn editor_model(value: u32) -> Option<&'static Model> {
+    let canonical = model(value)?;
+    let d = editor_data();
+    d.lookup.get(&canonical.value).map(|&i| &d.models[i])
+}
+fn decode(compressed: &[u8], source: Source) -> Data {
     let mut bytes = Vec::new();
     flate2::read::GzDecoder::new(compressed)
         .read_to_end(&mut bytes)
@@ -107,7 +132,7 @@ fn decode(compressed: &[u8], weapon: bool) -> Data {
         let billboard = word(&mut c) != 0;
         let model = Model {
             value,
-            weapon,
+            source,
             geometry,
             billboard,
             icon_view: vector(&mut c),
@@ -168,7 +193,11 @@ pub fn model(value: u32) -> Option<&'static Model> {
 }
 impl Model {
     fn source(&self) -> &'static Data {
-        if self.weapon { weapon_data() } else { data() }
+        match self.source {
+            Source::Canonical => data(),
+            Source::Weapon => weapon_data(),
+            Source::Editor => editor_data(),
+        }
     }
     pub fn projected(&self) -> &'static Geometry {
         &self.source().geometries[self.geometry[5]]

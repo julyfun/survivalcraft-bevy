@@ -1,6 +1,6 @@
 # CPU capture of actual original DrawBlock queued triangles; never flushes a GPU batch.
 [CmdletBinding()]
-param([string]$PackageDirectory,[string]$OutputDirectory=(Join-Path $PSScriptRoot '../target/draw-reference'),[int]$Limit=0,[switch]$SetupOnly,[int[]]$Values)
+param([string]$PackageDirectory,[string]$OutputDirectory=(Join-Path $PSScriptRoot '../target/draw-reference'),[int]$Limit=0,[switch]$SetupOnly,[int[]]$Values,[switch]$WeaponEditorView)
 $ErrorActionPreference='Stop'
 $drawSetupOnly=$SetupOnly
 . (Join-Path $PSScriptRoot 'export_movement_reference.ps1') -PackageDirectory $PackageDirectory -OutputDirectory $OutputDirectory -SetupOnly
@@ -78,14 +78,24 @@ foreach($entry in $entries) {
  $iconScale=$b.GetIconViewScale($v,$drawEnvironment)
  $matrixType=$engine.GetType('Engine.Matrix')
  $look=$matrixType.GetMethod('CreateLookAt').Invoke($null,@($view,(Vec3 0 0 0),(Vec3 0 1 0)))
+ if($WeaponEditorView){
+  $look=switch($v-band1023){
+   191 {$matrixType.GetMethod('CreateLookAt').Invoke($null,@((Vec3 -1 .2 .6),(Vec3 0 .2 0),(Vec3 0 1 0)))}
+   200 {$matrixType.GetMethod('CreateLookAt').Invoke($null,@((Vec3 0 1 .2),(Vec3 0 0 .2),(Vec3 0 0 -1)))}
+   212 {$matrixType.GetMethod('CreateLookAt').Invoke($null,@((Vec3 1 0 0),(Vec3 0 0 0),(Vec3 0 0 -1)))}
+   default {throw 'Unsupported weapon editor value'}
+  }
+ }
  $projection=$matrixType.GetMethod('CreateOrthographic').Invoke($null,@([single]3.6,[single]3.6,[single]-11,[single]9))
  $clip=$matrixType.GetMethod('CreateScale',$sf,$null,[type[]]@([single],[single],[single]),$null).Invoke($null,@([single]2,[single]2,[single]1))
  $drawEnvironment.ViewProjectionMatrix=$look*$projection*$clip
  $modelMatrix=$matrixType.GetMethod('CreateTranslation',$sf,$null,[type[]]@($v3),$null).Invoke($null,@($offset))
+ if($WeaponEditorView){$modelMatrix=$identity}
  $projected=Capture-Draw $v 'UI' $null $iconScale $modelMatrix
  $drawEnvironment.ViewProjectionMatrix=$null
  $rows+=,[ordered]@{value=$v;ui=$ui;first=$first;third=$third;world=$world;world_turned=$turned;projected=$projected;billboard=$billboard;icon_view=@($view.X,$view.Y,$view.Z);icon_offset=@($offset.X,$offset.Y,$offset.Z);icon_scale=$iconScale;first_person_scale=$b.FirstPersonScale;first_person_rotation=@($rotation.X,$rotation.Y,$rotation.Z);first_person_offset=@($fpOffset.X,$fpOffset.Y,$fpOffset.Z)}
  Write-Host "Captured $index value ${v} in all four drawing modes"
 }
 $doc=[ordered]@{format='DB24/2';assemblies=$hashes;scope='Actual unmodified DrawBlock: UI unit and actual BlockIconWidget view/projection; resting FirstPerson uses original scale/rotation/offset; ThirdPerson unit; World uses original pickable size 0.3 and billboard -Z/+X. White global color, default environment/light. CPU texture pixels and source-tagged models; batches captured before GPU Flush.';draws=$rows}
+if($WeaponEditorView){$doc.scope+=' Projected capture uses the three original weapon widget CustomViewMatrix values and identity model offset, as BlockIconWidget.Draw requires.'}
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'draws.json'),(ConvertTo-Json -InputObject $doc -Depth 40 -Compress))

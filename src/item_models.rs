@@ -96,9 +96,13 @@ pub struct Icons {
     pub blocks: Handle<Image>,
     pub layout: Handle<TextureAtlasLayout>,
     pub items: std::collections::BTreeMap<u32, Handle<Image>>,
+    pub editors: std::collections::BTreeMap<u32, Handle<Image>>,
 }
 
 impl Icons {
+    pub fn editor_image(&self, value: u32) -> Option<&Handle<Image>> {
+        crate::draw_models::editor_model(value).and_then(|m| self.editors.get(&m.value))
+    }
     pub fn image(&self, value: u32) -> Option<&Handle<Image>> {
         crate::draw_models::model(value).and_then(|m| self.items.get(&m.value))
     }

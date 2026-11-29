@@ -24,6 +24,7 @@ ui-content-count = { $blocks } block definitions  /  { $recipes } packaged recip
 ui-controls-help =
     WASD move   /   Mouse look   /   Space jump or swim   /   Shift toggle crouch
     Left click dig   /   Right click build   /   1-9 / 0 select   /   E inventory / craft   /   C body / clothing   /   F creative flight   /   Esc pause
+    G weapon panel   /   Drag the crossbow string to cock
 ui-item-count = { $count ->
     [one] { $count } item
    *[other] { $count } items
@@ -108,3 +109,13 @@ ui-sleep-zzz = Zzz...
 ui-sleep-aaa = Aaa...
 ui-sleep-wake-prompt = Tap to wake up early
 ui-sleep-unconscious = You fell unconscious from lack of sleep
+ui-weapon-bow-title = Bow
+ui-weapon-crossbow-title = Crossbow
+ui-weapon-musket-title = Musket
+ui-weapon-load-arrow = Load arrow
+ui-weapon-pull = Pull
+ui-weapon-load-bolt = Load bolt
+ui-weapon-load-powder = Load gunpowder
+ui-weapon-load-wad = Load cotton wad
+ui-weapon-load-bullet = Load bullet
+ui-weapon-ready = Ready to fire

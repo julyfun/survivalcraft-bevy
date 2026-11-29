@@ -86,10 +86,20 @@ Ordinary inventory drags now load bows, already-cocked crossbows and muskets thr
 the shared authority, before merge/swap handling. All 175 additional legal weapon
 draw states use captured original models, with stable localization identities.
 Original behavior probes, four local/TCP race cases, four native language/DPI
-replays and 203 tests cover this phase. Weapon editors, cocking, aiming and firing
-remain open. [Evidence and transaction adaptation](validation/item-processing-2026-11-29.md).
+replays and 203 tests cover this phase. The G panels below extend this with cocking;
+aiming and firing remain open. [Evidence and transaction adaptation](validation/item-processing-2026-11-29.md).
 
-Current protocol is **34**. Single-player, hosting and dedicated TCP servers
+Press G with a bow, crossbow or musket selected to open its dedicated panel.
+Drag the crossbow string to cock it; an incomplete pull springs back on release,
+while a full pull latches and accepts a bolt. The server validates each pull against
+the observed owned slot and a transient gesture. Original layouts, instructions,
+custom model views and vertical wear bars are captured independently; rendering,
+input and localization stay in the client. This phase passes 208 tests, strict Clippy
+and four native courses with 68 source states and 44 captures. Protocol is now 35,
+saves remain format 7.
+[Source execution, native replays and remaining limits](validation/weapon-editor-2026-11-29.md).
+
+Current protocol is **35**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 
@@ -399,6 +409,7 @@ The existing desktop package contains Windows and Linux x86-64 executables from 
 | Right mouse | Place a block, gather/pour water or magma with a bucket, eat food, or use a crafting table or furnace |
 | 1–0, mouse wheel | Select one of ten hotbar slots |
 | E | Open/close inventory: personal crafting in survival, categorized 8×4 catalog in creative. Drag stacks and results; right-drag moves one item. Right-click/Shift-click transfers to another open container. Right-use a workbench for the shared 3×3 grid |
+| G | Edit a held bow, crossbow or musket. Drag ammo onto its large processing slot; drag the crossbow string fully back to cock it |
 | Escape | Close inventory or pause and save |
 | F, Space, left Shift | Toggle creative flight, ascend, descend |
 

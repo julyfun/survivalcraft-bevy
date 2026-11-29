@@ -44,6 +44,7 @@ pub struct Gesture {
     context: Option<crate::protocol::BenchTarget>,
     shift: u8,
     creative_context: Option<(usize, usize)>,
+    weapon_context: Option<crate::weapon_editor::Binding>,
 }
 fn label(text: &str, size: f32) -> impl Bundle {
     (
@@ -449,6 +450,10 @@ pub fn input(
     stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
     ui_scale: Option<Res<UiScale>>,
     cameras: Query<&GlobalTransform, With<crate::Player>>,
+    processing_cells: Query<
+        (&ComputedNode, &UiGlobalTransform),
+        With<crate::weapon_ui::ProcessingOnly>,
+    >,
 ) {
     // ComponentGui clears the split source when the modal panel changes;
     // ordinary help dialogs clear input while retaining that source.
@@ -457,6 +462,11 @@ pub fn input(
         gesture.split = None;
         gesture.shift = 0;
         gesture.page = Some(game.page);
+    }
+    if gesture.weapon_context != game.weapon_edit {
+        gesture.pressed = None;
+        gesture.split = None;
+        gesture.weapon_context = game.weapon_edit;
     }
     if game.page == Page::Stats && stats_dialog.as_ref().is_some_and(|d| d.open()) {
         for event in events.read() {
@@ -490,6 +500,13 @@ pub fn input(
         gesture.creative_context = creative_context;
     }
     let valid: [bool; 96] = std::array::from_fn(|i| game.slot_exists(i));
+    let weapon_open = game.weapon_edit.is_some();
+    let processing_only = |point: Vec2| {
+        weapon_open
+            && processing_cells.iter().any(|(node, transform)| {
+                node.contains_point(*transform, point * window.scale_factor())
+            })
+    };
     let hit = |point: Vec2| {
         cells
             .iter()
@@ -537,6 +554,10 @@ pub fn input(
                 if matches!(event.button, MouseButton::Left | MouseButton::Right) =>
             {
                 if event.state == ButtonState::Pressed {
+                    if processing_only(gesture.cursor) {
+                        gesture.pressed = None;
+                        continue;
+                    }
                     gesture.pressed = hit(gesture.cursor).map(|from| Press {
                         from,
                         source: game.inventory_slot(from),
@@ -587,6 +608,15 @@ pub fn input(
                         continue;
                     };
                     if press.dragging {
+                        if processing_only(gesture.cursor)
+                            && crate::item_processing::replacement(
+                                game.inventory_slot(to),
+                                press.source.value,
+                            )
+                            .is_none()
+                        {
+                            continue;
+                        }
                         if press.from != to && press.source.count > 0 {
                             queue_move(
                                 &game,
@@ -733,6 +763,7 @@ pub fn display(
     **panel = if game.page == Page::Craft
         && !game.creative_inventory()
         && !game.clothing_open
+        && game.weapon_edit.is_none()
         && !game.bench.chest
     {
         Visibility::Inherited
@@ -1101,6 +1132,7 @@ mod tests {
             sleep: None,
             life: None,
             clothing_open: false,
+            weapon_edit: None,
             crafting: Default::default(),
             furnace: Default::default(),
             chest: Default::default(),

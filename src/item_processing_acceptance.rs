@@ -1,9 +1,10 @@
 //! Only initial scene construction mutates Core. Every subsequent action is a
 //! production intent over local queues or TCP, followed by authority snapshots.
 use super::*;
+use crate::weapon_editor::CrossbowAction;
 use crate::{crafting_table::Table, inventory::Slot};
 
-fn setup(survival: bool, tcp: bool) -> (Harness, Vec<usize>) {
+fn setup(survival: bool, tcp: bool, cocked: bool) -> (Harness, Vec<usize>) {
     let dir = tempfile::tempdir().unwrap();
     let mut c = Core::open(
         Config {
@@ -25,6 +26,18 @@ fn setup(survival: bool, tcp: bool) -> (Harness, Vec<usize>) {
         tokens.push(token);
     }
     crate::item_processing_course::prepare(&mut c).unwrap();
+    if !cocked {
+        for actor in c.players.values_mut() {
+            actor.view.inventory.remove_slot(3, 1);
+            assert!(
+                actor
+                    .view
+                    .inventory
+                    .add_slot(3, crate::item_damage::set(200, 19), 1)
+            );
+        }
+    }
+
     for (i, token) in tokens.iter().enumerate() {
         let actor = c.players.values_mut().find(|a| &a.token == token).unwrap();
         actor.view.position[0] = 0.35 + i as f32 * 0.3;
@@ -115,13 +128,153 @@ fn synchronized(h: &mut Harness, peer: usize, request: Intent, accepted: bool) {
         h.peers[peer].results
     );
 }
+fn pull(h: &mut Harness, peer: usize, action: CrossbowAction, accepted: bool) {
+    let expected = h.peers[peer].you.as_ref().unwrap().inventory.slot(3);
+    synchronized(
+        h,
+        peer,
+        Intent::CrossbowDraw {
+            slot: 3,
+            expected,
+            action,
+        },
+        accepted,
+    );
+}
+#[test]
+fn weapon_editor_authority_pull_release_load_stale_permissions_and_reload() {
+    let mut reports = Vec::new();
+    for survival in [true, false] {
+        for tcp in [false, true] {
+            let (mut h, peers) = setup(survival, tcp, false);
+            let owner = peers[0];
+            let other = peers[1];
+            let id = h.peers[owner].id;
+            let original = h.peers[owner].you.as_ref().unwrap().inventory.slot(3);
+            pull(&mut h, owner, CrossbowAction::Pull(15), false);
+            pull(&mut h, owner, CrossbowAction::Begin, true);
+            synchronized(
+                &mut h,
+                owner,
+                Intent::Input(Input {
+                    active: true,
+                    ..Default::default()
+                }),
+                true,
+            );
+            pull(&mut h, owner, CrossbowAction::Pull(10), true);
+            pull(&mut h, owner, CrossbowAction::Release, true);
+            assert_eq!(
+                h.peers[owner].you.as_ref().unwrap().inventory.slot(3),
+                original
+            );
+            pull(&mut h, owner, CrossbowAction::Begin, true);
+            pull(&mut h, owner, CrossbowAction::Pull(8), true);
+            synchronized(&mut h, owner, Intent::CloseCrafting, true);
+            pull(&mut h, owner, CrossbowAction::Pull(15), false);
+            assert_eq!(
+                (h.peers[owner].you.as_ref().unwrap().inventory.slot(3).value >> 14) & 15,
+                8
+            );
+            pull(&mut h, owner, CrossbowAction::Begin, true);
+            pull(&mut h, owner, CrossbowAction::Pull(16), false);
+            pull(&mut h, owner, CrossbowAction::Pull(15), true);
+            pull(&mut h, owner, CrossbowAction::Release, true);
+            let loaded = bag_move(&h, owner, 2, 3);
+            synchronized(&mut h, owner, loaded, true);
+            let ready = h.peers[owner].you.as_ref().unwrap().inventory.slot(3);
+            assert_eq!(
+                ready.value,
+                crate::item_damage::set(200 | ((15 | 96) << 14), 19)
+            );
+            pull(&mut h, owner, CrossbowAction::Begin, false);
+            pull(&mut h, owner, CrossbowAction::Pull(0), false);
+            synchronized(
+                &mut h,
+                owner,
+                Intent::CrossbowDraw {
+                    slot: 3,
+                    expected: original,
+                    action: CrossbowAction::Begin,
+                },
+                false,
+            );
+            assert_eq!(
+                h.peers[owner].you.as_ref().unwrap().inventory.slot(3),
+                ready
+            );
+            assert_eq!(
+                h.peers[other].you.as_ref().unwrap().inventory.slot(3),
+                original
+            );
+            pull(&mut h, other, CrossbowAction::Begin, true);
+            pull(&mut h, other, CrossbowAction::Pull(7), true);
+            synchronized(
+                &mut h,
+                other,
+                Intent::Input(Input {
+                    active: true,
+                    axes: [1., 0., 0.],
+                    ..Default::default()
+                }),
+                true,
+            );
+            synchronized(&mut h, other, Intent::Input(Input::default()), true);
+            pull(&mut h, other, CrossbowAction::Pull(15), false);
+            for slot in [1, 26, 255] {
+                let expected = h.peers[owner]
+                    .you
+                    .as_ref()
+                    .unwrap()
+                    .inventory
+                    .slot(slot as usize);
+                synchronized(
+                    &mut h,
+                    owner,
+                    Intent::CrossbowDraw {
+                        slot,
+                        expected,
+                        action: CrossbowAction::Begin,
+                    },
+                    false,
+                );
+            }
+            h.peers[owner].saved = false;
+            synchronized(&mut h, owner, Intent::Save, true);
+            h.wait(|h| h.peers[owner].saved).unwrap();
+            let restored = Core::open(
+                h.runtime.core.config.clone(),
+                Catalog::load(std::path::Path::new("assets")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                restored.players[&id].view.inventory,
+                h.runtime.core.players[&id].view.inventory
+            );
+            let other_id = h.peers[other].id;
+            assert_eq!(
+                restored.players[&other_id].view.inventory,
+                h.runtime.core.players[&other_id].view.inventory
+            );
+            assert!(restored.players.values().all(|a| a.crossbow_drag.is_none()));
+            let stored = std::fs::read_to_string(&h.runtime.core.config.save).unwrap();
+            assert!(!stored.contains("crossbow_drag"));
+            reports.push(serde_json::json!({"survival":survival,"primary_tcp":tcp,"other_tcp":true,"partial_release_resets":true,"partial_close_preserves":true,"full_pull_then_actual_bolt_load":true,"stale_or_unbegun_or_ready_or_out_of_range_rejected":true,"movement_clears_drag":true,"active_modal_world_preserves_drag":true,"other_player_unmodified":true,"save_reload":true,"transient_drag_not_saved":true,"post_runtime_core_writes":false}));
+        }
+    }
+    std::fs::write(
+        "validation/weapon-editor-authority.json",
+        serde_json::to_vec_pretty(&reports).unwrap(),
+    )
+    .unwrap();
+}
 
 #[test]
 fn item_processing_authority_local_tcp_races_stale_intents_and_save_reload() {
     let mut reports = Vec::new();
     for survival in [true, false] {
         for tcp in [false, true] {
-            let (mut h, peers) = setup(survival, tcp);
+            let (mut h, peers) = setup(survival, tcp, true);
             let owner = peers[0];
             let id = h.peers[owner].id;
             for (from, to) in [(0, 1), (2, 3), (4, 6), (5, 6), (10, 6)] {

@@ -252,6 +252,10 @@ mod vitals_server;
 mod vitals_ui;
 mod water_view;
 mod water_view_ui;
+mod weapon_editor;
+mod weapon_editor_capture;
+mod weapon_presentation;
+mod weapon_ui;
 mod weather;
 mod weather_blend_ui;
 mod weather_splash;
@@ -325,6 +329,7 @@ struct Session {
     sleep: Option<sleep::View>,
     life: Option<health::View>,
     clothing_open: bool,
+    weapon_edit: Option<weapon_editor::Binding>,
     crafting: crafting_table::Table,
     furnace: furnace::Furnace,
     chest: chest::Chest,
@@ -367,6 +372,7 @@ impl Session {
             sleep: welcome.you.sleep.clone(),
             life: welcome.you.life.clone(),
             clothing_open: false,
+            weapon_edit: None,
             crafting: welcome.you.personal_crafting.clone(),
             furnace: Default::default(),
             chest: Default::default(),
@@ -394,6 +400,7 @@ impl Session {
         self.inventory.item(self.selected)
     }
     fn resume(&mut self) {
+        self.weapon_edit = None;
         self.clothing_open = false;
         self.playing = true;
         self.started = true;
@@ -462,6 +469,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_stats_inventory = false;
     let mut capture_entry_readiness = false;
     let mut item_processing_course = false;
+    let mut weapon_editor_course = false;
+    let mut capture_weapon_editor = false;
     let mut capture_item_processing = false;
     let mut item_processing_dpi = 1f32;
     let mut stats_inventory_dpi = 1.;
@@ -1560,7 +1569,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
-            "--capture-item-processing-dpi" => {
+            "--weapon-editor-course" | "--capture-weapon-editor-ui" => {
+                weapon_editor_course = true;
+                capture_weapon_editor = arg == "--capture-weapon-editor-ui";
+                item_processing_course = true;
+                stats_course = true;
+                movement_course = true;
+                play = true;
+            }
+            "--capture-item-processing-dpi" | "--capture-weapon-editor-dpi" => {
                 item_processing_dpi = args.next().ok_or("Missing item processing DPI")?.parse()?;
             }
             "--death-inventory-course" => {
@@ -1797,6 +1814,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
+                    "  --weapon-editor-course  Fresh private unstrung crossbow scene\n  --capture-weapon-editor-ui [--capture-weapon-editor-dpi 1..2]  G panels, pulling and loading replay"
+                );
+                println!(
                     "  --item-processing-course  Fresh private weapon-loading inventory scene\n  --capture-item-processing-ui [--capture-item-processing-dpi 1..2]  Ordinary drag, save and snapshot replay"
                 );
                 println!(
@@ -1909,12 +1929,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if !item_processing_dpi.is_finite()
         || !(1.0..=2.0).contains(&item_processing_dpi)
-        || (!capture_item_processing && item_processing_dpi != 1.)
+        || (!capture_item_processing && !capture_weapon_editor && item_processing_dpi != 1.)
     {
         return Err("Capture DPI requires --capture-item-processing-ui and a value in 1..2".into());
     }
     if item_processing_course && (stats_inventory_course || capture_stats || sleep_kind.is_some()) {
         return Err("Item processing capture needs a separate private course".into());
+    }
+    if weapon_editor_course && capture_item_processing {
+        return Err("Choose one inventory capture course".into());
     }
     if capture_world_menu
         && (save_directory.as_ref().is_none_or(|path| path.exists())
@@ -2280,7 +2303,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 death_inventory_course::prepare(&mut core)?;
             } else if stats_course {
                 if !core.config.save.exists() {
-                    if item_processing_course {
+                    if weapon_editor_course {
+                        item_processing_course::prepare_editor(&mut core)?;
+                    } else if item_processing_course {
                         item_processing_course::prepare(&mut core)?;
                     } else if stats_inventory_course {
                         stats_inventory_course::prepare(&mut core)?;
@@ -2504,7 +2529,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let mut resolution: bevy::window::WindowResolution = (1180, 720).into();
-    if capture_item_processing {
+    if capture_item_processing || capture_weapon_editor {
         resolution.set_scale_factor_override(Some(item_processing_dpi));
     } else if capture_stats_inventory {
         resolution.set_scale_factor_override(Some(stats_inventory_dpi));
@@ -2516,6 +2541,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resolution.set_scale_factor_override(Some(feeding_dpi));
     }
     App::new()
+        .insert_resource(weapon_editor_capture::Capture::new(capture_weapon_editor))
         .insert_resource(item_processing_capture::Capture::new(
             capture_item_processing,
         ))
@@ -2530,7 +2556,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_entry_readiness,
         ))
         .insert_resource(world_ready::Diagnostics(
-            capture_entry_readiness || capture_entry_menu || capture_item_processing,
+            capture_entry_readiness
+                || capture_entry_menu
+                || capture_item_processing
+                || capture_weapon_editor,
         ))
         .insert_resource(sleep_capture::Capture::new(if capture_sleep {
             sleep_kind
@@ -2564,7 +2593,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_sleep
                 || capture_stats
                 || capture_stats_inventory
-                || capture_item_processing,
+                || capture_item_processing
+                || capture_weapon_editor,
         ))
         .insert_resource(browser)
         .insert_resource(connection)
@@ -2694,7 +2724,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_sleep
                             && !capture_stats
                             && !capture_stats_inventory
-                            && !capture_item_processing,
+                            && !capture_item_processing
+                            && !capture_weapon_editor,
                         focused: !capture_i18n
                             && !capture_chest
                             && !capture_modes
@@ -2705,7 +2736,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_sleep
                             && !capture_stats
                             && !capture_stats_inventory
-                            && !capture_item_processing,
+                            && !capture_item_processing
+                            && !capture_weapon_editor,
                         ..default()
                     }),
                     ..default()
@@ -2933,6 +2965,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .after(bitmap_ui::update),
         )
         .add_systems(PostStartup, first_person::setup)
+        .add_plugins(weapon_ui::WeaponUiPlugin)
+        .add_systems(
+            Update,
+            weapon_editor_capture::drive
+                .after(client::receive)
+                .before(input)
+                .before(weapon_ui::navigation)
+                .before(inventory_ui::input),
+        )
+        .add_systems(
+            Update,
+            weapon_editor_capture::observe
+                .after(weapon_ui::controls)
+                .after(inventory_ui::drag_feedback)
+                .after(bitmap_ui::update)
+                .after(client::send_input),
+        )
         .add_systems(
             Update,
             (
@@ -3155,7 +3204,8 @@ fn input(
     if game.page == Page::Craft
         && (keys.just_pressed(KeyCode::KeyE)
             || keys.just_pressed(KeyCode::Escape)
-            || (game.clothing_open && keys.just_pressed(KeyCode::KeyC)))
+            || ((game.clothing_open || game.weapon_edit.is_some())
+                && keys.just_pressed(KeyCode::KeyC)))
     {
         game.resume();
         client.queue(protocol::Intent::CloseCrafting);
