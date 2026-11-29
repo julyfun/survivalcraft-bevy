@@ -529,6 +529,7 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
     for tcp in [false, true] {
         let (mut h, who, _observer) = setup_with(true, tcp, |c| {
             c.creatures.push(Creature {
+                udder: None,
                 navigation: None,
                 model_state: None,
                 loot: None,

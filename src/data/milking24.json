@@ -1,0 +1,442 @@
+{
+  "Bird": {
+    "udder": null,
+    "herd": null
+  },
+  "Cow": {
+    "udder": {
+      "regeneration": 300.0,
+      "last": -1.0
+    },
+    "herd": {
+      "name": "",
+      "auto_help": false
+    }
+  },
+  "Bull": {
+    "udder": null,
+    "herd": {
+      "name": "",
+      "auto_help": true
+    }
+  },
+  "AICreature": {
+    "udder": null,
+    "herd": null
+  },
+  "Bear": {
+    "udder": null,
+    "herd": null
+  },
+  "Wolf": {
+    "udder": null,
+    "herd": {
+      "name": "",
+      "auto_help": true
+    }
+  },
+  "Player": {
+    "udder": null,
+    "herd": null
+  },
+  "FlightlessBird": {
+    "udder": null,
+    "herd": null
+  },
+  "Horse": {
+    "udder": null,
+    "herd": {
+      "name": "Horse",
+      "auto_help": false
+    }
+  },
+  "Alpaca": {
+    "udder": null,
+    "herd": {
+      "name": "",
+      "auto_help": false
+    }
+  },
+  "Ray": {
+    "udder": null,
+    "herd": null
+  },
+  "Creature": {
+    "udder": null,
+    "herd": null
+  },
+  "Cetacean": {
+    "udder": null,
+    "herd": null
+  },
+  "LandAnimal": {
+    "udder": null,
+    "herd": null
+  },
+  "Shark": {
+    "udder": null,
+    "herd": null
+  },
+  "Fish": {
+    "udder": null,
+    "herd": null
+  },
+  "Horse_White": {
+    "udder": null,
+    "herd": {
+      "name": "Horse",
+      "auto_help": false
+    }
+  },
+  "Bear_Brown": {
+    "udder": null,
+    "herd": null
+  },
+  "Horse_Chestnut": {
+    "udder": null,
+    "herd": {
+      "name": "Horse",
+      "auto_help": false
+    }
+  },
+  "Bass_Freshwater": {
+    "udder": null,
+    "herd": null
+  },
+  "Cow_Black": {
+    "udder": {
+      "regeneration": 720.0,
+      "last": -1.0
+    },
+    "herd": {
+      "name": "BlackCattle",
+      "auto_help": false
+    }
+  },
+  "Horse_Bay_Saddled": {
+    "udder": null,
+    "herd": {
+      "name": "Horse",
+      "auto_help": false
+    }
+  },
+  "Donkey_Saddled": {
+    "udder": null,
+    "herd": null
+  },
+  "Beluga": {
+    "udder": null,
+    "herd": {
+      "name": "Beluga",
+      "auto_help": true
+    }
+  },
+  "Ostrich": {
+    "udder": null,
+    "herd": {
+      "name": "Ostrich",
+      "auto_help": false
+    }
+  },
+  "Horse_Chestnut_Saddled": {
+    "udder": null,
+    "herd": {
+      "name": "Horse",
+      "auto_help": false
+    }
+  },
+  "Horse_Palomino": {
+    "udder": null,
+    "herd": {
+      "name": "Horse",
+      "auto_help": false
+    }
+  },
+  "Leopard": {
+    "udder": null,
+    "herd": null
+  },
+  "Gnu": {
+    "udder": null,
+    "herd": {
+      "name": "Gnu",
+      "auto_help": true
+    }
+  },
+  "Wolf_Gray": {
+    "udder": null,
+    "herd": {
+      "name": "GrayWolf",
+      "auto_help": true
+    }
+  },
+  "Camel_Saddled": {
+    "udder": null,
+    "herd": {
+      "name": "Camel",
+      "auto_help": false
+    }
+  },
+  "Rhino": {
+    "udder": null,
+    "herd": {
+      "name": "",
+      "auto_help": false
+    }
+  },
+  "Reindeer": {
+    "udder": null,
+    "herd": {
+      "name": "Reindeer",
+      "auto_help": false
+    }
+  },
+  "Barracuda": {
+    "udder": null,
+    "herd": null
+  },
+  "Raven": {
+    "udder": null,
+    "herd": null
+  },
+  "Camel": {
+    "udder": null,
+    "herd": {
+      "name": "Camel",
+      "auto_help": false
+    }
+  },
+  "Werewolf": {
+    "udder": null,
+    "herd": null
+  },
+  "Tiger_White": {
+    "udder": null,
+    "herd": null
+  },
+  "Sparrow": {
+    "udder": null,
+    "herd": {
+      "name": "Sparrow",
+      "auto_help": false
+    }
+  },
+  "Alpaca_Shorn": {
+    "udder": null,
+    "herd": {
+      "name": "Alpaca",
+      "auto_help": false
+    }
+  },
+  "Bull_Brown": {
+    "udder": null,
+    "herd": {
+      "name": "BrownCattle",
+      "auto_help": true
+    }
+  },
+  "Orca": {
+    "udder": null,
+    "herd": {
+      "name": "Orca",
+      "auto_help": true
+    }
+  },
+  "Duck": {
+    "udder": null,
+    "herd": {
+      "name": "Duck",
+      "auto_help": false
+    }
+  },
+  "Giraffe": {
+    "udder": null,
+    "herd": {
+      "name": "Giraffe",
+      "auto_help": false
+    }
+  },
+  "Shark_Bull": {
+    "udder": null,
+    "herd": null
+  },
+  "Shark_Tiger": {
+    "udder": null,
+    "herd": null
+  },
+  "Horse_Black": {
+    "udder": null,
+    "herd": {
+      "name": "Horse",
+      "auto_help": false
+    }
+  },
+  "Bear_Black": {
+    "udder": null,
+    "herd": null
+  },
+  "Lion": {
+    "udder": null,
+    "herd": null
+  },
+  "Tiger": {
+    "udder": null,
+    "herd": null
+  },
+  "Horse_Black_Saddled": {
+    "udder": null,
+    "herd": {
+      "name": "Horse",
+      "auto_help": false
+    }
+  },
+  "Donkey": {
+    "udder": null,
+    "herd": null
+  },
+  "Cow_Brown": {
+    "udder": {
+      "regeneration": 900.0,
+      "last": -1.0
+    },
+    "herd": {
+      "name": "BrownCattle",
+      "auto_help": false
+    }
+  },
+  "Bull_Black": {
+    "udder": null,
+    "herd": {
+      "name": "BlackCattle",
+      "auto_help": true
+    }
+  },
+  "Piranha": {
+    "udder": null,
+    "herd": {
+      "name": "Piranha",
+      "auto_help": true
+    }
+  },
+  "Wildboar": {
+    "udder": null,
+    "herd": {
+      "name": "Wildboar",
+      "auto_help": true
+    }
+  },
+  "Horse_Palomino_Saddled": {
+    "udder": null,
+    "herd": {
+      "name": "Horse",
+      "auto_help": false
+    }
+  },
+  "Bear_Polar": {
+    "udder": null,
+    "herd": null
+  },
+  "Horse_White_Saddled": {
+    "udder": null,
+    "herd": {
+      "name": "Horse",
+      "auto_help": false
+    }
+  },
+  "Horse_Bay": {
+    "udder": null,
+    "herd": {
+      "name": "Horse",
+      "auto_help": false
+    }
+  },
+  "Ray_Yellow": {
+    "udder": null,
+    "herd": null
+  },
+  "Moose": {
+    "udder": null,
+    "herd": null
+  },
+  "Ray_Brown": {
+    "udder": null,
+    "herd": null
+  },
+  "Wolf_Coyote": {
+    "udder": null,
+    "herd": {
+      "name": "Coyote",
+      "auto_help": true
+    }
+  },
+  "Bass_Sea": {
+    "udder": null,
+    "herd": null
+  },
+  "Pigeon": {
+    "udder": null,
+    "herd": null
+  },
+  "Hyena": {
+    "udder": null,
+    "herd": {
+      "name": "Hyena",
+      "auto_help": true
+    }
+  },
+  "Seagull": {
+    "udder": null,
+    "herd": null
+  },
+  "Alpaca_White": {
+    "udder": null,
+    "herd": {
+      "name": "Alpaca",
+      "auto_help": false
+    }
+  },
+  "Bull_White": {
+    "udder": null,
+    "herd": {
+      "name": "",
+      "auto_help": true
+    }
+  },
+  "Shark_GreatWhite": {
+    "udder": null,
+    "herd": null
+  },
+  "Bison": {
+    "udder": null,
+    "herd": {
+      "name": "",
+      "auto_help": true
+    }
+  },
+  "Jaguar": {
+    "udder": null,
+    "herd": null
+  },
+  "Zebra": {
+    "udder": null,
+    "herd": {
+      "name": "Zebra",
+      "auto_help": false
+    }
+  },
+  "Cassowary": {
+    "udder": null,
+    "herd": {
+      "name": "Cassowary",
+      "auto_help": true
+    }
+  },
+  "FemalePlayer": {
+    "udder": null,
+    "herd": null
+  },
+  "MalePlayer": {
+    "udder": null,
+    "herd": null
+  }
+}

@@ -26,6 +26,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.spawn = [0.5, 65. + EYE, -5.5];
     for (id, x) in [(900, -3.5), (901, 5.5), (902, 0.5)] {
         core.creatures.push(Creature {
+            udder: None,
             navigation: None,
             model_state: None,
             loot: None,

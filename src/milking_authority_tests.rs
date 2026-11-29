@@ -1,0 +1,308 @@
+use super::*;
+use serde_json::{Value, json};
+fn reference() -> Value {
+    serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!("../tests/fixtures/milking24/reference.json.gz")[..],
+    ))
+    .unwrap()
+}
+fn open(path: PathBuf, survival: bool) -> Core {
+    Core::open(
+        Config {
+            seed: 42,
+            flat: true,
+            survival,
+            save: path,
+            legacy: None,
+            source: None,
+        },
+        Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap()
+}
+fn creature(id: u64, model: &str, position: [f32; 3], size: [f32; 3], health: f32) -> Creature {
+    Creature {
+        udder: None,
+        navigation: None,
+        model_state: None,
+        loot: None,
+        life: None,
+        home: [position[0], position[2]],
+        body: Some(Body {
+            position,
+            profile: crate::body_profile::BodyProfile {
+                size,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        view: CreatureView {
+            id,
+            model: model.into(),
+            position,
+            yaw: 0.,
+            phase: 0.,
+            speed: 0.,
+            health,
+            pose: None,
+        },
+    }
+}
+#[test]
+fn original_bucket_on_use_all_132_normal_creative_body_fluid_occlusion_and_full_buckets() {
+    let r = reference();
+    let dir = tempfile::tempdir().unwrap();
+    let mut count = 0;
+    for row in r["uses"].as_array().unwrap() {
+        let mut c = open(
+            dir.path().join(format!("{count}.json")),
+            row["creative"] != true,
+        );
+        c.creatures.clear();
+        c.elapsed = 100.;
+        c.calendar.game_time = 100.;
+        let (id, _) = c.join("Milker".into(), None).unwrap();
+        let mut a = c.players.remove(&id).unwrap();
+        a.view.position = serde_json::from_value(row["eye"].clone()).unwrap();
+        a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
+        a.view.inventory = if row["creative"] == true {
+            Inventory::creative()
+        } else {
+            Inventory::default()
+        };
+        let item = row["item"].as_u64().unwrap() as u32;
+        assert!(a.view.inventory.add_slot(0, item, 1));
+        a.view.selected = 0;
+        let dir: [f32; 3] = serde_json::from_value(row["direction"].clone()).unwrap();
+        let d = Vec3::from_array(dir);
+        a.view.yaw = (-d.x).atan2(-d.z);
+        a.view.pitch = d.y.asin();
+        let mut cow = creature(
+            900,
+            row["template"].as_str().unwrap(),
+            serde_json::from_value(row["body_position"].clone()).unwrap(),
+            serde_json::from_value(row["body_size"].clone()).unwrap(),
+            if row["context"] == "dead" { 0. } else { 1. },
+        );
+        if row["context"] == "dry"
+            && crate::milking::profile(&cow.view.model)
+                .unwrap()
+                .udder
+                .is_some()
+        {
+            cow.udder = Some(crate::milking::State { last: 100. });
+        }
+        c.creatures.push(cow);
+        if row["context"] == "other-body" {
+            c.creatures.push(creature(
+                901,
+                "Bull_Brown",
+                [0.5, 65., 2.],
+                [1., 1.8, 1.],
+                1.,
+            ));
+        }
+        let cell = IVec3::new(0, 66, 2);
+        let word = if row["context"] == "water" {
+            18
+        } else if row["context"] == "stone" {
+            3
+        } else {
+            0
+        };
+        c.edit(cell, word);
+        a.input = Input {
+            active: true,
+            use_item: true,
+            target: Some(Target {
+                cell: cell.to_array(),
+                value: c.world.value(cell),
+                revision: c.chunk_revisions.get(&key(cell)).copied().unwrap_or(0),
+            }),
+            ..Default::default()
+        };
+        c.interact(&mut a);
+        assert_eq!(
+            a.view.inventory.slot(0).value,
+            row["after"][0].as_u64().unwrap() as u32,
+            "{row}"
+        );
+        assert_eq!(
+            a.view.inventory.slot(0).count,
+            row["after"][1].as_u64().unwrap() as u32,
+            "{row}"
+        );
+        assert_eq!(
+            c.world.value(cell),
+            row["terrain"].as_u64().unwrap() as u32,
+            "{row}"
+        );
+        if !row["last"].is_null() {
+            assert_eq!(
+                c.creatures[0].udder.as_ref().map_or(-1., |s| s.last),
+                row["last"].as_f64().unwrap(),
+                "{row}"
+            );
+        }
+        let milk = c
+            .events
+            .iter()
+            .filter(|(owner, event)| {
+                *owner == id
+                    && matches!(event,ServerMessage::MaterialSound(s) if s.name=="Audio/Milked")
+            })
+            .count();
+        let expected = row["before"][0].as_u64().unwrap() & 1023 == 90
+            && row["after"][0].as_u64().unwrap() & 1023 == 110;
+        assert_eq!(milk, usize::from(expected), "{row}");
+        count += 1;
+    }
+    assert_eq!(count, 132);
+    fs::write("validation/milking-bucket-source-parity.json",serde_json::to_vec_pretty(&json!({"actual_original_OnUse_rows":count,"differences":0,"normal_and_creative":true,"production_interact":true,"runtime_claimed":false})).unwrap()).unwrap();
+}
+#[test]
+fn udder_save_version_nine_legacy_default_optional_electric_memory_and_corruption() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world.json");
+    let mut c = open(path.clone(), true);
+    c.creatures.clear();
+    c.creatures.push(creature(
+        900,
+        "Cow_Brown",
+        [0.5, 65., 0.5],
+        [1., 1.7, 1.],
+        1.,
+    ));
+    c.save().unwrap();
+    let legacy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_ne!(legacy["version"], 9);
+    assert!(open(path.clone(), true).creatures[0].udder.is_none());
+    for electric in [false, true] {
+        c.creatures[0].udder = Some(crate::milking::State { last: 1234.5 });
+        if electric {
+            c.electricity.state.persistent.write([1, 65, 0], -0f32);
+        }
+        c.save().unwrap();
+        let good: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(good["version"], 9);
+        let cfg = c.config.clone();
+        let reloaded = Core::open(cfg.clone(), c.catalog.clone()).unwrap();
+        assert_eq!(reloaded.creatures[0].udder.as_ref().unwrap().last, 1234.5);
+        assert_eq!(reloaded.electricity.state.persistent.active(), electric);
+        for kind in 0..4 {
+            let mut bad = good.clone();
+            match kind {
+                0 => bad["version"] = 8.into(),
+                1 => {
+                    bad["creatures"][0].as_object_mut().unwrap().remove("udder");
+                }
+                2 => bad["creatures"][0]["view"]["model"] = "Horse_Bay".into(),
+                _ => bad["creatures"][0]["udder"]["last"] = Value::Null,
+            }
+            fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(
+                Core::open(cfg.clone(), c.catalog.clone()).is_err(),
+                "{kind}/{electric}"
+            );
+        }
+    }
+    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert!(open(path, true).creatures[0].udder.is_none());
+}
+
+#[test]
+fn udder_world_library_mode_conversion_and_adventure_restart_preserve_cooldown_and_memory() {
+    use crate::{world_browser::Settings, world_library::Library, world_rules::Mode};
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library {
+        root: dir.path().into(),
+    };
+    let (mut c, lease) = library
+        .create(
+            Settings {
+                name: "Milking".into(),
+                seed: "42".into(),
+                mode: 1,
+                original_version: "2.4".into(),
+                ..Default::default()
+            },
+            Catalog::load(std::path::Path::new("assets")).unwrap(),
+            42,
+        )
+        .unwrap();
+    c.creatures.clear();
+    c.creatures.push(creature(
+        900,
+        "Cow_Brown",
+        [0.5, 65., 0.5],
+        [1.3, 1.4, 1.3],
+        1.,
+    ));
+    c.creatures[0].udder = Some(crate::milking::State { last: 1234.5 });
+    c.electricity.state.persistent.write([1, 65, 0], -1.);
+    c.save().unwrap();
+    let path = c.config.save.clone();
+    drop(c);
+    drop(lease);
+    for mode in [Mode::Creative, Mode::Survival, Mode::Adventure] {
+        let catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
+        let draft = library.properties(&path, &catalog).unwrap();
+        let mut rules = draft.rules.clone();
+        rules.mode = mode;
+        library.apply_properties(&draft, rules, &catalog).unwrap();
+        assert!(library.list().unwrap().iter().all(|e| e.error.is_none()));
+        let cfg = crate::world_rules::saved_config(&path).unwrap();
+        let mut c = Core::open(cfg, catalog).unwrap();
+        assert_eq!(c.creatures[0].udder.as_ref().unwrap().last, 1234.5);
+        assert_eq!(c.electricity.state.persistent.get([1, 65, 0]), Some(-1.));
+        if mode == Mode::Adventure {
+            c.ensure_adventure_snapshot().unwrap();
+            c.creatures[0].udder.as_mut().unwrap().last = 2000.;
+            c.save().unwrap();
+            c.restart_adventure().unwrap();
+            assert_eq!(c.creatures[0].udder.as_ref().unwrap().last, 1234.5);
+        }
+    }
+}
+
+#[test]
+fn health_attacked_callback_recruits_matching_bull_for_thirty_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(dir.path().join("world.json"), true);
+    c.creatures.clear();
+    for (id, model, x) in [
+        (900, "Cow_Brown", 20.5),
+        (901, "Bull_Brown", 15.999),
+        (902, "Bull_Black", 1.),
+    ] {
+        c.creatures
+            .push(creature(id, model, [x, 65., 0.], [1.3, 1.4, 1.3], 1.));
+    }
+    let (id, _) = c.join("Attacker".into(), None).unwrap();
+    let a = c.players.get_mut(&id).unwrap();
+    a.body = Some(Body {
+        position: [0., 65., 0.],
+        ..Default::default()
+    });
+    let frame = c.actor_chase_frame(&c.players[&id]).unwrap();
+    c.creature_attacked_by(900, BodyId::Player(id), frame.position, Some(&frame));
+    let chase = c.creatures[1]
+        .navigation
+        .as_ref()
+        .unwrap()
+        .chase
+        .as_ref()
+        .unwrap();
+    assert_eq!(chase.target, Some(BodyId::Player(id)));
+    assert_eq!(chase.range, 20.);
+    assert_eq!(chase.remaining, 30.);
+    assert_eq!(chase.importance, 200.);
+    assert!(!chase.persistent);
+    assert!(
+        c.creatures[2]
+            .navigation
+            .as_ref()
+            .and_then(|n| n.chase.as_ref())
+            .is_none()
+    );
+}

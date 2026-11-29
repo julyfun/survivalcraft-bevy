@@ -41,6 +41,14 @@ impl Core {
         tone: Option<(&'static str, f32, f32)>,
         position: Vec3,
     ) {
+        self.emit_creature_tone_with_listener(tone, position, None);
+    }
+    fn emit_creature_tone_with_listener(
+        &mut self,
+        tone: Option<(&'static str, f32, f32)>,
+        position: Vec3,
+        listener: Option<(crate::protocol::PlayerId, Vec3)>,
+    ) {
         let Some((directory, pitch, minimum)) = tone else {
             return;
         };
@@ -59,19 +67,31 @@ impl Core {
         {
             self.save_requested = true;
             for &id in &self.connected {
-                if let Some(player) = self.players.get(&id) {
+                if let Some(at) = self
+                    .players
+                    .get(&id)
+                    .map(|p| Vec3::from_array(p.view.position))
+                    .or_else(|| listener.filter(|(owner, _)| *owner == id).map(|(_, at)| at))
+                {
                     self.events.push((
                         id,
-                        ServerMessage::MaterialSound(sound.for_listeners_with_delay(
-                            std::iter::once(Vec3::from_array(player.view.position)),
-                            false,
-                        )),
+                        ServerMessage::MaterialSound(
+                            sound.for_listeners_with_delay(std::iter::once(at), false),
+                        ),
                     ));
                 }
             }
         }
     }
     pub(crate) fn creature_voice(&mut self, id: u64, call: VoiceCall) {
+        self.creature_voice_with_listener(id, call, None);
+    }
+    pub(crate) fn creature_voice_with_listener(
+        &mut self,
+        id: u64,
+        call: VoiceCall,
+        listener: Option<(crate::protocol::PlayerId, Vec3)>,
+    ) {
         let Some(a) = self.creatures.iter_mut().find(|a| a.view.id == id) else {
             return;
         };
@@ -87,7 +107,7 @@ impl Core {
             self.calendar.game_time,
         );
         let position = Vec3::from_array(a.view.position);
-        self.emit_creature_tone(tone, position);
+        self.emit_creature_tone_with_listener(tone, position, listener);
     }
     pub(crate) fn creature_attacked_by(
         &mut self,
@@ -96,6 +116,9 @@ impl Core {
         position: Vec3,
         frame: Option<&crate::creature_chase::Body>,
     ) {
+        if let Some(frame) = frame {
+            self.call_herd_help(id, frame, 30., false);
+        }
         let Some(a) = self.creatures.iter_mut().find(|a| a.view.id == id) else {
             return;
         };

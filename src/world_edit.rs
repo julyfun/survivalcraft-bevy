@@ -70,7 +70,7 @@ pub fn recover(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<(), 
         return Err("World changed outside its pending edit transaction".into());
     }
     let after = parse(&transaction.after)?;
-    if !(2..=8).contains(&after.version) {
+    if !(2..=9).contains(&after.version) {
         return Err("Unsupported edited save version".into());
     }
     // Imported terrain snapshot-directory replacement needs a separate storage
@@ -200,7 +200,9 @@ pub fn apply(
         }
     }
     saved.world_rules = Some(rules);
-    saved.version = if saved.electric_memory.is_some() {
+    saved.version = if saved.creatures.iter().any(|a| a.udder.is_some()) {
+        9
+    } else if saved.electric_memory.is_some() {
         8
     } else if saved.players.values().any(|a| {
         a.sleep.is_some()

@@ -92,6 +92,8 @@ pub struct Actor {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Creature {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udder: Option<crate::milking::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation: Option<crate::creature_navigation::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_state: Option<crate::quadruped::State>,
@@ -356,14 +358,16 @@ impl Core {
             core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
         }
         if let Some(saved) = saved {
-            if (saved.version >= 8) != saved.electric_memory.is_some() {
+            if (saved.version == 8 && saved.electric_memory.is_none())
+                || (saved.version < 8 && saved.electric_memory.is_some())
+            {
                 return Err("Saved electric memory/version mismatch".into());
             }
             let imported_memory = saved.electric_memory.is_none();
             if let Some(rows) = saved.electric_memory {
                 core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
             }
-            if !(2..=8).contains(&saved.version)
+            if !(2..=9).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -426,6 +430,9 @@ impl Core {
             core.revision = saved.revision;
             core.players = saved.players;
             core.local_owner = saved.local_owner;
+            if (saved.version == 9) != saved.creatures.iter().any(|a| a.udder.is_some()) {
+                return Err("Saved udder/version mismatch".into());
+            }
             core.creatures = saved.creatures;
             core.body_space = saved.body_space;
             core.fluids = saved.fluids;
@@ -461,7 +468,12 @@ impl Core {
                     a.view.pose = Some(model.view.clone());
                     a.view.phase = 0.;
                 }
-                if a.navigation.as_ref().is_some_and(|s| !s.valid())
+                if a.udder.as_ref().is_some_and(|s| {
+                    !s.last.is_finite()
+                        || crate::milking::profile(&a.view.model)
+                            .and_then(|p| p.udder.as_ref())
+                            .is_none()
+                }) || a.navigation.as_ref().is_some_and(|s| !s.valid())
                     || a.life.as_ref().is_some_and(|s| !s.valid())
                     || !a.view.health.is_finite()
                     || !(0. ..=1.).contains(&a.view.health)
@@ -2042,6 +2054,12 @@ impl Core {
         }
         if !a.input.dig
             && a.input.use_item
+            && held.is_some_and(|v| matches!(v & 1023, 110 | 245 | 251 | 252))
+        {
+            return;
+        }
+        if !a.input.dig
+            && a.input.use_item
             && let Some(item) = held
             && matches!(item & 1023, 90 | 91 | 93)
         {
@@ -2053,6 +2071,12 @@ impl Core {
                 self.world_cast(eye, dir, crate::raycast::Mode::Interaction, reach),
                 nearest,
             );
+            if item & 1023 == 90 && body_gather {
+                if let Some((id, _)) = self.nearest_body_hit(a.view.id, eye, dir, reach) {
+                    self.milk_body(a, id, item);
+                }
+                return;
+            }
             let observed = if item & 1023 == 90 {
                 gather
                     .as_ref()
@@ -2676,7 +2700,9 @@ impl Core {
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: if self.electricity.state.persistent.active() {
+            version: if self.creatures.iter().any(|a| a.udder.is_some()) {
+                9
+            } else if self.electricity.state.persistent.active() {
                 8
             } else if self.players.values().any(|a| {
                 a.sleep.is_some()
@@ -2841,6 +2867,7 @@ impl Core {
                 continue;
             }
             self.creatures.push(Creature {
+                udder: None,
                 navigation: None,
                 model_state: None,
                 loot: None,
@@ -3130,3 +3157,7 @@ fn blocked(eye: Vec3, world: &Terrain) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+#[path = "milking_authority_tests.rs"]
+mod milking_tests;

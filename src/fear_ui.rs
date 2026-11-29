@@ -19,6 +19,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     }
     for (id, x, model) in [(900, 0.5, "Cow"), (901, 12.5, "Horse")] {
         core.creatures.push(Creature {
+            udder: None,
             navigation: None,
             model_state: None,
             loot: None,
