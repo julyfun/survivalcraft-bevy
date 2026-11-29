@@ -193,7 +193,7 @@ fn original_delay_full_queued_networks_direct_chains_and_wire_separation() {
                 assert_eq!(n.voltage.to_bits(), f(&node["output"]).to_bits());
                 assert_eq!(n.connections.len(), u(&node["connections"]) as usize);
                 if let Some(count) = node["history_count"].as_u64() {
-                    assert_eq!(n.timing.as_ref().unwrap().pending(), count as usize);
+                    assert_eq!(n.timing().unwrap().pending(), count as usize);
                 }
             }
             frames += 1;
@@ -264,7 +264,7 @@ fn original_adjustable_delay_world_edit_queue_and_circuit_continuation() {
                 assert_eq!(n.voltage.to_bits(), f(&node["output"]).to_bits());
                 assert_eq!(n.connections.len(), u(&node["connections"]) as usize);
                 if let Some(count) = node["history_count"].as_u64() {
-                    assert_eq!(n.timing.as_ref().unwrap().pending(), count as usize);
+                    assert_eq!(n.timing().unwrap().pending(), count as usize);
                 }
             }
             frames += 1;

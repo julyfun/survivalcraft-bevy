@@ -122,3 +122,50 @@ pub fn prepare_delay(core: &mut Core) -> Result<(), String> {
     }
     core.save()
 }
+
+/// Two declared original circuits: a 14-count pulse counter and a clocked SR latch.
+/// Seeded memory belongs to the fixture before Runtime starts; all play uses input.
+pub fn prepare_stateful(core: &mut Core) -> Result<(), String> {
+    prepare(core)?;
+    for x in -3..=9 {
+        for z in -3..=3 {
+            core.edit(IVec3::new(x, 65, z), 0);
+        }
+    }
+    let wire = 133 | (16 << 14);
+    for (p, v) in [
+        ([0, 65, 0], 184 | (16 << 14)),
+        ([1, 65, 0], 142 | (4 << 14)),
+        ([-1, 65, 0], 142 | (4 << 14)),
+        ([0, 65, -1], wire),
+        ([0, 65, -2], 139 | (4 << 14)),
+        ([0, 65, 1], wire),
+        ([0, 65, 2], 139 | (4 << 14)),
+        ([6, 65, 0], 146 | (16 << 14)),
+        ([5, 65, 0], 141 | (8 << 14)),
+        ([7, 65, 0], 141 | (8 << 14)),
+        ([6, 65, 1], wire),
+        ([6, 65, 2], 141 | (8 << 14)),
+        ([6, 65, -1], wire),
+        ([6, 65, -2], 139 | (4 << 14)),
+    ] {
+        core.edit(IVec3::from_array(p), v);
+    }
+    core.spawn = [3.5, 65. + EYE, 2.5];
+    // Pending terrain edits must run before fixture memory is seeded, matching
+    // source generated-chunk initialization instead of clearing this declared seed.
+    core.electricity.state.drain_notifications();
+    core.electricity
+        .state
+        .persistent
+        .write([0, 65, 0], 14. / 15.);
+    for (i, actor) in core.players.values_mut().enumerate() {
+        actor.view.position = [3.5 + i as f32 * 6., 65. + EYE, 2.5];
+        actor.body = Some(Body::from_eye(Vec3::from_array(actor.view.position)));
+        assert!(actor.view.inventory.add_slot(11, 162, 1));
+        actor.view.inventory.remove_slot(5, crate::creative::COUNT);
+        assert!(actor.view.inventory.add_slot(5, 184, 8));
+        assert!(actor.view.inventory.add_slot(6, 146, 8));
+    }
+    core.save()
+}

@@ -1,0 +1,14 @@
+{
+  "sha256": "542de76500d3d300a41df7923f427f9fe6fb2650e7fc37159ec5c2167331f7fa",
+  "port_queries": 18432,
+  "trace_courses": 240,
+  "trace_frames": 30720.0,
+  "shapes": 48,
+  "vertices": 1152,
+  "rays": 1152,
+  "placements": 300,
+  "rotations": 52,
+  "persistence_queries": 7,
+  "networks": 24,
+  "network_frames": 4320.0
+}

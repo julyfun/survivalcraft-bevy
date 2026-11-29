@@ -3,6 +3,8 @@
 mod delays;
 #[path = "logic_acceptance.rs"]
 mod gates;
+#[path = "stateful_acceptance.rs"]
+mod stateful;
 #[path = "voltage_acceptance.rs"]
 mod voltage;
 use super::*;
@@ -86,7 +88,13 @@ fn aim(h: &Harness, who: usize, p: IVec3, use_item: bool, dig: bool, slot: u8) -
     let eye = Vec3::from_array(h.peers[who].you.as_ref().unwrap().position);
     let height = match observed(h, who, p).map(|t| t.value & 1023) {
         Some(133) => 0.025,
-        Some(id) if crate::logic_gates::supported(id) || crate::delay_gates::supported(id) => 0.025,
+        Some(id)
+            if crate::logic_gates::supported(id)
+                || crate::delay_gates::supported(id)
+                || crate::stateful_electric::supported(id) =>
+        {
+            0.025
+        }
         Some(3) => 0.9999,
         _ => 0.1,
     };

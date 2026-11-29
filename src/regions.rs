@@ -12,6 +12,7 @@ pub struct SourceWorld {
     pub seed: u32,
     pub flat: bool,
     pub position: Option<Vec3>,
+    pub electric_memory: Option<crate::electric_memory::Saved>,
 }
 impl SourceWorld {
     pub fn open(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
@@ -57,11 +58,26 @@ impl SourceWorld {
             .map(Vec3::from_array)
             .filter(|p| p.is_finite())
             .map(|p| p + Vec3::Y * crate::locomotion::EYE);
+        let electric_memory = doc
+            .descendants()
+            .find(|n| n.has_tag_name("Subsystems"))
+            .into_iter()
+            .flat_map(|n| n.children())
+            .find(|n| n.has_tag_name("Values") && n.attribute("Name") == Some("Electricity"))
+            .into_iter()
+            .flat_map(|n| n.children())
+            .find(|n| n.has_tag_name("Value") && n.attribute("Name") == Some("VoltagesByCell"))
+            .map(|n| {
+                crate::electric_memory::Store::import(n.attribute("Value").unwrap_or_default())
+                    .map(|s| s.all())
+            })
+            .transpose()?;
         Ok(Self {
             path,
             seed,
             flat,
             position,
+            electric_memory,
         })
     }
     pub fn chunk(&self, k: IVec2) -> io::Result<Option<Chunk>> {

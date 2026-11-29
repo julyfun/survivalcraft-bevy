@@ -26,6 +26,14 @@ and restart rebuilding follow the original game. Press G on an adjustable gate t
 edit its delay, or use `--delay-gates-course --save-dir <new-private-directory>`.
 [Delay rules and verification](docs/delay-gates.zh-CN.md).
 
+Counters and SR latches now run on the shared authority, including separate count /
+overflow outputs, clocked and asynchronous inputs, normal mounting and rotation,
+and original per-cell memory. Worlds using circuit memory save format 8; older
+worlds keep formats 2..7 and all remain readable. Original import, mode changes,
+chunk reload and restart preserve the memory lifecycle. Use
+`--stateful-electric-course --save-dir <new-private-directory>` for a private scene.
+[Stateful circuit rules and verification](docs/stateful-electric.zh-CN.md).
+
 Client text uses Fluent catalogs with per-message English fallback, stable item IDs,
 and licensed Unicode fonts. Use `--locale zh-CN`, or press L on the Settings page.
 [Internationalization conventions and checks](docs/i18n.zh-CN.md).

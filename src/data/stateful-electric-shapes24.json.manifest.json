@@ -1,0 +1,10 @@
+{
+  "format": "STATEFUL-ELECTRIC-SHAPES24/1",
+  "source_sha256": "542de76500d3d300a41df7923f427f9fe6fb2650e7fc37159ec5c2167331f7fa",
+  "packed_sha256": "a06d78a4e88a26a159835d4552862e8423ae858e040fa64955826fab52883a80",
+  "gzip_sha256": "c144e5c3183b9554dfecac836f0d6784dfcf69445ba561c07861e00dcf81581b",
+  "blocks": 2,
+  "variants": 48,
+  "source_world_vertices": 1152,
+  "simulation_traces_embedded": false
+}

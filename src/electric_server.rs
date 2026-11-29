@@ -82,7 +82,8 @@ impl Core {
             }
             id if matches!(id, 138 | 139 | 141 | 142)
                 || crate::logic_gates::supported(value)
-                || crate::delay_gates::supported(value) =>
+                || crate::delay_gates::supported(value)
+                || crate::stateful_electric::supported(value) =>
             {
                 let face = electricity::mounted_face(value) as usize;
                 if face > 5 || valid(face) {
@@ -130,8 +131,11 @@ impl Core {
         runtime.evaluated += runtime.state.simulated as u64;
         // Normal ChangeCell callbacks executed while the state was detached.
         // Feed them to the next update, matching the terrain notification phase.
-        for p in self.electricity.state.drain_changes() {
-            runtime.state.changed(p)
+        for (p, reset) in self.electricity.state.drain_notifications() {
+            runtime.state.notify(p, reset)
+        }
+        if runtime.state.persistent.take_dirty() {
+            self.save_requested = true;
         }
         self.electricity = runtime;
     }
@@ -170,7 +174,10 @@ impl Core {
                 let cf = CellFace::new(cell.to_array(), ((value >> 14) & 7) as u8);
                 self.electricity.state.press(cf)
             }
-            _ if crate::logic_gates::supported(value) || crate::delay_gates::supported(value) => {
+            _ if crate::logic_gates::supported(value)
+                || crate::delay_gates::supported(value)
+                || crate::stateful_electric::supported(value) =>
+            {
                 self.edit(cell, crate::logic_gates::rotate(value));
                 true
             }
@@ -225,3 +232,7 @@ impl Core {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "electric_memory_tests.rs"]
+mod memory_tests;

@@ -169,6 +169,8 @@ impl Actor {
 #[derive(Serialize, Deserialize)]
 struct Stored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    electric_memory: Option<crate::electric_memory::Saved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     world_settings: Option<crate::world_browser::Settings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     world_rules: Option<crate::world_rules::Rules>,
@@ -345,8 +347,23 @@ impl Core {
             meter_chunks: BTreeSet::new(),
             naked_spawn: false,
         };
+        if let Some(rows) = core
+            .world
+            .source
+            .as_ref()
+            .and_then(|s| s.electric_memory.clone())
+        {
+            core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
+        }
         if let Some(saved) = saved {
-            if !(2..=7).contains(&saved.version)
+            if (saved.version >= 8) != saved.electric_memory.is_some() {
+                return Err("Saved electric memory/version mismatch".into());
+            }
+            let imported_memory = saved.electric_memory.is_none();
+            if let Some(rows) = saved.electric_memory {
+                core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
+            }
+            if !(2..=8).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -592,6 +609,9 @@ impl Core {
                     || v & 0x3c00 != 0
                 {
                     return Err("Invalid saved edit".into());
+                }
+                if imported_memory {
+                    core.electricity.state.persistent.remove(p.to_array());
                 }
                 core.world.edits.entry(key(p)).or_default().insert(p, v);
                 core.chunk_revisions.insert(key(p), core.revision);
@@ -2231,7 +2251,9 @@ impl Core {
             let (placed, merge) = if let Some(value) =
                 crate::logic_gates::placement(item, hit.face, dir.to_array())
                     .or_else(|| {
-                        crate::delay_gates::supported(item).then(|| {
+                        (crate::delay_gates::supported(item)
+                            || crate::stateful_electric::supported(item))
+                        .then(|| {
                             crate::logic_gates::mounted_placement(item, hit.face, dir.to_array())
                         })
                     })
@@ -2440,8 +2462,14 @@ impl Core {
             if self.electricity.detached
                 || crate::electricity::supported(self.world.value(p))
                 || self.electricity.state.observes(p.to_array())
+                || self
+                    .electricity
+                    .state
+                    .persistent
+                    .get(p.to_array())
+                    .is_some()
             {
-                self.electricity.state.changed(p.to_array());
+                self.electricity.state.modified(p.to_array());
             }
             self.fire_changed(p);
             self.campfire_changed(p);
@@ -2638,6 +2666,7 @@ impl Core {
             .collect();
         edits.sort_unstable();
         Stored {
+            electric_memory: self.electricity.state.persistent.save(),
             world_settings: self.world_settings.clone(),
             world_rules: self.world_rules.clone(),
             source: self.config.source.clone(),
@@ -2645,7 +2674,9 @@ impl Core {
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: if self.players.values().any(|a| {
+            version: if self.electricity.state.persistent.active() {
+                8
+            } else if self.players.values().any(|a| {
                 a.sleep.is_some()
                     || a.fatigue.is_some()
                     || a.personal_spawn.is_some()

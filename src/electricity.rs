@@ -68,6 +68,9 @@ pub fn connector(value: u32, mount: u8, face: u8) -> Option<u8> {
     if mount > 5 || face > 5 {
         return None;
     }
+    if crate::stateful_electric::supported(value) {
+        return crate::stateful_electric::connector(value, mount, face);
+    }
     if crate::delay_gates::supported(value) {
         return crate::delay_gates::connector(value, mount, face);
     }
@@ -142,13 +145,17 @@ pub fn supported(value: u32) -> bool {
     matches!(value & 1023, 133 | 138 | 139 | 141 | 142)
         || crate::logic_gates::supported(value)
         || crate::delay_gates::supported(value)
+        || crate::stateful_electric::supported(value)
 }
 pub fn mounted_face(value: u32) -> u8 {
     let data = value >> 14;
     match value & 1023 {
         138 => 4,
         141 => ((data >> 1) & 7) as u8,
-        _ if crate::logic_gates::supported(value) || crate::delay_gates::supported(value) => {
+        _ if crate::logic_gates::supported(value)
+            || crate::delay_gates::supported(value)
+            || crate::stateful_electric::supported(value) =>
+        {
             crate::logic_gates::mounted_face(value)
         }
         _ => (data & 7) as u8,
@@ -221,6 +228,7 @@ pub enum Kind {
     Button,
     Gate(u16),
     Delay(u16),
+    Stateful(u16),
 }
 #[derive(Clone, Debug)]
 pub struct Connection {
@@ -239,8 +247,32 @@ pub struct Node {
     pub pressed_voltage: f32,
     pub pressed: bool,
     pub intensity: u8,
+    rotation: u8,
     pub last_change: i32,
-    pub timing: Option<Box<crate::delay_gates::Timing>>,
+    internal: Option<Box<Internal>>,
+}
+#[derive(Clone, Debug)]
+enum Internal {
+    Delay(crate::delay_gates::Timing),
+    Memory(crate::stateful_electric::Memory),
+}
+impl Node {
+    pub fn output(&self, face: u8) -> f32 {
+        if let Some(Internal::Memory(memory)) = self.internal.as_deref() {
+            let cf = self.cells[0];
+            return memory.output(connector_direction(cf.face, self.rotation(), face));
+        }
+        self.voltage
+    }
+    fn rotation(&self) -> u8 {
+        self.rotation
+    }
+    pub(crate) fn timing(&self) -> Option<&crate::delay_gates::Timing> {
+        match self.internal.as_deref() {
+            Some(Internal::Delay(t)) => Some(t),
+            _ => None,
+        }
+    }
 }
 #[derive(Default)]
 pub struct State {
@@ -249,10 +281,11 @@ pub struct State {
     pub remaining: f32,
     pub simulated: usize,
     pub nodes: BTreeMap<u64, Node>,
+    pub persistent: crate::electric_memory::Store,
     pub by_face: BTreeMap<CellFace, u64>,
     next_id: u64,
     pending: VecDeque<Point>,
-    pending_set: BTreeSet<Point>,
+    pending_set: BTreeMap<Point, bool>,
     queue: BTreeMap<i32, Vec<u64>>,
     queued: BTreeSet<(i32, u64)>,
 }
@@ -264,13 +297,21 @@ impl State {
             .is_some()
     }
     pub fn changed(&mut self, cell: Point) {
-        if self.pending_set.insert(cell) {
+        self.notify(cell, false)
+    }
+    pub fn modified(&mut self, cell: Point) {
+        self.notify(cell, true)
+    }
+    pub fn notify(&mut self, cell: Point, reset: bool) {
+        if self.pending_set.insert(cell, reset).is_none() {
             self.pending.push_back(cell)
         }
     }
-    pub fn drain_changes(&mut self) -> Vec<Point> {
-        self.pending_set.clear();
-        self.pending.drain(..).collect()
+    pub fn drain_notifications(&mut self) -> Vec<(Point, bool)> {
+        self.pending
+            .drain(..)
+            .map(|p| (p, self.pending_set.remove(&p).unwrap()))
+            .collect()
     }
     fn schedule(&mut self, id: u64, step: i32) {
         if step > self.step && self.queued.insert((step, id)) {
@@ -315,6 +356,17 @@ impl State {
             Kind::Switch if value >> 14 & 1 != 0 => f32::from(voltage_level(value)) / 15.,
             _ => 0.,
         };
+        let internal = match kind {
+            Kind::Delay(_) => Some(Internal::Delay(crate::delay_gates::Timing::new(value))),
+            Kind::Stateful(id) => {
+                self.persistent.activate();
+                Some(Internal::Memory(crate::stateful_electric::Memory::new(
+                    id,
+                    self.persistent.get(cells[0].cell),
+                )))
+            }
+            _ => None,
+        };
         let node = Node {
             kind,
             cells: cells.clone(),
@@ -324,9 +376,13 @@ impl State {
             pressed: false,
             intensity: intensity(value),
             last_change: self.step,
-            timing: matches!(kind, Kind::Delay(_))
-                .then(|| Box::new(crate::delay_gates::Timing::new(value))),
+            rotation: (value >> 14 & 3) as u8,
+            internal: internal.map(Box::new),
         };
+        let mut node = node;
+        if let Some(Internal::Memory(memory)) = node.internal.as_deref() {
+            node.voltage = memory.output(Some(0));
+        }
         self.nodes.insert(id, node);
         for cf in cells {
             self.by_face.insert(cf, id);
@@ -369,13 +425,16 @@ impl State {
         if self.pending.is_empty() {
             return;
         }
-        let points = self.drain_changes();
+        let points = self.drain_notifications();
         let mut wires = Vec::new();
         let mut wire_set = BTreeSet::new();
         let mut removed = Vec::new();
         let mut removed_set = BTreeSet::new();
         let mut normals = Vec::new();
-        for &point in &points {
+        for &(point, reset) in &points {
+            if reset {
+                self.persistent.remove(point);
+            }
             for face in 0..6 {
                 if let Some(&id) = self.by_face.get(&CellFace::new(point, face)) {
                     if self.nodes[&id].kind == Kind::Wire {
@@ -476,6 +535,7 @@ impl State {
                 142 => Kind::Button,
                 id if crate::logic_gates::supported(id) => Kind::Gate(id as u16),
                 id if crate::delay_gates::supported(id) => Kind::Delay(id as u16),
+                id if crate::stateful_electric::supported(id) => Kind::Stateful(id as u16),
                 _ => continue,
             };
             self.add(world, kind, vec![CellFace::new(point, face)]);
@@ -511,11 +571,22 @@ impl State {
                 debug_assert!(c.face < 6 && c.other_face < 6);
                 c.port != 1 && c.other_port != 0
             })
-            .filter_map(|c| self.nodes.get(&c.other).map(|n| n.voltage))
+            .filter_map(|c| {
+                self.nodes
+                    .get(&c.other)
+                    .map(|n| (c.face, n.output(c.other_face)))
+            })
             .collect();
+        let directed: Vec<_> = inputs
+            .iter()
+            .filter(|_| matches!(node.kind, Kind::Stateful(_)))
+            .filter_map(|&(face, v)| {
+                connector_direction(node.cells[0].face, node.rotation(), face).map(|d| (d, v))
+            })
+            .collect();
+        let inputs: Vec<_> = inputs.into_iter().map(|(_, v)| v).collect();
         let predecessors = if node
-            .timing
-            .as_ref()
+            .timing()
             .is_some_and(|t| t.requires_predecessors(self.step))
         {
             self.delay_predecessors(id)
@@ -525,6 +596,7 @@ impl State {
         let node = self.nodes.get_mut(&id).unwrap();
         let old = node.voltage;
         let mut again = None;
+        let mut persistent_write = None;
         match node.kind {
             Kind::Wire => {
                 let bits = inputs
@@ -563,13 +635,25 @@ impl State {
             Kind::Battery | Kind::Switch => {}
             Kind::Gate(id) => node.voltage = crate::logic_gates::output(id, &inputs),
             Kind::Delay(_) => {
-                let timing = node.timing.as_mut().unwrap();
+                let Some(Internal::Delay(timing)) = node.internal.as_deref_mut() else {
+                    unreachable!()
+                };
                 let delay = timing.delay(self.step, predecessors);
                 again = timing.advance(self.step, inputs.first().copied().unwrap_or(0.), delay);
                 node.voltage = timing.output;
             }
+            Kind::Stateful(_) => {
+                let Some(Internal::Memory(memory)) = node.internal.as_deref_mut() else {
+                    unreachable!()
+                };
+                persistent_write = memory.advance(&directed);
+                node.voltage = memory.output(Some(0));
+            }
         }
-        let changed = node.voltage != old;
+        let changed = node.voltage != old || persistent_write.is_some();
+        if let Some(voltage) = persistent_write {
+            self.persistent.write(node.cells[0].cell, voltage);
+        }
         if let Some(step) = again {
             self.schedule(id, step)
         }
