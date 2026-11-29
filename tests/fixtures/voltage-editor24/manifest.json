@@ -1,0 +1,11 @@
+{
+  "sha256": "7abc014950b8c9829616abc7347152287a31452d725d3a14cc12b7af278d0205",
+  "items": 384,
+  "world_courses": 18,
+  "world_frames": 540,
+  "levels": 16,
+  "quantization": 208,
+  "editable_ids": 10,
+  "drag_courses": 3,
+  "drag_frames": 11
+}

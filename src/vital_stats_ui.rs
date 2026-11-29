@@ -541,7 +541,11 @@ fn activate(
     mut client: ResMut<crate::client::Client>,
     mut dialog: ResMut<DialogState>,
     mut gesture: ResMut<crate::inventory_ui::Gesture>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
+    if voltage.as_ref().is_some_and(|v| v.blocks()) {
+        return;
+    }
     let Ok(action) = actions.get(event.entity) else {
         return;
     };
@@ -585,6 +589,7 @@ pub fn navigation(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     scroll: Res<AccumulatedMouseScroll>,
     mut viewport: Single<(&ComputedNode, &mut ScrollPosition), With<Scroll>>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
     if game.page != Page::Stats {
         dialog.close();
@@ -594,6 +599,9 @@ pub fn navigation(
         dialog.close();
         game.resume();
         client.queue(Intent::CloseCrafting);
+        return;
+    }
+    if voltage.as_ref().is_some_and(|v| v.blocks()) {
         return;
     }
     if dialog.open() {

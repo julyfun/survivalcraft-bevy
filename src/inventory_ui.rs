@@ -448,6 +448,7 @@ pub fn input(
     mut gesture: ResMut<Gesture>,
     dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
     stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
     ui_scale: Option<Res<UiScale>>,
     cameras: Query<&GlobalTransform, With<crate::Player>>,
     processing_cells: Query<
@@ -468,7 +469,9 @@ pub fn input(
         gesture.split = None;
         gesture.weapon_context = game.weapon_edit;
     }
-    if game.page == Page::Stats && stats_dialog.as_ref().is_some_and(|d| d.open()) {
+    if voltage.as_ref().is_some_and(|v| v.blocks())
+        || (game.page == Page::Stats && stats_dialog.as_ref().is_some_and(|d| d.open()))
+    {
         for event in events.read() {
             if let WindowEvent::CursorMoved(event) = event {
                 gesture.cursor = event.position;
@@ -971,6 +974,7 @@ pub fn drag_feedback(
     mut widgets: DragWidgets,
     mut diagnostics: ResMut<DragDiagnostics>,
     stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
     let View {
         game,
@@ -1001,6 +1005,7 @@ pub fn drag_feedback(
     }
     let press = gesture.pressed.as_ref().filter(|p| {
         p.dragging
+            && !voltage.as_ref().is_some_and(|v| v.blocks())
             && p.source.count > 0
             && matches!(game.page, Page::Craft | Page::Stats)
             && !(game.page == Page::Stats && stats_dialog.as_ref().is_some_and(|d| d.open()))

@@ -24,7 +24,7 @@ ui-content-count = { $blocks } 种方块定义  /  { $recipes } 个内置配方
 ui-controls-help =
     WASD 移动   /   鼠标转向   /   空格跳跃或游泳   /   Shift 切换潜行
     左键挖掘   /   右键放置   /   1-9 / 0 选择   /   E 背包与合成   /   C 衣物   /   F 创造飞行   /   Esc 暂停
-    G 武器面板   /   拖动弩弦上弦
+    G 编辑物品/方块   /   拖动弩弦上弦
 ui-item-count = { $count } 个物品
 ui-chest-title = 箱子
 ui-body-food-title = 身体/食物
@@ -119,3 +119,13 @@ ui-shot-load-powder = 请先装入火药
 ui-shot-blind = 未装弹丸，已空放
 ui-shot-pvp-disabled = 已禁用玩家之间的攻击
 ui-shot-requires-level = 使用{ $item }需要达到{ $level }级
+
+ui-voltage-title = 调整电压
+ui-voltage-value = { $volts }V（{ $state }）
+ui-voltage-low = 低
+ui-voltage-high = 高
+ui-voltage-ok = 确定
+ui-voltage-cancel = 取消
+ui-voltage-changed = 物品或方块已改变，请重新打开编辑界面。
+ui-voltage-reach = 请靠近并直接看向方块。
+ui-voltage-invalid = 无法编辑此电压或物品。

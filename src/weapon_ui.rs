@@ -182,6 +182,7 @@ pub fn navigation(
     mut client: ResMut<Client>,
     dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
     stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
     if game.weapon_edit.is_some()
         && (!client.connected
@@ -199,7 +200,10 @@ pub fn navigation(
             client.queue(Intent::CloseCrafting);
         }
     }
-    if dialog.as_ref().is_some_and(|d| d.open) || stats_dialog.as_ref().is_some_and(|d| d.open()) {
+    if voltage.as_ref().is_some_and(|v| v.blocks())
+        || dialog.as_ref().is_some_and(|d| d.open)
+        || stats_dialog.as_ref().is_some_and(|d| d.open())
+    {
         return;
     }
     if !keys.just_pressed(KeyCode::KeyG)
@@ -244,7 +248,18 @@ pub fn controls(
     target: Single<(&ComputedNode, &UiGlobalTransform), With<ProcessingOnly>>,
     mut commands: Commands,
     assets: Res<AssetServer>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
+    if voltage.as_ref().is_some_and(|v| v.blocks()) {
+        events.clear();
+        state.pull = Pull::default();
+        state.actions.clear();
+        if let Some(sequence) = state.pending.take() {
+            client.forget_tracked(sequence);
+        }
+        state.pending_action = None;
+        return;
+    }
     if state.binding != game.weapon_edit {
         if let Some(seq) = state.pending {
             client.forget_tracked(seq);

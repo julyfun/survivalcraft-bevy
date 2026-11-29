@@ -213,7 +213,11 @@ fn activate(
     game: Res<Session>,
     mut client: ResMut<Client>,
     mut dialog: ResMut<CategoryDialog>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
+    if voltage.as_ref().is_some_and(|v| v.blocks()) {
+        return;
+    }
     if game.page != Page::Craft || !game.creative_inventory() {
         return;
     }
@@ -289,7 +293,11 @@ pub fn input(
     dialog: Res<CategoryDialog>,
     mut list: Single<&mut ScrollPosition, With<CategoryList>>,
     mut client: ResMut<Client>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
+    if voltage.as_ref().is_some_and(|v| v.blocks()) {
+        return;
+    }
     if game.page != Page::Craft || !game.creative_inventory() {
         return;
     }

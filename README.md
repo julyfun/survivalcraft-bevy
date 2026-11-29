@@ -14,6 +14,12 @@ Gates support normal placement, right-click rotation, mining, support loss and
 save/reload. Use `--logic-gates-course` for a fresh private inverter scene and
 gate inventory. [Gate rules and acceptance](docs/logic-gates.zh-CN.md).
 
+Press G to adjust battery, switch and button voltage in owned inventory or nearby
+world blocks. The server checks observed contents, ownership, occlusion and the
+original strict three-metre edit reach; ordinary save/reload preserves the data.
+Use `--voltage-editor-course --save-dir <new-private-directory>` for a private
+playable scene. [Voltage editing rules and acceptance](docs/voltage-editor.zh-CN.md).
+
 Client text uses Fluent catalogs with per-message English fallback, stable item IDs,
 and licensed Unicode fonts. Use `--locale zh-CN`, or press L on the Settings page.
 [Internationalization conventions and checks](docs/i18n.zh-CN.md).

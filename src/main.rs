@@ -263,6 +263,9 @@ mod vitals;
 mod vitals_parity;
 mod vitals_server;
 mod vitals_ui;
+mod voltage_capture;
+mod voltage_editor;
+mod voltage_ui;
 mod water_view;
 mod water_view_ui;
 mod weapon_aim;
@@ -488,6 +491,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut ranged_course = false;
     let mut electricity_course = false;
     let mut logic_course = false;
+    let mut voltage_course = false;
+    let mut capture_voltage = false;
     let mut capture_electricity = false;
     let mut capture_ranged = false;
     let mut weapon_editor_course = false;
@@ -1590,6 +1595,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--voltage-editor-course" | "--capture-voltage-editor" => {
+                voltage_course = true;
+                electricity_course = true;
+                movement_course = true;
+                play = true;
+                capture_voltage = arg == "--capture-voltage-editor";
+            }
             "--logic-gates-course" | "--capture-logic-gates" => {
                 logic_course = true;
                 electricity_course = true;
@@ -1619,7 +1631,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--capture-item-processing-dpi"
             | "--capture-weapon-editor-dpi"
-            | "--capture-ranged-dpi" => {
+            | "--capture-ranged-dpi"
+            | "--capture-voltage-editor-dpi" => {
                 item_processing_dpi = args.next().ok_or("Missing item processing DPI")?.parse()?;
             }
             "--death-inventory-course" => {
@@ -1981,6 +1994,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || (!capture_item_processing
             && !capture_weapon_editor
             && !capture_ranged
+            && !capture_voltage
             && item_processing_dpi != 1.)
     {
         return Err("Capture DPI requires an item-processing, weapon-editor or ranged capture and a value in 1..2".into());
@@ -2262,7 +2276,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if shape_course {
         String::from("shape-course-42")
     } else if electricity_course {
-        String::from(if logic_course {
+        String::from(if voltage_course {
+            "voltage-editor-course-42"
+        } else if logic_course {
             "logic-gates-course-42"
         } else {
             "electricity-course-42"
@@ -2348,7 +2364,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if movement_course {
             if electricity_course {
                 if !core.config.save.exists() {
-                    if logic_course {
+                    if voltage_course {
+                        electric_course::prepare_voltage(&mut core)?;
+                    } else if logic_course {
                         electric_course::prepare_logic(&mut core)?;
                     } else {
                         electric_course::prepare(&mut core)?;
@@ -2616,7 +2634,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let mut resolution: bevy::window::WindowResolution = (1180, 720).into();
-    if capture_item_processing || capture_weapon_editor || capture_ranged {
+    if capture_item_processing || capture_weapon_editor || capture_ranged || capture_voltage {
         resolution.set_scale_factor_override(Some(item_processing_dpi));
     } else if capture_stats_inventory {
         resolution.set_scale_factor_override(Some(stats_inventory_dpi));
@@ -2628,6 +2646,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resolution.set_scale_factor_override(Some(feeding_dpi));
     }
     App::new()
+        .insert_resource(voltage_capture::Capture::new(capture_voltage))
         .insert_resource(electric_capture::Capture::new(
             capture_electricity,
             logic_course,
@@ -2653,7 +2672,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_item_processing
                 || capture_weapon_editor
                 || capture_ranged
-                || capture_electricity,
+                || capture_electricity
+                || capture_voltage,
         ))
         .insert_resource(sleep_capture::Capture::new(if capture_sleep {
             sleep_kind
@@ -2690,7 +2710,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_item_processing
                 || capture_weapon_editor
                 || capture_ranged
-                || capture_electricity,
+                || capture_electricity
+                || capture_voltage,
         ))
         .insert_resource(browser)
         .insert_resource(connection)
@@ -2825,7 +2846,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_item_processing
                             && !capture_weapon_editor
                             && !capture_ranged
-                            && !capture_electricity,
+                            && !capture_electricity
+                            && !capture_voltage,
                         focused: !capture_i18n
                             && !capture_chest
                             && !capture_modes
@@ -2839,7 +2861,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_item_processing
                             && !capture_weapon_editor
                             && !capture_ranged
-                            && !capture_electricity,
+                            && !capture_electricity
+                            && !capture_voltage,
                         ..default()
                     }),
                     ..default()
@@ -3089,6 +3112,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .after(ui_layout::update)
                 .after(player::move_player),
         )
+        .add_systems(
+            Update,
+            voltage_capture::drive
+                .after(client::receive)
+                .before(voltage_ui::navigation)
+                .before(player::move_player),
+        )
+        .add_systems(
+            Update,
+            voltage_capture::observe
+                .after(client::send_input)
+                .after(voltage_ui::controls)
+                .after(bitmap_ui::update)
+                .after(lamp_view::update),
+        )
+        .add_plugins(voltage_ui::VoltageUiPlugin)
         .add_plugins(weapon_ui::WeaponUiPlugin)
         .add_systems(
             Update,
@@ -3299,6 +3338,10 @@ fn setup(mut commands: Commands, mut view: ResMut<InitialView>) {
         Transform::default(),
     ));
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "desktop navigation and independent modal contexts"
+)]
 fn input(
     keys: Res<ButtonInput<KeyCode>>,
     mut client: ResMut<client::Client>,
@@ -3307,7 +3350,11 @@ fn input(
     mut dialog: ResMut<creative_ui::CategoryDialog>,
     mut locale: ResMut<i18n::I18n>,
     capture: Res<CaptureWindow>,
+    voltage: Res<voltage_ui::State>,
 ) {
+    if voltage.blocks() {
+        return;
+    }
     if game.page == Page::Stats {
         return;
     }
@@ -3376,11 +3423,12 @@ fn input(
     }
 }
 fn cursor(
+    voltage: Res<voltage_ui::State>,
     mut game: ResMut<Session>,
     mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
     capture: Res<CaptureWindow>,
 ) {
-    let playing = game.playing && !capture.0;
+    let playing = game.playing && !capture.0 && !voltage.open();
     let lock = if playing {
         CursorGrabMode::Locked
     } else {

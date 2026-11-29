@@ -123,7 +123,6 @@ pub fn voltage_level(value: u32) -> u8 {
 pub fn set_data(value: u32, data: u32) -> u32 {
     (value & 16383) | (data << 14)
 }
-#[cfg(test)]
 pub fn set_voltage(value: u32, level: u32) -> u32 {
     let shift = match value & 1023 {
         138 => 0,

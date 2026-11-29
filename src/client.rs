@@ -639,7 +639,8 @@ pub fn receive(
                     sound(&mut commands, &assets, "imported/Audio/UI/ItemMoved.wav");
                 }
                 if !accepted {
-                    game.notice = format!("Server rejected action: {reason}");
+                    game.notice = crate::voltage_ui::rejection(&reason, &locale)
+                        .unwrap_or_else(|| format!("Server rejected action: {reason}"));
                 }
             }
             ServerMessage::OpenChest(p) => {

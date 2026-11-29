@@ -1000,6 +1000,9 @@ impl Core {
         if let Intent::HotbarSize { slots } = intent {
             return self.set_hotbar_visible(id, slots);
         }
+        if let Intent::EditVoltage { target, level } = intent {
+            return self.edit_voltage(id, target, level);
+        }
         if let Intent::ContainerMove {
             bench,
             from,
@@ -1220,6 +1223,7 @@ impl Core {
                 self.save_requested = true;
             }
             Intent::ContainerMove { .. } => unreachable!(),
+            Intent::EditVoltage { .. } => unreachable!(),
             Intent::CloseCrafting => {
                 a.crossbow_drag = None;
                 a.open_bench = None;
@@ -1235,6 +1239,73 @@ impl Core {
         }
         if cancel_input {
             self.cancel_weapon(id);
+        }
+        Ok(())
+    }
+    fn edit_voltage(
+        &mut self,
+        id: PlayerId,
+        target: VoltageTarget,
+        level: u8,
+    ) -> Result<(), String> {
+        if level > 15 {
+            return Err("voltage:invalid".into());
+        }
+        match target {
+            VoltageTarget::Item { slot, expected } => {
+                let actor = self.players.get_mut(&id).ok_or("Unknown player")?;
+                let index = usize::from(slot);
+                let inventory = &mut actor.view.inventory;
+                if index >= crate::inventory::SLOTS
+                    || inventory.slot(index) != expected
+                    || expected.count == 0
+                {
+                    return Err("voltage:changed".into());
+                }
+                let next = crate::voltage_editor::edited_slot(expected, level, inventory.creative)
+                    .ok_or("voltage:invalid")?;
+                if next != expected {
+                    inventory.remove_slot(index, expected.count);
+                    assert!(inventory.add_slot(index, next.value, 1));
+                    self.save_requested = true;
+                }
+            }
+            VoltageTarget::Block(target) => {
+                let actor = self.players.get(&id).ok_or("Unknown player")?;
+                let eye = Vec3::from_array(actor.view.position);
+                let direction = Quat::from_euler(
+                    bevy::math::EulerRot::YXZ,
+                    actor.view.yaw,
+                    actor.view.pitch,
+                    0.,
+                ) * Vec3::NEG_Z;
+                let hit = self.world_cast(eye, direction, crate::raycast::Mode::Digging, 15.);
+                let (hit, body) =
+                    crate::raycast::select(hit, self.nearest_body(id, eye, direction, 15.));
+                let hit = hit
+                    .filter(|hit| hit.distance < 3.)
+                    .filter(|_| !body)
+                    .ok_or("voltage:reach")?;
+                if hit.cell.to_array() != target.cell
+                    || self.world.value(hit.cell) != target.value
+                    || self
+                        .chunk_revisions
+                        .get(&key(hit.cell))
+                        .copied()
+                        .unwrap_or(0)
+                        != target.revision
+                {
+                    return Err("voltage:changed".into());
+                }
+                if !crate::voltage_editor::supported(target.value) {
+                    return Err("voltage:invalid".into());
+                }
+                let next = crate::electricity::set_voltage(target.value, u32::from(level));
+                if next != target.value {
+                    self.edit(hit.cell, next);
+                    self.save_requested = true;
+                }
+            }
         }
         Ok(())
     }

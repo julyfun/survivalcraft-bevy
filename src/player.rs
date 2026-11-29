@@ -23,6 +23,10 @@ type Controls<'w> = (
     Res<'w, AccumulatedMouseScroll>,
     Res<'w, ButtonInput<MouseButton>>,
 );
+#[expect(
+    clippy::too_many_arguments,
+    reason = "desktop controls, replicated world and independent modal contexts"
+)]
 pub fn move_player(
     controls: Controls,
     mut game: ResMut<Session>,
@@ -31,13 +35,15 @@ pub fn move_player(
     mut camera: Single<(&mut Transform, &mut Player)>,
     dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
     stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
     let (keys, motion, scroll, mouse) = controls;
     let (pos, p) = &mut *camera;
     game.selected = game
         .selected
         .min(game.inventory.visible.saturating_sub(1) as usize);
-    let stats_modal = stats_dialog.as_ref().is_some_and(|d| d.open());
+    let stats_modal = stats_dialog.as_ref().is_some_and(|d| d.open())
+        || voltage.as_ref().is_some_and(|v| v.blocks());
     let sleep_blocked = game.sleep.as_ref().is_some_and(|s| s.blocked());
     let wake_input =
         keys.get_just_pressed().next().is_some() || mouse.get_just_pressed().next().is_some();

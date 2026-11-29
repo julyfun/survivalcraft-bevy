@@ -24,7 +24,7 @@ ui-content-count = { $blocks } block definitions  /  { $recipes } packaged recip
 ui-controls-help =
     WASD move   /   Mouse look   /   Space jump or swim   /   Shift toggle crouch
     Left click dig   /   Right click build   /   1-9 / 0 select   /   E inventory / craft   /   C body / clothing   /   F creative flight   /   Esc pause
-    G weapon panel   /   Drag the crossbow string to cock
+    G edit item/block   /   Drag the crossbow string to cock
 ui-item-count = { $count ->
     [one] { $count } item
    *[other] { $count } items
@@ -126,3 +126,13 @@ ui-shot-load-powder = Load gunpowder first
 ui-shot-blind = No bullet, blind shot fired
 ui-shot-pvp-disabled = Player-on-player attacks are disabled
 ui-shot-requires-level = Must be level { $level } to use { $item }
+
+ui-voltage-title = Adjust Voltage
+ui-voltage-value = { $volts }V ({ $state })
+ui-voltage-low = Low
+ui-voltage-high = High
+ui-voltage-ok = OK
+ui-voltage-cancel = Cancel
+ui-voltage-changed = The item or block changed. Open the editor again.
+ui-voltage-reach = Move closer and look directly at the block.
+ui-voltage-invalid = This voltage or item cannot be edited.

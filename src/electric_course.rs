@@ -92,3 +92,15 @@ pub fn prepare_logic(core: &mut Core) -> Result<(), String> {
     }
     core.save()
 }
+
+/// Declared pre-Runtime scene inside the original editor's strict three-metre reach.
+pub fn prepare_voltage(core: &mut Core) -> Result<(), String> {
+    prepare(core)?;
+    core.spawn[2] = 2.5;
+    for actor in core.players.values_mut() {
+        actor.view.position[2] = 2.5;
+        actor.view.pitch = ((0.1 - EYE) / 2.).atan();
+        actor.body = Some(Body::from_eye(Vec3::from_array(actor.view.position)));
+    }
+    core.save()
+}

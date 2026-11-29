@@ -65,6 +65,7 @@ pub fn clear(world: &mut World) {
     reset::<crate::liquid_fog_ui::Presentation>(world);
     reset::<crate::inventory_ui::Gesture>(world);
     reset::<crate::creative_ui::CategoryDialog>(world);
+    reset::<crate::voltage_ui::State>(world);
     world
         .resource_mut::<crate::lightning_view::Presentation>()
         .reset();

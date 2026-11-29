@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 36;
+pub const VERSION: u32 = 37;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -40,6 +40,10 @@ pub struct Input {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Intent {
+    EditVoltage {
+        target: VoltageTarget,
+        level: u8,
+    },
     CrossbowDraw {
         slot: u8,
         expected: crate::inventory::Slot,
@@ -108,6 +112,16 @@ pub enum Intent {
     Choke,
     WakeUp,
     Respawn,
+}
+/// Logical owned slot or observed world cell; no pixel or client-written block data.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum VoltageTarget {
+    Item {
+        slot: u8,
+        expected: crate::inventory::Slot,
+    },
+    Block(Target),
 }
 /// Logical inventory identity; no UI cell addresses, pixels or client-chosen spawn position.
 #[derive(Debug, Clone, Serialize, Deserialize)]

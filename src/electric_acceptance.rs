@@ -1,6 +1,8 @@
 //! Real local/TCP production intents after a declared initial scene.
 #[path = "logic_acceptance.rs"]
 mod gates;
+#[path = "voltage_acceptance.rs"]
+mod voltage;
 use super::*;
 fn setup(survival: bool, tcp: bool) -> (Harness, usize, usize) {
     setup_with(survival, tcp, |_| {})

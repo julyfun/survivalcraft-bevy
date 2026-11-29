@@ -195,7 +195,11 @@ fn activate(
     mut game: ResMut<Session>,
     client: Res<crate::client::Client>,
     mut browser: ResMut<crate::world_menu::Browser>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
+    if voltage.as_ref().is_some_and(|v| v.blocks()) {
+        return;
+    }
     if game.playing {
         return;
     }

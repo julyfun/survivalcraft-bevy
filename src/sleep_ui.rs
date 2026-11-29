@@ -53,7 +53,11 @@ fn activate(
     buttons: Query<(), With<SleepButton>>,
     game: Res<Session>,
     mut client: ResMut<crate::client::Client>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
+    if voltage.as_ref().is_some_and(|v| v.blocks()) {
+        return;
+    }
     if buttons.contains(event.entity)
         && game.page == Page::Craft
         && game.clothing_open

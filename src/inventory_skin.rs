@@ -178,6 +178,9 @@ pub fn raster(shape: &Shape) -> (Image, Vec2, Vec2) {
 #[derive(Component)]
 #[require(ImageNode, Node)]
 pub struct Skin(pub &'static str);
+/// Optional logical dimensions for a reusable imported background.
+#[derive(Component)]
+pub struct SkinSize(pub Vec2);
 #[derive(Resource)]
 pub struct Images(BTreeMap<String, (Handle<Image>, Vec2, Vec2)>);
 pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
@@ -191,17 +194,32 @@ pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
             .collect(),
     ));
 }
-pub fn update(
-    images: Res<Images>,
-    mut nodes: Query<(&Skin, &mut ImageNode, &mut Node), Changed<Skin>>,
-) {
-    for (skin, mut image, mut node) in &mut nodes {
+type SkinNodes<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Skin,
+        &'static mut ImageNode,
+        &'static mut Node,
+        Option<&'static SkinSize>,
+    ),
+    Or<(Changed<Skin>, Changed<SkinSize>)>,
+>;
+pub fn update(images: Res<Images>, mut nodes: SkinNodes) {
+    for (skin, mut image, mut node, desired) in &mut nodes {
         let (handle, origin, size) = &images.0[skin.0];
         image.image = handle.clone();
+        if desired.is_some() {
+            image.image_mode = bevy::ui::widget::NodeImageMode::Stretch;
+        }
+        let base = shapes().iter().find(|s| s.name == skin.0).unwrap();
+        let scale = desired.map_or(Vec2::ONE, |d| {
+            d.0 / Vec2::new(base.size[0] as f32, base.size[1] as f32)
+        });
         node.position_type = PositionType::Absolute;
-        node.left = Val::Px(origin.x);
-        node.top = Val::Px(origin.y);
-        node.width = Val::Px(size.x);
-        node.height = Val::Px(size.y);
+        node.left = Val::Px(origin.x * scale.x);
+        node.top = Val::Px(origin.y * scale.y);
+        node.width = Val::Px(size.x * scale.x);
+        node.height = Val::Px(size.y * scale.y);
     }
 }

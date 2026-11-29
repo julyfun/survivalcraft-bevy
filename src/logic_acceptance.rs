@@ -267,7 +267,7 @@ fn logic_gate_authority_all_six_truth_rotation_dig_place_support_local_tcp_modes
     )
     .unwrap();
 }
-fn reopen(h: Harness, who: usize, other: usize, tcp: bool) -> (Harness, usize, usize) {
+pub(super) fn reopen(h: Harness, who: usize, other: usize, tcp: bool) -> (Harness, usize, usize) {
     let config = h.runtime.core.config.clone();
     let tokens = [h.peers[who].token.clone(), h.peers[other].token.clone()];
     let Harness {
