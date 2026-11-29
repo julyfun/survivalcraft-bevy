@@ -18,6 +18,10 @@
       "required": true,
       "variables_must_match": true
     },
+    "vitals": {
+      "required": true,
+      "variables_must_match": true
+    },
     "items": {
       "required": false,
       "fallback": "en-US",

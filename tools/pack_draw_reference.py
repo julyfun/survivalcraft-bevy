@@ -8,6 +8,7 @@ from pathlib import Path
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('directory', type=Path)
+p.add_argument('--expected-draws', type=int, default=1596)
 p.add_argument('--output', type=Path, default=Path('src/data/draw-models24.bin.gz'))
 p.add_argument('--manifest', type=Path, default=Path('tests/fixtures/draw24/manifest.json'))
 p.add_argument('--reference-output', type=Path, default=Path('tests/fixtures/draw24/reference.json.gz'))
@@ -17,7 +18,7 @@ data = json.loads(raw)
 initialization_raw=(args.directory/'initialization.json').read_bytes()
 initialization=json.loads(initialization_raw)
 assert initialization['initialized']==258 and not initialization['failed']
-assert data['format'] == 'DB24/2' and len(data['draws']) == 1596
+assert data['format'] == 'DB24/2' and len(data['draws']) == args.expected_draws
 modes = ['ui', 'first', 'third', 'world', 'world_turned', 'projected']
 geometries, lookup, records = [], {}, []
 vertex_count = index_count = 0

@@ -82,6 +82,13 @@ switches; 116 captures, 60 source inventory frames, 196 tests and strict Clippy 
 The input replays wait for real authority/save/snapshot boundaries before comparing
 inventory. [Reproduction, negative controls and remaining scope](validation/entry-readiness-2026-11-29.md).
 
+Ordinary inventory drags now load bows, already-cocked crossbows and muskets through
+the shared authority, before merge/swap handling. All 175 additional legal weapon
+draw states use captured original models, with stable localization identities.
+Original behavior probes, four local/TCP race cases, four native language/DPI
+replays and 203 tests cover this phase. Weapon editors, cocking, aiming and firing
+remain open. [Evidence and transaction adaptation](validation/item-processing-2026-11-29.md).
+
 Current protocol is **34**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).

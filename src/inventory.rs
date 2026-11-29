@@ -299,11 +299,23 @@ impl Inventory {
         self.remove_slot(from, n);
         self.add_slot(to, source.value, n)
     }
-    /// HandleDragDrop, with no machine/clothing/item-processing behavior registered yet.
+    /// HandleDragDrop: target processing precedes merge, swap and catalog discard.
     pub fn drag(&mut self, from: usize, to: usize, single: bool) -> bool {
         let source = self.slot(from);
         let target = self.slot(to);
         let count = source.count.min(if single { 1 } else { u32::MAX });
+        if let Some(value) = crate::item_processing::replacement(target, source.value) {
+            // An original AddSlotItems exception must not partially consume an
+            // RPC. Writable normal weapon slots contain exactly one item.
+            if !self.accepts_processing(to, value) {
+                return false;
+            }
+            if self.remove_slot(from, count.min(1)) == 1 {
+                self.remove_slot(to, 1);
+                self.add_slot(to, value, 1);
+            }
+            return true;
+        }
         // Original creative catalog slots process (discard) incoming items before merge/swap.
         if self.creative && to >= SLOTS {
             self.remove_slot(from, count.min(crate::creative::COUNT));
@@ -325,6 +337,9 @@ impl Inventory {
             return true;
         }
         false
+    }
+    pub fn accepts_processing(&self, index: usize, replacement: u32) -> bool {
+        self.creative || (self.slot(index).count == 1 && self.capacity(index, replacement) >= 1)
     }
     pub fn equip(&mut self, slot: usize, value: u32) -> bool {
         if slot >= HOT_SLOTS {

@@ -1,0 +1,35 @@
+//! Fresh private initial state. Runtime loading is performed only through the
+//! ordinary inventory intents and the authoritative ServerApp.
+use crate::{authority::Core, inventory::Inventory};
+pub fn prepare(core: &mut Core) -> Result<(), String> {
+    crate::sleep_course::prepare(core, crate::sleep_course::Kind::Manual)?;
+    core.furnaces.clear();
+    core.chests.clear();
+    core.edit(bevy::math::IVec3::new(3, 65, 0), 0);
+    core.edit(bevy::math::IVec3::new(4, 65, 0), 0);
+    for actor in core.players.values_mut() {
+        let mut bag = if core.config.survival {
+            Inventory::default()
+        } else {
+            Inventory::creative()
+        };
+        bag.visible = 7;
+        for (i, value, count) in [
+            (0, 192, 5),
+            (1, crate::item_damage::set(191, 37), 1),
+            (2, 192 | (5 << 14), 5),
+            (3, crate::item_damage::set(200 | (15 << 14), 19), 1),
+            (4, 109, 5),
+            (5, 205, 5),
+            (6, crate::item_damage::set(212 | (4 << 14), 23), 1),
+            (10, 214 | (1 << 14), 5),
+        ] {
+            assert!(bag.add_slot(i, value, count));
+        }
+        actor.view.inventory = bag;
+        actor.view.selected = 1;
+        actor.view.health = 1.;
+        actor.fatigue = Some(crate::sleep::Fatigue::new(1.));
+    }
+    core.save()
+}

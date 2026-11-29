@@ -93,6 +93,31 @@ pub fn request(view: RequestView, icons: Res<Icons>, mut renderer: ResMut<Render
         .map(|&v| (v & !1023) | 90)
         .collect();
     values.extend(returns);
+    // Inventory processing can change the weapon value in one authoritative
+    // reply. Prepare the visible ammo/weapon combinations alongside their icons.
+    let weapons: Vec<_> = values
+        .iter()
+        .copied()
+        .filter(|v| matches!(v & 1023, 191 | 200 | 212))
+        .collect();
+    let ammo: Vec<_> = values
+        .iter()
+        .copied()
+        .filter(|v| matches!(v & 1023, 109 | 192 | 205 | 214))
+        .collect();
+    for weapon in weapons {
+        for &incoming in &ammo {
+            if let Some(value) = crate::item_processing::replacement(
+                crate::inventory::Slot {
+                    value: weapon,
+                    count: 1,
+                },
+                incoming,
+            ) {
+                values.insert(value);
+            }
+        }
+    }
     for v in values {
         if let Some(model) = draw_models::model(v) {
             if !icons.items.contains_key(&model.value) && renderer.queued.insert(model.value) {

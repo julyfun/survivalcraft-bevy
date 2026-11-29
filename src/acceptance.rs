@@ -5,6 +5,9 @@ mod death_inventory_scenarios;
 #[path = "feeding_acceptance.rs"]
 mod feeding_scenarios;
 #[cfg(test)]
+#[path = "item_processing_acceptance.rs"]
+mod item_processing_scenarios;
+#[cfg(test)]
 #[path = "vital_stats_acceptance.rs"]
 mod vital_stats_scenarios;
 use crate::{

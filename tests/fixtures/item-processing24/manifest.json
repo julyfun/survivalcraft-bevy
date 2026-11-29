@@ -1,0 +1,10 @@
+{
+  "format": "ITEM-PROCESSING24/1",
+  "sha256": "a9f00e6b47a73145139372aa07f86d6cb2c4581a1e9024160bddf77548020d06",
+  "probes": 2166,
+  "calls": 8664,
+  "cases": 34,
+  "frames": 98.0,
+  "edges": 4,
+  "course_frames": 12
+}

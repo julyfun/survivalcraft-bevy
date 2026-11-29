@@ -125,6 +125,9 @@ mod inventory_ui;
 mod item_damage;
 mod item_icons;
 mod item_models;
+mod item_processing;
+mod item_processing_capture;
+mod item_processing_course;
 mod kill_particles;
 mod kill_view;
 mod ladder_parity;
@@ -458,6 +461,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut stats_inventory_course = false;
     let mut capture_stats_inventory = false;
     let mut capture_entry_readiness = false;
+    let mut item_processing_course = false;
+    let mut capture_item_processing = false;
+    let mut item_processing_dpi = 1f32;
     let mut stats_inventory_dpi = 1.;
     let mut capture_feeding = false;
     let mut capture_world_menu = false;
@@ -1547,6 +1553,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--item-processing-course" | "--capture-item-processing-ui" => {
+                item_processing_course = true;
+                capture_item_processing = arg == "--capture-item-processing-ui";
+                stats_course = true;
+                movement_course = true;
+                play = true;
+            }
+            "--capture-item-processing-dpi" => {
+                item_processing_dpi = args.next().ok_or("Missing item processing DPI")?.parse()?;
+            }
             "--death-inventory-course" => {
                 death_inventory_course = true;
                 movement_course = true;
@@ -1781,6 +1797,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
+                    "  --item-processing-course  Fresh private weapon-loading inventory scene\n  --capture-item-processing-ui [--capture-item-processing-dpi 1..2]  Ordinary drag, save and snapshot replay"
+                );
+                println!(
                     "  --capture-entry-readiness [--capture-stats-inventory-dpi 1..2]  Private first-view GPU and inventory replay\n  --capture-entry-world-menu  Private create/load/switch render-readiness replay"
                 );
                 println!(
@@ -1887,6 +1906,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || connect_address.is_some())
     {
         return Err("Acceptance course requires a fresh private --save-dir".into());
+    }
+    if !item_processing_dpi.is_finite()
+        || !(1.0..=2.0).contains(&item_processing_dpi)
+        || (!capture_item_processing && item_processing_dpi != 1.)
+    {
+        return Err("Capture DPI requires --capture-item-processing-ui and a value in 1..2".into());
+    }
+    if item_processing_course && (stats_inventory_course || capture_stats || sleep_kind.is_some()) {
+        return Err("Item processing capture needs a separate private course".into());
     }
     if capture_world_menu
         && (save_directory.as_ref().is_none_or(|path| path.exists())
@@ -2252,7 +2280,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 death_inventory_course::prepare(&mut core)?;
             } else if stats_course {
                 if !core.config.save.exists() {
-                    if stats_inventory_course {
+                    if item_processing_course {
+                        item_processing_course::prepare(&mut core)?;
+                    } else if stats_inventory_course {
                         stats_inventory_course::prepare(&mut core)?;
                     } else {
                         sleep_course::prepare(&mut core, sleep_course::Kind::Manual)?;
@@ -2474,7 +2504,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let mut resolution: bevy::window::WindowResolution = (1180, 720).into();
-    if capture_stats_inventory {
+    if capture_item_processing {
+        resolution.set_scale_factor_override(Some(item_processing_dpi));
+    } else if capture_stats_inventory {
         resolution.set_scale_factor_override(Some(stats_inventory_dpi));
     } else if capture_hotbar {
         resolution.set_scale_factor_override(Some(hotbar_dpi));
@@ -2484,6 +2516,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resolution.set_scale_factor_override(Some(feeding_dpi));
     }
     App::new()
+        .insert_resource(item_processing_capture::Capture::new(
+            capture_item_processing,
+        ))
         .insert_resource(world_menu_capture::Capture::new(
             capture_world_menu,
             capture_world_properties,
@@ -2495,7 +2530,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_entry_readiness,
         ))
         .insert_resource(world_ready::Diagnostics(
-            capture_entry_readiness || capture_entry_menu,
+            capture_entry_readiness || capture_entry_menu || capture_item_processing,
         ))
         .insert_resource(sleep_capture::Capture::new(if capture_sleep {
             sleep_kind
@@ -2528,7 +2563,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_world_menu
                 || capture_sleep
                 || capture_stats
-                || capture_stats_inventory,
+                || capture_stats_inventory
+                || capture_item_processing,
         ))
         .insert_resource(browser)
         .insert_resource(connection)
@@ -2657,7 +2693,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_world_menu
                             && !capture_sleep
                             && !capture_stats
-                            && !capture_stats_inventory,
+                            && !capture_stats_inventory
+                            && !capture_item_processing,
                         focused: !capture_i18n
                             && !capture_chest
                             && !capture_modes
@@ -2667,7 +2704,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_world_menu
                             && !capture_sleep
                             && !capture_stats
-                            && !capture_stats_inventory,
+                            && !capture_stats_inventory
+                            && !capture_item_processing,
                         ..default()
                     }),
                     ..default()
@@ -2872,6 +2910,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .after(client::receive)
                 .before(vital_stats_ui::navigation)
                 .before(inventory_ui::input),
+        )
+        .add_systems(
+            Update,
+            item_processing_capture::drive
+                .after(client::receive)
+                .before(input)
+                .before(inventory_ui::input),
+        )
+        .add_systems(
+            Update,
+            item_processing_capture::observe
+                .after(inventory_ui::drag_feedback)
+                .after(bitmap_ui::update)
+                .after(client::send_input),
         )
         .add_systems(
             Update,

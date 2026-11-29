@@ -234,6 +234,9 @@ pub trait Container {
     fn capacity(&self, index: usize, value: u32) -> u32;
     fn add(&mut self, index: usize, value: u32, count: u32, cat: &Catalog, level: f32) -> bool;
     fn remove(&mut self, index: usize, count: u32, cat: &Catalog, level: f32) -> u32;
+    fn accepts_processing(&self, index: usize, replacement: u32) -> bool {
+        self.slot(index).count == 1 && self.capacity(index, replacement) >= 1
+    }
 }
 impl Container for Table {
     fn index(&self, address: usize) -> Option<usize> {
@@ -304,6 +307,25 @@ impl Stores<'_> {
         }
         let (s, t) = (self.slot(from), self.slot(to));
         let count = s.count.min(if single { 1 } else { u32::MAX });
+        if !split && let Some(value) = crate::item_processing::replacement(t, s.value) {
+            // Virtual crafting outputs and invalid stacks cannot receive a
+            // replacement. Reject before consuming either side on the server.
+            let accepts = if to < 26 {
+                self.bag.accepts_processing(to, value)
+            } else {
+                self.table
+                    .index(to)
+                    .is_some_and(|i| self.table.accepts_processing(i, value))
+            };
+            if !accepts {
+                return false;
+            }
+            if self.remove(from, count.min(1)) == 1 {
+                self.remove(to, 1);
+                self.add(to, value, 1);
+            }
+            return true;
+        }
         let cap = self.capacity(to, s.value);
         if (t.count == 0 || s.value == t.value) && t.count < cap {
             let n = count.min(cap - t.count);

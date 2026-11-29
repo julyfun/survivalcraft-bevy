@@ -22,6 +22,7 @@ pub struct Geometry {
 }
 pub struct Model {
     pub value: u32,
+    weapon: bool,
     geometry: [usize; 6],
     pub billboard: bool,
     pub icon_view: [f32; 3],
@@ -56,69 +57,75 @@ fn vector(c: &mut Cursor<Vec<u8>>) -> [f32; 3] {
 }
 pub fn data() -> &'static Data {
     static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        let mut bytes = Vec::new();
-        flate2::read::GzDecoder::new(include_bytes!("data/draw-models24.bin.gz").as_slice())
-            .read_to_end(&mut bytes)
-            .unwrap();
-        let mut c = Cursor::new(bytes);
-        let mut magic = [0; 8];
-        c.read_exact(&mut magic).unwrap();
-        assert_eq!(&magic, b"DB24\x02\0\0\0");
-        let (ng, nm) = (word(&mut c), word(&mut c));
-        let mut geometries = Vec::new();
-        for _ in 0..ng {
-            let mut length = [0; 2];
-            c.read_exact(&mut length).unwrap();
-            let mut name = vec![0; u16::from_le_bytes(length) as usize];
-            c.read_exact(&mut name).unwrap();
-            let (nv, ni) = (word(&mut c), word(&mut c));
-            let mut vertices = Vec::new();
-            for _ in 0..nv {
-                let position = vector(&mut c);
-                let uv = [float(&mut c), float(&mut c)];
-                let mut color = [0; 4];
-                c.read_exact(&mut color).unwrap();
-                vertices.push(Vertex {
-                    position,
-                    uv,
-                    color,
-                });
-            }
-            let indices = (0..ni).map(|_| word(&mut c)).collect();
-            geometries.push(Geometry {
-                texture: String::from_utf8(name).unwrap(),
-                vertices,
-                indices,
+    DATA.get_or_init(|| decode(include_bytes!("data/draw-models24.bin.gz"), false))
+}
+pub fn weapon_data() -> &'static Data {
+    static DATA: OnceLock<Data> = OnceLock::new();
+    DATA.get_or_init(|| decode(include_bytes!("data/weapon-draw24.bin.gz"), true))
+}
+fn decode(compressed: &[u8], weapon: bool) -> Data {
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(compressed)
+        .read_to_end(&mut bytes)
+        .unwrap();
+    let mut c = Cursor::new(bytes);
+    let mut magic = [0; 8];
+    c.read_exact(&mut magic).unwrap();
+    assert_eq!(&magic, b"DB24\x02\0\0\0");
+    let (ng, nm) = (word(&mut c), word(&mut c));
+    let mut geometries = Vec::new();
+    for _ in 0..ng {
+        let mut length = [0; 2];
+        c.read_exact(&mut length).unwrap();
+        let mut name = vec![0; u16::from_le_bytes(length) as usize];
+        c.read_exact(&mut name).unwrap();
+        let (nv, ni) = (word(&mut c), word(&mut c));
+        let mut vertices = Vec::new();
+        for _ in 0..nv {
+            let position = vector(&mut c);
+            let uv = [float(&mut c), float(&mut c)];
+            let mut color = [0; 4];
+            c.read_exact(&mut color).unwrap();
+            vertices.push(Vertex {
+                position,
+                uv,
+                color,
             });
         }
-        let mut models = Vec::new();
-        let mut lookup = BTreeMap::new();
-        for _ in 0..nm {
-            let value = word(&mut c);
-            let geometry = std::array::from_fn(|_| word(&mut c) as usize);
-            let billboard = word(&mut c) != 0;
-            let model = Model {
-                value,
-                geometry,
-                billboard,
-                icon_view: vector(&mut c),
-                icon_offset: vector(&mut c),
-                icon_scale: float(&mut c),
-                first_person_scale: float(&mut c),
-                first_person_rotation: vector(&mut c),
-                first_person_offset: vector(&mut c),
-            };
-            lookup.insert(value, models.len());
-            models.push(model);
-        }
-        assert_eq!(c.position() as usize, c.get_ref().len());
-        Data {
-            geometries,
-            models,
-            lookup,
-        }
-    })
+        let indices = (0..ni).map(|_| word(&mut c)).collect();
+        geometries.push(Geometry {
+            texture: String::from_utf8(name).unwrap(),
+            vertices,
+            indices,
+        });
+    }
+    let mut models = Vec::new();
+    let mut lookup = BTreeMap::new();
+    for _ in 0..nm {
+        let value = word(&mut c);
+        let geometry = std::array::from_fn(|_| word(&mut c) as usize);
+        let billboard = word(&mut c) != 0;
+        let model = Model {
+            value,
+            weapon,
+            geometry,
+            billboard,
+            icon_view: vector(&mut c),
+            icon_offset: vector(&mut c),
+            icon_scale: float(&mut c),
+            first_person_scale: float(&mut c),
+            first_person_rotation: vector(&mut c),
+            first_person_offset: vector(&mut c),
+        };
+        lookup.insert(value, models.len());
+        models.push(model);
+    }
+    assert_eq!(c.position() as usize, c.get_ref().len());
+    Data {
+        geometries,
+        models,
+        lookup,
+    }
 }
 pub fn model(value: u32) -> Option<&'static Model> {
     let d = data();
@@ -133,17 +140,41 @@ pub fn model(value: u32) -> Option<&'static Model> {
     if clean & 1023 == 118 {
         clean &= !((2 | 65536) << 14);
     }
-    d.lookup
+    let original = d
+        .lookup
         .get(&value)
         .or_else(|| d.lookup.get(&clean))
-        .map(|&i| &d.models[i])
+        .map(|&i| &d.models[i]);
+    if original.is_some() {
+        return original;
+    }
+    let contents = clean & 1023;
+    let data = clean >> 14;
+    // Original bow/crossbow DrawBlock use the draw and arrow bits; Musket
+    // DrawBlock selects only the hammer. Other packed data remains gameplay data.
+    let key = match contents {
+        191 | 200 => contents | ((data & 255) << 14),
+        212 => contents | ((data & 4) << 14),
+        _ => return None,
+    };
+    if let Some(&index) = d.lookup.get(&key) {
+        return Some(&d.models[index]);
+    }
+    let weapons = weapon_data();
+    weapons
+        .lookup
+        .get(&key)
+        .map(|&index| &weapons.models[index])
 }
 impl Model {
+    fn source(&self) -> &'static Data {
+        if self.weapon { weapon_data() } else { data() }
+    }
     pub fn projected(&self) -> &'static Geometry {
-        &data().geometries[self.geometry[5]]
+        &self.source().geometries[self.geometry[5]]
     }
     pub fn geometry(&self, mode: Mode) -> &'static Geometry {
-        &data().geometries[self.geometry[mode as usize]]
+        &self.source().geometries[self.geometry[mode as usize]]
     }
     pub fn icon_rotation(&self) -> Quat {
         Transform::from_translation(Vec3::from_array(self.icon_view))
@@ -325,3 +356,7 @@ mod egg_alias_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "weapon_draw_tests.rs"]
+mod weapon_tests;

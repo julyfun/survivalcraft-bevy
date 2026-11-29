@@ -1,6 +1,6 @@
 # CPU capture of actual original DrawBlock queued triangles; never flushes a GPU batch.
 [CmdletBinding()]
-param([string]$PackageDirectory,[string]$OutputDirectory=(Join-Path $PSScriptRoot '../target/draw-reference'),[int]$Limit=0,[switch]$SetupOnly)
+param([string]$PackageDirectory,[string]$OutputDirectory=(Join-Path $PSScriptRoot '../target/draw-reference'),[int]$Limit=0,[switch]$SetupOnly,[int[]]$Values)
 $ErrorActionPreference='Stop'
 $drawSetupOnly=$SetupOnly
 . (Join-Path $PSScriptRoot 'export_movement_reference.ps1') -PackageDirectory $PackageDirectory -OutputDirectory $OutputDirectory -SetupOnly
@@ -59,7 +59,8 @@ function Capture-Draw([int]$value,[string]$mode,$billboard,[single]$size=1,$mode
  }
  return ,$batchRows
 }
-foreach($entry in $catalog.entries) {
+$entries=if($Values){@($Values|ForEach-Object{[pscustomobject]@{value=$_}})}else{$catalog.entries}
+foreach($entry in $entries) {
  if($Limit-gt0-and$index-ge$Limit){break};$index++
  $v=[int]$entry.value;$b=$blocks[$v-band1023]
  $drawEnvironment.ViewProjectionMatrix=$null
