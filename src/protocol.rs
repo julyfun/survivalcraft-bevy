@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 33;
+pub const VERSION: u32 = 34;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -93,6 +93,8 @@ pub enum Intent {
     },
     Save,
     Sleep,
+    InspectStats,
+    Choke,
     WakeUp,
     Respawn,
 }
@@ -213,6 +215,7 @@ pub enum ServerMessage {
         tick: u64,
     },
     Welcome {
+        stats: Option<crate::vital_stats::View>,
         rules: crate::world_rules::Rules,
         lightning: Option<crate::lightning::View>,
         game_time: f64,
@@ -229,6 +232,7 @@ pub enum ServerMessage {
         you: PlayerView,
     },
     Snapshot {
+        stats: Option<crate::vital_stats::View>,
         rules: crate::world_rules::Rules,
         lightning: Option<crate::lightning::View>,
         game_time: f64,

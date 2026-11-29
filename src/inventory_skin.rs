@@ -26,6 +26,10 @@ pub fn shapes() -> &'static [Shape] {
         shapes.extend(
             serde_json::from_str::<Vec<Shape>>(include_str!("data/hotbar-skin24.json")).unwrap(),
         );
+        shapes.extend(
+            serde_json::from_str::<Vec<Shape>>(include_str!("data/vital-stats-skin24.json"))
+                .unwrap(),
+        );
         shapes
     })
 }
@@ -181,7 +185,7 @@ pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
 }
 pub fn update(
     images: Res<Images>,
-    mut nodes: Query<(&Skin, &mut ImageNode, &mut Node), Added<Skin>>,
+    mut nodes: Query<(&Skin, &mut ImageNode, &mut Node), Changed<Skin>>,
 ) {
     for (skin, mut image, mut node) in &mut nodes {
         let (handle, origin, size) = &images.0[skin.0];

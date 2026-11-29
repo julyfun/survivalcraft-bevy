@@ -42,27 +42,59 @@ fn context(core: &Core, body: &Body, eye_y: f32, encoded: u64) -> Context {
     }
 }
 impl Core {
+    /// Commands can injure while the world is paused, before the first body
+    /// frame, or immediately before disconnect. Finalize that transaction before
+    /// a save can retain a dead player with undropped inventory.
+    pub(crate) fn finish_pending_player_deaths(&mut self) {
+        let ids: Vec<_> = self
+            .players
+            .iter()
+            .filter_map(|(&id, a)| {
+                (a.view.health <= 0. && a.life.as_ref().is_none_or(|s| s.death_tick.is_none()))
+                    .then_some(id)
+            })
+            .collect();
+        for id in ids {
+            let a = self.players.get_mut(&id).unwrap();
+            a.body
+                .get_or_insert_with(|| Body::from_eye(Vec3::from_array(a.view.position)));
+            let state = a.life.get_or_insert_with(Default::default);
+            state.death_tick = Some(self.tick);
+            state.death_time = Some(self.elapsed);
+            state.last = 0.;
+            a.view.level = (a.view.level / 2.).floor().max(1.);
+            a.view.mining = None;
+            a.open_bench = None;
+            a.inspecting_stats = false;
+            self.drop_dead_player(id);
+            self.emit_death_particles(BodyId::Player(id));
+        }
+    }
     pub(crate) fn injure_body(&mut self, id: BodyId, amount: f32, ignore: bool, cause: &str) {
         match id {
             BodyId::Player(id) => {
                 let a = self.players.get_mut(&id).unwrap();
-                a.life.get_or_insert_with(Default::default).injure(
-                    &mut a.view.health,
-                    amount,
-                    !self.config.survival,
-                    ignore,
-                    cause,
-                );
+                a.life
+                    .get_or_insert_with(|| crate::health::State {
+                        last: a.view.health,
+                        ..Default::default()
+                    })
+                    .injure(
+                        &mut a.view.health,
+                        amount,
+                        !self.config.survival,
+                        ignore,
+                        cause,
+                    );
             }
             BodyId::Creature(id) => {
                 let a = self.creatures.iter_mut().find(|a| a.view.id == id).unwrap();
-                a.life.get_or_insert_with(Default::default).injure(
-                    &mut a.view.health,
-                    amount,
-                    false,
-                    ignore,
-                    cause,
-                );
+                a.life
+                    .get_or_insert_with(|| crate::health::State {
+                        last: a.view.health,
+                        ..Default::default()
+                    })
+                    .injure(&mut a.view.health, amount, false, ignore, cause);
             }
         }
     }
@@ -93,6 +125,7 @@ impl Core {
                 a.view.level = (a.view.level / 2.).floor().max(1.);
                 a.view.mining = None;
                 a.open_bench = None;
+                a.inspecting_stats = false;
             }
             let mut view = state.view(self.tick);
             let (min, max) = a.body.as_ref().unwrap().bounds();

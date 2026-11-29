@@ -11,6 +11,8 @@ use unic_langid::LanguageIdentifier;
 const MANIFEST: &str = include_str!("../assets/locales/manifest.json");
 const EN_UI: &str = include_str!("../assets/locales/en-US/ui.ftl");
 const ZH_UI: &str = include_str!("../assets/locales/zh-CN/ui.ftl");
+const EN_VITALS: &str = include_str!("../assets/locales/en-US/vitals.ftl");
+const ZH_VITALS: &str = include_str!("../assets/locales/zh-CN/vitals.ftl");
 const EN_ITEMS: &str = include_str!("../assets/locales/en-US/items.ftl");
 const ZH_ITEMS: &str = include_str!("../assets/locales/zh-CN/items.ftl");
 type Schema = BTreeMap<String, BTreeSet<String>>;
@@ -142,8 +144,8 @@ impl I18n {
             .unwrap_or("en-US");
         let current = resolve(requested)?;
         let catalogs = BTreeMap::from([
-            ("en-US", catalog("en-US", &[EN_UI, EN_ITEMS])?),
-            ("zh-CN", catalog("zh-CN", &[ZH_UI, ZH_ITEMS])?),
+            ("en-US", catalog("en-US", &[EN_UI, EN_ITEMS, EN_VITALS])?),
+            ("zh-CN", catalog("zh-CN", &[ZH_UI, ZH_ITEMS, ZH_VITALS])?),
         ]);
         let manifest: serde_json::Value =
             serde_json::from_str(MANIFEST).map_err(|e| e.to_string())?;

@@ -32,6 +32,8 @@ pub struct Config {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Actor {
+    #[serde(skip)]
+    pub(crate) inspecting_stats: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep: Option<crate::sleep::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -701,6 +703,7 @@ impl Core {
             inventory.add_slot(1, 162, 1);
         }
         Ok(Actor {
+            inspecting_stats: false,
             sleep: None,
             fatigue: None,
             sleep_statistics: Default::default(),
@@ -893,6 +896,7 @@ impl Core {
         self.body_space.remove(BodyId::Player(id));
         if let Some(a) = self.players.get_mut(&id) {
             a.input = Input::default();
+            a.inspecting_stats = false;
             a.view.mining = None;
         }
         self.save_requested = true;
@@ -916,7 +920,10 @@ impl Core {
             return Err("Stale or future tick".into());
         }
         if a.view.health <= 0.
-            && !matches!(intent, Intent::Input(_) | Intent::Save | Intent::Respawn)
+            && !matches!(
+                intent,
+                Intent::Input(_) | Intent::Save | Intent::Respawn | Intent::CloseCrafting
+            )
         {
             return Err("Player is dead".into());
         }
@@ -932,6 +939,17 @@ impl Core {
             )
         {
             return Err("Player input is locked during sleep".into());
+        }
+        if matches!(intent, Intent::InspectStats) {
+            let actor = self.players.get_mut(&id).unwrap();
+            actor.inspecting_stats = true;
+            actor.open_bench = None;
+            return Ok(());
+        }
+        if matches!(intent, Intent::Choke) {
+            self.injure_body(BodyId::Player(id), 0.1, true, "Choked");
+            self.save_requested = true;
+            return Ok(());
         }
         if matches!(intent, Intent::Sleep) {
             return self.request_sleep(id);
@@ -1134,9 +1152,16 @@ impl Core {
                 self.save_requested = true;
             }
             Intent::ContainerMove { .. } => unreachable!(),
-            Intent::CloseCrafting => a.open_bench = None,
+            Intent::CloseCrafting => {
+                a.open_bench = None;
+                a.inspecting_stats = false;
+            }
             Intent::Save => self.save_requested = true,
-            Intent::Respawn | Intent::Sleep | Intent::WakeUp => unreachable!(),
+            Intent::Respawn
+            | Intent::Sleep
+            | Intent::WakeUp
+            | Intent::InspectStats
+            | Intent::Choke => unreachable!(),
             Intent::HotbarSize { .. } | Intent::WorldDrop { .. } => unreachable!(),
         }
         Ok(())
@@ -1320,6 +1345,7 @@ impl Core {
         self.tick += 1;
         self.update_vital_notices();
         self.lightning.synchronize_view();
+        self.finish_pending_player_deaths();
         let active = self.connected.iter().any(|id| {
             self.players[id].input.active && self.tick - self.players[id].last_input <= 15
         });
@@ -2279,6 +2305,7 @@ impl Core {
     pub fn snapshot(&self, id: PlayerId) -> ServerMessage {
         let center = Vec3::from_array(self.players[&id].view.position);
         ServerMessage::Snapshot {
+            stats: self.stats_view(id),
             rules: self.rules(),
             lightning: self.lightning.shown.clone(),
             game_time: self.calendar.game_time,

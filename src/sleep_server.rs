@@ -70,6 +70,7 @@ impl Core {
             .unwrap()
             .sleep(self.elapsed, true, &mut actor.sleep_statistics);
         actor.open_bench = None;
+        actor.inspecting_stats = false;
         actor.view.mining = None;
         actor.view.sleep = actor.sleep_view(self.elapsed);
         self.save_requested = true;
@@ -175,6 +176,7 @@ impl Core {
             effects.extend(fatigue_effects);
             if !previous && state.sleeping() {
                 actor.open_bench = None;
+                actor.inspecting_stats = false;
                 self.save_requested = true;
             }
             self.sleep_effects(id, effects);

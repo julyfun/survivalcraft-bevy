@@ -45,6 +45,7 @@ pub struct Client {
     reset_view: bool,
 }
 pub struct Welcome {
+    pub stats: Option<crate::vital_stats::View>,
     pub rules: crate::world_rules::Rules,
     pub lightning: Option<crate::lightning::View>,
     pub game_time: f64,
@@ -60,6 +61,7 @@ impl Welcome {
     /// Presentation defaults for the disconnected menu; never sent on the wire.
     pub fn menu() -> Self {
         Self {
+            stats: None,
             rules: Default::default(),
             lightning: None,
             game_time: 0.,
@@ -252,6 +254,7 @@ impl Client {
             while let Some(m) = messages.next() {
                 match m {
                     ServerMessage::Welcome {
+                        stats,
                         rules,
                         lightning,
                         game_time,
@@ -284,6 +287,7 @@ impl Client {
                             ..Default::default()
                         };
                         let welcome = Welcome {
+                            stats,
                             rules,
                             lightning,
                             game_time,
@@ -468,6 +472,7 @@ pub fn receive(
                 game.resume();
             }
             ServerMessage::Snapshot {
+                stats,
                 rules,
                 lightning,
                 game_time,
@@ -494,6 +499,7 @@ pub fn receive(
                     continue;
                 }
                 client.tick = tick;
+                game.stats = stats;
                 game.rules = rules;
                 if client.reset_view {
                     game.selected = you.selected as usize;

@@ -69,6 +69,9 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
     for actor in core.players.values_mut() {
         actor.view.inventory = crate::inventory::Inventory::default();
         assert!(actor.view.inventory.add_slot(1, 162, 3));
+        if !core.config.survival {
+            actor.view.inventory.enable_creative();
+        }
         actor.view.position = core.spawn;
         actor.view.yaw = 0.;
         actor.view.pitch = 0.;

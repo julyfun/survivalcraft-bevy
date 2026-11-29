@@ -31,9 +31,6 @@ pub fn halves(
             .map(|p| p + origin);
             let a = if left { uv[0].x } else { middle };
             let b = if left { middle } else { uv[1].x };
-            let f = ((value - (0.5 * i as f32) / count as f32) * count as f32)
-                .clamp(0., 1.)
-                .ceil();
             Quad {
                 position: positions,
                 uv: [
@@ -42,8 +39,19 @@ pub fn halves(
                     Vec2::new(b, uv[1].y),
                     Vec2::new(b, uv[0].y),
                 ],
-                color: if f > 0. { lit } else { unlit },
+                color: if self::lit(value, count, i) {
+                    lit
+                } else {
+                    unlit
+                },
             }
         })
         .collect()
+}
+
+pub fn lit(value: f32, count: u32, index: u32) -> bool {
+    ((value.clamp(0., 1.) - (0.5 * index as f32) / count as f32) * count as f32)
+        .clamp(0., 1.)
+        .ceil()
+        > 0.
 }

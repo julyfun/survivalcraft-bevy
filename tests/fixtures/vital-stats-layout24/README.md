@@ -1,0 +1,1 @@
+Original 2.4.40.8 WARP font draw queues and LabelWidget.Measure. Exported twice independently with tools/export_vital_stats_layout.ps1; both raw JSON, gzip and manifests are byte equal. Includes 95 underlined glyphs, 24 draw queues, and 50 actual wrapped labels. No original framebuffer comparison. See validation/vital-stats-runtime-2026-11-29.md.

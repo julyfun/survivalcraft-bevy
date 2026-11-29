@@ -260,6 +260,7 @@ impl Runtime {
                                 }
                                 peer.id = Some(id);
                                 let m = ServerMessage::Welcome {
+                                    stats: self.core.stats_view(id),
                                     rules: self.core.rules(),
                                     lightning: self.core.lightning.shown.clone(),
                                     game_time: self.core.calendar.game_time,

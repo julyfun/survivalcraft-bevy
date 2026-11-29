@@ -10,6 +10,8 @@ use serde::Deserialize;
 use std::sync::OnceLock;
 #[derive(Deserialize)]
 pub struct Face {
+    #[serde(default)]
+    pub underlined: bool,
     pub size: u8,
     pub font: Font,
     pub alpha_rle: Vec<[u32; 2]>,
@@ -22,13 +24,21 @@ pub fn faces() -> &'static [Face] {
         faces.extend(
             serde_json::from_str::<Vec<Face>>(include_str!("data/sleep-fonts24.json")).unwrap(),
         );
+        faces.extend(
+            serde_json::from_str::<Vec<Face>>(include_str!("data/vital-stats-fonts24.json"))
+                .unwrap(),
+        );
         faces
     })
 }
+#[cfg(test)]
 pub fn face(size: u8) -> &'static Face {
+    face_for(size, false)
+}
+pub fn face_for(size: u8, underlined: bool) -> &'static Face {
     faces()
         .iter()
-        .find(|f| f.size == size)
+        .find(|f| f.size == size && f.underlined == underlined)
         .unwrap_or(&faces()[1])
 }
 pub fn measure(font: &Font, text: &str, scale: f32, spacing: Vec2) -> Vec2 {
@@ -157,9 +167,87 @@ pub fn atlas(face: &Face) -> Image {
     image.sampler = ImageSampler::linear();
     image
 }
+pub fn wrap_ascii(font: &Font, text: &str, width: f32, scale: f32, spacing: Vec2) -> String {
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut remaining = paragraph.trim_end().to_owned();
+        if remaining.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        while !remaining.is_empty() {
+            let chars: Vec<_> = remaining.chars().collect();
+            let mut used = 0.;
+            let mut fit = chars.len();
+            for (i, &c) in chars.iter().enumerate() {
+                if matches!(c, '\r' | '\u{200b}') {
+                    continue;
+                }
+                let c = if c == '\u{a0}' { ' ' } else { c };
+                let kern = chars
+                    .get(i + 1)
+                    .map_or(0., |next| font.kerning(c, Some(*next)));
+                used +=
+                    (font.glyph(c).width - kern + font.spacing[0] + spacing.x) * scale * font.scale;
+                if used > width + 0.1 {
+                    fit = i;
+                    break;
+                }
+            }
+            fit = fit.max(1);
+            if fit < chars.len() {
+                let mut at = fit as isize - 2;
+                while at >= 0
+                    && !chars[at as usize].is_whitespace()
+                    && !(chars[at as usize].is_ascii_punctuation()
+                        && !matches!(
+                            chars[at as usize],
+                            '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~'
+                        ))
+                {
+                    at -= 1;
+                }
+                if at < 0 {
+                    at = fit as isize - 1;
+                }
+                fit = at as usize + 1;
+            }
+            let line: String = chars[..fit].iter().collect();
+            lines.push(if fit == chars.len() {
+                line
+            } else {
+                line.trim_end().to_owned()
+            });
+            remaining = chars[fit..]
+                .iter()
+                .collect::<String>()
+                .trim_start()
+                .to_owned();
+        }
+    }
+    lines.join("\n")
+}
+
+/// LabelWidget sums each complete line, with no trailing vertical spacing.
+/// Keep that accumulation order; scaling a large total changes Single rounding.
+pub fn wrapped_size(font: &Font, text: &str, scale: f32, spacing: Vec2) -> Vec2 {
+    let lines: Vec<_> = text.split('\n').collect();
+    let mut size = Vec2::ZERO;
+    for (i, line) in lines.iter().enumerate() {
+        size.x = size.x.max(measure(font, line, scale, spacing).x);
+        size.y += if i + 1 < lines.len() {
+            (font.height + font.spacing[1] + spacing.y) * scale * font.scale
+        } else {
+            font.height * scale * font.scale
+        };
+    }
+    size
+}
 #[derive(Component, Clone, Debug, PartialEq)]
 #[require(Node, TextColor)]
 pub struct BitmapText {
+    pub wrap_width: Option<f32>,
+    pub underlined: bool,
     pub value: String,
     pub font: u8,
     pub anchor: Vec2,
@@ -170,6 +258,8 @@ pub struct BitmapText {
 impl BitmapText {
     pub fn new(text: impl Into<String>, font: u8) -> Self {
         Self {
+            wrap_width: None,
+            underlined: false,
             value: text.into(),
             font,
             anchor: Vec2::ZERO,
@@ -187,12 +277,12 @@ impl BitmapText {
     }
 }
 #[derive(Resource)]
-pub struct Atlases(std::collections::BTreeMap<u8, Handle<Image>>);
+pub struct Atlases(std::collections::BTreeMap<(u8, bool), Handle<Image>>);
 pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.insert_resource(Atlases(
         faces()
             .iter()
-            .map(|f| (f.size, images.add(atlas(f))))
+            .map(|f| ((f.size, f.underlined), images.add(atlas(f))))
             .collect(),
     ));
 }
@@ -235,10 +325,11 @@ pub fn update(
     mut unicode: UnicodeLabels,
 ) {
     'labels: for (entity, label, color, mut node, children) in &mut labels {
-        let f = &face(label.font).font;
+        let face = face_for(label.font, label.underlined);
+        let f = &face.font;
         if crate::i18n::needs_unicode(&label.value) {
             if label.autosize {
-                node.width = Val::Auto;
+                node.width = label.wrap_width.map_or(Val::Auto, Val::Px);
                 node.height = Val::Auto;
             }
             let height = f.height * label.scale * f.scale;
@@ -250,7 +341,10 @@ pub fn update(
                 Justify::Left
             };
             let child = if label.autosize {
-                Node::default()
+                Node {
+                    max_width: label.wrap_width.map_or(Val::Auto, Val::Px),
+                    ..default()
+                }
             } else {
                 Node {
                     position_type: PositionType::Absolute,
@@ -280,6 +374,11 @@ pub fn update(
                         if text.0 != label.value {
                             text.0.clone_from(&label.value);
                         }
+                        if label.underlined {
+                            commands.entity(c).insert(bevy::text::Underline);
+                        } else {
+                            commands.entity(c).remove::<bevy::text::Underline>();
+                        }
                         tint.set_if_neq(*color);
                         old_font.set_if_neq(font);
                         *layout = TextLayout::justify(justify);
@@ -295,7 +394,7 @@ pub fn update(
                     }
                 }
             }
-            commands.entity(entity).with_child((
+            let mut child_entity = commands.spawn((
                 GlyphNode,
                 Pickable::IGNORE,
                 Text::new(&label.value),
@@ -304,6 +403,11 @@ pub fn update(
                 *color,
                 child,
             ));
+            if label.underlined {
+                child_entity.insert(bevy::text::Underline);
+            }
+            let child_id = child_entity.id();
+            commands.entity(entity).add_child(child_id);
             continue;
         }
         if let Some(children) = children {
@@ -313,10 +417,18 @@ pub fn update(
                 }
             }
         }
-        let value = crate::i18n::without_isolation(&label.value);
-        let measured = measure(f, &value, label.scale, label.spacing);
+        let raw = crate::i18n::without_isolation(&label.value);
+        let value = label.wrap_width.map_or_else(
+            || raw.clone(),
+            |width| wrap_ascii(f, &raw, width, label.scale, label.spacing),
+        );
+        let measured = if label.wrap_width.is_some() {
+            wrapped_size(f, &value, label.scale, label.spacing)
+        } else {
+            measure(f, &value, label.scale, label.spacing)
+        };
         if label.autosize {
-            node.width = Val::Px(measured.x);
+            node.width = Val::Px(label.wrap_width.unwrap_or(measured.x));
             node.height = Val::Px(measured.y);
         }
         let size = Vec2::new(
@@ -343,7 +455,7 @@ pub fn update(
         } else if label.anchor.y == 1. {
             anchor |= 8;
         }
-        let atlas = atlases.0[&face(label.font).size].clone();
+        let atlas = atlases.0[&(face.size, face.underlined)].clone();
         commands.entity(entity).with_children(|p| {
             for q in quads(f, &value, origin, label.scale, label.spacing, anchor) {
                 p.spawn((

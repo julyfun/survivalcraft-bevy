@@ -34,16 +34,22 @@ sleep requests; terrain eligibility, forced sleep, waking, rest, healing and per
 respawn points stay on the server. All living players must be asleep for the original
 20 × 0.05-second world updates. Saves containing this state use format 7 and older
 formats 2..6 remain readable. Original 18/32 fonts and centered overlays are integrated;
-Unicode text entities survive fades. Lying animations and the full VitalStats panel remain open.
+Unicode text entities survive fades. Lying animations remain open.
 [Runtime evidence and clock adaptations](validation/sleep-runtime-2026-11-29.md).
 [Historical source execution gate](validation/sleep-source-2026-11-29.md).
 
-A separate source gate now exercises the original VitalStats widget, ordered factor
-rows, self-injury button, help/factor dialogs and half-bar draw queues. These models
-remain test-only; the full panel and its authority commands are the next integration.
-[Evidence and explicit UWP help-constructor limit](validation/vital-stats-source-2026-11-29.md).
+Vital stats are now playable through the C body panel: seven bars, four multiplier
+breakdowns, insulation, eight scrollable help topics and the self-injury button.
+The authority owns inspection values, self-damage, death/drop/respawn and transient
+subscriptions. Help dialogs keep the world running and suppress gameplay input.
+English and Chinese resources share the Fluent catalog contracts. This phase passes
+185 tests and strict Clippy, four native replays with 70 GPU captures, and four
+dedicated server runs with two TCP clients plus two real prior-version save readers.
+[Runtime evidence and remaining limits](validation/vital-stats-runtime-2026-11-29.md).
+[Historical source gate and UWP constructor limit](validation/vital-stats-source-2026-11-29.md).
+[Device-independent gameplay boundaries](docs/device-independent-gameplay.zh-CN.md).
 
-Current protocol is **33**. Single-player, hosting and dedicated TCP servers
+Current protocol is **34**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 

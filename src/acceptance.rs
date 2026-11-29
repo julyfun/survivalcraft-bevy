@@ -1,6 +1,9 @@
 //! Executable headless acceptance. Real TCP sockets and local queues use the production runtime.
 #[path = "feeding_acceptance.rs"]
 mod feeding_scenarios;
+#[cfg(test)]
+#[path = "vital_stats_acceptance.rs"]
+mod vital_stats_scenarios;
 use crate::{
     authority::{Config, Core},
     catalog::{Block, Catalog, Recipe},
@@ -90,6 +93,7 @@ fn core(dir: &std::path::Path, survival: bool) -> Result<Core, String> {
     Ok(c)
 }
 struct Peer {
+    stats: Option<crate::vital_stats::View>,
     rules: Option<crate::world_rules::Rules>,
     resets: u32,
     game_time: f64,
@@ -128,6 +132,7 @@ impl Peer {
             token,
         })?;
         Ok(Self {
+            stats: None,
             rules: None,
             resets: 0,
             game_time: 0.,
@@ -171,6 +176,7 @@ impl Peer {
                     self.chest = None;
                 }
                 ServerMessage::Welcome {
+                    stats,
                     rules,
                     lightning,
                     game_time,
@@ -182,6 +188,7 @@ impl Peer {
                     you,
                     ..
                 } => {
+                    self.stats = stats;
                     self.rules = Some(rules);
                     self.id = player;
                     self.game_time = game_time;
@@ -194,6 +201,7 @@ impl Peer {
                     self.you = Some(you);
                 }
                 ServerMessage::Snapshot {
+                    stats,
                     rules,
                     lightning,
                     game_time,
@@ -211,6 +219,7 @@ impl Peer {
                     chest,
                     ..
                 } => {
+                    self.stats = stats;
                     self.rules = Some(rules);
                     self.tick = tick;
                     self.game_time = game_time;

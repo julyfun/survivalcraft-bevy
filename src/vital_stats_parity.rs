@@ -1,4 +1,4 @@
-//! Actual original widget and queue evidence. Source UI is not yet live here.
+//! Actual original widget and queue evidence, shared by the runtime projection.
 use crate::{
     creature_behavior_parity::compare,
     level::{self, Inputs},
@@ -15,6 +15,103 @@ fn source() -> Value {
     .read_to_string(&mut raw)
     .unwrap();
     serde_json::from_str(&raw).unwrap()
+}
+
+#[test]
+fn original_help_and_factor_descriptions_survive_locale_resource_import() {
+    let source = source();
+    let locale = crate::i18n::I18n::new(Some("en-US"), None).unwrap();
+    // LabelWidget trims paragraph ends, but preserves leading spaces.
+    let normalize = |s: &str| {
+        s.split('\n')
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for topic in source["topics"].as_array().unwrap() {
+        let slug = topic["name"].as_str().unwrap().to_lowercase();
+        assert_eq!(
+            locale.text(&format!("ui-vitals-help-{slug}-title")),
+            topic["title"]
+        );
+        assert_eq!(
+            normalize(&locale.text(&format!("ui-vitals-help-{slug}-body"))),
+            normalize(topic["text"].as_str().unwrap())
+        );
+    }
+    for name in ["strength", "resilience", "speed", "hunger"] {
+        let dialog = source["dialogs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["link"].as_str().unwrap().to_lowercase() == name)
+            .unwrap();
+        assert_eq!(
+            locale.text(&format!("ui-vitals-{name}-description")),
+            dialog["texts"]["descriptionWidget"]
+        );
+    }
+    let shapes: Value = serde_json::from_str(include_str!("data/vital-stats-skin24.json")).unwrap();
+    let panel = shapes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "vital-panel")
+        .unwrap();
+    assert_eq!(panel["center_color"], json!([181, 172, 154, 255]));
+    assert!(
+        panel["vertices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v[2] == 108 && v[3] == 103 && v[4] == 92 && v[5] == 255)
+    );
+}
+
+#[test]
+fn original_vital_underlined_font_queues_and_wrapped_help_labels() {
+    let bytes = include_bytes!("../tests/fixtures/vital-stats-layout24/reference.json.gz");
+    let r = crate::inventory_presentation_parity::verify_source(
+        bytes,
+        "validation/vital-stats-font-source-report.json",
+    )
+    .unwrap();
+    assert_eq!(r["differences"], json!([]), "{r}");
+    let mut raw = String::new();
+    flate2::read::GzDecoder::new(bytes.as_slice())
+        .read_to_string(&mut raw)
+        .unwrap();
+    let source: Value = serde_json::from_str(&raw).unwrap();
+    let font = &crate::bitmap_ui::face(18).font;
+    let mut differences = Vec::new();
+    let mut maximum = 0.;
+    for (i, case) in source["wraps"].as_array().unwrap().iter().enumerate() {
+        let text = crate::bitmap_ui::wrap_ascii(
+            font,
+            case["text"].as_str().unwrap(),
+            number(case, "width"),
+            1.,
+            Vec2::ZERO,
+        );
+        assert_eq!(
+            json!(text.split('\n').collect::<Vec<_>>()),
+            case["lines"],
+            "wrap {i}"
+        );
+        let height = crate::bitmap_ui::wrapped_size(font, &text, 1., Vec2::ZERO).y;
+        compare(
+            &json!(height),
+            &case["desired"][1],
+            &format!("wrap{i}.height"),
+            &mut maximum,
+            &mut differences,
+        );
+    }
+    assert!(differences.is_empty(), "{differences:?}");
+    write(
+        "validation/vital-stats-wrap-source-report.json",
+        &json!({"cases":50,"maximum_error":maximum,"differences":differences}),
+    );
 }
 fn number(v: &Value, key: &str) -> f32 {
     v[key].as_f64().unwrap() as f32
@@ -35,46 +132,8 @@ fn inputs(v: &Value) -> Inputs {
 }
 // Original Single custom numeric format uses seven significant decimal digits
 // and rounds decimal halves away from zero, unlike Rust's fixed formatter.
-fn fixed(v: f32, decimals: usize) -> String {
-    if v.is_infinite() {
-        return "Infinity".into();
-    }
-    let scientific = format!("{v:.6e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap();
-    let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
-    let mut point = exponent.parse::<i32>().unwrap() + 1;
-    if point <= 0 {
-        digits.splice(0..0, std::iter::repeat_n(b'0', (1 - point) as usize));
-        point = 1;
-    }
-    let keep = point as usize + decimals;
-    digits.resize(digits.len().max(keep + 1), b'0');
-    let round_up = digits[keep] >= b'5';
-    digits.truncate(keep);
-    if round_up {
-        let mut carry = true;
-        for d in digits.iter_mut().rev() {
-            if *d == b'9' {
-                *d = b'0';
-            } else {
-                *d += 1;
-                carry = false;
-                break;
-            }
-        }
-        if carry {
-            digits.insert(0, b'1');
-            point += 1;
-        }
-    }
-    if decimals > 0 {
-        digits.insert(point as usize, b'.');
-    }
-    if mantissa.starts_with('-') {
-        digits.insert(0, b'-');
-    }
-    String::from_utf8(digits).unwrap()
-}
+use crate::source_numbers::fixed;
+
 fn description(r: &Reason) -> String {
     match *r {
         Reason::Class(female) => if female { "Female" } else { "Male" }.into(),

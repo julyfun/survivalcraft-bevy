@@ -4,14 +4,14 @@ use crate::{
     clothing,
     level::{self, Inputs},
 };
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Kind {
     Strength,
     Resilience,
     Speed,
     Hunger,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Reason {
     Class(bool),
     Level(f32),

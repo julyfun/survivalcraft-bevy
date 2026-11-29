@@ -12,6 +12,8 @@ struct Source {
 }
 #[derive(Deserialize)]
 struct Font {
+    #[serde(default)]
+    underlined: bool,
     size: u8,
     width: u32,
     height: u32,
@@ -31,6 +33,8 @@ struct Glyph {
 }
 #[derive(Deserialize)]
 struct Text {
+    #[serde(default)]
+    underlined: bool,
     font: u8,
     text: String,
     scale: f32,
@@ -57,7 +61,7 @@ pub(crate) fn verify_source(bytes: &[u8], report: &str) -> Result<Value, String>
     let mut vertices = 0;
     let mut glyphs = 0;
     for font in &source.fonts {
-        let face = bitmap_ui::face(font.size);
+        let face = bitmap_ui::face_for(font.size, font.underlined);
         let f = &face.font;
         compare(
             &json!([
@@ -103,7 +107,7 @@ pub(crate) fn verify_source(bytes: &[u8], report: &str) -> Result<Value, String>
         }
     }
     for (i, t) in source.texts.iter().enumerate() {
-        let f = &bitmap_ui::face(t.font).font;
+        let f = &bitmap_ui::face_for(t.font, t.underlined).font;
         let measured = bitmap_ui::measure(f, &t.text, t.scale, Vec2::ZERO);
         compare(
             &json!(measured.to_array()),

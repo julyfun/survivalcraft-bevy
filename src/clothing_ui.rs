@@ -53,6 +53,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             ))
             .with_children(|p| {
                 crate::sleep_ui::button(p, &assets);
+                crate::vital_stats_ui::entry(p, &assets);
                 p.spawn((
                     label("Body/Food"),
                     crate::i18n::Localized("ui-body-food-title"),

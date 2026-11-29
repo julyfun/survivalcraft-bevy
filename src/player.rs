@@ -30,12 +30,14 @@ pub fn move_player(
     world: Res<crate::terrain::Terrain>,
     mut camera: Single<(&mut Transform, &mut Player)>,
     dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
+    stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
 ) {
     let (keys, motion, scroll, mouse) = controls;
     let (pos, p) = &mut *camera;
     game.selected = game
         .selected
         .min(game.inventory.visible.saturating_sub(1) as usize);
+    let stats_modal = stats_dialog.as_ref().is_some_and(|d| d.open());
     let sleep_blocked = game.sleep.as_ref().is_some_and(|s| s.blocked());
     let wake_input =
         keys.get_just_pressed().next().is_some() || mouse.get_just_pressed().next().is_some();
@@ -51,7 +53,8 @@ pub fn move_player(
         && game.playing
         && game.health > 0.
         && game.intro.is_none()
-        && !game.just_entered;
+        && !game.just_entered
+        && !stats_modal;
     if game.playing
         && game.health <= 0.
         && game.life.as_ref().is_some_and(|s| s.respawn_ready)
@@ -116,11 +119,12 @@ pub fn move_player(
     // ComponentInput keeps Q available while a modal inventory panel is open;
     // actual dialogs and the pause/menu still suppress it.
     let can_drop = !sleep_blocked
-        && (game.playing || game.page == Page::Craft)
+        && (game.playing || matches!(game.page, Page::Craft | Page::Stats))
         && game.health > 0.
         && game.intro.is_none()
         && !game.just_entered
-        && dialog.is_none_or(|d| !d.open);
+        && dialog.is_none_or(|d| !d.open)
+        && !stats_modal;
     if can_drop && keys.just_pressed(KeyCode::KeyQ) && game.inventory.slot(game.selected).count > 0
     {
         client.queue(crate::protocol::Intent::Drop {
@@ -128,7 +132,8 @@ pub fn move_player(
             expected: game.inventory.slot(game.selected),
         });
     }
-    client.input.active = client.connected && (game.playing || game.page == Page::Craft);
+    client.input.active =
+        client.connected && (game.playing || matches!(game.page, Page::Craft | Page::Stats));
     client.input.dig = control
         && if game.survival {
             mouse.pressed(MouseButton::Left)

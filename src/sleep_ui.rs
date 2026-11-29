@@ -26,8 +26,12 @@ pub fn button(p: &mut ChildSpawnerCommands, assets: &AssetServer) {
             border: UiRect::all(Val::Px(1.)),
             ..default()
         },
-        BackgroundColor(Color::srgb_u8(42, 43, 42)),
-        BorderColor::all(Color::srgb_u8(125, 128, 125)),
+        BackgroundColor(Color::NONE),
+        BorderColor::all(Color::NONE),
+    ))
+    .with_child((
+        crate::inventory_skin::Skin("vital-button"),
+        Pickable::IGNORE,
     ))
     .with_child((
         ImageNode {
@@ -96,7 +100,7 @@ pub fn close_panels(
     mut dialog: ResMut<crate::creative_ui::CategoryDialog>,
 ) {
     if game.sleep.as_ref().is_some_and(|s| s.blocked()) {
-        if game.page == Page::Craft {
+        if matches!(game.page, Page::Craft | Page::Stats) {
             game.resume();
         }
         *gesture = Default::default();
