@@ -45,6 +45,8 @@ mod combat;
 mod combat_parity;
 mod combat_server;
 mod combat_ui;
+mod converter_capture;
+mod converter_shapes;
 mod corpse_pose;
 mod craft;
 mod crafting_parity;
@@ -225,6 +227,7 @@ mod sickness;
 #[cfg(test)]
 mod sickness_parity;
 mod sickness_server;
+mod signal_converter;
 mod sky;
 mod sky_material;
 mod sky_parity;
@@ -291,6 +294,7 @@ mod weather_ui;
 mod weather_view;
 mod wildlife;
 mod wire;
+mod wire_through;
 mod world_browser;
 #[cfg(test)]
 mod world_browser_parity;
@@ -499,6 +503,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut ranged_course = false;
     let mut electricity_course = false;
     let mut logic_course = false;
+    let mut converter_course = false;
+    let mut capture_converters = false;
     let mut stateful_course = false;
     let mut capture_stateful = false;
     let mut delay_course = false;
@@ -1607,6 +1613,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--converters-course" | "--capture-converters" => {
+                converter_course = true;
+                electricity_course = true;
+                movement_course = true;
+                play = true;
+                capture_converters = arg == "--capture-converters";
+            }
             "--stateful-electric-course" | "--capture-stateful-electric" => {
                 stateful_course = true;
                 electricity_course = true;
@@ -1660,7 +1673,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             | "--capture-ranged-dpi"
             | "--capture-voltage-editor-dpi"
             | "--capture-delay-gates-dpi"
-            | "--capture-stateful-electric-dpi" => {
+            | "--capture-stateful-electric-dpi"
+            | "--capture-converters-dpi" => {
                 item_processing_dpi = args.next().ok_or("Missing item processing DPI")?.parse()?;
             }
             "--death-inventory-course" => {
@@ -1903,7 +1917,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --item-processing-course  Fresh private weapon-loading inventory scene\n  --capture-item-processing-ui [--capture-item-processing-dpi 1..2]  Ordinary drag, save and snapshot replay"
                 );
                 println!(
-                    "  --stateful-electric-course  Fresh private counter and clocked latch scene\n  --capture-stateful-electric  Ordinary native stateful circuit replay\n  --logic-gates-course  Fresh private inverter and gate inventory scene\n  --capture-logic-gates  Ordinary native NOT signal replay\n  --electricity-course  Fresh private switch/wire/button/bulb scene\n  --capture-electricity  Ordinary native switch/light/save replay\n  --ranged-course  Fresh private authoritative shooting scene\n  --capture-ranged-ui [--capture-ranged-dpi 1..2]  Ordinary aim/fire/reload GPU replay"
+                    "  --converters-course  Fresh private through-wall DAC/ADC rig\n  --capture-converters  Ordinary native four-bit conversion replay\n  --stateful-electric-course  Fresh private counter and clocked latch scene\n  --capture-stateful-electric  Ordinary native stateful circuit replay\n  --logic-gates-course  Fresh private inverter and gate inventory scene\n  --capture-logic-gates  Ordinary native NOT signal replay\n  --electricity-course  Fresh private switch/wire/button/bulb scene\n  --capture-electricity  Ordinary native switch/light/save replay\n  --ranged-course  Fresh private authoritative shooting scene\n  --capture-ranged-ui [--capture-ranged-dpi 1..2]  Ordinary aim/fire/reload GPU replay"
                 );
                 println!(
                     "  --capture-entry-readiness [--capture-stats-inventory-dpi 1..2]  Private first-view GPU and inventory replay\n  --capture-entry-world-menu  Private create/load/switch render-readiness replay"
@@ -2025,6 +2039,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             && !capture_voltage
             && !capture_delay
             && !capture_stateful
+            && !capture_converters
             && item_processing_dpi != 1.)
     {
         return Err("Capture DPI requires an item-processing, weapon-editor or ranged capture and a value in 1..2".into());
@@ -2041,10 +2056,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Ranged course requires a separate fresh private world".into());
     }
-    if [logic_course, voltage_course, delay_course, stateful_course]
-        .into_iter()
-        .filter(|v| *v)
-        .count()
+    if [
+        logic_course,
+        voltage_course,
+        delay_course,
+        stateful_course,
+        converter_course,
+    ]
+    .into_iter()
+    .filter(|v| *v)
+    .count()
         > 1
     {
         return Err("Choose one test course".into());
@@ -2314,7 +2335,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if shape_course {
         String::from("shape-course-42")
     } else if electricity_course {
-        String::from(if stateful_course {
+        String::from(if converter_course {
+            "converters-course-42"
+        } else if stateful_course {
             "stateful-electric-course-42"
         } else if delay_course {
             "delay-gates-course-42"
@@ -2406,7 +2429,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if movement_course {
             if electricity_course {
                 if !core.config.save.exists() {
-                    if stateful_course {
+                    if converter_course {
+                        electric_course::prepare_converters(&mut core, 153)?;
+                    } else if stateful_course {
                         electric_course::prepare_stateful(&mut core)?;
                     } else if delay_course {
                         electric_course::prepare_delay(&mut core)?;
@@ -2686,6 +2711,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || capture_voltage
         || capture_delay
         || capture_stateful
+        || capture_converters
     {
         resolution.set_scale_factor_override(Some(item_processing_dpi));
     } else if capture_stats_inventory {
@@ -2701,6 +2727,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(voltage_capture::Capture::new(capture_voltage))
         .insert_resource(delay_capture::Capture::new(capture_delay))
         .insert_resource(stateful_capture::Capture::new(capture_stateful))
+        .insert_resource(converter_capture::Capture::new(capture_converters))
         .insert_resource(electric_capture::Capture::new(
             capture_electricity,
             logic_course,
@@ -2729,7 +2756,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_electricity
                 || capture_voltage
                 || capture_delay
-                || capture_stateful,
+                || capture_stateful
+                || capture_converters,
         ))
         .insert_resource(sleep_capture::Capture::new(if capture_sleep {
             sleep_kind
@@ -2769,7 +2797,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_electricity
                 || capture_voltage
                 || capture_delay
-                || capture_stateful,
+                || capture_stateful
+                || capture_converters,
         ))
         .insert_resource(browser)
         .insert_resource(connection)
@@ -2907,7 +2936,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_electricity
                             && !capture_voltage
                             && !capture_delay
-                            && !capture_stateful,
+                            && !capture_stateful
+                            && !capture_converters,
                         focused: !capture_i18n
                             && !capture_chest
                             && !capture_modes
@@ -2924,7 +2954,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_electricity
                             && !capture_voltage
                             && !capture_delay
-                            && !capture_stateful,
+                            && !capture_stateful
+                            && !capture_converters,
                         ..default()
                     }),
                     ..default()
@@ -3213,6 +3244,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             stateful_capture::observe
+                .after(client::send_input)
+                .after(lamp_view::update),
+        )
+        .add_systems(
+            Update,
+            converter_capture::drive
+                .after(client::receive)
+                .before(player::move_player),
+        )
+        .add_systems(
+            Update,
+            converter_capture::observe
                 .after(client::send_input)
                 .after(lamp_view::update),
         )

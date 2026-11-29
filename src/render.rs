@@ -351,6 +351,9 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                         233 if plant => 105,
                         8 => tile(id, face),
                         45 => crate::chest::face_texture(value, face),
+                        _ if crate::wire_through::supported(value) => {
+                            crate::wire_through::tile(value, face)
+                        }
                         _ => {
                             let base = world.tiles[id as usize] as i32;
                             if let Some(s) = &fluid_surface {

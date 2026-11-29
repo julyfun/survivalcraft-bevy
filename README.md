@@ -34,6 +34,12 @@ chunk reload and restart preserve the memory lifecycle. Use
 `--stateful-electric-course --save-dir <new-private-directory>` for a private scene.
 [Stateful circuit rules and verification](docs/stateful-electric.zh-CN.md).
 
+Digital/analog converters and five through-wire cube materials now work on the
+shared authority. A converter pair can send four bits through an opaque wall;
+through cubes also bridge different surface-wire colors. Use
+`--converters-course --save-dir <new-private-directory>` for a complete playable rig.
+[Converter and through-wire rules](docs/converters.zh-CN.md).
+
 Client text uses Fluent catalogs with per-message English fallback, stable item IDs,
 and licensed Unicode fonts. Use `--locale zh-CN`, or press L on the Settings page.
 [Internationalization conventions and checks](docs/i18n.zh-CN.md).

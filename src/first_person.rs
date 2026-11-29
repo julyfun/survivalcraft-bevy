@@ -97,7 +97,9 @@ pub(crate) fn held_mesh(value: u32, catalog: &Catalog) -> Mesh {
     let mut uv = Vec::new();
     let mut indices = Vec::new();
     for (face, quad) in CORNERS.iter().enumerate() {
-        let slot = if id == 8 || id == 9 {
+        let slot = if crate::wire_through::supported(value) {
+            crate::wire_through::tile(value, face)
+        } else if id == 8 || id == 9 {
             tile(id, face)
         } else {
             catalog.blocks.get(&id).map_or(0, |b| u32::from(b.tile))

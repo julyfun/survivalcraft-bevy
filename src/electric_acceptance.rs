@@ -1,4 +1,6 @@
 //! Real local/TCP production intents after a declared initial scene.
+#[path = "converter_acceptance.rs"]
+mod converters;
 #[path = "delay_acceptance.rs"]
 mod delays;
 #[path = "logic_acceptance.rs"]

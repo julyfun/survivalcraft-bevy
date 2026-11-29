@@ -68,6 +68,12 @@ pub fn connector(value: u32, mount: u8, face: u8) -> Option<u8> {
     if mount > 5 || face > 5 {
         return None;
     }
+    if crate::wire_through::supported(value) {
+        return crate::wire_through::connector(value, mount, face);
+    }
+    if crate::signal_converter::supported(value) {
+        return crate::signal_converter::connector(value, mount, face);
+    }
     if crate::stateful_electric::supported(value) {
         return crate::stateful_electric::connector(value, mount, face);
     }
@@ -100,7 +106,13 @@ pub fn connector_face(mount: u8, direction: u8) -> u8 {
     tables().faces[mount as usize * 5 + direction as usize]
 }
 pub fn connected_wire_faces(value: u32, face: u8) -> u8 {
-    if value & 1023 != 133 || face > 5 {
+    if face > 5 {
+        return 0;
+    }
+    if crate::wire_through::supported(value) {
+        return crate::wire_through::faces(value, face);
+    }
+    if value & 1023 != 133 {
         return 0;
     }
     tables().wire[((value >> 14) & 63) as usize * 6 + face as usize]
@@ -141,11 +153,16 @@ pub fn set_voltage(value: u32, level: u32) -> u32 {
 pub fn intensity(value: u32) -> u8 {
     ((value >> 17) & 15) as u8
 }
+pub fn wire(value: u32) -> bool {
+    value & 1023 == 133 || crate::wire_through::supported(value)
+}
 pub fn supported(value: u32) -> bool {
-    matches!(value & 1023, 133 | 138 | 139 | 141 | 142)
+    crate::wire_through::supported(value)
+        || matches!(value & 1023, 133 | 138 | 139 | 141 | 142)
         || crate::logic_gates::supported(value)
         || crate::delay_gates::supported(value)
         || crate::stateful_electric::supported(value)
+        || crate::signal_converter::supported(value)
 }
 pub fn mounted_face(value: u32) -> u8 {
     let data = value >> 14;
@@ -154,7 +171,8 @@ pub fn mounted_face(value: u32) -> u8 {
         141 => ((data >> 1) & 7) as u8,
         _ if crate::logic_gates::supported(value)
             || crate::delay_gates::supported(value)
-            || crate::stateful_electric::supported(value) =>
+            || crate::stateful_electric::supported(value)
+            || crate::signal_converter::supported(value) =>
         {
             crate::logic_gates::mounted_face(value)
         }
@@ -229,6 +247,7 @@ pub enum Kind {
     Gate(u16),
     Delay(u16),
     Stateful(u16),
+    Converter(u16),
 }
 #[derive(Clone, Debug)]
 pub struct Connection {
@@ -255,12 +274,20 @@ pub struct Node {
 enum Internal {
     Delay(crate::delay_gates::Timing),
     Memory(crate::stateful_electric::Memory),
+    Converter(crate::signal_converter::Converter),
 }
 impl Node {
     pub fn output(&self, face: u8) -> f32 {
         if let Some(Internal::Memory(memory)) = self.internal.as_deref() {
             let cf = self.cells[0];
             return memory.output(connector_direction(cf.face, self.rotation(), face));
+        }
+        if let Some(Internal::Converter(converter)) = self.internal.as_deref() {
+            return converter.output(connector_direction(
+                self.cells[0].face,
+                self.rotation(),
+                face,
+            ));
         }
         self.voltage
     }
@@ -357,6 +384,9 @@ impl State {
             _ => 0.,
         };
         let internal = match kind {
+            Kind::Converter(id) => Some(Internal::Converter(
+                crate::signal_converter::Converter::new(id),
+            )),
             Kind::Delay(_) => Some(Internal::Delay(crate::delay_gates::Timing::new(value))),
             Kind::Stateful(id) => {
                 self.persistent.activate();
@@ -447,7 +477,7 @@ impl State {
                 }
             }
             let value = world.value(point);
-            if value & 1023 == 133 {
+            if wire(value) {
                 if wire_set.insert(point) {
                     wires.push(point)
                 }
@@ -536,6 +566,7 @@ impl State {
                 id if crate::logic_gates::supported(id) => Kind::Gate(id as u16),
                 id if crate::delay_gates::supported(id) => Kind::Delay(id as u16),
                 id if crate::stateful_electric::supported(id) => Kind::Stateful(id as u16),
+                id if crate::signal_converter::supported(id) => Kind::Converter(id as u16),
                 _ => continue,
             };
             self.add(world, kind, vec![CellFace::new(point, face)]);
@@ -579,7 +610,7 @@ impl State {
             .collect();
         let directed: Vec<_> = inputs
             .iter()
-            .filter(|_| matches!(node.kind, Kind::Stateful(_)))
+            .filter(|_| matches!(node.kind, Kind::Stateful(_) | Kind::Converter(_)))
             .filter_map(|&(face, v)| {
                 connector_direction(node.cells[0].face, node.rotation(), face).map(|d| (d, v))
             })
@@ -597,6 +628,7 @@ impl State {
         let old = node.voltage;
         let mut again = None;
         let mut persistent_write = None;
+        let mut converter_changed = false;
         match node.kind {
             Kind::Wire => {
                 let bits = inputs
@@ -642,6 +674,13 @@ impl State {
                 again = timing.advance(self.step, inputs.first().copied().unwrap_or(0.), delay);
                 node.voltage = timing.output;
             }
+            Kind::Converter(_) => {
+                let Some(Internal::Converter(converter)) = node.internal.as_deref_mut() else {
+                    unreachable!()
+                };
+                converter_changed = converter.advance(&directed);
+                node.voltage = converter.output(Some(0));
+            }
             Kind::Stateful(_) => {
                 let Some(Internal::Memory(memory)) = node.internal.as_deref_mut() else {
                     unreachable!()
@@ -650,7 +689,7 @@ impl State {
                 node.voltage = memory.output(Some(0));
             }
         }
-        let changed = node.voltage != old || persistent_write.is_some();
+        let changed = node.voltage != old || persistent_write.is_some() || converter_changed;
         if let Some(voltage) = persistent_write {
             self.persistent.write(node.cells[0].cell, voltage);
         }

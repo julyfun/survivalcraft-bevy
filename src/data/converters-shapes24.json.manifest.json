@@ -1,0 +1,10 @@
+{
+  "format": "CONVERTER-SHAPES24/1",
+  "source_sha256": "820bd3aef01aace2c46a240b6c4f0f8c9a2b8c411acc86bf2769c7ece7f92ae5",
+  "packed_sha256": "687ed09db8acba65be9b1562e19cb88c2c815c7b3ccd9c3f49169e61600be5be",
+  "gzip_sha256": "b233af6ad2949977344f5a24b0dcdc1e25fbec36b433fe9af5987b201ee56b6d",
+  "blocks": 2,
+  "variants": 48,
+  "source_world_vertices": 1152,
+  "simulation_traces_embedded": false
+}

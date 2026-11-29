@@ -83,7 +83,8 @@ impl Core {
             id if matches!(id, 138 | 139 | 141 | 142)
                 || crate::logic_gates::supported(value)
                 || crate::delay_gates::supported(value)
-                || crate::stateful_electric::supported(value) =>
+                || crate::stateful_electric::supported(value)
+                || crate::signal_converter::supported(value) =>
             {
                 let face = electricity::mounted_face(value) as usize;
                 if face > 5 || valid(face) {
@@ -176,7 +177,8 @@ impl Core {
             }
             _ if crate::logic_gates::supported(value)
                 || crate::delay_gates::supported(value)
-                || crate::stateful_electric::supported(value) =>
+                || crate::stateful_electric::supported(value)
+                || crate::signal_converter::supported(value) =>
             {
                 self.edit(cell, crate::logic_gates::rotate(value));
                 true

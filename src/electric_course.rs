@@ -169,3 +169,49 @@ pub fn prepare_stateful(core: &mut Core) -> Result<(), String> {
     }
     core.save()
 }
+
+/// A complete DAC -> opaque through-wire -> ADC wall rig, declared before Runtime.
+pub fn prepare_converters(core: &mut Core, through: u32) -> Result<(), String> {
+    if !crate::wire_through::supported(through) {
+        return Err("Invalid through-wire fixture".into());
+    }
+    prepare(core)?;
+    for x in -3..=10 {
+        for z in -3..=3 {
+            for y in 65..=70 {
+                core.edit(IVec3::new(x, y, z), 0);
+            }
+        }
+    }
+    for p in [[0, 67, 0], [1, 66, 0], [0, 65, 0], [-1, 66, 0]] {
+        core.edit(IVec3::from_array(p), 3);
+    }
+    for (p, v) in [
+        ([0, 66, 0], through),
+        ([0, 66, 1], 180),
+        ([0, 66, -1], 181 | (8 << 14)),
+        ([0, 67, 1], 141),
+        ([1, 66, 1], 141),
+        ([0, 65, 1], 141),
+        ([-1, 66, 1], 141),
+        ([0, 67, -1], 139 | (2 << 14)),
+        ([-1, 66, -1], 139 | (2 << 14)),
+        ([0, 65, -1], 139 | (2 << 14)),
+        ([1, 66, -1], 139 | (2 << 14)),
+    ] {
+        core.edit(IVec3::from_array(p), v);
+    }
+    core.spawn = [2.5, 65. + EYE, 3.5];
+    for (i, a) in core.players.values_mut().enumerate() {
+        a.view.position = [2.5 + i as f32 * 6., 65. + EYE, 3.5];
+        a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
+        a.view.inventory.remove_slot(5, crate::creative::COUNT);
+        assert!(a.view.inventory.add_slot(5, 180, 8));
+        assert!(a.view.inventory.add_slot(6, 181, 8));
+        assert!(a.view.inventory.add_slot(11, 162, 1));
+        for (i, id) in crate::wire_through::IDS.into_iter().enumerate() {
+            assert!(a.view.inventory.add_slot(12 + i, u32::from(id), 8));
+        }
+    }
+    core.save()
+}

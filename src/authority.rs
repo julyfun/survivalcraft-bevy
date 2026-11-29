@@ -2252,11 +2252,13 @@ impl Core {
                 crate::logic_gates::placement(item, hit.face, dir.to_array())
                     .or_else(|| {
                         (crate::delay_gates::supported(item)
-                            || crate::stateful_electric::supported(item))
+                            || crate::stateful_electric::supported(item)
+                            || crate::signal_converter::supported(item))
                         .then(|| {
                             crate::logic_gates::mounted_placement(item, hit.face, dir.to_array())
                         })
                     })
+                    .or_else(|| crate::wire_through::placement(item, dir.to_array()))
                     .or_else(|| {
                         crate::electricity::placement(item, self.world.value(adjacent), hit.face)
                     }) {

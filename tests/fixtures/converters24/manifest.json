@@ -1,0 +1,17 @@
+{
+  "sha256": "820bd3aef01aace2c46a240b6c4f0f8c9a2b8c411acc86bf2769c7ece7f92ae5",
+  "port_queries": 64512,
+  "wire_faces": 7680,
+  "wire_textures": 7680,
+  "packing": 63,
+  "wire_placements": 1350,
+  "trace_courses": 96,
+  "trace_frames": 12288.0,
+  "shapes": 48,
+  "vertices": 1152,
+  "rays": 1152,
+  "placements": 300,
+  "rotations": 52,
+  "networks": 40,
+  "network_frames": 7200.0
+}
