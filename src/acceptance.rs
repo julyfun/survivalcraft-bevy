@@ -1,4 +1,7 @@
 //! Executable headless acceptance. Real TCP sockets and local queues use the production runtime.
+#[cfg(test)]
+#[path = "death_inventory_acceptance.rs"]
+mod death_inventory_scenarios;
 #[path = "feeding_acceptance.rs"]
 mod feeding_scenarios;
 #[cfg(test)]

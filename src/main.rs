@@ -65,6 +65,9 @@ mod creature_navigation;
 mod creature_path;
 mod creature_path_parity;
 mod creature_reactions;
+mod death_inventory_course;
+#[cfg(test)]
+mod death_inventory_parity;
 mod death_ui;
 mod decoration;
 mod draw_models;
@@ -445,6 +448,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut sleep_kind = None;
     let mut capture_sleep = false;
     let mut stats_course = false;
+    let mut death_inventory_course = false;
     let mut capture_stats = false;
     let mut capture_feeding = false;
     let mut capture_world_menu = false;
@@ -1533,6 +1537,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--death-inventory-course" => {
+                death_inventory_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--vital-stats-course" | "--capture-vital-stats-ui" => {
                 stats_course = true;
                 capture_stats = arg == "--capture-vital-stats-ui";
@@ -1742,7 +1751,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "  --vital-stats-course  Fresh private life statistics scene\n  --capture-vital-stats-ui  Hidden ordinary-input statistics GPU acceptance\n  --sleep-course KIND  Fresh private manual|forced|open sleep scene\n  --capture-sleep-ui KIND  Hidden ordinary-input sleep GPU acceptance"
+                    "  --death-inventory-course  Fresh private dual-inventory death scene\n  --vital-stats-course  Fresh private life statistics scene\n  --capture-vital-stats-ui  Hidden ordinary-input statistics GPU acceptance\n  --sleep-course KIND  Fresh private manual|forced|open sleep scene\n  --capture-sleep-ui KIND  Hidden ordinary-input sleep GPU acceptance"
                 );
                 println!(
                     "  --verify-feeding  Authority body-panel feeding, disease and save acceptance\n  --feeding-course KIND  Private cooked|milk|soup|full|creative|sick|rejection scene\n  --capture-feeding-ui KIND [--capture-feeding-dpi 1..3]  Hidden body-panel feeding replay"
@@ -1830,12 +1839,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Feeding DPI requires capture and a value in 1..3".into());
     }
-    if (sleep_kind.is_some() || stats_course)
+    if (sleep_kind.is_some() || stats_course || death_inventory_course)
         && (save_directory.as_ref().is_none_or(|p| p.exists())
             || source.is_some()
             || connect_address.is_some())
     {
-        return Err("Sleep course requires a fresh private --save-dir".into());
+        return Err("Acceptance course requires a fresh private --save-dir".into());
     }
     if capture_world_menu
         && (save_directory.as_ref().is_none_or(|path| path.exists())
@@ -1898,6 +1907,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if movement_course
         && !hotbar_course
         && !stats_course
+        && !death_inventory_course
         && world_drop_kind != Some(world_drop_capture::Kind::Creative)
         && !creative_feeding
         && requested_mode == Some(world_rules::Mode::Creative)
@@ -1937,6 +1947,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             feeding_kind.is_some(),
             sleep_kind.is_some(),
             stats_course,
+            death_inventory_course,
             furnace_course,
             blast_course,
             fire_course,
@@ -1979,6 +1990,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         seed = 42;
         if !hotbar_course
             && !stats_course
+            && !death_inventory_course
             && world_drop_kind != Some(world_drop_capture::Kind::Creative)
             && !creative_feeding
         {
@@ -2003,6 +2015,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .bytes()
             .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
         format!("import-{identity:08x}-{seed}")
+    } else if death_inventory_course {
+        String::from("death-inventory-course-42")
     } else if stats_course {
         String::from("vital-stats-course-42")
     } else if sleep_kind.is_some() {
@@ -2190,6 +2204,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if !core.config.save.exists() {
                     death_ui::prepare_course(&mut core)?;
                 }
+            } else if death_inventory_course {
+                death_inventory_course::prepare(&mut core)?;
             } else if stats_course {
                 if !core.config.save.exists() {
                     sleep_course::prepare(&mut core, sleep_course::Kind::Manual)?;

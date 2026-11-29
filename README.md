@@ -49,6 +49,13 @@ dedicated server runs with two TCP clients plus two real prior-version save read
 [Historical source gate and UWP constructor limit](validation/vital-stats-source-2026-11-29.md).
 [Device-independent gameplay boundaries](docs/device-independent-gameplay.zh-CN.md).
 
+Death now drops the inactive normal inventory after switching to Creative, alongside
+outer clothing layers and personal crafting contents in the original component order.
+Creative catalog entries remain intact. Actual world-property switches cover all six
+modes over local and TCP authority; four dedicated runs also check reload and respawn.
+This phase passes 188 tests and strict Clippy without changing protocol or save schemas.
+[Source comparison, reproduced old loss and limits](validation/death-inventory-2026-11-29.md).
+
 Current protocol is **34**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).

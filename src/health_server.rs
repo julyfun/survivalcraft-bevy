@@ -243,15 +243,20 @@ impl Core {
         let random = state.drop_random.get_or_insert_with(|| {
             crate::noise::Random::new(self.config.seed ^ id as u32 ^ self.tick as u32 ^ 0x44454144)
         });
-        let mut drops = Vec::new();
-        drops.extend(drop_inventory(&mut a.view.inventory, random));
-        drops.extend(a.view.personal_crafting.drop_all(&self.catalog));
-        if let Some(clothes) = a.clothing.as_mut() {
-            let mut clothes_random = crate::noise::Random::new(
-                self.config.seed ^ id as u32 ^ self.tick as u32 ^ 0x434c4f54,
-            );
-            drops.extend(drop_clothes(clothes, &mut clothes_random));
-            a.view.clothes = (&*clothes).into();
+        let mut clothes_random =
+            crate::noise::Random::new(self.config.seed ^ id as u32 ^ self.tick as u32 ^ 0x434c4f54);
+        let drops = PlayerInventories {
+            active: &mut a.view.inventory,
+            inactive: a
+                .inactive_inventory
+                .as_mut()
+                .map(|other| &mut other.inventory),
+            crafting: &mut a.view.personal_crafting,
+            clothing: a.clothing.as_mut(),
+        }
+        .drop_all(&self.catalog, random, &mut clothes_random);
+        if let Some(clothes) = a.clothing.as_ref() {
+            a.view.clothes = clothes.into();
         }
         for (slot, velocity) in drops {
             self.pickables.add(
@@ -367,4 +372,37 @@ pub fn drop_clothes(
         }
     }
     drops
+}
+
+/// Entity.FindComponents<IInventory> visits clothing, the normal bag and the
+/// personal crafting table in that order in both original player templates.
+/// Furniture and creative inventories have no-op DropAllItems methods.
+pub(crate) struct PlayerInventories<'a> {
+    pub active: &'a mut crate::inventory::Inventory,
+    pub inactive: Option<&'a mut crate::inventory::Inventory>,
+    pub crafting: &'a mut crate::crafting_table::Table,
+    pub clothing: Option<&'a mut crate::clothing::State>,
+}
+impl PlayerInventories<'_> {
+    pub fn drop_all(
+        self,
+        catalog: &crate::catalog::Catalog,
+        normal_random: &mut crate::noise::Random,
+        clothing_random: &mut crate::noise::Random,
+    ) -> Vec<(crate::inventory::Slot, [f32; 3])> {
+        let mut drops = self
+            .clothing
+            .map_or_else(Vec::new, |clothes| drop_clothes(clothes, clothing_random));
+        if !self.active.creative {
+            drops.extend(drop_inventory(self.active, normal_random));
+        } else if let Some(normal) = self.inactive {
+            drops.extend(drop_inventory(normal, normal_random));
+        } else {
+            // The other original component exists even before its first mode
+            // switch. Preserve the empty bag's per-slot random consumption.
+            drops.extend(drop_inventory(&mut Default::default(), normal_random));
+        }
+        drops.extend(self.crafting.drop_all(catalog));
+        drops
+    }
 }
