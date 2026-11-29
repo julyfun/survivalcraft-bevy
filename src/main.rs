@@ -126,6 +126,8 @@ mod ladder_parity;
 mod ladder_ui;
 mod ladders;
 mod level;
+#[cfg(test)]
+mod level_details;
 mod level_movement;
 mod level_parity;
 mod level_ui;
@@ -227,6 +229,12 @@ mod torch;
 mod ui;
 mod ui_layout;
 mod underground;
+#[cfg(test)]
+mod value_bar;
+#[cfg(test)]
+mod vital_stats;
+#[cfg(test)]
+mod vital_stats_parity;
 mod vitals;
 mod vitals_parity;
 mod vitals_server;

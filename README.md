@@ -38,6 +38,11 @@ Unicode text entities survive fades. Lying animations and the full VitalStats pa
 [Runtime evidence and clock adaptations](validation/sleep-runtime-2026-11-29.md).
 [Historical source execution gate](validation/sleep-source-2026-11-29.md).
 
+A separate source gate now exercises the original VitalStats widget, ordered factor
+rows, self-injury button, help/factor dialogs and half-bar draw queues. These models
+remain test-only; the full panel and its authority commands are the next integration.
+[Evidence and explicit UWP help-constructor limit](validation/vital-stats-source-2026-11-29.md).
+
 Current protocol is **33**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
