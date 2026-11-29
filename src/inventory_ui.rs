@@ -104,7 +104,10 @@ pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
                 ..default()
             },))
                 .with_children(|p| {
-                    p.spawn((crate::inventory_skin::Skin("panel"), Pickable::IGNORE));
+                    p.spawn((
+                        crate::inventory_skin::Skin("inventory-panel"),
+                        Pickable::IGNORE,
+                    ));
                     for (size, image) in &arrows {
                         p.spawn((
                             CraftArrow(*size),

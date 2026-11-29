@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$PackageDirectory,[string]$OutputDirectory=(Join-Path $PSScriptRoot '../tests/fixtures/inventory-presentation24'))
+param([string]$PackageDirectory,[string]$OutputDirectory=(Join-Path $PSScriptRoot '../target/inventory-presentation-current'))
 $ErrorActionPreference='Stop'
 trap{Write-Host $_.ScriptStackTrace;Write-Host $_.Exception.GetBaseException().ToString();throw $_}
 . (Join-Path $PSScriptRoot 'export_footsteps_reference.ps1') -PackageDirectory $PackageDirectory -OutputDirectory $OutputDirectory -SetupOnly
@@ -35,7 +35,7 @@ foreach($size in 12,24){
 $bevels=@()
 foreach($case in @(@{name='panel';size=@(614,382);bevel=3;directional=.4},@{name='slot';size=@(72,72);bevel=-2;directional=.15;clear=$true},@{name='hot-slot';size=@(46,46);bevel=-2;directional=.15;clear=$true},@{name='fuel-grate';size=@(24,44);bevel=-2;directional=.4;clear=$true})){
  $widget=New-ObjectOf 'Game.BevelledRectangleWidget';$widget.Size=Vec2 $case.size[0] $case.size[1];$widget.BevelSize=[single]$case.bevel;$widget.DirectionalLight=[single]$case.directional
- if($case.clear){$widget.CenterColor=Color4 0 0 0 0}
+ if($case.ContainsKey('clear') -and $case['clear']){$widget.CenterColor=Color4 0 0 0 0}
  $game.GetType('Game.Widget').GetMethod('Measure',$flags).Invoke($widget,@((Vec2 $case.size[0] $case.size[1])))|Out-Null;$game.GetType('Game.Widget').GetMethod('Arrange',$flags).Invoke($widget,@((Vec2 0 0),(Vec2 $case.size[0] $case.size[1])))|Out-Null
  $dc=New-ObjectOf 'Game.Widget+DrawContext';$widget.Draw($dc);$batch=Read-Field $widget 'm_flatBatch';$vertices=@();foreach($v in $batch.TriangleVertices){$vertices+=,@($v.Position.X,$v.Position.Y,[int]$v.Color.R,[int]$v.Color.G,[int]$v.Color.B,[int]$v.Color.A)}
  $bevels+=,[ordered]@{name=$case.name;size=$case.size;bevel=[single]$case.bevel;directional=[single]$case.directional;vertices=$vertices;indices=@($batch.TriangleIndices)}
@@ -53,5 +53,6 @@ $doc=[ordered]@{format='INVENTORY-PRESENTATION24/1';assemblies=$hashes;scope='Ac
 [IO.Directory]::CreateDirectory($OutputDirectory)|Out-Null
 $file=Join-Path $OutputDirectory 'reference.json';[IO.File]::WriteAllText($file,(ConvertTo-Json -InputObject $doc -Depth 20 -Compress));$bytes=[IO.File]::ReadAllBytes($file);$fs=[IO.File]::Create($file+'.gz');$gz=[IO.Compression.GZipStream]::new($fs,[IO.Compression.CompressionLevel]::Optimal);try{$gz.Write($bytes)}finally{$gz.Dispose();$fs.Dispose()}
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'manifest.json'),(ConvertTo-Json -InputObject ([ordered]@{sha256=(Get-FileHash $file).Hash.ToLowerInvariant();fonts=$fonts.Count;text_cases=$texts.Count;bevels=$bevels.Count}) -Depth 8))
-[IO.File]::WriteAllText((Join-Path $root 'src/data/inventory-skin24.json'),(ConvertTo-Json -InputObject $bevels -Depth 14 -Compress))
+# Historical fixtures/assets are immutable. Review new exports before importing.
+[IO.File]::WriteAllText((Join-Path $OutputDirectory 'shapes.json'),(ConvertTo-Json -InputObject $bevels -Depth 14 -Compress))
 $device2.Dispose();$native.Dispose()

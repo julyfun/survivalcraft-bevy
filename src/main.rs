@@ -116,6 +116,8 @@ mod intro;
 mod inventory;
 mod inventory_capture_ui;
 mod inventory_modes;
+#[cfg(test)]
+mod inventory_panel_parity;
 mod inventory_parity;
 mod inventory_presentation_parity;
 mod inventory_skin;

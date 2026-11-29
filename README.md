@@ -56,6 +56,12 @@ modes over local and TCP authority; four dedicated runs also check reload and re
 This phase passes 188 tests and strict Clippy without changing protocol or save schemas.
 [Source comparison, reproduced old loss and limits](validation/death-inventory-2026-11-29.md).
 
+All six inventory backgrounds now use the same original opaque rounded bevels.
+The old source exporter mistook a missing PowerShell hashtable key for its Clear method;
+corrected XML execution preserves historical evidence and fixes bags/crafting/chests.
+Creative and clothing panels also replace their approximate rectangular borders.
+[Source execution and native regression](validation/inventory-panel-2026-11-29.md).
+
 Current protocol is **34**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).

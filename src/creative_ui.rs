@@ -82,20 +82,16 @@ pub fn setup(mut commands: Commands) {
             BackgroundColor(Color::srgba(0.02, 0.025, 0.02, 0.55)),
         ))
         .with_children(|p| {
-            p.spawn((
-                Node {
-                    width: Val::Px(614.),
-                    height: Val::Px(382.),
-                    ..default()
-                },
-                BackgroundColor(Color::srgb_u8(108, 103, 92)),
-                Outline {
-                    width: Val::Px(3.),
-                    offset: Val::Px(-3.),
-                    color: Color::srgb(0.42, 0.44, 0.40),
-                },
-            ))
+            p.spawn(Node {
+                width: Val::Px(614.),
+                height: Val::Px(382.),
+                ..default()
+            })
             .with_children(|p| {
+                p.spawn((
+                    crate::inventory_skin::Skin("inventory-panel"),
+                    Pickable::IGNORE,
+                ));
                 p.spawn(Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(8.),

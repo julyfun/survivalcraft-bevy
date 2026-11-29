@@ -26,7 +26,10 @@ pub fn setup(mut commands: Commands) {
                 ..default()
             })
             .with_children(|p| {
-                p.spawn((crate::inventory_skin::Skin("panel"), Pickable::IGNORE));
+                p.spawn((
+                    crate::inventory_skin::Skin("inventory-panel"),
+                    Pickable::IGNORE,
+                ));
                 for (key, x) in [("ui-chest-title", 12.), ("ui-inventory-title", 306.)] {
                     p.spawn((
                         Localized(key),

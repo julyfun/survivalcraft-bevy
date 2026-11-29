@@ -30,6 +30,10 @@ pub fn shapes() -> &'static [Shape] {
             serde_json::from_str::<Vec<Shape>>(include_str!("data/vital-stats-skin24.json"))
                 .unwrap(),
         );
+        shapes.extend(
+            serde_json::from_str::<Vec<Shape>>(include_str!("data/inventory-panel24.json"))
+                .unwrap(),
+        );
         shapes
     })
 }
