@@ -20,6 +20,9 @@ mod item_processing_scenarios;
 #[path = "milking_acceptance.rs"]
 mod milking_scenarios;
 #[cfg(test)]
+#[path = "random_feed_acceptance.rs"]
+mod random_feed_scenarios;
+#[cfg(test)]
 #[path = "ranged_acceptance.rs"]
 mod ranged_scenarios;
 #[cfg(test)]

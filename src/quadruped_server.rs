@@ -63,10 +63,18 @@ impl Core {
     pub(crate) fn update_quadrupeds(&mut self) {
         let dt = self.sim_dt;
         for a in &mut self.creatures {
-            let Some(profile) = quadruped::data().profiles.get(&a.view.model) else {
+            let profile = quadruped::data().profiles.get(&a.view.model);
+            let bird = crate::flightless::data().profiles.get(&a.view.model);
+            let Some(neck) = profile
+                .and_then(|p| p.neck)
+                .or_else(|| bird.and_then(|p| p.neck))
+            else {
                 continue;
             };
-            let Some(neck) = profile.neck else { continue };
+            let custom = profile
+                .map(|p| &p.custom)
+                .or_else(|| bird.map(|p| &p.custom))
+                .unwrap();
             let Some(body) = a.body.as_ref() else {
                 continue;
             };
@@ -93,33 +101,37 @@ impl Core {
                     self.elapsed - 2.,
                 )
             });
-            let crossing = state.update(
-                profile,
-                &Context {
-                    dt,
-                    time: self.calendar.game_time,
-                    speed,
-                    walk_speed: body.profile.walk,
-                    slip: body.motion.slip,
-                    standing: body.standing.is_some(),
-                    immersion: body.immersion_factor,
-                    feed: a
-                        .navigation
+            let context = Context {
+                dt,
+                time: self.calendar.game_time,
+                speed,
+                walk_speed: body.profile.walk,
+                slip: body.motion.slip,
+                standing: body.standing.is_some(),
+                immersion: body.immersion_factor,
+                feed: a
+                    .navigation
+                    .as_ref()
+                    .and_then(|n| n.eating.as_ref())
+                    .is_some_and(|e| e.feed)
+                    || a.navigation
                         .as_ref()
-                        .and_then(|n| n.eating.as_ref())
-                        .is_some_and(|e| e.feed),
-                    attack: a.navigation.as_ref().is_some_and(|n| n.attack_order),
-                    health: a.view.health,
-                    change: a.life.as_ref().map_or(0., |s| s.change),
-                    despawn: a.life.as_ref().and_then(|s| s.despawn_time),
-                    look: a
-                        .navigation
-                        .as_ref()
-                        .map_or([0.; 2], |n| n.motion.look.to_array()),
-                },
-                neck,
-                self.elapsed,
-            );
+                        .and_then(|n| n.random_feed.as_ref())
+                        .is_some_and(|f| f.feed),
+                attack: a.navigation.as_ref().is_some_and(|n| n.attack_order),
+                health: a.view.health,
+                change: a.life.as_ref().map_or(0., |s| s.change),
+                despawn: a.life.as_ref().and_then(|s| s.despawn_time),
+                look: a
+                    .navigation
+                    .as_ref()
+                    .map_or([0.; 2], |n| n.motion.look.to_array()),
+            };
+            let crossing = if let Some(bird) = bird {
+                crate::flightless::update(state, bird, &context, self.elapsed, dt)
+            } else {
+                state.update(profile.unwrap(), &context, neck, self.elapsed)
+            };
             a.view.phase = state.view.phase;
             a.view.pose = Some(state.view.clone());
             if !crossing {
@@ -140,7 +152,7 @@ impl Core {
             let audio = self.blast.material_audio.get_or_insert_with(|| {
                 material_audio::State::new(seed ^ 0x534d5049, seed ^ 0x534d434c)
             });
-            let sounds = if state.view.gait == 2 && profile.canter_sound {
+            let sounds = if state.view.gait == 2 && profile.is_some_and(|p| p.canter_sound) {
                 if name == "Water" {
                     continue;
                 }
@@ -153,7 +165,7 @@ impl Core {
                 audio
                     .footstep(material_audio::Footstep {
                         material: name,
-                        custom: profile.custom.get(name).map(String::as_str),
+                        custom: custom.get(name).map(String::as_str),
                         wetness: None,
                         position,
                         loudness: 1.,

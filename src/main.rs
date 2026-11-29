@@ -101,6 +101,7 @@ mod fire_geometry;
 mod fire_parity;
 mod fire_sound;
 mod first_person;
+mod flightless;
 mod fluid_parity;
 mod fluids;
 mod food;
@@ -222,6 +223,9 @@ mod quadruped_parity;
 mod quadruped_server;
 mod quadruped_ui;
 mod rain_sound;
+mod random_feed;
+mod random_feed_capture;
+mod random_feed_course;
 mod ranged_capture;
 mod ranged_combat;
 mod ranged_course;
@@ -514,6 +518,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut ranged_course = false;
     let mut electricity_course = false;
     let mut logic_course = false;
+    let mut random_feed_course = false;
+    let mut capture_random_feed = false;
     let mut animal_eating_course = false;
     let mut capture_animal_eating = false;
     let mut herding_course = false;
@@ -1630,6 +1636,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--random-feed-course" | "--capture-random-feed" => {
+                random_feed_course = true;
+                electricity_course = true;
+                movement_course = true;
+                play = true;
+                capture_random_feed = arg == "--capture-random-feed";
+            }
             "--animal-eating-course" | "--capture-animal-eating" => {
                 animal_eating_course = true;
                 electricity_course = true;
@@ -1712,6 +1725,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             | "--capture-voltage-editor-dpi"
             | "--capture-delay-gates-dpi"
             | "--capture-stateful-electric-dpi"
+            | "--capture-random-feed-dpi"
             | "--capture-animal-eating-dpi"
             | "--capture-herding-dpi"
             | "--capture-milking-dpi"
@@ -1958,7 +1972,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --item-processing-course  Fresh private weapon-loading inventory scene\n  --capture-item-processing-ui [--capture-item-processing-dpi 1..2]  Ordinary drag, save and snapshot replay"
                 );
                 println!(
-                    "  --animal-eating-course  Fresh private cow and dropped-food inventory\n  --capture-animal-eating [--capture-animal-eating-dpi 1..2]  Ordinary Q drop and animal feeding replay\n  --herding-course  Fresh private separated cattle herd\n  --capture-herding [--capture-herding-dpi 1..2]  Ordinary active observation of herd rejoining\n  --milking-course  Fresh private cow and empty buckets\n  --capture-milking [--capture-milking-dpi 1..2]  Ordinary bucket use and dry retry\n  --converters-course  Fresh private through-wall DAC/ADC rig\n  --capture-converters  Ordinary native four-bit conversion replay\n  --stateful-electric-course  Fresh private counter and clocked latch scene\n  --capture-stateful-electric  Ordinary native stateful circuit replay\n  --logic-gates-course  Fresh private inverter and gate inventory scene\n  --capture-logic-gates  Ordinary native NOT signal replay\n  --electricity-course  Fresh private switch/wire/button/bulb scene\n  --capture-electricity  Ordinary native switch/light/save replay\n  --ranged-course  Fresh private authoritative shooting scene\n  --capture-ranged-ui [--capture-ranged-dpi 1..2]  Ordinary aim/fire/reload GPU replay"
+                    "  --random-feed-course  Fresh private ground-pecking ostrich scene\n  --capture-random-feed [--capture-random-feed-dpi 1..2]  Ordinary active observation of walking/pecking\n  --animal-eating-course  Fresh private cow and dropped-food inventory\n  --capture-animal-eating [--capture-animal-eating-dpi 1..2]  Ordinary Q drop and animal feeding replay\n  --herding-course  Fresh private separated cattle herd\n  --capture-herding [--capture-herding-dpi 1..2]  Ordinary active observation of herd rejoining\n  --milking-course  Fresh private cow and empty buckets\n  --capture-milking [--capture-milking-dpi 1..2]  Ordinary bucket use and dry retry\n  --converters-course  Fresh private through-wall DAC/ADC rig\n  --capture-converters  Ordinary native four-bit conversion replay\n  --stateful-electric-course  Fresh private counter and clocked latch scene\n  --capture-stateful-electric  Ordinary native stateful circuit replay\n  --logic-gates-course  Fresh private inverter and gate inventory scene\n  --capture-logic-gates  Ordinary native NOT signal replay\n  --electricity-course  Fresh private switch/wire/button/bulb scene\n  --capture-electricity  Ordinary native switch/light/save replay\n  --ranged-course  Fresh private authoritative shooting scene\n  --capture-ranged-ui [--capture-ranged-dpi 1..2]  Ordinary aim/fire/reload GPU replay"
                 );
                 println!(
                     "  --capture-entry-readiness [--capture-stats-inventory-dpi 1..2]  Private first-view GPU and inventory replay\n  --capture-entry-world-menu  Private create/load/switch render-readiness replay"
@@ -2080,6 +2094,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             && !capture_voltage
             && !capture_delay
             && !capture_stateful
+            && !capture_random_feed
             && !capture_animal_eating
             && !capture_herding
             && !capture_milking
@@ -2109,6 +2124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         milking_course,
         herding_course,
         animal_eating_course,
+        random_feed_course,
     ]
     .into_iter()
     .filter(|v| *v)
@@ -2382,7 +2398,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if shape_course {
         String::from("shape-course-42")
     } else if electricity_course {
-        String::from(if animal_eating_course {
+        String::from(if random_feed_course {
+            "random-feed-course-42"
+        } else if animal_eating_course {
             "animal-eating-course-42"
         } else if herding_course {
             "herding-course-42"
@@ -2482,7 +2500,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if movement_course {
             if electricity_course {
                 if !core.config.save.exists() {
-                    if animal_eating_course {
+                    if random_feed_course {
+                        random_feed_course::prepare(&mut core)?;
+                    } else if animal_eating_course {
                         animal_eating_course::prepare(&mut core)?;
                     } else if herding_course {
                         herding_course::prepare(&mut core)?;
@@ -2770,6 +2790,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || capture_voltage
         || capture_delay
         || capture_stateful
+        || capture_random_feed
         || capture_animal_eating
         || capture_herding
         || capture_milking
@@ -2789,6 +2810,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(voltage_capture::Capture::new(capture_voltage))
         .insert_resource(delay_capture::Capture::new(capture_delay))
         .insert_resource(stateful_capture::Capture::new(capture_stateful))
+        .insert_resource(random_feed_capture::Capture::new(capture_random_feed))
         .insert_resource(animal_eating_capture::Capture::new(capture_animal_eating))
         .insert_resource(herding_capture::Capture::new(capture_herding))
         .insert_resource(milking_capture::Capture::new(capture_milking))
@@ -2822,6 +2844,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_voltage
                 || capture_delay
                 || capture_stateful
+                || capture_random_feed
                 || capture_animal_eating
                 || capture_herding
                 || capture_milking
@@ -2866,6 +2889,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_voltage
                 || capture_delay
                 || capture_stateful
+                || capture_random_feed
                 || capture_animal_eating
                 || capture_herding
                 || capture_milking
@@ -3008,6 +3032,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_voltage
                             && !capture_delay
                             && !capture_stateful
+                            && !capture_random_feed
                             && !capture_animal_eating
                             && !capture_herding
                             && !capture_milking
@@ -3029,6 +3054,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_voltage
                             && !capture_delay
                             && !capture_stateful
+                            && !capture_random_feed
                             && !capture_animal_eating
                             && !capture_herding
                             && !capture_milking
@@ -3362,6 +3388,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             animal_eating_capture::observe.after(client::send_input),
+        )
+        .add_systems(
+            Update,
+            random_feed_capture::drive
+                .after(client::receive)
+                .before(player::move_player)
+                .before(input),
+        )
+        .add_systems(
+            Update,
+            random_feed_capture::observe
+                .after(client::send_input)
+                .after(material_audio_view::update),
         )
         .add_plugins(voltage_ui::VoltageUiPlugin)
         .add_plugins(weapon_ui::WeaponUiPlugin)

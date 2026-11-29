@@ -100,6 +100,40 @@ pub(crate) fn chase_profile(name: &str) -> Option<&'static creature_chase::Profi
 impl Core {
     pub(crate) fn update_creature_brains(&mut self) {
         let dt = self.sim_dt;
+        // Original SubsystemTime callbacks run before all Default components.
+        let feed_deliveries: Vec<_> = self
+            .creatures
+            .iter()
+            .enumerate()
+            .filter_map(|(index, a)| {
+                let n = a.navigation.as_ref()?;
+                let f = n.random_feed.as_ref()?;
+                if !f
+                    .pending
+                    .iter()
+                    .any(|&time| time >= 0. && self.calendar.game_time >= time)
+                {
+                    return None;
+                }
+                let position = n.chase.as_ref().and_then(|c| {
+                    c.target.and_then(|id| {
+                        self.chase_frame(id)
+                            .map_or_else(|| c.retained_target_position(), |b| Some(b.position))
+                    })
+                });
+                Some((index, position))
+            })
+            .collect();
+        for (index, target) in feed_deliveries {
+            self.creatures[index]
+                .navigation
+                .as_mut()
+                .unwrap()
+                .random_feed
+                .as_mut()
+                .unwrap()
+                .dispatch(self.calendar.game_time, target);
+        }
         let mode = self.mode() as u8;
         use crate::{
             creature_behavior as behavior, creature_fear as fear,
@@ -227,15 +261,23 @@ impl Core {
             if ep.is_some() && n.eating.is_none() {
                 n.eating = Some(crate::animal_eating::State::new(seed ^ 0x45415450));
             }
+            let rp = crate::random_feed::profiles().get(&name);
+            if rp.is_some() && n.random_feed.is_none() {
+                n.random_feed = Some(crate::random_feed::State::new(seed ^ 0x52464545));
+            }
+            if let Some(r) = n.random_feed.as_mut() {
+                r.initialize();
+            }
+            let ri = n.random_feed.as_ref().map_or(0., |r| r.importance);
             let ei = n.eating.as_ref().map_or(0., |e| e.importance);
             let fi = n.fear.as_ref().map_or(0., |f| f.importance);
             let ci = n.chase.as_ref().map_or(0., |c| c.importance);
-            // Stable equal-priority order: Walk, Look, RunAway, Chase, Herd, EatPickable.
+            // Stable equal-priority order: Walk, Look, RunAway, Chase, Herd, EatPickable, RandomFeed.
             // Original hash-code ordering is process dependent.
             let hi = n.herd.as_ref().map_or(0., |h| h.importance);
             let selected = crate::herding::selected(
                 me.health > 0.,
-                [b.walk.importance, b.look.importance, fi, ci, hi, ei],
+                [b.walk.importance, b.look.importance, fi, ci, hi, ei, ri],
             );
             let fear_active = selected == Some(2);
             let chase_active = selected == Some(3);
@@ -251,7 +293,7 @@ impl Core {
                     time: self.calendar.game_time,
                     dt,
                 },
-                fi.max(ci).max(hi).max(ei),
+                fi.max(ci).max(hi).max(ei).max(ri),
             );
             for _ in 0..idle {
                 let tone = select_voice(
@@ -337,7 +379,7 @@ impl Core {
                     mode,
                     fixed: true,
                     hit_moment: hit,
-                    feed_available: false,
+                    feed_available: n.random_feed.is_some(),
                     reach: if self.config.survival { 5. } else { 7.5 },
                 };
                 let mut actions = chase.begin_update(&context, &self.world);
@@ -362,6 +404,11 @@ impl Core {
                     }
                 }
                 chase.finish_update(p, &context, &mut b.path, &mut n.pilot, &mut actions);
+                if let Some(time) = actions.feed_at
+                    && let Some(f) = n.random_feed.as_mut()
+                {
+                    f.pending.push(time);
+                }
                 n.attack_order = actions.attack;
                 n.look_at = actions.look;
                 voices = actions.voices;
@@ -436,6 +483,23 @@ impl Core {
                 n.look_at = eating.look_at;
             }
             b.look_random_order |= eating.look_random;
+            let random_feed = if let (Some(f), Some(&auto)) = (n.random_feed.as_mut(), rp) {
+                f.update(
+                    &mut b.path,
+                    &crate::random_feed::Context {
+                        position: me.position,
+                        forward: me.rotation.forward(),
+                        active: selected == Some(6),
+                        standing,
+                        dt,
+                        auto,
+                    },
+                    |x, z| self.world.top_height(x, z),
+                )
+            } else {
+                crate::random_feed::Actions::default()
+            };
+            b.look_random_order |= random_feed.look_random;
             n.behavior = Some(b);
             self.creatures[index].navigation = Some(n);
             for voice in voices {
@@ -446,6 +510,12 @@ impl Core {
             }
             for _ in 0..herd_idle {
                 self.creature_idle(id);
+            }
+            for sound in random_feed.sounds {
+                match sound {
+                    crate::random_feed::Sound::Idle => self.creature_idle(id),
+                    crate::random_feed::Sound::Footstep => self.creature_footfall(id, 2.),
+                }
             }
             for sound in eating.sounds {
                 match sound {
@@ -490,7 +560,7 @@ impl Core {
                     mode,
                     fixed: true,
                     hit_moment: false,
-                    feed_available: false,
+                    feed_available: n.random_feed.is_some(),
                     reach: if self.config.survival { 5. } else { 7.5 },
                 };
                 n.collision_jump = n.collision_jump.max(chase.collided(p, &c, &target));

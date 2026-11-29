@@ -1,0 +1,8 @@
+{
+  "sha256": "1c4bef0849ed3ac0a94bd27309f1b47e3d5d1c0838fe21bef179df896a9fde93",
+  "profiles": 3,
+  "selector": 1512,
+  "delays": 4,
+  "traces": 80,
+  "frames": 57600.0
+}

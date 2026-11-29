@@ -232,6 +232,10 @@ pub struct Context<'a> {
     pub reach: f32,
 }
 impl State {
+    pub(crate) fn retained_target_position(&self) -> Option<Vec3> {
+        self.target
+            .and_then(|_| self.last_target.as_ref().map(|b| b.position))
+    }
     pub fn new(seed: u32) -> Self {
         Self {
             random: Random::new(seed),

@@ -34,6 +34,9 @@ impl Core {
         if !crate::quadruped::data()
             .profiles
             .contains_key(&c.view.model)
+            && !crate::flightless::data()
+                .profiles
+                .contains_key(&c.view.model)
         {
             return;
         }
