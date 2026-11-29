@@ -31,6 +31,9 @@ pub fn properties(value: u32) -> &'static Properties {
             .items
     })[(value & 1023) as usize]
 }
+pub(crate) fn tip(value: u32) -> f32 {
+    properties(value).tip
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Trail {
     pub size: f32,

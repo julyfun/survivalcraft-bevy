@@ -97,6 +97,8 @@ mod furnace;
 mod furnace_parity;
 mod furnace_ui;
 mod generation;
+mod gun_smoke;
+mod gun_smoke_view;
 mod health;
 mod health_parity;
 mod health_presentation_parity;
@@ -194,6 +196,9 @@ mod quadruped_parity;
 mod quadruped_server;
 mod quadruped_ui;
 mod rain_sound;
+mod ranged_capture;
+mod ranged_combat;
+mod ranged_course;
 mod raycast;
 mod regions;
 mod render;
@@ -252,12 +257,13 @@ mod vitals_server;
 mod vitals_ui;
 mod water_view;
 mod water_view_ui;
-#[cfg(test)]
 mod weapon_aim;
 mod weapon_editor;
 mod weapon_editor_capture;
 mod weapon_presentation;
+mod weapon_server;
 mod weapon_ui;
+mod weapon_view;
 mod weather;
 mod weather_blend_ui;
 mod weather_splash;
@@ -471,6 +477,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_stats_inventory = false;
     let mut capture_entry_readiness = false;
     let mut item_processing_course = false;
+    let mut ranged_course = false;
+    let mut capture_ranged = false;
     let mut weapon_editor_course = false;
     let mut capture_weapon_editor = false;
     let mut capture_item_processing = false;
@@ -1571,6 +1579,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--ranged-course" | "--capture-ranged-ui" => {
+                ranged_course = true;
+                capture_ranged = arg == "--capture-ranged-ui";
+                movement_course = true;
+                play = true;
+            }
             "--weapon-editor-course" | "--capture-weapon-editor-ui" => {
                 weapon_editor_course = true;
                 capture_weapon_editor = arg == "--capture-weapon-editor-ui";
@@ -1579,7 +1593,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
-            "--capture-item-processing-dpi" | "--capture-weapon-editor-dpi" => {
+            "--capture-item-processing-dpi"
+            | "--capture-weapon-editor-dpi"
+            | "--capture-ranged-dpi" => {
                 item_processing_dpi = args.next().ok_or("Missing item processing DPI")?.parse()?;
             }
             "--death-inventory-course" => {
@@ -1822,6 +1838,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --item-processing-course  Fresh private weapon-loading inventory scene\n  --capture-item-processing-ui [--capture-item-processing-dpi 1..2]  Ordinary drag, save and snapshot replay"
                 );
                 println!(
+                    "  --ranged-course  Fresh private authoritative shooting scene\n  --capture-ranged-ui [--capture-ranged-dpi 1..2]  Ordinary aim/fire/reload GPU replay"
+                );
+                println!(
                     "  --capture-entry-readiness [--capture-stats-inventory-dpi 1..2]  Private first-view GPU and inventory replay\n  --capture-entry-world-menu  Private create/load/switch render-readiness replay"
                 );
                 println!(
@@ -1922,7 +1941,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Stats inventory capture needs DPI 1..2 and a separate private course".into());
     }
-    if (sleep_kind.is_some() || stats_course || death_inventory_course)
+    if (sleep_kind.is_some() || stats_course || death_inventory_course || ranged_course)
         && (save_directory.as_ref().is_none_or(|p| p.exists())
             || source.is_some()
             || connect_address.is_some())
@@ -1931,12 +1950,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if !item_processing_dpi.is_finite()
         || !(1.0..=2.0).contains(&item_processing_dpi)
-        || (!capture_item_processing && !capture_weapon_editor && item_processing_dpi != 1.)
+        || (!capture_item_processing
+            && !capture_weapon_editor
+            && !capture_ranged
+            && item_processing_dpi != 1.)
     {
-        return Err("Capture DPI requires --capture-item-processing-ui and a value in 1..2".into());
+        return Err("Capture DPI requires an item-processing, weapon-editor or ranged capture and a value in 1..2".into());
     }
     if item_processing_course && (stats_inventory_course || capture_stats || sleep_kind.is_some()) {
         return Err("Item processing capture needs a separate private course".into());
+    }
+    if ranged_course
+        && (stats_course
+            || item_processing_course
+            || capture_item_processing
+            || capture_weapon_editor
+            || load_save.is_some())
+    {
+        return Err("Ranged course requires a separate fresh private world".into());
     }
     if weapon_editor_course && capture_item_processing {
         return Err("Choose one inventory capture course".into());
@@ -2003,6 +2034,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         && !hotbar_course
         && !stats_course
         && !death_inventory_course
+        && !ranged_course
         && world_drop_kind != Some(world_drop_capture::Kind::Creative)
         && !creative_feeding
         && requested_mode == Some(world_rules::Mode::Creative)
@@ -2043,6 +2075,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             sleep_kind.is_some(),
             stats_course,
             death_inventory_course,
+            ranged_course,
             furnace_course,
             blast_course,
             fire_course,
@@ -2086,6 +2119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !hotbar_course
             && !stats_course
             && !death_inventory_course
+            && !ranged_course
             && world_drop_kind != Some(world_drop_capture::Kind::Creative)
             && !creative_feeding
         {
@@ -2196,6 +2230,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         String::from("stance-course-42")
     } else if shape_course {
         String::from("shape-course-42")
+    } else if ranged_course {
+        String::from("ranged-course-42")
     } else if movement_course {
         String::from("movement-course-42")
     } else {
@@ -2273,7 +2309,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             core.apply_initial_rules(rules)?;
         }
         if movement_course {
-            if chase_course {
+            if ranged_course {
+                if !core.config.save.exists() {
+                    ranged_course::prepare(&mut core)?;
+                }
+            } else if chase_course {
                 if !core.config.save.exists() {
                     chase_ui::prepare_course(&mut core)?;
                 }
@@ -2531,7 +2571,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let mut resolution: bevy::window::WindowResolution = (1180, 720).into();
-    if capture_item_processing || capture_weapon_editor {
+    if capture_item_processing || capture_weapon_editor || capture_ranged {
         resolution.set_scale_factor_override(Some(item_processing_dpi));
     } else if capture_stats_inventory {
         resolution.set_scale_factor_override(Some(stats_inventory_dpi));
@@ -2543,6 +2583,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resolution.set_scale_factor_override(Some(feeding_dpi));
     }
     App::new()
+        .insert_resource(ranged_capture::Capture::new(capture_ranged))
         .insert_resource(weapon_editor_capture::Capture::new(capture_weapon_editor))
         .insert_resource(item_processing_capture::Capture::new(
             capture_item_processing,
@@ -2561,7 +2602,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_entry_readiness
                 || capture_entry_menu
                 || capture_item_processing
-                || capture_weapon_editor,
+                || capture_weapon_editor
+                || capture_ranged,
         ))
         .insert_resource(sleep_capture::Capture::new(if capture_sleep {
             sleep_kind
@@ -2596,7 +2638,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_stats
                 || capture_stats_inventory
                 || capture_item_processing
-                || capture_weapon_editor,
+                || capture_weapon_editor
+                || capture_ranged,
         ))
         .insert_resource(browser)
         .insert_resource(connection)
@@ -2632,6 +2675,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init_resource::<wildlife::Diagnostics>()
         .insert_resource(inventory_capture_ui::Recorder::new(record_inventory_ui))
         .init_resource::<kill_view::Presentation>()
+        .init_resource::<gun_smoke_view::Presentation>()
+        .init_resource::<first_person::AimPose>()
         .init_resource::<vital_stats_ui::DialogState>()
         .init_resource::<health_view::DeathCamera>()
         .init_resource::<metabolism_view::Presentation>()
@@ -2727,7 +2772,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_stats
                             && !capture_stats_inventory
                             && !capture_item_processing
-                            && !capture_weapon_editor,
+                            && !capture_weapon_editor
+                            && !capture_ranged,
                         focused: !capture_i18n
                             && !capture_chest
                             && !capture_modes
@@ -2739,7 +2785,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_stats
                             && !capture_stats_inventory
                             && !capture_item_processing
-                            && !capture_weapon_editor,
+                            && !capture_weapon_editor
+                            && !capture_ranged,
                         ..default()
                     }),
                     ..default()
@@ -2967,7 +3014,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .after(bitmap_ui::update),
         )
         .add_systems(PostStartup, first_person::setup)
+        .add_systems(Startup, weapon_view::setup)
+        .add_systems(
+            Update,
+            weapon_view::update
+                .after(client::receive)
+                .after(ui_layout::update)
+                .after(player::move_player),
+        )
         .add_plugins(weapon_ui::WeaponUiPlugin)
+        .add_systems(
+            Update,
+            ranged_capture::drive
+                .after(client::receive)
+                .before(weapon_ui::navigation)
+                .before(input)
+                .before(player::move_player),
+        )
+        .add_systems(
+            Update,
+            ranged_capture::observe
+                .after(first_person::update)
+                .after(gun_smoke_view::update)
+                .after(weapon_view::update)
+                .after(client::send_input),
+        )
         .add_systems(
             Update,
             weapon_editor_capture::drive
@@ -3050,6 +3121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     on_fire_view::update,
                     burnt_view::update,
                     kill_view::update,
+                    gun_smoke_view::update,
                     block_debris_view::update,
                     thermometer_view::update,
                     weather_view::update,

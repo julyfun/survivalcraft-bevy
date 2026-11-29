@@ -62,6 +62,7 @@ fn notice(n: Notice) -> &'static str {
         Notice::LoadBolt => "Load a bolt first",
         Notice::LoadPowder => "Load gunpowder first",
         Notice::BlindShot => "No bullet, blind shot fired",
+        Notice::RequiresLevel { .. } | Notice::PvpDisabled => unreachable!("controller notice"),
     }
 }
 #[test]

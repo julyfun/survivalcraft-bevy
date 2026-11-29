@@ -1,10 +1,11 @@
-//! Original OnAim domain gate. Runtime integration follows the source execution gate.
+//! Original OnAim domain rules, shared by authority and source execution gates.
 //! Logical rays and callbacks only: no keyboard, window, renderer or localized text.
 use crate::{
     explosions::{normalized, pow},
     noise::{self, Random},
 };
 use bevy::math::Vec3;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Phase {
@@ -12,7 +13,7 @@ pub enum Phase {
     Cancelled,
     Completed,
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct State {
     pub start: Option<f64>,
     pub pose: Option<Pose>,
@@ -37,13 +38,31 @@ pub struct Context {
     pub strength: f32,
     pub immersion: f32,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notice {
     LoadArrow,
     DrawCrossbow,
     LoadBolt,
     LoadPowder,
     BlindShot,
+    RequiresLevel { item: u32, level: u32 },
+    PvpDisabled,
+}
+#[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Statistics {
+    pub attacks: u64,
+    pub hits: u64,
+    pub kills: u64,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub slot: u8,
+    pub direction: [f32; 3],
+    pub offset: [f32; 3],
+    pub rotation: [f32; 3],
+    pub hand: f32,
+    pub hand_offset: [f32; 3],
+    pub hand_rotation: [f32; 3],
 }
 #[derive(Debug)]
 pub struct Sound {
@@ -352,4 +371,5 @@ pub fn launch_position(
 }
 
 #[path = "weapon_aim_tests.rs"]
+#[cfg(test)]
 mod tests;

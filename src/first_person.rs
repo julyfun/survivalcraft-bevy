@@ -9,6 +9,11 @@ use bevy::{
     prelude::*,
 };
 
+#[derive(Resource, Default)]
+pub struct AimPose {
+    offset: Vec3,
+    rotation: Vec3,
+}
 #[derive(Component)]
 pub struct Hand;
 #[derive(Component)]
@@ -138,6 +143,9 @@ pub(crate) fn held_mesh(value: u32, catalog: &Catalog) -> Mesh {
 pub fn update(
     mut commands: Commands,
     game: Res<Session>,
+    client: Res<crate::client::Client>,
+    time: Res<Time>,
+    mut aim_pose: ResMut<AimPose>,
     catalog: Res<Catalog>,
     assets: Res<AssetServer>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -216,6 +224,25 @@ pub fn update(
                 .with_rotation(rotation * Quat::from_euler(EulerRot::YXZ, -0.65, 0.14, 0.))
                 .with_scale(Vec3::splat(0.22))
         };
+        let aim = client
+            .aim
+            .as_ref()
+            .filter(|a| a.slot as usize == game.selected && game.playing);
+        let target_offset = aim.map_or(Vec3::ZERO, |a| Vec3::from_array(a.offset));
+        let target_rotation = aim.map_or(Vec3::ZERO, |a| Vec3::from_array(a.rotation));
+        let blend = (10. * time.delta_secs()).clamp(0., 1.);
+        aim_pose.offset = aim_pose.offset + (target_offset - aim_pose.offset) * blend;
+        aim_pose.rotation = aim_pose.rotation + (target_rotation - aim_pose.rotation) * blend;
+        if let Some(model) = crate::draw_models::model(v) {
+            let rest =
+                Vec3::from_array(model.first_person_rotation) * (std::f32::consts::PI / 180.);
+            let rotation = rest + aim_pose.rotation;
+            let delta = Quat::from_euler(EulerRot::YXZ, rotation.y, rotation.x, rotation.z)
+                * Quat::from_euler(EulerRot::YXZ, rest.y, rest.x, rest.z).inverse();
+            let resting = Vec3::from_array(model.first_person_offset);
+            held.0.translation = resting + aim_pose.offset - delta * resting + offset;
+            held.0.rotation = delta * held.0.rotation;
+        }
     } else {
         *held.1 = Visibility::Hidden;
     }

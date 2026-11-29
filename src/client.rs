@@ -24,6 +24,8 @@ pub struct Client {
     pub snapshot_acknowledged: u64,
     pub tick: u64,
     pub input: Input,
+    pub aim: Option<crate::weapon_aim::View>,
+    pub ranged: Option<crate::weapon_aim::Statistics>,
     pub others: Vec<PlayerView>,
     pub creatures: Vec<CreatureView>,
     pub burning: Vec<crate::on_fire::View>,
@@ -74,6 +76,8 @@ impl Welcome {
             survival: true,
             elapsed: 0.,
             you: PlayerView {
+                aim: None,
+                ranged: None,
                 id: 0,
                 name: String::new(),
                 position: [0., 128., 0.],
@@ -126,6 +130,8 @@ impl Client {
             snapshot_acknowledged: 0,
             tick: 0,
             input: Input::default(),
+            aim: None,
+            ranged: None,
             others: Vec::new(),
             creatures: Vec::new(),
             burning: Vec::new(),
@@ -315,6 +321,8 @@ impl Client {
                                 snapshot_acknowledged: sequence,
                                 tick,
                                 input,
+                                aim: welcome.you.aim.clone(),
+                                ranged: welcome.you.ranged.clone(),
                                 others: Vec::new(),
                                 creatures: Vec::new(),
                                 burning: Vec::new(),
@@ -545,6 +553,8 @@ pub fn receive(
                 game.inventory = you.inventory;
                 client.snapshot_acknowledged = you.acknowledged;
                 game.personal_crafting = you.personal_crafting;
+                client.aim = you.aim;
+                client.ranged = you.ranged;
                 game.clothes = you.clothes;
                 game.vitals = you.vitals;
                 game.metabolism = you.metabolism;
@@ -693,6 +703,13 @@ pub fn receive(
                     sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
                 }
             }
+            ServerMessage::WeaponNotice(reason) => {
+                let text = crate::weapon_view::notice(reason, &locale);
+                notices
+                    .queue
+                    .display(notices.time.elapsed_secs_f64(), text.clone(), true);
+                game.notice = text;
+            }
             ServerMessage::PhysiologyNotice(reason) => {
                 let (text, blinking, notify) = crate::food_view::notice(reason, &locale);
                 notices
@@ -740,6 +757,8 @@ pub fn send_input(time: Res<Time>, game: Res<Session>, mut client: ResMut<Client
         }
         Ok(())
     })();
+    client.input.aim_started = false;
+    client.input.cancel_aim = false;
     client.input.jump = false;
     client.input.toggle_flight = false;
     client.input.toggle_crouch = false;

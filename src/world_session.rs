@@ -33,6 +33,7 @@ pub fn clear(world: &mut World) {
     despawn::<crate::blast_view::ExplosionSprite>(world);
     despawn::<crate::burnt_view::Sprite>(world);
     despawn::<crate::kill_view::Sprite>(world);
+    despawn::<crate::gun_smoke_view::Sprite>(world);
     despawn::<crate::block_debris_view::Fragments>(world);
     despawn::<crate::on_fire_view::Flame>(world);
     despawn::<crate::on_fire_view::FireLoop>(world);
@@ -49,6 +50,8 @@ pub fn clear(world: &mut World) {
     reset::<crate::blast_view::Presentation>(world);
     reset::<crate::burnt_view::Presentation>(world);
     reset::<crate::kill_view::Presentation>(world);
+    reset::<crate::gun_smoke_view::Presentation>(world);
+    reset::<crate::first_person::AimPose>(world);
     reset::<crate::block_debris_view::Presentation>(world);
     reset::<crate::on_fire_view::Presentation>(world);
     reset::<crate::campfire_view::Presentation>(world);

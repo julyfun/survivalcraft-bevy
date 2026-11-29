@@ -33,6 +33,10 @@ pub struct Config {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Actor {
     #[serde(skip)]
+    pub weapon: crate::weapon_server::Session,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranged: Option<crate::weapon_aim::Statistics>,
+    #[serde(skip)]
     pub(crate) inspecting_stats: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep: Option<crate::sleep::State>,
@@ -128,6 +132,8 @@ impl Actor {
     }
     pub fn network_view(&self, tick: u64) -> PlayerView {
         let mut view = self.view.clone();
+        view.aim = self.weapon.view.clone();
+        view.ranged = self.ranged.clone();
         view.sickness = self.sickness.as_ref().map(|s| s.view());
         view.life = self.life.as_ref().map(|state| {
             let mut life = state.view(tick);
@@ -215,6 +221,7 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub(crate) weapon_randoms: [crate::noise::Random; 3],
     pub(crate) sim_dt: f32,
     pub(crate) clock: crate::sleep::TimePolicy,
     pub world_settings: Option<crate::world_browser::Settings>,
@@ -294,6 +301,9 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            weapon_randoms: std::array::from_fn(|i| {
+                crate::noise::Random::new(config.seed ^ (0x57455000 + i as u32))
+            }),
             sim_dt: DT,
             clock: crate::sleep::TimePolicy::new(),
             world_settings: None,
@@ -705,6 +715,8 @@ impl Core {
             inventory.add_slot(1, 162, 1);
         }
         Ok(Actor {
+            weapon: Default::default(),
+            ranged: None,
             inspecting_stats: false,
             sleep: None,
             fatigue: None,
@@ -715,6 +727,8 @@ impl Core {
             combat: None,
             life: None,
             view: PlayerView {
+                aim: None,
+                ranged: None,
                 id,
                 name,
                 position: self.spawn,
@@ -894,6 +908,7 @@ impl Core {
         Ok((id, a.token.clone()))
     }
     pub fn disconnect(&mut self, id: PlayerId) {
+        self.cancel_weapon(id);
         self.remove_creature_attacker(BodyId::Player(id));
         self.connected.remove(&id);
         self.body_space.remove(BodyId::Player(id));
@@ -944,6 +959,11 @@ impl Core {
         {
             return Err("Player input is locked during sleep".into());
         }
+        let cancel_input = matches!(&intent, Intent::Input(i) if i.cancel_aim || !i.active);
+        if !matches!(intent, Intent::Input(_) | Intent::Save) {
+            self.cancel_weapon(id);
+        }
+        let a = self.players.get_mut(&id).unwrap();
         if matches!(intent, Intent::InspectStats) {
             let actor = self.players.get_mut(&id).unwrap();
             actor.inspecting_stats = true;
@@ -1120,6 +1140,8 @@ impl Core {
                     a.crossbow_drag = None;
                 }
                 // Keep rising edges if multiple inputs arrive before the same simulation tick.
+                input.aim_started |= a.input.aim_started;
+                input.cancel_aim |= a.input.cancel_aim;
                 input.jump |= a.input.jump;
                 input.use_item |= a.input.use_item;
                 input.toggle_flight |= a.input.toggle_flight;
@@ -1208,6 +1230,9 @@ impl Core {
             | Intent::InspectStats
             | Intent::Choke => unreachable!(),
             Intent::HotbarSize { .. } | Intent::WorldDrop { .. } => unreachable!(),
+        }
+        if cancel_input {
+            self.cancel_weapon(id);
         }
         Ok(())
     }
@@ -1389,6 +1414,18 @@ impl Core {
     }
     pub fn step(&mut self) {
         self.tick += 1;
+        let expired: Vec<_> = self
+            .connected
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.players[id].weapon.binding.is_some()
+                    && self.tick.saturating_sub(self.players[id].last_input) > 15
+            })
+            .collect();
+        for id in expired {
+            self.cancel_weapon(id);
+        }
         self.update_vital_notices();
         self.lightning.synchronize_view();
         self.finish_pending_player_deaths();
@@ -1637,12 +1674,38 @@ impl Core {
             // Stable server phase order replaces original Default-order ties.
             a.miner
                 .update(self.sim_dt, self.tick, !self.config.survival, 0.2);
-            if a.input.active && !a.sleep_blocked() {
+            let weapon = a
+                .view
+                .inventory
+                .item(a.view.selected as usize)
+                .is_some_and(crate::weapon_editor::supported);
+            let priority_use = weapon
+                && a.input.use_item
+                && a.input.active
+                && !a.input.cancel_aim
+                && !a.sleep_blocked()
+                && a.view.health > 0.
+                && self.calendar.game_time - a.weapon.last_action > 0.33000001311302185;
+            if priority_use {
+                let dig = a.input.dig;
+                a.input.dig = false;
+                self.interact(&mut a);
+                a.input.dig = dig;
+            }
+            let aiming = self.update_weapon(&mut a);
+            if !aiming
+                && !priority_use
+                && a.input.active
+                && !a.sleep_blocked()
+                && !(weapon && a.input.cancel_aim)
+            {
                 self.interact(&mut a);
             }
             a.view.poking = a.miner.phase;
             a.view.dig_time = a.miner.visible_time(self.calendar.game_time);
             a.view.mining = a.miner.cell.map(|p| (p, a.miner.visible_progress()));
+            a.input.aim_started = false;
+            a.input.cancel_aim = false;
             a.input.jump = false;
             a.input.use_item = false;
             a.input.toggle_flight = false;
@@ -1802,6 +1865,15 @@ impl Core {
             .update(id, Vec3::from_array(a.body.as_ref().unwrap().position));
     }
     fn interact(&mut self, a: &mut Actor) {
+        // The original player controller gates hit/dig/interact after a completed
+        // dig or shot. A fresh network actor has no recorded action yet.
+        if a.weapon.last_action > 0.
+            && self.calendar.game_time - a.weapon.last_action <= 0.33000001311302185
+        {
+            a.miner.cell = None;
+            a.view.mining = None;
+            return;
+        }
         if !a.input.dig
             && let Some(combat) = a.combat.as_mut()
         {
@@ -1969,6 +2041,7 @@ impl Core {
                 }
                 crate::miner::Action::Break => {}
             }
+            a.weapon.last_action = self.calendar.game_time;
             a.view.mining = None;
             let tool_level = self
                 .catalog

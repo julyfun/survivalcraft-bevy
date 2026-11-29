@@ -8,6 +8,9 @@ mod feeding_scenarios;
 #[path = "item_processing_acceptance.rs"]
 mod item_processing_scenarios;
 #[cfg(test)]
+#[path = "ranged_acceptance.rs"]
+mod ranged_scenarios;
+#[cfg(test)]
 #[path = "vital_stats_acceptance.rs"]
 mod vital_stats_scenarios;
 use crate::{
@@ -115,6 +118,7 @@ struct Peer {
     environment: Option<crate::calendar::View>,
     weather: Option<crate::weather::View>,
     others: Vec<PlayerView>,
+    creatures: Vec<CreatureView>,
     results: Vec<(u64, bool, String)>,
     chunks: HashMap<IVec2, ChunkData>,
     saved: bool,
@@ -127,6 +131,7 @@ struct Peer {
     workbench: Option<BenchView>,
     furnace: Option<FurnaceView>,
     chest: Option<ChestView>,
+    weapon_notices: Vec<crate::weapon_aim::Notice>,
     vital_notices: Vec<String>,
     physiology_notices: Vec<crate::sickness::Notice>,
 }
@@ -154,6 +159,7 @@ impl Peer {
             environment: None,
             weather: None,
             others: Vec::new(),
+            creatures: Vec::new(),
             results: Vec::new(),
             chunks: HashMap::new(),
             saved: false,
@@ -166,6 +172,7 @@ impl Peer {
             workbench: None,
             furnace: None,
             chest: None,
+            weapon_notices: Vec::new(),
             vital_notices: Vec::new(),
             physiology_notices: Vec::new(),
         })
@@ -216,6 +223,7 @@ impl Peer {
                     tick,
                     you,
                     others,
+                    creatures,
                     pickables,
                     projectiles,
                     burning,
@@ -234,6 +242,7 @@ impl Peer {
                     self.weather = Some(weather);
                     self.you = Some(you);
                     self.others = others;
+                    self.creatures = creatures;
                     self.pickables = pickables;
                     self.projectiles = projectiles;
                     self.burning = burning;
@@ -258,6 +267,7 @@ impl Peer {
                     .blasts
                     .extend(events.into_iter().map(crate::blast::Effect::Debris)),
                 ServerMessage::Error(e) => self.errors.push(e),
+                ServerMessage::WeaponNotice(reason) => self.weapon_notices.push(reason),
                 ServerMessage::VitalNotice { text, .. } => self.vital_notices.push(text),
                 ServerMessage::PhysiologyNotice(reason) => self.physiology_notices.push(reason),
                 _ => {}

@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 35;
+pub const VERSION: u32 = 36;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -28,6 +28,12 @@ pub struct Input {
     pub toggle_crouch: bool,
     pub dig: bool,
     pub use_item: bool,
+    #[serde(default)]
+    pub aim: bool,
+    #[serde(default)]
+    pub aim_started: bool,
+    #[serde(default)]
+    pub cancel_aim: bool,
     pub selected: u8,
     pub active: bool,
 }
@@ -130,6 +136,10 @@ pub enum ClientMessage {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<crate::weapon_aim::View>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranged: Option<crate::weapon_aim::Statistics>,
     pub id: PlayerId,
     pub name: String,
     pub position: [f32; 3],
@@ -279,6 +289,7 @@ pub enum ServerMessage {
     Effect(String),
     Notification(String),
     PhysiologyNotice(crate::sickness::Notice),
+    WeaponNotice(crate::weapon_aim::Notice),
     SleepNotice {
         reason: crate::sleep::Notice,
         blinking: bool,

@@ -17,6 +17,12 @@ use std::{
 };
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Effect {
+    GunSmoke {
+        position: [f32; 3],
+        direction: [f32; 3],
+        seed: u32,
+        serial: u64,
+    },
     Explosion {
         center: [i32; 3],
         particles: Vec<([i32; 3], f32)>,
@@ -56,7 +62,9 @@ impl Effect {
     fn position(&self) -> Vec3 {
         match self {
             Self::Explosion { center, .. } => IVec3::from_array(*center).as_vec3(),
-            Self::DeathParticles { position, .. } => Vec3::from_array(*position),
+            Self::GunSmoke { position, .. } | Self::DeathParticles { position, .. } => {
+                Vec3::from_array(*position)
+            }
             Self::Debris(e) => Vec3::from_array(e.position),
             Self::BurntDebris { cell, .. } => IVec3::from_array(*cell).as_vec3(),
             Self::Sound { position, .. }
@@ -656,6 +664,19 @@ impl Core {
             }
         }
     }
+    /// Actor updates temporarily detach their actor from the map. Include its
+    /// owner in normal distance-filtered event delivery without a client bypass.
+    pub(crate) fn emit_actor_blast(&mut self, actor: &crate::authority::Actor, effect: Effect) {
+        let own = self.connected.contains(&actor.view.id)
+            && !self.players.contains_key(&actor.view.id)
+            && Vec3::from_array(actor.view.position).distance_squared(effect.position())
+                <= 160f32.powi(2);
+        self.emit_blast(effect.clone());
+        if own {
+            self.events
+                .push((actor.view.id, ServerMessage::BlastEffect(effect)));
+        }
+    }
     pub fn ignite_fuse(&mut self, p: IVec3) -> bool {
         let v = explosions::properties(self.world.value(p));
         let time = if v.keg {
@@ -798,6 +819,48 @@ impl Core {
         let elapsed = self.elapsed;
         projectiles.update(&mut Environment { core: self }, elapsed, dt);
         self.blast.projectiles = projectiles;
+    }
+    pub(crate) fn fire_weapon_projectile(
+        &mut self,
+        shot: crate::weapon_aim::Shot,
+        bounds: (Vec3, Vec3),
+        owner: u64,
+    ) -> bool {
+        let Some(position) = crate::weapon_aim::launch_position(
+            shot.position,
+            shot.velocity,
+            projectiles::tip(shot.value),
+            Some(bounds),
+            |a, b| crate::raycast::segment(&self.world, a, b).is_some(),
+        ) else {
+            return false;
+        };
+        let fire = shot.value & 1023 == 192 && (shot.value >> 14) & 15 == 4;
+        let debris = Debris {
+            value: shot.value,
+            position: position.to_array(),
+            velocity: shot.velocity.to_array(),
+            angular: [0.; 3],
+            stop: u8::from(shot.disappear || fire),
+            incendiary: fire,
+            trail: fire.then_some(explosions::Trail {
+                size: 0.5,
+                duration: f32::MAX,
+            }),
+        };
+        let id = self.blast.next_projectile;
+        self.blast.next_projectile += 1;
+        let mut state = std::mem::replace(&mut self.blast.projectiles, projectiles::State::new(0));
+        let elapsed = self.elapsed;
+        state.add(
+            &Environment { core: self },
+            id,
+            debris,
+            elapsed,
+            Some(owner << 1),
+        );
+        self.blast.projectiles = state;
+        true
     }
     fn add_blast_projectile(&mut self, debris: Debris) {
         let id = self.blast.next_projectile;
@@ -1217,11 +1280,19 @@ impl projectiles::World for Environment<'_> {
     fn attack(
         &mut self,
         id: u64,
-        _point: Vec3,
+        point: Vec3,
         direction: Vec3,
         mut power: f32,
-        _owner: Option<u64>,
+        owner: Option<u64>,
     ) {
+        if let Some(owner) = owner {
+            let owner = decoded(owner);
+            if self.core.body(owner).is_some() {
+                self.core
+                    .ranged_attack(decoded(id), owner, point, direction, power);
+                return;
+            }
+        }
         let id = decoded(id);
         let profile = health(template(self.core, id));
         if power > 0. {

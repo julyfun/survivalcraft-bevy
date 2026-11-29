@@ -87,7 +87,7 @@ the shared authority, before merge/swap handling. All 175 additional legal weapo
 draw states use captured original models, with stable localization identities.
 Original behavior probes, four local/TCP race cases, four native language/DPI
 replays and 203 tests cover this phase. The G panels below extend this with cocking;
-aiming and firing remain open. [Evidence and transaction adaptation](validation/item-processing-2026-11-29.md).
+aiming and firing are connected in the ranged phase below. [Evidence and transaction adaptation](validation/item-processing-2026-11-29.md).
 
 Press G with a bow, crossbow or musket selected to open its dedicated panel.
 Drag the crossbow string to cock it; an incomplete pull springs back on release,
@@ -95,18 +95,27 @@ while a full pull latches and accepts a bolt. The server validates each pull aga
 the observed owned slot and a transient gesture. Original layouts, instructions,
 custom model views and vertical wear bars are captured independently; rendering,
 input and localization stay in the client. This phase passes 208 tests, strict Clippy
-and four native courses with 68 source states and 44 captures. Protocol is now 35,
-saves remain format 7.
+and four native courses with 68 source states and 44 captures. That phase used protocol 35;
+the current ranged phase uses protocol 36, with saves still format 7.
 [Source execution, native replays and remaining limits](validation/weapon-editor-2026-11-29.md).
 
-A separate cfg(test) aiming/launch gate compares captures from actual original
-bow, crossbow and musket calls: 206 traces / 566 frames, 102 launch cases and repeat
-exports. Inventory, randomness, sights/model orders and projectile outputs are
-compared before runtime wiring. Playable aiming/firing and owner-attributed ranged
-combat remain open.
-[Source gate and required runtime acceptance](validation/weapon-aim-source-2026-11-29.md).
+Hold right-click to aim a loaded bow, crossbow or musket; release to fire. The
+shared authority owns draw timing, hammer, ammo, wear, muzzle collision and all
+projectiles. Real hits feed armor, PVP policy, animal aggro, death, XP and saved
+ranged statistics. G opens the existing loading panels. Cancel, input expiry and
+disconnect never turn into release shots. Original sights, first-person aim orders,
+gun smoke and audio are displayed from read-only server events.
 
-Current protocol is **35**. Single-player, hosting and dedicated TCP servers
+The original aiming/launch gate remains frozen: 206 traces / 566 frames and 102
+launch cases. Added smoke execution compares 720 frames / 36,000 particle states
+bit-for-bit. This phase passes 214 tests and strict Clippy, 28 authority cases,
+four native courses (80 states / 52 captures), an original editor regression, and
+four independent server processes with two TCP clients and actual restarts.
+Fire-arrow trail rendering and complete first/third-person animation remain open.
+[Runtime evidence and limits](validation/ranged-runtime-2026-11-29.md).
+[Historical source gate](validation/weapon-aim-source-2026-11-29.md).
+
+Current protocol is **36**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
 

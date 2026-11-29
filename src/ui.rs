@@ -12,6 +12,8 @@ pub struct Menu;
 #[derive(Component)]
 pub struct Hud;
 #[derive(Component)]
+pub struct Crosshair;
+#[derive(Component)]
 pub struct MenuText;
 #[derive(Component)]
 pub struct ItemName;
@@ -154,7 +156,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     commands
         .spawn((root, Hud, Visibility::Hidden))
         .with_children(|p| {
-            p.spawn(label("+", 22.));
+            p.spawn((Crosshair, label("+", 22.)));
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,

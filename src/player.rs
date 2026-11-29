@@ -143,6 +143,10 @@ pub fn move_player(
     client.input.jump |= control && keys.just_pressed(KeyCode::Space);
     client.input.toggle_flight |= control && !game.survival && keys.just_pressed(KeyCode::KeyF);
     client.input.toggle_crouch |= control && keys.just_pressed(KeyCode::ShiftLeft);
+    let weapon = game.held().is_some_and(crate::weapon_editor::supported);
+    client.input.aim = control && weapon && mouse.pressed(MouseButton::Right);
+    client.input.aim_started |= control && weapon && mouse.just_pressed(MouseButton::Right);
+    client.input.cancel_aim |= !control;
     client.input.use_item |= control && mouse.just_pressed(MouseButton::Right);
     client.input.target = crate::raycast::action(
         &world,

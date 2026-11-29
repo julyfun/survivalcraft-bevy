@@ -8,7 +8,7 @@
 - `level_details`、`vital_stats`、`sleep` 等领域模块不引用键盘、鼠标、窗口、渲染器或 Fluent。视图中的原因枚举和数值可以被其他客户端复用；无限倍率用可序列化的空值明确表示，由显示层格式化。
 - `item_processing` 只接收槽位和物品身份，给出装填后的物品值；背包及通用容器在服务器执行它，继续使用已有物品移动命令和旧值校验。武器网格状态由客户端 `draw_models` 解析，显示名由 i18n 归一化；触控无需复制装填规则或发送“设定装填值”命令。
 - `CrossbowDraw` 表达开始、0..15 的逻辑拉弦档位和松手，服务器持有临时手势并校验所属库存/旧值。`weapon_editor` 不含坐标或翻译键；`weapon_presentation` 处理源面板单位，`weapon_ui` 适配桌面窗口、G 键、Fluent 和显示。未来触控可提交同一动作，不必让服务器依赖屏幕或 Bevy UI。
-- 瞄准/发射的 `weapon_aim` 当前是 cfg(test) 源执行门禁，使用逻辑阶段、时钟/射线/身体上下文与发射回调；输出原因枚举、可选磨损和只读显示指令。正式接入须由共享 Core 提供权威上下文，不能让客户端提交物品结果、射速或伤害，详见[接入要求](weapon-runtime-integration.zh-CN.md)。
+- `weapon_aim` 已由共享 Core 的 `weapon_server` 正式执行。输入只表达 aim 持有、aim_started 短按沿和 cancel_aim；服务器持有开始时间、档位、随机流、弹药、磨损和碰撞。`ranged_combat` 通过共享战斗规则处理拥有者命中；客户端只消费只读 Aim View、原因枚举和声音/烟雾事件。领域不引用设备、Fluent 或渲染器，详见[接入边界](weapon-runtime-integration.zh-CN.md)。
 - Fluent、原版位图字体、Unicode 字体和数值文字格式均留在客户端。语言偏好不进入世界存档，不改变物品、配方或原因身份。
 - 私有验收场景只能在交给 Runtime 前设置初始状态。此后图形验收发送输入事件/输入状态，网络验收发送正式协议；不得在回放中直接改 Core、生命、物品或相机来制造成功。
 
