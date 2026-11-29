@@ -342,8 +342,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                     crate::inventory_ui::cell(p, i, 72.);
                 }
             });
-        })
-        .observe(select_hotbar);
+        });
     commands
         .spawn((
             DialogRoot,
@@ -534,20 +533,6 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                 .observe(activate);
             });
         });
-}
-fn select_hotbar(
-    event: On<Activate>,
-    cells: Query<&crate::inventory_ui::Cell>,
-    mut game: ResMut<Session>,
-    dialog: Res<DialogState>,
-) {
-    if game.page == Page::Stats
-        && !dialog.open()
-        && let Ok(cell) = cells.get(event.entity)
-        && cell.0 < game.inventory.visible as usize
-    {
-        game.selected = cell.0;
-    }
 }
 fn activate(
     event: On<Activate>,

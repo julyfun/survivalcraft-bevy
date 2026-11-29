@@ -1,4 +1,7 @@
 //! Inventory presentation sends observed-slot intents. It never edits the client replica.
+#[cfg(test)]
+#[path = "stats_inventory_tests.rs"]
+mod stats_inventory_tests;
 use crate::{
     Page, Session, bitmap_ui::BitmapText, client::Client, inventory::Slot, protocol::Intent,
 };
@@ -34,6 +37,7 @@ struct Press {
 }
 #[derive(Resource, Default)]
 pub struct Gesture {
+    page: Option<Page>,
     cursor: Vec2,
     pressed: Option<Press>,
     split: Option<usize>,
@@ -442,8 +446,28 @@ pub fn input(
     mut client: ResMut<Client>,
     mut gesture: ResMut<Gesture>,
     dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
+    stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
+    ui_scale: Option<Res<UiScale>>,
     cameras: Query<&GlobalTransform, With<crate::Player>>,
 ) {
+    // ComponentGui clears the split source when the modal panel changes;
+    // ordinary help dialogs clear input while retaining that source.
+    if gesture.page != Some(game.page) {
+        gesture.pressed = None;
+        gesture.split = None;
+        gesture.shift = 0;
+        gesture.page = Some(game.page);
+    }
+    if game.page == Page::Stats && stats_dialog.as_ref().is_some_and(|d| d.open()) {
+        for event in events.read() {
+            if let WindowEvent::CursorMoved(event) = event {
+                gesture.cursor = event.position;
+            }
+        }
+        gesture.pressed = None;
+        gesture.shift = 0;
+        return;
+    }
     if dialog.as_ref().is_some_and(|d| d.open) {
         events.clear();
         gesture.pressed = None;
@@ -480,7 +504,7 @@ pub fn input(
         if let WindowEvent::CursorMoved(event) = event {
             gesture.cursor = event.position;
         }
-        if game.page != Page::Craft {
+        if !matches!(game.page, Page::Craft | Page::Stats) {
             gesture.pressed = None;
             gesture.split = None;
             continue;
@@ -503,7 +527,8 @@ pub fn input(
             WindowEvent::CursorMoved(_) => {
                 let cursor = gesture.cursor;
                 if let Some(press) = gesture.pressed.as_mut()
-                    && cursor.distance(press.point) > 10.
+                    && cursor.distance(press.point)
+                        > 10. * ui_scale.as_ref().map_or(1., |scale| scale.0)
                 {
                     press.dragging = true;
                 }
@@ -601,6 +626,25 @@ pub fn input(
                             gesture.split = None;
                         } else if let Some(from) = gesture.split {
                             click();
+                            // A failed split click still selects a short slot in
+                            // the original Update. Read the observed bag only;
+                            // the server owns actual transfers and selection.
+                            let source = game.inventory_slot(from);
+                            let target = game.inventory_slot(to);
+                            if game.page == Page::Stats
+                                && (source.count == 0
+                                    || (target.count > 0 && target.value != source.value)
+                                    || target.count >= game.inventory.capacity(to, source.value))
+                            {
+                                if game.selected != to {
+                                    game.selected = to;
+                                    click();
+                                }
+                                // A known no-op needs no transfer request. In
+                                // particular it must not turn an ordinary click
+                                // into a visible server-rejection notice.
+                                continue;
+                            }
                             queue_move(
                                 &game,
                                 &mut client,
@@ -878,6 +922,10 @@ pub struct DragWidgets<'w, 's> {
     >,
     splits: SplitLabels<'w, 's>,
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Bevy UI resources and read-only dialog gating"
+)]
 pub fn drag_feedback(
     view: View,
     locale: Res<crate::i18n::I18n>,
@@ -891,6 +939,7 @@ pub fn drag_feedback(
     )>,
     mut widgets: DragWidgets,
     mut diagnostics: ResMut<DragDiagnostics>,
+    stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
 ) {
     let View {
         game,
@@ -919,10 +968,12 @@ pub fn drag_feedback(
             Visibility::Hidden
         });
     }
-    let press = gesture
-        .pressed
-        .as_ref()
-        .filter(|p| p.dragging && p.source.count > 0 && game.page == Page::Craft);
+    let press = gesture.pressed.as_ref().filter(|p| {
+        p.dragging
+            && p.source.count > 0
+            && matches!(game.page, Page::Craft | Page::Stats)
+            && !(game.page == Page::Stats && stats_dialog.as_ref().is_some_and(|d| d.open()))
+    });
     let (root_visible, node) = &mut *widgets.root;
     **root_visible = if press.is_some() {
         Visibility::Inherited

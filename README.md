@@ -62,6 +62,13 @@ corrected XML execution preserves historical evidence and fixes bags/crafting/ch
 Creative and clothing panels also replace their approximate rectangular borders.
 [Source execution and native regression](validation/inventory-panel-2026-11-29.md).
 
+The statistics page toolbar now shares ordinary inventory drag/single/split gestures,
+world throws and Q. Help dialogs block transfers while preserving the split source;
+changing panels clears it. Hidden crafting slots cannot receive special-click moves.
+Eight local/TCP/DPI event cases match executed original traces; four native runs
+add 88 GPU captures and saved-drop checks. Full regression passes 190 tests and Clippy.
+[Evidence, input boundaries and remaining observations](validation/stats-inventory-2026-11-29.md).
+
 Current protocol is **34**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).

@@ -107,6 +107,9 @@ impl Session {
         }
     }
     pub fn slot_exists(&self, index: usize) -> bool {
+        if self.page == Page::Stats {
+            return index < self.inventory.visible as usize;
+        }
         if index < 10 && index >= self.inventory.visible as usize {
             return false;
         }
@@ -127,6 +130,11 @@ impl Session {
             }
     }
     pub fn acquire_other_slot(&self, source: usize) -> Option<usize> {
+        // VitalStatsWidget exposes only the same short inventory. Hidden
+        // crafting/body/catalog slots are not special-click destinations.
+        if self.page == Page::Stats {
+            return None;
+        }
         // Catalog and toolbar share the same original inventory: no "other" target for special-click.
         if self.creative_inventory() {
             return None;

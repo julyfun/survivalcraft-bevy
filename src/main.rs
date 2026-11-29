@@ -225,6 +225,8 @@ mod spread_parity;
 mod stance_parity;
 mod stars;
 mod stars_ui;
+mod stats_inventory_capture;
+mod stats_inventory_course;
 mod terrain;
 mod thermal;
 mod thermal_parity;
@@ -452,6 +454,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut stats_course = false;
     let mut death_inventory_course = false;
     let mut capture_stats = false;
+    let mut stats_inventory_course = false;
+    let mut capture_stats_inventory = false;
+    let mut stats_inventory_dpi = 1.;
     let mut capture_feeding = false;
     let mut capture_world_menu = false;
     let mut capture_world_properties = false;
@@ -1544,6 +1549,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--stats-inventory-course" | "--capture-stats-inventory-ui" => {
+                stats_inventory_course = true;
+                capture_stats_inventory = arg == "--capture-stats-inventory-ui";
+                stats_course = true;
+                movement_course = true;
+                play = true;
+            }
+            "--capture-stats-inventory-dpi" => {
+                stats_inventory_dpi = args
+                    .next()
+                    .ok_or("Missing stats inventory DPI")?
+                    .parse::<f32>()?;
+            }
             "--vital-stats-course" | "--capture-vital-stats-ui" => {
                 stats_course = true;
                 capture_stats = arg == "--capture-vital-stats-ui";
@@ -1753,6 +1771,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
+                    "  --stats-inventory-course  Fresh private statistics toolbar scene\n  --capture-stats-inventory-ui [--capture-stats-inventory-dpi 1..2]  Hidden ordinary inventory event replay"
+                );
+                println!(
                     "  --death-inventory-course  Fresh private dual-inventory death scene\n  --vital-stats-course  Fresh private life statistics scene\n  --capture-vital-stats-ui  Hidden ordinary-input statistics GPU acceptance\n  --sleep-course KIND  Fresh private manual|forced|open sleep scene\n  --capture-sleep-ui KIND  Hidden ordinary-input sleep GPU acceptance"
                 );
                 println!(
@@ -1840,6 +1861,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || (!capture_feeding && feeding_dpi != 1.)
     {
         return Err("Feeding DPI requires capture and a value in 1..3".into());
+    }
+    if !(1. ..=2.).contains(&stats_inventory_dpi)
+        || (stats_inventory_dpi != 1. && !capture_stats_inventory)
+        || (capture_stats && stats_inventory_course)
+    {
+        return Err("Stats inventory capture needs DPI 1..2 and a separate private course".into());
     }
     if (sleep_kind.is_some() || stats_course || death_inventory_course)
         && (save_directory.as_ref().is_none_or(|p| p.exists())
@@ -2019,6 +2046,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("import-{identity:08x}-{seed}")
     } else if death_inventory_course {
         String::from("death-inventory-course-42")
+    } else if stats_inventory_course {
+        String::from("stats-inventory-course-42")
     } else if stats_course {
         String::from("vital-stats-course-42")
     } else if sleep_kind.is_some() {
@@ -2210,13 +2239,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 death_inventory_course::prepare(&mut core)?;
             } else if stats_course {
                 if !core.config.save.exists() {
-                    sleep_course::prepare(&mut core, sleep_course::Kind::Manual)?;
-                    // Acceptance-only initial selection; Q has an actual item
-                    // to lose if a modal dialog leaks the key through.
-                    for actor in core.players.values_mut() {
-                        actor.view.selected = 1;
+                    if stats_inventory_course {
+                        stats_inventory_course::prepare(&mut core)?;
+                    } else {
+                        sleep_course::prepare(&mut core, sleep_course::Kind::Manual)?;
+                        // Acceptance-only initial selection; Q has an actual item
+                        // to lose if a modal dialog leaks the key through.
+                        for actor in core.players.values_mut() {
+                            actor.view.selected = 1;
+                        }
+                        core.save()?;
                     }
-                    core.save()?;
                 }
             } else if let Some(kind) = sleep_kind {
                 if !core.config.save.exists() {
@@ -2419,7 +2452,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let mut resolution: bevy::window::WindowResolution = (1180, 720).into();
-    if capture_hotbar {
+    if capture_stats_inventory {
+        resolution.set_scale_factor_override(Some(stats_inventory_dpi));
+    } else if capture_hotbar {
         resolution.set_scale_factor_override(Some(hotbar_dpi));
     } else if capture_world_drop {
         resolution.set_scale_factor_override(Some(world_drop_dpi));
@@ -2432,6 +2467,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_world_properties,
         ))
         .insert_resource(vital_stats_capture::Capture::new(capture_stats))
+        .insert_resource(stats_inventory_capture::Capture::new(
+            capture_stats_inventory,
+        ))
         .insert_resource(sleep_capture::Capture::new(if capture_sleep {
             sleep_kind
         } else {
@@ -2462,7 +2500,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || capture_feeding
                 || capture_world_menu
                 || capture_sleep
-                || capture_stats,
+                || capture_stats
+                || capture_stats_inventory,
         ))
         .insert_resource(world_menu::Browser::new(
             save_directory
@@ -2514,6 +2553,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(level_ui::Audit::new(capture_levels))
         .insert_resource(behavior_ui::CaptureInput(
             capture_stats
+                || capture_stats_inventory
                 || capture_sleep
                 || capture_feeding
                 || capture_world_drop
@@ -2594,7 +2634,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_feeding
                             && !capture_world_menu
                             && !capture_sleep
-                            && !capture_stats,
+                            && !capture_stats
+                            && !capture_stats_inventory,
                         focused: !capture_i18n
                             && !capture_chest
                             && !capture_modes
@@ -2603,7 +2644,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_feeding
                             && !capture_world_menu
                             && !capture_sleep
-                            && !capture_stats,
+                            && !capture_stats
+                            && !capture_stats_inventory,
                         ..default()
                     }),
                     ..default()
@@ -2800,6 +2842,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             inventory_capture_ui::observe.after(inventory_ui::drag_feedback),
+        )
+        .add_systems(
+            Update,
+            stats_inventory_capture::drive
+                .after(client::receive)
+                .before(vital_stats_ui::navigation)
+                .before(inventory_ui::input),
+        )
+        .add_systems(
+            Update,
+            stats_inventory_capture::observe
+                .after(inventory_ui::drag_feedback)
+                .after(vital_stats_ui::update)
+                .after(bitmap_ui::update),
         )
         .add_systems(PostStartup, first_person::setup)
         .add_systems(
