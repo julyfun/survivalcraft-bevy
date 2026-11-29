@@ -69,6 +69,12 @@ Eight local/TCP/DPI event cases match executed original traces; four native runs
 add 88 GPU captures and saved-drop checks. Full regression passes 190 tests and Clippy.
 [Evidence, input boundaries and remaining observations](validation/stats-inventory-2026-11-29.md).
 
+Windows atomic saves now retry brief replacement conflicts within a 500 ms window,
+reusing the same complete synced temporary file. Persistent conflicts remain errors;
+old contents and readonly attributes stay intact. The change passes 193 tests and
+strict Clippy, real handle faults, four dedicated two-client cases and an old reader.
+[Failure reproduction, policy and limits](validation/atomic-save-2026-11-29.md).
+
 Current protocol is **34**. Single-player, hosting and dedicated TCP servers
 share the authoritative Core; debug scene/geometry injection is confined to
 explicit isolated capture modes. [Architecture and real-process checks](validation/server-client-architecture-2026-11-27.md).
