@@ -129,7 +129,8 @@ pub fn update(
     };
     let (handle, visibility) = &mut *panel;
     **visibility = if frame.is_some()
-        && (audit.render || (game.started && matches!(game.page, Page::Home | Page::Craft)))
+        && (audit.render
+            || (game.started && matches!(game.page, Page::Home | Page::Pause | Page::Craft)))
     {
         Visibility::Visible
     } else {

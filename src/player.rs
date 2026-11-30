@@ -69,7 +69,7 @@ pub fn move_player(
     {
         if game.rules.respawn_action() == crate::world_rules::DeathAction::Menu {
             game.playing = false;
-            game.page = Page::Home;
+            game.page = Page::Pause;
             game.save_now = true;
         } else {
             client.queue(crate::protocol::Intent::Respawn);

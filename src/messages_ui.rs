@@ -119,7 +119,7 @@ pub fn update(
     mut lines: Query<(&Line, &mut Text, &mut TextColor, &mut TextShadow, &mut Node)>,
 ) {
     queue.update(time.elapsed_secs_f64());
-    **panel = if game.started && matches!(game.page, Page::Home | Page::Craft) {
+    **panel = if game.started && matches!(game.page, Page::Home | Page::Pause | Page::Craft) {
         Visibility::Visible
     } else {
         Visibility::Hidden

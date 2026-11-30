@@ -367,6 +367,7 @@ use terrain::Terrain;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Home,
+    Pause,
     Craft,
     Stats,
     Content,
@@ -452,9 +453,13 @@ impl Session {
             poking: welcome.you.poking,
             dig_time: welcome.you.dig_time,
             playing: false,
-            started: false,
+            started: welcome.you.id != 0,
             just_entered: false,
-            page: Page::Home,
+            page: if welcome.you.id == 0 {
+                Page::Home
+            } else {
+                Page::Pause
+            },
             selected: welcome.you.selected as usize,
             elapsed: welcome.elapsed,
             save_now: false,
@@ -3360,6 +3365,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(PostStartup, first_person::setup)
         .add_systems(Startup, weapon_view::setup)
         .add_systems(Update, lamp_view::update.after(render::stream))
+        .add_systems(Update, ui::navigation.before(input))
         .add_systems(Update, time_controls::update.after(client::receive))
         .add_systems(
             Update,
@@ -3769,8 +3775,12 @@ fn input(
     if game.playing && (keys.just_pressed(KeyCode::Escape) || (!window.focused && !capture.0)) {
         game.playing = false;
         game.save_now = true;
-        game.page = Page::Home;
-    } else if !game.playing && client.connected && keys.just_pressed(KeyCode::Enter) {
+        game.page = Page::Pause;
+    } else if !game.playing
+        && game.page == Page::Pause
+        && client.connected
+        && keys.just_pressed(KeyCode::Enter)
+    {
         game.resume();
     } else if !game.playing && game.page == Page::Settings {
         if keys.just_pressed(KeyCode::Minus) {

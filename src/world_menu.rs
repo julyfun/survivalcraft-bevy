@@ -28,13 +28,16 @@ pub enum Request {
     Create,
     Load(PathBuf),
     Leave,
+    QuitToHome,
     Properties(PathBuf),
     Apply(Box<crate::world_library::Draft>, crate::world_rules::Rules),
 }
 enum Job {
     World(Box<(Client, Welcome)>),
+    Listed(Result<Vec<Entry>, String>),
     Properties(crate::world_library::Draft),
     Closed,
+    ClosedToHome,
 }
 type JobResult = Result<Job, String>;
 /// Only presentation intent survives loading. Player state continues to arrive
@@ -98,14 +101,14 @@ impl Browser {
             dirty: true,
         }
     }
-    fn reload(&mut self) {
-        match self.library.list() {
-            Ok(entries) => {
-                self.entries = entries;
-                self.selected = None;
-            }
-            Err(error) => self.error = error,
-        }
+    fn install_entries(&mut self, entries: Vec<Entry>) {
+        let selected = self
+            .selected
+            .and_then(|index| self.entries.get(index))
+            .map(|entry| entry.path.clone());
+        self.entries = entries;
+        self.selected =
+            selected.and_then(|path| self.entries.iter().position(|entry| entry.path == path));
         self.dirty = true;
     }
     pub fn busy(&self) -> bool {
@@ -183,6 +186,14 @@ pub fn lifecycle(world: &mut World) {
     };
     if let Some(result) = result {
         match result {
+            Ok(Job::Listed(Ok(entries))) => {
+                world.resource_mut::<Browser>().install_entries(entries)
+            }
+            Ok(Job::Listed(Err(error))) => {
+                let mut browser = world.resource_mut::<Browser>();
+                browser.error = error;
+                browser.dirty = true;
+            }
             Ok(Job::World(connection)) => {
                 let (client, welcome) = *connection;
                 crate::world_session::enter(world, client, welcome);
@@ -212,13 +223,23 @@ pub fn lifecycle(world: &mut World) {
             }
             Ok(Job::Closed) => {
                 world.resource_mut::<Session>().page = Page::Worlds;
-                world.resource_mut::<Browser>().reload();
+                let mut browser = world.resource_mut::<Browser>();
+                browser.request = Some(Request::Refresh);
+                browser.dirty = true;
+            }
+            Ok(Job::ClosedToHome) => {
+                world.resource_mut::<Session>().page = Page::Home;
+                let mut browser = world.resource_mut::<Browser>();
+                browser.selected = None;
+                browser.properties = None;
+                browser.dirty = true;
             }
             Err(error) => {
                 world.resource_mut::<Session>().page = Page::Worlds;
                 let mut browser = world.resource_mut::<Browser>();
                 browser.error = error;
-                browser.reload();
+                browser.request = Some(Request::Refresh);
+                browser.dirty = true;
             }
         }
     }
@@ -257,10 +278,8 @@ pub fn lifecycle(world: &mut World) {
     if world.resource::<Browser>().busy() {
         return;
     }
-    if matches!(request, Request::Refresh) {
-        world.resource_mut::<Browser>().reload();
-        return;
-    }
+    let scanning = matches!(request, Request::Refresh);
+    let quit_to_home = matches!(request, Request::QuitToHome);
     let catalog = world.resource::<crate::catalog::Catalog>().clone();
     let (library, settings, elapsed, bind) = {
         let b = world.resource::<Browser>();
@@ -271,7 +290,9 @@ pub fn lifecycle(world: &mut World) {
             b.bind,
         )
     };
-    let departing = if matches!(request, Request::Leave) {
+    let departing = if scanning {
+        None
+    } else if matches!(request, Request::Leave | Request::QuitToHome) {
         let client = world.remove_resource::<Client>().unwrap();
         world.insert_resource(Client::dormant());
         crate::world_session::clear(world);
@@ -290,9 +311,14 @@ pub fn lifecycle(world: &mut World) {
             let result = (|| {
                 if let Some(mut client) = departing {
                     client.shutdown()?;
-                    return Ok(Job::Closed);
+                    return Ok(if quit_to_home {
+                        Job::ClosedToHome
+                    } else {
+                        Job::Closed
+                    });
                 }
                 let (core, lease) = match request {
+                    Request::Refresh => return Ok(Job::Listed(library.list())),
                     Request::Properties(path) => {
                         return library.properties(&path, &catalog).map(Job::Properties);
                     }
@@ -311,7 +337,9 @@ pub fn lifecycle(world: &mut World) {
         });
     match job {
         Ok(thread) => {
-            world.resource_mut::<Browser>().worker = Some(Worker {
+            let mut browser = world.resource_mut::<Browser>();
+            browser.dirty = true;
+            browser.worker = Some(Worker {
                 receiver: Mutex::new(rx),
                 thread: Some(thread),
             })
@@ -431,6 +459,9 @@ pub fn draw(
     roots: Query<Entity, With<Root>>,
     assets: Res<AssetServer>,
 ) {
+    if locale.is_changed() {
+        browser.dirty = true;
+    }
     if browser.drawn == Some(game.page) && !browser.dirty {
         return;
     }
@@ -493,15 +524,26 @@ pub fn draw(
                 ..default()
             })
             .with_children(|p| {
-                p.spawn(localized(
-                    match game.page {
-                        Page::Worlds => "ui-world-title",
-                        Page::NewWorld => "ui-world-new-title",
-                        Page::Properties => "ui-world-properties-title",
-                        _ => "ui-world-loading",
-                    },
-                    30.,
-                ));
+                let title = match game.page {
+                    Page::Worlds if browser.busy() => locale.text("ui-world-scanning"),
+                    Page::Worlds if browser.entries.is_empty() => locale.text("ui-world-none"),
+                    Page::Worlds => {
+                        let mut args = fluent_bundle::FluentArgs::new();
+                        args.set("count", browser.entries.len());
+                        args.set(
+                            "size",
+                            crate::world_browser::format_size(
+                                browser.entries.iter().map(|e| e.bytes).sum(),
+                                2,
+                            ),
+                        );
+                        locale.format("ui-world-summary", Some(&args))
+                    }
+                    Page::NewWorld => locale.text("ui-world-new-title"),
+                    Page::Properties => locale.text("ui-world-properties-title"),
+                    _ => locale.text("ui-world-loading"),
+                };
+                p.spawn(text(&title, 30.));
                 if game.page == Page::Worlds {
                     p.spawn((
                         Node {
@@ -518,7 +560,9 @@ pub fn draw(
                         BorderColor::all(Color::srgb_u8(100, 104, 100)),
                     ))
                     .with_children(|p| {
-                        if browser.entries.is_empty() {
+                        if browser.busy() {
+                            p.spawn(localized("ui-world-scanning", 24.));
+                        } else if browser.entries.is_empty() {
                             p.spawn(localized("ui-world-empty", 24.));
                         }
                         for (index, entry) in browser.entries.iter().enumerate() {
@@ -531,7 +575,7 @@ pub fn draw(
                                     flex_shrink: 0.,
                                     padding: UiRect::horizontal(Val::Px(15.)),
                                     align_items: AlignItems::Center,
-                                    justify_content: JustifyContent::SpaceBetween,
+                                    column_gap: Val::Px(10.),
                                     ..default()
                                 },
                                 BackgroundColor(if browser.selected == Some(index) {
@@ -541,20 +585,58 @@ pub fn draw(
                                 }),
                             ))
                             .with_children(|p| {
-                                p.spawn(text(&entry.name, 24.));
-                                let details = if entry.error.is_some() {
-                                    locale.text("ui-world-damaged")
-                                } else {
-                                    let mut args = fluent_bundle::FluentArgs::new();
-                                    args.set("mode", locale.mode_name(entry.mode));
-                                    args.set("players", entry.players);
-                                    args.set("size", format!("{:.1}", entry.bytes as f64 / 1024.));
-                                    locale.format("ui-world-details", Some(&args))
-                                };
                                 p.spawn((
-                                    text(&details, 18.),
-                                    TextColor(Color::srgb_u8(180, 180, 180)),
+                                    ImageNode {
+                                        image: assets.load("imported/Atlases/AtlasTexture.png"),
+                                        rect: Some(Rect::new(265., 557., 329., 621.)),
+                                        ..default()
+                                    },
+                                    Node {
+                                        width: Val::Px(56.),
+                                        height: Val::Px(56.),
+                                        flex_shrink: 0.,
+                                        ..default()
+                                    },
+                                    Pickable::IGNORE,
                                 ));
+                                p.spawn(Node {
+                                    flex_direction: FlexDirection::Column,
+                                    justify_content: JustifyContent::Center,
+                                    flex_grow: 1.,
+                                    min_width: Val::Px(0.),
+                                    ..default()
+                                })
+                                .with_children(|p| {
+                                    p.spawn(text(&entry.name, 24.));
+                                    let details = if entry.error.is_some() {
+                                        locale.text("ui-world-damaged")
+                                    } else {
+                                        let mut args = fluent_bundle::FluentArgs::new();
+                                        args.set("mode", locale.mode_name(entry.mode));
+                                        args.set("players", entry.players.max(1));
+                                        args.set(
+                                            "size",
+                                            crate::world_browser::format_size(entry.bytes, 3),
+                                        );
+                                        let saved: chrono::DateTime<chrono::Local> =
+                                            entry.saved.into();
+                                        args.set(
+                                            "saved",
+                                            saved
+                                                .format(if locale.code() == "zh-CN" {
+                                                    "%Y-%m-%d %H:%M"
+                                                } else {
+                                                    "%d %b %Y %H:%M"
+                                                })
+                                                .to_string(),
+                                        );
+                                        locale.format("ui-world-details", Some(&args))
+                                    };
+                                    p.spawn((
+                                        text(&details, 16.),
+                                        TextColor(Color::srgb_u8(160, 160, 160)),
+                                    ));
+                                });
                             })
                             .observe(activate);
                         }
@@ -755,8 +837,8 @@ fn activate(
         return;
     };
     if browser.busy() {
-        if *action == Action::Back {
-            browser.cancel_entry();
+        if *action == Action::Back && !browser.cancel_entry() && game.page == Page::Worlds {
+            back(&mut browser, &mut game);
         }
         return;
     }
@@ -768,6 +850,7 @@ fn activate(
     match *action {
         Action::Back => back(&mut browser, &mut game),
         Action::New if browser.entries.len() < crate::world_library::MAX_WORLDS => {
+            browser.selected = None;
             let mut form = Settings::default();
             form.enter_new(false, &mut browser.random);
             browser.form = form;
@@ -886,7 +969,7 @@ fn edited(
 #[expect(clippy::too_many_arguments, reason = "client form adapter resources")]
 pub fn refresh(
     mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
     mut browser: ResMut<Browser>,
     mut game: ResMut<Session>,
     focus: Res<InputFocus>,
@@ -912,11 +995,16 @@ pub fn refresh(
     }
     for (entity, action, mut color, disabled) in &mut buttons {
         let enabled = match action {
-            Action::Play | Action::Properties => browser
-                .selected
-                .and_then(|index| browser.entries.get(index))
-                .is_some_and(|entry| entry.error.is_none()),
-            Action::New => browser.entries.len() < crate::world_library::MAX_WORLDS,
+            Action::Play | Action::Properties => {
+                !browser.busy()
+                    && browser
+                        .selected
+                        .and_then(|index| browser.entries.get(index))
+                        .is_some_and(|entry| entry.error.is_none())
+            }
+            Action::New => {
+                !browser.busy() && browser.entries.len() < crate::world_library::MAX_WORLDS
+            }
             Action::Apply => browser.form.name.valid_name() && changed(&browser),
             Action::Mode if game.page == Page::Properties => browser
                 .properties
@@ -945,6 +1033,9 @@ pub fn refresh(
             back(&mut browser, &mut game);
             browser.dirty = true;
         }
+        // Returning Worlds -> Home must not also trigger Home's quit handler
+        // later in this same frame. Each page consumes the navigation it owns.
+        keys.clear_just_pressed(KeyCode::Escape);
     }
     if matches!(game.page, Page::NewWorld | Page::Properties) {
         for mut label in &mut labels {
@@ -986,6 +1077,42 @@ pub fn refresh(
 #[cfg(test)]
 mod loading_tests {
     use super::*;
+    #[test]
+    fn frontend_scanning_is_background_read_only_and_errors_do_not_retry_forever() {
+        for invalid in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("library");
+            if invalid {
+                std::fs::write(&root, b"not a directory").unwrap();
+            }
+            let mut world = World::new();
+            world.insert_resource(Session::from_welcome(&Welcome::menu()));
+            world.resource_mut::<Session>().page = Page::Worlds;
+            world.insert_resource(Client::dormant());
+            world.insert_resource(
+                crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap(),
+            );
+            let mut browser = Browser::new(root.clone(), None);
+            browser.request = Some(Request::Refresh);
+            world.insert_resource(browser);
+            lifecycle(&mut world);
+            assert!(world.resource::<Browser>().busy());
+            assert_eq!(world.resource::<Session>().page, Page::Worlds);
+            for _ in 0..1000 {
+                lifecycle(&mut world);
+                if !world.resource::<Browser>().busy() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let browser = world.resource::<Browser>();
+            assert!(!browser.busy() && browser.request.is_none());
+            assert_eq!(!browser.error.is_empty(), invalid);
+            assert!(!root.is_dir());
+            assert!(!world.resource::<Client>().connected);
+        }
+    }
+
     #[test]
     fn loading_retains_only_presentation_intent_and_can_cancel() {
         for presentation in 0..3 {

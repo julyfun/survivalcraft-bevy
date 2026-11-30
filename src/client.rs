@@ -501,7 +501,7 @@ pub fn receive(
         Err(e) => {
             client.connected = false;
             game.playing = false;
-            game.page = Page::Home;
+            game.page = Page::Pause;
             game.notice = format!("Disconnected: {e}");
             return;
         }
@@ -509,7 +509,7 @@ pub fn receive(
     if client.received.elapsed() > Duration::from_secs(15) {
         client.connected = false;
         game.playing = false;
-        game.page = Page::Home;
+        game.page = Page::Pause;
         game.notice = "Server timed out".into();
         return;
     }

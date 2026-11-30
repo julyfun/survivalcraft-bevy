@@ -59,10 +59,10 @@ ui-world-loading = Loading / Saving World...
 ui-world-empty = No worlds yet. Create a new world to begin.
 ui-world-damaged = Unable to read this save
 ui-world-details =
-    { $mode } · { $players ->
+    { $size } · { $saved } · { $players ->
         [one] { $players } player
        *[other] { $players } players
-    } · { $size } KB
+    } · { $mode }
 ui-world-play = Play!
 ui-world-new = New World
 ui-world-create = Create World
@@ -149,3 +149,16 @@ ui-time-dawn = Dawn
 ui-time-noon = Noon
 ui-time-dusk = Dusk
 ui-time-midnight = Midnight
+
+ui-menu-paused = Paused
+ui-menu-resume = Resume
+ui-home-credit = Original game: Candy Rufus Games
+ui-world-scanning = Scanning worlds...
+
+ui-world-summary =
+    { $count ->
+        [one] { $count } world
+       *[other] { $count } worlds
+    } · { $size }
+
+ui-world-none = No worlds

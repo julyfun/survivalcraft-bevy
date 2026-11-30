@@ -112,7 +112,7 @@ pub fn update(
             .systems
             .retain_mut(|s| !s.pool.simulate(time.delta_secs()));
     }
-    let show = game.started && matches!(game.page, Page::Home | Page::Craft);
+    let show = game.started && matches!(game.page, Page::Home | Page::Pause | Page::Craft);
     let rotation = Transform::default()
         .looking_to(*camera.forward(), Vec3::Y)
         .rotation;

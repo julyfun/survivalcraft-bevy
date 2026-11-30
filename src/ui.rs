@@ -6,9 +6,14 @@ use bevy::{
     ui_widgets::{Activate, Button},
 };
 use fluent_bundle::FluentArgs;
+#[cfg(test)]
+#[path = "frontend_tests.rs"]
+mod frontend_tests;
 
 #[derive(Component)]
 pub struct Menu;
+#[derive(Component)]
+pub struct PauseMenu;
 #[derive(Component)]
 pub struct Hud;
 #[derive(Component)]
@@ -22,6 +27,7 @@ pub struct LeaveButton;
 #[derive(Component, Clone, Copy)]
 pub enum Action {
     Play,
+    Resume,
     Leave,
     Content,
     Settings,
@@ -35,8 +41,52 @@ fn label(value: &str, size: f32) -> impl Bundle {
             font_size: FontSize::Px(size),
             ..default()
         },
-        TextColor(Color::WHITE),
+        Pickable::IGNORE,
     )
+}
+
+fn gap(p: &mut ChildSpawnerCommands) {
+    p.spawn(Node {
+        flex_grow: 1.,
+        flex_basis: Val::Px(0.),
+        ..default()
+    });
+}
+fn menu_button(p: &mut ChildSpawnerCommands, title: &'static str, action: Action) {
+    let mut button = p.spawn((
+        Button,
+        Hovered::default(),
+        action,
+        Node {
+            width: Val::Px(310.),
+            height: Val::Px(60.),
+            flex_shrink: 0.,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border: UiRect::all(Val::Px(2.)),
+            ..default()
+        },
+        BorderColor::all(Color::srgb_u8(125, 128, 125)),
+        BackgroundColor(Color::srgb_u8(42, 43, 42)),
+    ));
+    if matches!(action, Action::Leave) {
+        button.insert(LeaveButton);
+    }
+    button
+        .with_child((label("", 24.), Localized(title)))
+        .observe(activate);
+}
+fn menu_info(p: &mut ChildSpawnerCommands) {
+    p.spawn((
+        MenuText,
+        label("", 18.),
+        TextLayout::justify(Justify::Center),
+        Node {
+            max_width: Val::Percent(90.),
+            margin: UiRect::top(Val::Px(10.)),
+            ..default()
+        },
+    ));
 }
 
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
@@ -49,110 +99,116 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         flex_direction: FlexDirection::Column,
         ..default()
     };
-    commands.spawn((root.clone(), Menu)).with_children(|p| {
-        p.spawn((
-            Node {
-                width: Val::Percent(100.),
-                height: Val::Percent(100.),
-                position_type: PositionType::Absolute,
-                ..default()
-            },
-            ImageNode {
-                image: assets.load("imported/Textures/Gui/Panorama.png"),
-                // Bevy 0.20 Auto preserves image aspect; the menu fills the window.
-                image_mode: NodeImageMode::Stretch,
-                ..default()
-            },
-        ));
-        p.spawn((
-            Node {
-                width: Val::Percent(76.),
-                max_width: Val::Px(800.),
-                aspect_ratio: Some(8.),
-                margin: UiRect::bottom(Val::Px(8.)),
-                ..default()
-            },
-            ImageNode::new(assets.load("imported/Textures/Gui/Logo.png")),
-        ));
-        p.spawn((
-            Text::new("2.4.40.8  /  Bevy 0.20.1"),
-            TextFont {
-                font_size: FontSize::Px(17.),
-                ..default()
-            },
-            TextColor(Color::srgb(0.45, 0.85, 0.4)),
-        ));
-        p.spawn((Node {
-            height: Val::Percent(11.),
-            ..default()
-        },));
-        for row in [
-            [
-                ("ui-menu-play", Action::Play),
-                ("ui-menu-content", Action::Content),
-            ],
-            [
-                ("ui-menu-settings", Action::Settings),
-                ("ui-menu-help", Action::Help),
-            ],
-        ] {
+    // MainMenuScreen: four equal flexible gaps, 800x100 logo and 310x60 buttons.
+    // This root belongs only to the disconnected front door, never to pause.
+    commands
+        .spawn((root.clone(), Menu, GlobalZIndex(50)))
+        .with_children(|p| {
+            p.spawn((
+                Node {
+                    width: Val::Percent(100.),
+                    height: Val::Percent(100.),
+                    position_type: PositionType::Absolute,
+                    ..default()
+                },
+                ImageNode {
+                    image: assets.load("imported/Textures/Gui/Panorama.png"),
+                    image_mode: NodeImageMode::Stretch,
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ));
+            gap(p);
             p.spawn(Node {
-                width: Val::Percent(72.),
-                max_width: Val::Px(640.),
-                justify_content: JustifyContent::Center,
-                column_gap: Val::Px(18.),
-                margin: UiRect::vertical(Val::Px(4.)),
+                align_items: AlignItems::Center,
+                flex_direction: FlexDirection::Column,
                 ..default()
             })
             .with_children(|p| {
-                for (title, action) in row {
-                    p.spawn((
-                        Button,
-                        Hovered::default(),
-                        action,
-                        Node {
-                            width: Val::Percent(47.),
-                            height: Val::Px(49.),
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::Center,
-                            border: UiRect::all(Val::Px(2.)),
-                            ..default()
-                        },
-                        BorderColor::all(Color::srgb(0.55, 0.56, 0.55)),
-                        BackgroundColor(Color::srgba(0.18, 0.19, 0.18, 0.96)),
-                    ))
-                    .with_child((label("", 25.), Localized(title)))
-                    .observe(activate);
-                }
+                p.spawn((
+                    Node {
+                        width: Val::Px(800.),
+                        max_width: Val::Percent(94.),
+                        height: Val::Px(100.),
+                        margin: UiRect::bottom(Val::Px(5.)),
+                        ..default()
+                    },
+                    ImageNode::new(assets.load("imported/Textures/Gui/Logo.png")),
+                    Pickable::IGNORE,
+                ));
+                p.spawn((
+                    label("Version 2.4.40.8", 17.),
+                    TextColor(Color::srgb_u8(64, 192, 64)),
+                ));
             });
-        }
-        p.spawn((
-            Button,
-            Action::Leave,
-            LeaveButton,
-            Node {
-                height: Val::Px(45.),
-                padding: UiRect::horizontal(Val::Px(20.)),
+            gap(p);
+            // Reserve the source MOTD slot without inventing network announcements.
+            p.spawn(Node {
+                height: Val::Px(60.),
+                flex_shrink: 0.,
                 ..default()
-            },
-        ))
-        .with_child((label("", 20.), Localized("ui-world-leave")))
-        .observe(activate);
-        p.spawn((
-            MenuText,
-            Text::new(""),
-            TextFont {
-                font_size: FontSize::Px(18.),
-                ..default()
-            },
-            TextLayout::justify(Justify::Center),
-            Node {
-                max_width: Val::Percent(85.),
-                margin: UiRect::top(Val::Px(18.)),
-                ..default()
-            },
-        ));
-    });
+            });
+            gap(p);
+            for row in [
+                [
+                    ("ui-menu-play", Action::Play),
+                    ("ui-menu-content", Action::Content),
+                ],
+                [
+                    ("ui-menu-settings", Action::Settings),
+                    ("ui-menu-help", Action::Help),
+                ],
+            ] {
+                p.spawn(Node {
+                    justify_content: JustifyContent::Center,
+                    column_gap: Val::Px(20.),
+                    margin: UiRect::vertical(Val::Px(4.)),
+                    ..default()
+                })
+                .with_children(|p| {
+                    for (title, action) in row {
+                        menu_button(p, title, action);
+                    }
+                });
+            }
+            gap(p);
+            p.spawn((
+                label("", 16.),
+                Localized("ui-home-credit"),
+                TextColor(Color::srgb_u8(64, 192, 64)),
+                Node {
+                    margin: UiRect::vertical(Val::Px(4.)),
+                    ..default()
+                },
+            ));
+            menu_info(p);
+        });
+    // Pause has its own small overlay. It cannot navigate the offline library
+    // while a world lease/transport is still owned by the current session.
+    commands
+        .spawn((root.clone(), Menu, PauseMenu, GlobalZIndex(50)))
+        .with_children(|p| {
+            p.spawn((
+                Node {
+                    width: Val::Px(640.),
+                    max_width: Val::Percent(94.),
+                    padding: UiRect::all(Val::Px(24.)),
+                    row_gap: Val::Px(12.),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.08, 0.09, 0.08, 0.96)),
+            ))
+            .with_children(|p| {
+                p.spawn((label("", 30.), Localized("ui-menu-paused")));
+                menu_button(p, "ui-menu-resume", Action::Resume);
+                menu_button(p, "ui-menu-settings", Action::Settings);
+                menu_button(p, "ui-menu-help", Action::Help);
+                menu_button(p, "ui-world-leave", Action::Leave);
+                menu_info(p);
+            });
+        });
     commands
         .spawn((root, Hud, Visibility::Hidden))
         .with_children(|p| {
@@ -207,27 +263,31 @@ fn activate(
         return;
     };
     match action {
-        Action::Play if client.connected => game.resume(),
-        Action::Play => {
+        Action::Resume if client.connected && game.started => game.resume(),
+        Action::Play if !game.started => {
+            browser.error.clear();
             game.page = Page::Worlds;
             browser.request = Some(crate::world_menu::Request::Refresh);
         }
         Action::Leave => {
             if game.started {
-                browser.request = Some(crate::world_menu::Request::Leave);
+                browser.request = Some(crate::world_menu::Request::QuitToHome);
             }
         }
         Action::Help => game.page = Page::Help,
         Action::Content => game.page = Page::Content,
         Action::Settings => game.page = Page::Settings,
+        _ => {}
     }
 }
+type MenuVisibility<'w, 's> =
+    Query<'w, 's, (&'static mut Visibility, Has<PauseMenu>), (With<Menu>, Without<Hud>)>;
 #[allow(clippy::too_many_arguments)] // Bevy system parameters.
 pub fn refresh(
     game: Res<Session>,
     locale: Res<I18n>,
     cat: Res<crate::catalog::Catalog>,
-    mut menus: Query<&mut Visibility, (With<Menu>, Without<Hud>)>,
+    mut menus: MenuVisibility,
     mut hud: Query<&mut Visibility, (With<Hud>, Without<Menu>)>,
     mut info: Query<&mut Text, (With<MenuText>, Without<ItemName>)>,
     mut selected: Query<&mut Text, (With<ItemName>, Without<MenuText>)>,
@@ -240,8 +300,9 @@ pub fn refresh(
             Display::None
         };
     }
-    for mut v in &mut menus {
-        *v = if game.playing
+    for (mut v, pause) in &mut menus {
+        *v = if pause != game.started
+            || game.playing
             || matches!(
                 game.page,
                 Page::Craft
@@ -269,7 +330,7 @@ pub fn refresh(
     }
     for mut t in &mut info {
         let s = match game.page {
-            Page::Home => game.notice.clone(),
+            Page::Home | Page::Pause => game.notice.clone(),
             Page::Craft | Page::Stats => String::new(),
             Page::Worlds | Page::NewWorld | Page::Properties | Page::Loading => String::new(),
             Page::Help => locale.text("ui-controls-help"),
@@ -324,4 +385,31 @@ pub fn refresh(
             t.0 = label;
         }
     }
+}
+
+/// Consume only menu navigation before the gameplay Escape handler runs.
+pub fn navigation(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut game: ResMut<Session>,
+    client: Res<crate::client::Client>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if game.playing || !keys.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    match game.page {
+        Page::Content | Page::Settings | Page::Help => {
+            game.page = if game.started {
+                Page::Pause
+            } else {
+                Page::Home
+            }
+        }
+        Page::Pause if client.connected => game.resume(),
+        Page::Home if !game.started => {
+            exit.write(AppExit::Success);
+        }
+        _ => return,
+    }
+    keys.clear_just_pressed(KeyCode::Escape);
 }

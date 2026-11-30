@@ -145,7 +145,11 @@ pub fn update(
         game.life.as_ref().map_or(0., |s| s.red)
     };
     let show = audit.enabled
-        || (game.started && matches!(game.page, Page::Home | Page::Craft | Page::Stats));
+        || (game.started
+            && matches!(
+                game.page,
+                Page::Home | Page::Pause | Page::Craft | Page::Stats
+            ));
     let green = if audit.enabled && !audit.natural {
         0.
     } else {

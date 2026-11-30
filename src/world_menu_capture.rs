@@ -19,6 +19,7 @@ use bevy::{
 enum Step {
     Shot(&'static str),
     Menu(bool),
+    Resume,
     Click(Action),
     Edit(Field, &'static str),
     Page(Page),
@@ -33,6 +34,17 @@ fn steps() -> Vec<Step> {
         Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("empty"),
+        Step::Click(Action::Back),
+        Step::Page(Page::Home),
+        Step::Shot("home-return"),
+        Step::Menu(false),
+        Step::Page(Page::Worlds),
+        Step::Click(Action::New),
+        Step::Page(Page::NewWorld),
+        Step::Edit(Field::Name, "Cancelled"),
+        Step::Click(Action::Back),
+        Step::Page(Page::Worlds),
+        Step::Shot("cancelled"),
         Step::Click(Action::New),
         Step::Page(Page::NewWorld),
         Step::Edit(Field::Name, " Bad"),
@@ -48,7 +60,17 @@ fn steps() -> Vec<Step> {
         Step::Playing("Menu Alpha", 1552, 1),
         Step::Shot("alpha"),
         Step::Escape,
+        Step::Page(Page::Pause),
+        Step::Shot("pause-alpha"),
+        Step::Resume,
+        Step::Playing("Menu Alpha", 1552, 1),
+        Step::Shot("resumed-alpha"),
+        Step::Escape,
+        Step::Page(Page::Pause),
         Step::Menu(true),
+        Step::Page(Page::Home),
+        Step::Shot("home-after-alpha"),
+        Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("saved"),
         Step::Click(Action::Select(0)),
@@ -57,6 +79,8 @@ fn steps() -> Vec<Step> {
         Step::Shot("reloaded"),
         Step::Escape,
         Step::Menu(true),
+        Step::Page(Page::Home),
+        Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Click(Action::New),
         Step::Page(Page::NewWorld),
@@ -68,7 +92,11 @@ fn steps() -> Vec<Step> {
         Step::Playing("Menu Beta", 0, 0),
         Step::Shot("beta"),
         Step::Escape,
+        Step::Page(Page::Pause),
+        Step::Shot("pause-beta"),
         Step::Menu(true),
+        Step::Page(Page::Home),
+        Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("two-worlds"),
         Step::Done,
@@ -88,6 +116,8 @@ fn properties_steps() -> Vec<Step> {
         Step::Shot("normal-before"),
         Step::Escape,
         Step::Menu(true),
+        Step::Page(Page::Home),
+        Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("normal-saved"),
         Step::Click(Action::Select(0)),
@@ -117,6 +147,8 @@ fn properties_steps() -> Vec<Step> {
         Step::Shot("creative"),
         Step::Escape,
         Step::Menu(true),
+        Step::Page(Page::Home),
+        Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("creative-saved"),
         Step::Click(Action::Select(0)),
@@ -133,6 +165,8 @@ fn properties_steps() -> Vec<Step> {
         Step::Shot("normal-restored"),
         Step::Escape,
         Step::Menu(true),
+        Step::Page(Page::Home),
+        Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("normal-restored-saved"),
         Step::Click(Action::Select(0)),
@@ -278,6 +312,7 @@ pub fn drive(
                 && node.size().min_element() > 1.
                 && match step {
                     Step::Click(target) => action.is_some_and(|a| *a == target),
+                    Step::Resume => menu.is_some_and(|a| matches!(a, crate::ui::Action::Resume)),
                     Step::Menu(leave) => menu.is_some_and(|a| {
                         matches!(
                             (leave, *a),
@@ -367,11 +402,22 @@ pub fn drive(
                     }
                 }
             }
-            if name == "home" {
+            if name == "home" || name.starts_with("home-after-") {
                 assert!(!client.connected);
-                assert!(!browser.library.root.exists());
                 assert!(!game.started);
                 assert!(world.chunks.is_empty());
+            }
+            if name == "home" {
+                assert!(!browser.library.root.exists());
+            }
+            if name.starts_with("home-after-") {
+                assert!(
+                    browser
+                        .library
+                        .root
+                        .join("Worlds/World/world.server.json")
+                        .is_file()
+                );
             }
             if name == "invalid-name" {
                 assert!(!browser.form.name.valid_name());
@@ -406,7 +452,7 @@ pub fn drive(
                 .observe(captured);
             state.pending = true;
         }
-        Step::Click(_) | Step::Menu(_) | Step::Edit(_, _) => {
+        Step::Click(_) | Step::Menu(_) | Step::Resume | Step::Edit(_, _) => {
             if state.phase <= 12 {
                 let Some(position) = position else {
                     state.phase = 7;

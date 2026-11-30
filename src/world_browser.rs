@@ -7,6 +7,40 @@ use serde::{Deserialize, Serialize};
 pub const NEW_MODES: [u8; 5] = [0, 2, 3, 1, 4];
 pub const EDIT_MODES: [u8; 6] = [0, 2, 3, 1, 4, 5];
 pub const TEXT_LIMIT: usize = 14;
+/// Original DataSizeFormatter: f32 unit conversion, custom-format half-up rounding,
+/// no fractional KB, and optional fractional digits for MB/GB.
+pub fn format_size(bytes: u64, significant_digits: u32) -> String {
+    if bytes < 1024 {
+        return "1KB".into();
+    }
+    let (value, unit, digits) = if bytes < 1_048_576 {
+        (bytes as f32 / 1024., "KB", 0)
+    } else if bytes < 1_073_741_824 {
+        (bytes as f32 / 1024. / 1024., "MB", significant_digits)
+    } else {
+        (
+            bytes as f32 / 1024. / 1024. / 1024.,
+            "GB",
+            significant_digits,
+        )
+    };
+    let order = (f64::from(value).log10() as f32 + 1.) as u32;
+    let places = digits.saturating_sub(order) as usize;
+    let factor = 10_f64.powi(places as i32);
+    // .NET's Single custom numeric formatter first produces seven significant
+    // decimal digits. Applying decimal-place rounding directly to the binary
+    // float differs near e.g. 1.2349997 MB, which the source displays as 1.24MB.
+    let decimal_factor = 10_f64.powi(7 - (f64::from(value).log10().floor() as i32 + 1));
+    let decimal = (f64::from(value) * decimal_factor).round() / decimal_factor;
+    let rounded = (decimal * factor).round() / factor;
+    let number = format!("{rounded:.places$}");
+    let number = if places > 0 {
+        number.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        &number
+    };
+    format!("{number}{unit}")
+}
 pub const LIVE_FIELDS: [&str; 15] = [
     "WorldName",
     "OriginalSerializationVersion",

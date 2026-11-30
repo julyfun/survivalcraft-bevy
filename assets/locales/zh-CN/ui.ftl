@@ -55,7 +55,7 @@ ui-world-new-title = 创建新世界
 ui-world-loading = 正在读取或保存世界……
 ui-world-empty = 还没有世界，创建一个新世界开始吧。
 ui-world-damaged = 无法读取此存档
-ui-world-details = { $mode } · { $players } 位玩家 · { $size } KB
+ui-world-details = { $size } · { $saved } · { $players } 位玩家 · { $mode }
 ui-world-play = 开始！
 ui-world-new = 新建世界
 ui-world-create = 创建世界
@@ -142,3 +142,12 @@ ui-time-dawn = 黎明
 ui-time-noon = 正午
 ui-time-dusk = 黄昏
 ui-time-midnight = 午夜
+
+ui-menu-paused = 已暂停
+ui-menu-resume = 继续游戏
+ui-home-credit = 原作：Candy Rufus Games
+ui-world-scanning = 正在扫描存档……
+
+ui-world-summary = { $count } 个世界 · { $size }
+
+ui-world-none = 没有存档
