@@ -1069,6 +1069,15 @@ impl Core {
             self.cancel_weapon(id);
         }
         let a = self.players.get_mut(&id).unwrap();
+        if matches!(intent, Intent::CycleTime) {
+            if self.mode() != crate::world_rules::Mode::Creative {
+                return Err("Time changes require Creative mode".into());
+            }
+            let period = self.calendar.next_period(self.elapsed);
+            self.save_requested = true;
+            self.events.push((id, ServerMessage::TimeNotice(period)));
+            return Ok(());
+        }
         if matches!(intent, Intent::InspectStats) {
             let actor = self.players.get_mut(&id).unwrap();
             actor.inspecting_stats = true;
@@ -1341,6 +1350,7 @@ impl Core {
                 a.inspecting_stats = false;
             }
             Intent::Save => self.save_requested = true,
+            Intent::CycleTime => unreachable!("time change handled before inventory dispatch"),
             Intent::Respawn
             | Intent::Sleep
             | Intent::WakeUp

@@ -60,7 +60,8 @@ pub fn move_player(
         && game.health > 0.
         && game.intro.is_none()
         && !game.just_entered
-        && !stats_modal;
+        && !stats_modal
+        && !crate::time_controls::pointer_requested(&game, &keys);
     if game.playing
         && game.health <= 0.
         && game.life.as_ref().is_some_and(|s| s.respawn_ready)

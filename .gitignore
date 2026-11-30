@@ -3,3 +3,6 @@
 /reference/
 /build/
 __pycache__/
+# Generated verification outputs stay local; retain curated acceptance notes.
+/validation/*
+!/validation/*.md

@@ -294,6 +294,7 @@ mod thermal_parity;
 mod thermometer;
 mod thermometer_view;
 mod throwable;
+mod time_controls;
 mod torch;
 mod ui;
 mod ui_layout;
@@ -3165,6 +3166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     vitals_ui::setup,
                     health_view::setup,
                     sleep_ui::setup,
+                    time_controls::setup,
                     vital_stats_ui::setup,
                 ),
                 screen_overlays_ui::setup,
@@ -3358,6 +3360,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(PostStartup, first_person::setup)
         .add_systems(Startup, weapon_view::setup)
         .add_systems(Update, lamp_view::update.after(render::stream))
+        .add_systems(Update, time_controls::update.after(client::receive))
+        .add_systems(
+            Update,
+            time_controls::keyboard
+                .after(player::move_player)
+                .before(client::send_input),
+        )
         .add_systems(
             Update,
             electric_capture::drive
@@ -3785,8 +3794,12 @@ fn cursor(
     mut game: ResMut<Session>,
     mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
     capture: Res<CaptureWindow>,
+    keys: Res<ButtonInput<KeyCode>>,
 ) {
-    let playing = game.playing && !capture.0 && !voltage.open();
+    let playing = game.playing
+        && !capture.0
+        && !voltage.open()
+        && !time_controls::pointer_requested(&game, &keys);
     let lock = if playing {
         CursorGrabMode::Locked
     } else {

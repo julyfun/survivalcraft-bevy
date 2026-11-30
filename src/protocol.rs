@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 40;
+pub const VERSION: u32 = 41;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -111,6 +111,7 @@ pub enum Intent {
         expected: crate::inventory::Slot,
     },
     Save,
+    CycleTime,
     Sleep,
     InspectStats,
     Choke,
@@ -310,6 +311,7 @@ pub enum ServerMessage {
     PhysiologyNotice(crate::sickness::Notice),
     WeaponNotice(crate::weapon_aim::Notice),
     CreatureNotice(crate::eggs::Notice),
+    TimeNotice(crate::calendar::Period),
     SleepNotice {
         reason: crate::sleep::Notice,
         blinking: bool,

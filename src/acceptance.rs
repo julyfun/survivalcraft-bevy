@@ -41,6 +41,9 @@ mod ranged_scenarios;
 #[path = "roaming_acceptance.rs"]
 mod roaming_scenarios;
 #[cfg(test)]
+#[path = "time_controls_acceptance.rs"]
+mod time_controls_scenarios;
+#[cfg(test)]
 #[path = "vital_stats_acceptance.rs"]
 mod vital_stats_scenarios;
 use crate::{
@@ -154,6 +157,7 @@ struct Peer {
     chunks: HashMap<IVec2, ChunkData>,
     lights: HashMap<IVec2, crate::lighting_wire::Packet>,
     saved: bool,
+    saved_tick: u64,
     errors: Vec<String>,
     pickables: Vec<crate::pickables::Pickable>,
     projectiles: Vec<crate::projectiles::Projectile>,
@@ -197,6 +201,7 @@ impl Peer {
             chunks: HashMap::new(),
             lights: HashMap::new(),
             saved: false,
+            saved_tick: 0,
             errors: Vec::new(),
             pickables: Vec::new(),
             projectiles: Vec::new(),
@@ -311,7 +316,10 @@ impl Peer {
                         self.lights.insert(k, c);
                     }
                 }
-                ServerMessage::Saved { .. } => self.saved = true,
+                ServerMessage::Saved { tick } => {
+                    self.saved = true;
+                    self.saved_tick = tick;
+                }
                 ServerMessage::Lightning(view) => self.strikes.push(view),
                 ServerMessage::MaterialSound(sound) => self.material_sounds.push(sound),
                 ServerMessage::BlastEffect(effect) => self.blasts.push(effect),

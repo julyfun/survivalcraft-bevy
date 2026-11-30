@@ -1,4 +1,7 @@
 //! Client presentation replica and input sender. The server is the only save/world writer.
+#[cfg(test)]
+#[path = "time_controls_tests.rs"]
+mod time_controls_tests;
 use crate::{
     Page, Player, Session,
     authority::Core,
@@ -355,6 +358,11 @@ impl Client {
         Err("Server handshake timed out".into())
     }
     pub fn queue(&mut self, intent: Intent) {
+        if matches!(intent, Intent::CycleTime)
+            && self.pending.iter().any(|i| matches!(i, Intent::CycleTime))
+        {
+            return;
+        }
         if self.connected && self.pending.len() < 64 {
             self.pending.push_back(intent);
         }
@@ -734,6 +742,13 @@ pub fn receive(
                 if notify && game.sound {
                     sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
                 }
+            }
+            ServerMessage::TimeNotice(period) => {
+                let text = crate::time_controls::notice(period, &locale);
+                notices
+                    .queue
+                    .display(notices.time.elapsed_secs_f64(), text.clone(), false);
+                game.notice = text;
             }
             ServerMessage::CreatureNotice(crate::eggs::Notice::TooManyCreatures) => {
                 let text = locale.text("ui-too-many-creatures");

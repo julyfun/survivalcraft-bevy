@@ -135,3 +135,10 @@ ui-delay-value = { $seconds } 秒
 ui-delay-invalid = 无法编辑此延时或物品。
 
 ui-too-many-creatures = 生物数量过多
+
+ui-time-button = 时间 [T]
+ui-time-pointer-hint = 按住 Alt 可用鼠标点击
+ui-time-dawn = 黎明
+ui-time-noon = 正午
+ui-time-dusk = 黄昏
+ui-time-midnight = 午夜

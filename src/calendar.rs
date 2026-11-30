@@ -96,6 +96,13 @@ pub(crate) fn light(time: f32, bounds: [f32; 4]) -> f32 {
         1. - interval(dusk, time) / interval(dusk, night)
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Period {
+    Dawn,
+    Noon,
+    Dusk,
+    Midnight,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct View {
     pub year: f32,
@@ -162,6 +169,21 @@ impl Default for State {
     }
 }
 impl State {
+    pub fn next_period(&mut self, elapsed: f64) -> Period {
+        let time = self.view(elapsed).time_of_day;
+        let [dawn, day, dusk, night] = self.starts;
+        let targets = [
+            midpoint(dawn, day),
+            midpoint(day, dusk),
+            midpoint(dusk, night),
+            midpoint(night, dawn),
+        ];
+        let distances = targets.map(|target| interval(time, target));
+        let minimum = distances.into_iter().fold(f32::INFINITY, f32::min);
+        let index = distances.iter().position(|d| *d == minimum).unwrap();
+        self.offset += f64::from(distances[index]);
+        [Period::Dawn, Period::Noon, Period::Dusk, Period::Midnight][index]
+    }
     pub fn valid(&self) -> bool {
         self.year.is_finite()
             && (0. ..=1.).contains(&self.year)

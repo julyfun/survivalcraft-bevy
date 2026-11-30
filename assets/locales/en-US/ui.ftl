@@ -142,3 +142,10 @@ ui-delay-value = { $seconds } seconds
 ui-delay-invalid = This delay or item cannot be edited.
 
 ui-too-many-creatures = Too many creatures
+
+ui-time-button = Time [T]
+ui-time-pointer-hint = Hold Alt to click
+ui-time-dawn = Dawn
+ui-time-noon = Noon
+ui-time-dusk = Dusk
+ui-time-midnight = Midnight
