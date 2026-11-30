@@ -4,10 +4,10 @@ from pathlib import Path
 from server_probe_client import Peer,wait
 from protocol_version import VERSION
 ROOT=Path(__file__).resolve().parents[1]
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Path,required=True);p.add_argument('--save-dir',type=Path,required=True);p.add_argument('--mode',choices=['Survival','Creative'],default='Survival');a=p.parse_args()
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Path,required=True);p.add_argument('--save-dir',type=Path,required=True);p.add_argument('--mode',choices=['Survival','Creative'],default='Survival');p.add_argument('--output',type=Path);a=p.parse_args()
 binary=a.binary.resolve();directory=a.save_dir.resolve();assert directory.is_relative_to(ROOT/'target')and not directory.exists()
 env=os.environ.copy();rustc=Path(subprocess.check_output(['rustup','which','rustc'],text=True).strip());env['PATH']=os.pathsep.join([str(binary.parent/'deps'),str(rustc.parent),env.get('PATH','')]);flags=subprocess.CREATE_NO_WINDOW if os.name=='nt'else 0
-peers=[];proc=log=None;ack=[];ack_details=[];current_stage=None
+peers=[];proc=log=None;ack=[];ack_details=[];durable_saves=[];current_stage=None
 directory.parent.mkdir(parents=True,exist_ok=True)
 with (directory.parent/(directory.name+'-bootstrap.log')).open('w',encoding='utf8')as f:
  subprocess.run([str(binary),'--server','127.0.0.1:0','--server-ticks','1','--escape-course','--mode',a.mode,'--save-dir',str(directory)],cwd=ROOT,env=env,stdout=f,stderr=subprocess.STDOUT,creationflags=flags,check=True,timeout=40)
@@ -31,10 +31,21 @@ def attach(addr):
  wait(peers,lambda:all((math.floor(p.position[0])//16,math.floor(p.position[2])//16)in p.lights for p in peers),timeout=18)
 def command(peer,intent):
  start=time.monotonic();seq=peer.command(intent);wait(peers,lambda:seq in peer.results);latency=time.monotonic()-start;ack.append(latency);ack_details.append(dict(stage=current_stage,kind=intent if isinstance(intent,str)else next(iter(intent)),seconds=latency));assert peer.results[seq],peer.result_reasons[seq]
+ return seq
 def save_world():
  for p in peers:
   seq=p.input(active=False);wait(peers,lambda:seq in p.results);assert p.results[seq],p.result_reasons[seq]
- peers[0].saved=False;command(peers[0],'Save');wait(peers,lambda:peers[0].saved);return json.loads(save.read_bytes())
+ # Result means command acceptance, not durability. Observe the matching Saved
+ # tick and persisted command revision before reporting a completed save.
+ peer=peers[0];before=len(peer.saved_ticks);started=time.monotonic();seq=command(peer,'Save');stored=[None]
+ def durable():
+  if len(peer.saved_ticks)<=before or peer.you['acknowledged']<seq:return False
+  value=json.loads(save.read_bytes())
+  if value['players'][str(peer.you['id'])]['view']['acknowledged']<seq or value['tick']not in peer.saved_ticks[before:]:return False
+  stored[0]=value;return True
+ wait(peers,durable)
+ durable_saves.append(dict(stage=current_stage,seconds=time.monotonic()-started,sequence=seq,tick=stored[0]['tick'],bytes=save.stat().st_size))
+ return stored[0]
 def drive(done):
  end=time.monotonic()+18
  while time.monotonic()<end:
@@ -73,7 +84,9 @@ try:
  drive(lambda:all(math.dist(c['position'],positions[c['id']])>1. for c in peers[0].view['creatures']))
  final=save_world();assert all(c['view']['health']>0 for c in final['creatures']);stop()
  report=dict(mode=a.mode,protocol=VERSION,save_version=13,binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),declared_scene_sha256=declared,bootstrap_processes=1,gameplay_server_processes=2,independent_tcp_clients=2,normal_melee_fish_flees_and_bird_alarm_with_wings=True,two_replica_ids_identical=True,actual_restart_retains_component_random_ids_and_body_positions=True,only_random_serialized_for_escape_components=True,both_resume_autonomously=True,post_runtime_injection=False,maximum_observed_ack_seconds=max(ack),maximum_save_ack_seconds=max(v['seconds']for v in ack_details if v['kind']=='Save'),maximum_idle_input_ack_seconds=max(v['seconds']for v in ack_details if v['kind']=='IdleInput'),ack_observations=ack_details)
- (ROOT/'validation'/('escape-server-'+a.mode+'.json')).write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
+ report.update(save_ack_scope='Command acceptance only; durable observations additionally require Saved tick and persisted player acknowledgement.',maximum_durable_save_seconds=max(v['seconds']for v in durable_saves),durable_save_observations=durable_saves)
+ output=a.output or ROOT/'validation'/('escape-server-'+a.mode+'.json');output.parent.mkdir(parents=True,exist_ok=True)
+ output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
  for p in peers:
   try:p.close()

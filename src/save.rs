@@ -72,7 +72,14 @@ pub fn write_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> 
     let dir = path.parent().ok_or("Missing save directory")?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut tmp, value).map_err(|e| e.to_string())?;
+    {
+        // JSON emits many tiny tokens. Bound memory while avoiding a filesystem
+        // write per token; the exact serialized stream and persist retries stay
+        // unchanged. Flush errors must abort before syncing or replacing saves.
+        let mut writer = io::BufWriter::with_capacity(64 * 1024, &mut tmp);
+        serde_json::to_writer(&mut writer, value).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+    }
     tmp.flush()
         .and_then(|_| tmp.as_file().sync_all())
         .map_err(|e| e.to_string())?;

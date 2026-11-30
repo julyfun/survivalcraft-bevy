@@ -27,6 +27,31 @@ fn atomic_serialization_failure_preserves_old_bytes_and_cleans_partial_temp() {
         vec!["new complete world", "中文"]
     );
 }
+struct LargeBroken;
+impl Serialize for LargeBroken {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut sequence = serializer.serialize_seq(Some(2))?;
+        sequence.serialize_element(&"buffer crossing 世界".repeat(10000))?;
+        Err(S::Error::custom("failure after buffered data was written"))
+    }
+}
+#[test]
+fn atomic_buffer_crossing_failure_preserves_old_world_and_removes_partial_temp() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world.json");
+    let old = b"previous complete world";
+    fs::write(&path, old).unwrap();
+    assert!(
+        write_atomic(&path, &LargeBroken)
+            .unwrap_err()
+            .contains("failure after buffered data")
+    );
+    assert_eq!(fs::read(&path).unwrap(), old);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    let next = vec!["世界".repeat(100000), "complete".into()];
+    write_atomic(&path, &next).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), serde_json::to_vec(&next).unwrap());
+}
 #[cfg(windows)]
 mod windows {
     use super::*;
