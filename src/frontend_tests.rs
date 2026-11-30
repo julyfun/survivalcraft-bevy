@@ -1,6 +1,72 @@
 //! Production menu observers and keyboard adapters; no gameplay or save mutation.
 use super::*;
 #[test]
+fn frontend_loading_draw_boots_with_one_title_and_five_source_squares() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut game = Session::from_welcome(&crate::client::Welcome::menu());
+    game.page = Page::Loading;
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .init_asset::<Image>()
+        .insert_resource(game)
+        .insert_resource(crate::world_menu::Browser::new(
+            directory.path().into(),
+            None,
+        ))
+        .insert_resource(crate::i18n::I18n::new(Some("en-US"), None).unwrap())
+        .add_systems(Update, crate::world_menu::draw);
+    app.update(); // Exercise the actual deferred bundles, including ChildOf.
+    let world = app.world_mut();
+    assert_eq!(world.query::<&Text>().iter(world).count(), 1);
+    assert_eq!(
+        world
+            .query::<&crate::value_bar_ui::Bar>()
+            .iter(world)
+            .count(),
+        1
+    );
+    assert_eq!(
+        world
+            .query::<&crate::value_bar_ui::Square>()
+            .iter(world)
+            .count(),
+        5
+    );
+}
+#[test]
+fn frontend_pause_more_closes_before_resume_and_keeps_help_return_route() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = app(directory.path());
+    app.init_resource::<PauseState>();
+    {
+        let mut game = app.world_mut().resource_mut::<Session>();
+        game.started = true;
+        game.page = Page::Pause;
+    }
+    let more = app
+        .world_mut()
+        .spawn((Button, Action::More))
+        .observe(activate)
+        .id();
+    let help = app
+        .world_mut()
+        .spawn((Button, Action::Help))
+        .observe(activate)
+        .id();
+    app.world_mut().trigger(Activate { entity: more });
+    assert!(app.world().resource::<PauseState>().more);
+    escape(&mut app);
+    assert_eq!(app.world().resource::<Session>().page, Page::Pause);
+    assert!(!app.world().resource::<PauseState>().more);
+    app.world_mut().trigger(Activate { entity: more });
+    app.world_mut().trigger(Activate { entity: help });
+    assert_eq!(app.world().resource::<Session>().page, Page::Help);
+    assert!(!app.world().resource::<PauseState>().more);
+    escape(&mut app);
+    assert_eq!(app.world().resource::<Session>().page, Page::Pause);
+    assert!(!app.world().resource::<Session>().playing);
+}
+#[test]
 fn frontend_pause_displays_authoritative_survival_days_in_both_locales() {
     let directory = tempfile::tempdir().unwrap();
     let mut app = app(directory.path());

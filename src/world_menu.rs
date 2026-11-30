@@ -509,6 +509,29 @@ pub fn draw(
     ) {
         return;
     }
+    if game.page == Page::Loading {
+        commands
+            .spawn((
+                Root,
+                GlobalZIndex(100),
+                BackgroundColor(Color::BLACK),
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.),
+                    height: Val::Percent(100.),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(24.),
+                    ..default()
+                },
+            ))
+            .with_children(|p| {
+                p.spawn(text(&locale.text("ui-world-loading"), 24.));
+                crate::value_bar_ui::spawn(p, LoadingBar, false);
+            });
+        return;
+    }
     commands
         .spawn((
             Root,
@@ -1502,5 +1525,33 @@ mod loading_tests {
             assert!(!browser.cancel_entry());
             assert_eq!((game.health, game.selected), (0.375, 3));
         }
+    }
+}
+
+#[derive(Component)]
+pub struct LoadingBar;
+/// Progress follows actual connection, CPU mesh and GPU readiness, never a timer.
+pub fn loading_progress(
+    client: Res<Client>,
+    ready: Res<crate::world_ready::Bridge>,
+    mut bars: Query<&mut crate::value_bar_ui::Bar, With<LoadingBar>>,
+) {
+    if bars.is_empty() {
+        return;
+    }
+    let status = ready.loading_status();
+    let value = if !client.connected {
+        0.
+    } else if status.ready {
+        1.
+    } else if status.cpu_ready {
+        0.6 + 0.2 * (status.gpu_meshes as f32 / status.required_meshes.max(1) as f32).min(1.)
+    } else if client.connected {
+        0.2 + 0.4 * (status.total_meshes as f32 / 49.).min(1.)
+    } else {
+        0.
+    };
+    for mut bar in &mut bars {
+        bar.value = value;
     }
 }

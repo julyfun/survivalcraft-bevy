@@ -305,6 +305,7 @@ mod ui;
 mod ui_layout;
 mod underground;
 mod value_bar;
+mod value_bar_ui;
 mod vital_stats;
 mod vital_stats_capture;
 #[cfg(test)]
@@ -2060,7 +2061,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --stats-inventory-course  Fresh private statistics toolbar scene\n  --capture-stats-inventory-ui [--capture-stats-inventory-dpi 1..2]  Hidden ordinary inventory event replay"
                 );
                 println!(
-                    "  --death-inventory-course  Fresh private dual-inventory death scene\n  --vital-stats-course  Fresh private life statistics scene\n  --capture-vital-stats-ui  Hidden ordinary-input statistics GPU acceptance\n  --sleep-course KIND  Fresh private manual|forced|open sleep scene\n  --capture-sleep-ui KIND  Hidden ordinary-input sleep GPU acceptance"
+                    "  --death-inventory-course  Fresh private dual-inventory death scene\n  --vital-stats-course  Fresh private life statistics scene\n  --capture-vital-stats-ui  Hidden ordinary-input statistics GPU acceptance\n  --sleep-course KIND  Fresh private manual|forced|open|night|multiplayer sleep scene\n  --capture-sleep-ui KIND  Hidden ordinary-input sleep GPU acceptance"
                 );
                 println!(
                     "  --verify-feeding  Authority body-panel feeding, disease and save acceptance\n  --feeding-course KIND  Private cooked|milk|soup|full|creative|sick|rejection scene\n  --capture-feeding-ui KIND [--capture-feeding-dpi 1..3]  Hidden body-panel feeding replay"
@@ -3240,6 +3241,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .chain()
                 .before(client::receive)
                 .before(input),
+        )
+        .add_systems(
+            Update,
+            (
+                world_menu::loading_progress,
+                value_bar_ui::update
+                    .after(inventory_ui::display)
+                    .after(world_menu::loading_progress),
+            ),
         )
         .add_systems(
             Update,

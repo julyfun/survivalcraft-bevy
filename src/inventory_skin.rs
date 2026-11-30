@@ -38,6 +38,10 @@ pub fn shapes() -> &'static [Shape] {
             serde_json::from_str::<Vec<Shape>>(include_str!("data/weapon-editor-skin24.json"))
                 .unwrap(),
         );
+        shapes.extend(
+            serde_json::from_str::<Vec<Shape>>(include_str!("data/pause-menu-skin24.json"))
+                .unwrap(),
+        );
         shapes
     })
 }

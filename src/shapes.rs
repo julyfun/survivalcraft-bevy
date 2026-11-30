@@ -46,6 +46,16 @@ fn registry() -> &'static Registry {
     })
 }
 pub fn block(id: u16) -> Option<&'static BlockShape> {
+    if matches!(id, 131 | 244) {
+        static PUMPKINS: OnceLock<Vec<BlockShape>> = OnceLock::new();
+        return PUMPKINS
+            .get_or_init(|| {
+                serde_json::from_str(include_str!("data/pumpkin-shapes24.json"))
+                    .expect("original pumpkin meshes")
+            })
+            .iter()
+            .find(|b| b.id == id);
+    }
     if id == 27 {
         static WORKBENCH: OnceLock<BlockShape> = OnceLock::new();
         return Some(WORKBENCH.get_or_init(|| {
@@ -109,7 +119,9 @@ pub fn variant(value: u32) -> Option<&'static Variant> {
     }
     let b = block((value & 1023) as u16)?;
     let data = value >> 14;
-    b.variants.get(if b.kind == "workbench" {
+    b.variants.get(if b.kind == "pumpkin" {
+        data & 7
+    } else if b.kind == "workbench" {
         0
     } else if b.kind == "ladder" {
         data.min(4)
@@ -128,7 +140,7 @@ pub fn paint(value: u32) -> Option<[f32; 4]> {
     let b = block((value & 1023) as u16)?;
     if matches!(
         b.kind.as_str(),
-        "furnace" | "campfire" | "ladder" | "workbench"
+        "furnace" | "campfire" | "ladder" | "workbench" | "pumpkin"
     ) {
         return None;
     }
@@ -244,6 +256,9 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
         );
     }
     let data = item >> 14;
+    if matches!(b.kind.as_str(), "pumpkin" | "workbench") {
+        return (item, false);
+    }
     if b.kind == "slab" {
         if item & 1023 == target & 1023
             && ((target >> 14 & 1 != 0 && face == 5) || (target >> 14 & 1 == 0 && face == 4))

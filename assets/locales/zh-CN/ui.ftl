@@ -48,7 +48,7 @@ ui-death-message =
     { $action }
 
 # World browser / lifecycle. Seeds and names remain untranslated save data.
-ui-world-leave = 保存并退出世界
+ui-world-leave = 退出
 ui-world-back = <
 ui-world-title = 已有世界
 ui-world-new-title = 创建新世界

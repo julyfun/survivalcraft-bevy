@@ -8,6 +8,8 @@ use crate::{
 };
 use bevy::math::Vec3;
 use std::sync::OnceLock;
+// A server scheduling choice, not a claim that the original renderer is capped.
+const SLEEP_REFERENCE_HZ: f64 = 60.;
 fn position(actor: &Actor) -> [f32; 3] {
     actor.body.as_ref().map_or_else(
         || (Vec3::from_array(actor.view.position) - Vec3::Y * EYE).to_array(),
@@ -184,7 +186,24 @@ impl Core {
             self.sleep_effects(id, effects);
         }
     }
+    /// The source runs 20 fixed 0.05s updates per PRESENTED frame while asleep.
+    /// Use a stable 60Hz reference on the authority, independent of network and
+    /// client rendering rates. Recheck the source policy after every substep so
+    /// a waking player immediately stops the extra work.
+    pub(crate) fn sleep_update_budget(&self) -> u32 {
+        if self.clock.updates > 1 {
+            (f64::from(self.clock.updates) * SLEEP_REFERENCE_HZ / crate::protocol::HZ).round()
+                as u32
+        } else {
+            self.clock.updates
+        }
+    }
     pub(crate) fn update_sleep(&mut self) {
+        let frame = if self.clock.updates > 1 {
+            (1. / SLEEP_REFERENCE_HZ) as f32
+        } else {
+            DT
+        };
         let day = self.calendar.view(self.elapsed);
         for &id in &self.connected {
             let actor = self.players.get_mut(&id).unwrap();
@@ -199,7 +218,7 @@ impl Core {
                     time: self.calendar.game_time,
                     age: self.elapsed,
                     age_delta: self.sim_dt,
-                    frame: DT,
+                    frame,
                     health: actor.view.health,
                     health_change: actor.life.as_ref().map_or(0., |l| l.change),
                     rest: actor.fatigue.as_ref().map_or(1., |f| f.rest),

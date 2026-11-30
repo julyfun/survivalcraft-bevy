@@ -17,6 +17,8 @@ directory = a.save_dir.resolve()
 assert directory.is_relative_to(ROOT / "target") and not directory.exists(), "Fresh target directory required"
 directory.mkdir(parents=True)
 env = os.environ.copy()
+if os.name == 'nt':
+    env.setdefault('WGPU_BACKEND', 'dx12')
 runtime = subprocess.check_output(["rustc", "--print", "target-libdir"], text=True).strip()
 env["PATH"] = os.pathsep.join([str(exe.parent / "deps"), runtime, env["PATH"]])
 results = []

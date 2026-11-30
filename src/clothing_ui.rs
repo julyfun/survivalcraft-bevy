@@ -78,18 +78,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                         BorderColor::all(Color::NONE),
                     ))
                     .with_children(|p| {
-                        p.spawn((
-                            HealthBar(clothing::FIRST + slot),
-                            Pickable::IGNORE,
-                            BackgroundColor(Color::srgb(0.25, 0.85, 0.2)),
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Px(2.),
-                                bottom: Val::Px(1.),
-                                height: Val::Px(3.),
-                                ..default()
-                            },
-                        ));
+                        crate::value_bar_ui::spawn(p, HealthBar(clothing::FIRST + slot), true);
                     });
                     y += height;
                 }

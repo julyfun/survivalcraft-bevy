@@ -325,9 +325,15 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                             [offset + tri[0], offset + tri[1], offset + tri[2]]
                         });
                     }
-                    continue;
+                    if !matches!(id, 131 | 244)
+                        || (data & 7 == 0)
+                        || (data & 8 != 0 && data & 7 != 7)
+                    {
+                        continue;
+                    }
                 }
-                let plant = matches!(id, 19 | 20 | 24 | 25 | 28 | 99 | 174 | 204);
+                let pumpkin = matches!(id, 131 | 244);
+                let plant = pumpkin || matches!(id, 19 | 20 | 24 | 25 | 28 | 99 | 174 | 204);
                 let water_plant = matches!(id, 232 | 233);
                 for part in 0..if water_plant {
                     8
@@ -371,6 +377,13 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                     }
                     let offset = pos.len() as u32;
                     let slot = match id {
+                        131 | 244 => {
+                            if data & 7 == 7 {
+                                11
+                            } else {
+                                28
+                            }
+                        }
                         8 if data != 0 && face < 4 => 68,
                         9 | 10 | 11 | 255 | 262 => {
                             let cut = match data & 3 {
@@ -421,11 +434,18 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                     } else {
                         id
                     };
-                    let tint = world.tint_at(
+                    let mut tint = world.tint_at(
                         IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z),
                         tint_id,
                         face == 4,
                     );
+                    if pumpkin {
+                        tint = if data & 7 == 7 {
+                            Color::srgb_u8(160, 160, 160).to_linear().to_f32_array()
+                        } else {
+                            [1.; 4]
+                        };
+                    }
                     for (i, vertex) in CORNERS[face].iter().enumerate() {
                         let [dx, dy, dz] = if plant {
                             let u = if i == 1 || i == 2 { 1 } else { 0 };

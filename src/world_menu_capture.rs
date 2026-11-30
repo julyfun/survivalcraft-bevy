@@ -288,6 +288,9 @@ pub struct Capture {
     images: std::collections::BTreeMap<String, String>,
     states: Vec<serde_json::Value>,
     owner: Option<u64>,
+    loading_frames: u32,
+    loading_pending: bool,
+    loading_image: Option<String>,
 }
 impl Capture {
     pub fn new(enabled: bool, properties: bool, readiness: bool) -> Self {
@@ -301,6 +304,8 @@ impl Capture {
 }
 #[derive(Component)]
 struct Shot(String, String);
+#[derive(Component)]
+struct LoadingShot;
 type Targets<'w, 's> = Query<
     'w,
     's,
@@ -346,6 +351,15 @@ pub fn drive(
     let readiness = &scene.readiness;
     if !state.enabled {
         return;
+    }
+    if game.page == Page::Loading {
+        state.loading_frames += 1;
+        if state.loading_frames >= 5 && !state.loading_pending && state.loading_image.is_none() {
+            state.loading_pending = true;
+            commands
+                .spawn((Screenshot::primary_window(), LoadingShot))
+                .observe(loading_captured);
+        }
     }
     if state.readiness {
         state.render_samples.push(serde_json::json!({"time":time.elapsed_secs_f64(),"page":format!("{:?}",game.page),"playing":game.playing,"world":game.rules.name,"render":readiness.status()}));
@@ -443,6 +457,28 @@ pub fn drive(
                         .iter()
                         .any(|(text, visible)| visible.get() && text.0 == expected)
                 );
+                let row: Vec<_> = [
+                    crate::ui::Action::Resume,
+                    crate::ui::Action::Leave,
+                    crate::ui::Action::More,
+                ]
+                .into_iter()
+                .map(|expected| {
+                    let (node, transform, _, _, _, _) = targets
+                        .iter()
+                        .find(|(n, _, v, _, a, _)| {
+                            v.get()
+                                && n.size().min_element() > 1.
+                                && a.is_some_and(|a| {
+                                    std::mem::discriminant(a) == std::mem::discriminant(&expected)
+                                })
+                        })
+                        .unwrap();
+                    (node.size(), transform.translation)
+                })
+                .collect();
+                assert!(row.windows(2).all(|v| (v[0].1.y - v[1].1.y).abs() < 1.
+                    && ((v[1].1.x - v[0].1.x) / v[0].0.x - 1.1).abs() < 0.01));
             }
             if matches!(
                 name,
@@ -778,7 +814,7 @@ pub fn drive(
             done = state.phase >= 20;
         }
         Step::Done => {
-            let report = serde_json::json!({"locale":locale.code(),"images":state.images,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties,"render_samples":state.render_samples,"editable_font_labels":state.editable_font_labels});
+            let report = serde_json::json!({"locale":locale.code(),"images":state.images,"loading_image":state.loading_image,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties,"render_samples":state.render_samples,"editable_font_labels":state.editable_font_labels});
             std::fs::write(
                 format!(
                     "validation/{}-native-{}.json",
@@ -803,6 +839,31 @@ pub fn drive(
         state.step += 1;
         state.phase = 0;
     }
+}
+fn loading_captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<(), With<LoadingShot>>,
+    mut state: ResMut<Capture>,
+) {
+    if !shots.contains(event.entity) {
+        return;
+    }
+    let image = event.image.clone().try_into_dynamic().unwrap();
+    let rgb = image.to_rgb8();
+    let black = rgb
+        .pixels()
+        .filter(|p| p[0] < 5 && p[1] < 5 && p[2] < 5)
+        .count();
+    if black > (rgb.width() * rgb.height()) as usize * 9 / 10 && rgb.pixels().any(|p| p[1] > 35) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let filename = format!("world-loading-five-{stamp}.png");
+        image.save(format!("validation/{filename}")).unwrap();
+        state.loading_image = Some(filename);
+    }
+    state.loading_pending = false;
 }
 pub fn fonts(
     mut state: ResMut<Capture>,

@@ -11,6 +11,8 @@ pub enum Kind {
     Manual,
     Forced,
     Open,
+    Night,
+    Multiplayer,
 }
 impl Kind {
     pub fn name(self) -> &'static str {
@@ -18,6 +20,8 @@ impl Kind {
             Self::Manual => "manual",
             Self::Forced => "forced",
             Self::Open => "open",
+            Self::Night => "night",
+            Self::Multiplayer => "multiplayer",
         }
     }
     pub fn parse(value: &str) -> Result<Self, String> {
@@ -25,6 +29,8 @@ impl Kind {
             "manual" => Ok(Self::Manual),
             "forced" => Ok(Self::Forced),
             "open" => Ok(Self::Open),
+            "night" => Ok(Self::Night),
+            "multiplayer" => Ok(Self::Multiplayer),
             _ => Err("Unknown sleep course kind".into()),
         }
     }
@@ -38,8 +44,16 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
         core.disconnect(id);
         core.local_owner = Some(id);
     }
+    if matches!(kind, Kind::Multiplayer) && core.players.len() == 1 {
+        let (other, _) = core.join("Sleep companion".into(), None)?;
+        core.disconnect(other);
+    }
     core.elapsed = 100.;
     core.calendar = Default::default();
+    if matches!(kind, Kind::Night) {
+        // Source midnight -> its cached DayStart; never a fixed sleep duration.
+        core.calendar.offset = -core.elapsed / 1200. - f64::from(core.calendar.starts[1]);
+    }
     core.clock = crate::sleep::TimePolicy::new();
     core.creatures.clear();
     core.body_space = Default::default();
@@ -66,18 +80,22 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
     assert!(furnace.add(0, 249, 40));
     assert!(furnace.add(furnace.fuel_index(), 22, 2));
     core.furnaces.insert([3, 65, 0], furnace);
-    for actor in core.players.values_mut() {
+    for (index, actor) in core.players.values_mut().enumerate() {
         actor.view.inventory = crate::inventory::Inventory::default();
         assert!(actor.view.inventory.add_slot(1, 162, 3));
         if !core.config.survival {
             actor.view.inventory.enable_creative();
         }
-        actor.view.position = core.spawn;
+        actor.view.position = [
+            core.spawn[0] + 2. * index as f32,
+            core.spawn[1],
+            core.spawn[2],
+        ];
         actor.view.yaw = 0.;
         actor.view.pitch = 0.;
         actor.view.health = 0.6;
         actor.view.food = 0.9;
-        let mut body = Body::from_eye(Vec3::from_array(core.spawn));
+        let mut body = Body::from_eye(Vec3::from_array(actor.view.position));
         body.standing = Some(2);
         actor.body = Some(body);
         actor.sleep = Some(State::default());

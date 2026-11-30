@@ -143,11 +143,56 @@ fn sleep_authority_requires_every_connected_living_player_to_be_fully_asleep() {
     advance(&mut core, &[id, other], 110);
     let elapsed = core.elapsed;
     advance(&mut core, &[id, other], 1);
-    assert!((core.elapsed - elapsed - 1.).abs() < 0.00001);
+    assert!((core.elapsed - elapsed - 2.).abs() < 0.00001);
     core.disconnect(other);
     let elapsed = core.elapsed;
     advance(&mut core, &[id], 1);
+    assert!((core.elapsed - elapsed - 2.).abs() < 0.00001);
+    // A real late join vetoes the next batch; leaving resumes the same policy.
+    let (late, _) = core.join("Late awake player".into(), None).unwrap();
+    let elapsed = core.elapsed;
+    advance(&mut core, &[id, late], 1);
+    assert!(core.elapsed - elapsed <= 0.100001);
+    let elapsed = core.elapsed;
+    advance(&mut core, &[id, late], 30);
     assert!((core.elapsed - elapsed - 1.).abs() < 0.00001);
+    core.disconnect(late);
+    advance(&mut core, &[id], 1);
+    let elapsed = core.elapsed;
+    advance(&mut core, &[id], 1);
+    assert!((core.elapsed - elapsed - 2.).abs() < 0.00001);
+    command(&mut core, id, Intent::WakeUp).unwrap();
+    let elapsed = core.elapsed;
+    advance(&mut core, &[id], 1);
+    assert!(core.elapsed - elapsed <= 0.100001);
+}
+#[test]
+fn sleep_authority_midnight_wakes_at_original_day_start_without_fixed_duration() {
+    let (_dir, mut core, id, _) = course(Kind::Night);
+    assert!(core.calendar.view(core.elapsed).time_of_day < 0.00001);
+    input(&mut core, id);
+    core.step();
+    command(&mut core, id, Intent::Sleep).unwrap();
+    let mut frames = 0;
+    while core.players[&id].sleep.as_ref().unwrap().sleeping() {
+        let elapsed = core.elapsed;
+        advance(&mut core, &[id], 1);
+        assert!(core.elapsed - elapsed <= 2.00001);
+        frames += 1;
+        assert!(frames < 600);
+    }
+    let day = core.calendar.view(core.elapsed);
+    assert!((day.time_of_day - day.starts[1]).abs() < 0.0001);
+    // Natural wake is observed inside a source fixed-step batch; its fade and
+    // policy transition can consume two more 0.05s substeps before it stops.
+    assert!(
+        (core.elapsed - 460.).abs() < 0.151,
+        "elapsed={}, day={:?}, frames={frames}",
+        core.elapsed,
+        day
+    );
+    assert!(core.players[&id].fatigue.as_ref().unwrap().rest > 0.9999);
+    assert_eq!(core.players[&id].sleep_statistics.went, 1);
 }
 #[test]
 fn sleep_authority_persists_sleep_resets_transients_and_rejects_corruption() {

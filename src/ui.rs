@@ -32,6 +32,43 @@ pub enum Action {
     Content,
     Settings,
     Help,
+    More,
+}
+
+#[derive(Resource, Default)]
+pub struct PauseState {
+    more: bool,
+}
+#[derive(Component)]
+pub struct MoreOptions;
+fn pause_button(p: &mut ChildSpawnerCommands, title: &'static str, action: Action) {
+    let mut b = p.spawn((
+        Button,
+        Hovered::default(),
+        action,
+        Node {
+            width: Val::Px(160.),
+            height: Val::Px(60.),
+            flex_shrink: 0.,
+            margin: UiRect::horizontal(Val::Px(8.)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+    ));
+    if matches!(action, Action::Leave) {
+        b.insert(LeaveButton);
+    }
+    b.with_child((
+        crate::inventory_skin::Skin("pause-button"),
+        Pickable::IGNORE,
+    ));
+    if matches!(action, Action::More) {
+        b.with_child(label("...", 32.));
+    } else {
+        b.with_child((label("", 32.), Localized(title)));
+    }
+    b.observe(activate);
 }
 
 fn label(value: &str, size: f32) -> impl Bundle {
@@ -103,6 +140,7 @@ pub(crate) fn pause_info(game: &Session, locale: &I18n) -> String {
 }
 
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+    commands.init_resource::<PauseState>();
     let root = Node {
         width: Val::Percent(100.),
         height: Val::Percent(100.),
@@ -196,30 +234,51 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             ));
             menu_info(p);
         });
-    // Pause has its own small overlay. It cannot navigate the offline library
-    // while a world lease/transport is still owned by the current session.
+    // GameMenuDialog: information area, 10px gap, then three horizontal buttons.
     commands
         .spawn((root.clone(), Menu, PauseMenu, GlobalZIndex(50)))
         .with_children(|p| {
-            p.spawn((
-                Node {
-                    width: Val::Px(640.),
-                    max_width: Val::Percent(94.),
-                    padding: UiRect::all(Val::Px(24.)),
-                    row_gap: Val::Px(12.),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.08, 0.09, 0.08, 0.96)),
-            ))
+            p.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(10.),
+                max_width: Val::Percent(94.),
+                ..default()
+            })
             .with_children(|p| {
-                p.spawn((label("", 30.), Localized("ui-menu-paused")));
-                menu_button(p, "ui-menu-resume", Action::Resume);
-                menu_button(p, "ui-menu-settings", Action::Settings);
-                menu_button(p, "ui-menu-help", Action::Help);
-                menu_button(p, "ui-world-leave", Action::Leave);
-                menu_info(p);
+                p.spawn(Node {
+                    width: Val::Px(528.),
+                    min_height: Val::Px(80.),
+                    padding: UiRect::axes(Val::Px(10.), Val::Px(5.)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                })
+                .with_children(|p| {
+                    p.spawn((crate::inventory_skin::Skin("pause-info"), Pickable::IGNORE));
+                    menu_info(p);
+                });
+                p.spawn(Node {
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                })
+                .with_children(|p| {
+                    pause_button(p, "ui-menu-resume", Action::Resume);
+                    pause_button(p, "ui-world-leave", Action::Leave);
+                    pause_button(p, "", Action::More);
+                });
+                p.spawn((
+                    MoreOptions,
+                    Node {
+                        justify_content: JustifyContent::Center,
+                        display: Display::None,
+                        ..default()
+                    },
+                ))
+                .with_children(|p| {
+                    pause_button(p, "ui-menu-settings", Action::Settings);
+                    pause_button(p, "ui-menu-help", Action::Help);
+                });
             });
         });
     commands
@@ -261,6 +320,7 @@ pub fn buttons(mut buttons: Query<(&Hovered, &mut BackgroundColor), Changed<Hove
 fn activate(
     event: On<Activate>,
     actions: Query<&Action>,
+    mut pause: Option<ResMut<PauseState>>,
     mut game: ResMut<Session>,
     client: Res<crate::client::Client>,
     mut browser: ResMut<crate::world_menu::Browser>,
@@ -275,7 +335,17 @@ fn activate(
     let Ok(action) = actions.get(event.entity) else {
         return;
     };
+    if !matches!(action, Action::More)
+        && let Some(pause) = pause.as_mut()
+    {
+        pause.more = false;
+    }
     match action {
+        Action::More => {
+            if let Some(pause) = pause.as_mut() {
+                pause.more = !pause.more;
+            }
+        }
         Action::Resume if client.connected && game.started => game.resume(),
         Action::Play if !game.started => {
             browser.error.clear();
@@ -304,8 +374,17 @@ pub fn refresh(
     mut hud: Query<&mut Visibility, (With<Hud>, Without<Menu>)>,
     mut info: Query<&mut Text, (With<MenuText>, Without<ItemName>)>,
     mut selected: Query<&mut Text, (With<ItemName>, Without<MenuText>)>,
-    mut leave: Query<&mut Node, With<LeaveButton>>,
+    mut leave: Query<&mut Node, (With<LeaveButton>, Without<MoreOptions>)>,
+    mut options: Query<&mut Node, (With<MoreOptions>, Without<LeaveButton>)>,
+    pause: Option<Res<PauseState>>,
 ) {
+    for mut node in &mut options {
+        node.display = if pause.as_ref().is_some_and(|p| p.more) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
     for mut node in &mut leave {
         node.display = if game.started {
             Display::Flex
@@ -412,8 +491,17 @@ pub fn navigation(
     mut game: ResMut<Session>,
     client: Res<crate::client::Client>,
     mut exit: MessageWriter<AppExit>,
+    pause: Option<ResMut<PauseState>>,
 ) {
     if game.playing || !keys.just_pressed(KeyCode::Escape) {
+        return;
+    }
+    if game.page == Page::Pause
+        && let Some(mut pause) = pause
+        && pause.more
+    {
+        pause.more = false;
+        keys.clear_just_pressed(KeyCode::Escape);
         return;
     }
     match game.page {

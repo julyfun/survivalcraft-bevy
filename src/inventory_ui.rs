@@ -417,18 +417,7 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
                 ..default()
             },
         ));
-        p.spawn((
-            HealthBar(i),
-            Pickable::IGNORE,
-            BackgroundColor(Color::srgb(0.25, 0.85, 0.2)),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(2.),
-                bottom: Val::Px(1.),
-                height: Val::Px(3.),
-                ..default()
-            },
-        ));
+        crate::value_bar_ui::spawn(p, HealthBar(i), true);
     });
 }
 // Read the ordered native event stream: the generic pointer backend folds all cursor moves
@@ -763,7 +752,7 @@ pub fn display(
     mut cells: Query<(&Cell, &mut BorderColor, &mut Node), Without<HealthBar>>,
     mut images: Query<(&CellImage, &mut ImageNode)>,
     mut counts: Query<(&CellText, &mut BitmapText)>,
-    mut bars: Query<(&HealthBar, &mut Node), Without<Cell>>,
+    mut bars: Query<(&HealthBar, &mut Node, &mut crate::value_bar_ui::Bar), Without<Cell>>,
 ) {
     let View {
         game,
@@ -826,7 +815,7 @@ pub fn display(
             text.value = next;
         }
     }
-    for (cell, mut node) in &mut bars {
+    for (cell, mut node, mut bar) in &mut bars {
         let s = visible_slot(&game, &gesture, cell.0);
         let p = crate::item_damage::properties(s.value);
         node.display = if game.survival && s.count > 0 && p.durability > 0 {
@@ -834,11 +823,12 @@ pub fn display(
         } else {
             Display::None
         };
-        node.width = Val::Percent(if p.durability > 0 {
-            90. * (1. - crate::item_damage::get(s.value) as f32 / p.durability as f32).clamp(0., 1.)
+        bar.value = if p.durability > 0 {
+            ((p.durability - crate::item_damage::get(s.value) as i32) as f32 / p.durability as f32)
+                .clamp(0., 1.)
         } else {
             0.
-        });
+        };
     }
 }
 

@@ -1641,7 +1641,7 @@ impl Core {
             return;
         }
         let mut update = 0;
-        while update < self.clock.updates {
+        while update < self.sleep_update_budget() {
             let players: Vec<_> = self
                 .connected
                 .iter()

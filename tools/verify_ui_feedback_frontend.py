@@ -20,6 +20,8 @@ directory = a.save_dir.resolve()
 assert directory.is_relative_to(ROOT / "target") and not directory.exists()
 directory.mkdir(parents=True)
 env = os.environ.copy()
+if os.name == 'nt':
+    env.setdefault('WGPU_BACKEND', 'dx12')
 env["PATH"] = os.pathsep.join([str(binary.parent / "deps"), subprocess.check_output(
     ["rustc", "--print", "target-libdir"], text=True).strip(), env["PATH"]])
 sha = hashlib.sha256(binary.read_bytes()).hexdigest()
@@ -33,10 +35,24 @@ for locale, properties in [("en-US", False), ("zh-CN", False), ("zh-CN", True)]:
     started = time.time_ns()
     try:
         with (case / "native.log").open("wb") as log:
-            subprocess.run([str(binary), f"--capture-{prefix}", "--locale", locale,
-                            "--save-dir", str(case / "save")], cwd=ROOT, env=env,
-                           stdout=log, stderr=subprocess.STDOUT, timeout=160, check=True,
-                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            process = subprocess.Popen([str(binary), f"--capture-{prefix}", "--locale", locale,
+                                        "--save-dir", str(case / "save")], cwd=ROOT, env=env,
+                                       stdout=log, stderr=subprocess.STDOUT,
+                                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+            deadline = time.monotonic()+160
+            try:
+                while process.poll() is None:
+                    if b'panicked at' in (case / "native.log").read_bytes():
+                        raise AssertionError(f"Native UI panic: {case / 'native.log'}")
+                    if time.monotonic() > deadline:
+                        raise subprocess.TimeoutExpired(process.args, 160)
+                    time.sleep(.1)
+                if process.returncode:
+                    raise subprocess.CalledProcessError(process.returncode, process.args)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
         assert report_path.stat().st_mtime_ns >= started
         report = json.loads(report_path.read_bytes())
         assert report["ordinary_picking_and_keyboard_events"]
@@ -49,6 +65,8 @@ for locale, properties in [("en-US", False), ("zh-CN", False), ("zh-CN", True)]:
         evidence = case / "validation"
         evidence.mkdir()
         shutil.copy2(report_path, evidence / "report.json")
+        assert report["loading_image"], "Loading screen was not captured"
+        shutil.copy2(ROOT / "validation" / report["loading_image"], evidence / report["loading_image"])
         for name in report["images"].values():
             path = ROOT / "validation" / name
             assert path.stat().st_mtime_ns >= started

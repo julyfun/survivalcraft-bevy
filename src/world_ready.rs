@@ -75,6 +75,18 @@ impl Bridge {
         report.ready &= self.active && self.cpu_ready && report.epoch == self.epoch;
         report
     }
+    /// Loading must not display the previous world's completed mesh counters.
+    /// Keep status()'s raw epoch for diagnostics of late render acknowledgements.
+    pub fn loading_status(&self) -> Status {
+        let report = self.status();
+        if !self.active || report.epoch != self.epoch {
+            return Status {
+                epoch: self.epoch,
+                ..Default::default()
+            };
+        }
+        report
+    }
 }
 pub struct ReadyPlugin;
 impl Plugin for ReadyPlugin {
@@ -348,6 +360,8 @@ mod tests {
         send.send(()).unwrap();
         thread.join().unwrap();
         assert_eq!(bridge.status().epoch, 7);
+        assert_eq!(bridge.loading_status().epoch, 8);
+        assert!(!bridge.loading_status().cpu_ready);
         assert!(
             !bridge.status().ready,
             "late old-world render completion released the new view"

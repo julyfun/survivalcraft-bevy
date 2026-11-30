@@ -130,7 +130,7 @@ try:
     pump(lambda: owner.tick>=accelerated[0]+8)
     fast_delta = owner.view['elapsed']-accelerated[1]
     fast_ticks = owner.tick-accelerated[0]
-    assert abs(fast_delta-fast_ticks)<.0001
+    assert abs(fast_delta-2*fast_ticks)<.0001
     saved = pause_save(owner,save)
     actor = saved['players'][str(owner_id)]
     assert actor['sleep']['start'] is not None and actor['sleep']['manual']
