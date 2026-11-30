@@ -46,9 +46,13 @@ impl Core {
             .as_ref()
             .map_or_else(|| Rotation::yaw(a.view.yaw), |n| n.rotation);
         let axes = rotation.axes();
-        let eye = position
-            + axes[1] * 0.95 * body.profile.size[1]
-            + rotation.forward() * 0.45 * body.profile.size[2];
+        let eye = if crate::fish_profile::profiles().contains_key(&a.view.model) {
+            crate::fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
+        } else {
+            position
+                + axes[1] * 0.95 * body.profile.size[1]
+                + rotation.forward() * 0.45 * body.profile.size[2]
+        };
         Some(Body {
             id,
             position,
@@ -331,7 +335,7 @@ impl Core {
                     standing,
                     immersion,
                     health: me.health,
-                    embedded: false,
+                    embedded: a.body.as_ref().unwrap().embedded_in_ice(),
                     time: self.calendar.game_time,
                     dt,
                 },

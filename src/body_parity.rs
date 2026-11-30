@@ -48,6 +48,10 @@ fn profile(p: &Profile) -> Result<BodyProfile, String> {
         mass: number(b("Mass")?)?,
         rise: number(b("MaxSmoothRiseHeight")?)?,
         can_crouch: b("CanCrouch")?.eq_ignore_ascii_case("true"),
+        can_embed_in_ice: p
+            .body
+            .get("CanEmbedInIce")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true")),
         walk: l("WalkSpeed")?,
         jump: l("JumpSpeed")?,
         ladder: l("LadderSpeed")?,

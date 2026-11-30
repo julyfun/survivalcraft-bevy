@@ -17,6 +17,9 @@ mod escape_scenarios;
 #[path = "feeding_acceptance.rs"]
 mod feeding_scenarios;
 #[cfg(test)]
+#[path = "fish_acceptance.rs"]
+mod fish_scenarios;
+#[cfg(test)]
 #[path = "herding_acceptance.rs"]
 mod herding_scenarios;
 #[cfg(test)]

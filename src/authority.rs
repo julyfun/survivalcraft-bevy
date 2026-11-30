@@ -100,7 +100,7 @@ pub struct Creature {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub navigation: Option<crate::creature_navigation::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_state: Option<crate::quadruped::State>,
+    pub model_state: Option<crate::creature_model::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loot: Option<crate::loot::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,8 +388,19 @@ impl Core {
                 .creatures
                 .iter()
                 .any(|c| c.navigation.as_ref().is_some_and(|n| n.escaping()));
-            if (saved.version == 13) != escape_data {
+            if (saved.version == 13 && !escape_data) || (saved.version < 13 && escape_data) {
                 return Err("Saved escape behavior/version mismatch".into());
+            }
+            let ice_data = saved
+                .creatures
+                .iter()
+                .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
+                || saved
+                    .players
+                    .values()
+                    .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0));
+            if (saved.version == 14) != ice_data {
+                return Err("Saved ice body/version mismatch".into());
             }
             if (saved.version == 12 && !roaming_data) || (saved.version < 12 && roaming_data) {
                 return Err("Saved roaming behavior/version mismatch".into());
@@ -408,7 +419,7 @@ impl Core {
             if let Some(rows) = saved.electric_memory {
                 core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
             }
-            if !(2..=13).contains(&saved.version)
+            if !(2..=14).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -1887,6 +1898,7 @@ impl Core {
             self.players.insert(id, a);
         }
         self.update_quadrupeds();
+        self.update_fish_models();
         self.update_unanimated_spawn_fades();
         for id in ids {
             let mut a = self.players.remove(&id).unwrap();
@@ -2815,6 +2827,16 @@ impl Core {
             version: if self
                 .creatures
                 .iter()
+                .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
+                || self
+                    .players
+                    .values()
+                    .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0))
+            {
+                14
+            } else if self
+                .creatures
+                .iter()
                 .any(|c| c.navigation.as_ref().is_some_and(|n| n.escaping()))
             {
                 13
@@ -2870,7 +2892,15 @@ impl Core {
             edits,
             creatures: self.creatures.clone(),
             next_creature: self.next_creature.or_else(|| {
-                (self.natural.is_some()
+                (self
+                    .creatures
+                    .iter()
+                    .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
+                    || self
+                        .players
+                        .values()
+                        .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0))
+                    || self.natural.is_some()
                     || self.creatures.iter().any(|c| {
                         c.constant_spawn
                             || c.navigation.as_ref().is_some_and(|n| n.escaping())
@@ -3122,7 +3152,7 @@ impl Core {
                         orders: &orders,
                         dt: self.sim_dt,
                         health: a.view.health,
-                        embedded: false,
+                        embedded: body.embedded_in_ice(),
                     },
                 );
                 state.rotation = state.motion.rotation;

@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 41;
+pub const VERSION: u32 = 42;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -224,7 +224,7 @@ pub fn initial_level() -> f32 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreatureView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pose: Option<crate::quadruped::View>,
+    pub pose: Option<crate::creature_model::View>,
     pub id: u64,
     pub model: String,
     pub position: [f32; 3],

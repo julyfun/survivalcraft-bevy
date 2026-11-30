@@ -22,6 +22,8 @@ pub struct Neighbor {
 }
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct Body {
+    #[serde(default, skip_serializing_if = "ice_counter_zero")]
+    pub ice_counter: i32,
     #[serde(skip)]
     pub motion: crate::locomotion_state::State,
     pub position: [f32; 3], // Feet, not camera position.
@@ -51,6 +53,9 @@ pub struct Body {
     pub immersion_factor: f32,
     #[serde(default)]
     pub immersion_fluid: Option<u16>,
+}
+fn ice_counter_zero(value: &i32) -> bool {
+    *value == 0
 }
 pub struct Control {
     pub speed_factor: f32,
@@ -100,6 +105,9 @@ struct Box3 {
     value: u32,
 }
 impl Body {
+    pub fn embedded_in_ice(&self) -> bool {
+        self.ice_counter >= 2
+    }
     pub fn valid(&self) -> bool {
         Vec3::from_array(self.position).is_finite()
             && Vec3::from_array(self.total_impulse).is_finite()
@@ -370,6 +378,21 @@ impl Body {
         {
             self.velocity = [0.; 3];
             return Outcome::default();
+        }
+        if self.profile.can_embed_in_ice {
+            let bounds = body_box(pos, Vec3::ZERO, self.size());
+            let contact = terrain_boxes(world, bounds)
+                .iter()
+                .any(|other| other.value & 1023 == 62 && intersects(bounds, *other));
+            self.ice_counter = if contact {
+                self.ice_counter.wrapping_add(1)
+            } else {
+                0
+            };
+            if self.embedded_in_ice() {
+                self.velocity = [0.; 3];
+                return Outcome::default();
+            }
         }
         let body_boxes: Vec<_> = neighbors
             .iter()

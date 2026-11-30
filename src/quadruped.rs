@@ -1,6 +1,6 @@
 //! Original four-legged model update and pose, evaluated by the shared authority.
-use bevy::math::{Mat4, Vec3};
-use serde::{Deserialize, Serialize};
+pub use crate::creature_model::{State, View};
+use serde::Deserialize;
 use std::{collections::BTreeMap, sync::OnceLock};
 #[derive(Clone, Deserialize)]
 pub struct Profile {
@@ -27,44 +27,6 @@ pub fn data() -> &'static Data {
     static DATA: OnceLock<Data> = OnceLock::new();
     DATA.get_or_init(|| serde_json::from_str(include_str!("data/quadruped24.json")).unwrap())
 }
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct View {
-    pub phase: f32,
-    pub gait: u8,
-    pub bob: f32,
-    pub legs: [f32; 4],
-    /// Yaw, pitch after original look clamp, feeding and butting.
-    pub head: [f32; 2],
-    pub neck: [f32; 2],
-    pub death: f32,
-    #[serde(default)]
-    pub death_side: f32,
-    pub injury: f32,
-    pub opacity: f32,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct State {
-    #[serde(skip)]
-    pub view: View,
-    #[serde(skip)]
-    pub footsteps: f32,
-    #[serde(skip)]
-    pub feed: f32,
-    #[serde(skip)]
-    pub butt: f32,
-    #[serde(skip)]
-    pub butt_phase: f32,
-    #[serde(skip)]
-    pub hit: bool,
-    #[serde(skip)]
-    pub legs: [f32; 4],
-    #[serde(skip)]
-    pub head_angle: f32,
-    pub random: crate::noise::Random,
-    pub spawn_time: f64,
-    #[serde(skip, default = "spawn_duration")]
-    pub spawn_duration: f32,
-}
 #[derive(Clone, Deserialize)]
 pub struct Context {
     pub dt: f32,
@@ -80,9 +42,6 @@ pub struct Context {
     pub change: f32,
     pub despawn: Option<f64>,
     pub look: [f32; 2],
-}
-fn spawn_duration() -> f32 {
-    2.
 }
 fn sin(x: f32) -> f32 {
     f64::from(x).sin() as f32
@@ -117,6 +76,7 @@ impl State {
     pub fn new(seed: u32, spawn_time: f64) -> Self {
         Self {
             view: View::default(),
+            fish: None,
             footsteps: 0.,
             feed: 0.,
             butt: 0.,
@@ -261,23 +221,5 @@ impl State {
         }
         self.refresh_opacity(age, c.despawn);
         self.footsteps > self.footsteps.floor() && old <= self.footsteps.floor()
-    }
-}
-impl View {
-    pub fn delta(&self, name: &str, height: f32) -> Mat4 {
-        match name {
-            "Body" if self.death > 0. => crate::corpse_pose::body_delta(
-                height,
-                self.death,
-                if self.death_side > 0. { 1. } else { -1. },
-            ),
-            "Body" => Mat4::from_translation(Vec3::Y * self.bob),
-            "Head" => Mat4::from_rotation_z(-self.head[0]) * Mat4::from_rotation_x(self.head[1]),
-            "Neck" => Mat4::from_rotation_z(-self.neck[0]) * Mat4::from_rotation_x(self.neck[1]),
-            name if name.starts_with("Leg") => {
-                Mat4::from_rotation_x(self.legs[name[3..].parse::<usize>().unwrap() - 1])
-            }
-            _ => Mat4::IDENTITY,
-        }
     }
 }

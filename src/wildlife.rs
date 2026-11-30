@@ -7,7 +7,7 @@ pub struct Grazer {
     height: f32,
     template: String,
     alive: bool,
-    pose: crate::quadruped::View,
+    pose: crate::creature_model::View,
     materials: Vec<OwnedMaterial>,
 }
 struct OwnedMaterial {
@@ -20,8 +20,13 @@ struct OwnedMaterial {
 pub struct Leg;
 #[derive(Component)]
 pub struct Bone {
-    rest: Transform,
-    name: String,
+    pub(crate) rest: Transform,
+    pub(crate) name: String,
+}
+impl Grazer {
+    pub(crate) fn pose(&self) -> &crate::creature_model::View {
+        &self.pose
+    }
 }
 #[derive(Resource, Default)]
 pub struct Diagnostics {
@@ -39,7 +44,16 @@ pub fn bind_legs(mut commands: Commands, nodes: NewBoneNodes) {
         // Primitive names can equal the bones above them. Never animate both.
         if matches!(
             name.as_str(),
-            "Body" | "Head" | "Neck" | "Leg1" | "Leg2" | "Leg3" | "Leg4"
+            "Body"
+                | "Head"
+                | "Neck"
+                | "Leg1"
+                | "Leg2"
+                | "Leg3"
+                | "Leg4"
+                | "Tail1"
+                | "Tail2"
+                | "Jaw"
         ) {
             commands.entity(e).insert(Bone {
                 rest: *t,

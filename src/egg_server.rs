@@ -149,6 +149,7 @@ impl Core {
                     .profiles
                     .get(&a.view.model)
                     .is_some_and(|p| p.neck.is_some())
+                || crate::fish_profile::profiles().contains_key(&a.view.model)
             {
                 continue;
             }

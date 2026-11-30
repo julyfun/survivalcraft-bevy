@@ -8,6 +8,8 @@ pub struct BodyProfile {
     pub mass: f32,
     pub rise: f32,
     pub can_crouch: bool,
+    #[serde(default)]
+    pub can_embed_in_ice: bool,
     pub walk: f32,
     pub jump: f32,
     #[serde(default)]
@@ -34,6 +36,7 @@ impl Default for BodyProfile {
             mass: 70.,
             rise: 0.51,
             can_crouch: true,
+            can_embed_in_ice: false,
             walk: 3.1,
             jump: 4.5,
             ladder: 2.5,
@@ -161,6 +164,9 @@ pub fn load(xml: &str) -> Result<BTreeMap<String, BodyProfile>, String> {
             rise: parse(&body, "MaxSmoothRiseHeight", 0.)?,
             can_crouch: body
                 .get("CanCrouch")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+            can_embed_in_ice: body
+                .get("CanEmbedInIce")
                 .is_some_and(|v| v.eq_ignore_ascii_case("true")),
             walk: parse(&loco, "WalkSpeed", 0.)?,
             jump: parse(&loco, "JumpSpeed", 0.)?,

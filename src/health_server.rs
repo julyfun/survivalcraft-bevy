@@ -29,7 +29,7 @@ fn context(core: &Core, body: &Body, eye_y: f32, encoded: u64) -> Context {
         eye_fluid: crate::fluids::max_level(core.world.get(eye)).is_some(),
         immersion: body.immersion_factor,
         magma: body.immersion_fluid == Some(92),
-        embedded: false,
+        embedded: body.embedded_in_ice(),
         crushed: body.crushed,
         collision: body.motion.collision[1],
         standing: body.standing,

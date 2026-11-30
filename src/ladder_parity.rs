@@ -31,6 +31,7 @@ fn profile(source: &Profile) -> BodyProfile {
         mass: number(b, "Mass"),
         rise: number(b, "MaxSmoothRiseHeight"),
         can_crouch: b["CanCrouch"] == "True",
+        can_embed_in_ice: b.get("CanEmbedInIce").is_some_and(|v| v == "True"),
         walk: number(l, "WalkSpeed"),
         jump: number(l, "JumpSpeed"),
         ladder: number(l, "LadderSpeed"),

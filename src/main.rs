@@ -67,6 +67,7 @@ mod creature_chase_parity;
 mod creature_escape;
 mod creature_fear;
 mod creature_fear_parity;
+mod creature_model;
 mod creature_motion;
 mod creature_motion_parity;
 mod creature_navigation;
@@ -111,6 +112,11 @@ mod fire_geometry;
 mod fire_parity;
 mod fire_sound;
 mod first_person;
+mod fish_capture;
+mod fish_model;
+mod fish_model_parity;
+mod fish_profile;
+mod fish_server;
 mod flightless;
 mod fluid_parity;
 mod fluids;
@@ -145,6 +151,8 @@ mod hotbar_server;
 mod hud_feedback_capture;
 mod i18n;
 mod i18n_capture;
+#[cfg(test)]
+mod ice_body_parity;
 mod intro;
 mod inventory;
 mod inventory_capture_ui;
@@ -591,6 +599,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_hotbar = false;
     let mut capture_feedback = false;
     let mut capture_creature_models = false;
+    let mut capture_fish: Option<String> = None;
     let mut hotbar_dpi = 1f32;
     let mut blast_course = false;
     let mut fire_course = false;
@@ -787,6 +796,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["differences"] != serde_json::json!([]) {
                     return Err("Original quadruped mismatch".into());
+                }
+                return Ok(());
+            }
+            "--verify-fish-model" => {
+                let path = args
+                    .next()
+                    .ok_or("--verify-fish-model requires the original reference path")?;
+                let report = fish_model_parity::verify(
+                    std::path::Path::new(&path),
+                    fish_profile::profiles(),
+                )?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Original fish model mismatch".into());
                 }
                 return Ok(());
             }
@@ -1887,6 +1910,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--capture-fish-model" => {
+                let template = args.next().ok_or("Missing fish template")?;
+                if !fish_profile::profiles().contains_key(&template) {
+                    return Err("Unknown fish template".into());
+                }
+                capture_fish = Some(template);
+                capture_hotbar = true;
+                hotbar_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--capture-creature-models" => {
                 capture_creature_models = true;
                 capture_hotbar = true;
@@ -2154,6 +2188,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || (capture_stats && stats_inventory_course)
     {
         return Err("Stats inventory capture needs DPI 1..2 and a separate private course".into());
+    }
+    if capture_fish.is_some()
+        && (save_directory.as_ref().is_none_or(|p| p.exists())
+            || load_save.is_some()
+            || source.is_some()
+            || connect_address.is_some()
+            || server_address.is_some()
+            || capture_feedback
+            || capture_creature_models)
+    {
+        return Err("Fish capture requires a separate fresh private --save-dir".into());
     }
     if (sleep_kind.is_some()
         || stats_course
@@ -2770,7 +2815,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             } else if hotbar_course {
                 if !core.config.save.exists() {
-                    if capture_feedback {
+                    if let Some(template) = &capture_fish {
+                        fish_capture::prepare(&mut core, template)?;
+                    } else if capture_feedback {
                         hud_feedback_capture::prepare(&mut core)?;
                     } else if capture_creature_models {
                         creature_visual_capture::prepare(&mut core)?;
@@ -2964,12 +3011,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(chest_capture::Capture::new(capture_chest))
         .insert_resource(modes_capture::Capture::new(capture_modes))
         .insert_resource(hotbar_capture::Capture::new(
-            capture_hotbar && !capture_feedback && !capture_creature_models,
+            capture_hotbar
+                && !capture_feedback
+                && !capture_creature_models
+                && capture_fish.is_none(),
         ))
         .insert_resource(creature_visual_capture::Capture::new(
             capture_creature_models,
         ))
         .insert_resource(hud_feedback_capture::Capture::new(capture_feedback))
+        .insert_resource(fish_capture::Capture::new(capture_fish.clone()))
         .insert_resource(feeding_capture::Capture::new(if capture_feeding {
             feeding_kind
         } else {
@@ -3412,6 +3463,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(PostStartup, first_person::setup)
         .add_systems(Startup, weapon_view::setup)
         .add_systems(Update, lamp_view::update.after(render::stream))
+        .add_systems(
+            PreUpdate,
+            fish_capture::track.before(bevy::input::InputSystems),
+        )
+        .add_systems(
+            Update,
+            fish_capture::drive
+                .after(player::move_player)
+                .before(client::send_input),
+        )
+        .add_systems(PostUpdate, fish_capture::observe)
         .add_systems(Update, ui::navigation.before(input))
         .add_systems(Update, time_controls::update.after(client::receive))
         .add_systems(Update, survival_hud::update.after(client::receive))
@@ -3625,7 +3687,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     inventory_ui::drag_feedback,
                 )
                     .chain(),
-                wildlife::bind_legs,
+                wildlife::bind_legs.before(wildlife::update),
                 wildlife::update,
                 input,
                 intro::update,

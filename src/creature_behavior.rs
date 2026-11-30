@@ -309,12 +309,22 @@ impl State {
         size: Vec3,
         motion: &mut Motion,
         dt: f32,
+        target: Option<Vec3>,
+    ) {
+        let axes = motion.rotation.axes();
+        let eye = position + axes[1] * 0.95 * size.y + (-axes[2]) * 0.45 * size.z;
+        self.update_look_at_eye(eye, motion, dt, target);
+    }
+    pub fn update_look_at_eye(
+        &mut self,
+        eye: Vec3,
+        motion: &mut crate::creature_motion::Motion,
+        dt: f32,
         mut target: Option<Vec3>,
     ) {
         if self.look_random_order {
             let axes = motion.rotation.axes();
             let forward = -axes[2];
-            let eye = position + axes[1] * 0.95 * size.y + forward * 0.45 * size.z;
             let direction = navigation::normalize(self.random_look_point - eye);
             if self.model_random.unit() < 0.25 * dt || navigation::dot(forward, direction) < 0.2 {
                 let x = float(&mut self.model_random, -5., 5.);
@@ -327,7 +337,6 @@ impl State {
         if let Some(target) = target {
             let axes = motion.rotation.axes();
             let forward = -axes[2];
-            let eye = position + axes[1] * 0.95 * size.y + forward * 0.45 * size.z;
             let delta = target - eye;
             motion.look_order = Vec2::new(
                 navigation::angle(Vec2::new(forward.x, forward.z), Vec2::new(delta.x, delta.z)),
