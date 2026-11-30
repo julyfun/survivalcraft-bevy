@@ -38,6 +38,8 @@ impl Key {
 pub struct Precache(pub bool);
 #[derive(Resource, Default)]
 pub struct Renderer {
+    anticipation_inputs: BTreeSet<u32>,
+    anticipated_outputs: BTreeSet<u32>,
     queue: VecDeque<Key>,
     queued: BTreeSet<Key>,
     textures: BTreeMap<String, Handle<Image>>,
@@ -84,6 +86,7 @@ pub fn setup(
 }
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct RequestView<'w> {
+    catalog: Res<'w, crate::catalog::Catalog>,
     game: Res<'w, Session>,
     precache: Res<'w, Precache>,
     assets: Res<'w, AssetServer>,
@@ -109,6 +112,55 @@ pub fn request(view: RequestView, icons: Res<Icons>, mut renderer: ResMut<Render
             }
         }
     }
+    // Anticipate only assets, never a client-side crafting result. The server
+    // still supplies every displayed result and validates every crafting move.
+    let mut inputs: BTreeSet<u32> = view
+        .game
+        .inventory
+        .slots
+        .iter()
+        .filter(|s| s.count > 0)
+        .map(|s| s.value)
+        .collect();
+    if view.game.page == Page::Craft
+        && !view.game.creative_inventory()
+        && !view.game.bench.furnace
+        && !view.game.bench.chest
+    {
+        inputs.extend(
+            view.game
+                .crafting
+                .slots
+                .iter()
+                .take(view.game.crafting.size as usize * view.game.crafting.size as usize)
+                .filter(|s| s.count > 0)
+                .map(|s| s.value),
+        );
+    }
+    if inputs != renderer.anticipation_inputs {
+        let names: BTreeSet<&str> = inputs
+            .iter()
+            .filter_map(|v| view.catalog.blocks.get(&((v & 1023) as u16)))
+            .map(|b| b.crafting.as_str())
+            .collect();
+        renderer.anticipated_outputs.clear();
+        for recipe in &view.catalog.recipes {
+            if recipe
+                .pattern
+                .iter()
+                .flatten()
+                .filter(|s| !s.is_empty())
+                .all(|s| names.contains(s.split(':').next().unwrap_or("")))
+            {
+                renderer.anticipated_outputs.insert(recipe.result);
+                if let Some((value, _)) = recipe.remains {
+                    renderer.anticipated_outputs.insert(value);
+                }
+            }
+        }
+        renderer.anticipation_inputs = inputs;
+    }
+    values.extend(renderer.anticipated_outputs.iter().copied());
     // A processed food bucket returns to the same visible slot. Warm its model
     // alongside the food so the first drink does not flash the atlas fallback.
     let returns: Vec<_> = values

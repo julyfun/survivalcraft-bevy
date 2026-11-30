@@ -2,6 +2,9 @@
 #[cfg(test)]
 #[path = "stats_inventory_tests.rs"]
 mod stats_inventory_tests;
+#[cfg(test)]
+#[path = "ui_feedback_tests.rs"]
+mod ui_feedback_tests;
 use crate::{
     Page, Session, bitmap_ui::BitmapText, client::Client, inventory::Slot, protocol::Intent,
 };
@@ -17,7 +20,7 @@ pub struct Panel;
 #[derive(Component)]
 pub struct Cell(pub usize);
 #[derive(Component)]
-pub struct CellImage(usize);
+pub struct CellImage(pub(crate) usize);
 #[derive(Component)]
 pub struct CellText(pub usize);
 #[derive(Component)]
@@ -37,6 +40,7 @@ struct Press {
 }
 #[derive(Resource, Default)]
 pub struct Gesture {
+    clothing_context: bool,
     page: Option<Page>,
     cursor: Vec2,
     pressed: Option<Press>,
@@ -496,11 +500,15 @@ pub fn input(
     let creative_context = game
         .creative_inventory()
         .then_some((game.inventory.category, game.inventory.page));
-    if gesture.context != game.bench.target || gesture.creative_context != creative_context {
+    if gesture.context != game.bench.target
+        || gesture.creative_context != creative_context
+        || gesture.clothing_context != game.clothing_open
+    {
         gesture.pressed = None;
         gesture.split = None;
         gesture.context = game.bench.target.clone();
         gesture.creative_context = creative_context;
+        gesture.clothing_context = game.clothing_open;
     }
     let valid: [bool; 96] = std::array::from_fn(|i| game.slot_exists(i));
     let weapon_open = game.weapon_edit.is_some();
@@ -791,6 +799,11 @@ pub fn display(
             if let Some(icon) = icons.image(value) {
                 image.color = Color::WHITE;
                 image.image = icon.clone();
+                image.texture_atlas = None;
+            } else if crate::draw_models::model(value).is_some() {
+                // A canonical 3D icon is still being rendered. Never flash a
+                // different flat block texture into a newly populated slot.
+                image.color = Color::NONE;
                 image.texture_atlas = None;
             } else {
                 image.image = icons.blocks.clone();

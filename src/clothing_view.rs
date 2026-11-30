@@ -125,6 +125,14 @@ struct Visual {
     entities: Vec<Entity>,
 }
 impl Presentation {
+    pub fn portrait_ready(&self, assets: &AssetServer) -> bool {
+        self.target.is_some()
+            && self.portraits.is_some()
+            && self
+                .textures
+                .values()
+                .all(|h| assets.is_loaded_with_dependencies(h.id()))
+    }
     pub fn audited(audit: bool) -> Self {
         Self { audit, ..default() }
     }

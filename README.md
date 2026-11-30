@@ -515,7 +515,7 @@ These kernels await playable server/client integration; see [scope and evidence]
 The installed Windows package was found with `Get-AppxPackage`. To recreate the local assets, run the following from this directory with Python 3 and Rust 1.97.1 or later installed.
 
 ```powershell
-python -m pip install dnfile Pillow
+python -m pip install dnfile Pillow fonttools==4.68.0
 $package = Get-AppxPackage -Name 20961CandyRufusGames.Survivalcraft2
 python tools/import_content.py (Join-Path $package.InstallLocation Survivalcraft.exe)
 cargo dev

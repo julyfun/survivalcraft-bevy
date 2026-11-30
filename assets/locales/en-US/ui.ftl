@@ -184,3 +184,5 @@ ui-option-mechanics-description = Enable survival mechanics such as hunger, fati
 ui-option-friendly-fire-description = Choose whether players can attack and hurt other players.
 ui-inventory-entry = Inventory / Handcrafting (E)
     Hold Alt to click
+ui-self-view-entry = Character / Clothing (C)
+    Hold Alt to click

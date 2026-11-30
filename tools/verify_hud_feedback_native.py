@@ -35,12 +35,24 @@ for creative, locale, dpi in [(True, "zh-CN", 1), (False, "zh-CN", 1), (False, "
                        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     evidence = case / "validation"
     evidence.mkdir()
-    for phase, playing in [("hotbar", True), ("inventory", False), ("returned", True)]:
+    phases = [("hotbar", True), ("inventory", False), ("returned", True), ("self-view", False), ("inventory-return", False)]
+    if not creative:
+        phases.append(("crafting-preview", False))
+    for phase, playing in phases:
         report = ROOT / f"validation/hud-feedback-{mode}-{phase}.json"
         assert report.stat().st_mtime_ns >= started, "Stale capture"
         data = json.loads(report.read_bytes())
         assert data["playing"] is playing
-        assert data["inventory"]["slots"][0] == {"value": 9, "count": 9999 if creative else 3}
+        if phase=="self-view":
+            assert data["clothing_open"] and data["portrait_pixels"]>1000
+        else:
+            assert not data["clothing_open"]
+        assert data["native_font_labels"] > 0
+        if phase == "crafting-preview":
+            assert data["preview_frames"] >= 8
+            assert data["crafting"]["slots"][4] == {"value": 21, "count": 12}
+        else:
+            assert data["inventory"]["slots"][0] == {"value": 9, "count": 9999 if creative else 3}
         image = ROOT / data["image"]
         assert image.stat().st_mtime_ns >= started and image.stat().st_size > 1000
         shutil.copy2(image, evidence / image.name)
@@ -48,7 +60,9 @@ for creative, locale, dpi in [(True, "zh-CN", 1), (False, "zh-CN", 1), (False, "
     save = next((case / "save").glob("*.server.json"))
     saved = json.loads(save.read_bytes())
     assert any(v["view"]["inventory"]["slots"][0]["value"] == 9 for v in saved["players"].values())
-    results.append({"mode": mode, "locale": locale, "dpi": dpi, "screenshots": 3,
+    results.append({"mode": mode, "locale": locale, "dpi": dpi, "screenshots": len(phases),
+                    "self_view_body_pixels": True, "original_native_font": True,
+                    "craft_preview_frames_checked": not creative,
                     "pickup_to_hotbar": True, "open_close_by_picking": True, "persisted": True})
     print(results[-1], flush=True)
 (directory / "report.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf8")

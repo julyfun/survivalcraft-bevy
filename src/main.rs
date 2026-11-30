@@ -212,6 +212,7 @@ mod miner_ui;
 mod modes_capture;
 mod modes_parity;
 mod movement_parity;
+mod native_fonts;
 mod natural_groups;
 mod natural_import;
 mod natural_population;
@@ -3228,7 +3229,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Startup,
             (
-                bitmap_ui::setup,
+                (bitmap_ui::setup, native_fonts::setup),
                 inventory_skin::setup,
                 inventory_ui::setup_drag,
             ),
@@ -3346,6 +3347,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .after(bitmap_ui::update),
         )
         .add_systems(Update, i18n_capture::drive.before(input))
+        .add_systems(Update, world_menu_capture::fonts.after(i18n::unicode_text))
         .add_systems(
             Update,
             i18n_capture::observe
@@ -3419,6 +3421,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .after(survival_hud::update)
                 .before(input)
                 .before(player::move_player),
+        )
+        .add_systems(
+            Update,
+            hud_feedback_capture::observe
+                .after(inventory_ui::display)
+                .after(i18n::unicode_text),
         )
         .add_systems(
             Update,

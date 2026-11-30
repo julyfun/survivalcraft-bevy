@@ -128,6 +128,8 @@ def unpack(source, output):
         dest = model.with_suffix(".glb")
         dest.write_bytes(glb(model.read_bytes(), string, skin.read_bytes() if skin.is_file() else None))
         entry["gltf"] = dest.relative_to(output).as_posix()
+    from import_native_fonts import build_all
+    build_all(output / "Fonts")
     (output / "catalog.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
     print(f"Imported {count} entries to {output}")
 

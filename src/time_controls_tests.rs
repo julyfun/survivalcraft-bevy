@@ -4,6 +4,40 @@ use crate::{calendar::Period, time_controls, world_rules::Mode};
 use bevy::ui_widgets::{Activate, Button};
 
 #[test]
+fn self_view_button_switches_to_inventory_and_closes_without_replica_mutation() {
+    let mut app = app();
+    let own = app
+        .world_mut()
+        .spawn((crate::survival_hud::SelfViewButton, Button))
+        .observe(crate::survival_hud::activate)
+        .id();
+    let bag = app
+        .world_mut()
+        .spawn((crate::survival_hud::InventoryButton, Button))
+        .observe(crate::survival_hud::activate)
+        .id();
+    for mode in Mode::ALL {
+        {
+            let mut game = app.world_mut().resource_mut::<Session>();
+            game.rules.mode = mode;
+            game.survival = mode != Mode::Creative;
+            game.resume();
+        }
+        let before = app.world().resource::<Session>().inventory.clone();
+        app.world_mut().trigger(Activate { entity: own });
+        assert!(app.world().resource::<Session>().clothing_open);
+        assert_eq!(app.world().resource::<Session>().page, Page::Craft);
+        app.world_mut().trigger(Activate { entity: bag });
+        assert!(!app.world().resource::<Session>().clothing_open);
+        assert_eq!(app.world().resource::<Session>().page, Page::Craft);
+        app.world_mut().trigger(Activate { entity: own });
+        app.world_mut().trigger(Activate { entity: own });
+        assert!(app.world().resource::<Session>().playing);
+        assert_eq!(app.world().resource::<Session>().inventory, before);
+    }
+}
+
+#[test]
 fn inventory_entry_routes_personal_crafting_and_pointer_in_all_modes() {
     let mut app = app();
     let entity = app

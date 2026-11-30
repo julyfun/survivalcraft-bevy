@@ -139,16 +139,14 @@ pub fn observe(
     assert_eq!(cursor.grab_mode, CursorGrabMode::None);
     let unicode = crate::i18n::needs_unicode(&message.0.0);
     let font_path = if unicode {
-        let source = message.2.font.clone();
-        let bevy::text::FontSource::Handle(handle) = source else {
-            panic!("Localized death message lacks Unicode font");
-        };
+        let handle = crate::native_fonts::asset(&message.2.font, locale.unicode_font())
+            .expect("Localized death message lacks configured Unicode fallback");
         if !fonts.contains(handle.id()) {
             return;
         }
         handle.path().unwrap().to_string()
     } else {
-        "Bevy default font".into()
+        "Original Pericles bitmap font".into()
     };
     let artifact = format!("modes-ui-{}-{}", game.rules.mode.name(), locale.code());
     let shot = unique_shot(&artifact);

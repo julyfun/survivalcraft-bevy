@@ -173,3 +173,5 @@ ui-option-mechanics-description = 决定冒险模式是否启用生存机制，�
 ui-option-friendly-fire-description = 决定玩家能否攻击并伤害其他玩家。
 ui-inventory-entry = 背包 / 随身合成（E）
     按住 Alt 点击
+ui-self-view-entry = 自我查看 / 装备（C）
+    按住 Alt 点击

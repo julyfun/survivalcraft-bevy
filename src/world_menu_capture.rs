@@ -281,6 +281,7 @@ pub struct Capture {
     readiness: bool,
     render_samples: Vec<serde_json::Value>,
     snapshot: Option<Vec<u8>>,
+    editable_font_labels: usize,
     step: usize,
     phase: u32,
     pending: bool,
@@ -777,7 +778,7 @@ pub fn drive(
             done = state.phase >= 20;
         }
         Step::Done => {
-            let report = serde_json::json!({"locale":locale.code(),"images":state.images,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties,"render_samples":state.render_samples});
+            let report = serde_json::json!({"locale":locale.code(),"images":state.images,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties,"render_samples":state.render_samples,"editable_font_labels":state.editable_font_labels});
             std::fs::write(
                 format!(
                     "validation/{}-native-{}.json",
@@ -802,6 +803,35 @@ pub fn drive(
         state.step += 1;
         state.phase = 0;
     }
+}
+pub fn fonts(
+    mut state: ResMut<Capture>,
+    native: Res<crate::native_fonts::Fonts>,
+    inputs: Query<(&bevy::text::EditableText, &TextFont)>,
+) {
+    if !state.enabled {
+        return;
+    }
+    let mut count = 0;
+    for (text, font) in &inputs {
+        let size = match font.font_size {
+            bevy::text::FontSize::Px(size) => size,
+            _ => 24.,
+        };
+        let expected = native.source(size);
+        let actual = match &font.font {
+            bevy::text::FontSource::List(list) => list.first().unwrap(),
+            source => source,
+        };
+        assert_eq!(
+            actual,
+            &expected,
+            "Editable field lost the original font: {}",
+            text.value()
+        );
+        count += 1;
+    }
+    state.editable_font_labels = count;
 }
 fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
     let image = event.image.clone().try_into_dynamic().unwrap();

@@ -5,6 +5,11 @@ param(
 )
 $ErrorActionPreference='Stop'
 $projectRoot=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$fontMissing=@(12,18,24,32 | Where-Object { !(Test-Path -LiteralPath (Join-Path $projectRoot "assets/imported/Fonts/Pericles$_.ttf")) })
+if($fontMissing.Count) {
+    & python (Join-Path $PSScriptRoot 'import_native_fonts.py')
+    if($LASTEXITCODE) { throw 'Original UI font import failed; install the README Python dependencies first.' }
+}
 $manifestPath=Join-Path $projectRoot 'target/user-feedback-preview.json'
 if(!(Test-Path -LiteralPath $manifestPath)) {
     Push-Location -LiteralPath $projectRoot

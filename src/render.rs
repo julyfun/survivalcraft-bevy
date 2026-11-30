@@ -92,6 +92,36 @@ pub fn tile(id: u16, face: usize) -> u32 {
         _ => 0,
     }
 }
+#[cfg(test)]
+#[test]
+fn placed_workbench_uses_original_mesh_instead_of_a_single_texture_cube() {
+    let mut world = Terrain::new(42, true);
+    let cell = IVec3::new(8, 90, 8);
+    for k in [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
+        world.ensure(k);
+    }
+    world.edit(cell, 27);
+    let (mesh, _) = chunk_mesh(&world, IVec2::ZERO);
+    let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        panic!("positions")
+    };
+    let n = positions
+        .iter()
+        .filter(|p| p[1] >= 90. && p[1] <= 91.)
+        .count();
+    assert_eq!(
+        n, 104,
+        "Source table mesh has 104 vertices; the old cube had 24"
+    );
+    let shape = crate::shapes::variant(27).unwrap();
+    assert_eq!(shape.indices.len(), 156);
+    assert_eq!(shape.boxes, vec![[0., 0., 0., 1., 1., 1.]]);
+    assert!(shape.transparent_faces.iter().all(|v| *v));
+    assert_eq!(shape.colors.len(), 104);
+    assert!(crate::shapes::paint(27 | 0x3ffff000).is_none());
+}
 const NORMALS: [IVec3; 6] = [
     IVec3::Z,
     IVec3::X,
@@ -189,7 +219,17 @@ pub(crate) fn standalone_shape(value: u32) -> Option<Mesh> {
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
         .with_inserted_attribute(
             Mesh::ATTRIBUTE_COLOR,
-            vec![paint.unwrap_or([1.; 4]); shape.vertices.len()],
+            (0..shape.vertices.len())
+                .map(|i| {
+                    paint.unwrap_or_else(|| {
+                        shape.colors.get(i).map_or([1.; 4], |c| {
+                            Color::srgba_u8(c[0], c[1], c[2], c[3])
+                                .to_linear()
+                                .to_f32_array()
+                        })
+                    })
+                })
+                .collect::<Vec<_>>(),
         )
         .with_inserted_indices(Indices::U32(indices)),
     )
@@ -254,7 +294,13 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                         } else {
                             [v[3], v[4]]
                         });
-                        colors.push(paint.unwrap_or([1.; 4]));
+                        colors.push(paint.unwrap_or_else(|| {
+                            shape.colors.get(i).map_or([1.; 4], |c| {
+                                Color::srgba_u8(c[0], c[1], c[2], c[3])
+                                    .to_linear()
+                                    .to_f32_array()
+                            })
+                        }));
                     }
                     for tri in shape.indices.chunks_exact(3) {
                         let a = shape.vertices[tri[0] as usize];

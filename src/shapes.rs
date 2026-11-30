@@ -10,6 +10,8 @@ pub struct Variant {
     pub painted_uv: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     pub transparent_faces: [bool; 6],
+    #[serde(default)]
+    pub colors: Vec<[u8; 4]>,
 }
 #[derive(Deserialize, PartialEq)]
 pub struct BlockShape {
@@ -44,6 +46,13 @@ fn registry() -> &'static Registry {
     })
 }
 pub fn block(id: u16) -> Option<&'static BlockShape> {
+    if id == 27 {
+        static WORKBENCH: OnceLock<BlockShape> = OnceLock::new();
+        return Some(WORKBENCH.get_or_init(|| {
+            serde_json::from_str(include_str!("data/workbench-shape24.json"))
+                .expect("original workbench mesh")
+        }));
+    }
     if crate::signal_converter::supported(u32::from(id)) {
         return crate::converter_shapes::block(id);
     }
@@ -100,7 +109,9 @@ pub fn variant(value: u32) -> Option<&'static Variant> {
     }
     let b = block((value & 1023) as u16)?;
     let data = value >> 14;
-    b.variants.get(if b.kind == "ladder" {
+    b.variants.get(if b.kind == "workbench" {
+        0
+    } else if b.kind == "ladder" {
         data.min(4)
     } else if matches!(b.kind.as_str(), "furnace" | "campfire") {
         data
@@ -115,7 +126,10 @@ pub fn paint(value: u32) -> Option<[f32; 4]> {
         return None;
     }
     let b = block((value & 1023) as u16)?;
-    if matches!(b.kind.as_str(), "furnace" | "campfire" | "ladder") {
+    if matches!(
+        b.kind.as_str(),
+        "furnace" | "campfire" | "ladder" | "workbench"
+    ) {
         return None;
     }
     let data = value >> 14;

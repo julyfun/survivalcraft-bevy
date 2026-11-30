@@ -309,20 +309,79 @@ pub fn labels(i18n: Res<I18n>, mut labels: Labels) {
 }
 #[derive(Component)]
 pub struct UnicodeFallback(FontSource);
+type NativeLabels<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static Text>,
+        Option<&'static bevy::text::EditableText>,
+        &'static mut TextFont,
+        Option<&'static UnicodeFallback>,
+        Has<crate::native_fonts::Managed>,
+    ),
+    (
+        Or<(
+            Changed<Text>,
+            Changed<bevy::text::EditableText>,
+            Changed<TextFont>,
+        )>,
+        Or<(With<Text>, With<bevy::text::EditableText>)>,
+        Without<crate::bitmap_ui::GlyphNode>,
+    ),
+>;
 pub fn unicode_text(
     i18n: Res<I18n>,
     assets: Res<AssetServer>,
-    mut text: Query<(Entity, &Text, &mut TextFont, Option<&UnicodeFallback>), Changed<Text>>,
+    native: Option<Res<crate::native_fonts::Fonts>>,
+    mut text: NativeLabels,
     mut commands: Commands,
 ) {
-    for (entity, text, mut font, marker) in &mut text {
-        if needs_unicode(&text.0) {
+    for (entity, text, editable, mut font, marker, managed) in &mut text {
+        let editable_value = editable.map(|t| t.value().to_string());
+        let value = text
+            .map(|t| t.0.as_str())
+            .or(editable_value.as_deref())
+            .unwrap_or("");
+        if let Some(native) = native.as_ref()
+            && (managed
+                || font.font == FontSource::default()
+                || marker.is_some_and(|m| m.0 == FontSource::default()))
+        {
+            let size = match font.font_size {
+                FontSize::Px(size) => size,
+                _ => 24.,
+            };
+            let original = native.source(size);
+            let source = if needs_unicode(value) {
+                FontSource::List(vec![
+                    original,
+                    assets.load::<Font>(i18n.unicode_font().to_owned()).into(),
+                ])
+            } else {
+                original
+            };
+            if font.font != source {
+                font.font = source;
+            }
+            if !managed {
+                commands.entity(entity).insert(crate::native_fonts::Managed);
+            }
+            if marker.is_some() {
+                commands.entity(entity).remove::<UnicodeFallback>();
+            }
+            continue;
+        }
+        if needs_unicode(value) {
             if marker.is_none() {
                 commands
                     .entity(entity)
                     .insert(UnicodeFallback(font.font.clone()));
             }
-            font.font = assets.load::<Font>(i18n.unicode_font().to_owned()).into();
+            let source = assets.load::<Font>(i18n.unicode_font().to_owned()).into();
+            if font.font != source {
+                font.font = source;
+            }
         } else if let Some(marker) = marker {
             font.font = marker.0.clone();
             commands.entity(entity).remove::<UnicodeFallback>();
