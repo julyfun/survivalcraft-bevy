@@ -20,6 +20,9 @@ mod herding_scenarios;
 #[path = "item_processing_acceptance.rs"]
 mod item_processing_scenarios;
 #[cfg(test)]
+#[path = "lighting_acceptance.rs"]
+mod lighting_scenarios;
+#[cfg(test)]
 #[path = "milking_acceptance.rs"]
 mod milking_scenarios;
 #[cfg(test)]
@@ -139,6 +142,7 @@ struct Peer {
     creatures: Vec<CreatureView>,
     results: Vec<(u64, bool, String)>,
     chunks: HashMap<IVec2, ChunkData>,
+    lights: HashMap<IVec2, crate::lighting_wire::Packet>,
     saved: bool,
     errors: Vec<String>,
     pickables: Vec<crate::pickables::Pickable>,
@@ -181,6 +185,7 @@ impl Peer {
             creatures: Vec::new(),
             results: Vec::new(),
             chunks: HashMap::new(),
+            lights: HashMap::new(),
             saved: false,
             errors: Vec::new(),
             pickables: Vec::new(),
@@ -204,6 +209,7 @@ impl Peer {
                     self.tick = tick;
                     self.resets += 1;
                     self.chunks.clear();
+                    self.lights.clear();
                     self.workbench = None;
                     self.furnace = None;
                     self.chest = None;
@@ -277,7 +283,23 @@ impl Peer {
                     reason,
                 } => self.results.push((sequence, accepted, reason)),
                 ServerMessage::Chunk(c) => {
+                    self.lights.remove(&IVec2::from_array(c.key));
                     self.chunks.insert(IVec2::from_array(c.key), c);
+                }
+                ServerMessage::ChunkLight(c) => {
+                    c.validate()?;
+                    let k = IVec2::from_array(c.key);
+                    if self
+                        .chunks
+                        .get(&k)
+                        .is_some_and(|p| p.revision == c.terrain_revision)
+                        && self
+                            .lights
+                            .get(&k)
+                            .is_none_or(|old| old.revision < c.revision)
+                    {
+                        self.lights.insert(k, c);
+                    }
                 }
                 ServerMessage::Saved { .. } => self.saved = true,
                 ServerMessage::Lightning(view) => self.strikes.push(view),

@@ -191,6 +191,9 @@ pub fn intersects(value: u32, cell: IVec3, min: Vec3, max: Vec3) -> bool {
 }
 /// Original slab merge/top selection and stairs orientation on placement.
 pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3) -> (u32, bool) {
+    if let Some(placed) = crate::torch::placement(item, face) {
+        return (placed, false);
+    }
     if item & 1023 == 120 {
         return (
             if face < 4 {

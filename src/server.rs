@@ -70,6 +70,7 @@ struct Peer {
     io: ServerIo,
     id: Option<PlayerId>,
     known: HashMap<IVec2, u64>,
+    known_lights: HashMap<IVec2, u64>,
     born: Instant,
     last: Instant,
     ready: bool,
@@ -80,6 +81,7 @@ impl Peer {
             io,
             id: None,
             known: HashMap::new(),
+            known_lights: HashMap::new(),
             born: Instant::now(),
             last: Instant::now(),
             ready: false,
@@ -339,6 +341,7 @@ impl Runtime {
                 Ok(()) => {
                     for peer in &mut self.peers {
                         peer.known.clear();
+                        peer.known_lights.clear();
                         let _ = peer.io.send(&ServerMessage::WorldReset {
                             tick: self.core.tick,
                         });
@@ -387,6 +390,29 @@ impl Runtime {
                 for (_, k, revision) in missing.into_iter().take(3) {
                     peer.io.send(&ServerMessage::Chunk(self.core.chunk(k)))?;
                     peer.known.insert(k, revision);
+                    peer.known_lights.remove(&k);
+                }
+                peer.known_lights
+                    .retain(|k, _| (*k - center).abs().max_element() <= VIEW_RADIUS);
+                let mut light_updates = Vec::new();
+                for (&k, &physical) in &peer.known {
+                    if physical != self.core.chunk_revisions.get(&k).copied().unwrap_or(0) {
+                        continue;
+                    }
+                    if let Some(c) = self.core.lighting.chunks.get(&k.to_array())
+                        && self.core.lighting_ready(k.to_array())
+                        && peer.known_lights.get(&k) != Some(&c.revision)
+                    {
+                        light_updates.push(((k - center).length_squared(), k, physical));
+                    }
+                }
+                light_updates.sort_unstable_by_key(|(d, k, _)| (*d, k.x, k.y));
+                for (_, k, physical) in light_updates.into_iter().take(3) {
+                    if let Some(data) = self.core.lighting.packet(k.to_array(), physical) {
+                        let revision = data.revision;
+                        peer.io.send(&ServerMessage::ChunkLight(data))?;
+                        peer.known_lights.insert(k, revision);
+                    }
                 }
                 Ok(())
             })();

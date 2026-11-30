@@ -440,9 +440,30 @@ pub(crate) fn apply_chunk(world: &mut Terrain, data: ChunkData) -> Result<(), St
     }
     chunk.climate.copy_from_slice(&data.climate);
     world.chunks.insert(k, chunk);
+    world.lights.remove(&k);
     for d in [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
         world.dirty.insert(k + d);
     }
+    Ok(())
+}
+/// Presentation consumes validated authority light only; it never calculates it.
+pub(crate) fn apply_light(
+    world: &mut Terrain,
+    physical: Option<u64>,
+    data: crate::lighting_wire::Packet,
+) -> Result<(), String> {
+    data.validate()?;
+    let k = IVec2::from_array(data.key);
+    if physical != Some(data.terrain_revision)
+        || !world.chunks.contains_key(&k)
+        || world
+            .lights
+            .get(&k)
+            .is_some_and(|old| old.revision >= data.revision)
+    {
+        return Ok(());
+    }
+    world.lights.insert(k, data);
     Ok(())
 }
 #[allow(clippy::too_many_arguments)] // Bevy resources; headless UI tests omit the renderer.
@@ -500,6 +521,7 @@ pub fn receive(
                 client.input = Input::default();
                 world.dirty = world.chunks.keys().copied().collect();
                 world.chunks.clear();
+                world.lights.clear();
                 world.edits.clear();
                 game.bench = Default::default();
                 game.clothing_open = false;
@@ -626,6 +648,15 @@ pub fn receive(
                     break;
                 }
                 client.revisions.insert(k, revision);
+            }
+            ServerMessage::ChunkLight(data) => {
+                let k = IVec2::from_array(data.key);
+                if let Err(e) = apply_light(&mut world, client.revisions.get(&k).copied(), data) {
+                    game.notice = e;
+                    client.connected = false;
+                    game.playing = false;
+                    break;
+                }
             }
             ServerMessage::Result {
                 sequence,

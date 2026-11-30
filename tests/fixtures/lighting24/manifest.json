@@ -1,0 +1,8 @@
+{
+  "sha256": "c66ef517fcfd2a92d05447e85e5d4091431bcb5c5334db8d0f3dfe08e6f582b6",
+  "binary_sha256": "3e152c5ae29313b47bac5027cba13eaca6de6626e982f228c8339b0f13809980",
+  "cases": 27,
+  "snapshots": 80,
+  "properties": 1024,
+  "emissions": 2700
+}

@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 39;
+pub const VERSION: u32 = 40;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -293,6 +293,7 @@ pub enum ServerMessage {
         chest: Option<ChestView>,
     },
     Chunk(ChunkData),
+    ChunkLight(crate::lighting_wire::Packet),
     Result {
         sequence: u64,
         accepted: bool,

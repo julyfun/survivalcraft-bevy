@@ -227,6 +227,7 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub lighting: crate::lighting::State,
     pub(crate) electricity: crate::electric_server::Runtime,
     pub(crate) weapon_randoms: [crate::noise::Random; 3],
     pub(crate) sim_dt: f32,
@@ -309,6 +310,7 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            lighting: Default::default(),
             electricity: Default::default(),
             weapon_randoms: std::array::from_fn(|i| {
                 crate::noise::Random::new(config.seed ^ (0x57455000 + i as u32))
@@ -1574,6 +1576,7 @@ impl Core {
             self.players[id].input.active && self.tick - self.players[id].last_input <= 15
         });
         if !active {
+            self.update_lighting();
             return;
         }
         let mut update = 0;
@@ -1599,6 +1602,7 @@ impl Core {
         self.lightning
             .finish_frame(self.calendar.game_time, self.sim_dt);
         self.discard_distant_chunks();
+        self.update_lighting();
     }
     fn simulate(&mut self) {
         self.dispatch_animal_food_events();
@@ -2475,6 +2479,14 @@ impl Core {
             } else if neighbor_changed && self.electric_support_changed(cell, value) {
                 for changed in self.flush_spread_writes() {
                     pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
+                }
+            } else if neighbor_changed && let Some(face) = crate::torch::support_face(value) {
+                let support = self.world.value(cell - NEIGHBORS[face]);
+                if !self.world.collidable[(support & 1023) as usize] {
+                    self.spread.destroy(&mut self.world, &self.catalog, cell, 0);
+                    for changed in self.flush_spread_writes() {
+                        pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
+                    }
                 }
             } else if neighbor_changed && crate::locomotion_state::is_ladder(value) {
                 let face = (value >> 14 & 3) as usize;

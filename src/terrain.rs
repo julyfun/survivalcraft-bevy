@@ -141,6 +141,8 @@ pub struct Terrain {
     pub chunks: HashMap<IVec2, Chunk>,
     pub edits: HashMap<IVec2, HashMap<IVec3, u32>>,
     pub dirty: HashSet<IVec2>,
+    pub(crate) light_dirty: HashSet<IVec2>,
+    pub lights: HashMap<IVec2, crate::lighting_wire::Packet>,
     // Client replicas only receive server chunks; they never generate missing terrain.
     pub replica: bool,
 }
@@ -167,6 +169,8 @@ impl Terrain {
             chunks: default(),
             edits: default(),
             dirty: default(),
+            light_dirty: default(),
+            lights: default(),
             replica: false,
         }
     }
@@ -274,6 +278,7 @@ impl Terrain {
             }
         }
         self.chunks.insert(k, chunk);
+        self.light_dirty.insert(k);
     }
     fn generate(&self, k: IVec2) -> Chunk {
         if !self.flat {
@@ -345,6 +350,7 @@ impl Terrain {
             .unwrap()
             .set_value(p.x & 15, p.y, p.z & 15, id);
         self.edits.entry(k).or_default().insert(p, id);
+        self.light_dirty.insert(k);
         for step in [IVec3::ZERO, IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
             self.dirty.insert(key(p + step));
         }

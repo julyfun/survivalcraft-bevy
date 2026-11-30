@@ -12,7 +12,7 @@ class Peer:
         self.buf = b''
         self.seq = self.tick = 0
         self.welcome = self.view = None
-        self.results, self.chunks = {}, {}
+        self.results, self.chunks, self.lights = {}, {}, {}
         self.result_reasons = {}
         self.sleep_notices = []
         self.snapshots = []
@@ -48,6 +48,7 @@ class Peer:
             if 'WorldReset' in message:
                 self.world_resets.append(message['WorldReset'])
                 self.chunks.clear()
+                self.lights.clear()
             if 'Welcome' in message:
                 self.welcome = self.view = message['Welcome']
                 assert self.welcome['version'] == VERSION
@@ -66,6 +67,15 @@ class Peer:
             if 'Chunk' in message:
                 chunk = message['Chunk']
                 self.chunks[tuple(chunk['key'])] = chunk
+                self.lights.pop(tuple(chunk['key']), None)
+            if 'ChunkLight' in message:
+                light = message['ChunkLight']; key = tuple(light['key'])
+                assert light['revision'] > 0 and len(light['shafts']) == 256
+                assert all(n > 0 and 0 <= v <= 15 for n, v in light['runs'])
+                assert sum(n for n, _ in light['runs']) == 65536
+                physical = self.chunks.get(key)
+                if physical and physical['revision'] == light['terrain_revision'] and self.lights.get(key, {}).get('revision', 0) < light['revision']:
+                    self.lights[key] = light
             if 'Result' in message:
                 result = message['Result']
                 self.results[result['sequence']] = result['accepted']
