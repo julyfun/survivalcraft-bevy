@@ -74,6 +74,8 @@ mod creature_path;
 mod creature_path_parity;
 mod creature_reactions;
 mod creature_roaming;
+mod creature_visual;
+mod creature_visual_capture;
 mod death_inventory_course;
 #[cfg(test)]
 mod death_inventory_parity;
@@ -586,6 +588,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut hotbar_course = false;
     let mut capture_hotbar = false;
     let mut capture_feedback = false;
+    let mut capture_creature_models = false;
     let mut hotbar_dpi = 1f32;
     let mut blast_course = false;
     let mut fire_course = false;
@@ -1882,6 +1885,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--capture-creature-models" => {
+                capture_creature_models = true;
+                capture_hotbar = true;
+                hotbar_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--capture-hotbar-dpi" => {
                 hotbar_dpi = args.next().ok_or("Missing capture DPI")?.parse()?
             }
@@ -2760,6 +2770,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if !core.config.save.exists() {
                     if capture_feedback {
                         hud_feedback_capture::prepare(&mut core)?;
+                    } else if capture_creature_models {
+                        creature_visual_capture::prepare(&mut core)?;
                     } else {
                         hotbar_capture::prepare(&mut core)?;
                     }
@@ -2950,7 +2962,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(chest_capture::Capture::new(capture_chest))
         .insert_resource(modes_capture::Capture::new(capture_modes))
         .insert_resource(hotbar_capture::Capture::new(
-            capture_hotbar && !capture_feedback,
+            capture_hotbar && !capture_feedback && !capture_creature_models,
+        ))
+        .insert_resource(creature_visual_capture::Capture::new(
+            capture_creature_models,
         ))
         .insert_resource(hud_feedback_capture::Capture::new(capture_feedback))
         .insert_resource(feeding_capture::Capture::new(if capture_feeding {
@@ -3388,6 +3403,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(Update, ui::navigation.before(input))
         .add_systems(Update, time_controls::update.after(client::receive))
         .add_systems(Update, survival_hud::update.after(client::receive))
+        .add_systems(
+            Update,
+            creature_visual_capture::drive
+                .after(player::move_player)
+                .before(client::send_input),
+        )
+        .add_systems(
+            Update,
+            creature_visual_capture::observe.after(wildlife::update),
+        )
         .add_systems(
             Update,
             hud_feedback_capture::drive

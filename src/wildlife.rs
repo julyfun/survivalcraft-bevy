@@ -105,13 +105,11 @@ pub fn update(
             continue;
         }
         commands.spawn((
+            Name::new(v.model.clone()),
             WorldAssetRoot(assets.load(format!(
-                    "imported/Models/{}.glb#Scene0",
-                    crate::quadruped::data()
-                        .profiles
-                        .get(&v.model)
-                        .map_or(v.model.as_str(), |p| p.model.as_str())
-                ))),
+                "imported/Models/{}.glb#Scene0",
+                crate::creature_visual::model(&v.model)
+            ))),
             Transform::from_translation(Vec3::from_array(v.position))
                 .with_rotation(Quat::from_rotation_y(v.yaw)),
             Grazer {
@@ -175,11 +173,9 @@ pub fn update(
             let Some(mut material) = materials.assets.get_mut(&owned.handle) else {
                 continue;
             };
-            if let Some(p) = crate::creature_chase::profiles().get(&animal.template)
-                && !p.texture.is_empty()
-            {
+            if let Some(texture) = crate::creature_visual::texture(&animal.template) {
                 material.base.base_color_texture =
-                    Some(assets.load(format!("imported/{}.png", p.texture)));
+                    Some(assets.load(format!("imported/{texture}.png")));
             }
             let tint = owned.color.to_linear();
             let injury = animal.pose.injury;
