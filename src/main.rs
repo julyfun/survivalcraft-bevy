@@ -377,6 +377,7 @@ enum Page {
     Worlds,
     NewWorld,
     Properties,
+    WorldOptions,
     Loading,
 }
 #[derive(Resource)]
@@ -3734,7 +3735,7 @@ fn input(
     }
     if matches!(
         game.page,
-        Page::Worlds | Page::NewWorld | Page::Properties | Page::Loading
+        Page::Worlds | Page::NewWorld | Page::Properties | Page::WorldOptions | Page::Loading
     ) {
         return;
     }

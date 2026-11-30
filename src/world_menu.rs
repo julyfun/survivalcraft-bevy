@@ -3,7 +3,7 @@ use crate::{
     Page, Session,
     client::{Client, Welcome},
     i18n::{I18n, Localized},
-    world_browser::Settings,
+    world_browser::{PlayerOption, Settings},
     world_library::{Entry, Library},
 };
 use bevy::{
@@ -22,6 +22,8 @@ use std::{
     },
     time::Instant,
 };
+#[path = "world_options_ui.rs"]
+mod options;
 
 pub enum Request {
     Refresh,
@@ -72,6 +74,8 @@ pub struct Browser {
     pub properties: Option<crate::world_library::Draft>,
     pub discard_open: bool,
     pub delete_confirmation: Option<Entry>,
+    options_parent: Option<Page>,
+    options_description: Option<PlayerOption>,
     worker: Option<Worker>,
     entering: Option<Instant>,
     destination: Option<Destination>,
@@ -94,6 +98,8 @@ impl Browser {
             properties: None,
             discard_open: false,
             delete_confirmation: None,
+            options_parent: None,
+            options_description: None,
             worker: None,
             entering: None,
             destination: None,
@@ -158,6 +164,8 @@ pub enum Action {
     Delete,
     ConfirmDelete,
     CancelDelete,
+    Options,
+    PlayerOption(PlayerOption),
 }
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -497,7 +505,7 @@ pub fn draw(
     }
     if !matches!(
         game.page,
-        Page::Worlds | Page::NewWorld | Page::Properties | Page::Loading
+        Page::Worlds | Page::NewWorld | Page::Properties | Page::WorldOptions | Page::Loading
     ) {
         return;
     }
@@ -566,10 +574,13 @@ pub fn draw(
                     }
                     Page::NewWorld => locale.text("ui-world-new-title"),
                     Page::Properties => locale.text("ui-world-properties-title"),
+                    Page::WorldOptions => locale.text("ui-world-options-title"),
                     _ => locale.text("ui-world-loading"),
                 };
                 p.spawn(text(&title, 30.));
-                if game.page == Page::Worlds {
+                if game.page == Page::WorldOptions {
+                    options::draw(p, &browser, &locale);
+                } else if game.page == Page::Worlds {
                     p.spawn((
                         Node {
                             width: Val::Percent(100.),
@@ -750,6 +761,21 @@ pub fn draw(
                             ));
                             let key = mode_key(browser.form.mode);
                             button(p, key, 310., Action::Mode, false);
+                        });
+                        p.spawn(Node {
+                            column_gap: Val::Px(20.),
+                            align_items: AlignItems::Center,
+                            ..default()
+                        })
+                        .with_children(|p| {
+                            p.spawn((
+                                localized("ui-world-options", 24.),
+                                Node {
+                                    width: Val::Px(280.),
+                                    ..default()
+                                },
+                            ));
+                            button(p, "ui-world-options-open", 310., Action::Options, false);
                         });
                         p.spawn((
                             text(
@@ -983,17 +1009,23 @@ fn activate(
                 browser.request = Some(Request::Delete(entry));
             }
         }
-        Action::Select(index) => browser.selected = Some(index),
-        Action::Play => {
-            if let Some(entry) = browser
-                .selected
-                .and_then(|index| browser.entries.get(index))
-            {
-                if let Some(error) = &entry.error {
-                    browser.error = error.clone();
-                } else {
-                    browser.request = Some(Request::Load(entry.path.clone()));
-                }
+        Action::Select(index) if index < browser.entries.len() => {
+            if browser.selected == Some(index) {
+                play_selected(&mut browser);
+            } else {
+                browser.selected = Some(index);
+                browser.error.clear();
+            }
+        }
+        Action::Play => play_selected(&mut browser),
+        Action::Options if matches!(game.page, Page::NewWorld | Page::Properties) => {
+            browser.options_parent = Some(game.page);
+            browser.options_description = None;
+            game.page = Page::WorldOptions;
+        }
+        Action::PlayerOption(option) if game.page == Page::WorldOptions => {
+            if option.toggle(&mut browser.form) {
+                browser.options_description = Some(option);
             }
         }
         Action::Create if browser.form.name.valid_name() => {
@@ -1018,6 +1050,16 @@ fn activate(
     }
     browser.dirty = true;
 }
+fn play_selected(browser: &mut Browser) {
+    if let Some(entry) = browser.selected.and_then(|i| browser.entries.get(i)) {
+        if let Some(error) = &entry.error {
+            browser.error = error.clone();
+        } else {
+            browser.error.clear();
+            browser.request = Some(Request::Load(entry.path.clone()));
+        }
+    }
+}
 fn changed(browser: &Browser) -> bool {
     browser
         .properties
@@ -1031,6 +1073,8 @@ fn back(browser: &mut Browser, game: &mut Session) {
         browser.mode_open = false;
     } else if browser.discard_open {
         browser.discard_open = false;
+    } else if game.page == Page::WorldOptions {
+        game.page = browser.options_parent.take().unwrap_or(Page::Worlds);
     } else if game.page == Page::Properties && changed(browser) {
         browser.discard_open = true;
     } else {
@@ -1093,7 +1137,7 @@ pub fn refresh(
 ) {
     if !matches!(
         game.page,
-        Page::Worlds | Page::NewWorld | Page::Properties | Page::Loading
+        Page::Worlds | Page::NewWorld | Page::Properties | Page::WorldOptions | Page::Loading
     ) {
         return;
     }
@@ -1181,6 +1225,150 @@ pub fn refresh(
 #[cfg(test)]
 mod loading_tests {
     use super::*;
+    fn action(app: &mut App, action: Action) {
+        let entity = app
+            .world_mut()
+            .spawn((Button, action))
+            .observe(activate)
+            .id();
+        app.world_mut().trigger(Activate { entity });
+    }
+    #[test]
+    fn frontend_player_options_match_actual_original_visibility_clicks_and_labels() {
+        let reference: serde_json::Value = serde_json::from_slice(include_bytes!(
+            "../tests/fixtures/world-options-reference.json"
+        ))
+        .unwrap();
+        let locale = I18n::new(Some("en-US"), None).unwrap();
+        assert_eq!(reference["cases"].as_array().unwrap().len(), 20);
+        for row in reference["cases"].as_array().unwrap() {
+            let bits = row["initial"].as_u64().unwrap();
+            let mut form = Settings {
+                mode: row["mode"].as_u64().unwrap() as u8,
+                respawn: bits & 1 != 0,
+                mechanics: bits & 2 != 0,
+                friendly_fire: bits & 4 != 0,
+                ..default()
+            };
+            let option = match row["action"].as_str().unwrap() {
+                "respawn" => Some(PlayerOption::Respawn),
+                "mechanics" => Some(PlayerOption::Mechanics),
+                "friendly" => Some(PlayerOption::FriendlyFire),
+                _ => None,
+            };
+            if let Some(option) = option {
+                assert!(option.toggle(&mut form));
+            }
+            let actual = u8::from(form.respawn)
+                + 2 * u8::from(form.mechanics)
+                + 4 * u8::from(form.friendly_fire);
+            assert_eq!(actual, row["flags"].as_u64().unwrap() as u8, "{row}");
+            for (i, option) in PlayerOption::ALL.into_iter().enumerate() {
+                assert_eq!(
+                    locale.text(options::value_key(option, &form)),
+                    row["labels"][i].as_str().unwrap(),
+                    "{row}"
+                );
+                assert_eq!(
+                    option.available(&form),
+                    option == PlayerOption::FriendlyFire || row["creative_panel"] == true
+                );
+            }
+            if form.mode != 0 {
+                let before = form.clone();
+                assert!(!PlayerOption::Respawn.toggle(&mut form));
+                assert!(!PlayerOption::Mechanics.toggle(&mut form));
+                assert_eq!(form, before);
+            }
+        }
+    }
+    #[test]
+    fn frontend_selected_row_activates_only_on_its_next_click_and_never_loads_damage() {
+        let mut browser = Browser::new(PathBuf::new(), None);
+        for name in ["first", "second"] {
+            browser.entries.push(Entry {
+                path: PathBuf::from(name),
+                name: name.into(),
+                mode: crate::world_rules::Mode::Survival,
+                saved: std::time::UNIX_EPOCH,
+                bytes: 1,
+                players: 1,
+                error: None,
+            });
+        }
+        let mut app = App::new();
+        app.insert_resource(browser)
+            .insert_resource(Session::from_welcome(&Welcome::menu()));
+        action(&mut app, Action::Select(999));
+        assert!(app.world().resource::<Browser>().selected.is_none());
+        for index in [0, 1] {
+            action(&mut app, Action::Select(index));
+            let browser = app.world().resource::<Browser>();
+            assert_eq!(browser.selected, Some(index));
+            assert!(browser.request.is_none());
+        }
+        action(&mut app, Action::Select(1));
+        assert!(
+            matches!(app.world_mut().resource_mut::<Browser>().request.take(), Some(Request::Load(p)) if p == std::path::Path::new("second"))
+        );
+        app.world_mut().resource_mut::<Browser>().entries[1].error = Some("Damaged fixture".into());
+        action(&mut app, Action::Select(1));
+        let browser = app.world().resource::<Browser>();
+        assert!(browser.request.is_none());
+        assert_eq!(browser.error, "Damaged fixture");
+    }
+    #[test]
+    fn frontend_options_return_preserves_new_form_and_unsaved_properties_can_be_discarded() {
+        for parent in [Page::NewWorld, Page::Properties] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut browser = Browser::new(dir.path().join("library"), None);
+            browser.form = Settings {
+                name: "Draft kept".into(),
+                seed: "42".into(),
+                mode: 0,
+                original_version: "2.4".into(),
+                ..default()
+            };
+            let mut original = None;
+            if parent == Page::Properties {
+                let catalog =
+                    crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap();
+                let (core, lease) = browser
+                    .library
+                    .create(browser.form.clone(), catalog.clone(), 1)
+                    .unwrap();
+                let path = core.config.save.clone();
+                drop(core);
+                drop(lease);
+                original = Some((path.clone(), std::fs::read(&path).unwrap()));
+                browser.properties = Some(browser.library.properties(&path, &catalog).unwrap());
+            }
+            let mut expected = browser.form.clone();
+            expected.friendly_fire = false;
+            let mut game = Session::from_welcome(&Welcome::menu());
+            game.page = parent;
+            let mut app = App::new();
+            app.insert_resource(browser).insert_resource(game);
+            action(&mut app, Action::Options);
+            assert_eq!(app.world().resource::<Session>().page, Page::WorldOptions);
+            action(&mut app, Action::PlayerOption(PlayerOption::FriendlyFire));
+            action(&mut app, Action::Back);
+            assert_eq!(app.world().resource::<Session>().page, parent);
+            assert_eq!(app.world().resource::<Browser>().form, expected);
+            if let Some((path, bytes)) = original {
+                action(&mut app, Action::Back);
+                assert!(app.world().resource::<Browser>().discard_open);
+                action(&mut app, Action::KeepEditing);
+                assert_eq!(app.world().resource::<Browser>().form, expected);
+                action(&mut app, Action::Back);
+                action(&mut app, Action::Discard);
+                assert_eq!(app.world().resource::<Session>().page, Page::Worlds);
+                assert_eq!(std::fs::read(path).unwrap(), bytes);
+            } else {
+                assert!(!app.world().resource::<Browser>().library.root.exists());
+            }
+        }
+    }
     #[test]
     fn frontend_delete_confirmation_cancels_and_preserves_the_exact_selected_revision() {
         let dir = tempfile::tempdir().unwrap();

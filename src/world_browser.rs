@@ -7,6 +7,39 @@ use serde::{Deserialize, Serialize};
 pub const NEW_MODES: [u8; 5] = [0, 2, 3, 1, 4];
 pub const EDIT_MODES: [u8; 6] = [0, 2, 3, 1, 4, 5];
 pub const TEXT_LIMIT: usize = 14;
+/// Original WorldOptionsScreen's already supported, authority-owned switches.
+/// Other options need their simulation/generation adapters before exposure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerOption {
+    Respawn,
+    Mechanics,
+    FriendlyFire,
+}
+impl PlayerOption {
+    pub const ALL: [Self; 3] = [Self::Respawn, Self::Mechanics, Self::FriendlyFire];
+    pub fn available(self, form: &Settings) -> bool {
+        self == Self::FriendlyFire || form.mode == 0
+    }
+    pub fn value(self, form: &Settings) -> bool {
+        match self {
+            Self::Respawn => form.respawn,
+            Self::Mechanics => form.mechanics,
+            Self::FriendlyFire => form.friendly_fire,
+        }
+    }
+    pub fn toggle(self, form: &mut Settings) -> bool {
+        if !self.available(form) {
+            return false;
+        }
+        let value = match self {
+            Self::Respawn => &mut form.respawn,
+            Self::Mechanics => &mut form.mechanics,
+            Self::FriendlyFire => &mut form.friendly_fire,
+        };
+        *value = !*value;
+        true
+    }
+}
 /// Original DataSizeFormatter: f32 unit conversion, custom-format half-up rounding,
 /// no fractional KB, and optional fractional digits for MB/GB.
 pub fn format_size(bytes: u64, significant_digits: u32) -> String {

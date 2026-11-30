@@ -66,22 +66,43 @@ fn drag(app: &mut App, window: Entity, from: usize, to: usize, which: MouseButto
     button(app, window, which, false);
     frame(app);
 }
-fn flush(app: &mut App) {
+fn flush(app: &mut App, save: &std::path::Path) {
     let before = app.world().resource::<Client>().saves_received;
-    app.world_mut().resource_mut::<Client>().queue(Intent::Save);
+    let sequence = app
+        .world_mut()
+        .resource_mut::<Client>()
+        .queue_tracked(Intent::Save)
+        .unwrap();
+    let mut accepted = false;
     for _ in 0..200 {
         frame(app);
-        if app.world().resource::<Client>().saves_received > before {
-            // Save results can precede the next snapshot on TCP.
-            for _ in 0..15 {
-                std::thread::sleep(Duration::from_millis(5));
-                frame(app);
+        if let Some(ok) = app
+            .world_mut()
+            .resource_mut::<Client>()
+            .tracked_result(sequence)
+        {
+            assert!(ok, "Authority rejected the UI save checkpoint");
+            accepted = true;
+        }
+        let client = app.world().resource::<Client>();
+        if accepted && client.saves_received > before && client.snapshot_acknowledged >= sequence {
+            // A save count can include an older in-flight receipt. Neither it
+            // nor an arbitrary post-receipt sleep proves this command's state
+            // has reached the replica and durable file. Observe both revisions.
+            let stored: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(save).unwrap()).unwrap();
+            if stored["players"][client.id.to_string()]["view"]["acknowledged"]
+                .as_u64()
+                .is_some_and(|ack| ack >= sequence)
+            {
+                return;
             }
-            return;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("UI commands did not receive an authority save acknowledgement");
+    panic!(
+        "UI checkpoint {sequence} did not reach its authority receipt, snapshot and save revision"
+    );
 }
 #[test]
 fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
@@ -206,8 +227,11 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                 app.world_mut()
                     .resource_mut::<Client>()
                     .queue(Intent::InspectStats);
-                flush(&mut app);
-                assert!(app.world().resource::<Session>().stats.is_some());
+                flush(&mut app, &save);
+                assert!(
+                    app.world().resource::<Session>().stats.is_some(),
+                    "creative={creative}, tcp={tcp}, dpi={dpi}"
+                );
                 let initial_craft = app.world().resource::<Session>().personal_crafting.clone();
                 // The source drag threshold is in scaled root units, not DPI
                 // pixels. Exact threshold stays a click; the next point drags.
@@ -295,7 +319,7 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                         }
                         _ => panic!("Unknown original operation {op}"),
                     }
-                    flush(&mut app);
+                    flush(&mut app, &save);
                     let game = app.world().resource::<Session>();
                     assert!(
                         !game.notice.contains("Server rejected action"),
@@ -344,7 +368,7 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                 button(&mut app, window, MouseButton::Left, true);
                 button(&mut app, window, MouseButton::Left, false);
                 frame(&mut app);
-                flush(&mut app);
+                flush(&mut app, &save);
                 assert_eq!(app.world().resource::<Session>().inventory, before);
                 // A dialog must retain cursor movement while swallowing clicks.
                 app.world_mut()
@@ -360,7 +384,7 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                 button(&mut app, window, MouseButton::Left, true);
                 button(&mut app, window, MouseButton::Left, false);
                 frame(&mut app);
-                flush(&mut app);
+                flush(&mut app, &save);
                 assert_eq!(app.world().resource::<Session>().selected, 6);
                 cases.push(serde_json::json!({"creative":creative,"tcp":tcp,"dpi":dpi,"source_frames":frames.len(),"actual_receive_send_server_app":true,"hidden_crafting_unchanged":true,"no_post_runtime_inventory_or_core_writes":true}));
                 drop(app);

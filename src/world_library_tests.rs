@@ -209,14 +209,15 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
     let library = Library {
         root: directory.path().into(),
     };
-    let (core, lease) = library
-        .create(settings("Network", 1, "42"), catalog(), 999)
-        .unwrap();
+    let mut form = settings("Network", 1, "42");
+    form.friendly_fire = false;
+    let (core, lease) = library.create(form, catalog(), 999).unwrap();
     let path = core.config.save.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    let (mut owner, _) = Client::local_locked(core, Some(address), lease).unwrap();
+    let (mut owner, welcome) = Client::local_locked(core, Some(address), lease).unwrap();
+    assert!(!welcome.rules.friendly_fire);
     let mut peers = Vec::new();
     let mut ids = std::collections::BTreeSet::new();
     for name in ["LAN One", "LAN Two"] {
@@ -239,6 +240,7 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
                 } = message
                 {
                     assert_eq!(rules.mode, Mode::Harmless);
+                    assert!(!rules.friendly_fire);
                     assert_eq!(seed, 1552);
                     assert!(ids.insert(player));
                     joined = true;
@@ -258,6 +260,7 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
     let (loaded, _lease) = library.load(&path, catalog()).unwrap();
     assert_eq!(loaded.players.len(), 3);
     assert!(loaded.connected.is_empty());
+    assert!(!loaded.rules().friendly_fire);
 }
 
 #[test]

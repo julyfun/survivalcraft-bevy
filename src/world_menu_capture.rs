@@ -3,6 +3,7 @@
 use crate::{
     Page, Session,
     client::Client,
+    world_browser::PlayerOption,
     world_menu::{Action, Browser, Field},
 };
 use bevy::{
@@ -21,6 +22,7 @@ enum Step {
     Menu(bool),
     Resume,
     Click(Action),
+    Select(usize),
     Edit(Field, &'static str),
     Page(Page),
     Playing(&'static str, u32, u8),
@@ -52,6 +54,14 @@ fn steps() -> Vec<Step> {
         Step::Edit(Field::Name, "Menu Alpha"),
         Step::Edit(Field::Seed, "42"),
         Step::Shot("new"),
+        Step::Click(Action::Options),
+        Step::Page(Page::WorldOptions),
+        Step::Shot("normal-options"),
+        Step::Click(Action::PlayerOption(PlayerOption::FriendlyFire)),
+        Step::Shot("no-player-attacks"),
+        Step::Click(Action::Back),
+        Step::Page(Page::NewWorld),
+        Step::Shot("options-return"),
         Step::Click(Action::Mode),
         Step::Shot("modes"),
         Step::Scroll(-6.),
@@ -73,8 +83,9 @@ fn steps() -> Vec<Step> {
         Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("saved"),
+        Step::Select(0),
+        Step::Shot("selected-alpha"),
         Step::Click(Action::Select(0)),
-        Step::Click(Action::Play),
         Step::Playing("Menu Alpha", 1552, 1),
         Step::Shot("reloaded"),
         Step::Escape,
@@ -88,6 +99,15 @@ fn steps() -> Vec<Step> {
         Step::Edit(Field::Seed, "0"),
         Step::Click(Action::Mode),
         Step::Click(Action::Choose(0)),
+        Step::Click(Action::Options),
+        Step::Page(Page::WorldOptions),
+        Step::Shot("creative-options"),
+        Step::Click(Action::PlayerOption(PlayerOption::Respawn)),
+        Step::Click(Action::PlayerOption(PlayerOption::Mechanics)),
+        Step::Click(Action::PlayerOption(PlayerOption::FriendlyFire)),
+        Step::Shot("creative-options-off"),
+        Step::Escape,
+        Step::Page(Page::NewWorld),
         Step::Click(Action::Create),
         Step::Playing("Menu Beta", 0, 0),
         Step::Shot("beta"),
@@ -99,7 +119,7 @@ fn steps() -> Vec<Step> {
         Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("two-worlds"),
-        Step::Click(Action::Select(0)),
+        Step::Select(0),
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
         Step::Shot("beta-properties"),
@@ -114,7 +134,7 @@ fn steps() -> Vec<Step> {
         Step::Click(Action::ConfirmDelete),
         Step::Page(Page::Worlds),
         Step::Shot("deleted-beta"),
-        Step::Click(Action::Select(0)),
+        Step::Select(0),
         Step::Click(Action::Play),
         Step::Playing("Menu Alpha", 1552, 1),
         Step::Shot("surviving-alpha"),
@@ -145,10 +165,24 @@ fn properties_steps() -> Vec<Step> {
         Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("normal-saved"),
-        Step::Click(Action::Select(0)),
+        Step::Select(0),
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
         Step::Shot("properties-clean"),
+        Step::Click(Action::Options),
+        Step::Page(Page::WorldOptions),
+        Step::Shot("properties-options"),
+        Step::Click(Action::PlayerOption(PlayerOption::FriendlyFire)),
+        Step::Click(Action::Back),
+        Step::Page(Page::Properties),
+        Step::Shot("options-draft"),
+        Step::Click(Action::Back),
+        Step::Shot("discard-options-question"),
+        Step::Click(Action::Discard),
+        Step::Page(Page::Worlds),
+        Step::Select(0),
+        Step::Click(Action::Properties),
+        Step::Page(Page::Properties),
         Step::Edit(Field::Name, "Discarded"),
         Step::Click(Action::Back),
         Step::Shot("discard-question"),
@@ -157,16 +191,25 @@ fn properties_steps() -> Vec<Step> {
         Step::Click(Action::Back),
         Step::Click(Action::Discard),
         Step::Page(Page::Worlds),
-        Step::Click(Action::Select(0)),
+        Step::Select(0),
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
         Step::Edit(Field::Name, "Mode Creative"),
         Step::Click(Action::Mode),
         Step::Shot("edit-modes"),
         Step::Click(Action::Choose(0)),
+        Step::Click(Action::Options),
+        Step::Page(Page::WorldOptions),
+        Step::Shot("properties-creative-options"),
+        Step::Click(Action::PlayerOption(PlayerOption::Respawn)),
+        Step::Click(Action::PlayerOption(PlayerOption::Mechanics)),
+        Step::Click(Action::PlayerOption(PlayerOption::FriendlyFire)),
+        Step::Shot("properties-options-off"),
+        Step::Click(Action::Back),
+        Step::Page(Page::Properties),
         Step::Click(Action::Apply),
         Step::Page(Page::Worlds),
-        Step::Click(Action::Select(0)),
+        Step::Select(0),
         Step::Click(Action::Play),
         Step::Playing("Mode Creative", 1552, 0),
         Step::Shot("creative"),
@@ -176,7 +219,7 @@ fn properties_steps() -> Vec<Step> {
         Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("creative-saved"),
-        Step::Click(Action::Select(0)),
+        Step::Select(0),
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
         Step::Edit(Field::Name, "Mode Normal"),
@@ -184,7 +227,7 @@ fn properties_steps() -> Vec<Step> {
         Step::Click(Action::Choose(2)),
         Step::Click(Action::Apply),
         Step::Page(Page::Worlds),
-        Step::Click(Action::Select(0)),
+        Step::Select(0),
         Step::Click(Action::Play),
         Step::Playing("Mode Normal", 1552, 2),
         Step::Shot("normal-restored"),
@@ -194,7 +237,7 @@ fn properties_steps() -> Vec<Step> {
         Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("normal-restored-saved"),
-        Step::Click(Action::Select(0)),
+        Step::Select(0),
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
         Step::Edit(Field::Name, "Adventure"),
@@ -204,14 +247,14 @@ fn properties_steps() -> Vec<Step> {
         Step::Click(Action::Apply),
         Step::Page(Page::Worlds),
         Step::Shot("adventure"),
-        Step::Click(Action::Select(0)),
+        Step::Select(0),
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
         Step::Edit(Field::Name, "Adventure Name"),
         Step::Click(Action::Apply),
         Step::Page(Page::Worlds),
         Step::Shot("adventure-renamed"),
-        Step::Click(Action::Select(0)),
+        Step::Select(0),
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
         Step::Click(Action::Mode),
@@ -219,7 +262,7 @@ fn properties_steps() -> Vec<Step> {
         Step::Click(Action::Choose(4)),
         Step::Click(Action::Apply),
         Step::Page(Page::Worlds),
-        Step::Click(Action::Select(0)),
+        Step::Select(0),
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
         Step::Click(Action::Mode),
@@ -295,6 +338,7 @@ pub fn drive(
     locale: Res<crate::i18n::I18n>,
     mut exit: MessageWriter<AppExit>,
     seeds: Query<(&Text, Has<bevy::text::EditableText>), With<crate::world_menu::ReadOnlySeed>>,
+    menu_info: Query<(&Text, &InheritedVisibility), With<crate::ui::MenuText>>,
 ) {
     let landscape = &scene.landscape;
     let world = &scene.world;
@@ -326,6 +370,18 @@ pub fn drive(
     } else {
         steps()
     })[state.step];
+    // Selection itself must not activate an already selected source-style row.
+    // This helper only avoids an unnecessary click; activation tests use Click.
+    let step = if let Step::Select(index) = step {
+        if browser.selected == Some(index) {
+            state.step += 1;
+            state.phase = 0;
+            return;
+        }
+        Step::Click(Action::Select(index))
+    } else {
+        step
+    };
     state.phase += 1;
     if state.phase < 8 {
         return;
@@ -378,6 +434,58 @@ pub fn drive(
     let mut done = false;
     match step {
         Step::Shot(name) => {
+            if name.starts_with("pause-") {
+                assert_eq!(game.page, Page::Pause);
+                let expected = crate::ui::pause_info(&game, &locale);
+                assert!(
+                    menu_info
+                        .iter()
+                        .any(|(text, visible)| visible.get() && text.0 == expected)
+                );
+            }
+            if matches!(
+                name,
+                "normal-options" | "no-player-attacks" | "properties-options"
+            ) {
+                assert_eq!(game.page, Page::WorldOptions);
+                assert_ne!(browser.form.mode, 0);
+                assert!(
+                    !targets
+                        .iter()
+                        .any(|(_, _, visible, action, _, _)| visible.get()
+                            && matches!(
+                                action,
+                                Some(Action::PlayerOption(
+                                    PlayerOption::Respawn | PlayerOption::Mechanics
+                                ))
+                            ))
+                );
+            }
+            if name == "options-return" {
+                assert_eq!(game.page, Page::NewWorld);
+                assert_eq!(String::from_utf16_lossy(&browser.form.name.0), "Menu Alpha");
+                assert_eq!(String::from_utf16_lossy(&browser.form.seed.0), "42");
+                assert!(!browser.form.friendly_fire);
+            }
+            if name == "selected-alpha" {
+                assert_eq!(game.page, Page::Worlds);
+                assert_eq!(browser.selected, Some(0));
+                assert!(!client.connected);
+            }
+            if matches!(name, "creative-options-off" | "properties-options-off") {
+                assert_eq!(game.page, Page::WorldOptions);
+                assert_eq!(browser.form.mode, 0);
+                assert!(
+                    !browser.form.respawn && !browser.form.mechanics && !browser.form.friendly_fire
+                );
+            }
+            if name == "options-draft" {
+                assert!(!browser.form.friendly_fire);
+                let path = browser.library.root.join("Worlds/World/world.server.json");
+                let saved: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                assert_eq!(saved["world_settings"]["IsFriendlyFireEnabled"], true);
+            }
             if game.page == Page::Properties {
                 let (text, editable) = seeds.single().unwrap();
                 assert!(!editable);
@@ -415,7 +523,7 @@ pub fn drive(
                 assert!(browser.error.is_empty(), "{}", browser.error);
             }
             if state.properties {
-                if name == "discard-question" {
+                if matches!(name, "discard-question" | "discard-options-question") {
                     assert!(browser.discard_open);
                 }
                 if name == "kept-draft" {
@@ -445,6 +553,18 @@ pub fn drive(
                         _ => 2,
                     };
                     assert_eq!(saved["world_settings"]["GameMode"], expected);
+                    assert_eq!(
+                        saved["world_settings"]["IsFriendlyFireEnabled"],
+                        name == "normal-saved"
+                    );
+                    assert_eq!(
+                        saved["world_settings"]["IsAdventureRespawnAllowed"],
+                        name != "creative-saved"
+                    );
+                    assert_eq!(
+                        saved["world_settings"]["AreAdventureSurvivalMechanicsEnabled"],
+                        name != "creative-saved"
+                    );
                     let folder = browser.library.root.join("capture-stages");
                     std::fs::create_dir_all(&folder).unwrap();
                     std::fs::write(folder.join(format!("{name}.server.json")), bytes).unwrap();
@@ -494,7 +614,7 @@ pub fn drive(
                 assert!(!client.connected);
                 assert!(world.chunks.is_empty());
             }
-            state.states.push(serde_json::json!({"name":name,"connected":client.connected,"started":game.started,"playing":game.playing,"world_seed":world.seed,"chunks":world.chunks.len(),"meshes":landscape.meshes.len(),"owner":client.id,"tick":client.tick,"rules":game.rules,"inventory_creative":game.inventory.creative,"entries":browser.entries.iter().map(|e|serde_json::json!({"name":e.name,"mode":e.mode,"players":e.players,"error":e.error})).collect::<Vec<_>>(),"form":browser.form}));
+            state.states.push(serde_json::json!({"name":name,"connected":client.connected,"started":game.started,"playing":game.playing,"game_time":game.game_time,"world_elapsed":game.elapsed,"survival_days":game.elapsed/1200.,"world_seed":world.seed,"chunks":world.chunks.len(),"meshes":landscape.meshes.len(),"owner":client.id,"tick":client.tick,"rules":game.rules,"inventory_creative":game.inventory.creative,"entries":browser.entries.iter().map(|e|serde_json::json!({"name":e.name,"mode":e.mode,"players":e.players,"error":e.error})).collect::<Vec<_>>(),"form":browser.form}));
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -614,6 +734,12 @@ pub fn drive(
                 assert_eq!(game.rules.mode as u8, mode);
                 assert_eq!(world.seed, seed);
                 assert_eq!(game.inventory.creative, mode == 0);
+                if name.starts_with("Menu ") || name != "Mode Alpha" && state.properties {
+                    assert!(!game.rules.friendly_fire);
+                }
+                if name == "Menu Beta" || name == "Mode Creative" {
+                    assert!(!game.rules.adventure_respawn && !game.rules.survival_mechanics);
+                }
                 if name == "Menu Alpha" || state.properties {
                     if let Some(owner) = state.owner {
                         assert_eq!(client.id, owner);
@@ -670,6 +796,7 @@ pub fn drive(
             state.enabled = false;
             exit.write(AppExit::Success);
         }
+        Step::Select(_) => unreachable!("selection adapted to an ordinary click above"),
     }
     if done {
         state.step += 1;

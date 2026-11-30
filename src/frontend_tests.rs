@@ -1,6 +1,47 @@
 //! Production menu observers and keyboard adapters; no gameplay or save mutation.
 use super::*;
 #[test]
+fn frontend_pause_displays_authoritative_survival_days_in_both_locales() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = app(directory.path());
+    app.insert_resource(crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap())
+        .add_systems(Update, refresh);
+    let label = app.world_mut().spawn((MenuText, Text::new(""))).id();
+    for locale in ["zh-CN", "en-US"] {
+        app.insert_resource(I18n::new(Some(locale), None).unwrap());
+        {
+            let mut game = app.world_mut().resource_mut::<Session>();
+            game.started = true;
+            game.page = Page::Pause;
+            game.elapsed = 12600.; // declared replicated, persisted world-duration fixture
+            game.game_time = 1.;
+            game.environment.day = 800.;
+            game.notice = "Existing notice".into();
+        }
+        app.update();
+        let actual = crate::i18n::without_isolation(&app.world().get::<Text>(label).unwrap().0);
+        assert!(actual.contains("10.5"), "{actual}");
+        assert!(actual.contains(if locale == "zh-CN" {
+            "生存天数"
+        } else {
+            "days survived"
+        }));
+        assert!(actual.ends_with("Existing notice"));
+        // Neither wall-clock UI frames nor creative day-offset changes may add
+        // survival time. The server's persisted elapsed time is the sole input.
+        app.world_mut().resource_mut::<Session>().game_time = 99999.;
+        app.world_mut().resource_mut::<Session>().environment.day = 900.;
+        app.update();
+        assert_eq!(
+            crate::i18n::without_isolation(&app.world().get::<Text>(label).unwrap().0),
+            actual
+        );
+        app.world_mut().resource_mut::<Session>().page = Page::Home;
+        app.update();
+        assert_eq!(app.world().get::<Text>(label).unwrap().0, "Existing notice");
+    }
+}
+#[test]
 fn frontend_save_quit_requests_home_while_loading_cancel_keeps_library_destination() {
     let directory = tempfile::tempdir().unwrap();
     let mut app = app(directory.path());

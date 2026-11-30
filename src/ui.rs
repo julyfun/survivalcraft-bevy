@@ -89,6 +89,19 @@ fn menu_info(p: &mut ChildSpawnerCommands) {
     ));
 }
 
+/// Read-only world duration from the authoritative clock, independent of the
+/// session-local clock and creative changes to the sun's clock offset.
+pub(crate) fn pause_info(game: &Session, locale: &I18n) -> String {
+    let mut args = FluentArgs::new();
+    args.set("days", format!("{:.1}", (game.elapsed / 1200.).max(0.)));
+    let days = locale.format("ui-pause-days", Some(&args));
+    if game.notice.is_empty() {
+        days
+    } else {
+        format!("{days}\n{}", game.notice)
+    }
+}
+
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     let root = Node {
         width: Val::Percent(100.),
@@ -310,6 +323,7 @@ pub fn refresh(
                     | Page::Worlds
                     | Page::NewWorld
                     | Page::Properties
+                    | Page::WorldOptions
                     | Page::Loading
             ) {
             Visibility::Hidden
@@ -330,9 +344,14 @@ pub fn refresh(
     }
     for mut t in &mut info {
         let s = match game.page {
-            Page::Home | Page::Pause => game.notice.clone(),
+            Page::Home => game.notice.clone(),
+            Page::Pause => pause_info(&game, &locale),
             Page::Craft | Page::Stats => String::new(),
-            Page::Worlds | Page::NewWorld | Page::Properties | Page::Loading => String::new(),
+            Page::Worlds
+            | Page::NewWorld
+            | Page::Properties
+            | Page::WorldOptions
+            | Page::Loading => String::new(),
             Page::Help => locale.text("ui-controls-help"),
             Page::Content => {
                 let mut args = FluentArgs::new();
