@@ -21,6 +21,7 @@ fn setup_with(
     let dir = tempfile::tempdir().unwrap();
     let mut core = Core::open(
         Config {
+            natural_spawning: false,
             seed: 42,
             flat: true,
             survival,

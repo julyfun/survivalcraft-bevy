@@ -37,6 +37,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     }
     for (id, x) in [(910, -5.5), (938, 5.5), (997, std::f32::consts::FRAC_PI_2)] {
         core.creatures.push(Creature {
+            constant_spawn: false,
             udder: None,
             navigation: None,
             model_state: None,

@@ -101,6 +101,7 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                 let save = dir.path().join("stats.server.json");
                 let mut core = Core::open(
                     Config {
+                        natural_spawning: false,
                         seed: 42,
                         flat: true,
                         survival: !creative,

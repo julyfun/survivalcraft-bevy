@@ -206,6 +206,11 @@ mod miner_ui;
 mod modes_capture;
 mod modes_parity;
 mod movement_parity;
+mod natural_groups;
+mod natural_import;
+mod natural_population;
+mod natural_server;
+mod natural_spawn;
 mod navigation;
 mod navigation_parity;
 mod navigation_ui;
@@ -496,6 +501,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut host_address = None;
     let mut connect_address = None;
     let mut server_ticks = None;
+    let mut disable_natural_spawning = false;
     let mut player_name = String::from("Player");
     let mut movement_course = false;
     let mut shape_course = false;
@@ -1278,6 +1284,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
             }
             "--name" => player_name = args.next().ok_or("Missing player name")?,
+            "--no-natural-spawns" => disable_natural_spawning = true,
             "--server-ticks" => {
                 server_ticks = Some(args.next().ok_or("Missing tick count")?.parse::<u64>()?)
             }
@@ -2031,7 +2038,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --verify-overlays  Original frost geometry and blackout byte colors\n  --capture-overlays  Isolated render/resize pixel audit, then exit\n  --capture-cold-overlay  Isolated authoritative cold-body scene, then exit"
                 );
                 println!(
-                    "survivalcraft-bevy [--play] [--creative] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY] [--locale CODE]\n  --verify-i18n  Validate Fluent catalogs, variables and fallback\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --verify-lightning  Original strike/line/color and authority checks\n  --lightning-course  Isolated natural storm initial world\n  --capture-lightning | --capture-lightning-world  Separate render/production captures\n  --verify-multiplayer  Headless authority/transport acceptance\n  --verify-movement  Original movement/shapes/interaction and authority acceptance\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --verify-creative  Original catalog/inventory and authority acceptance\n  --verify-crafting  Original recipes and persistent container acceptance\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --verify-explosions  Original explosion replay and authoritative blast acceptance\n  --verify-vitals  Original body temperature/wetness, messages and authority acceptance\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --verify-clothing  Original clothing inventory, armor and wear\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --verify-thermal  Original temperature, thermometer lifecycle and authority acceptance\n  --thermal-course  Isolated cool/warm wall gauges\n  --verify-world-fire-effects  Original furnace flames, fire sound and burnt debris\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --verify-campfire  Original campfire fuel, decay, particles and authority acceptance\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --verify-on-fire  Original body burning, particles, match and authority acceptance\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --verify-fire  Original fire scanning/geometry and authority acceptance\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --verify-furnace  Original furnace replay and shared authority acceptance\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --verify-inventory  Original slots and item damage plus authority acceptance\n  --inventory-course  Reset and open the inventory and durability course\n  --verify-pickables  Original pickable trajectories and authority acceptance\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --verify-buckets  Original bucket/ray and authority acceptance\n  --bucket-course  Reset and open the isolated bucket pools\n  --verify-spread  Original water/magma grids, queues and authority acceptance\n  --spread-course  Reset and open the water/magma waterfall course\n  --verify-fluids  Original buoyancy/flow and authority acceptance\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --verify-bodies  Original dynamic body/contact and authority acceptance\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --verify-stance  Original stance/camera/recovery and authority acceptance\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
+                    "survivalcraft-bevy [--play] [--creative] [--no-natural-spawns (private diagnostic only)] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY] [--locale CODE]\n  --verify-i18n  Validate Fluent catalogs, variables and fallback\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --verify-lightning  Original strike/line/color and authority checks\n  --lightning-course  Isolated natural storm initial world\n  --capture-lightning | --capture-lightning-world  Separate render/production captures\n  --verify-multiplayer  Headless authority/transport acceptance\n  --verify-movement  Original movement/shapes/interaction and authority acceptance\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --verify-creative  Original catalog/inventory and authority acceptance\n  --verify-crafting  Original recipes and persistent container acceptance\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --verify-explosions  Original explosion replay and authoritative blast acceptance\n  --verify-vitals  Original body temperature/wetness, messages and authority acceptance\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --verify-clothing  Original clothing inventory, armor and wear\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --verify-thermal  Original temperature, thermometer lifecycle and authority acceptance\n  --thermal-course  Isolated cool/warm wall gauges\n  --verify-world-fire-effects  Original furnace flames, fire sound and burnt debris\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --verify-campfire  Original campfire fuel, decay, particles and authority acceptance\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --verify-on-fire  Original body burning, particles, match and authority acceptance\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --verify-fire  Original fire scanning/geometry and authority acceptance\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --verify-furnace  Original furnace replay and shared authority acceptance\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --verify-inventory  Original slots and item damage plus authority acceptance\n  --inventory-course  Reset and open the inventory and durability course\n  --verify-pickables  Original pickable trajectories and authority acceptance\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --verify-buckets  Original bucket/ray and authority acceptance\n  --bucket-course  Reset and open the isolated bucket pools\n  --verify-spread  Original water/magma grids, queues and authority acceptance\n  --spread-course  Reset and open the water/magma waterfall course\n  --verify-fluids  Original buoyancy/flow and authority acceptance\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --verify-bodies  Original dynamic body/contact and authority acceptance\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --verify-stance  Original stance/camera/recovery and authority acceptance\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
                 );
                 return Ok(());
             }
@@ -2478,6 +2485,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let make_core = || {
         let mut config = load_config.clone().unwrap_or_else(|| authority::Config {
+            natural_spawning: true,
             seed,
             flat,
             survival,
@@ -2491,6 +2499,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if load_config.is_some() {
             config = world_rules::saved_config(&config.save)?;
         }
+        config.natural_spawning = !movement_course && !disable_natural_spawning;
         let mut core = authority::Core::open(config, core_catalog)?;
         let mut rules = imported_rules.clone().unwrap_or_else(|| core.rules());
         if rules.name.is_empty() && !movement_course && !core.config.save.exists() {

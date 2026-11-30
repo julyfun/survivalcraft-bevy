@@ -33,6 +33,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             }
         }
         core.creatures.push(Creature {
+            constant_spawn: false,
             udder: None,
             navigation: None,
             model_state: None,

@@ -12,6 +12,7 @@ fn setup_with(
     let dir = tempfile::tempdir().unwrap();
     let mut core = Core::open(
         Config {
+            natural_spawning: false,
             seed: 42,
             flat: true,
             survival,
@@ -529,6 +530,7 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
     for tcp in [false, true] {
         let (mut h, who, _observer) = setup_with(true, tcp, |c| {
             c.creatures.push(Creature {
+                constant_spawn: false,
                 udder: None,
                 navigation: None,
                 model_state: None,

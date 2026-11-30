@@ -13,6 +13,7 @@ pub struct SourceWorld {
     pub flat: bool,
     pub position: Option<Vec3>,
     pub electric_memory: Option<crate::electric_memory::Saved>,
+    pub spawn_chunks: Vec<crate::natural_population::SavedChunk>,
 }
 impl SourceWorld {
     pub fn open(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
@@ -72,7 +73,13 @@ impl SourceWorld {
                     .map(|s| s.all())
             })
             .transpose()?;
+        let original_age = setting("TotalElapsedGameTime")
+            .map(|s| s.parse::<f64>())
+            .transpose()?
+            .unwrap_or(0.);
+        let spawn_chunks = crate::natural_import::chunks(&doc, original_age)?;
         Ok(Self {
+            spawn_chunks,
             path,
             seed,
             flat,

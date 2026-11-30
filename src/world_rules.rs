@@ -147,10 +147,11 @@ pub fn saved_config(path: &std::path::Path) -> Result<crate::authority::Config, 
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     let h: Header = serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    if !(2..=10).contains(&h.version) {
+    if !(2..=11).contains(&h.version) {
         return Err("Unsupported server save version".into());
     }
     Ok(crate::authority::Config {
+        natural_spawning: true,
         seed: h.seed,
         flat: h.flat,
         survival: h.survival,

@@ -26,6 +26,9 @@ mod lighting_scenarios;
 #[path = "milking_acceptance.rs"]
 mod milking_scenarios;
 #[cfg(test)]
+#[path = "natural_acceptance.rs"]
+mod natural_scenarios;
+#[cfg(test)]
 #[path = "random_feed_acceptance.rs"]
 mod random_feed_scenarios;
 #[cfg(test)]
@@ -109,6 +112,7 @@ fn catalog() -> Catalog {
 fn core(dir: &std::path::Path, survival: bool) -> Result<Core, String> {
     let mut c = Core::open(
         Config {
+            natural_spawning: false,
             seed: 42,
             flat: true,
             survival,
@@ -1618,6 +1622,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
         ..Default::default()
     });
     h.runtime.core.creatures.push(crate::authority::Creature {
+        constant_spawn: false,
         udder: None,
         navigation: None,
         model_state: None,
@@ -1962,6 +1967,7 @@ fn legacy_migration() -> Result<serde_json::Value, String> {
     let bytes = serde_json::to_vec(&old).unwrap();
     std::fs::write(&legacy, &bytes).map_err(|e| e.to_string())?;
     let config = Config {
+        natural_spawning: false,
         seed: 42,
         flat: true,
         survival: true,
@@ -3666,6 +3672,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             a.view.inventory.add_slot(0, 108, 2);
         }
         h.runtime.core.creatures.push(crate::authority::Creature {
+            constant_spawn: false,
             udder: None,
             navigation: None,
             model_state: None,
@@ -4043,6 +4050,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             a.view.inventory = Inventory::default();
         }
         h.runtime.core.creatures.push(crate::authority::Creature {
+            constant_spawn: false,
             udder: None,
             navigation: None,
             model_state: None,
@@ -6251,6 +6259,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let mut c = Core::open(
             Config {
+                natural_spawning: false,
                 seed: 42,
                 flat: true,
                 survival: true,
@@ -6455,6 +6464,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut c = Core::open(
                 Config {
+                    natural_spawning: false,
                     seed: 42,
                     flat: true,
                     survival: true,
@@ -6822,6 +6832,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                 let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
                 let mut c = Core::open(
                     Config {
+                        natural_spawning: false,
                         seed: 42,
                         flat: true,
                         survival: false, // Source fixed-factor movement world is Creative.
@@ -6962,6 +6973,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut c = Core::open(
                 Config {
+                    natural_spawning: false,
                     seed: 42,
                     flat: true,
                     survival: true,
@@ -7069,6 +7081,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut c = Core::open(
                 Config {
+                    natural_spawning: false,
                     seed: 42,
                     flat: true,
                     survival: false, // Original full-body ladder fixture uses Creative mode.
@@ -7238,6 +7251,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let mut c = Core::open(
             Config {
+                natural_spawning: false,
                 seed: 42,
                 flat: true,
                 survival: true,

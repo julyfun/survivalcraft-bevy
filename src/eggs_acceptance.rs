@@ -5,6 +5,7 @@ fn setup(survival: bool, tcp: bool, declare: impl FnOnce(&mut Core)) -> (Harness
     let dir = tempfile::tempdir().unwrap();
     let mut c = Core::open(
         Config {
+            natural_spawning: false,
             seed: 42,
             flat: true,
             survival,
@@ -418,6 +419,7 @@ fn eggs_runtime_population_cap_includes_both_online_players_and_only_notifies_ow
             c.creatures.clear();
             for i in 0..42 {
                 c.creatures.push(crate::authority::Creature {
+                    constant_spawn: false,
                     udder: None,
                     navigation: None,
                     model_state: None,

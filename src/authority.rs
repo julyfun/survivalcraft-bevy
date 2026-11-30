@@ -23,6 +23,8 @@ pub mod edit;
 
 #[derive(Clone)]
 pub struct Config {
+    /// Private fixtures can explicitly isolate the natural population subsystem.
+    pub natural_spawning: bool,
     pub seed: u32,
     pub flat: bool,
     pub survival: bool,
@@ -91,6 +93,8 @@ pub struct Actor {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Creature {
+    #[serde(default, skip_serializing_if = "crate::natural_population::is_false")]
+    pub constant_spawn: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub udder: Option<crate::milking::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,6 +175,8 @@ impl Actor {
 #[derive(Serialize, Deserialize)]
 struct Stored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    natural: Option<crate::natural_population::Saved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     electric_memory: Option<crate::electric_memory::Saved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     world_settings: Option<crate::world_browser::Settings>,
@@ -227,6 +233,7 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub natural: Option<crate::natural_population::State>,
     pub lighting: crate::lighting::State,
     pub(crate) electricity: crate::electric_server::Runtime,
     pub(crate) weapon_randoms: [crate::noise::Random; 3],
@@ -310,6 +317,7 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            natural: None,
             lighting: Default::default(),
             electricity: Default::default(),
             weapon_randoms: std::array::from_fn(|i| {
@@ -369,11 +377,22 @@ impl Core {
             {
                 return Err("Saved electric memory/version mismatch".into());
             }
+            let natural_data =
+                saved.natural.is_some() || saved.creatures.iter().any(|c| c.constant_spawn);
+            if (saved.version == 11) != natural_data
+                || (saved.version == 11 && saved.next_creature.is_none())
+            {
+                return Err("Saved natural population/version mismatch".into());
+            }
+            core.natural = saved
+                .natural
+                .map(crate::natural_population::State::load)
+                .transpose()?;
             let imported_memory = saved.electric_memory.is_none();
             if let Some(rows) = saved.electric_memory {
                 core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
             }
-            if !(2..=10).contains(&saved.version)
+            if !(2..=11).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -442,7 +461,7 @@ impl Core {
             }
             let dynamic = saved.next_creature.is_some()
                 || saved.blast.as_ref().is_some_and(|s| s.dynamic_entities());
-            if (saved.version == 10) != dynamic {
+            if (saved.version == 10 && !dynamic) || (saved.version < 10 && dynamic) {
                 return Err("Saved dynamic entity/version mismatch".into());
             }
             if let Some(next) = saved.next_creature
@@ -735,7 +754,6 @@ impl Core {
         } else {
             core.spawn = core.world.spawn().to_array();
             core.migrate_legacy()?;
-            core.create_creatures();
             if let Some(source) = &core.config.source {
                 for (cell, chest) in crate::chest::import_world(source)? {
                     let p = IVec3::from_array(cell);
@@ -1778,6 +1796,7 @@ impl Core {
                 .get_or_insert_with(|| Body::from_eye(Vec3::from_array(a.view.position)));
         }
         self.dispatch_animal_food_events();
+        self.update_natural_population();
         self.prepare_creature_bodies();
         self.update_creature_brains();
         // Original phase order: all locomotion (1), then all body integration (2).
@@ -2737,6 +2756,10 @@ impl Core {
             .collect();
         edits.sort_unstable();
         Stored {
+            natural: self
+                .natural
+                .as_ref()
+                .map(crate::natural_population::State::save),
             electric_memory: self.electricity.state.persistent.save(),
             world_settings: self.world_settings.clone(),
             world_rules: self.world_rules.clone(),
@@ -2745,7 +2768,9 @@ impl Core {
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: if self.next_creature.is_some()
+            version: if self.natural.is_some() || self.creatures.iter().any(|c| c.constant_spawn) {
+                11
+            } else if self.next_creature.is_some()
                 || self.blast.egg_random.is_some()
                 || self.blast.throw_random.is_some()
             {
@@ -2788,7 +2813,18 @@ impl Core {
             players: self.players.clone(),
             edits,
             creatures: self.creatures.clone(),
-            next_creature: self.next_creature,
+            next_creature: self.next_creature.or_else(|| {
+                (self.natural.is_some() || self.creatures.iter().any(|c| c.constant_spawn)).then(
+                    || {
+                        self.creatures
+                            .iter()
+                            .map(|c| c.view.id)
+                            .max()
+                            .unwrap_or(0)
+                            .saturating_add(1)
+                    },
+                )
+            }),
             local_owner: self.local_owner,
             body_space: self.body_space.clone(),
             fluids: self.fluids.clone(),
@@ -2893,51 +2929,6 @@ impl Core {
         Ok(())
     }
 
-    fn create_creatures(&mut self) {
-        if self.config.flat || self.config.source.is_some() {
-            return;
-        }
-        let origin = Vec3::from_array(self.spawn).xz();
-        for (i, (model, offset, phase)) in [
-            ("Cow", Vec2::new(12., -4.), 0.),
-            ("Cow", Vec2::new(18., 2.), 1.7),
-            ("Horse", Vec2::new(26., -7.), 3.1),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut home = origin + offset;
-            for _ in 0..32 {
-                if self.world.height(home.x as i32, home.y as i32) > 65 {
-                    break;
-                }
-                home.x += 1.;
-            }
-            let h = self.world.height(home.x as i32, home.y as i32);
-            if h <= 65 {
-                continue;
-            }
-            self.creatures.push(Creature {
-                udder: None,
-                navigation: None,
-                model_state: None,
-                loot: None,
-                life: None,
-                home: home.to_array(),
-                body: None,
-                view: CreatureView {
-                    pose: None,
-                    id: i as u64,
-                    model: model.into(),
-                    position: [home.x, (h + 1) as f32, home.y],
-                    yaw: phase,
-                    phase,
-                    speed: 0.,
-                    health: 1.,
-                },
-            });
-        }
-    }
     pub(crate) fn prepare_creature_bodies(&mut self) {
         self.creatures.sort_by_key(|a| a.view.id);
         // All bodies exist before Pilot queries. Locomotion changes velocities,

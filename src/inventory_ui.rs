@@ -1102,6 +1102,7 @@ mod tests {
         let path = dir.path().join("inventory.server.json");
         let mut core = Core::open(
             Config {
+                natural_spawning: false,
                 seed: 42,
                 flat: true,
                 survival: true,

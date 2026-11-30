@@ -400,8 +400,8 @@ impl Runtime {
                         continue;
                     }
                     if let Some(c) = self.core.lighting.chunks.get(&k.to_array())
-                        && self.core.lighting_ready(k.to_array())
                         && peer.known_lights.get(&k) != Some(&c.revision)
+                        && self.core.lighting_ready(k.to_array())
                     {
                         light_updates.push(((k - center).length_squared(), k, physical));
                     }

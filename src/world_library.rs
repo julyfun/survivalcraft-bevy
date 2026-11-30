@@ -91,7 +91,7 @@ impl Library {
                 let header: Header =
                     serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
                         .map_err(|e| e.to_string())?;
-                if !(2..=10).contains(&header.version) {
+                if !(2..=11).contains(&header.version) {
                     return Err("Unsupported save version".into());
                 }
                 if (header.version == 5 && header.world_settings.is_none())
@@ -165,6 +165,7 @@ impl Library {
         let lease = WorldLock::acquire(&save)?;
         let mut core = Core::open(
             Config {
+                natural_spawning: true,
                 seed: settings.generator_seed(elapsed_millis),
                 flat: false,
                 survival: settings.mode != 0,

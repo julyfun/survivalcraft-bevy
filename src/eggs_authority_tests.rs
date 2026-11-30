@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 fn open(path: std::path::PathBuf) -> Core {
     Core::open(
         Config {
+            natural_spawning: false,
             seed: 42,
             flat: true,
             survival: true,
@@ -15,7 +16,7 @@ fn open(path: std::path::PathBuf) -> Core {
     .unwrap()
 }
 #[test]
-fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save10_validation_and_spawn_reload() {
+fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save11_validation_and_spawn_reload() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("entities.json");
     let mut c = open(path.clone());
@@ -46,7 +47,8 @@ fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save10_validation_and_
     c.creatures.pop();
     c.save().unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 10);
+    assert_eq!(saved["version"], 11);
+    assert!(c.creatures.iter().any(|e| e.constant_spawn && crate::chase_server::template(&e.view.model) == "Werewolf"));
     assert_eq!(saved["next_creature"], next);
     assert!(
         saved["creatures"][0]["model_state"]
@@ -87,7 +89,7 @@ fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save10_validation_and_
     bad.as_object_mut().unwrap().remove("next_creature");
     std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
     assert!(Core::open(loaded.config.clone(), loaded.catalog.clone()).is_err());
-    std::fs::write("validation/eggs-authority-factory-schema.json",serde_json::to_vec_pretty(&json!({"full_domain_factories":50,"immediate_body_space_registration":true,"save_version":10,"counter_survives_entity_removal_and_reload":true,"duration_025_resets_to_2_on_reload":true,"invalid_counters_and_versions_rejected":true,"full_flying_swimming_humanoid_ai_claimed":false})).unwrap()).unwrap();
+    std::fs::write("validation/natural-authority-factory-schema.json",serde_json::to_vec_pretty(&json!({"full_domain_factories":50,"immediate_body_space_registration":true,"save_version":11,"counter_survives_entity_removal_and_reload":true,"duration_025_resets_to_2_on_reload":true,"invalid_counters_and_versions_rejected":true,"full_flying_swimming_humanoid_ai_claimed":false})).unwrap()).unwrap();
 }
 #[test]
 fn eggs_original_spawn_fade_025_duration_and_nonpositive_gate() {
@@ -122,4 +124,36 @@ fn eggs_authoritative_retired_projectile_receipts_reject_missing_and_duplicate_i
     value["retired"] = json!([1]);
     let retired = crate::blast::State::load(serde_json::from_value(value).unwrap()).unwrap();
     assert!(retired.projectiles.items.is_empty());
+}
+
+#[test]
+fn natural_legacy_population_reserves_identity_before_any_successful_spawn_or_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy-residents.json");
+    let mut c = open(path.clone());
+    c.spawn_creature("Cow_Brown", Vec3::new(0.5, 65., 0.5), 0., 2.)
+        .unwrap();
+    // Declared legacy input, before any Runtime: old resident formats had no allocator.
+    c.creatures[0].view.id = 900;
+    c.next_creature = None;
+    c.body_space = Default::default();
+    c.config.natural_spawning = true;
+    c.calendar.game_time = 1.;
+    c.elapsed = 1.;
+    c.update_natural_population();
+    assert_eq!(c.next_creature, Some(901));
+    // No cameras or ready terrain: no successful population creation can initialize it for us.
+    assert_eq!(c.creatures.len(), 1);
+    c.creatures.clear();
+    c.body_space = Default::default();
+    c.save().unwrap();
+    let mut loaded = Core::open(c.config.clone(), c.catalog.clone()).unwrap();
+    assert_eq!(loaded.next_creature, Some(901));
+    assert_eq!(
+        loaded
+            .spawn_creature("Cow_Brown", Vec3::new(0.5, 65., 0.5), 0., 2.)
+            .unwrap(),
+        901
+    );
+    std::fs::write("validation/natural-legacy-allocator.json",serde_json::to_vec_pretty(&json!({"legacy_highest_id":900,"next_after_no_successful_spawns_and_removal_and_actual_load":901,"counter_reserved_before_population_manager":true,"component_probe_not_live_runtime_injection":true})).unwrap()).unwrap();
 }

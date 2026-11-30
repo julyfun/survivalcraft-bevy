@@ -344,6 +344,7 @@ fn lighting_core_paused_bounded_jobs_sky_epochs_climate_eviction_and_reload() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = Core::open(
         Config {
+            natural_spawning: false,
             seed: 42,
             flat: true,
             survival: true,

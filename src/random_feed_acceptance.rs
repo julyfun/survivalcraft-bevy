@@ -5,6 +5,7 @@ fn setup(survival: bool, tcp: bool, declare: impl FnOnce(&mut Core)) -> (Harness
     let dir = tempfile::tempdir().unwrap();
     let mut c = Core::open(
         Config {
+            natural_spawning: false,
             seed: 42,
             flat: true,
             survival,
@@ -100,6 +101,15 @@ fn feed(h: &Harness) -> &crate::random_feed::State {
 }
 fn drive(h: &mut Harness, who: usize, label: &str, condition: impl Fn(&Harness) -> bool) {
     for _ in 0..3000 {
+        // Idle clients still send ordinary input heartbeats; heavy parallel tests
+        // must not turn an observer into a silent, timed-out TCP connection.
+        for index in 0..h.peers.len() {
+            if index != who {
+                h.peers[index]
+                    .send(Intent::Input(Input::default()))
+                    .unwrap();
+            }
+        }
         inventory_command(h, who, active(), true).unwrap();
         if condition(h) {
             return;

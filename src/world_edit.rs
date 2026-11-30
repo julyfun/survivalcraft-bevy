@@ -42,6 +42,7 @@ fn parse(bytes: &str) -> Result<Stored, String> {
 fn validate(path: &Path, saved: Stored, catalog: &Catalog) -> Result<Core, String> {
     Core::restore(
         Config {
+            natural_spawning: true,
             seed: saved.seed,
             flat: saved.flat,
             survival: saved.survival,
@@ -70,7 +71,7 @@ pub fn recover(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<(), 
         return Err("World changed outside its pending edit transaction".into());
     }
     let after = parse(&transaction.after)?;
-    if !(2..=10).contains(&after.version) {
+    if !(2..=11).contains(&after.version) {
         return Err("Unsupported edited save version".into());
     }
     // Imported terrain snapshot-directory replacement needs a separate storage

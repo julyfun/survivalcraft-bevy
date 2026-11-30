@@ -9,6 +9,7 @@ fn reference() -> Value {
 fn open(path: PathBuf, survival: bool) -> Core {
     Core::open(
         Config {
+            natural_spawning: false,
             seed: 42,
             flat: true,
             survival,
@@ -22,6 +23,7 @@ fn open(path: PathBuf, survival: bool) -> Core {
 }
 fn creature(id: u64, model: &str, position: [f32; 3], size: [f32; 3], health: f32) -> Creature {
     Creature {
+        constant_spawn: false,
         udder: None,
         navigation: None,
         model_state: None,

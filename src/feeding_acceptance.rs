@@ -43,6 +43,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut c = Core::open(
                 Config {
+                    natural_spawning: false,
                     seed: 42,
                     flat: true,
                     survival: kind != Kind::Creative,

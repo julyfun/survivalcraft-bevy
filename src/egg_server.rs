@@ -37,6 +37,10 @@ impl Core {
         let mut model = crate::quadruped::State::new(seed ^ 0x51475044, self.elapsed);
         model.spawn_duration = duration;
         self.creatures.push(Creature {
+            constant_spawn: crate::natural_spawn::data()
+                .defaults
+                .get(template)
+                .is_some_and(|p| p.constant),
             udder: None,
             navigation: Some(navigation),
             model_state: Some(model.clone()),

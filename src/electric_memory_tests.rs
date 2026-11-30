@@ -6,6 +6,7 @@ use crate::{
 use std::{fs, path::Path};
 fn config(path: &Path) -> Config {
     Config {
+        natural_spawning: false,
         seed: 42,
         flat: true,
         survival: true,

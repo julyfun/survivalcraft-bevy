@@ -29,6 +29,7 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
         (903, [34.5, 65., 1.5]),
     ] {
         core.creatures.push(Creature {
+            constant_spawn: false,
             udder: None,
             navigation: None,
             model_state: None,

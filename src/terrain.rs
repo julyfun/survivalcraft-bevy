@@ -207,6 +207,14 @@ impl Terrain {
                     .unwrap_or(0)
             })
     }
+    /// The same coast boundary used by this terrain generator, independent of rendering.
+    pub fn shore_distance(&self, x: i32, z: i32) -> f32 {
+        if self.flat {
+            (x as f32 + 199.).min(z as f32 + 199.)
+        } else {
+            Geography::shore(x as f32, z as f32)
+        }
+    }
     pub fn height(&self, x: i32, z: i32) -> i32 {
         if self.flat {
             return if x >= -199 && z >= -199 { 64 } else { 1 };
