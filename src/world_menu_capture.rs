@@ -99,6 +99,31 @@ fn steps() -> Vec<Step> {
         Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("two-worlds"),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Properties),
+        Step::Page(Page::Properties),
+        Step::Shot("beta-properties"),
+        Step::Click(Action::Delete),
+        Step::Shot("delete-question"),
+        Step::Click(Action::CancelDelete),
+        Step::Shot("delete-cancelled"),
+        Step::Click(Action::Delete),
+        Step::Escape,
+        Step::Shot("delete-escaped"),
+        Step::Click(Action::Delete),
+        Step::Click(Action::ConfirmDelete),
+        Step::Page(Page::Worlds),
+        Step::Shot("deleted-beta"),
+        Step::Click(Action::Select(0)),
+        Step::Click(Action::Play),
+        Step::Playing("Menu Alpha", 1552, 1),
+        Step::Shot("surviving-alpha"),
+        Step::Escape,
+        Step::Menu(true),
+        Step::Page(Page::Home),
+        Step::Menu(false),
+        Step::Page(Page::Worlds),
+        Step::Shot("survivor-saved"),
         Step::Done,
     ]
 }
@@ -263,13 +288,13 @@ pub fn drive(
     targets: Targets,
     mut events: MessageWriter<WindowEvent>,
     mut keyboard: MessageWriter<KeyboardInput>,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
     mut wheel: MessageWriter<bevy::input::mouse::MouseWheel>,
     window: Single<(Entity, &Window, &CursorOptions), With<PrimaryWindow>>,
     scene: TerrainView,
     time: Res<Time>,
     locale: Res<crate::i18n::I18n>,
     mut exit: MessageWriter<AppExit>,
+    seeds: Query<(&Text, Has<bevy::text::EditableText>), With<crate::world_menu::ReadOnlySeed>>,
 ) {
     let landscape = &scene.landscape;
     let world = &scene.world;
@@ -353,6 +378,42 @@ pub fn drive(
     let mut done = false;
     match step {
         Step::Shot(name) => {
+            if game.page == Page::Properties {
+                let (text, editable) = seeds.single().unwrap();
+                assert!(!editable);
+                assert_eq!(text.0, if state.properties { "42" } else { "0" });
+            }
+            if matches!(
+                name,
+                "delete-question" | "delete-cancelled" | "delete-escaped"
+            ) {
+                assert_eq!(
+                    browser.delete_confirmation.is_some(),
+                    name == "delete-question"
+                );
+                assert!(
+                    browser
+                        .library
+                        .root
+                        .join("Worlds/World1/world.server.json")
+                        .is_file()
+                );
+                assert_eq!(browser.entries.len(), 2);
+            }
+            if matches!(name, "deleted-beta" | "survivor-saved") {
+                assert_eq!(browser.entries.len(), 1);
+                assert_eq!(browser.entries[0].name, "Menu Alpha");
+                assert!(!browser.library.root.join("Worlds/World1").exists());
+                assert!(
+                    browser
+                        .library
+                        .root
+                        .join("Worlds/World/world.server.json")
+                        .is_file()
+                );
+                assert!(!client.connected);
+                assert!(browser.error.is_empty(), "{}", browser.error);
+            }
             if state.properties {
                 if name == "discard-question" {
                     assert!(browser.discard_open);
@@ -582,10 +643,10 @@ pub fn drive(
         }
         Step::Escape => {
             if state.phase == 8 {
-                keys.press(KeyCode::Escape);
+                key(&mut keyboard, KeyCode::Escape, Key::Escape, None, true);
             }
             if state.phase == 10 {
-                keys.release(KeyCode::Escape);
+                key(&mut keyboard, KeyCode::Escape, Key::Escape, None, false);
             }
             done = state.phase >= 20;
         }
@@ -635,7 +696,8 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMu
     if matches!(
         shot.0.as_str(),
         "alpha" | "reloaded" | "beta" | "normal-before" | "creative" | "normal-restored"
-    ) {
+    ) || shot.0 == "surviving-alpha"
+    {
         let rgb = image.to_rgb8();
         let ground = rgb
             .enumerate_pixels()

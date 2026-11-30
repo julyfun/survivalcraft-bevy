@@ -31,10 +31,11 @@ pub enum Request {
     QuitToHome,
     Properties(PathBuf),
     Apply(Box<crate::world_library::Draft>, crate::world_rules::Rules),
+    Delete(Entry),
 }
 enum Job {
     World(Box<(Client, Welcome)>),
-    Listed(Result<Vec<Entry>, String>),
+    Listed(Result<(Vec<Entry>, String), String>),
     Properties(crate::world_library::Draft),
     Closed,
     ClosedToHome,
@@ -70,6 +71,7 @@ pub struct Browser {
     pub mode_open: bool,
     pub properties: Option<crate::world_library::Draft>,
     pub discard_open: bool,
+    pub delete_confirmation: Option<Entry>,
     worker: Option<Worker>,
     entering: Option<Instant>,
     destination: Option<Destination>,
@@ -91,6 +93,7 @@ impl Browser {
             mode_open: false,
             properties: None,
             discard_open: false,
+            delete_confirmation: None,
             worker: None,
             entering: None,
             destination: None,
@@ -152,6 +155,9 @@ pub enum Action {
     Apply,
     Discard,
     KeepEditing,
+    Delete,
+    ConfirmDelete,
+    CancelDelete,
 }
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -162,6 +168,8 @@ pub enum Field {
 pub struct ErrorLabel;
 #[derive(Component)]
 pub struct SeedHint;
+#[derive(Component)]
+pub struct ReadOnlySeed;
 #[derive(Component)]
 pub struct CreateButton;
 
@@ -186,8 +194,12 @@ pub fn lifecycle(world: &mut World) {
     };
     if let Some(result) = result {
         match result {
-            Ok(Job::Listed(Ok(entries))) => {
-                world.resource_mut::<Browser>().install_entries(entries)
+            Ok(Job::Listed(Ok((entries, warning)))) => {
+                let mut browser = world.resource_mut::<Browser>();
+                browser.install_entries(entries);
+                if !warning.is_empty() {
+                    browser.error = warning;
+                }
             }
             Ok(Job::Listed(Err(error))) => {
                 let mut browser = world.resource_mut::<Browser>();
@@ -208,6 +220,7 @@ pub fn lifecycle(world: &mut World) {
                 let mut browser = world.resource_mut::<Browser>();
                 browser.form = Settings {
                     name: rules.name.as_str().into(),
+                    seed: draft.seed.as_str().into(),
                     mode: rules.mode as u8,
                     original_version: rules.original_serialization_version.clone(),
                     respawn: rules.adventure_respawn,
@@ -218,6 +231,7 @@ pub fn lifecycle(world: &mut World) {
                 browser.properties = Some(draft);
                 browser.mode_open = false;
                 browser.discard_open = false;
+                browser.delete_confirmation = None;
                 browser.dirty = true;
                 world.resource_mut::<Session>().page = Page::Properties;
             }
@@ -226,6 +240,8 @@ pub fn lifecycle(world: &mut World) {
                 let mut browser = world.resource_mut::<Browser>();
                 browser.request = Some(Request::Refresh);
                 browser.dirty = true;
+                browser.properties = None;
+                browser.delete_confirmation = None;
             }
             Ok(Job::ClosedToHome) => {
                 world.resource_mut::<Session>().page = Page::Home;
@@ -318,7 +334,16 @@ pub fn lifecycle(world: &mut World) {
                     });
                 }
                 let (core, lease) = match request {
-                    Request::Refresh => return Ok(Job::Listed(library.list())),
+                    Request::Refresh => {
+                        let warnings = crate::world_delete::recover(&library.root).join("\n");
+                        return Ok(Job::Listed(
+                            library.list().map(|entries| (entries, warnings)),
+                        ));
+                    }
+                    Request::Delete(entry) => {
+                        library.delete(&entry)?;
+                        return Ok(Job::Closed);
+                    }
                     Request::Properties(path) => {
                         return library.properties(&path, &catalog).map(Job::Properties);
                     }
@@ -655,6 +680,13 @@ pub fn draw(
                         button(p, "ui-world-play", 310., Action::Play, true);
                         button(p, "ui-world-new", 310., Action::New, false);
                         button(p, "ui-world-properties", 70., Action::Properties, false);
+                        if browser
+                            .selected
+                            .and_then(|i| browser.entries.get(i))
+                            .is_some_and(|e| e.error.is_some())
+                        {
+                            button(p, "ui-world-delete", 100., Action::Delete, false);
+                        }
                     });
                 } else if matches!(game.page, Page::NewWorld | Page::Properties) {
                     p.spawn(Node {
@@ -678,6 +710,30 @@ pub fn draw(
                                 Field::Seed,
                                 &String::from_utf16_lossy(&browser.form.seed.0),
                             );
+                        } else {
+                            p.spawn(Node {
+                                column_gap: Val::Px(20.),
+                                align_items: AlignItems::Center,
+                                ..default()
+                            })
+                            .with_children(|p| {
+                                p.spawn((
+                                    localized("ui-world-seed", 24.),
+                                    Node {
+                                        width: Val::Px(280.),
+                                        ..default()
+                                    },
+                                ));
+                                p.spawn((
+                                    ReadOnlySeed,
+                                    text(&String::from_utf16_lossy(&browser.form.seed.0), 24.),
+                                    Node {
+                                        width: Val::Px(400.),
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb_u8(160, 160, 160)),
+                                ));
+                            });
                         }
                         p.spawn(Node {
                             column_gap: Val::Px(20.),
@@ -717,7 +773,14 @@ pub fn draw(
                     if game.page == Page::NewWorld {
                         button(p, "ui-world-create", 310., Action::Create, true);
                     } else {
-                        button(p, "ui-world-apply", 310., Action::Apply, true);
+                        p.spawn(Node {
+                            column_gap: Val::Px(20.),
+                            ..default()
+                        })
+                        .with_children(|p| {
+                            button(p, "ui-world-apply", 310., Action::Apply, true);
+                            button(p, "ui-world-delete", 210., Action::Delete, false);
+                        });
                     }
                 }
             });
@@ -777,7 +840,7 @@ pub fn draw(
                     });
                 });
             }
-            if browser.discard_open {
+            if browser.discard_open || browser.delete_confirmation.is_some() {
                 p.spawn((
                     Node {
                         position_type: PositionType::Absolute,
@@ -801,16 +864,37 @@ pub fn draw(
                         BackgroundColor(Color::srgb_u8(24, 25, 24)),
                     ))
                     .with_children(|p| {
-                        p.spawn(localized("ui-world-discard-title", 30.));
-                        p.spawn(localized("ui-world-discard-message", 24.));
+                        if let Some(entry) = &browser.delete_confirmation {
+                            let mut args = fluent_bundle::FluentArgs::new();
+                            args.set("name", entry.name.clone());
+                            p.spawn(localized("ui-world-delete-title", 30.));
+                            p.spawn(text(
+                                &locale.format("ui-world-delete-message", Some(&args)),
+                                24.,
+                            ));
+                        } else {
+                            p.spawn(localized("ui-world-discard-title", 30.));
+                            p.spawn(localized("ui-world-discard-message", 24.));
+                        }
                         p.spawn(Node {
                             column_gap: Val::Px(20.),
                             justify_content: JustifyContent::Center,
                             ..default()
                         })
                         .with_children(|p| {
-                            button(p, "ui-world-discard", 240., Action::Discard, false);
-                            button(p, "ui-world-keep", 240., Action::KeepEditing, true);
+                            if browser.delete_confirmation.is_some() {
+                                button(
+                                    p,
+                                    "ui-world-delete-yes",
+                                    240.,
+                                    Action::ConfirmDelete,
+                                    false,
+                                );
+                                button(p, "ui-world-delete-no", 240., Action::CancelDelete, true);
+                            } else {
+                                button(p, "ui-world-discard", 240., Action::Discard, false);
+                                button(p, "ui-world-keep", 240., Action::KeepEditing, true);
+                            }
                         });
                     });
                 });
@@ -844,6 +928,11 @@ fn activate(
     }
     if (browser.mode_open && !matches!(action, Action::Choose(_) | Action::Back))
         || (browser.discard_open && !matches!(action, Action::Discard | Action::KeepEditing))
+        || (browser.delete_confirmation.is_some()
+            && !matches!(
+                action,
+                Action::ConfirmDelete | Action::CancelDelete | Action::Back
+            ))
     {
         return;
     }
@@ -881,6 +970,19 @@ fn activate(
             game.page = Page::Worlds;
         }
         Action::KeepEditing => browser.discard_open = false,
+        Action::Delete => {
+            browser.delete_confirmation = browser
+                .selected
+                .and_then(|i| browser.entries.get(i))
+                .cloned();
+        }
+        Action::CancelDelete => browser.delete_confirmation = None,
+        Action::ConfirmDelete => {
+            if let Some(entry) = browser.delete_confirmation.take() {
+                browser.error.clear();
+                browser.request = Some(Request::Delete(entry));
+            }
+        }
         Action::Select(index) => browser.selected = Some(index),
         Action::Play => {
             if let Some(entry) = browser
@@ -923,7 +1025,9 @@ fn changed(browser: &Browser) -> bool {
         .is_some_and(|draft| browser.form.rules().is_ok_and(|rules| rules != draft.rules))
 }
 fn back(browser: &mut Browser, game: &mut Session) {
-    if browser.mode_open {
+    if browser.delete_confirmation.take().is_some() {
+        // Cancel only the confirmation; preserve edits on the properties page.
+    } else if browser.mode_open {
         browser.mode_open = false;
     } else if browser.discard_open {
         browser.discard_open = false;
@@ -1077,6 +1181,67 @@ pub fn refresh(
 #[cfg(test)]
 mod loading_tests {
     use super::*;
+    #[test]
+    fn frontend_delete_confirmation_cancels_and_preserves_the_exact_selected_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.server.json");
+        std::fs::write(&path, b"damaged save").unwrap();
+        let mut browser = Browser::new(dir.path().into(), None);
+        browser.entries = browser.library.list().unwrap();
+        browser.selected = Some(0);
+        let mut app = App::new();
+        app.insert_resource(browser)
+            .insert_resource(Session::from_welcome(&Welcome::menu()));
+        let mut activate_button = |action| {
+            let entity = app
+                .world_mut()
+                .spawn((Button, action))
+                .observe(activate)
+                .id();
+            app.world_mut().trigger(Activate { entity });
+        };
+        activate_button(Action::Delete);
+        assert!(
+            app.world()
+                .resource::<Browser>()
+                .delete_confirmation
+                .is_some()
+        );
+        // Ordinary underlying controls cannot activate through a confirmation.
+        let entity = app
+            .world_mut()
+            .spawn((Button, Action::Play))
+            .observe(activate)
+            .id();
+        app.world_mut().trigger(Activate { entity });
+        assert!(app.world().resource::<Browser>().request.is_none());
+        for action in [Action::CancelDelete, Action::Delete, Action::ConfirmDelete] {
+            let entity = app
+                .world_mut()
+                .spawn((Button, action))
+                .observe(activate)
+                .id();
+            app.world_mut().trigger(Activate { entity });
+            assert!(path.is_file()); // The presentation never deletes files.
+            if action == Action::CancelDelete {
+                assert!(
+                    app.world()
+                        .resource::<Browser>()
+                        .delete_confirmation
+                        .is_none()
+                );
+                assert!(app.world().resource::<Browser>().request.is_none());
+            }
+        }
+        let browser = app.world().resource::<Browser>();
+        assert!(browser.delete_confirmation.is_none());
+        let Some(Request::Delete(selected)) = &browser.request else {
+            panic!("no confirmed deletion request")
+        };
+        assert_eq!(selected.path, path);
+        assert_eq!(selected.bytes, 12);
+        assert!(selected.error.is_some()); // Corrupt saves can still be managed.
+    }
     #[test]
     fn frontend_scanning_is_background_read_only_and_errors_do_not_retry_forever() {
         for invalid in [false, true] {

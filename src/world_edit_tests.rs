@@ -90,6 +90,7 @@ fn world_edit_preserves_both_families_and_all_unrelated_persistent_state() {
         root: dir.path().into(),
     };
     let path = create(&library, 2);
+    assert_eq!(library.properties(&path, &catalog()).unwrap().seed, "42");
     let before = json(&path);
     change(&library, &path, Mode::Survival, "Renamed");
     let renamed = json(&path);

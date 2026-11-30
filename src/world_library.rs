@@ -202,10 +202,18 @@ impl Library {
         let lease = WorldLock::acquire(&expected)?;
         crate::authority::edit::apply(draft, rules, &lease, catalog)
     }
+    pub fn delete(&self, entry: &Entry) -> Result<(), String> {
+        self.resolve(&entry.path)?;
+        crate::world_delete::delete(&self.root, entry)
+    }
     fn resolve(&self, path: &Path) -> Result<PathBuf, String> {
         // Only paths actually listed by this library are eligible. Never fall back
         // to creating a replacement world if a selected save disappears.
         let expected = path.canonicalize().map_err(|e| e.to_string())?;
+        let root = self.root.canonicalize().map_err(|e| e.to_string())?;
+        if !expected.starts_with(root) {
+            return Err("World is outside this library".into());
+        }
         let listed = self
             .list()?
             .into_iter()

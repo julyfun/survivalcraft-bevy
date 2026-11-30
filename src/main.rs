@@ -334,6 +334,7 @@ mod wire_through;
 mod world_browser;
 #[cfg(test)]
 mod world_browser_parity;
+mod world_delete;
 mod world_drop;
 mod world_drop_capture;
 mod world_drop_parity;

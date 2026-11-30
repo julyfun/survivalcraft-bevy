@@ -16,6 +16,7 @@ pub struct Draft {
     path: PathBuf,
     before: String,
     pub rules: Rules,
+    pub seed: String,
 }
 impl Draft {
     pub(crate) fn path(&self) -> &Path {
@@ -106,6 +107,10 @@ pub fn read(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<Draft, 
         path: path.into(),
         before,
         rules: core.rules(),
+        seed: core.world_settings.as_ref().map_or_else(
+            || core.config.seed.to_string(),
+            |settings| String::from_utf16_lossy(&settings.seed.0),
+        ),
     })
 }
 pub fn apply(

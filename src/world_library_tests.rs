@@ -64,6 +64,7 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
     assert_eq!(core.config.seed, 1552);
     assert!(WorldLock::acquire(&path).is_err());
     assert!(library.load(&path, catalog()).is_err());
+    assert!(library.delete(&library.list().unwrap()[0]).is_err());
     let (mut client, welcome) = Client::local_locked(core, None, lease).unwrap();
     let owner = client.id;
     assert_eq!(welcome.rules.name, "Alpha");
@@ -71,6 +72,7 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
     // Still the same lease after handing the loaded Core into the actual ServerApp.
     assert!(WorldLock::acquire(&path).is_err());
     // A queued ordinary command must be acknowledged and saved before Goodbye.
+    assert!(library.delete(&library.list().unwrap()[0]).is_err());
     let fish = welcome.you.inventory.slots[1];
     assert_eq!((fish.value, fish.count), (162, 1));
     client.queue(Intent::Input(crate::protocol::Input {

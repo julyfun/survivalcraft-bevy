@@ -151,3 +151,8 @@ ui-world-scanning = 正在扫描存档……
 ui-world-summary = { $count } 个世界 · { $size }
 
 ui-world-none = 没有存档
+ui-world-delete = 删除
+ui-world-delete-title = 删除世界
+ui-world-delete-message = 确定要删除“{ $name }”吗？这个世界将被永久删除。
+ui-world-delete-yes = 是
+ui-world-delete-no = 否

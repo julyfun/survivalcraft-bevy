@@ -162,3 +162,8 @@ ui-world-summary =
     } · { $size }
 
 ui-world-none = No worlds
+ui-world-delete = Delete
+ui-world-delete-title = Delete World
+ui-world-delete-message = Delete "{ $name }"? This world will be irrecoverably deleted.
+ui-world-delete-yes = Yes
+ui-world-delete-no = No
