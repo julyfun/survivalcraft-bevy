@@ -167,10 +167,14 @@ impl State {
             initialized: false,
         }
     }
-    pub fn initialize(&mut self, pilot: &mut Pilot, position: Vec3) {
+    pub fn initialize_components(&mut self, pilot: &mut Pilot, position: Vec3, present: [bool; 2]) {
         if !self.initialized {
-            self.walk.importance = self.walk_random.unit();
-            self.look.importance = self.look_random.unit();
+            if present[0] {
+                self.walk.importance = self.walk_random.unit();
+            }
+            if present[1] {
+                self.look.importance = self.look_random.unit();
+            }
             self.path.stop(pilot, position);
             self.initialized = true;
         }
@@ -223,60 +227,76 @@ impl State {
         c: &Context,
         other: f32,
     ) -> u8 {
-        self.initialize(pilot, c.position);
+        self.update_components(world, pilot, c, other, [true, true])
+    }
+    pub fn update_components(
+        &mut self,
+        world: &Terrain,
+        pilot: &mut Pilot,
+        c: &Context,
+        other: f32,
+        present: [bool; 2],
+    ) -> u8 {
+        self.initialize_components(pilot, c.position, present);
         let alive = c.health > 0. && !c.embedded;
-        self.walk.active = alive
+        self.walk.active = present[0]
+            && alive
             && self.walk.importance > 0.
             && self.walk.importance >= self.look.importance
             && self.walk.importance >= other;
-        self.look.active = alive
+        self.look.active = present[1]
+            && alive
             && self.look.importance > 0.
             && !self.walk.active
             && self.look.importance >= other;
         let mut idle = 0;
-        if !self.walk.running {
-            if self.walk_random.unit() < 0.05 * c.dt {
-                self.walk.importance = float(&mut self.walk_random, 1., 2.);
-            }
-            if self.walk.active {
-                self.enter_walk(world, c);
-            }
-        } else {
-            if self.path.stuck || !self.walk.active {
-                Self::inactive(&mut self.walk, &mut self.walk_random);
-            }
-            if self.path.target.point.is_none() {
-                if self.walk_random.unit() < 0.5 {
-                    Self::inactive(&mut self.walk, &mut self.walk_random);
-                } else {
-                    // Transition through null forces Walk.Enter even if Walk was current.
-                    self.walk.running = false;
+        if present[0] {
+            if !self.walk.running {
+                if self.walk_random.unit() < 0.05 * c.dt {
+                    self.walk.importance = float(&mut self.walk_random, 1., 2.);
+                }
+                if self.walk.active {
                     self.enter_walk(world, c);
                 }
+            } else {
+                if self.path.stuck || !self.walk.active {
+                    Self::inactive(&mut self.walk, &mut self.walk_random);
+                }
+                if self.path.target.point.is_none() {
+                    if self.walk_random.unit() < 0.5 {
+                        Self::inactive(&mut self.walk, &mut self.walk_random);
+                    } else {
+                        // Transition through null forces Walk.Enter even if Walk was current.
+                        self.walk.running = false;
+                        self.enter_walk(world, c);
+                    }
+                }
+                if self.walk_random.unit() < 0.1 * c.dt {
+                    idle += 1;
+                }
+                self.look_random_order = true;
             }
-            if self.walk_random.unit() < 0.1 * c.dt {
-                idle += 1;
-            }
-            self.look_random_order = true;
         }
-        if !self.look.running {
-            if c.standing && self.look_random.unit() < 0.05 * c.dt {
-                self.look.importance = float(&mut self.look_random, 1., 5.);
+        if present[1] {
+            if !self.look.running {
+                if c.standing && self.look_random.unit() < 0.05 * c.dt {
+                    self.look.importance = float(&mut self.look_random, 1., 5.);
+                }
+                if self.look.active {
+                    self.look.running = true;
+                    self.look.remaining = float(&mut self.look_random, 8., 15.);
+                }
+            } else {
+                if !self.look.active {
+                    Self::inactive(&mut self.look, &mut self.look_random);
+                } else if self.look.remaining <= 0. {
+                    self.look.importance = 0.;
+                } else if self.look_random.unit() < 0.1 * c.dt {
+                    idle += 1;
+                }
+                self.look_random_order = true;
+                self.look.remaining -= c.dt;
             }
-            if self.look.active {
-                self.look.running = true;
-                self.look.remaining = float(&mut self.look_random, 8., 15.);
-            }
-        } else {
-            if !self.look.active {
-                Self::inactive(&mut self.look, &mut self.look_random);
-            } else if self.look.remaining <= 0. {
-                self.look.importance = 0.;
-            } else if self.look_random.unit() < 0.1 * c.dt {
-                idle += 1;
-            }
-            self.look_random_order = true;
-            self.look.remaining -= c.dt;
         }
         idle
     }

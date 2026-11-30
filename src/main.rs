@@ -72,6 +72,7 @@ mod creature_navigation;
 mod creature_path;
 mod creature_path_parity;
 mod creature_reactions;
+mod creature_roaming;
 mod death_inventory_course;
 #[cfg(test)]
 mod death_inventory_parity;
@@ -246,6 +247,8 @@ mod ranged_course;
 mod raycast;
 mod regions;
 mod render;
+mod roaming_course;
+mod roaming_server;
 mod save;
 mod screen_overlays;
 mod screen_overlays_ui;
@@ -535,6 +538,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut electricity_course = false;
     let mut logic_course = false;
     let mut eggs_course = false;
+    let mut roaming_course = false;
     let mut capture_eggs = false;
     let mut random_feed_course = false;
     let mut capture_random_feed = false;
@@ -1655,6 +1659,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--roaming-course" => {
+                roaming_course = true;
+                electricity_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--eggs-course" | "--capture-eggs" => {
                 eggs_course = true;
                 electricity_course = true;
@@ -1992,6 +2002,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "--help" | "-h" => {
+                println!(
+                    "  --roaming-course  Fresh private flying seagull and swimming shark scene (requires fresh --save-dir)"
+                );
                 println!(
                     "  --weapon-editor-course  Fresh private unstrung crossbow scene\n  --capture-weapon-editor-ui [--capture-weapon-editor-dpi 1..2]  G panels, pulling and loading replay"
                 );
@@ -2533,7 +2546,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if movement_course {
             if electricity_course {
                 if !core.config.save.exists() {
-                    if eggs_course {
+                    if roaming_course {
+                        roaming_course::prepare(&mut core)?;
+                    } else if eggs_course {
                         eggs_course::prepare(&mut core)?;
                     } else if random_feed_course {
                         random_feed_course::prepare(&mut core)?;

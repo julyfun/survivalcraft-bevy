@@ -43,6 +43,41 @@ impl Rotation {
             Vec3::new(2. * (xz + wy), 2. * (yz - wx), 1. - 2. * (xx + yy)),
         ]
     }
+    fn multiplied(self, other: Self) -> Self {
+        let [x, y, z, w] = self.0;
+        let [a, b, c, d] = other.0;
+        let cross_x = y * c - z * b;
+        let cross_y = z * a - x * c;
+        let cross_z = x * b - y * a;
+        let dot = x * a + y * b + z * c;
+        let mut result = [
+            x * d + a * w + cross_x,
+            y * d + b * w + cross_y,
+            z * d + c * w + cross_z,
+            w * d - dot,
+        ];
+        let inverse = 1.
+            / navigation::sqrt(
+                result[0] * result[0]
+                    + result[1] * result[1]
+                    + result[2] * result[2]
+                    + result[3] * result[3],
+            );
+        for v in &mut result {
+            *v *= inverse;
+        }
+        Self(result)
+    }
+    pub fn water(self, angles: [f32; 2], enabled: [bool; 2]) -> Self {
+        let mut result = self;
+        if enabled[0] {
+            result = result.multiplied(Self::axis(Vec3::Y, angles[0]));
+        }
+        if enabled[1] {
+            result = result.multiplied(Self::axis(Vec3::X, angles[1]));
+        }
+        result
+    }
     pub fn right(&self) -> Vec3 {
         self.axes()[0]
     }

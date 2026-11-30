@@ -35,6 +35,9 @@ mod random_feed_scenarios;
 #[path = "ranged_acceptance.rs"]
 mod ranged_scenarios;
 #[cfg(test)]
+#[path = "roaming_acceptance.rs"]
+mod roaming_scenarios;
+#[cfg(test)]
 #[path = "vital_stats_acceptance.rs"]
 mod vital_stats_scenarios;
 use crate::{

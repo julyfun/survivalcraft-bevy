@@ -74,6 +74,24 @@ pub fn segment_matching(
     end: Vec3,
     accepts: impl Fn(u32) -> bool,
 ) -> Option<RayHit> {
+    segment_filtered(world, start, end, true, accepts)
+}
+/// Original skipAirBlocks=false query, used by fish to detect the water/air boundary.
+pub fn segment_matching_with_air(
+    world: &Terrain,
+    start: Vec3,
+    end: Vec3,
+    accepts: impl Fn(u32) -> bool,
+) -> Option<RayHit> {
+    segment_filtered(world, start, end, false, accepts)
+}
+fn segment_filtered(
+    world: &Terrain,
+    start: Vec3,
+    end: Vec3,
+    skip_air: bool,
+    accepts: impl Fn(u32) -> bool,
+) -> Option<RayHit> {
     let length = (end - start).length();
     let delta = if length > 1000. {
         (end - start) / length * 1000.
@@ -104,7 +122,7 @@ pub fn segment_matching(
     }
     for _ in 0..6144 {
         let value = world.value(cell);
-        if value & 1023 != 0 && accepts(value) {
+        if (value & 1023 != 0 || !skip_air) && accepts(value) {
             let p = start - cell.as_vec3();
             let mut best = None;
             for (box_index, b) in crate::shapes::boxes(value).iter().enumerate() {

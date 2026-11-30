@@ -63,6 +63,7 @@ pub struct Control {
     pub toggle_crouch: bool,
     pub walk_order: bool,
     pub fluid_phase: f64,
+    pub water_rotation: [f32; 2],
     pub game_time: f64,
 }
 impl Default for Control {
@@ -78,12 +79,15 @@ impl Default for Control {
             toggle_crouch: false,
             walk_order: true,
             fluid_phase: 0.,
+            water_rotation: [0.; 2],
             game_time: 0.,
         }
     }
 }
 #[derive(Default)]
 pub struct Outcome {
+    pub water_angles: [f32; 2],
+    pub water_rotation: bool,
     pub landing_speed: f32,
     pub crushed_sound: bool,
     pub contacts: Vec<BodyId>,
@@ -390,6 +394,8 @@ impl Body {
         velocity.x *= horizontal;
         velocity.y *= vertical;
         velocity.z *= horizontal;
+        let mut water_angles = [0.; 2];
+        let mut water_rotation = false;
         if self.motion.water_drag
             && self.immersion_factor > 0.
             && let Some(fluid) = self.immersion_fluid
@@ -403,23 +409,39 @@ impl Body {
             } else {
                 1.
             };
-            let flow = fluids
-                .flow(
-                    world,
-                    Vec3::from_array(self.position).floor().as_ivec3(),
-                    game_time,
-                )
-                .unwrap_or_default();
+            let flow_query = fluids.flow(
+                world,
+                Vec3::from_array(self.position).floor().as_ivec3(),
+                game_time,
+            );
+            let flow = flow_query.unwrap_or_default();
             let f = (self.profile.water_drag[0] * mult * self.immersion_factor * dt).clamp(0., 1.);
             let fy = (self.profile.water_drag[1] * mult * dt).clamp(0., 1.);
             velocity.x += f * (flow.x - velocity.x);
             velocity.y += fy * (0. - velocity.y);
             velocity.z += f * (flow.y - velocity.z);
+            if self.standing.is_none() && flow_query.is_some() {
+                water_rotation = true;
+                if input.water_rotation[0] > 0. {
+                    let amount = (1.
+                        - crate::navigation::sqrt(crate::navigation::dot(velocity, velocity)))
+                    .clamp(0., 1.);
+                    let direction = crate::navigation::normalize2(flow) * amount;
+                    water_angles[0] =
+                        input.water_rotation[0] * (-direction.x + 0.71 * direction.y) * dt;
+                }
+                if input.water_rotation[1] > 0. {
+                    water_angles[1] = input.water_rotation[1]
+                        * (f64::from(200. / self.profile.mass) * game_time).sin() as f32;
+                }
+            }
         }
         self.standing = None;
         self.standing_body = None;
         self.standing_velocity = [0.; 3];
         let mut outcome = Outcome {
+            water_angles,
+            water_rotation,
             crushed_sound,
             ..Default::default()
         };

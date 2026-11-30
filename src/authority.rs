@@ -379,8 +379,17 @@ impl Core {
             }
             let natural_data =
                 saved.natural.is_some() || saved.creatures.iter().any(|c| c.constant_spawn);
-            if (saved.version == 11) != natural_data
-                || (saved.version == 11 && saved.next_creature.is_none())
+            let roaming_data = saved.creatures.iter().any(|c| {
+                c.navigation
+                    .as_ref()
+                    .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
+            });
+            if (saved.version == 12) != roaming_data {
+                return Err("Saved roaming behavior/version mismatch".into());
+            }
+            if (saved.version == 11 && !natural_data)
+                || (saved.version < 11 && natural_data)
+                || (saved.version >= 11 && saved.next_creature.is_none())
             {
                 return Err("Saved natural population/version mismatch".into());
             }
@@ -392,7 +401,7 @@ impl Core {
             if let Some(rows) = saved.electric_memory {
                 core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
             }
-            if !(2..=11).contains(&saved.version)
+            if !(2..=12).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -496,6 +505,15 @@ impl Core {
             }
             let mut creature_ids = BTreeSet::new();
             for a in &mut core.creatures {
+                if let Some(n) = &a.navigation {
+                    let p = crate::creature_roaming::profiles()
+                        .get(crate::chase_server::template(&a.view.model));
+                    if (n.fly.is_some() && !p.is_some_and(|p| p.fly))
+                        || (n.swim.is_some() && !p.is_some_and(|p| p.swim))
+                    {
+                        return Err("Saved roaming component/template mismatch".into());
+                    }
+                }
                 if let Some(model) = &mut a.model_state {
                     if !model.spawn_time.is_finite() {
                         return Err("Invalid saved model spawn time".into());
@@ -1982,6 +2000,7 @@ impl Core {
             body.target_crouch = 0.;
         }
         let control = Control {
+            water_rotation: [0.; 2],
             speed_factor: a.level_factors(self.mode() as u8).speed,
             axes: input.axes,
             yaw: input.yaw,
@@ -2768,7 +2787,13 @@ impl Core {
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: if self.natural.is_some() || self.creatures.iter().any(|c| c.constant_spawn) {
+            version: if self.creatures.iter().any(|c| {
+                c.navigation
+                    .as_ref()
+                    .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
+            }) {
+                12
+            } else if self.natural.is_some() || self.creatures.iter().any(|c| c.constant_spawn) {
                 11
             } else if self.next_creature.is_some()
                 || self.blast.egg_random.is_some()
@@ -2814,16 +2839,21 @@ impl Core {
             edits,
             creatures: self.creatures.clone(),
             next_creature: self.next_creature.or_else(|| {
-                (self.natural.is_some() || self.creatures.iter().any(|c| c.constant_spawn)).then(
-                    || {
-                        self.creatures
-                            .iter()
-                            .map(|c| c.view.id)
-                            .max()
-                            .unwrap_or(0)
-                            .saturating_add(1)
-                    },
-                )
+                (self.natural.is_some()
+                    || self.creatures.iter().any(|c| {
+                        c.constant_spawn
+                            || c.navigation
+                                .as_ref()
+                                .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
+                    }))
+                .then(|| {
+                    self.creatures
+                        .iter()
+                        .map(|c| c.view.id)
+                        .max()
+                        .unwrap_or(0)
+                        .saturating_add(1)
+                })
             }),
             local_owner: self.local_owner,
             body_space: self.body_space.clone(),
@@ -2993,6 +3023,9 @@ impl Core {
             let control = Control {
                 yaw: a.view.yaw,
                 walk_order: false,
+                water_rotation: crate::creature_roaming::profiles()
+                    .get(&a.view.model)
+                    .map_or([0.; 2], |p| [p.water_turn, p.water_sway]),
                 fluid_phase: (a.view.id % 1000) as f64,
                 game_time: self.calendar.game_time,
                 ..Default::default()
@@ -3100,6 +3133,17 @@ impl Core {
             self.apply_body_result(id, &result);
             let speed = (Vec3::from_array(body.position) - initial).xz().length() / self.sim_dt;
             let a = &mut self.creatures[i];
+            if let Some(state) = a.navigation.as_mut() {
+                state.rotation = state.rotation.water(
+                    result.water_angles,
+                    [
+                        result.water_rotation && control.water_rotation[0] > 0.,
+                        result.water_rotation && control.water_rotation[1] > 0.,
+                    ],
+                );
+                state.motion.rotation = state.rotation;
+                a.view.yaw = state.rotation.angle();
+            }
             a.view.position = body.position;
             a.view.speed = speed;
             a.body = Some(body);
@@ -3207,3 +3251,7 @@ mod milking_tests;
 #[cfg(test)]
 #[path = "eggs_authority_tests.rs"]
 mod eggs_tests;
+
+#[cfg(test)]
+#[path = "roaming_schema_tests.rs"]
+mod roaming_schema_tests;

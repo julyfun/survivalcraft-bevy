@@ -1,0 +1,10 @@
+{
+  "sha256": "ae49eff5d70ec956808a67503770c884624c64cadf26c6ff2b1063d808c5d802",
+  "profiles": 77,
+  "destinations": 32,
+  "rays": 7,
+  "traces": 4,
+  "frames": 960,
+  "coupled_traces": 2,
+  "coupled_frames": 1800
+}

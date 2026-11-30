@@ -227,14 +227,23 @@ impl Core {
             let mut n = a.navigation.take().unwrap();
             n.attack_order = false;
             n.look_at = None;
-            if !behavior::data()
-                .profiles
-                .get(&name)
-                .is_some_and(|p| p.walk && p.look)
-            {
+            let Some(idle_profile) = crate::creature_roaming::profiles().get(&name) else {
                 n.pilot.stop(me.position);
                 self.creatures[index].navigation = Some(n);
                 continue;
+            };
+            debug_assert_eq!(
+                [idle_profile.walk, idle_profile.look],
+                behavior::data()
+                    .profiles
+                    .get(&name)
+                    .map_or([false, false], |p| [p.walk, p.look])
+            );
+            if idle_profile.fly && n.fly.is_none() {
+                n.fly = Some(crate::creature_roaming::State::new(seed ^ 0x464c5952));
+            }
+            if idle_profile.swim && n.swim.is_none() {
+                n.swim = Some(crate::creature_roaming::State::new(seed ^ 0x53574d52));
             }
             let mut b = n.behavior.take().unwrap_or_else(|| {
                 behavior::State::new([
@@ -244,7 +253,11 @@ impl Core {
                     seed ^ 0x4c4f4f50,
                 ])
             });
-            b.initialize(&mut n.pilot, me.position);
+            b.initialize_components(
+                &mut n.pilot,
+                me.position,
+                [idle_profile.walk, idle_profile.look],
+            );
             let fp = fear::data().profiles.get(&name).filter(|p| p.run);
             if fp.is_some() && n.fear.is_none() {
                 n.fear = Some(fear::State::new(seed ^ 0x46454152));
@@ -280,13 +293,26 @@ impl Core {
             // Stable equal-priority order: Walk, Look, RunAway, Chase, Herd, EatPickable, RandomFeed, LayEgg.
             // Original hash-code ordering is process dependent.
             let hi = n.herd.as_ref().map_or(0., |h| h.importance);
+            let ai = n.fly.as_ref().map_or(0., |s| s.importance);
+            let wi = n.swim.as_ref().map_or(0., |s| s.importance);
             let selected = crate::herding::selected(
                 me.health > 0.,
-                [b.walk.importance, b.look.importance, fi, ci, hi, ei, ri, li],
+                [
+                    b.walk.importance,
+                    b.look.importance,
+                    fi,
+                    ci,
+                    hi,
+                    ei,
+                    ri,
+                    li,
+                    ai,
+                    wi,
+                ],
             );
             let fear_active = selected == Some(2);
             let chase_active = selected == Some(3);
-            let idle = b.update_pair(
+            let mut idle = b.update_components(
                 &self.world,
                 &mut n.pilot,
                 &behavior::Context {
@@ -298,8 +324,28 @@ impl Core {
                     time: self.calendar.game_time,
                     dt,
                 },
-                fi.max(ci).max(hi).max(ei).max(ri).max(li),
+                fi.max(ci).max(hi).max(ei).max(ri).max(li).max(ai).max(wi),
+                [idle_profile.walk, idle_profile.look],
             );
+            for (fly, state, slot) in [(true, n.fly.as_mut(), 8), (false, n.swim.as_mut(), 9)] {
+                if let Some(state) = state {
+                    idle += state.update(
+                        &crate::roaming_server::Environment {
+                            terrain: &self.world,
+                            light: &self.lighting,
+                        },
+                        &mut b.path,
+                        &mut n.pilot,
+                        &crate::creature_roaming::Context {
+                            position: me.position,
+                            center: 0.5 * (me.min + me.max),
+                            dt,
+                            active: selected == Some(slot),
+                            fly,
+                        },
+                    );
+                }
+            }
             for _ in 0..idle {
                 let tone = select_voice(
                     &mut n.voice,

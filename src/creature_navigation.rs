@@ -7,6 +7,10 @@ use crate::{
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct State {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fly: Option<crate::creature_roaming::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim: Option<crate::creature_roaming::State>,
     pub pilot_random: Random,
     pub motion_random: Random,
     pub rotation: Rotation,
@@ -46,6 +50,8 @@ pub struct State {
 impl State {
     pub fn new(pilot_seed: u32, motion_seed: u32, yaw: f32) -> Self {
         Self {
+            fly: None,
+            swim: None,
             pilot_random: Random::new(pilot_seed),
             motion_random: Random::new(motion_seed),
             rotation: Rotation::yaw(yaw),
@@ -80,6 +86,9 @@ impl State {
     pub fn valid(&self) -> bool {
         let q = self.rotation.0;
         let len = q.iter().map(|v| v * v).sum::<f32>();
-        q.iter().all(|v| v.is_finite()) && (len - 1.).abs() < 0.001
+        q.iter().all(|v| v.is_finite())
+            && (len - 1.).abs() < 0.001
+            && self.fly.as_ref().is_none_or(|s| s.random.state() != 0)
+            && self.swim.as_ref().is_none_or(|s| s.random.state() != 0)
     }
 }
