@@ -133,7 +133,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         Node {
             position_type: PositionType::Absolute,
             left: Val::Percent(50.),
-            bottom: Val::Px(96.),
+            bottom: Val::Px(76.),
             width: Val::Px(50.),
             height: Val::Px(14.),
             ..default()

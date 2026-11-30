@@ -269,8 +269,8 @@ impl Pickables {
                                 .count
                                 .min(player.inventory.acquire_capacity(item.value));
                             if count > 0 {
-                                player.inventory.add(item.value, count);
-                                item.count -= count;
+                                let remainder = player.inventory.add(item.value, count);
+                                item.count -= count - remainder;
                             }
                             if item.count == 0 {
                                 item.removed = true;

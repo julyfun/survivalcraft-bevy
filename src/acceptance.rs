@@ -32,6 +32,9 @@ mod milking_scenarios;
 #[path = "natural_acceptance.rs"]
 mod natural_scenarios;
 #[cfg(test)]
+#[path = "pickup_acceptance.rs"]
+mod pickup_scenarios;
+#[cfg(test)]
 #[path = "random_feed_acceptance.rs"]
 mod random_feed_scenarios;
 #[cfg(test)]

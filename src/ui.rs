@@ -229,7 +229,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    bottom: Val::Px(78.),
+                    bottom: Val::Px(114.),
                     ..default()
                 },
                 BackgroundColor(Color::srgba(0.04, 0.05, 0.04, 0.72)),

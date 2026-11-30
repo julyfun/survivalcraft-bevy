@@ -3,6 +3,49 @@ use super::*;
 use crate::{calendar::Period, time_controls, world_rules::Mode};
 use bevy::ui_widgets::{Activate, Button};
 
+#[test]
+fn inventory_entry_routes_personal_crafting_and_pointer_in_all_modes() {
+    let mut app = app();
+    let entity = app
+        .world_mut()
+        .spawn((crate::survival_hud::InventoryButton, Button))
+        .observe(crate::survival_hud::activate)
+        .id();
+    for mode in Mode::ALL {
+        {
+            let mut game = app.world_mut().resource_mut::<Session>();
+            game.rules.mode = mode;
+            game.survival = mode != Mode::Creative;
+            game.resume();
+        }
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::AltLeft);
+        assert!(crate::survival_hud::pointer_requested(
+            app.world().resource::<Session>(),
+            app.world().resource::<ButtonInput<KeyCode>>()
+        ));
+        let before = app.world().resource::<Session>().inventory.clone();
+        app.world_mut().trigger(Activate { entity });
+        let game = app.world().resource::<Session>();
+        assert_eq!(game.page, Page::Craft);
+        assert_eq!(game.crafting.size, 2);
+        assert_eq!(game.inventory, before);
+        assert!(matches!(
+            app.world().resource::<Client>().pending.back(),
+            Some(Intent::CloseCrafting)
+        ));
+        app.world_mut().trigger(Activate { entity });
+        assert!(app.world().resource::<Session>().playing);
+    }
+    app.world_mut().resource_mut::<Session>().page = Page::Pause;
+    app.world_mut().resource_mut::<Session>().playing = false;
+    app.world_mut().resource_mut::<Client>().pending.clear();
+    app.world_mut().trigger(Activate { entity });
+    assert_eq!(app.world().resource::<Session>().page, Page::Pause);
+    assert!(app.world().resource::<Client>().pending.is_empty());
+}
+
 fn app() -> App {
     let mut game = Session::from_welcome(&Welcome::menu());
     game.started = true;

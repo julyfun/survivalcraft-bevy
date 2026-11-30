@@ -1,6 +1,9 @@
 //! ComponentInventoryBase / ComponentInventory: actual stacks, ordered acquisition and moves.
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
+#[cfg(test)]
+#[path = "pickup_inventory_tests.rs"]
+mod pickup_tests;
 
 pub const HOT_SLOTS: usize = 10;
 pub const SLOTS: usize = 26;
@@ -192,7 +195,7 @@ impl Inventory {
     }
     pub fn acquire_capacity(&self, value: u32) -> u32 {
         if self.creative {
-            return (0..self.slots_count())
+            return (0..SLOTS)
                 .map(|i| {
                     let s = self.slot(i);
                     if s.count == 0 || s.value == value {
@@ -263,9 +266,14 @@ impl Inventory {
     }
     /// Returns the unacquired remainder, like ComponentInventoryBase.AcquireItems.
     pub fn add(&mut self, value: u32, mut count: u32) -> u32 {
+        if count == 0 {
+            return 0;
+        }
         // Original first completes matching stacks, then visits empty slots, both in index order.
+        // Catalog entries are virtual item sources/discard targets, not storage.
+        // Automatic acquisition must put the item in a real slot before consuming its drop.
         for matching in [true, false] {
-            for i in 0..self.slots_count() {
+            for i in 0..SLOTS {
                 let s = self.slot(i);
                 if if matching {
                     s.count > 0 && s.value == value
@@ -273,8 +281,9 @@ impl Inventory {
                     s.count == 0
                 } {
                     let n = count.min(self.capacity(i, value).saturating_sub(s.count));
-                    self.add_slot(i, value, n);
-                    count -= n;
+                    if n > 0 && self.add_slot(i, value, n) {
+                        count -= n;
+                    }
                     if count == 0 {
                         return 0;
                     }

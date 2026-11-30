@@ -19,9 +19,7 @@ pub fn visible(game: &Session) -> bool {
         && (game.playing || matches!(game.page, Page::Craft | Page::Stats))
 }
 pub fn pointer_requested(game: &Session, keys: &ButtonInput<KeyCode>) -> bool {
-    visible(game)
-        && game.playing
-        && (keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight))
+    crate::survival_hud::pointer_requested(game, keys)
 }
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     commands

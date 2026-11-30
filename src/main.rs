@@ -140,6 +140,7 @@ mod hotbar;
 mod hotbar_capture;
 mod hotbar_parity;
 mod hotbar_server;
+mod hud_feedback_capture;
 mod i18n;
 mod i18n_capture;
 mod intro;
@@ -288,6 +289,7 @@ mod stateful_electric;
 mod stateful_shapes;
 mod stats_inventory_capture;
 mod stats_inventory_course;
+mod survival_hud;
 mod terrain;
 mod thermal;
 mod thermal_parity;
@@ -583,6 +585,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut world_drop_dpi = 1f32;
     let mut hotbar_course = false;
     let mut capture_hotbar = false;
+    let mut capture_feedback = false;
     let mut hotbar_dpi = 1f32;
     let mut blast_course = false;
     let mut fire_course = false;
@@ -1872,6 +1875,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--capture-feedback-ui" => {
+                capture_feedback = true;
+                capture_hotbar = true;
+                hotbar_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--capture-hotbar-dpi" => {
                 hotbar_dpi = args.next().ok_or("Missing capture DPI")?.parse()?
             }
@@ -2748,7 +2758,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             } else if hotbar_course {
                 if !core.config.save.exists() {
-                    hotbar_capture::prepare(&mut core)?;
+                    if capture_feedback {
+                        hud_feedback_capture::prepare(&mut core)?;
+                    } else {
+                        hotbar_capture::prepare(&mut core)?;
+                    }
                 }
             } else if crafting_course {
                 crafting_parity::prepare_course(&mut core)?;
@@ -2935,7 +2949,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(i18n_capture::Capture::new(capture_i18n))
         .insert_resource(chest_capture::Capture::new(capture_chest))
         .insert_resource(modes_capture::Capture::new(capture_modes))
-        .insert_resource(hotbar_capture::Capture::new(capture_hotbar))
+        .insert_resource(hotbar_capture::Capture::new(
+            capture_hotbar && !capture_feedback,
+        ))
+        .insert_resource(hud_feedback_capture::Capture::new(capture_feedback))
         .insert_resource(feeding_capture::Capture::new(if capture_feeding {
             feeding_kind
         } else {
@@ -3174,6 +3191,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     health_view::setup,
                     sleep_ui::setup,
                     time_controls::setup,
+                    survival_hud::setup,
                     vital_stats_ui::setup,
                 ),
                 screen_overlays_ui::setup,
@@ -3369,6 +3387,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(Update, lamp_view::update.after(render::stream))
         .add_systems(Update, ui::navigation.before(input))
         .add_systems(Update, time_controls::update.after(client::receive))
+        .add_systems(Update, survival_hud::update.after(client::receive))
+        .add_systems(
+            Update,
+            hud_feedback_capture::drive
+                .after(survival_hud::update)
+                .before(input)
+                .before(player::move_player),
+        )
         .add_systems(
             Update,
             time_controls::keyboard

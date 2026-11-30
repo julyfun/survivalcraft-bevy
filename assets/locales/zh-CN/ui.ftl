@@ -171,3 +171,5 @@ ui-option-disabled = 关闭
 ui-option-respawn-description = 允许冒险模式死亡后复活；不允许时，死亡会重新开始冒险世界。
 ui-option-mechanics-description = 决定冒险模式是否启用生存机制，例如饥饿、疲劳和体温。
 ui-option-friendly-fire-description = 决定玩家能否攻击并伤害其他玩家。
+ui-inventory-entry = 背包 / 随身合成（E）
+    按住 Alt 点击
