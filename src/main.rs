@@ -64,6 +64,7 @@ mod creature_behavior;
 mod creature_behavior_parity;
 mod creature_chase;
 mod creature_chase_parity;
+mod creature_escape;
 mod creature_fear;
 mod creature_fear_parity;
 mod creature_motion;
@@ -94,6 +95,7 @@ mod electric_parameter;
 mod electric_server;
 mod electric_shapes;
 mod electricity;
+mod escape_server;
 mod explosion_parity;
 mod explosion_particles;
 mod explosions;
@@ -539,6 +541,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut logic_course = false;
     let mut eggs_course = false;
     let mut roaming_course = false;
+    let mut escape_course = false;
     let mut capture_eggs = false;
     let mut random_feed_course = false;
     let mut capture_random_feed = false;
@@ -1659,6 +1662,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--escape-course" => {
+                escape_course = true;
+                roaming_course = true;
+                electricity_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--roaming-course" => {
                 roaming_course = true;
                 electricity_course = true;
@@ -2003,7 +2013,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "  --roaming-course  Fresh private flying seagull and swimming shark scene (requires fresh --save-dir)"
+                    "  --escape-course  Fresh private bird alarm and attacked fish scene (requires fresh --save-dir)\n  --roaming-course  Fresh private flying seagull and swimming shark scene (requires fresh --save-dir)"
                 );
                 println!(
                     "  --weapon-editor-course  Fresh private unstrung crossbow scene\n  --capture-weapon-editor-ui [--capture-weapon-editor-dpi 1..2]  G panels, pulling and loading replay"
@@ -2547,7 +2557,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if electricity_course {
                 if !core.config.save.exists() {
                     if roaming_course {
-                        roaming_course::prepare(&mut core)?;
+                        if escape_course {
+                            roaming_course::prepare_escape(&mut core)?;
+                        } else {
+                            roaming_course::prepare(&mut core)?;
+                        }
                     } else if eggs_course {
                         eggs_course::prepare(&mut core)?;
                     } else if random_feed_course {

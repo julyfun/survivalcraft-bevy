@@ -183,7 +183,7 @@ pub fn estimate_height(w: &impl World, p: Vec2, radius: i32, r: &mut Random) -> 
     }
     height
 }
-fn random_direction(r: &mut Random) -> Vec2 {
+pub(crate) fn random_direction(r: &mut Random) -> Vec2 {
     loop {
         let x = 2. * r.unit() - 1.;
         let y = 2. * r.unit() - 1.;

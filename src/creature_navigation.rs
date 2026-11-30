@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fly_escape: Option<crate::creature_escape::Fly>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swim_escape: Option<crate::creature_escape::Swim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fly: Option<crate::creature_roaming::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub swim: Option<crate::creature_roaming::State>,
@@ -50,6 +54,8 @@ pub struct State {
 impl State {
     pub fn new(pilot_seed: u32, motion_seed: u32, yaw: f32) -> Self {
         Self {
+            fly_escape: None,
+            swim_escape: None,
             fly: None,
             swim: None,
             pilot_random: Random::new(pilot_seed),
@@ -83,11 +89,22 @@ impl State {
             self.initialized = true;
         }
     }
+    pub fn escaping(&self) -> bool {
+        self.fly_escape.is_some() || self.swim_escape.is_some()
+    }
     pub fn valid(&self) -> bool {
         let q = self.rotation.0;
         let len = q.iter().map(|v| v * v).sum::<f32>();
         q.iter().all(|v| v.is_finite())
             && (len - 1.).abs() < 0.001
+            && self
+                .fly_escape
+                .as_ref()
+                .is_none_or(|s| s.random.state() != 0)
+            && self
+                .swim_escape
+                .as_ref()
+                .is_none_or(|s| s.random.state() != 0)
             && self.fly.as_ref().is_none_or(|s| s.random.state() != 0)
             && self.swim.as_ref().is_none_or(|s| s.random.state() != 0)
     }

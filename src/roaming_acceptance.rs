@@ -114,7 +114,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
                     })
             });
             let before = save(&mut h);
-            assert_eq!(before["version"], 12);
+            assert_eq!(before["version"], 13);
             assert!(before["creatures"][0]["navigation"]["fly"].is_object());
             assert!(before["creatures"][1]["navigation"]["swim"].is_object());
             for p in &h.peers {
@@ -184,11 +184,11 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
             });
             assert!(h.runtime.core.creatures.iter().all(|c| c.view.health > 0.));
             save(&mut h);
-            rows.push(json!({"survival":survival,"owner_tcp":tcp,"bird_airborne_and_fish_swimming":true,"two_replicas_exact":true,"pause_80_cycles_no_clock_or_roam_draws":true,"saved_random":rng,"actual_restart_retains_rng_ids_and_resets_only_transients":true,"both_resume_autonomously":true,"save_version":12,"post_runtime_injection":false}));
+            rows.push(json!({"survival":survival,"owner_tcp":tcp,"bird_airborne_and_fish_swimming":true,"two_replicas_exact":true,"pause_80_cycles_no_clock_or_roam_draws":true,"saved_random":rng,"actual_restart_retains_rng_ids_and_resets_only_transients":true,"both_resume_autonomously":true,"save_version":13,"post_runtime_injection":false}));
         }
     }
     std::fs::write(
-        "validation/roaming-authority-runtime.json",
+        "validation/escape-roaming-runtime.json",
         serde_json::to_vec_pretty(&rows).unwrap(),
     )
     .unwrap();

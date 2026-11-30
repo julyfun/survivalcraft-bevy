@@ -11,6 +11,9 @@ mod eggs_scenarios;
 #[cfg(test)]
 #[path = "electric_acceptance.rs"]
 mod electric_scenarios;
+#[cfg(test)]
+#[path = "escape_acceptance.rs"]
+mod escape_scenarios;
 #[path = "feeding_acceptance.rs"]
 mod feeding_scenarios;
 #[cfg(test)]

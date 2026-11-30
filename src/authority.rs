@@ -384,7 +384,14 @@ impl Core {
                     .as_ref()
                     .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
             });
-            if (saved.version == 12) != roaming_data {
+            let escape_data = saved
+                .creatures
+                .iter()
+                .any(|c| c.navigation.as_ref().is_some_and(|n| n.escaping()));
+            if (saved.version == 13) != escape_data {
+                return Err("Saved escape behavior/version mismatch".into());
+            }
+            if (saved.version == 12 && !roaming_data) || (saved.version < 12 && roaming_data) {
                 return Err("Saved roaming behavior/version mismatch".into());
             }
             if (saved.version == 11 && !natural_data)
@@ -401,7 +408,7 @@ impl Core {
             if let Some(rows) = saved.electric_memory {
                 core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
             }
-            if !(2..=12).contains(&saved.version)
+            if !(2..=13).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -506,6 +513,14 @@ impl Core {
             let mut creature_ids = BTreeSet::new();
             for a in &mut core.creatures {
                 if let Some(n) = &a.navigation {
+                    let p = crate::creature_escape::data()
+                        .profiles
+                        .get(crate::chase_server::template(&a.view.model));
+                    if (n.fly_escape.is_some() && !p.is_some_and(|p| p.fly))
+                        || (n.swim_escape.is_some() && !p.is_some_and(|p| p.swim))
+                    {
+                        return Err("Saved escape component/template mismatch".into());
+                    }
                     let p = crate::creature_roaming::profiles()
                         .get(crate::chase_server::template(&a.view.model));
                     if (n.fly.is_some() && !p.is_some_and(|p| p.fly))
@@ -2787,7 +2802,13 @@ impl Core {
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: if self.creatures.iter().any(|c| {
+            version: if self
+                .creatures
+                .iter()
+                .any(|c| c.navigation.as_ref().is_some_and(|n| n.escaping()))
+            {
+                13
+            } else if self.creatures.iter().any(|c| {
                 c.navigation
                     .as_ref()
                     .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
@@ -2842,6 +2863,7 @@ impl Core {
                 (self.natural.is_some()
                     || self.creatures.iter().any(|c| {
                         c.constant_spawn
+                            || c.navigation.as_ref().is_some_and(|n| n.escaping())
                             || c.navigation
                                 .as_ref()
                                 .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
@@ -3255,3 +3277,7 @@ mod eggs_tests;
 #[cfg(test)]
 #[path = "roaming_schema_tests.rs"]
 mod roaming_schema_tests;
+
+#[cfg(test)]
+#[path = "escape_schema_tests.rs"]
+mod escape_schema_tests;

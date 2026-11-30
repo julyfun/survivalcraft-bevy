@@ -71,7 +71,7 @@ pub fn recover(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<(), 
         return Err("World changed outside its pending edit transaction".into());
     }
     let after = parse(&transaction.after)?;
-    if !(2..=12).contains(&after.version) {
+    if !(2..=13).contains(&after.version) {
         return Err("Unsupported edited save version".into());
     }
     // Imported terrain snapshot-directory replacement needs a separate storage

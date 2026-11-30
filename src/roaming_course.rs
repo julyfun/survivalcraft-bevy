@@ -2,13 +2,19 @@
 use crate::{authority::Core, locomotion::EYE};
 use bevy::math::{IVec2, IVec3, Vec3};
 pub fn prepare(c: &mut Core) -> Result<(), String> {
+    prepare_scene(c, false)
+}
+pub fn prepare_escape(c: &mut Core) -> Result<(), String> {
+    prepare_scene(c, true)
+}
+fn prepare_scene(c: &mut Core, escape: bool) -> Result<(), String> {
     if c.config.save.exists() || !c.players.is_empty() || c.config.source.is_some() {
         return Err("Roaming course requires a fresh private world".into());
     }
     c.config.natural_spawning = false;
     c.calendar.mode = 1;
     c.weather.enabled = false;
-    c.spawn = [0.5, 65. + EYE, 10.5];
+    c.spawn = [0.5, 65. + EYE, if escape { 0.5 } else { 30.5 }];
     for x in -1..=1 {
         for z in -1..=1 {
             c.world.ensure(IVec2::new(x, z));
@@ -29,13 +35,40 @@ pub fn prepare(c: &mut Core) -> Result<(), String> {
         }
     }
     let mut first = None;
-    for name in ["Roaming player", "Roaming observer"] {
+    for (i, name) in ["Roaming player", "Roaming observer"]
+        .into_iter()
+        .enumerate()
+    {
         let (id, _) = c.join(name.into(), None)?;
         first.get_or_insert(id);
         c.disconnect(id);
+        if escape {
+            let a = c.players.get_mut(&id).unwrap();
+            a.view.position = [0.5, 65. + EYE, if i == 0 { 0.5 } else { -20.5 }];
+            a.body = None;
+            a.view.inventory = crate::inventory::Inventory::default();
+            a.view.selected = 0;
+        }
     }
     c.local_owner = first;
     c.spawn_creature("Seagull", Vec3::new(0.5, 65., 2.5), 0., 2.)?;
-    c.spawn_creature("Shark_Bull", Vec3::new(0.5, 65., -22.5), 0., 2.)?;
+    if escape {
+        c.spawn_creature(
+            "Seagull",
+            Vec3::new(0.5, 65., 7.5),
+            std::f32::consts::PI,
+            2.,
+        )?;
+    }
+    c.spawn_creature(
+        if escape {
+            "Bass_Freshwater"
+        } else {
+            "Shark_Bull"
+        },
+        Vec3::new(0.5, 65., -22.5),
+        0.,
+        2.,
+    )?;
     c.save()
 }

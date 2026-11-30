@@ -162,7 +162,7 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
                 "Production population loop must create animals without scene injection"
             );
             let before = save(&mut h);
-            assert_eq!(before["version"], 12);
+            assert_eq!(before["version"], 13);
             let data = before["natural"].clone();
             h = restart(h, tcp);
             let after = save(&mut h);
@@ -215,7 +215,7 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
         }
     }
     std::fs::write(
-        "validation/roaming-natural-runtime.json",
+        "validation/escape-natural-runtime.json",
         serde_json::to_vec_pretty(&reports).unwrap(),
     )
     .unwrap();

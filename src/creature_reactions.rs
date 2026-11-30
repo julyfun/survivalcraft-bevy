@@ -128,7 +128,11 @@ impl Core {
             .get(&a.view.model)
             .is_some_and(|p| p.run);
         let chase = crate::chase_server::chase_profile(&a.view.model);
-        if !run && chase.is_none() {
+        let swim = crate::creature_escape::data()
+            .profiles
+            .get(&a.view.model)
+            .is_some_and(|p| p.swim);
+        if !run && chase.is_none() && !swim {
             return;
         }
         let seed = self.config.seed ^ id as u32;
@@ -139,6 +143,12 @@ impl Core {
             navigation
                 .fear
                 .get_or_insert_with(|| creature_fear::State::new(seed ^ 0x46454152))
+                .attacked(attacker, position);
+        }
+        if swim {
+            navigation
+                .swim_escape
+                .get_or_insert_with(|| crate::creature_escape::Swim::new(seed ^ 0x53574d41))
                 .attacked(attacker, position);
         }
         if let (Some(profile), Some(frame)) = (chase, frame) {
@@ -169,8 +179,8 @@ impl Core {
         loudness: f32,
         range: f32,
     ) {
-        // RunAway is the currently supported listener and ignores quieter calls.
-        if loudness < 1. {
+        // Original FlyAway listens at 0.25; RunAway retains its own 1.0 threshold.
+        if loudness < 0.25 {
             return;
         }
         // Original broad phase uses eight-metre areas; the final strict radius is 3D.
@@ -192,20 +202,31 @@ impl Core {
             .collect();
         for id in recipients {
             let a = self.creatures.iter_mut().find(|a| a.view.id == id).unwrap();
-            if !creature_fear::data()
+            let run = creature_fear::data()
                 .profiles
                 .get(&a.view.model)
-                .is_some_and(|p| p.run)
-            {
+                .is_some_and(|p| p.run);
+            let fly = crate::creature_escape::data()
+                .profiles
+                .get(&a.view.model)
+                .is_some_and(|p| p.fly);
+            if !run && !fly {
                 continue;
             }
             let seed = self.config.seed ^ id as u32;
             let n = a.navigation.get_or_insert_with(|| {
                 creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, a.view.yaw)
             });
-            n.fear
-                .get_or_insert_with(|| creature_fear::State::new(seed ^ 0x46454152))
-                .hear(position, loudness);
+            if run {
+                n.fear
+                    .get_or_insert_with(|| creature_fear::State::new(seed ^ 0x46454152))
+                    .hear(position, loudness);
+            }
+            if fly {
+                n.fly_escape
+                    .get_or_insert_with(|| crate::creature_escape::Fly::new(seed ^ 0x464c5941))
+                    .hear(a.view.health, loudness);
+            }
         }
     }
 }

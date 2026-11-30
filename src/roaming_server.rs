@@ -30,6 +30,27 @@ impl World for Terrain {
         water_exit(self, start, end)
     }
 }
+impl crate::creature_escape::World for Environment<'_> {
+    fn perch(&self, x: i32, z: i32) -> Option<f32> {
+        perch(self.terrain, x, z)
+    }
+}
+fn perch(terrain: &Terrain, x: i32, z: i32) -> Option<f32> {
+    (0..=255)
+        .rev()
+        .find(|&y| {
+            let v = terrain.get(bevy::math::IVec3::new(x, y, z));
+            terrain.collidable[v as usize] || v == 18
+        })
+        .map(|y| y as f32 + 1.1)
+}
+#[cfg(test)]
+impl crate::creature_escape::World for Terrain {
+    fn perch(&self, x: i32, z: i32) -> Option<f32> {
+        perch(self, x, z)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

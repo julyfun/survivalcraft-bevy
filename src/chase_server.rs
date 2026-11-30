@@ -57,7 +57,7 @@ impl Core {
             max,
             eye,
             rotation,
-            category: crate::combat::data()
+            category: crate::creature_escape::data()
                 .profiles
                 .get(&a.view.model)
                 .map_or(2, |p| p.category),
@@ -262,6 +262,13 @@ impl Core {
             if fp.is_some() && n.fear.is_none() {
                 n.fear = Some(fear::State::new(seed ^ 0x46454152));
             }
+            let xp = crate::creature_escape::data().profiles.get(&name).unwrap();
+            if xp.fly && n.fly_escape.is_none() {
+                n.fly_escape = Some(crate::creature_escape::Fly::new(seed ^ 0x464c5941));
+            }
+            if xp.swim && n.swim_escape.is_none() {
+                n.swim_escape = Some(crate::creature_escape::Swim::new(seed ^ 0x53574d41));
+            }
             let cp = chase_profile(&name);
             if cp.is_some() && n.chase.is_none() {
                 n.chase = Some(creature_chase::State::new(seed ^ 0x43484153));
@@ -295,6 +302,8 @@ impl Core {
             let hi = n.herd.as_ref().map_or(0., |h| h.importance);
             let ai = n.fly.as_ref().map_or(0., |s| s.importance);
             let wi = n.swim.as_ref().map_or(0., |s| s.importance);
+            let xi = n.fly_escape.as_ref().map_or(0., |s| s.importance);
+            let si = n.swim_escape.as_ref().map_or(0., |s| s.importance);
             let selected = crate::herding::selected(
                 me.health > 0.,
                 [
@@ -308,6 +317,8 @@ impl Core {
                     li,
                     ai,
                     wi,
+                    xi,
+                    si,
                 ],
             );
             let fear_active = selected == Some(2);
@@ -324,7 +335,15 @@ impl Core {
                     time: self.calendar.game_time,
                     dt,
                 },
-                fi.max(ci).max(hi).max(ei).max(ri).max(li).max(ai).max(wi),
+                fi.max(ci)
+                    .max(hi)
+                    .max(ei)
+                    .max(ri)
+                    .max(li)
+                    .max(ai)
+                    .max(wi)
+                    .max(xi)
+                    .max(si),
                 [idle_profile.walk, idle_profile.look],
             );
             for (fly, state, slot) in [(true, n.fly.as_mut(), 8), (false, n.swim.as_mut(), 9)] {
@@ -417,6 +436,85 @@ impl Core {
                     self.emit_creature_tone(tone, me.position);
                     self.make_noise(Some(me.id), me.position, 0.25, 6.);
                 }
+            }
+            if let Some(s) = n.fly_escape.as_mut() {
+                let threats: Vec<_> = self
+                    .body_space
+                    .around(me.position, 16.)
+                    .into_iter()
+                    .filter_map(|id| {
+                        frames.get(&id).map(|b| crate::creature_escape::Threat {
+                            position: b.position,
+                            category: b.category,
+                            mine: id == me.id,
+                        })
+                    })
+                    .collect();
+                let actions = s.update(
+                    &crate::roaming_server::Environment {
+                        terrain: &self.world,
+                        light: &self.lighting,
+                    },
+                    &mut b.path,
+                    &crate::creature_escape::FlyContext {
+                        position: me.position,
+                        forward: me.rotation.forward(),
+                        health: me.health,
+                        change,
+                        time: self.calendar.game_time,
+                        active: selected == Some(10),
+                        threats: &threats,
+                    },
+                );
+                if let Some(pitch) = actions.wings {
+                    self.creature_wings(me.position, pitch);
+                    let tone = select_voice(
+                        &mut n.voice,
+                        seed ^ 0x564f4943,
+                        &name,
+                        VoiceCall::Pain,
+                        self.calendar.game_time,
+                    );
+                    self.emit_creature_tone(tone, me.position);
+                    self.make_noise(Some(me.id), me.position, 0.25, 6.);
+                }
+            }
+            if let Some(s) = n.swim_escape.as_mut() {
+                let herd = fear::data().profiles.get(&name).and_then(|p| {
+                    crate::herding::center(
+                        &p.herd,
+                        p.herd_range,
+                        me.position,
+                        frames.iter().filter_map(|(id, b)| {
+                            matches!(id, BodyId::Creature(_)).then_some((
+                                b.position,
+                                b.health,
+                                herds.get(id).copied(),
+                            ))
+                        }),
+                    )
+                });
+                let attacker = s
+                    .attacker
+                    .and_then(|id| frames.get(&id))
+                    .map(|b| b.position);
+                s.update(
+                    &crate::roaming_server::Environment {
+                        terrain: &self.world,
+                        light: &self.lighting,
+                    },
+                    &mut b.path,
+                    &crate::creature_escape::SwimContext {
+                        position: me.position,
+                        center: me.center(),
+                        health: me.health,
+                        change,
+                        dt,
+                        active: selected == Some(11),
+                        attacker,
+                        herd,
+                    },
+                );
             }
             let mut voices = Vec::new();
             if let (Some(chase), Some(p)) = (n.chase.as_mut(), cp) {
@@ -622,6 +720,24 @@ impl Core {
                     continue;
                 };
                 let a = self.creatures.iter_mut().find(|a| a.view.id == id).unwrap();
+                if crate::creature_escape::data()
+                    .profiles
+                    .get(&a.view.model)
+                    .is_some_and(|p| p.fly)
+                {
+                    let seed = self.config.seed ^ id as u32;
+                    let state = a.navigation.get_or_insert_with(|| {
+                        crate::creature_navigation::State::new(
+                            seed ^ 0x50494c54,
+                            seed ^ 0x4c4f434f,
+                            a.view.yaw,
+                        )
+                    });
+                    state
+                        .fly_escape
+                        .get_or_insert_with(|| crate::creature_escape::Fly::new(seed ^ 0x464c5941))
+                        .collided(me.health);
+                }
                 let Some(p) = chase_profile(&a.view.model) else {
                     continue;
                 };
