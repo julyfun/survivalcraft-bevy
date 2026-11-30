@@ -193,6 +193,8 @@ struct Stored {
     players: BTreeMap<PlayerId, Actor>,
     edits: Vec<([i32; 3], u32)>,
     creatures: Vec<Creature>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_creature: Option<u64>,
     #[serde(default)]
     local_owner: Option<PlayerId>,
     #[serde(default)]
@@ -249,6 +251,7 @@ pub struct Core {
     pub spawn: [f32; 3],
     pub chunk_revisions: HashMap<IVec2, u64>,
     pub creatures: Vec<Creature>,
+    pub(crate) next_creature: Option<u64>,
     pub events: Vec<(PlayerId, ServerMessage)>,
     pub save_requested: bool,
     pub local_owner: Option<PlayerId>,
@@ -332,6 +335,7 @@ impl Core {
             spawn: [0.; 3],
             chunk_revisions: HashMap::new(),
             creatures: Vec::new(),
+            next_creature: None,
             events: Vec::new(),
             save_requested: false,
             local_owner: None,
@@ -367,7 +371,7 @@ impl Core {
             if let Some(rows) = saved.electric_memory {
                 core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
             }
-            if !(2..=9).contains(&saved.version)
+            if !(2..=10).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -430,9 +434,23 @@ impl Core {
             core.revision = saved.revision;
             core.players = saved.players;
             core.local_owner = saved.local_owner;
-            if (saved.version == 9) != saved.creatures.iter().any(|a| a.udder.is_some()) {
+            let udder = saved.creatures.iter().any(|a| a.udder.is_some());
+            if (saved.version < 9 && udder) || (saved.version == 9 && !udder) {
                 return Err("Saved udder/version mismatch".into());
             }
+            let dynamic = saved.next_creature.is_some()
+                || saved.blast.as_ref().is_some_and(|s| s.dynamic_entities());
+            if (saved.version == 10) != dynamic {
+                return Err("Saved dynamic entity/version mismatch".into());
+            }
+            if let Some(next) = saved.next_creature
+                && (next == 0
+                    || next > u64::MAX / 2
+                    || saved.creatures.iter().any(|c| c.view.id >= next))
+            {
+                return Err("Invalid creature identity counter".into());
+            }
+            core.next_creature = saved.next_creature;
             core.creatures = saved.creatures;
             core.body_space = saved.body_space;
             core.fluids = saved.fluids;
@@ -1803,35 +1821,44 @@ impl Core {
             self.players.insert(id, a);
         }
         self.update_quadrupeds();
+        self.update_unanimated_spawn_fades();
         for id in ids {
             let mut a = self.players.remove(&id).unwrap();
             // Stable server phase order replaces original Default-order ties.
             a.miner
                 .update(self.sim_dt, self.tick, !self.config.survival, 0.2);
-            let weapon = a
+            let aimable = a
                 .view
                 .inventory
                 .item(a.view.selected as usize)
-                .is_some_and(crate::weapon_editor::supported);
-            let priority_use = weapon
+                .is_some_and(crate::weapon_aim::supported);
+            let priority_use = aimable
                 && a.input.use_item
                 && a.input.active
                 && !a.input.cancel_aim
                 && !a.sleep_blocked()
                 && a.view.health > 0.
                 && self.calendar.game_time - a.weapon.last_action > 0.33000001311302185;
-            if priority_use {
+            let used = if priority_use {
                 let dig = a.input.dig;
                 a.input.dig = false;
-                self.interact(&mut a);
+                let used = self.interact(&mut a);
                 a.input.dig = dig;
-            }
-            let aiming = self.update_weapon(&mut a);
+                used
+            } else {
+                false
+            };
+            let aiming = if used {
+                self.cancel_actor_weapon(&mut a);
+                false
+            } else {
+                self.update_weapon(&mut a)
+            };
             if !aiming
                 && !priority_use
                 && a.input.active
                 && !a.sleep_blocked()
-                && !(weapon && a.input.cancel_aim)
+                && !(aimable && a.input.cancel_aim)
             {
                 self.interact(&mut a);
             }
@@ -2000,7 +2027,7 @@ impl Core {
         self.body_space
             .update(id, Vec3::from_array(a.body.as_ref().unwrap().position));
     }
-    fn interact(&mut self, a: &mut Actor) {
+    fn interact(&mut self, a: &mut Actor) -> bool {
         // The original player controller gates hit/dig/interact after a completed
         // dig or shot. A fresh network actor has no recorded action yet.
         if a.weapon.last_action > 0.
@@ -2008,7 +2035,7 @@ impl Core {
         {
             a.miner.cell = None;
             a.view.mining = None;
-            return;
+            return false;
         }
         if !a.input.dig
             && let Some(combat) = a.combat.as_mut()
@@ -2017,11 +2044,11 @@ impl Core {
         }
         if a.view.health <= 0. {
             a.view.mining = None;
-            return;
+            return false;
         }
         if !a.input.dig && !a.input.use_item {
             a.view.mining = None;
-            return;
+            return false;
         }
         let held = self.held(a);
         let eye = Vec3::from_array(a.view.position);
@@ -2049,18 +2076,18 @@ impl Core {
                 if crate::material_audio::distance(point, eye) <= 2. {
                     self.player_melee(a, target, point, dir);
                 }
-                return;
+                return false;
             }
             if a.combat.as_ref().is_some_and(|c| c.dig_blocked) {
                 a.miner.cell = None;
-                return;
+                return false;
             }
         }
         if !a.input.dig
             && a.input.use_item
             && held.is_some_and(|v| matches!(v & 1023, 110 | 245 | 251 | 252))
         {
-            return;
+            return false;
         }
         if !a.input.dig
             && a.input.use_item
@@ -2079,7 +2106,7 @@ impl Core {
                 if let Some((id, _)) = self.nearest_body_hit(a.view.id, eye, dir, reach) {
                     self.milk_body(a, id, item);
                 }
-                return;
+                return false;
             }
             let observed = if item & 1023 == 90 {
                 gather
@@ -2089,7 +2116,7 @@ impl Core {
                 interaction.as_ref()
             };
             if observed.is_some_and(|h| !self.observed_target(a, h)) {
-                return;
+                return false;
             }
             let result = crate::bucket::apply(
                 &mut self.world,
@@ -2113,7 +2140,7 @@ impl Core {
                     .push((a.view.id, ServerMessage::Effect("place".into())));
             }
             if result.handled {
-                return;
+                return true;
             }
         }
         let mode = if a.input.dig || held.is_some_and(|v| v & 1023 == 108) {
@@ -2131,11 +2158,11 @@ impl Core {
             && let Some(pitch) = self.match_body(id, a.view.id)
         {
             self.finish_match(a, Some(pitch));
-            return;
+            return true;
         }
         let Some(hit) = hit else {
             a.view.mining = None;
-            return;
+            return false;
         };
         let (block, adjacent) = (hit.cell, hit.adjacent);
         let id = self.world.get(block);
@@ -2143,12 +2170,12 @@ impl Core {
         // A concurrent edit invalidates the old action instead of retargeting behind it.
         if !self.observed_target(a, &hit) {
             a.view.mining = None;
-            return;
+            return false;
         }
         if a.input.dig {
             let value = self.world.value(block);
             let Some(target) = self.catalog.blocks.get(&id) else {
-                return;
+                return false;
             };
             let tool = (held.unwrap_or(0) & 1023) as u16;
             let power = self
@@ -2179,13 +2206,13 @@ impl Core {
                 sufficient,
                 !self.config.survival,
             ) {
-                crate::miner::Action::None => return,
+                crate::miner::Action::None => return false,
                 crate::miner::Action::Tap => {
                     self.impact_sound(a, value, block.as_vec3(), 1.);
                     let normal = (hit.adjacent - hit.cell).as_vec3();
                     let point = hit.point + normal * 0.1;
                     self.emit_debris(value, point, 0.35, point, 16.);
-                    return;
+                    return false;
                 }
                 crate::miner::Action::Break => {}
             }
@@ -2227,29 +2254,30 @@ impl Core {
                             )),
                         ));
                     }
+                    return true;
                 }
-                return;
+                return false;
             }
             if held.is_some_and(|v| v & 1023 == 108) && self.light_match(block) {
                 self.finish_match(a, None);
-                return;
+                return true;
             }
             if self.electric_interact(a, block) {
-                return;
+                return true;
             }
             if id == 45 {
                 self.add_chest(block);
                 a.open_bench = Some(block.to_array());
                 self.events
                     .push((a.view.id, ServerMessage::OpenChest(block.to_array())));
-                return;
+                return true;
             }
             if matches!(id, 64 | 65) {
                 self.add_furnace(block);
                 a.open_bench = Some(block.to_array());
                 self.events
                     .push((a.view.id, ServerMessage::OpenFurnace(block.to_array())));
-                return;
+                return true;
             }
             if id == 27 {
                 let cell = block.to_array();
@@ -2263,9 +2291,9 @@ impl Core {
                 a.open_bench = Some(cell);
                 self.events
                     .push((a.view.id, ServerMessage::OpenBench(block.to_array())));
-                return;
+                return true;
             }
-            let Some(item) = held else { return };
+            let Some(item) = held else { return false };
             if self.placing_requires_support()
                 && !a.body.as_ref().is_some_and(|b| {
                     b.standing.is_some()
@@ -2274,7 +2302,7 @@ impl Core {
                         || b.motion.ladder.is_some()
                 })
             {
-                return;
+                return false;
             }
             let (placed, merge) = if let Some(value) =
                 crate::logic_gates::placement(item, hit.face, dir.to_array())
@@ -2301,7 +2329,7 @@ impl Core {
                 )
             };
             if placed & 1023 == 0 {
-                return;
+                return false;
             }
             let destination = if merge { block } else { adjacent };
             let overlaps_placed = |actor: &Actor| {
@@ -2319,7 +2347,7 @@ impl Core {
                     .filter_map(|id| self.players.get(id))
                     .any(overlaps_placed)
             {
-                return;
+                return false;
             }
             if !self
                 .catalog
@@ -2327,17 +2355,18 @@ impl Core {
                 .get(&((item & 1023) as u16))
                 .is_some_and(|b| b.placeable)
             {
-                return;
+                return false;
             }
             if self.config.survival
                 && a.view.inventory.remove_slot(a.view.selected as usize, 1) != 1
             {
-                return;
+                return false;
             }
             self.destroy(destination, placed);
             self.events
                 .push((a.view.id, ServerMessage::Effect("place".into())));
         }
+        true
     }
     fn observed_target(&self, a: &Actor, hit: &crate::terrain::RayHit) -> bool {
         a.input.target.as_ref().is_some_and(|t| {
@@ -2704,7 +2733,12 @@ impl Core {
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: if self.creatures.iter().any(|a| a.udder.is_some()) {
+            version: if self.next_creature.is_some()
+                || self.blast.egg_random.is_some()
+                || self.blast.throw_random.is_some()
+            {
+                10
+            } else if self.creatures.iter().any(|a| a.udder.is_some()) {
                 9
             } else if self.electricity.state.persistent.active() {
                 8
@@ -2742,6 +2776,7 @@ impl Core {
             players: self.players.clone(),
             edits,
             creatures: self.creatures.clone(),
+            next_creature: self.next_creature,
             local_owner: self.local_owner,
             body_space: self.body_space.clone(),
             fluids: self.fluids.clone(),
@@ -3165,3 +3200,7 @@ fn blocked(eye: Vec3, world: &Terrain) -> bool {
 #[cfg(test)]
 #[path = "milking_authority_tests.rs"]
 mod milking_tests;
+
+#[cfg(test)]
+#[path = "eggs_authority_tests.rs"]
+mod eggs_tests;

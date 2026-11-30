@@ -128,8 +128,21 @@ fn random_feed_authority_ostrich_pecks_walks_saves_and_reacquires_after_actual_r
                         .is_some_and(|m| m.feed > 0.8)
             });
             let pecking = h.peers[who].creatures[0].clone();
-            assert!(h.runtime.core.pickables.items.is_empty());
-            assert_eq!(h.peers[who].you.as_ref().unwrap().inventory, inventory);
+            assert!(
+                h.runtime
+                    .core
+                    .pickables
+                    .items
+                    .iter()
+                    .all(|p| p.value == crate::eggs::laid_value(35))
+            );
+            let mut existing = h.peers[who].you.as_ref().unwrap().inventory.clone();
+            for slot in &mut existing.slots {
+                if slot.value == crate::eggs::laid_value(35) {
+                    *slot = Default::default();
+                }
+            }
+            assert_eq!(existing, inventory);
             let saved = save(&mut h);
             let state = saved["creatures"][0]["navigation"]["random_feed"].clone();
             assert_eq!(state.as_object().unwrap().len(), 1);
@@ -146,10 +159,21 @@ fn random_feed_authority_ostrich_pecks_walks_saves_and_reacquires_after_actual_r
                     > 1.
             });
             let _ = save(&mut h);
-            assert_eq!(h.peers[who].you.as_ref().unwrap().inventory, inventory);
-            cases.push(json!({"survival":survival,"tcp":tcp,"pecking":pecking,"initial":initial,"final":h.peers[who].creatures[0].position,"actual_runtime_restart":true,"random_preserved":true,"transient_reset":true,"food_and_inventory_unchanged":true,"replicas_have_pose":true,"post_runtime_state_injection":false}));
+            let mut existing = h.peers[who].you.as_ref().unwrap().inventory.clone();
+            for slot in &mut existing.slots {
+                if slot.value == crate::eggs::laid_value(35) {
+                    *slot = Default::default();
+                }
+            }
+            assert_eq!(existing, inventory);
+            cases.push(json!({"survival":survival,"tcp":tcp,"pecking":pecking,"initial":initial,"final":h.peers[who].creatures[0].position,"actual_runtime_restart":true,"random_preserved":true,"transient_reset":true,"existing_food_and_inventory_unchanged":true,"natural_laid_eggs_independent":true,"replicas_have_pose":true,"post_runtime_state_injection":false}));
         }
     }
+    std::fs::write(
+        "validation/eggs-random-feed-regression.json",
+        serde_json::to_vec_pretty(&cases).unwrap(),
+    )
+    .unwrap();
     std::fs::write(
         "validation/random-feed-authority-pecking.json",
         serde_json::to_vec_pretty(&cases).unwrap(),

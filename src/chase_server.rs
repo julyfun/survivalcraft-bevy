@@ -268,16 +268,21 @@ impl Core {
             if let Some(r) = n.random_feed.as_mut() {
                 r.initialize();
             }
+            let lp = crate::eggs::data().profiles.get(&name);
+            if lp.is_some() && n.laying.is_none() {
+                n.laying = Some(crate::lay_egg::State::new(seed ^ 0x4c415945));
+            }
+            let li = n.laying.as_ref().map_or(0., |s| s.importance);
             let ri = n.random_feed.as_ref().map_or(0., |r| r.importance);
             let ei = n.eating.as_ref().map_or(0., |e| e.importance);
             let fi = n.fear.as_ref().map_or(0., |f| f.importance);
             let ci = n.chase.as_ref().map_or(0., |c| c.importance);
-            // Stable equal-priority order: Walk, Look, RunAway, Chase, Herd, EatPickable, RandomFeed.
+            // Stable equal-priority order: Walk, Look, RunAway, Chase, Herd, EatPickable, RandomFeed, LayEgg.
             // Original hash-code ordering is process dependent.
             let hi = n.herd.as_ref().map_or(0., |h| h.importance);
             let selected = crate::herding::selected(
                 me.health > 0.,
-                [b.walk.importance, b.look.importance, fi, ci, hi, ei, ri],
+                [b.walk.importance, b.look.importance, fi, ci, hi, ei, ri, li],
             );
             let fear_active = selected == Some(2);
             let chase_active = selected == Some(3);
@@ -293,7 +298,7 @@ impl Core {
                     time: self.calendar.game_time,
                     dt,
                 },
-                fi.max(ci).max(hi).max(ei).max(ri),
+                fi.max(ci).max(hi).max(ei).max(ri).max(li),
             );
             for _ in 0..idle {
                 let tone = select_voice(
@@ -500,6 +505,32 @@ impl Core {
                 crate::random_feed::Actions::default()
             };
             b.look_random_order |= random_feed.look_random;
+            let laying = if let (Some(s), Some(&frequency)) = (n.laying.as_mut(), lp) {
+                s.update(
+                    &mut b.path,
+                    &crate::lay_egg::Context {
+                        position: me.position,
+                        forward: me.rotation.forward(),
+                        up: me.rotation.axes()[1],
+                        right: me.rotation.right(),
+                        min: me.min,
+                        max: me.max,
+                        look: n.motion.look,
+                        clock: self.calendar.game_time,
+                        dt,
+                        active: selected == Some(7),
+                        standing,
+                    },
+                    frequency,
+                    crate::eggs::egg_type(&name).map(|e| e.index),
+                    |x, z| self.world.top_height(x, z),
+                )
+            } else {
+                crate::lay_egg::Actions::default()
+            };
+            if let Some(look) = laying.look {
+                n.motion.look_order = look;
+            }
             n.behavior = Some(b);
             self.creatures[index].navigation = Some(n);
             for voice in voices {
@@ -510,6 +541,9 @@ impl Core {
             }
             for _ in 0..herd_idle {
                 self.creature_idle(id);
+            }
+            if let Some(egg) = laying.egg {
+                self.egg_laid(egg);
             }
             for sound in random_feed.sounds {
                 match sound {

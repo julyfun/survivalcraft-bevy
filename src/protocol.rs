@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 38;
+pub const VERSION: u32 = 39;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -308,6 +308,7 @@ pub enum ServerMessage {
     Notification(String),
     PhysiologyNotice(crate::sickness::Notice),
     WeaponNotice(crate::weapon_aim::Notice),
+    CreatureNotice(crate::eggs::Notice),
     SleepNotice {
         reason: crate::sleep::Notice,
         blinking: bool,

@@ -140,3 +140,5 @@ ui-voltage-invalid = This voltage or item cannot be edited.
 ui-delay-title = Adjust Delay
 ui-delay-value = { $seconds } seconds
 ui-delay-invalid = This delay or item cannot be edited.
+
+ui-too-many-creatures = Too many creatures

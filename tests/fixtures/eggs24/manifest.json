@@ -1,0 +1,11 @@
+{
+  "sha256": "2762faf00151bc14beb043d4025ae76feaa93de5b47367d8a7fd29a7b00ce849",
+  "profiles": 9,
+  "types": 50,
+  "throwables": 22,
+  "loads": 9,
+  "traces": 108,
+  "frames": 25920.0,
+  "hits": 6000,
+  "selector": 2016
+}

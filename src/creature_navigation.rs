@@ -26,6 +26,8 @@ pub struct State {
     pub eating: Option<crate::animal_eating::State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub random_feed: Option<crate::random_feed::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub laying: Option<crate::lay_egg::State>,
     #[serde(skip)]
     pub attack_order: bool,
     #[serde(skip)]
@@ -55,6 +57,7 @@ impl State {
             herd: None,
             eating: None,
             random_feed: None,
+            laying: None,
             attack_order: false,
             look_at: None,
             collision_jump: 0.,

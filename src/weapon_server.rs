@@ -23,7 +23,7 @@ impl Core {
             self.players.insert(id, actor);
         }
     }
-    fn cancel_actor_weapon(&mut self, a: &mut Actor) {
+    pub(crate) fn cancel_actor_weapon(&mut self, a: &mut Actor) {
         if let Some((slot, value)) = a.weapon.binding
             && a.view.inventory.slot(slot).value == value
             && a.view.inventory.slot(slot).count > 0
@@ -62,17 +62,55 @@ impl Core {
             200 => 1,
             _ => 2,
         };
-        // One stream per original weapon subsystem, with stable player iteration order.
-        let mut random = std::mem::replace(&mut self.weapon_randoms[index], Random::new(0));
-        let out = a.weapon.state.step(&mut random, &context, |shot| {
+        // One independent stream per original aiming subsystem.
+        let throwing = crate::throwable::supported(value);
+        let seed = self.config.seed ^ 0x54485257;
+        let had_throw_random = self.blast.throw_random.is_some();
+        let mut random = if throwing {
+            self.blast
+                .throw_random
+                .take()
+                .unwrap_or_else(|| Random::new(seed))
+        } else {
+            std::mem::replace(&mut self.weapon_randoms[index], Random::new(0))
+        };
+        let before = random.state();
+        let mut fire = |shot| {
             if self.fire_weapon_projectile(shot, bounds, a.view.id) {
                 a.ranged.get_or_insert_default().attacks += 1;
                 true
             } else {
                 false
             }
-        });
-        self.weapon_randoms[index] = random;
+        };
+        let out = if throwing {
+            crate::throwable::step(
+                &mut a.weapon.state,
+                &mut random,
+                &context,
+                a.view.inventory.slot(slot).count,
+                true,
+                true,
+                &mut fire,
+            )
+        } else {
+            a.weapon.state.step(&mut random, &context, &mut fire)
+        };
+        if throwing {
+            if had_throw_random || before != random.state() {
+                self.blast.throw_random = Some(random);
+                self.save_requested = true;
+            }
+        } else {
+            self.weapon_randoms[index] = random;
+        }
+        if out.remove > 0 {
+            a.view.inventory.remove_slot(slot, out.remove);
+            self.save_requested = true;
+        }
+        if out.poke {
+            a.miner.poke(false);
+        }
         if out.value != value {
             a.view.inventory.remove_slot(slot, 1);
             assert!(a.view.inventory.add_slot(slot, out.value, 1));
@@ -112,7 +150,7 @@ impl Core {
                 })
                 .fixed(
                     cue.name.into(),
-                    1.,
+                    cue.volume,
                     cue.pitch,
                     position,
                     cue.minimum,
@@ -210,7 +248,7 @@ impl Core {
             .view
             .inventory
             .item(a.view.selected as usize)
-            .filter(|v| crate::weapon_editor::supported(*v))
+            .filter(|v| crate::weapon_aim::supported(*v))
         else {
             return false;
         };

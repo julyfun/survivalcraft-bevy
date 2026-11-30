@@ -704,6 +704,13 @@ pub fn receive(
                     sound(&mut commands, &assets, "imported/Audio/UI/Message.wav");
                 }
             }
+            ServerMessage::CreatureNotice(crate::eggs::Notice::TooManyCreatures) => {
+                let text = locale.text("ui-too-many-creatures");
+                notices
+                    .queue
+                    .display(notices.time.elapsed_secs_f64(), text.clone(), true);
+                game.notice = text;
+            }
             ServerMessage::WeaponNotice(reason) => {
                 let text = crate::weapon_view::notice(reason, &locale);
                 notices

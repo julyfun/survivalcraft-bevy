@@ -62,6 +62,8 @@ pub struct State {
     pub head_angle: f32,
     pub random: crate::noise::Random,
     pub spawn_time: f64,
+    #[serde(skip, default = "spawn_duration")]
+    pub spawn_duration: f32,
 }
 #[derive(Clone, Deserialize)]
 pub struct Context {
@@ -78,6 +80,9 @@ pub struct Context {
     pub change: f32,
     pub despawn: Option<f64>,
     pub look: [f32; 2],
+}
+fn spawn_duration() -> f32 {
+    2.
 }
 fn sin(x: f32) -> f32 {
     f64::from(x).sin() as f32
@@ -121,11 +126,16 @@ impl State {
             head_angle: 0.,
             random: crate::noise::Random::new(seed),
             spawn_time,
+            spawn_duration: 2.,
         }
     }
     /// Original Spawn timing survives loading; model phases and injury do not.
     pub fn refresh_opacity(&mut self, age: f64, despawn: Option<f64>) {
-        self.view.opacity = ((age - self.spawn_time) / 2.).clamp(0., 1.) as f32;
+        self.view.opacity = if self.spawn_duration > 0. {
+            ((age - self.spawn_time) / f64::from(self.spawn_duration)).clamp(0., 1.) as f32
+        } else {
+            1.
+        };
         if let Some(time) = despawn {
             self.view.opacity = self
                 .view

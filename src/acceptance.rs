@@ -6,6 +6,9 @@ mod animal_eating_scenarios;
 #[path = "death_inventory_acceptance.rs"]
 mod death_inventory_scenarios;
 #[cfg(test)]
+#[path = "eggs_acceptance.rs"]
+mod eggs_scenarios;
+#[cfg(test)]
 #[path = "electric_acceptance.rs"]
 mod electric_scenarios;
 #[path = "feeding_acceptance.rs"]
@@ -147,6 +150,7 @@ struct Peer {
     furnace: Option<FurnaceView>,
     chest: Option<ChestView>,
     weapon_notices: Vec<crate::weapon_aim::Notice>,
+    creature_notices: Vec<crate::eggs::Notice>,
     vital_notices: Vec<String>,
     physiology_notices: Vec<crate::sickness::Notice>,
 }
@@ -188,6 +192,7 @@ impl Peer {
             furnace: None,
             chest: None,
             weapon_notices: Vec::new(),
+            creature_notices: Vec::new(),
             vital_notices: Vec::new(),
             physiology_notices: Vec::new(),
         })
@@ -283,6 +288,7 @@ impl Peer {
                     .extend(events.into_iter().map(crate::blast::Effect::Debris)),
                 ServerMessage::Error(e) => self.errors.push(e),
                 ServerMessage::WeaponNotice(reason) => self.weapon_notices.push(reason),
+                ServerMessage::CreatureNotice(reason) => self.creature_notices.push(reason),
                 ServerMessage::VitalNotice { text, .. } => self.vital_notices.push(text),
                 ServerMessage::PhysiologyNotice(reason) => self.physiology_notices.push(reason),
                 _ => {}
@@ -2554,10 +2560,17 @@ fn inventory_command(
 ) -> Result<(), String> {
     let sequence = h.peers[peer].send(intent)?;
     h.wait(|h| h.peers[peer].accepted(sequence).is_some())?;
-    require(
-        h.peers[peer].accepted(sequence) == Some(accepted),
-        "Unexpected inventory command result",
-    )
+    if h.peers[peer].accepted(sequence) != Some(accepted) {
+        let reason = h.peers[peer]
+            .results
+            .iter()
+            .rev()
+            .find(|r| r.0 == sequence)
+            .map(|r| r.2.as_str())
+            .unwrap_or("missing result");
+        return Err(format!("Unexpected inventory command result: {reason}"));
+    }
+    Ok(())
 }
 pub fn inventory() -> Result<serde_json::Value, String> {
     use crate::{

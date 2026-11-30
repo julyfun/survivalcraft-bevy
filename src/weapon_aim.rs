@@ -67,6 +67,7 @@ pub struct View {
 #[derive(Debug)]
 pub struct Sound {
     pub name: &'static str,
+    pub volume: f32,
     pub pitch: f32,
     pub position: Option<Vec3>,
     pub minimum: f32,
@@ -78,12 +79,15 @@ pub struct Shot {
     pub position: Vec3,
     pub velocity: Vec3,
     pub disappear: bool,
+    pub angular: Vec3,
 }
 #[derive(Default)]
 pub struct Output {
     pub value: u32,
     // Calling DamageActiveTool(0) differs from not calling it for over-worn items.
     pub wear: Option<u32>,
+    pub remove: u32,
+    pub poke: bool,
     pub abort: bool,
     pub notice: Option<Notice>,
     pub sounds: Vec<Sound>,
@@ -116,6 +120,7 @@ fn sound(
 ) {
     out.sounds.push(Sound {
         name,
+        volume: 1.,
         pitch: float(random, -0.1, 0.1),
         position,
         minimum,
@@ -250,6 +255,7 @@ impl State {
                             c.velocity + speed * forward
                         };
                         if fire(Shot {
+                            angular: Vec3::ZERO,
                             value: 192 | ((ammo - 1) << 14),
                             position,
                             velocity,
@@ -317,6 +323,7 @@ impl State {
                                         + float(random, -scatter.y, scatter.y) * y
                                         + float(random, -scatter.z, scatter.z) * forward;
                                     fire(Shot {
+                                        angular: Vec3::ZERO,
                                         value: 214 | (ammo << 14),
                                         position,
                                         velocity: c.velocity + speed * (forward + spread),
@@ -373,3 +380,7 @@ pub fn launch_position(
 #[path = "weapon_aim_tests.rs"]
 #[cfg(test)]
 mod tests;
+
+pub fn supported(value: u32) -> bool {
+    crate::weapon_editor::supported(value) || crate::throwable::supported(value)
+}

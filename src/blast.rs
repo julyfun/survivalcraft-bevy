@@ -80,6 +80,8 @@ pub struct Fuse {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {
+    #[serde(skip)]
+    bomb_registered: BTreeSet<u64>,
     #[serde(default)]
     pub material_audio: Option<crate::material_audio::State>,
     #[serde(default = "first_debris")]
@@ -108,6 +110,10 @@ pub struct State {
     pub fuse_random: Random,
     pub grass_random: Random,
     pub arrow_random: Random,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egg_random: Option<Random>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throw_random: Option<Random>,
     pub bullet_random: Random,
     pub match_random: Random,
     pub attack_random: Random,
@@ -120,6 +126,17 @@ pub struct State {
 pub struct Saved {
     state: State,
     entities: Vec<projectiles::SavedProjectile>,
+    // Version 10 authority receipt: preserve original live integration and original
+    // save projection, but never reapply a completed hit after an immediate save.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    retired: Vec<u64>,
+}
+impl Saved {
+    pub(crate) fn dynamic_entities(&self) -> bool {
+        self.state.egg_random.is_some()
+            || self.state.throw_random.is_some()
+            || !self.retired.is_empty()
+    }
 }
 fn first_debris() -> u64 {
     1
@@ -127,6 +144,7 @@ fn first_debris() -> u64 {
 impl State {
     pub fn new(seed: u32) -> Self {
         Self {
+            bomb_registered: BTreeSet::new(),
             material_audio: None,
             next_debris: 1,
             explosions: explosions::State::new(seed ^ 0x455850),
@@ -146,6 +164,8 @@ impl State {
             fuse_random: Random::new(seed ^ 0x465553),
             grass_random: Random::new(seed ^ 0x475241),
             arrow_random: Random::new(seed ^ 0x415252),
+            egg_random: None,
+            throw_random: None,
             bullet_random: Random::new(seed ^ 0x42554c),
             match_random: Random::new(seed ^ 0x4d4154),
             attack_random: Random::new(seed ^ 0x415454),
@@ -158,7 +178,21 @@ impl State {
         let mut state = self.clone();
         let entities = state.projectiles.save_entities();
         state.projectiles.items.clear();
-        Saved { state, entities }
+        let retired = if state.egg_random.is_some() || state.throw_random.is_some() {
+            self.projectiles
+                .items
+                .iter()
+                .filter(|p| p.removed)
+                .map(|p| p.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Saved {
+            state,
+            entities,
+            retired,
+        }
     }
     pub fn load(saved: Saved) -> Result<Self, String> {
         let mut state = saved.state;
@@ -193,9 +227,26 @@ impl State {
         {
             return Err("Invalid saved explosion/projectile state".into());
         }
-        state.projectiles = projectiles::State::load_entities(0, saved.entities);
+        let retired: BTreeSet<_> = saved.retired.iter().copied().collect();
+        if retired.len() != saved.retired.len() || retired.iter().any(|id| !ids.contains(id)) {
+            return Err("Invalid retired projectile receipt".into());
+        }
+        let entities = saved
+            .entities
+            .into_iter()
+            .filter(|p| !retired.contains(&p.id))
+            .collect();
+        state.projectiles = projectiles::State::load_entities(0, entities);
         state.projectiles.random = random;
+        state.scan_bombs();
         Ok(state)
+    }
+    fn scan_bombs(&mut self) {
+        for p in &mut self.projectiles.items {
+            if crate::bomb::supported(p.value) && self.bomb_registered.insert(p.id) {
+                crate::bomb::register(p);
+            }
+        }
     }
     pub fn has_work(&self) -> bool {
         self.on_fire
@@ -751,6 +802,26 @@ impl Core {
             return;
         }
         self.initialize_blast_bodies();
+        self.blast.scan_bombs();
+        if crate::spread::periodic(self.calendar.game_time, dt, 0.1) {
+            let expired: Vec<_> = self
+                .blast
+                .projectiles
+                .items
+                .iter_mut()
+                .filter_map(|p| {
+                    if crate::bomb::expired(p, self.elapsed) {
+                        p.removed = true;
+                        Some((p.position, p.value))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for (position, value) in expired {
+                self.try_explode_block(Vec3::from_array(position).floor().as_ivec3(), value);
+            }
+        }
         self.queue_pending_blasts();
         let mut expired = Vec::new();
         for f in &mut self.blast.fuses {
@@ -840,7 +911,7 @@ impl Core {
             value: shot.value,
             position: position.to_array(),
             velocity: shot.velocity.to_array(),
-            angular: [0.; 3],
+            angular: shot.angular.to_array(),
             stop: u8::from(shot.disappear || fire),
             incendiary: fire,
             trail: fire.then_some(explosions::Trail {
@@ -860,6 +931,7 @@ impl Core {
             Some(owner << 1),
         );
         self.blast.projectiles = state;
+        self.blast.scan_bombs();
         true
     }
     fn add_blast_projectile(&mut self, debris: Debris) {
@@ -869,6 +941,7 @@ impl Core {
         let elapsed = self.elapsed;
         state.add(&Environment { core: self }, id, debris, elapsed, None);
         self.blast.projectiles = state;
+        self.blast.scan_bombs();
     }
     fn try_explode_block(&mut self, p: IVec3, value: u32) -> bool {
         let props = explosions::properties(value);
@@ -1244,7 +1317,12 @@ impl projectiles::World for Environment<'_> {
                     }
                     stop |= disintegrate;
                 }
-                "EggBlockBehavior" | "FireworksBlockBehavior" => {
+                "EggBlockBehavior" => {
+                    self.core
+                        .egg_projectile_hit(p.value, Vec3::from_array(p.position), p.owner);
+                    stop = true;
+                }
+                "FireworksBlockBehavior" => {
                     self.core.blast.unsupported.insert(behavior.into());
                     stop = true;
                 }
@@ -1374,9 +1452,10 @@ impl projectiles::World for Environment<'_> {
             projectiles::Effect::Noise { position } => {
                 self.core.make_noise(None, position, 0.25, 6.)
             }
-            projectiles::Effect::Impact { .. }
-            | projectiles::Effect::Trail { .. }
-            | projectiles::Effect::Removed { .. } => {}
+            projectiles::Effect::Removed { id } => {
+                self.core.blast.bomb_registered.remove(&id);
+            }
+            projectiles::Effect::Impact { .. } | projectiles::Effect::Trail { .. } => {}
         }
     }
 }

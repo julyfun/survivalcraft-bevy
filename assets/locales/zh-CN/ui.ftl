@@ -133,3 +133,5 @@ ui-voltage-invalid = 无法编辑此电压或物品。
 ui-delay-title = 调整延时
 ui-delay-value = { $seconds } 秒
 ui-delay-invalid = 无法编辑此延时或物品。
+
+ui-too-many-creatures = 生物数量过多
