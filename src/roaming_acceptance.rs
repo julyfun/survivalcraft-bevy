@@ -1,7 +1,7 @@
 //! Mixed production transports. Only ordinary Input/Save after Runtime construction.
 use super::*;
 use serde_json::{Value, json};
-fn setup(survival: bool, tcp: bool) -> Harness {
+pub(super) fn setup(survival: bool, tcp: bool) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let mut c = Core::open(
         Config {
@@ -34,7 +34,7 @@ fn setup(survival: bool, tcp: bool) -> Harness {
     h.add(!tcp, Some(tokens[1].clone())).unwrap();
     h
 }
-fn drive(h: &mut Harness, active: bool, label: &str, done: impl Fn(&Harness) -> bool) {
+pub(super) fn drive(h: &mut Harness, active: bool, label: &str, done: impl Fn(&Harness) -> bool) {
     for i in 0..2400 {
         if i % 4 == 0 {
             h.peers[0]
@@ -53,7 +53,7 @@ fn drive(h: &mut Harness, active: bool, label: &str, done: impl Fn(&Harness) -> 
     std::fs::write("target/roaming-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"label":label,"time":h.runtime.core.calendar.game_time,"creatures":h.runtime.core.creatures,"views":h.peers.iter().map(|p|&p.creatures).collect::<Vec<_>>()})).unwrap()).unwrap();
     panic!("roaming runtime timeout {label}");
 }
-fn save(h: &mut Harness) -> Value {
+pub(super) fn save(h: &mut Harness) -> Value {
     for p in 0..2 {
         inventory_command(h, p, Intent::Input(Input::default()), true).unwrap();
     }
@@ -62,7 +62,7 @@ fn save(h: &mut Harness) -> Value {
     h.wait(|h| h.peers[0].saved).unwrap();
     serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap()).unwrap()
 }
-fn restart(h: Harness, tcp: bool) -> Harness {
+pub(super) fn restart(h: Harness, tcp: bool) -> Harness {
     let cfg = h.runtime.core.config.clone();
     let cat = h.runtime.core.catalog.clone();
     let tokens: Vec<_> = h.peers.iter().map(|p| p.token.clone()).collect();

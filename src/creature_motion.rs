@@ -100,6 +100,7 @@ pub struct Motion {
     pub look_order: Vec2,
     pub last_walk: Option<Vec2>,
     pub last_swim: Option<Vec3>,
+    pub last_fly: Option<Vec3>,
     pub last_turn: Vec2,
     pub last_jump: f32,
     pub burst: f32,
@@ -220,6 +221,7 @@ impl Motion {
         }
         self.last_walk = orders.walk;
         self.last_swim = orders.swim;
+        self.last_fly = orders.fly;
         self.last_turn = orders.turn;
         self.last_jump = orders.jump;
         self.look_order = Vec2::new(

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "model", content = "pose", rename_all = "snake_case")]
 pub enum Rig {
     Fish(crate::fish_model::Pose),
+    Bird(crate::bird_model::Pose),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -32,6 +33,8 @@ pub struct State {
     pub view: View,
     #[serde(skip)]
     pub fish: Option<crate::fish_model::State>,
+    #[serde(skip)]
+    pub bird: Option<crate::bird_model::State>,
     // Existing quadruped/flightless controllers retain their transient fields.
     #[serde(skip)]
     pub footsteps: f32,
@@ -58,8 +61,11 @@ fn spawn_duration() -> f32 {
 
 impl View {
     pub fn delta(&self, name: &str, height: f32) -> Mat4 {
-        if let Some(Rig::Fish(pose)) = &self.rig {
-            return pose.delta(name);
+        if let Some(rig) = &self.rig {
+            return match rig {
+                Rig::Fish(pose) => pose.delta(name),
+                Rig::Bird(pose) => pose.delta(name),
+            };
         }
         match name {
             "Body" if self.death > 0. => crate::corpse_pose::body_delta(

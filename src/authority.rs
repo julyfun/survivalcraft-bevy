@@ -1899,6 +1899,7 @@ impl Core {
         }
         self.update_quadrupeds();
         self.update_fish_models();
+        self.update_bird_models();
         self.update_unanimated_spawn_fades();
         for id in ids {
             let mut a = self.players.remove(&id).unwrap();
@@ -2890,7 +2891,17 @@ impl Core {
             spawn: self.spawn,
             players: self.players.clone(),
             edits,
-            creatures: self.creatures.clone(),
+            // Bone poses are wire projections rebuilt on load, not persistent state.
+            // Excluding them also keeps future rig tags out of older save formats.
+            creatures: self
+                .creatures
+                .iter()
+                .cloned()
+                .map(|mut creature| {
+                    creature.view.pose = None;
+                    creature
+                })
+                .collect(),
             next_creature: self.next_creature.or_else(|| {
                 (self
                     .creatures

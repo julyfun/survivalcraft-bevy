@@ -9,6 +9,11 @@ mod animal_eating_server;
 mod audio_queue;
 mod authority;
 mod behavior_ui;
+mod bird_capture;
+mod bird_model;
+mod bird_model_parity;
+mod bird_profile;
+mod bird_server;
 mod bitmap_ui;
 mod blast;
 mod blast_view;
@@ -600,6 +605,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_feedback = false;
     let mut capture_creature_models = false;
     let mut capture_fish: Option<String> = None;
+    let mut capture_bird: Option<String> = None;
     let mut hotbar_dpi = 1f32;
     let mut blast_course = false;
     let mut fire_course = false;
@@ -796,6 +802,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["differences"] != serde_json::json!([]) {
                     return Err("Original quadruped mismatch".into());
+                }
+                return Ok(());
+            }
+            "--verify-bird-model" => {
+                let path = args
+                    .next()
+                    .ok_or("--verify-bird-model requires an original reference path")?;
+                let report = bird_model_parity::verify(
+                    std::path::Path::new(&path),
+                    bird_profile::profiles(),
+                )?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Original bird model mismatch".into());
                 }
                 return Ok(());
             }
@@ -1910,6 +1930,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--capture-bird-model" => {
+                let template = args.next().ok_or("Missing bird template")?;
+                if !bird_profile::profiles().contains_key(&template) {
+                    return Err("Unknown bird template".into());
+                }
+                capture_bird = Some(template);
+                capture_hotbar = true;
+                hotbar_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--capture-fish-model" => {
                 let template = args.next().ok_or("Missing fish template")?;
                 if !fish_profile::profiles().contains_key(&template) {
@@ -2188,6 +2219,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || (capture_stats && stats_inventory_course)
     {
         return Err("Stats inventory capture needs DPI 1..2 and a separate private course".into());
+    }
+    if capture_bird.is_some()
+        && (save_directory.as_ref().is_none_or(|p| p.exists())
+            || load_save.is_some()
+            || source.is_some()
+            || connect_address.is_some()
+            || server_address.is_some()
+            || capture_feedback
+            || capture_creature_models
+            || capture_fish.is_some())
+    {
+        return Err("Bird capture requires a separate fresh private --save-dir".into());
     }
     if capture_fish.is_some()
         && (save_directory.as_ref().is_none_or(|p| p.exists())
@@ -2815,7 +2858,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             } else if hotbar_course {
                 if !core.config.save.exists() {
-                    if let Some(template) = &capture_fish {
+                    if let Some(template) = &capture_bird {
+                        bird_capture::prepare(&mut core, template)?;
+                    } else if let Some(template) = &capture_fish {
                         fish_capture::prepare(&mut core, template)?;
                     } else if capture_feedback {
                         hud_feedback_capture::prepare(&mut core)?;
@@ -3014,13 +3059,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_hotbar
                 && !capture_feedback
                 && !capture_creature_models
-                && capture_fish.is_none(),
+                && capture_fish.is_none()
+                && capture_bird.is_none(),
         ))
         .insert_resource(creature_visual_capture::Capture::new(
             capture_creature_models,
         ))
         .insert_resource(hud_feedback_capture::Capture::new(capture_feedback))
         .insert_resource(fish_capture::Capture::new(capture_fish.clone()))
+        .insert_resource(bird_capture::Capture::new(capture_bird.clone()))
         .insert_resource(feeding_capture::Capture::new(if capture_feeding {
             feeding_kind
         } else {
@@ -3474,6 +3521,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .before(client::send_input),
         )
         .add_systems(PostUpdate, fish_capture::observe)
+        .add_systems(
+            PreUpdate,
+            bird_capture::track.before(bevy::input::InputSystems),
+        )
+        .add_systems(
+            Update,
+            bird_capture::drive
+                .after(player::move_player)
+                .before(client::send_input),
+        )
+        .add_systems(PostUpdate, bird_capture::observe)
         .add_systems(Update, ui::navigation.before(input))
         .add_systems(Update, time_controls::update.after(client::receive))
         .add_systems(Update, survival_hud::update.after(client::receive))

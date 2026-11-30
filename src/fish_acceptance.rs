@@ -3,7 +3,7 @@ use super::*;
 use crate::creature_model::{Rig, View};
 use serde_json::{Value, json};
 
-fn setup(survival: bool, tcp: bool, template: &str, weak: bool) -> Harness {
+pub(super) fn setup(survival: bool, tcp: bool, template: &str, weak: bool) -> Harness {
     setup_scene(survival, tcp, template, weak, false)
 }
 fn setup_scene(survival: bool, tcp: bool, template: &str, weak: bool, frozen: bool) -> Harness {
@@ -169,7 +169,7 @@ fn fish_model_authority_ice_freezes_bones_format14_restart_and_normal_mining_fre
         assert!(after["version"].as_u64().unwrap() < 14);
     }
 }
-fn input(h: &mut Harness, active: bool, dig: bool) {
+pub(super) fn input(h: &mut Harness, active: bool, dig: bool) {
     let me = h.peers[0].you.as_ref().unwrap();
     let fish = &h.runtime.core.creatures[0].view;
     let delta = Vec3::from_array(fish.position) + Vec3::Y * 0.15 - Vec3::from_array(me.position);
@@ -187,7 +187,7 @@ fn input(h: &mut Harness, active: bool, dig: bool) {
 fn pose(h: &Harness) -> &View {
     h.runtime.core.creatures[0].view.pose.as_ref().unwrap()
 }
-fn save(h: &mut Harness) -> Value {
+pub(super) fn save(h: &mut Harness) -> Value {
     for p in 0..2 {
         inventory_command(h, p, Intent::Input(Input::default()), true).unwrap();
     }
@@ -202,7 +202,7 @@ fn save(h: &mut Harness) -> Value {
     .unwrap();
     serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap()).unwrap()
 }
-fn restart(h: Harness, tcp: bool) -> Harness {
+pub(super) fn restart(h: Harness, tcp: bool) -> Harness {
     let config = h.runtime.core.config.clone();
     let catalog = h.runtime.core.catalog.clone();
     let tokens: Vec<_> = h.peers.iter().map(|p| p.token.clone()).collect();

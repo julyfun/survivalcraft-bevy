@@ -77,6 +77,7 @@ impl State {
         Self {
             view: View::default(),
             fish: None,
+            bird: None,
             footsteps: 0.,
             feed: 0.,
             butt: 0.,

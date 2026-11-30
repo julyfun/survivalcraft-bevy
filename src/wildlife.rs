@@ -54,6 +54,8 @@ pub fn bind_legs(mut commands: Commands, nodes: NewBoneNodes) {
                 | "Tail1"
                 | "Tail2"
                 | "Jaw"
+                | "Wing1"
+                | "Wing2"
         ) {
             commands.entity(e).insert(Bone {
                 rest: *t,

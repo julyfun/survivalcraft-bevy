@@ -3,6 +3,9 @@
 #[path = "animal_eating_acceptance.rs"]
 mod animal_eating_scenarios;
 #[cfg(test)]
+#[path = "bird_acceptance.rs"]
+mod bird_scenarios;
+#[cfg(test)]
 #[path = "death_inventory_acceptance.rs"]
 mod death_inventory_scenarios;
 #[cfg(test)]
