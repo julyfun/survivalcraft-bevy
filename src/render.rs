@@ -11,6 +11,9 @@ use std::collections::HashMap;
 #[cfg(test)]
 #[path = "pumpkin_terrain_acceptance.rs"]
 mod pumpkin_terrain_acceptance;
+#[cfg(test)]
+#[path = "terrain_feedback_tests.rs"]
+mod terrain_feedback_tests;
 
 #[derive(Resource)]
 pub struct Landscape {
@@ -51,6 +54,9 @@ pub fn setup(
         base_color_texture: Some(atlas.image.clone()),
         perceptual_roughness: 1.,
         reflectance: 0.,
+        // The server's propagated block light supplies terrain illumination.
+        // Global PBR sunlight otherwise lights sealed caves through their roofs.
+        unlit: true,
         cull_mode: None,
         alpha_mode: AlphaMode::Mask(0.35),
         ..default()
@@ -155,11 +161,13 @@ fn occludes(value: u32, face: usize, current: u16) -> bool {
                 next,
                 12 | 13
                     | 14
+                    | 15
                     | 19
                     | 20
                     | 24
                     | 25
                     | 28
+                    | 31
                     | 99
                     | 104
                     | 120
@@ -171,6 +179,19 @@ fn occludes(value: u32, face: usize, current: u16) -> bool {
             ))
 }
 const OPPOSITE: [usize; 6] = [2, 3, 0, 1, 5, 4];
+fn light_intensity(level: u8) -> f32 {
+    crate::lighting::intensity(level)
+}
+fn lit_color(color: [f32; 4], intensity: f32) -> [f32; 4] {
+    if intensity >= 1. {
+        return color;
+    }
+    let c = Color::linear_rgba(color[0], color[1], color[2], color[3]).to_srgba();
+    let scale = |v: f32| (v * intensity * 255.).floor() / 255.;
+    Color::srgba(scale(c.red), scale(c.green), scale(c.blue), c.alpha)
+        .to_linear()
+        .to_f32_array()
+}
 pub(crate) fn standalone_shape(value: u32) -> Option<Mesh> {
     let shape = crate::shapes::block((value & 1023) as u16)?
         .variants
@@ -268,6 +289,27 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                 }
                 let data = world.chunks[&k].data(x, y as i32, z);
                 let value = u32::from(id) | (data << 14);
+                if crate::wire_geometry::supported(value) {
+                    let wire = crate::wire_geometry::generate(
+                        world,
+                        IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z),
+                        value,
+                    );
+                    let offset = pos.len() as u32;
+                    for v in wire.vertices {
+                        pos.push(
+                            (v.position - Vec3::new((k.x * 16) as f32, 0., (k.y * 16) as f32))
+                                .to_array(),
+                        );
+                        normals.push(v.normal);
+                        uv.push(v.uv);
+                        colors.push(v.color);
+                    }
+                    indices.extend(wire.indices.into_iter().map(|i| i + offset));
+                    if id == 133 {
+                        continue;
+                    }
+                }
                 if id == 139 && crate::electricity::intensity(value) > 0 && data & 7 < 6 {
                     lamps.push((
                         IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z),
@@ -277,12 +319,17 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                 }
                 let fluid_surface = if crate::fluids::max_level(id).is_some() {
                     let p = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
-                    Some(
-                        crate::fluids::surface_shape(std::array::from_fn(|i| {
-                            world.value(p + IVec3::new((i % 3) as i32 - 1, 0, (i / 3) as i32 - 1))
-                        }))
-                        .expect("fluid shape"),
-                    )
+                    let mut surface = crate::fluids::surface_shape(std::array::from_fn(|i| {
+                        world.value(p + IVec3::new((i % 3) as i32 - 1, 0, (i / 3) as i32 - 1))
+                    }))
+                    .expect("fluid shape");
+                    // The authority can publish an isolated source before its
+                    // first periodic spread. Don't render that transient source
+                    // as a zero-height sheet. Flow levels and physics stay intact.
+                    if id == 92 && data & 15 == 0 && surface.heights == [0.; 4] {
+                        surface.heights = [crate::fluids::level_height(value).unwrap(); 4];
+                    }
+                    Some(surface)
                 } else {
                     None
                 };
@@ -290,7 +337,18 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                     let offset = pos.len() as u32;
                     let paint = crate::shapes::paint(value);
                     let origin = Vec3::new(x as f32, y as f32, z as f32);
+                    let cell = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
+                    let own_level = world.light_at(cell);
                     for (i, v) in shape.vertices.iter().enumerate() {
+                        // Unlit furnaces are opaque cells; their original shaded
+                        // mesh samples the exposed face rather than the solid
+                        // cell's zero light. Transparent mesh cells use own light.
+                        let level = own_level.max(if id == 64 {
+                            world.light_at(cell + NORMALS[v[5] as usize])
+                        } else {
+                            0
+                        });
+                        let light = light_intensity(level);
                         pos.push((origin + Vec3::new(v[0], v[1], v[2])).to_array());
                         normals.push(NORMALS[v[5] as usize].as_vec3().to_array());
                         uv.push(if paint.is_some() {
@@ -298,13 +356,21 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                         } else {
                             [v[3], v[4]]
                         });
-                        colors.push(paint.unwrap_or_else(|| {
+                        let color = paint.unwrap_or_else(|| {
                             shape.colors.get(i).map_or([1.; 4], |c| {
                                 Color::srgba_u8(c[0], c[1], c[2], c[3])
                                     .to_linear()
                                     .to_f32_array()
                             })
-                        }));
+                        });
+                        colors.push(lit_color(
+                            color,
+                            if shape.emissive.get(i) == Some(&true) {
+                                1.
+                            } else {
+                                light
+                            },
+                        ));
                     }
                     for tri in shape.indices.chunks_exact(3) {
                         let a = shape.vertices[tri[0] as usize];
@@ -450,6 +516,15 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                             [1.; 4]
                         };
                     }
+                    let cell = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
+                    let sample = if plant { cell } else { cell + NORMALS[face] };
+                    let level = world.light_at(sample).max(crate::lighting::emitted(value));
+                    let face_factor = if plant {
+                        1.
+                    } else {
+                        [0.84, 0.62, 0.84, 0.62, 1., 0.5][face]
+                    };
+                    tint = lit_color(tint, light_intensity(level) * face_factor);
                     for (i, vertex) in CORNERS[face].iter().enumerate() {
                         let [dx, dy, dz] = if plant {
                             let u = if i == 1 || i == 2 { 1 } else { 0 };

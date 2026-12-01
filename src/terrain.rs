@@ -19,6 +19,8 @@ pub struct Chunk {
     cells: Box<[u16]>,
     variants: HashMap<usize, u32>,
     pub(crate) climate: [(u8, u8); 256],
+    /// Decoded, authoritative replica light. Never inferred from daytime.
+    pub(crate) light: Option<Box<[u8]>>,
 }
 impl Chunk {
     pub(crate) fn positions_of(&self, contents: u16) -> Vec<IVec3> {
@@ -40,6 +42,7 @@ impl Chunk {
             variants: HashMap::new(),
             cells: vec![0; 65536].into_boxed_slice(),
             climate: [(12, 12); 256],
+            light: None,
         }
     }
     fn index(x: i32, y: i32, z: i32) -> usize {
@@ -195,6 +198,17 @@ impl Terrain {
         let t = (i32::from(t) + self.environment.season_temperature).max(0) as u8;
         let h = (i32::from(h) + self.environment.season_humidity).max(0) as u8;
         tint_color(id, t, h, p.y, top)
+    }
+    pub fn light_at(&self, p: IVec3) -> u8 {
+        if !(0..256).contains(&p.y) {
+            return 0;
+        }
+        self.chunks
+            .get(&key(p))
+            .and_then(|c| c.light.as_ref())
+            .map_or(0, |v| {
+                v[(p.y + 256 * ((p.x & 15) + 16 * (p.z & 15))) as usize]
+            })
     }
     /// Current loaded shaft, including edits and water; never generated height.
     pub fn top_height(&self, x: i32, z: i32) -> i32 {

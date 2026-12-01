@@ -12,6 +12,8 @@ pub struct Variant {
     pub transparent_faces: [bool; 6],
     #[serde(default)]
     pub colors: Vec<[u8; 4]>,
+    #[serde(default)]
+    pub emissive: Vec<bool>,
 }
 #[derive(Deserialize, PartialEq)]
 pub struct BlockShape {
@@ -46,6 +48,13 @@ fn registry() -> &'static Registry {
     })
 }
 pub fn block(id: u16) -> Option<&'static BlockShape> {
+    if id == 31 {
+        static TORCH: OnceLock<BlockShape> = OnceLock::new();
+        return Some(TORCH.get_or_init(|| {
+            serde_json::from_str(include_str!("data/torch-shapes24.json"))
+                .expect("original five torch meshes")
+        }));
+    }
     if matches!(id, 131 | 244) {
         static PUMPKINS: OnceLock<Vec<BlockShape>> = OnceLock::new();
         return PUMPKINS
@@ -101,6 +110,9 @@ pub fn block(id: u16) -> Option<&'static BlockShape> {
     }
     registry().blocks.get(&id)
 }
+pub(crate) fn palette(index: usize) -> [u8; 3] {
+    registry().palette[index]
+}
 pub fn variant(value: u32) -> Option<&'static Variant> {
     if crate::signal_converter::supported(value) {
         return crate::converter_shapes::variant(value);
@@ -123,6 +135,8 @@ pub fn variant(value: u32) -> Option<&'static Variant> {
         data & 7
     } else if b.kind == "workbench" {
         0
+    } else if b.kind == "torch" {
+        data
     } else if b.kind == "ladder" {
         data.min(4)
     } else if matches!(b.kind.as_str(), "furnace" | "campfire") {
@@ -140,7 +154,7 @@ pub fn paint(value: u32) -> Option<[f32; 4]> {
     let b = block((value & 1023) as u16)?;
     if matches!(
         b.kind.as_str(),
-        "furnace" | "campfire" | "ladder" | "workbench" | "pumpkin"
+        "furnace" | "campfire" | "ladder" | "workbench" | "pumpkin" | "torch"
     ) {
         return None;
     }

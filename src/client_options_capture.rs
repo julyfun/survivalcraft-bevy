@@ -181,7 +181,7 @@ pub fn drive(
         }
         Step::Options(performance, starter) => {
             assert_eq!(
-                (options.performance, options.starter_chests),
+                (options.performance, options.debug_mode),
                 (performance, starter)
             );
         }
@@ -274,7 +274,7 @@ pub fn drive(
             };
             let path = format!("validation/feedback-options-{mode}-{name}.png");
             state.records.push(serde_json::json!({"stage":name,"page":format!("{:?}",game.page),"playing":game.playing,
-                "performance":options.performance,"starter_chests":options.starter_chests,"text":text.0,
+                "performance":options.performance,"starter_chests":options.debug_mode,"text":text.0,
                 "overlay_displayed":node.display==Display::Flex,"fps":fps,"cpu_ms":timing.cpu_ms,"gpu_ms":gpu,
                 "atlas_mip_levels":image.texture_descriptor.mip_level_count,"atlas_sampler":format!("{:?}",image.sampler),"image":path}));
             state.pending = true;

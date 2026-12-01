@@ -9,6 +9,9 @@ mod bird_scenarios;
 #[path = "death_inventory_acceptance.rs"]
 mod death_inventory_scenarios;
 #[cfg(test)]
+#[path = "debug_tools_acceptance.rs"]
+mod debug_tools_scenarios;
+#[cfg(test)]
 #[path = "eggs_acceptance.rs"]
 mod eggs_scenarios;
 #[cfg(test)]

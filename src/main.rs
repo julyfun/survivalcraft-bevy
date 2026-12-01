@@ -89,6 +89,8 @@ mod death_inventory_course;
 #[cfg(test)]
 mod death_inventory_parity;
 mod death_ui;
+mod debug_tools;
+mod debug_ui;
 mod decoration;
 mod delay_capture;
 mod delay_gates;
@@ -273,6 +275,7 @@ mod ranged_course;
 mod raycast;
 mod regions;
 mod render;
+mod repair_capture;
 mod roaming_course;
 mod roaming_server;
 mod save;
@@ -358,6 +361,7 @@ mod weather_ui;
 mod weather_view;
 mod wildlife;
 mod wire;
+mod wire_geometry;
 mod wire_through;
 mod world_browser;
 #[cfg(test)]
@@ -400,6 +404,7 @@ enum Page {
     Pause,
     Craft,
     Stats,
+    Debug,
     Content,
     Settings,
     Help,
@@ -614,6 +619,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_hotbar = false;
     let mut capture_feedback = false;
     let mut capture_motion = false;
+    let mut capture_repairs = false;
+    let mut capture_repair_cave = false;
     let mut capture_creature_models = false;
     let mut capture_fish: Option<String> = None;
     let mut capture_bird: Option<String> = None;
@@ -1974,6 +1981,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--capture-repair-feedback" | "--capture-repair-cave" => {
+                capture_repairs = true;
+                capture_repair_cave = arg == "--capture-repair-cave";
+                capture_hotbar = true;
+                hotbar_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--capture-bird-model" => {
                 let template = args.next().ok_or("Missing bird template")?;
                 if !bird_profile::profiles().contains_key(&template) {
@@ -2276,7 +2291,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Bird capture requires a separate fresh private --save-dir".into());
     }
-    if capture_motion
+    if (capture_motion || capture_repairs)
         && (save_directory.as_ref().is_none_or(|p| p.exists())
             || load_save.is_some()
             || source.is_some()
@@ -2693,6 +2708,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Choose only one of --server, --host or --connect".into());
     }
+    let options_path = save_directory.as_ref().map_or_else(
+        || dirs.config_dir().join("client-options.json"),
+        |p| p.join("client-options.json"),
+    );
+    let client_options = client_options::Options::load(&options_path)?;
     let make_core = || {
         let mut config = load_config.clone().unwrap_or_else(|| authority::Config {
             natural_spawning: true,
@@ -2711,6 +2731,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         config.natural_spawning = !movement_course && !disable_natural_spawning;
         let mut core = authority::Core::open(config, core_catalog)?;
+        if client_options.debug_mode {
+            core.debug = Some(debug_tools::Authority::new(
+                starter_supplies::Manifest::load(&assets.join("config/debug-starter-chests.json"))?,
+            ));
+        }
         let mut rules = imported_rules.clone().unwrap_or_else(|| core.rules());
         if rules.name.is_empty() && !movement_course && !core.config.save.exists() {
             rules.name = "New World".into();
@@ -2936,6 +2961,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         bird_capture::prepare(&mut core, template)?;
                     } else if let Some(template) = &capture_fish {
                         fish_capture::prepare(&mut core, template)?;
+                    } else if capture_repairs {
+                        repair_capture::prepare(&mut core, capture_repair_cave)?;
                     } else if capture_feedback {
                         hud_feedback_capture::prepare(&mut core)?;
                         if capture_motion {
@@ -3041,11 +3068,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         browser.begin_entry(&mut game);
     }
     let language_preference = dirs.config_dir().join("client-settings.json");
-    let options_path = save_directory.as_ref().map_or_else(
-        || dirs.config_dir().join("client-options.json"),
-        |p| p.join("client-options.json"),
-    );
-    let client_options = client_options::Options::load(&options_path)?;
     let locale = i18n::I18n::new(
         if capture_i18n {
             Some("en-US")
@@ -3113,6 +3135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ))
         .insert_resource(world_ready::Diagnostics(
             capture_entry_readiness
+                || capture_repairs
                 || capture_entry_menu
                 || capture_item_processing
                 || capture_weapon_editor
@@ -3140,6 +3163,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(modes_capture::Capture::new(capture_modes))
         .insert_resource(hotbar_capture::Capture::new(
             capture_hotbar
+                && !capture_repairs
                 && !capture_feedback
                 && !capture_creature_models
                 && capture_fish.is_none()
@@ -3154,6 +3178,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_motion,
         ))
         .insert_resource(feedback_motion_capture::Capture::new(capture_motion))
+        .insert_resource(repair_capture::Capture::new(
+            capture_repairs,
+            capture_repair_cave,
+        ))
         .insert_resource(fish_capture::Capture::new(capture_fish.clone()))
         .insert_resource(bird_capture::Capture::new(capture_bird.clone()))
         .insert_resource(feeding_capture::Capture::new(if capture_feeding {
@@ -3643,6 +3671,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .add_systems(PostUpdate, feedback_motion_capture::observe)
         .add_systems(
+            Update,
+            repair_capture::drive
+                .after(player::move_player)
+                .before(client::send_input),
+        )
+        .add_systems(
             PreUpdate,
             bird_capture::track.before(bevy::input::InputSystems),
         )
@@ -3661,6 +3695,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .add_systems(Update, time_controls::update.after(client::receive))
         .add_systems(Update, survival_hud::update.after(client::receive))
+        .add_systems(Startup, debug_ui::setup)
+        .add_systems(
+            Update,
+            debug_ui::navigation
+                .after(client::receive)
+                .before(input)
+                .before(ui::navigation),
+        )
+        .add_systems(Update, debug_ui::update.after(debug_ui::navigation))
         .add_systems(
             Update,
             creature_visual_capture::drive
@@ -4059,7 +4102,7 @@ fn input(
     if voltage.blocks() {
         return;
     }
-    if game.page == Page::Stats {
+    if matches!(game.page, Page::Stats | Page::Debug) {
         return;
     }
     if matches!(

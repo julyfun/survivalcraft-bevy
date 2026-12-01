@@ -22,7 +22,13 @@ ui-settings =
     语言：{ $language }   [ L ]
 ui-setting-performance = 性能显示：{ $state }   [ P ]
 ui-settings-back = 返回   [ Esc ]
-ui-setting-starter-chests = 调试物资箱（新建世界）：{ $state }   [ B ]
+ui-setting-starter-chests = 调试模式（下次进入世界生效）：{ $state }   [ B ]
+ui-debug-title = 调试模式
+ui-debug-level = 等级：{ $level }
+ui-debug-supplies = 在身边生成一组分类物资箱
+ui-debug-level-up = + 提升一级
+ui-debug-level-down = − 降低一级
+ui-debug-close = 返回游戏（F3 / Esc）
 ui-content-count = { $blocks } 种方块定义  /  { $recipes } 个内置配方
 ui-controls-help =
     WASD 移动   /   鼠标转向   /   空格跳跃或游泳   /   Shift 切换潜行
@@ -177,4 +183,7 @@ ui-option-friendly-fire-description = 决定玩家能否攻击并伤害其他玩
 ui-inventory-entry = 背包 / 随身合成（E）
     按住 Alt 点击
 ui-self-view-entry = 自我查看 / 装备（C）
+ui-action-entry = 操作
+ui-action-load = 上膛（G）
+ui-action-sneak = 潜行
     按住 Alt 点击

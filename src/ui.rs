@@ -400,6 +400,7 @@ pub fn refresh(
                 Page::Craft
                     | Page::Settings
                     | Page::Stats
+                    | Page::Debug
                     | Page::Worlds
                     | Page::NewWorld
                     | Page::Properties
@@ -426,7 +427,7 @@ pub fn refresh(
         let s = match game.page {
             Page::Home => game.notice.clone(),
             Page::Pause => pause_info(&game, &locale),
-            Page::Craft | Page::Stats => String::new(),
+            Page::Craft | Page::Stats | Page::Debug => String::new(),
             Page::Worlds
             | Page::NewWorld
             | Page::Properties

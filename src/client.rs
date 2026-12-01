@@ -20,6 +20,7 @@ use std::{
 
 #[derive(Resource)]
 pub struct Client {
+    pub debug_access: bool,
     pub prediction: crate::movement_prediction::Prediction,
     io: Option<ClientIo>,
     _host: Option<LocalHost>,
@@ -127,6 +128,7 @@ impl Client {
     /// Menu-only state: no transport, local ServerApp, world or save writer.
     pub fn dormant() -> Self {
         Self {
+            debug_access: false,
             prediction: Default::default(),
             io: None,
             _host: None,
@@ -317,6 +319,7 @@ impl Client {
                         incoming.extend(messages);
                         return Ok((
                             Self {
+                                debug_access: false,
                                 prediction: Default::default(),
                                 reset_view: false,
                                 world_resets: 0,
@@ -450,6 +453,11 @@ pub(crate) fn apply_chunk(world: &mut Terrain, data: ChunkData) -> Result<(), St
         }
     }
     chunk.climate.copy_from_slice(&data.climate);
+    // A terrain revision can precede its settled light packet, especially while
+    // fluids keep editing cells. Retain the last authoritative light for display
+    // instead of flashing the entire chunk black. Packet metadata is invalidated
+    // below; only a matching new revision can replace this presentation cache.
+    chunk.light = world.chunks.remove(&k).and_then(|previous| previous.light);
     world.chunks.insert(k, chunk);
     world.lights.remove(&k);
     for d in [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
@@ -473,6 +481,19 @@ pub(crate) fn apply_light(
             .is_some_and(|old| old.revision >= data.revision)
     {
         return Ok(());
+    }
+    let mut levels = Vec::with_capacity(65536);
+    for &(count, level) in &data.runs {
+        levels.extend(std::iter::repeat_n(level, count as usize));
+    }
+    world
+        .chunks
+        .get_mut(&k)
+        .expect("validated light chunk")
+        .light = Some(levels.into_boxed_slice());
+    // Relighting changes colors without changing the observed block revision.
+    for d in [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
+        world.dirty.insert(k + d);
     }
     world.lights.insert(k, data);
     Ok(())
@@ -541,6 +562,7 @@ pub fn receive(
                 game.resume();
             }
             ServerMessage::Snapshot {
+                debug_access,
                 movement,
                 stats,
                 rules,
@@ -569,6 +591,7 @@ pub fn receive(
                     continue;
                 }
                 client.tick = tick;
+                client.debug_access = debug_access;
                 game.stats = stats;
                 game.rules = rules;
                 let snap_camera = client.reset_view || (game.health <= 0. && you.health > 0.);

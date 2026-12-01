@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct Options {
     pub performance: bool,
-    pub starter_chests: bool,
+    #[serde(alias = "starter_chests")]
+    pub debug_mode: bool,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -18,7 +19,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             performance: true,
-            starter_chests: false,
+            debug_mode: false,
             path: None,
         }
     }
@@ -118,7 +119,7 @@ pub fn setup(mut commands: Commands) {
 fn toggle(option: Toggle, options: &mut Options, game: &mut Session) {
     match option {
         Toggle::Performance => options.performance = !options.performance,
-        Toggle::Supplies => options.starter_chests = !options.starter_chests,
+        Toggle::Supplies => options.debug_mode = !options.debug_mode,
         Toggle::Back => {
             game.page = if game.started {
                 Page::Pause
@@ -193,7 +194,7 @@ pub fn update(
     for (mut text, label) in &mut labels {
         let (key, on) = match label.0 {
             Toggle::Performance => ("ui-setting-performance", options.performance),
-            Toggle::Supplies => ("ui-setting-starter-chests", options.starter_chests),
+            Toggle::Supplies => ("ui-setting-starter-chests", options.debug_mode),
             Toggle::Back => {
                 let value = locale.text("ui-settings-back");
                 if text.0 != value {
@@ -220,13 +221,13 @@ fn client_preferences_round_trip_without_changing_language_or_worlds() {
     let path = dir.path().join("client-options.json");
     let mut options = Options::load(&path).unwrap();
     assert!(options.performance);
-    assert!(!options.starter_chests);
+    assert!(!options.debug_mode);
     options.performance = false;
-    options.starter_chests = true;
+    options.debug_mode = true;
     options.save().unwrap();
     let loaded = Options::load(&path).unwrap();
     assert!(!loaded.performance);
-    assert!(loaded.starter_chests);
+    assert!(loaded.debug_mode);
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert!(json.get("path").is_none());
     assert!(json.get("locale").is_none());

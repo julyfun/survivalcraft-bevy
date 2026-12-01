@@ -51,6 +51,13 @@ pub fn sky(intensity: f32, moon: i32) -> u8 {
         data().normal[i]
     }
 }
+/// Original LightingManager curve at default brightness .5. Rebuild work uses
+/// sixteen cached entries instead of running powf for every terrain vertex.
+pub fn intensity(level: u8) -> f32 {
+    static TABLE: OnceLock<[f32; 16]> = OnceLock::new();
+    TABLE.get_or_init(|| std::array::from_fn(|i| 0.05 + 0.95 * (i as f32 / 15.).powf(1.25)))
+        [usize::from(level.min(15))]
+}
 pub fn emitted(value: u32) -> u8 {
     let p = &data().items[(value & 1023) as usize];
     let bits = value >> 14;

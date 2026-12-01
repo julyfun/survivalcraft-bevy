@@ -228,10 +228,23 @@ pub fn navigation(
     if !game.playing {
         return;
     }
+    open(&mut game, &mut client);
+}
+/// Shared desktop entry; editing remains a server-validated inventory operation.
+pub fn open(game: &mut Session, client: &mut Client) {
+    let slot = game.selected;
+    let item = game.inventory.slot(slot);
+    if !client.connected
+        || !game.playing
+        || item.count == 0
+        || !crate::weapon_editor::supported(item.value)
+    {
+        return;
+    }
     game.open_bench(2);
     game.weapon_edit = Some(Binding {
         slot,
-        contents: value & 1023,
+        contents: item.value & 1023,
     });
     client.queue(Intent::CloseCrafting);
 }

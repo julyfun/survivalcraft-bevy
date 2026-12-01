@@ -1,4 +1,4 @@
-//! Trusted new-world initialization. No client intent grants items or edits cells.
+//! Validated loadouts placed only by trusted initialization or a checked host debug command.
 //! The external versioned manifest uses stable block class names, not UI labels.
 use crate::authority::Core;
 use bevy::{math::IVec3, prelude::Resource};
@@ -67,8 +67,8 @@ impl Manifest {
             })
             .collect()
     }
+    #[cfg(test)]
     pub fn place(&self, core: &mut Core) -> Result<Vec<[i32; 3]>, String> {
-        let loadouts = self.resolve()?;
         if !core.players.is_empty() || !core.chests.is_empty() || core.config.source.is_some() {
             return Err("Starter supplies require an unoccupied new world".into());
         }
@@ -77,6 +77,16 @@ impl Manifest {
             (core.spawn[1] - crate::locomotion::EYE).floor() as i32,
             core.spawn[2].floor() as i32,
         );
+        self.place_near(core, spawn)
+    }
+    /// Called only after the authority verifies the debug operator. Position is
+    /// taken from the server's body, never supplied by the client.
+    pub(crate) fn place_near(
+        &self,
+        core: &mut Core,
+        spawn: IVec3,
+    ) -> Result<Vec<[i32; 3]>, String> {
+        let loadouts = self.resolve()?;
         let mut cells = Vec::new();
         'search: for radius in 3i32..=10 {
             for z in -radius..=radius {

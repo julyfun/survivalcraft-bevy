@@ -54,6 +54,10 @@ pub fn drive(
     )>,
     ready: Res<crate::world_ready::Bridge>,
     large: Query<(&ComputedNode, &UiGlobalTransform), With<crate::weapon_ui::ProcessingOnly>>,
+    action: Query<
+        (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
+        With<crate::survival_hud::ActionButton>,
+    >,
 ) {
     if !state.enabled || state.pending {
         return;
@@ -76,6 +80,40 @@ pub fn drive(
     }
     state.frame += 1;
     let f = state.frame;
+    // Exercise the normal HUD edit button for crossbow, bow and musket entry. Remaining
+    // cases retain G to cover both adapters against the same source course.
+    if matches!(state.stage, 0 | 9 | 12) {
+        if f == 1 {
+            let Some((_, transform, _)) = action
+                .iter()
+                .find(|(n, _, v)| v.get() && n.size().min_element() > 1.)
+            else {
+                state.frame = 0;
+                return;
+            };
+            events.write(WindowEvent::CursorMoved(CursorMoved {
+                window: window.0,
+                position: transform.translation / window.1.scale_factor(),
+                delta: None,
+            }));
+        }
+        // Release even if activation has already hidden the HUD button.
+        if f == 3 || f == 5 {
+            events.write(WindowEvent::MouseButtonInput(MouseButtonInput {
+                window: window.0,
+                button: MouseButton::Left,
+                state: if f == 3 {
+                    ButtonState::Pressed
+                } else {
+                    ButtonState::Released
+                },
+            }));
+        }
+        if f >= 8 {
+            state.sent = true;
+        }
+        return;
+    }
     let key = match state.stage {
         0 | 9 | 12 | 16 => Some(KeyCode::KeyG),
         8 | 11 => Some(KeyCode::KeyG),

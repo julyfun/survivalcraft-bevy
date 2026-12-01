@@ -7,7 +7,7 @@ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Pa
 p.add_argument('--mode',choices=['Survival','Creative'],default='Survival');p.add_argument('--locale',choices=['en-US','zh-CN'],default='en-US');p.add_argument('--dpi',type=int,choices=[1,2],default=1);p.add_argument('--verify-existing',action='store_true')
 a=p.parse_args();binary=a.binary.resolve();directory=a.save_dir.resolve();assert ROOT/'target' in directory.parents
 assert directory.is_dir()if a.verify_existing else not directory.exists()
-directory.parent.mkdir(parents=True,exist_ok=True);env=os.environ.copy();rustc=Path(subprocess.check_output(['rustup','which','rustc'],text=True).strip());env['PATH']=os.pathsep.join([str(binary.parent/'deps'),str(rustc.parent),env.get('PATH','')]);env.setdefault('WGPU_BACKEND','dx12')
+directory.parent.mkdir(parents=True,exist_ok=True);env=os.environ.copy();stdlib=subprocess.check_output(['rustc','--print','target-libdir'],text=True).strip();env['PATH']=os.pathsep.join([str(binary.parent/'deps'),stdlib,env.get('PATH','')]);env.setdefault('WGPU_BACKEND','dx12')
 sha=hashlib.sha256(binary.read_bytes()).hexdigest();stem=f'weapon-editor-native-{a.mode}-{a.locale}-dpi{a.dpi}';path=ROOT/'validation'/f'{stem}.json';old=path.read_bytes()if path.exists()else None
 if not a.verify_existing:
     with (directory.parent/f'{directory.name}.log').open('w',encoding='utf8')as stream:

@@ -12,6 +12,9 @@ fn original_ground_pumpkin_mesh_includes_mature_young_seedling_and_rotten() {
     let mut world = Terrain::new(42, true);
     for k in [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
         world.ensure(k);
+        // The original fixture explicitly supplies light 15, independently of
+        // the daylight clock. Production consumes authority light packets.
+        world.chunks.get_mut(&k).unwrap().light = Some(vec![15; 65536].into_boxed_slice());
     }
     let cell = IVec3::new(8, 90, 8);
     for row in source["cases"].as_array().unwrap() {

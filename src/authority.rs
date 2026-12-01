@@ -233,6 +233,8 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    /// Trusted host session policy; never enabled by a client intent or save.
+    pub(crate) debug: Option<crate::debug_tools::Authority>,
     pub natural: Option<crate::natural_population::State>,
     pub lighting: crate::lighting::State,
     pub(crate) electricity: crate::electric_server::Runtime,
@@ -325,6 +327,7 @@ impl Core {
             }),
             sim_dt: DT,
             clock: crate::sleep::TimePolicy::new(),
+            debug: None,
             world_settings: None,
             restart_requested: false,
             world_rules: None,
@@ -1076,6 +1079,9 @@ impl Core {
             return Err("Player input is locked during sleep".into());
         }
         let cancel_input = matches!(&intent, Intent::Input(i) if i.cancel_aim || !i.active);
+        if let Intent::Debug(action) = intent {
+            return self.debug_command(id, action);
+        }
         if !matches!(intent, Intent::Input(_) | Intent::Save) {
             self.cancel_weapon(id);
         }
@@ -1361,6 +1367,7 @@ impl Core {
                 a.inspecting_stats = false;
             }
             Intent::Save => self.save_requested = true,
+            Intent::Debug(_) => unreachable!("debug handled before inventory dispatch"),
             Intent::CycleTime => unreachable!("time change handled before inventory dispatch"),
             Intent::Respawn
             | Intent::Sleep
@@ -2733,6 +2740,7 @@ impl Core {
     pub fn snapshot(&self, id: PlayerId) -> ServerMessage {
         let center = Vec3::from_array(self.players[&id].view.position);
         ServerMessage::Snapshot {
+            debug_access: self.debug.is_some() && self.local_owner == Some(id),
             movement: self.players[&id]
                 .body
                 .as_ref()
@@ -3003,6 +3011,7 @@ impl Core {
         }
         let mut fresh = Self::restore(self.config.clone(), self.catalog.clone(), Some(saved))?;
         fresh.local_owner = self.local_owner;
+        fresh.debug = self.debug.clone();
         fresh.tick = self.tick;
         fresh.revision = self
             .revision

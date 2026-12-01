@@ -12,7 +12,7 @@
       ["BowBlock",0,1],["BowBlock",0,1],["CrossbowBlock",0,1],["MusketBlock",0,1],
       ["ArrowBlock",0,40],["ArrowBlock",1,40],["ArrowBlock",2,40],["ArrowBlock",3,40],
       ["ArrowBlock",4,40],["ArrowBlock",5,40],["BulletBlock",0,40],["BulletBlock",1,40],
-      ["GunpowderBlock",0,40],["DiamondMacheteBlock",0,1],["IronMacheteBlock",0,1]
+      ["GunpowderBlock",0,40],["CottonWadBlock",0,40],["DiamondMacheteBlock",0,1],["IronMacheteBlock",0,1]
     ]},
     {"id":"building","items":[
       ["DirtBlock",0,40],["GrassBlock",0,40],["GraniteBlock",0,40],["SandBlock",0,40],

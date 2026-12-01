@@ -213,8 +213,16 @@ fn offset(a: Point, b: [i8; 3]) -> Point {
     std::array::from_fn(|i| a[i] + i32::from(b[i]))
 }
 fn paths(world: &impl World, from: CellFace) -> Vec<([i8; 6], u8, u8)> {
+    connection_paths(from, |p| world.value(p))
+}
+/// Read-only connection query shared by simulation and terrain presentation.
+/// At most twenty local paths; never scans the circuit or advances it.
+pub(crate) fn connection_paths(
+    from: CellFace,
+    sample: impl Fn(Point) -> u32,
+) -> Vec<([i8; 6], u8, u8)> {
     let mut found = Vec::new();
-    let value = world.value(from.cell);
+    let value = sample(from.cell);
     for direction in 0..5 {
         for i in 0..4 {
             let Some(path) = tables().paths[from.face as usize * 20 + direction * 4 + i] else {
@@ -223,7 +231,7 @@ fn paths(world: &impl World, from: CellFace) -> Vec<([i8; 6], u8, u8)> {
             let Some(port) = connector(value, from.face, path[4] as u8) else {
                 break;
             };
-            let neighbor = world.value(offset(from.cell, [path[0], path[1], path[2]]));
+            let neighbor = sample(offset(from.cell, [path[0], path[1], path[2]]));
             let Some(other) = connector(neighbor, path[3] as u8, path[5] as u8) else {
                 continue;
             };

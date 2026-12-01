@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 44;
+pub const VERSION: u32 = 45;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -42,6 +42,7 @@ pub struct Input {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Intent {
+    Debug(crate::debug_tools::Action),
     EditDelay {
         target: VoltageTarget,
         delay: u8,
@@ -268,6 +269,8 @@ pub enum ServerMessage {
         you: PlayerView,
     },
     Snapshot {
+        #[serde(default)]
+        debug_access: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         movement: Option<crate::movement_prediction::Seed>,
         stats: Option<crate::vital_stats::View>,

@@ -22,7 +22,13 @@ ui-settings =
     Language: { $language }   [ L ]
 ui-setting-performance = Performance overlay: { $state }   [ P ]
 ui-settings-back = Back   [ Esc ]
-ui-setting-starter-chests = Debug starter chests (new worlds): { $state }   [ B ]
+ui-setting-starter-chests = Debug mode (next world entry): { $state }   [ B ]
+ui-debug-title = Debug mode
+ui-debug-level = Level: { $level }
+ui-debug-supplies = Spawn supply chests nearby
+ui-debug-level-up = + Increase level
+ui-debug-level-down = − Decrease level
+ui-debug-close = Return to game (F3 / Esc)
 ui-content-count = { $blocks } block definitions  /  { $recipes } packaged recipes
 ui-controls-help =
     WASD move   /   Mouse look   /   Space jump or swim   /   Shift toggle crouch
@@ -188,4 +194,7 @@ ui-option-friendly-fire-description = Choose whether players can attack and hurt
 ui-inventory-entry = Inventory / Handcrafting (E)
     Hold Alt to click
 ui-self-view-entry = Character / Clothing (C)
+ui-action-entry = Action
+ui-action-load = Load (G)
+ui-action-sneak = Sneak
     Hold Alt to click
