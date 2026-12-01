@@ -9,6 +9,9 @@ use std::{
     io::{Cursor, Read},
     sync::OnceLock,
 };
+#[path = "pumpkin_draw_parity.rs"]
+mod pumpkin_parity;
+pub use pumpkin_parity::verify as verify_pumpkins;
 #[derive(Clone, Copy)]
 pub struct Vertex {
     pub position: [f32; 3],
@@ -25,6 +28,7 @@ enum Source {
     Canonical,
     Weapon,
     Editor,
+    Pumpkin,
 }
 pub struct Model {
     pub value: u32,
@@ -74,6 +78,15 @@ pub fn weapon_data() -> &'static Data {
     static DATA: OnceLock<Data> = OnceLock::new();
     DATA.get_or_init(|| decode(include_bytes!("data/weapon-draw24.bin.gz"), Source::Weapon))
 }
+fn pumpkin_data() -> &'static Data {
+    static DATA: OnceLock<Data> = OnceLock::new();
+    DATA.get_or_init(|| {
+        decode_bytes(
+            include_bytes!("data/pumpkin-draw24.bin").to_vec(),
+            Source::Pumpkin,
+        )
+    })
+}
 pub fn editor_data() -> &'static Data {
     static DATA: OnceLock<Data> = OnceLock::new();
     DATA.get_or_init(|| {
@@ -93,6 +106,9 @@ fn decode(compressed: &[u8], source: Source) -> Data {
     flate2::read::GzDecoder::new(compressed)
         .read_to_end(&mut bytes)
         .unwrap();
+    decode_bytes(bytes, source)
+}
+fn decode_bytes(bytes: Vec<u8>, source: Source) -> Data {
     let mut c = Cursor::new(bytes);
     let mut magic = [0; 8];
     c.read_exact(&mut magic).unwrap();
@@ -175,6 +191,19 @@ pub fn model(value: u32) -> Option<&'static Model> {
     }
     let contents = clean & 1023;
     let data = clean >> 14;
+    if matches!(contents, 131 | 244) {
+        // DrawBlock reads size only. Even-size states already exist in the
+        // canonical table with the dead flag; reuse those unchanged captures.
+        let canonical = contents | (((data & 7) | 8) << 14);
+        if let Some(&i) = d.lookup.get(&canonical) {
+            return Some(&d.models[i]);
+        }
+        let extra = pumpkin_data();
+        return extra
+            .lookup
+            .get(&(contents | ((data & 7) << 14)))
+            .map(|&i| &extra.models[i]);
+    }
     // Original bow/crossbow DrawBlock use the draw and arrow bits; Musket
     // DrawBlock selects only the hammer. Other packed data remains gameplay data.
     let key = match contents {
@@ -197,6 +226,7 @@ impl Model {
             Source::Canonical => data(),
             Source::Weapon => weapon_data(),
             Source::Editor => editor_data(),
+            Source::Pumpkin => pumpkin_data(),
         }
     }
     pub fn projected(&self) -> &'static Geometry {

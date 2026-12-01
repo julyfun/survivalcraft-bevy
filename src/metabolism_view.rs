@@ -29,7 +29,7 @@ pub fn update(
     }
     let breath = breath.unwrap();
     let volume = if game.sound && game.playing {
-        breath.volume
+        crate::sound_settings::device_volume(breath.volume)
     } else {
         0.
     };

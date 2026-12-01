@@ -24,6 +24,12 @@ pub struct Presentation {
     loop_started: bool,
     pub sound_playing: bool,
 }
+pub fn visible(game: &Session) -> bool {
+    game.started && game.page != crate::Page::Loading
+}
+pub fn animate(game: &Session) -> bool {
+    game.playing || matches!(game.page, crate::Page::Craft | crate::Page::Stats)
+}
 impl Default for Presentation {
     fn default() -> Self {
         Self {
@@ -151,7 +157,7 @@ pub fn update(
                 time: real.elapsed_secs_f64(),
                 frame_dt: real.delta_secs(),
                 dt: time.delta_secs().min(0.1),
-                settings: if game.sound { 1. } else { 0. },
+                settings: crate::sound_settings::gain(game.sound),
                 intensity: game.weather.precipitation,
                 listeners: &[camera.translation],
             },
@@ -169,14 +175,15 @@ pub fn update(
             sink.pause();
         }
     }
+    display.splash_events.clear();
     for entity in &display.entities {
-        commands.entity(*entity).insert(if game.playing {
+        commands.entity(*entity).insert(if visible(&game) {
             Visibility::Visible
         } else {
             Visibility::Hidden
         });
     }
-    if !game.playing {
+    if !visible(&game) {
         return;
     }
     let position = camera.translation.xz();
@@ -206,7 +213,11 @@ pub fn update(
     }
     // Visual particles follow the render frame clock, independently of 30 Hz
     // authority snapshots. Polling climate still uses the authoritative time.
-    let dt = time.delta_secs().min(0.1);
+    let dt = if animate(&game) {
+        time.delta_secs().min(0.1)
+    } else {
+        0.
+    };
     let mut all: [Vec<Vertex>; 2] = [Vec::new(), Vec::new()];
     let mut random = display.random.clone();
     let mut splashes = Vec::new();
@@ -247,6 +258,9 @@ pub fn update(
     }
 }
 impl Presentation {
+    pub fn rain_entity(&self) -> Option<Entity> {
+        self.entities.first().copied()
+    }
     pub fn report(&self) -> serde_json::Value {
         let splashes:Vec<_>=self.splash_events.iter().map(|s|serde_json::json!({"kind":s.kind,"value":s.value,"position":s.position.to_array(),"size":s.size.to_array(),"slot":s.slot})).collect();
         serde_json::json!({"shafts":self.shafts,"rain_vertices":self.vertices[0],"snow_vertices":self.vertices[1],"splash_events":splashes,"rain_sound":self.sound,"rain_sound_playing":self.sound_playing})

@@ -97,6 +97,7 @@ pub fn enter(world: &mut World, client: crate::client::Client, welcome: Welcome)
     for (mut transform, mut player) in camera.iter_mut(world) {
         player.yaw = welcome.you.yaw;
         player.pitch = welcome.you.pitch;
+        player.motion = Default::default();
         transform.translation = Vec3::from_array(welcome.you.position);
         transform.rotation = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.);
     }

@@ -4,12 +4,12 @@ use crate::{
     terrain::Terrain,
 };
 use bevy::math::{Quat, Vec3};
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Footfall {
     pub loudness: f32,
     pub ladder: Option<u32>,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pub ladder: Option<u32>,
     pub activation: f64,

@@ -36,7 +36,8 @@ for i, e in enumerate(f['recent']):
     assert e['path'].startswith('imported/Audio/Impacts/Glass/ImpactGlass') and e['path'].endswith('.wav')
     paths.add(e['path'])
     assert e['position'] == [0, 66, 1]  # Source integer cell, separate particle hitpoint.
-    assert e['volume'] == (.5 if i < 12 else 1)
+    assert f['default_sound_volume']==.5
+    assert e['volume'] == (.25 if i < 12 else .5)
     assert e['minimum'] == (5 if i < 12 else 10)
     assert -.2 <= e['pitch'] <= .2
     expected = float(np.float32(math.pow(2, e['pitch'])))

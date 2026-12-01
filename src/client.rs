@@ -20,6 +20,7 @@ use std::{
 
 #[derive(Resource)]
 pub struct Client {
+    pub prediction: crate::movement_prediction::Prediction,
     io: Option<ClientIo>,
     _host: Option<LocalHost>,
     pub id: PlayerId,
@@ -126,6 +127,7 @@ impl Client {
     /// Menu-only state: no transport, local ServerApp, world or save writer.
     pub fn dormant() -> Self {
         Self {
+            prediction: Default::default(),
             io: None,
             _host: None,
             id: 0,
@@ -315,6 +317,7 @@ impl Client {
                         incoming.extend(messages);
                         return Ok((
                             Self {
+                                prediction: Default::default(),
                                 reset_view: false,
                                 world_resets: 0,
                                 io: Some(io),
@@ -516,6 +519,7 @@ pub fn receive(
     for m in messages {
         match m {
             ServerMessage::WorldReset { tick } => {
+                client.prediction = Default::default();
                 client.world_resets = client.world_resets.saturating_add(1);
                 if let Some(scene) = &mut landscape {
                     scene.reset(&mut commands);
@@ -537,6 +541,7 @@ pub fn receive(
                 game.resume();
             }
             ServerMessage::Snapshot {
+                movement,
                 stats,
                 rules,
                 lightning,
@@ -566,6 +571,16 @@ pub fn receive(
                 client.tick = tick;
                 game.stats = stats;
                 game.rules = rules;
+                let snap_camera = client.reset_view || (game.health <= 0. && you.health > 0.);
+                if let Some(seed) = movement {
+                    client.prediction.reconcile(
+                        seed,
+                        &world,
+                        bevy::platform::time::Instant::now(),
+                        snap_camera,
+                        you.yaw,
+                    );
+                }
                 if client.reset_view {
                     game.selected = you.selected as usize;
                     camera.1.yaw = you.yaw;
@@ -634,7 +649,17 @@ pub fn receive(
                 game.poking = you.poking;
                 game.dig_time = you.dig_time;
                 if game.intro.is_none() && game.health > 0. {
-                    camera.0.translation = Vec3::from_array(you.position);
+                    camera.1.motion.push(
+                        Vec3::from_array(you.position),
+                        tick,
+                        Instant::now(),
+                        snap_camera,
+                    );
+                    if snap_camera {
+                        camera.0.translation = Vec3::from_array(you.position);
+                    }
+                } else {
+                    camera.1.motion = Default::default();
                 }
                 client.others = others;
                 client.creatures = creatures;
@@ -794,9 +819,30 @@ pub fn receive(
         }
     }
 }
-pub fn send_input(time: Res<Time>, game: Res<Session>, mut client: ResMut<Client>) {
+pub fn send_input(
+    time: Res<Time>,
+    game: Res<Session>,
+    mut client: ResMut<Client>,
+    world: Option<Res<Terrain>>,
+    mut camera: Option<Single<&mut Transform, With<Player>>>,
+) {
     if !client.connected {
         return;
+    }
+    if let (Some(world), Some(camera)) = (&world, &mut camera) {
+        let enabled = game.playing
+            && game.health > 0.
+            && game.intro.is_none()
+            && !game.sleep.as_ref().is_some_and(|s| s.blocked());
+        let input = client.input.clone();
+        if let Some(position) =
+            client
+                .prediction
+                .advance(world, &input, bevy::platform::time::Instant::now(), enabled)
+        {
+            camera.translation = position;
+        }
+        client.input.prediction_frame = client.prediction.frame();
     }
     client.send_elapsed += time.delta_secs();
     if client.send_elapsed < DT {

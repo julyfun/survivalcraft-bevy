@@ -373,7 +373,9 @@ pub fn controls(
                     commands.spawn((
                         AudioPlayer::new(assets.load(path)),
                         PlaybackSettings::DESPAWN
-                            .with_volume(bevy::audio::Volume::Linear(volume))
+                            .with_volume(bevy::audio::Volume::Linear(
+                                crate::sound_settings::device_volume(volume),
+                            ))
                             .with_speed(crate::material_audio::pitch_multiplier(pitch)),
                     ));
                 }

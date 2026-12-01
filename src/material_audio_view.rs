@@ -56,7 +56,7 @@ pub fn update(
         display.queue.push(sound);
     }
     let before = display.queue.sounds.len();
-    let settings = if game.sound { 1. } else { 0. };
+    let settings = crate::sound_settings::gain(game.sound);
     let played = display
         .queue
         .update(game.game_time, settings, true, |_| time.elapsed_secs_f64());
@@ -83,6 +83,6 @@ pub fn update(
 }
 impl Presentation {
     pub fn report(&self) -> serde_json::Value {
-        serde_json::json!({"received":self.received,"played":self.played,"dropped":self.dropped,"pending":self.queue.sounds.len(),"observed_sink_count":self.observed,"active_sinks":self.active_sinks.len(),"observed_sinks":self.recent_sinks,"recent":self.recent})
+        serde_json::json!({"default_sound_volume":crate::sound_settings::DEFAULT_VOLUME,"received":self.received,"played":self.played,"dropped":self.dropped,"pending":self.queue.sounds.len(),"observed_sink_count":self.observed,"active_sinks":self.active_sinks.len(),"observed_sinks":self.recent_sinks,"recent":self.recent})
     }
 }

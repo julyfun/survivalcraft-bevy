@@ -20,6 +20,9 @@ ui-settings =
     鼠标灵敏度 { $sensitivity }   [ - / = ]
     声音 { $sound }   [ M ]
     语言：{ $language }   [ L ]
+ui-setting-performance = 性能显示：{ $state }   [ P ]
+ui-settings-back = 返回   [ Esc ]
+ui-setting-starter-chests = 调试物资箱（新建世界）：{ $state }   [ B ]
 ui-content-count = { $blocks } 种方块定义  /  { $recipes } 个内置配方
 ui-controls-help =
     WASD 移动   /   鼠标转向   /   空格跳跃或游泳   /   Shift 切换潜行

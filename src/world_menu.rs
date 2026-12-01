@@ -305,6 +305,11 @@ pub fn lifecycle(world: &mut World) {
     let scanning = matches!(request, Request::Refresh);
     let quit_to_home = matches!(request, Request::QuitToHome);
     let catalog = world.resource::<crate::catalog::Catalog>().clone();
+    let starter = world
+        .get_resource::<crate::client_options::Options>()
+        .filter(|o| o.starter_chests)
+        .and_then(|_| world.get_resource::<crate::starter_supplies::Content>())
+        .map(|c| c.0.clone());
     let (library, settings, elapsed, bind) = {
         let b = world.resource::<Browser>();
         (
@@ -359,7 +364,14 @@ pub fn lifecycle(world: &mut World) {
                         library.apply_properties(&draft, rules, &catalog)?;
                         return Ok(Job::Closed);
                     }
-                    Request::Create => library.create(settings, catalog, elapsed)?,
+                    Request::Create => {
+                        let (mut core, lease) = library.create(settings, catalog, elapsed)?;
+                        if let Some(loadout) = starter {
+                            loadout.place(&mut core)?;
+                            core.save()?;
+                        }
+                        (core, lease)
+                    }
                     Request::Load(path) => library.load(&path, catalog)?,
                     _ => return Err("Invalid world lifecycle request".into()),
                 };

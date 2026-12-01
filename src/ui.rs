@@ -398,6 +398,7 @@ pub fn refresh(
             || matches!(
                 game.page,
                 Page::Craft
+                    | Page::Settings
                     | Page::Stats
                     | Page::Worlds
                     | Page::NewWorld

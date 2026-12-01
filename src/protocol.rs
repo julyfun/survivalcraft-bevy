@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 43;
+pub const VERSION: u32 = 44;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -19,6 +19,8 @@ pub struct Target {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
+    #[serde(default)]
+    pub prediction_frame: u64,
     pub target: Option<Target>,
     pub axes: [f32; 3],
     pub yaw: f32,
@@ -266,6 +268,8 @@ pub enum ServerMessage {
         you: PlayerView,
     },
     Snapshot {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        movement: Option<crate::movement_prediction::Seed>,
         stats: Option<crate::vital_stats::View>,
         rules: crate::world_rules::Rules,
         lightning: Option<crate::lightning::View>,

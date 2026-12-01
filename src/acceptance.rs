@@ -50,6 +50,9 @@ mod ranged_scenarios;
 #[path = "roaming_acceptance.rs"]
 mod roaming_scenarios;
 #[cfg(test)]
+#[path = "starter_supplies_acceptance.rs"]
+mod starter_supplies_scenarios;
+#[cfg(test)]
 #[path = "time_controls_acceptance.rs"]
 mod time_controls_scenarios;
 #[cfg(test)]

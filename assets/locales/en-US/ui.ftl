@@ -20,6 +20,9 @@ ui-settings =
     Mouse sensitivity { $sensitivity }   [ - / = ]
     Sound { $sound }   [ M ]
     Language: { $language }   [ L ]
+ui-setting-performance = Performance overlay: { $state }   [ P ]
+ui-settings-back = Back   [ Esc ]
+ui-setting-starter-chests = Debug starter chests (new worlds): { $state }   [ B ]
 ui-content-count = { $blocks } block definitions  /  { $recipes } packaged recipes
 ui-controls-help =
     WASD move   /   Mouse look   /   Space jump or swim   /   Shift toggle crouch

@@ -126,7 +126,7 @@ pub fn update(
             display.entities.push(entity);
         }
     }
-    if !game.playing {
+    if !crate::weather_view::visible(&game) {
         for e in &display.entities {
             commands.entity(*e).insert(Visibility::Hidden);
         }
@@ -134,8 +134,10 @@ pub fn update(
     }
     // Original Weather.Load inserts impact pools before shaft systems. They
     // simulate before the current frame's shaft impacts are added and drawn.
-    for pool in &mut display.pools {
-        pool.simulate(time.delta_secs());
+    if crate::weather_view::animate(&game) {
+        for pool in &mut display.pools {
+            pool.simulate(time.delta_secs());
+        }
     }
     let shade = (255. * (0.15 + 0.85 * game.environment.sky)) as u8;
     for s in &shafts.splash_events {

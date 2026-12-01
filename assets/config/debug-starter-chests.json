@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "chests": [
+    {"id":"tools","items":[
+      ["DiamondPickaxeBlock",0,1],["DiamondAxeBlock",0,1],["DiamondShovelBlock",0,1],
+      ["DiamondMacheteBlock",0,1],["IronPickaxeBlock",0,1],["IronAxeBlock",0,1],
+      ["IronShovelBlock",0,1],["IronMacheteBlock",0,1],["IronHammerBlock",0,1],
+      ["EmptyBucketBlock",0,1],["WaterBucketBlock",0,1],["MagmaBucketBlock",0,1],
+      ["MatchBlock",0,40],["TorchBlock",0,40],["ChestBlock",0,40],["CraftingTableBlock",0,8]
+    ]},
+    {"id":"weapons","items":[
+      ["BowBlock",0,1],["BowBlock",0,1],["CrossbowBlock",0,1],["MusketBlock",0,1],
+      ["ArrowBlock",0,40],["ArrowBlock",1,40],["ArrowBlock",2,40],["ArrowBlock",3,40],
+      ["ArrowBlock",4,40],["ArrowBlock",5,40],["BulletBlock",0,40],["BulletBlock",1,40],
+      ["GunpowderBlock",0,40],["DiamondMacheteBlock",0,1],["IronMacheteBlock",0,1]
+    ]},
+    {"id":"building","items":[
+      ["DirtBlock",0,40],["GrassBlock",0,40],["GraniteBlock",0,40],["SandBlock",0,40],
+      ["OakWoodBlock",0,40],["PlanksBlock",0,40],["CobblestoneBlock",0,40],
+      ["GlassBlock",0,40],["CraftingTableBlock",0,8],["FurnaceBlock",0,8],
+      ["CoalChunkBlock",0,40],["IronIngotBlock",0,40],["CopperIngotBlock",0,40],
+      ["ChestBlock",0,40],["PumpkinBlock",0,40],["TorchBlock",0,40]
+    ]},
+    {"id":"food","items":[
+      ["CookedMeatBlock",0,40],["CookedFishBlock",0,40],["BreadBlock",0,40],
+      ["RawMeatBlock",0,40],["RawFishBlock",0,40],["PumpkinBlock",0,40],
+      ["MilkBucketBlock",0,1],["PumpkinSoupBucketBlock",0,1],
+      ["CoalChunkBlock",0,40],["PlanksBlock",0,40],["FurnaceBlock",0,8]
+    ]},
+    {"id":"electricity","items":[
+      ["WireBlock",0,40],["BatteryBlock",0,40],["SwitchBlock",0,40],["ButtonBlock",0,40],
+      ["PressurePlateBlock",0,40],["LightbulbBlock",0,40],["LedBlock",0,40],
+      ["AndGateBlock",0,40],["OrGateBlock",0,40],["NotGateBlock",0,40],
+      ["NandGateBlock",0,40],["NorGateBlock",0,40],["XorGateBlock",0,40],
+      ["WireThroughPlanksBlock",0,40],["WireThroughStoneBlock",0,40],["GermaniumChunkBlock",0,40]
+    ]}
+  ]
+}

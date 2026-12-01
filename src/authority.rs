@@ -2733,6 +2733,24 @@ impl Core {
     pub fn snapshot(&self, id: PlayerId) -> ServerMessage {
         let center = Vec3::from_array(self.players[&id].view.position);
         ServerMessage::Snapshot {
+            movement: self.players[&id]
+                .body
+                .as_ref()
+                .filter(|_| self.players[&id].input.prediction_frame > 0)
+                .map(|body| {
+                    let actor = &self.players[&id];
+                    crate::movement_prediction::Seed {
+                        body: body.clone(),
+                        motion: body.motion.clone(),
+                        frame: actor.input.prediction_frame,
+                        speed: actor.level_factors(self.mode() as u8).speed,
+                        flying: actor.view.flying,
+                        allow_flight: !self.config.survival,
+                        phase: (id % 1000) as f64,
+                        game_time: self.calendar.game_time,
+                        elapsed: self.elapsed,
+                    }
+                }),
             stats: self.stats_view(id),
             rules: self.rules(),
             lightning: self.lightning.shown.clone(),

@@ -34,6 +34,7 @@ mod burnt_debris;
 mod burnt_view;
 mod calendar;
 mod calendar_ui;
+mod camera_motion;
 mod campfire;
 mod campfire_parity;
 mod campfire_particles;
@@ -46,6 +47,8 @@ mod chest_capture;
 mod chest_parity;
 mod chest_ui;
 mod client;
+mod client_options;
+mod client_options_capture;
 mod clothing;
 mod clothing_parity;
 mod clothing_server;
@@ -108,6 +111,8 @@ mod explosion_parity;
 mod explosion_particles;
 mod explosions;
 mod fear_ui;
+mod feedback_audio_capture;
+mod feedback_motion_capture;
 mod feeding_audio;
 mod feeding_capture;
 mod feeding_course;
@@ -225,6 +230,7 @@ mod miner_ui;
 mod modes_capture;
 mod modes_parity;
 mod movement_parity;
+mod movement_prediction;
 mod native_fonts;
 mod natural_groups;
 mod natural_import;
@@ -243,6 +249,7 @@ mod on_fire_view;
 mod parity;
 mod pathfinding;
 mod pathfinding_parity;
+mod performance_ui;
 mod perspective;
 mod pickable_parity;
 mod pickables;
@@ -294,12 +301,14 @@ mod sleep_font_parity;
 mod sleep_parity;
 mod sleep_server;
 mod sleep_ui;
+mod sound_settings;
 mod source_numbers;
 mod spread;
 mod spread_parity;
 mod stance_parity;
 mod stars;
 mod stars_ui;
+mod starter_supplies;
 mod stateful_capture;
 mod stateful_electric;
 mod stateful_shapes;
@@ -373,6 +382,7 @@ mod world_menu_capture;
 mod world_ready;
 mod world_rules;
 mod world_session;
+mod world_texture;
 
 use bevy::{
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
@@ -603,6 +613,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut hotbar_course = false;
     let mut capture_hotbar = false;
     let mut capture_feedback = false;
+    let mut capture_motion = false;
     let mut capture_creature_models = false;
     let mut capture_fish: Option<String> = None;
     let mut capture_bird: Option<String> = None;
@@ -655,6 +666,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_footsteps = false;
     let mut material_audio_course = false;
     let mut capture_material_audio = false;
+    let mut capture_mining_audio = None;
     let mut capture_lightning = false;
     let mut lightning_course = false;
     let mut capture_lightning_world = false;
@@ -737,6 +749,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 capture_miner_world = true;
                 play = true;
             }
+            "--capture-mining-audio" => {
+                capture_mining_audio = Some(match args.next().as_deref() {
+                    Some("wood" | "oak") => 9,
+                    Some("birch") => 10,
+                    Some("spruce") => 11,
+                    Some("mimosa") => 255,
+                    Some("poplar") => 262,
+                    Some("planks") => 21,
+                    Some("dirt") => 2,
+                    _ => {
+                        return Err(
+                            "Mining audio capture expects wood, birch, spruce, mimosa, poplar, planks or dirt"
+                                .into(),
+                        );
+                    }
+                });
+                movement_course = true;
+                material_audio_course = true;
+                play = true;
+            }
             "--material-audio-course" | "--capture-material-audio" => {
                 material_audio_course = true;
                 movement_course = true;
@@ -802,6 +834,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["differences"] != serde_json::json!([]) {
                     return Err("Original quadruped mismatch".into());
+                }
+                return Ok(());
+            }
+            "--verify-pumpkin-draw" => {
+                let path = args
+                    .next()
+                    .ok_or("--verify-pumpkin-draw requires the original drawing reference path")?;
+                let report = draw_models::verify_pumpkins(std::path::Path::new(&path))?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report["differences"] != serde_json::json!([]) {
+                    return Err("Original pumpkin drawing mismatch".into());
                 }
                 return Ok(());
             }
@@ -1923,7 +1966,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
-            "--capture-feedback-ui" => {
+            "--capture-feedback-ui" | "--capture-motion-feedback" => {
+                capture_motion = arg == "--capture-motion-feedback";
                 capture_feedback = true;
                 capture_hotbar = true;
                 hotbar_course = true;
@@ -2231,6 +2275,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || capture_fish.is_some())
     {
         return Err("Bird capture requires a separate fresh private --save-dir".into());
+    }
+    if capture_motion
+        && (save_directory.as_ref().is_none_or(|p| p.exists())
+            || load_save.is_some()
+            || source.is_some()
+            || connect_address.is_some()
+            || server_address.is_some()
+            || host_address.is_some())
+    {
+        return Err("Motion feedback capture requires a fresh private --save-dir".into());
+    }
+    if capture_mining_audio.is_some()
+        && (save_directory.as_ref().is_none_or(|p| p.exists())
+            || load_save.is_some()
+            || source.is_some()
+            || connect_address.is_some()
+            || server_address.is_some()
+            || host_address.is_some()
+            || capture_material_audio
+            || capture_feedback
+            || capture_fish.is_some()
+            || capture_bird.is_some()
+            || capture_creature_models)
+    {
+        return Err("Mining audio capture requires a separate fresh private --save-dir".into());
     }
     if capture_fish.is_some()
         && (save_directory.as_ref().is_none_or(|p| p.exists())
@@ -2779,6 +2848,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else if material_audio_course || block_debris_course {
                 if !core.config.save.exists() {
                     block_debris_ui::prepare_course(&mut core)?;
+                    if let Some(kind) = capture_mining_audio {
+                        core.config.natural_spawning = false;
+                        core.naked_spawn = true;
+                        core.edit(IVec3::new(0, 66, 1), u32::from(kind));
+                    }
                 }
             } else if lightning_course {
                 if !core.config.save.exists() {
@@ -2864,6 +2938,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         fish_capture::prepare(&mut core, template)?;
                     } else if capture_feedback {
                         hud_feedback_capture::prepare(&mut core)?;
+                        if capture_motion {
+                            feedback_motion_capture::prepare(&mut core)?;
+                        }
                     } else if capture_creature_models {
                         creature_visual_capture::prepare(&mut core)?;
                     } else {
@@ -2944,6 +3021,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let player = Player {
         yaw: welcome.you.yaw,
         pitch: welcome.you.pitch,
+        ..default()
     };
     let position = Vec3::from_array(welcome.you.position);
     if play {
@@ -2963,6 +3041,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         browser.begin_entry(&mut game);
     }
     let language_preference = dirs.config_dir().join("client-settings.json");
+    let options_path = save_directory.as_ref().map_or_else(
+        || dirs.config_dir().join("client-options.json"),
+        |p| p.join("client-options.json"),
+    );
+    let client_options = client_options::Options::load(&options_path)?;
     let locale = i18n::I18n::new(
         if capture_i18n {
             Some("en-US")
@@ -3066,6 +3149,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_creature_models,
         ))
         .insert_resource(hud_feedback_capture::Capture::new(capture_feedback))
+        .insert_resource(client_options_capture::Capture::new(
+            capture_feedback,
+            capture_motion,
+        ))
+        .insert_resource(feedback_motion_capture::Capture::new(capture_motion))
         .insert_resource(fish_capture::Capture::new(capture_fish.clone()))
         .insert_resource(bird_capture::Capture::new(capture_bird.clone()))
         .insert_resource(feeding_capture::Capture::new(if capture_feeding {
@@ -3080,6 +3168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }))
         .insert_resource(CaptureWindow(
             capture_i18n
+                || capture_mining_audio.is_some()
                 || capture_chest
                 || capture_modes
                 || capture_hotbar
@@ -3145,6 +3234,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(block_debris_ui::Audit::new(capture_block_debris_world))
         .insert_resource(miner_ui::Audit::new(capture_miner_world))
         .insert_resource(material_audio_ui::Audit::new(capture_material_audio))
+        .insert_resource(feedback_audio_capture::Capture::new(capture_mining_audio))
         .insert_resource(footsteps_ui::Audit::new(capture_footsteps))
         .insert_resource(ladder_ui::Audit::new(capture_ladders))
         .insert_resource(level_ui::Audit::new(capture_levels))
@@ -3224,6 +3314,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         title: format!("Survivalcraft 2 · Bevy 0.20.1 · {}", welcome.you.name),
                         resolution,
                         visible: !capture_i18n
+                            && capture_mining_audio.is_none()
                             && !capture_chest
                             && !capture_modes
                             && !capture_hotbar
@@ -3247,6 +3338,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             && !capture_milking
                             && !capture_converters,
                         focused: !capture_i18n
+                            && capture_mining_audio.is_none()
                             && !capture_chest
                             && !capture_modes
                             && !capture_hotbar
@@ -3278,6 +3370,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_plugins(bevy::input_focus::tab_navigation::TabNavigationPlugin)
         .add_plugins(MaterialPlugin::<air_fog_view::FogMaterial>::default())
         .add_plugins(world_ready::ReadyPlugin)
+        .init_resource::<world_texture::WorldAtlas>()
+        .add_systems(Update, world_texture::loaded)
+        .insert_resource(client_options)
+        .init_resource::<client_options_capture::ReplayKeys>()
+        .insert_resource(starter_supplies::Content(starter_supplies::Manifest::load(
+            &assets.join("config/debug-starter-chests.json"),
+        )?))
+        .init_resource::<performance_ui::Timing>()
+        .add_plugins((
+            bevy::diagnostic::FrameTimeDiagnosticsPlugin::default(),
+            bevy::render::diagnostic::RenderDiagnosticsPlugin,
+        ))
+        .add_systems(Startup, (client_options::setup, performance_ui::setup))
+        .add_systems(First, performance_ui::begin)
+        .add_systems(Last, performance_ui::end)
+        .add_systems(Update, (client_options::update, performance_ui::update))
         .add_plugins(MaterialPlugin::<sky_material::SkyMaterial>::default())
         .add_observer(world_fog_view::ready)
         .init_resource::<sky::Override>()
@@ -3522,6 +3630,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .add_systems(PostUpdate, fish_capture::observe)
         .add_systems(
+            Update,
+            feedback_audio_capture::drive
+                .after(player::move_player)
+                .before(client::send_input),
+        )
+        .add_systems(
+            Update,
+            feedback_motion_capture::drive
+                .after(player::move_player)
+                .before(client::send_input),
+        )
+        .add_systems(PostUpdate, feedback_motion_capture::observe)
+        .add_systems(
             PreUpdate,
             bird_capture::track.before(bevy::input::InputSystems),
         )
@@ -3532,7 +3653,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .before(client::send_input),
         )
         .add_systems(PostUpdate, bird_capture::observe)
-        .add_systems(Update, ui::navigation.before(input))
+        .add_systems(
+            Update,
+            ui::navigation
+                .after(client_options_capture::keyboard)
+                .before(input),
+        )
         .add_systems(Update, time_controls::update.after(client::receive))
         .add_systems(Update, survival_hud::update.after(client::receive))
         .add_systems(
@@ -3549,6 +3675,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Update,
             hud_feedback_capture::drive
                 .after(survival_hud::update)
+                .before(input)
+                .before(player::move_player),
+        )
+        .add_systems(
+            Update,
+            client_options_capture::drive
+                .after(hud_feedback_capture::drive)
                 .before(input)
                 .before(player::move_player),
         )
@@ -3729,7 +3862,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Update,
             (
                 behavior_ui::capture_input,
-                (client::receive, item_icons::request, item_icons::render).chain(),
+                client_options_capture::keyboard,
+                (
+                    client::receive,
+                    player::smooth_camera,
+                    item_icons::request,
+                    item_icons::render,
+                )
+                    .chain(),
                 ui::buttons,
                 (
                     sleep_ui::close_panels,

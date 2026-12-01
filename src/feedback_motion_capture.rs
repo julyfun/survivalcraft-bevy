@@ -1,0 +1,257 @@
+//! Private native regression: ordinary Input/keyboard/Save and read-only views.
+use crate::{
+    Page, Session,
+    client::Client,
+    protocol::{Input, Intent, Target},
+};
+use bevy::{
+    prelude::*,
+    render::view::screenshot::{Screenshot, ScreenshotCaptured},
+};
+
+pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
+    core.config.natural_spawning = false;
+    core.weather.enabled = true;
+    core.weather.manual_precipitation_start(core.elapsed - 20.);
+    core.weather
+        .update(core.elapsed, 1., core.calendar.view(core.elapsed).season);
+    let cell = IVec3::new(2, 65, 2);
+    core.edit(cell, 45);
+    core.add_chest(cell).add(0, 9, 32);
+    core.save()
+}
+#[derive(Resource, Default)]
+pub struct Capture {
+    enabled: bool,
+    phase: u8,
+    started: Option<f64>,
+    until: f64,
+    pending: bool,
+    frames: Vec<(f64, u64, [f32; 3])>,
+    records: Vec<serde_json::Value>,
+    save: Option<u64>,
+}
+impl Capture {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..default()
+        }
+    }
+}
+#[derive(Component)]
+struct Shot(String);
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct View<'w> {
+    options: Res<'w, crate::client_options_capture::Capture>,
+    game: Res<'w, Session>,
+    time: Res<'w, Time<Real>>,
+    world: Res<'w, crate::terrain::Terrain>,
+    rain: Res<'w, crate::weather_view::Presentation>,
+    icons: Res<'w, crate::item_models::Icons>,
+    images: Res<'w, Assets<Image>>,
+    atlas: Res<'w, crate::world_texture::WorldAtlas>,
+}
+pub fn drive(
+    mut state: ResMut<Capture>,
+    view: View,
+    mut client: ResMut<Client>,
+    camera: Single<&Transform, With<crate::Player>>,
+    mut keys: ResMut<crate::client_options_capture::ReplayKeys>,
+    mut commands: Commands,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if !state.enabled || !view.options.finished() {
+        return;
+    }
+    let now = view.time.elapsed_secs_f64();
+    let started = *state.started.get_or_insert(now);
+    assert!(
+        now - started < 45.,
+        "Movement/weather capture timeout phase {}",
+        state.phase
+    );
+    let key = |keys: &mut crate::client_options_capture::ReplayKeys, code, pressed| {
+        keys.0.push((code, pressed));
+    };
+    client.input = Input {
+        active: view.game.playing || view.game.page == Page::Craft,
+        ..default()
+    };
+    if state.pending {
+        return;
+    }
+    if state.phase == 7 || (state.phase == 8 && !view.game.bench.chest) {
+        let cell = IVec3::new(2, 65, 2);
+        let delta = cell.as_vec3() + Vec3::splat(0.5) - camera.translation;
+        client.input.yaw = (-delta.x).atan2(-delta.z);
+        client.input.pitch = delta.y.atan2(delta.xz().length());
+        client.input.use_item = true;
+        client.input.target = Some(Target {
+            cell: cell.to_array(),
+            value: view.world.value(cell),
+            revision: client.revision(crate::terrain::key(cell)),
+        });
+        state.phase = 8;
+        return;
+    }
+    match state.phase {
+        0 => {
+            state.until = now + 1.;
+            state.phase = 1;
+        }
+        1 => {
+            client.input.axes = [0., 0., 1.];
+            if now >= state.until {
+                client.input.axes = [0.; 3];
+                state.until = now + 0.5;
+                state.phase = 2;
+            }
+        }
+        2 if now < state.until => (),
+        2 | 4 | 8 => {
+            if state.phase == 4 {
+                key(&mut keys, KeyCode::Escape, false);
+                if view.game.page != Page::Pause {
+                    return;
+                }
+            }
+            if state.phase == 8 && (!view.game.bench.chest || view.game.page != Page::Craft) {
+                return;
+            }
+            if view.rain.vertices[0] < 10 {
+                return;
+            }
+            let stage = match state.phase {
+                2 => "playing",
+                4 => "pause",
+                _ => "chest",
+            };
+            let mut icon_sizes = Vec::new();
+            for value in [9, 29] {
+                let Some(handle) = view.icons.image(value) else {
+                    return;
+                };
+                let Some(image) = view.images.get(handle.id()) else {
+                    return;
+                };
+                let size = image.texture_descriptor.size;
+                assert_eq!((size.width, size.height), (192, 192));
+                icon_sizes.push([value, size.width, size.height]);
+            }
+            let source = view.images.get(view.icons.blocks.id()).unwrap();
+            let filtered = view.images.get(view.atlas.image.id()).unwrap();
+            assert_ne!(view.icons.blocks.id(), view.atlas.image.id());
+            assert_eq!(source.texture_descriptor.mip_level_count, 1);
+            assert_eq!(filtered.texture_descriptor.mip_level_count, 5);
+            let path = format!("validation/motion-icons-rain-{stage}.png");
+            state.records.push(serde_json::json!({"stage":stage,"page":format!("{:?}",view.game.page),
+                "rain_vertices":view.rain.vertices[0],"source_mips":1,"terrain_mips":5,"icon_sizes":icon_sizes,
+                "playing":view.game.playing,"chest":view.game.bench.chest,"image":path}));
+            state.pending = true;
+            commands
+                .spawn((Screenshot::primary_window(), Shot(path)))
+                .observe(captured);
+        }
+        3 => {
+            key(&mut keys, KeyCode::Escape, true);
+            state.phase = 4;
+        }
+        5 => {
+            key(&mut keys, KeyCode::Enter, true);
+            state.phase = 6;
+        }
+        6 => {
+            key(&mut keys, KeyCode::Enter, false);
+            if !view.game.playing {
+                return;
+            }
+            state.phase = 7;
+        }
+        7 => {
+            let cell = IVec3::new(2, 65, 2);
+            let delta = cell.as_vec3() + Vec3::splat(0.5) - camera.translation;
+            client.input.yaw = (-delta.x).atan2(-delta.z);
+            client.input.pitch = delta.y.atan2(delta.xz().length());
+            client.input.use_item = true;
+            client.input.target = Some(Target {
+                cell: cell.to_array(),
+                value: view.world.value(cell),
+                revision: client.revision(crate::terrain::key(cell)),
+            });
+            state.phase = 8;
+        }
+        9 => {
+            state.save = Some(client.queue_tracked(Intent::Save).unwrap());
+            state.phase = 10;
+        }
+        10 => {
+            let sequence = state.save.unwrap();
+            if client.tracked_result(sequence) != Some(true)
+                || client.snapshot_acknowledged < sequence
+            {
+                return;
+            }
+            let sub_tick = state
+                .frames
+                .windows(2)
+                .filter(|w| {
+                    w[0].1 == w[1].1
+                        && Vec3::from_array(w[0].2).distance_squared(Vec3::from_array(w[1].2))
+                            > 1e-10
+                })
+                .count();
+            assert!(
+                sub_tick >= 3,
+                "Camera must move between authoritative snapshots: {sub_tick}"
+            );
+            std::fs::write("validation/motion-icons-rain.json",serde_json::to_vec_pretty(&serde_json::json!({
+                "records":state.records,"motion_frames":state.frames,"sub_tick_moving_pairs":sub_tick,
+                "ordinary_input_and_save":true,"post_runtime_core_session_camera_injection":false,
+                "physical_input_claimed":false,"saved":true,
+            })).unwrap()).unwrap();
+            state.enabled = false;
+            exit.write(AppExit::Success);
+        }
+        _ => unreachable!(),
+    }
+}
+pub fn observe(
+    mut state: ResMut<Capture>,
+    time: Res<Time<Real>>,
+    client: Res<Client>,
+    camera: Single<&Transform, With<crate::Player>>,
+) {
+    if state.enabled && state.phase == 1 {
+        state.frames.push((
+            time.elapsed_secs_f64(),
+            client.tick,
+            camera.translation.to_array(),
+        ));
+    }
+}
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    rain: Res<crate::weather_view::Presentation>,
+    visibility: Query<&Visibility>,
+) {
+    let Ok(shot) = shots.get(event.entity) else {
+        return;
+    };
+    assert_eq!(
+        visibility.get(rain.rain_entity().unwrap()).unwrap(),
+        &Visibility::Visible,
+        "Rain must remain rendered in gameplay, pause and chest screens"
+    );
+    event
+        .image
+        .clone()
+        .try_into_dynamic()
+        .unwrap()
+        .save(&shot.0)
+        .unwrap();
+    state.pending = false;
+    state.phase += 1;
+}

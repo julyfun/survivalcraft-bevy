@@ -290,7 +290,9 @@ pub fn update(
             commands.spawn((
                 AudioPlayer::new(assets.load(audio.path)),
                 PlaybackSettings::DESPAWN
-                    .with_volume(bevy::audio::Volume::Linear(audio.volume))
+                    .with_volume(bevy::audio::Volume::Linear(
+                        crate::sound_settings::device_volume(audio.volume),
+                    ))
                     .with_speed(2f64.powf(f64::from(audio.pitch)) as f32),
             ));
         }

@@ -26,6 +26,9 @@ pub struct Capture {
     native_font_labels: usize,
 }
 impl Capture {
+    pub fn finished(&self) -> bool {
+        !self.enabled && self.phase == 34
+    }
     pub fn new(enabled: bool) -> Self {
         Self {
             enabled,
@@ -58,6 +61,9 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
     core.edit(IVec3::new(-2, 65, -3), 27);
     core.edit(IVec3::new(0, 65, -3), 131);
     core.edit(IVec3::new(2, 65, -4), 244);
+    core.edit(IVec3::new(-1, 65, -5), 131 | (3 << 14));
+    core.edit(IVec3::new(1, 65, -5), 131 | (7 << 14));
+    core.edit(IVec3::new(3, 65, -5), 131 | (6 << 14));
     core.save()
 }
 
@@ -97,7 +103,6 @@ pub fn drive(
     mut events: MessageWriter<WindowEvent>,
     mut keys: MessageWriter<KeyboardInput>,
     icons: Res<crate::item_models::Icons>,
-    mut exit: MessageWriter<AppExit>,
     assets: Res<AssetServer>,
     portrait: Res<crate::clothing_view::Presentation>,
     cells: Cells,
@@ -106,7 +111,7 @@ pub fn drive(
         return;
     }
     assert!(
-        time.elapsed_secs() < 55.,
+        time.elapsed_secs() < 90.,
         "HUD feedback capture timeout phase {}",
         state.phase
     );
@@ -258,7 +263,8 @@ pub fn drive(
             assert!(game.playing);
             key(&mut keys, KeyCode::AltLeft, false);
             state.enabled = false;
-            exit.write(AppExit::Success);
+            // The independent options capture continues with ordinary UI events.
+            return;
         }
         _ => unreachable!(),
     }

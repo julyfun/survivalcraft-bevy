@@ -13,8 +13,8 @@ use bevy::{
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 const COLS: u32 = 8;
 const ROWS: u32 = 4;
-const CELL: u32 = 192;
-const ICON: u32 = 96;
+const CELL: u32 = 384;
+const ICON: u32 = 192;
 const WIDTH: u32 = COLS * CELL;
 const HEIGHT: u32 = ROWS * CELL;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

@@ -8,6 +8,9 @@ use bevy::{
     prelude::*,
 };
 use std::collections::HashMap;
+#[cfg(test)]
+#[path = "pumpkin_terrain_acceptance.rs"]
+mod pumpkin_terrain_acceptance;
 
 #[derive(Resource)]
 pub struct Landscape {
@@ -31,6 +34,7 @@ impl Landscape {
 pub fn setup(
     mut commands: Commands,
     assets: Res<AssetServer>,
+    atlas: Res<crate::world_texture::WorldAtlas>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut fog_materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     mut images: ResMut<Assets<Image>>,
@@ -44,7 +48,7 @@ pub fn setup(
         &mut materials,
     );
     let material = fog_materials.add(crate::air_fog_view::material(StandardMaterial {
-        base_color_texture: Some(assets.load("imported/Textures/Blocks.png")),
+        base_color_texture: Some(atlas.image.clone()),
         perceptual_roughness: 1.,
         reflectance: 0.,
         cull_mode: None,
@@ -474,17 +478,36 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                             (z + dz) as f32,
                         ]);
                         normals.push(NORMALS[face].as_vec3().to_array());
-                        let padding = if fluid_surface.is_some() { 0.001 } else { 0.01 };
-                        let u = if i == 0 || i == 3 {
+                        let padding = if fluid_surface.is_some() || pumpkin {
+                            0.001
+                        } else {
+                            0.01
+                        };
+                        let mut u = if i == 0 || i == 3 {
                             padding
                         } else {
                             1. - padding
                         };
+                        if pumpkin
+                            && (if face == 0 {
+                                k.x * 16 + x
+                            } else {
+                                k.y * 16 + z
+                            }) & 1
+                                != 0
+                        {
+                            u = 1. - u;
+                        }
                         let mut v = if i < 2 { 1. - padding } else { padding };
                         if fluid_surface.is_some() && face < 4 && dy == 1 {
                             v += 1. - height;
                         }
-                        uv.push(crate::fluids::atlas_uv(slot, u, v, fluid_surface.is_some()));
+                        uv.push(crate::fluids::atlas_uv(
+                            slot,
+                            u,
+                            v,
+                            fluid_surface.is_some() || pumpkin,
+                        ));
                         colors.push(tint);
                     }
                     if fluid_surface.is_some() && face == 4 {

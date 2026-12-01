@@ -8,13 +8,33 @@ use bevy::{
 pub struct Player {
     pub yaw: f32,
     pub pitch: f32,
+    pub motion: crate::camera_motion::Motion,
 }
 impl Default for Player {
     fn default() -> Self {
         Self {
             yaw: -1.8,
             pitch: -0.12,
+            motion: Default::default(),
         }
+    }
+}
+pub fn smooth_camera(
+    game: Res<Session>,
+    client: Res<Client>,
+    mut camera: Single<(&mut Transform, &Player)>,
+) {
+    if client.prediction.ready()
+        && game.playing
+        && !game.sleep.as_ref().is_some_and(|s| s.blocked())
+    {
+        return;
+    }
+    if game.intro.is_none()
+        && game.health > 0.
+        && let Some(position) = camera.1.motion.sample(std::time::Instant::now())
+    {
+        camera.0.translation = position;
     }
 }
 type Controls<'w> = (
@@ -172,6 +192,8 @@ pub fn move_player(
 pub fn sound(commands: &mut Commands, assets: &AssetServer, path: &'static str) {
     commands.spawn((
         AudioPlayer::new(assets.load(path)),
-        PlaybackSettings::DESPAWN,
+        PlaybackSettings::DESPAWN.with_volume(bevy::audio::Volume::Linear(
+            crate::sound_settings::device_volume(1.),
+        )),
     ));
 }

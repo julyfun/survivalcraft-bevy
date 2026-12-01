@@ -164,7 +164,8 @@ pub fn update(
         0.
     };
     let old = display.smoothed;
-    let (smoothed, audible) = crate::fire_sound::mix(old, target, dt, 1.);
+    let (smoothed, audible) =
+        crate::fire_sound::mix(old, target, dt, crate::sound_settings::gain(game.sound));
     display.smoothed = smoothed;
     for mut sink in &mut loops {
         sink.set_volume(bevy::audio::Volume::Linear(display.smoothed));

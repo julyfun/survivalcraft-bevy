@@ -153,7 +153,9 @@ pub fn update(
                 ThunderSound,
                 AudioPlayer::new(assets.load(sound.path)),
                 PlaybackSettings::DESPAWN
-                    .with_volume(bevy::audio::Volume::Linear(sound.volume))
+                    .with_volume(bevy::audio::Volume::Linear(
+                        crate::sound_settings::device_volume(sound.volume),
+                    ))
                     .with_speed(2f64.powf(f64::from(sound.pitch)) as f32),
             ));
             display.sounds += 1;
