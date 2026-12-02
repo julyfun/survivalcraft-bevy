@@ -23,6 +23,8 @@ class Peer:
         self.saved_ticks = []
         self.physiology_notices = []
         self.world_resets = []
+        self.moving = None
+        self.moving_frames = {}
         self.send({'Hello': dict(version=VERSION, name='Protocol probe', token=token)})
 
     def send(self, value):
@@ -49,6 +51,11 @@ class Peer:
                 self.world_resets.append(message['WorldReset'])
                 self.chunks.clear()
                 self.lights.clear()
+                self.moving = None
+                self.moving_frames.clear()
+            if 'MovingBlocks' in message:
+                self.moving = message['MovingBlocks']
+                self.moving_frames[self.moving['tick']] = self.moving
             if 'Welcome' in message:
                 self.welcome = self.view = message['Welcome']
                 assert self.welcome['version'] == VERSION

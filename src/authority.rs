@@ -175,6 +175,8 @@ impl Actor {
 #[derive(Serialize, Deserialize)]
 struct Stored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    moving_blocks: Option<crate::moving_blocks::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     natural: Option<crate::natural_population::Saved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     electric_memory: Option<crate::electric_memory::Saved>,
@@ -233,6 +235,7 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub moving: crate::moving_blocks::State,
     /// Trusted host session policy; never enabled by a client intent or save.
     pub(crate) debug: Option<crate::debug_tools::Authority>,
     pub natural: Option<crate::natural_population::State>,
@@ -319,6 +322,7 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            moving: Default::default(),
             natural: None,
             lighting: Default::default(),
             electricity: Default::default(),
@@ -402,7 +406,7 @@ impl Core {
                     .players
                     .values()
                     .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0));
-            if (saved.version == 14) != ice_data {
+            if saved.version < 15 && (saved.version == 14) != ice_data {
                 return Err("Saved ice body/version mismatch".into());
             }
             if (saved.version == 12 && !roaming_data) || (saved.version < 12 && roaming_data) {
@@ -414,6 +418,15 @@ impl Core {
             {
                 return Err("Saved natural population/version mismatch".into());
             }
+            if (saved.version == 15) != saved.moving_blocks.is_some() {
+                return Err("Saved moving blocks/version mismatch".into());
+            }
+            if let Some(moving) = saved.moving_blocks {
+                if !moving.valid() {
+                    return Err("Invalid saved moving blocks".into());
+                }
+                core.moving = moving;
+            }
             core.natural = saved
                 .natural
                 .map(crate::natural_population::State::load)
@@ -422,7 +435,7 @@ impl Core {
             if let Some(rows) = saved.electric_memory {
                 core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
             }
-            if !(2..=14).contains(&saved.version)
+            if !(2..=15).contains(&saved.version)
                 || saved.physics_version > 1
                 || (saved.seed, saved.flat, saved.survival)
                     != (core.config.seed, core.config.flat, core.config.survival)
@@ -814,6 +827,7 @@ impl Core {
         }
         core.world.set_environment(core.calendar.view(core.elapsed));
         core.world.weather = core.weather.view();
+        core.world.moving = crate::moving_blocks::colliders(&core.moving.sets);
         Ok(core)
     }
     pub(crate) fn new_actor(&self, id: PlayerId, name: String) -> Result<Actor, String> {
@@ -1721,6 +1735,7 @@ impl Core {
             self.update_shapes(p);
         }
         self.update_meters();
+        self.update_moving_blocks();
         self.update_electricity();
         self.update_metabolism();
         self.update_fatigue();
@@ -2613,6 +2628,7 @@ impl Core {
         let mut cells = Vec::with_capacity(writes.len());
         for p in writes {
             let p = IVec3::from_array(p);
+            self.notify_loose(p);
             if self.electricity.detached
                 || crate::electricity::supported(self.world.value(p))
                 || self.electricity.state.observes(p.to_array())
@@ -2839,6 +2855,7 @@ impl Core {
             .collect();
         edits.sort_unstable();
         Stored {
+            moving_blocks: self.moving.populated().then(|| self.moving.clone()),
             natural: self
                 .natural
                 .as_ref()
@@ -2851,7 +2868,9 @@ impl Core {
             weather: Some(self.weather.clone()),
             lightning: Some(self.lightning.clone()),
             calendar: Some(self.calendar.clone()),
-            version: if self
+            version: if self.moving.populated() {
+                15
+            } else if self
                 .creatures
                 .iter()
                 .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
@@ -2929,10 +2948,11 @@ impl Core {
                 })
                 .collect(),
             next_creature: self.next_creature.or_else(|| {
-                (self
-                    .creatures
-                    .iter()
-                    .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
+                (self.moving.populated()
+                    || self
+                        .creatures
+                        .iter()
+                        .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
                     || self
                         .players
                         .values()

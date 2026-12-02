@@ -72,7 +72,7 @@ pub fn recover(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<(), 
         return Err("World changed outside its pending edit transaction".into());
     }
     let after = parse(&transaction.after)?;
-    if !(2..=14).contains(&after.version) {
+    if !(2..=15).contains(&after.version) {
         return Err("Unsupported edited save version".into());
     }
     // Imported terrain snapshot-directory replacement needs a separate storage
@@ -206,29 +206,33 @@ pub fn apply(
         }
     }
     saved.world_rules = Some(rules);
-    saved.version = if saved.creatures.iter().any(|a| a.udder.is_some()) {
-        9
-    } else if saved.electric_memory.is_some() {
-        8
-    } else if saved.players.values().any(|a| {
-        a.sleep.is_some()
-            || a.fatigue.is_some()
-            || a.personal_spawn.is_some()
-            || a.sleep_statistics.went != 0
-            || a.sleep_statistics.slept != 0.
-    }) {
-        7
-    } else if saved
-        .players
-        .values()
-        .any(|actor| actor.inactive_inventory.is_some())
-    {
-        6
-    } else if saved.world_settings.is_some() {
-        5
-    } else {
-        saved.version.max(4)
-    };
+    // Administration preserves newer subsystem state verbatim. Never downgrade
+    // its format merely because inventories/settings also need an older feature.
+    saved.version = saved
+        .version
+        .max(if saved.creatures.iter().any(|a| a.udder.is_some()) {
+            9
+        } else if saved.electric_memory.is_some() {
+            8
+        } else if saved.players.values().any(|a| {
+            a.sleep.is_some()
+                || a.fatigue.is_some()
+                || a.personal_spawn.is_some()
+                || a.sleep_statistics.went != 0
+                || a.sleep_statistics.slept != 0.
+        }) {
+            7
+        } else if saved
+            .players
+            .values()
+            .any(|actor| actor.inactive_inventory.is_some())
+        {
+            6
+        } else if saved.world_settings.is_some() {
+            5
+        } else {
+            saved.version.max(4)
+        });
     let after = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
     validate(&draft.path, parse(&after)?, catalog)?;
     let journal = draft.path.with_extension("world-edit.json");

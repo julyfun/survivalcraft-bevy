@@ -74,6 +74,12 @@ pub fn shadow(value: u32) -> i32 {
     }
 }
 pub fn level(world: &Terrain, point: IVec3, face: usize) -> u8 {
+    corner(point, face, |p| {
+        let (value, light) = world.display_sample(p);
+        (light, if value & 1023 == 0 { 0 } else { shadow(value) })
+    })
+}
+pub fn corner(point: IVec3, face: usize, mut sample: impl FnMut(IVec3) -> (u8, i32)) -> u8 {
     let mut light = 0;
     let mut shade = 0;
     for a in -1..=0 {
@@ -88,11 +94,9 @@ pub fn level(world: &Terrain, point: IVec3, face: usize) -> u8 {
                 _ => unreachable!(),
             };
             let p = point + offset;
-            let (value, sample) = world.display_sample(p);
-            light = light.max(sample);
-            if value & 1023 != 0 {
-                shade += shadow(value);
-            }
+            let (level, shadow) = sample(p);
+            light = light.max(level);
+            shade += shadow;
         }
     }
     (i32::from(light) - (shade / 6).max(0)).max(0) as u8

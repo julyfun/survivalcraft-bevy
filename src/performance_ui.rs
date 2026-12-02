@@ -24,18 +24,13 @@ pub fn end(mut timing: ResMut<Timing>) {
 pub fn setup(mut commands: Commands) {
     commands.spawn((
         Display,
-        Text::new(""),
-        TextFont {
-            font_size: FontSize::Px(17.),
-            ..default()
-        },
+        crate::bitmap_ui::BitmapText::new("", 0),
+        crate::native_fonts::NoShadow,
         TextColor(Color::WHITE),
-        BackgroundColor(Color::srgba(0., 0., 0., 0.65)),
         Node {
             position_type: PositionType::Absolute,
             right: Val::Px(86.),
             top: Val::Px(8.),
-            padding: UiRect::all(Val::Px(5.)),
             display: bevy::ui::Display::None,
             ..default()
         },
@@ -89,7 +84,7 @@ pub fn gpu_time(diagnostics: &DiagnosticsStore) -> Option<f64> {
     )
 }
 pub fn update(
-    mut nodes: Query<(&mut Text, &mut Node), With<Display>>,
+    mut nodes: Query<(&mut crate::bitmap_ui::BitmapText, &mut Node), With<Display>>,
     options: Res<crate::client_options::Options>,
     game: Res<crate::Session>,
     diagnostics: Res<DiagnosticsStore>,
@@ -113,9 +108,9 @@ pub fn update(
             .and_then(|d| d.smoothed());
         let gpu = gpu_time(&diagnostics);
         let number = |n: Option<f64>, digits: usize| {
-            n.map_or_else(|| "—".to_owned(), |v| format!("{v:.digits$}"))
+            n.map_or_else(|| "-".to_owned(), |v| format!("{v:.digits$}"))
         };
-        text.0 = format!(
+        text.value = format!(
             "FPS {}   CPU {} ms   GPU {} ms   NET {} ms",
             number(fps, 0),
             number(timing.cpu_ms, 1),

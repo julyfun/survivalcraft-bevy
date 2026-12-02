@@ -103,6 +103,7 @@ struct Box3 {
     min: Vec3,
     max: Vec3,
     value: u32,
+    velocity: Vec3,
 }
 impl Body {
     pub fn embedded_in_ice(&self) -> bool {
@@ -397,6 +398,7 @@ impl Body {
         let body_boxes: Vec<_> = neighbors
             .iter()
             .map(|n| Box3 {
+                velocity: Vec3::ZERO,
                 min: n.min,
                 max: n.max,
                 value: 0,
@@ -514,7 +516,7 @@ impl Body {
                     let mut raised = normal;
                     raised.min.y += self.profile.rise;
                     candidates.extend(terrain_boxes(world, normal));
-                    let (push, value) = push_back(
+                    let (push, value, surface_velocity) = push_back(
                         world,
                         normal,
                         if axis != 1 || smooth {
@@ -537,10 +539,11 @@ impl Body {
                     if push.abs() > body_push.abs() {
                         if axis == 1 && amount < 0. {
                             self.standing = Some(value);
+                            self.standing_velocity = surface_velocity.to_array();
                             outcome.landing_speed = outcome.landing_speed.max(-velocity.y);
                         }
                         pos[axis] += push;
-                        velocity[axis] = 0.;
+                        velocity[axis] = surface_velocity[axis];
                     } else if let Some(i) = hit {
                         let other = &mut neighbors[i];
                         let before = velocity[axis];
@@ -597,6 +600,7 @@ impl Body {
 }
 fn body_box(position: Vec3, inset: Vec3, size: Vec3) -> Box3 {
     Box3 {
+        velocity: Vec3::ZERO,
         min: position - Vec3::new(size.x / 2., 0., size.z / 2.) + inset,
         max: position + Vec3::new(size.x / 2., size.y, size.z / 2.) - inset,
         value: 0,
@@ -615,6 +619,7 @@ fn terrain_boxes(world: &Terrain, b: Box3) -> Vec<Box3> {
                     let value = world.value(p);
                     for b in crate::shapes::boxes(value) {
                         result.push(Box3 {
+                            velocity: Vec3::ZERO,
                             min: p.as_vec3() + Vec3::new(b[0], b[1], b[2]),
                             max: p.as_vec3() + Vec3::new(b[3], b[4], b[5]),
                             value,
@@ -624,6 +629,18 @@ fn terrain_boxes(world: &Terrain, b: Box3) -> Vec<Box3> {
             }
         }
     }
+    result.extend(
+        world
+            .moving
+            .in_box(b.min, b.max)
+            .filter(|c| c.max.cmpge(b.min).all() && c.min.cmple(b.max).all())
+            .map(|c| Box3 {
+                min: c.min,
+                max: c.max,
+                value: c.value,
+                velocity: c.velocity,
+            }),
+    );
     result
 }
 fn intersects(a: Box3, b: Box3) -> bool {
@@ -717,7 +734,12 @@ fn crouch_boxes(world: &Terrain, position: Vec3, size: Vec3) -> Vec<Box3> {
                 max.z -= size.z - 0.08;
             }
         }
-        Box3 { min, max, value: 0 }
+        Box3 {
+            min,
+            max,
+            value: 0,
+            velocity: Vec3::ZERO,
+        }
     };
     let mut boxes = Vec::new();
     if (a && !b) || (!a && !b && c) {
@@ -774,9 +796,10 @@ fn push_back(
     raised: Option<Box3>,
     axis: usize,
     boxes: &[Box3],
-) -> (f32, u32) {
+) -> (f32, u32, Vec3) {
     let mut push = 0f32;
     let mut value = 0;
+    let mut velocity = Vec3::ZERO;
     for &b in boxes {
         let shape = if world.no_smooth_rise[(b.value & 1023) as usize] {
             normal
@@ -787,9 +810,10 @@ fn push_back(
         if n.abs() > push.abs() {
             push = n;
             value = b.value;
+            velocity = b.velocity;
         }
     }
-    (push, value)
+    (push, value, velocity)
 }
 fn handle_smooth_rise(
     world: &Terrain,
@@ -804,7 +828,7 @@ fn handle_smooth_rise(
         return None;
     }
     let normal = body_box(pos, Vec3::new(0.04, 0., 0.04), size);
-    let (n, value) = push_back(world, normal, None, 1, &terrain_boxes(world, normal));
+    let (n, value, _) = push_back(world, normal, None, 1, &terrain_boxes(world, normal));
     let n = n.max(0.);
     if !world.no_smooth_rise[(value & 1023) as usize] && n > 0.04 {
         movement.y = movement.y.max((4.5 * dt).min(n));

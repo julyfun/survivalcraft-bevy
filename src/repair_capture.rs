@@ -331,6 +331,7 @@ pub fn observe(
     flames: Res<crate::campfire_view::Presentation>,
     camera: Single<(&Transform, &crate::Player)>,
     mut commands: Commands,
+    vitals: Query<(&ComputedNode, &UiGlobalTransform), With<crate::survival_hud::VitalRoot>>,
 ) {
     if !capture.enabled {
         return;
@@ -341,6 +342,10 @@ pub fn observe(
         && let Some(record) = capture.records.last_mut()
     {
         record["presentation"] = frame.clone();
+        let mut bounds: Vec<_> = vitals.iter().map(|(n,t)| (t.translation.x,serde_json::json!({"center":t.translation.to_array(),"size":n.size().to_array()}))).collect();
+        bounds.sort_by(|a, b| a.0.total_cmp(&b.0));
+        record["vital_bounds"] =
+            serde_json::json!(bounds.into_iter().map(|(_, v)| v).collect::<Vec<_>>());
     }
     if capture.cave
         && capture.phase == 4

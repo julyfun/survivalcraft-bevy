@@ -187,3 +187,4 @@ ui-action-entry = 操作
 ui-action-load = 上膛（G）
 ui-action-sneak = 潜行
     按住 Alt 点击
+ui-hud-level = 等级 { $level }

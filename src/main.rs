@@ -54,6 +54,7 @@ mod clothing_parity;
 mod clothing_server;
 mod clothing_ui;
 mod clothing_view;
+mod collapse;
 mod combat;
 mod combat_parity;
 mod combat_server;
@@ -115,6 +116,8 @@ mod explosions;
 mod fear_ui;
 mod feedback_audio_capture;
 mod feedback_motion_capture;
+#[cfg(test)]
+mod feedback_parity_tests;
 mod feeding_audio;
 mod feeding_capture;
 mod feeding_course;
@@ -177,6 +180,7 @@ mod inventory_skin;
 mod inventory_ui;
 mod item_damage;
 mod item_icons;
+mod item_lighting;
 mod item_models;
 mod item_processing;
 mod item_processing_capture;
@@ -207,6 +211,7 @@ mod locomotion;
 mod locomotion_state;
 mod logic_gates;
 mod logic_shapes;
+mod loose_feedback_capture;
 mod loot;
 mod loot_server;
 mod material_audio;
@@ -233,6 +238,8 @@ mod modes_capture;
 mod modes_parity;
 mod movement_parity;
 mod movement_prediction;
+mod moving_blocks;
+mod moving_view;
 mod native_fonts;
 mod natural_groups;
 mod natural_import;
@@ -625,6 +632,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_feedback = false;
     let mut capture_motion = false;
     let mut capture_repairs = false;
+    let mut capture_loose = false;
     let mut capture_repair_cave = false;
     let mut capture_creature_models = false;
     let mut capture_fish: Option<String> = None;
@@ -1986,6 +1994,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--capture-loose-feedback" => {
+                capture_loose = true;
+                capture_hotbar = true;
+                hotbar_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--capture-repair-feedback" | "--capture-repair-cave" => {
                 capture_repairs = true;
                 capture_repair_cave = arg == "--capture-repair-cave";
@@ -2296,7 +2311,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Bird capture requires a separate fresh private --save-dir".into());
     }
-    if (capture_motion || capture_repairs)
+    if (capture_motion || capture_repairs || capture_loose)
         && (save_directory.as_ref().is_none_or(|p| p.exists())
             || load_save.is_some()
             || source.is_some()
@@ -2966,6 +2981,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         bird_capture::prepare(&mut core, template)?;
                     } else if let Some(template) = &capture_fish {
                         fish_capture::prepare(&mut core, template)?;
+                    } else if capture_loose {
+                        loose_feedback_capture::prepare(&mut core)?;
                     } else if capture_repairs {
                         repair_capture::prepare(&mut core, capture_repair_cave)?;
                     } else if capture_feedback {
@@ -3140,6 +3157,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ))
         .insert_resource(world_ready::Diagnostics(
             capture_entry_readiness
+                || capture_loose
                 || capture_repairs
                 || capture_entry_menu
                 || capture_item_processing
@@ -3168,6 +3186,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(modes_capture::Capture::new(capture_modes))
         .insert_resource(hotbar_capture::Capture::new(
             capture_hotbar
+                && !capture_loose
                 && !capture_repairs
                 && !capture_feedback
                 && !capture_creature_models
@@ -3187,6 +3206,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_repairs,
             capture_repair_cave,
         ))
+        .insert_resource(loose_feedback_capture::Capture::new(capture_loose))
         .insert_resource(fish_capture::Capture::new(capture_fish.clone()))
         .insert_resource(bird_capture::Capture::new(capture_bird.clone()))
         .insert_resource(feeding_capture::Capture::new(if capture_feeding {
@@ -3298,6 +3318,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(metabolism_ui::Audit::new(capture_metabolism))
         .init_resource::<on_fire_view::Presentation>()
         .init_resource::<campfire_view::Presentation>()
+        .init_resource::<moving_view::Presentation>()
         .init_resource::<thermometer_view::Presentation>()
         .insert_resource(clothing_view::Presentation::audited(clothing_course))
         .insert_resource(vitals_ui::Audit::new(capture_vitals))
@@ -3443,7 +3464,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 (inventory_ui::setup, chest_ui::setup),
                 clothing_ui::setup,
                 (
-                    vitals_ui::setup,
+                    vitals_ui::setup.after(survival_hud::setup),
                     health_view::setup,
                     sleep_ui::setup,
                     time_controls::setup,
@@ -3604,6 +3625,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .after(ui::refresh),
         )
         .add_systems(Update, i18n::labels.after(input))
+        .add_systems(Update, native_fonts::shadows.before(bitmap_ui::update))
+        .add_systems(
+            Update,
+            moving_view::update
+                .after(render::stream)
+                .after(client::receive),
+        )
         .add_systems(
             Update,
             i18n::unicode_text.after(i18n::labels).after(ui::refresh),
@@ -3611,6 +3639,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             bitmap_ui::update
+                .after(performance_ui::update)
                 .after(vital_stats_ui::update)
                 .after(i18n::labels)
                 .after(inventory_ui::crafting_labels)
@@ -3675,6 +3704,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .before(client::send_input),
         )
         .add_systems(PostUpdate, feedback_motion_capture::observe)
+        .add_systems(
+            Update,
+            loose_feedback_capture::drive
+                .after(player::move_player)
+                .before(client::send_input),
+        )
+        .add_systems(PostUpdate, loose_feedback_capture::observe)
         .add_systems(
             Update,
             repair_capture::drive

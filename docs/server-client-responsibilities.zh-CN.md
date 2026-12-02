@@ -14,6 +14,8 @@
 | 攻击与交互 | 再次检查射线、目标修订、距离、工具与消耗 | 本地瞄准预览与操作意图；当前步行起伏不改变服务器交互射线的基础眼位 |
 | 背包／合成／箱子 | 物品数量与状态、配方、拖动拆分、容器及权限 | 布局、图标、拖拽反馈，发送操作并接收确认 |
 | 火把与火焰 | 方块放置／移除、发光及影响玩法的燃烧结果 | 根据复制方块创建／移除火焰，粒子和广告牌朝向逐帧计算；粒子不联网、不影响玩法 |
+| 掉落物亮度 | 物品位置及周围格子光照 | 按原版静止抬升位置采样亮度，顶部四分之一格插值；不把上下浮动带入采样。仅保留原版发光顶点，缺光照包时沿用上次值 |
+| 沙子／砾石下坠 | 邻格变更触发、支承判定、竖直连续柱、运动与碰撞、落地破坏和音效、保存／恢复 | 接收独立移动方块快照，插值位置；沿速度侧取整采样光照与遮蔽，缺少有效光照时保留已有网格；静态地形网格就绪后再结束动态显示 |
 | 音效与 UI | 产生影响玩法的事件、属性与消息 | 音量、播放、菜单、语言、本地设置 |
 | 通信延迟 | 对已握手连接回显 nonce，不作为游戏操作执行 | 单调时钟测量真实往返 RTT，约每秒探测一次；过期显示未知。数值包含网络和调度等待，与快照年龄不同 |
 
@@ -24,3 +26,9 @@
 Minecraft Java 相关实现可作为这一分工的参考：[PaperMC Starlight 的客户端光照包处理](https://github.com/PaperMC/Starlight/blob/fabric/src/main/java/ca/spottedleaf/starlight/mixin/client/multiplayer/ClientPacketListenerMixin.java)。该项目已归档，引用用于说明代码中的服务器更新／客户端应用边界，不宣称已验证当前最新版 Minecraft 的全部实现。
 
 原版复现依据为本地 2.4.40.8 的 `BlockGeometryGenerator`、`ComponentHumanModel.Update/CalculateEyePosition`、`SubsystemTorchBlockBehavior` 和 `ComponentLocomotion.NormalMovement` 的实际执行。最小回归数据位于 `tests/fixtures/presentation24.json`、`tests/fixtures/level-speed24.json`；完整执行输出保留在忽略的 `target`。
+
+## 松散方块与未来结构逻辑
+
+协议 47 新增服务器到客户端的 `MovingBlocks`，客户端输入没有设置移动方块或地形的接口。格式 15 持久化活动集合、稳定 ID 及待处理邻格事件；只有产生过下坠状态的世界才需要此格式，旧存档继续按原格式读取。
+
+`collapse.rs` 只选择原版沙子／砾石竖直柱，`moving_blocks.rs` 提供运动集合与空间碰撞索引，`moving_view.rs` 专管副本展示。未触发、已受支承的柱不参与逐帧扫描；每次最多处理 256 个邻格事件。未来非松散结构的连通块／整体支承判定应作为另一种启动策略，排除基岩，复用运动、复制和显示层；本批没有启用此玩法，也没有添加全世界连通块轮询。家具按最新要求暂缓，现有实现保留。

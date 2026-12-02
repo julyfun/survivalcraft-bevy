@@ -71,11 +71,19 @@ for cave in (False, True):
                 assert green_ground >= 2, 'Fluid updates flashed the dry ground black'
                 # Concrete fixed-viewport regression: each heart must have a
                 # continuous colored center, including at DPI 2.
+                health, food = result['records'][0]['vital_bounds']
+                physical_scale = 1180 / (850 / .7)
+                for actual, logical in [(health['size'], [140, 16]), (food['size'], [135, 16])]:
+                    assert all(abs(a - b * physical_scale) <= 1 for a, b in zip(actual, logical))
+                left = health['center'][0] - health['size'][0] / 2
+                center_y = round(health['center'][1])
                 for i in range(10):
-                    x = round(385.5 + 13.6 * i)
-                    assert all(r > 100 and g < 30 and b < 8 for r, g, b in [image.getpixel((x + d, 638)) for d in (-1, 0, 1)])
+                    x = round(left + (7 + 14 * i) * physical_scale)
+                    assert all(r > 100 and g < 30 and b < 8 for r, g, b in [image.getpixel((x + d, center_y)) for d in (-1, 0, 1)])
                 # The complete fish bodies stay connected across their centers.
-                mask = {(x, y) for y in range(631, 647) for x in range(660, 806)
+                food_left = round(food['center'][0] - food['size'][0] / 2)
+                food_top = round(food['center'][1] - food['size'][1] / 2)
+                mask = {(x, y) for y in range(food_top, food_top + round(food['size'][1])) for x in range(food_left - 1, food_left + round(food['size'][0]) + 1)
                         if (lambda c: c[0] > 35 and c[1] > c[0] * 1.07 and c[2] > c[1] * 1.05)(image.getpixel((x, y)))}
                 bodies = 0
                 while mask:

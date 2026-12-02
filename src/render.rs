@@ -140,7 +140,7 @@ const NORMALS: [IVec3; 6] = [
     IVec3::Y,
     IVec3::NEG_Y,
 ];
-fn occludes(value: u32, face: usize, current: u16) -> bool {
+pub(crate) fn occludes(value: u32, face: usize, current: u16) -> bool {
     if let Some(shape) = crate::shapes::variant(value) {
         return !shape.transparent_faces[face];
     }
@@ -182,7 +182,7 @@ const OPPOSITE: [usize; 6] = [2, 3, 0, 1, 5, 4];
 fn light_intensity(level: u8) -> f32 {
     crate::lighting::intensity(level)
 }
-fn lit_color(color: [f32; 4], intensity: f32) -> [f32; 4] {
+pub(crate) fn lit_color(color: [f32; 4], intensity: f32) -> [f32; 4] {
     if intensity >= 1. {
         return color;
     }

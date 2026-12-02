@@ -291,7 +291,6 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                     bottom: Val::Px(114.),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.04, 0.05, 0.04, 0.72)),
                 ItemName,
                 label("", 17.),
             ));
@@ -465,19 +464,14 @@ pub fn refresh(
             |v| locale.item_name(v, cat.name(v)),
         );
         let label = if game.survival {
-            let held = if game.held().is_some() {
+            if game.held().is_some() {
                 let mut args = FluentArgs::new();
                 args.set("item", held);
                 args.set("count", game.inventory.slot(game.selected).count);
                 locale.format("ui-held-count", Some(&args))
             } else {
                 held
-            };
-            let mut args = FluentArgs::new();
-            args.set("health", format!("{:.0}", game.health * 100.));
-            args.set("food", format!("{:.0}", game.food * 100.));
-            args.set("held", held);
-            locale.format("ui-health-food-held", Some(&args))
+            }
         } else {
             held
         };

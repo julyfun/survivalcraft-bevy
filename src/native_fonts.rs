@@ -4,6 +4,31 @@ use bevy::{prelude::*, text::FontSource};
 pub struct Fonts(pub Vec<(f32, Handle<Font>)>);
 #[derive(Component)]
 pub struct Managed;
+#[derive(Component)]
+pub struct NoShadow;
+type ShadowLabels<'w, 's> = Query<
+    'w,
+    's,
+    Entity,
+    (
+        Or<(
+            With<crate::ui::ItemName>,
+            With<crate::survival_hud::LevelLabel>,
+        )>,
+        Without<TextShadow>,
+        Without<NoShadow>,
+    ),
+>;
+/// LabelWidget's black shadow is one font-scale unit right and down.
+/// Only HUD labels missing their explicit source shadow are managed here.
+pub fn shadows(mut commands: Commands, labels: ShadowLabels) {
+    for entity in &labels {
+        commands.entity(entity).insert(TextShadow {
+            offset: Vec2::ONE,
+            color: Color::BLACK,
+        });
+    }
+}
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     commands.insert_resource(Fonts(
         [12, 18, 24, 32]

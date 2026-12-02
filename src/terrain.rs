@@ -151,6 +151,8 @@ pub struct Terrain {
     pub lights: HashMap<IVec2, crate::lighting_wire::Packet>,
     // Client replicas only receive server chunks; they never generate missing terrain.
     pub replica: bool,
+    /// Derived kinematic colliders. Static terrain and saves never contain these.
+    pub moving: crate::moving_blocks::Space,
 }
 impl Terrain {
     pub fn new(seed: u32, flat: bool) -> Self {
@@ -178,6 +180,7 @@ impl Terrain {
             light_dirty: default(),
             lights: default(),
             replica: false,
+            moving: Default::default(),
         }
     }
     pub fn set_environment(&mut self, view: crate::calendar::View) {

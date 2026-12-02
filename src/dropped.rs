@@ -14,9 +14,10 @@ pub struct Dropped {
     pub(crate) id: u64,
     value: u32,
     material: Handle<crate::weather_splash_view::SplashMaterial>,
+    light: u8,
 }
 #[derive(Resource, Default)]
-pub struct DropMeshes(HashMap<(u32, [u32; 3]), Handle<Mesh>>);
+pub struct DropMeshes(HashMap<(u32, [u32; 3], u8), Handle<Mesh>>);
 #[derive(SystemParam)]
 pub struct DropView<'w> {
     client: Res<'w, Client>,
@@ -32,7 +33,7 @@ type DropQuery<'w, 's> = Query<
     's,
     (
         Entity,
-        &'static Dropped,
+        &'static mut Dropped,
         &'static mut Transform,
         &'static mut Visibility,
         &'static mut Mesh3d,
@@ -92,21 +93,47 @@ pub(crate) fn mesh(
     meshes: &mut Assets<Mesh>,
     tint: [f32; 4],
 ) -> Handle<Mesh> {
+    lit_mesh(value, catalog, cache, meshes, tint, 15)
+}
+pub(crate) fn lit_mesh(
+    value: u32,
+    catalog: &Catalog,
+    cache: &mut DropMeshes,
+    meshes: &mut Assets<Mesh>,
+    tint: [f32; 4],
+    light: u8,
+) -> Handle<Mesh> {
     cache
         .0
         .entry((
             value,
             [tint[0].to_bits(), tint[1].to_bits(), tint[2].to_bits()],
+            light,
         ))
         .or_insert_with(|| {
-            meshes.add(if let Some(m) = crate::draw_models::model(value) {
+            let mut mesh = if let Some(m) = crate::draw_models::model(value) {
                 m.geometry(crate::draw_models::Mode::World)
                     .world_mesh(value, tint)
             } else if flat(value) {
                 sprite(value, catalog)
             } else {
                 crate::first_person::held_mesh(value, catalog)
-            })
+            };
+            let canonical = crate::draw_models::model(value).map_or(value, |m| m.value);
+            if let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+            {
+                for (i, color) in colors.iter_mut().enumerate() {
+                    if !crate::item_lighting::emissive(canonical, i) {
+                        *color = crate::item_lighting::color(*color, light);
+                    }
+                }
+            } else if value & 1023 != 248 {
+                let color = crate::item_lighting::color([1.; 4], light);
+                let count = mesh.count_vertices();
+                mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![color; count]);
+            }
+            meshes.add(mesh)
         })
         .clone()
 }
@@ -167,11 +194,12 @@ pub fn update(
         fog,
     } = view;
     let mut existing = BTreeSet::new();
-    for (entity, drop, mut t, mut visibility, mut shape) in &mut entities {
-        let Some(item) = client
-            .pickables
-            .iter()
-            .find(|p| p.id == drop.id && p.value == drop.value)
+    let by_id: HashMap<_, _> = client.pickables.iter().map(|p| (p.id, p)).collect();
+    for (entity, mut drop, mut t, mut visibility, mut shape) in &mut entities {
+        let Some(item) = by_id
+            .get(&drop.id)
+            .copied()
+            .filter(|p| p.value == drop.value)
         else {
             commands.entity(entity).despawn();
             continue;
@@ -194,9 +222,18 @@ pub fn update(
             Visibility::Hidden
         };
         if let Some(mut material) = materials.get_mut(&drop.material) {
+            let position = sample_position(item, game.elapsed);
+            drop.light = crate::item_lighting::sample(&world, position, drop.light);
             let p = Vec3::from_array(item.position).floor().as_ivec3();
             let color = world.tint_at(p, (item.value & 1023) as u16, true);
-            *shape = Mesh3d(mesh(item.value, &catalog, &mut cache, &mut meshes, color));
+            *shape = Mesh3d(lit_mesh(
+                item.value,
+                &catalog,
+                &mut cache,
+                &mut meshes,
+                color,
+                drop.light,
+            ));
             let color = if crate::draw_models::model(item.value).is_some() {
                 [1.; 4]
             } else {
@@ -246,7 +283,7 @@ pub fn update(
             StandardMaterial {
                 fog_enabled: false,
                 base_color_texture: Some(assets.load(format!("imported/{texture}"))),
-                unlit: item.value & 1023 == 248,
+                unlit: true,
                 cull_mode: Some(bevy::render::render_resource::Face::Back),
                 alpha_mode: AlphaMode::Premultiplied,
                 perceptual_roughness: 1.,
@@ -258,11 +295,26 @@ pub fn update(
                 id: item.id,
                 value: item.value,
                 material: material.clone(),
+                light: 0,
             },
-            Mesh3d(mesh(item.value, &catalog, &mut cache, &mut meshes, tint)),
+            Mesh3d(lit_mesh(
+                item.value,
+                &catalog,
+                &mut cache,
+                &mut meshes,
+                tint,
+                0,
+            )),
             MeshMaterial3d(material),
             transform(item, game.elapsed, camera.translation),
             Visibility::Hidden,
         ));
     }
+}
+fn sample_position(item: &Pickable, time: f64) -> Vec3 {
+    let mut p = Vec3::from_array(item.position);
+    if item.stuck.is_none() {
+        p.y += 0.25 * (3. * (time - item.creation_time) as f32).clamp(0., 1.);
+    }
+    p
 }

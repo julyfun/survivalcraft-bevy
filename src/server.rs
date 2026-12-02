@@ -67,6 +67,7 @@ fn send_events<'a>(
     Ok(())
 }
 struct Peer {
+    known_moving: Option<u64>,
     io: ServerIo,
     id: Option<PlayerId>,
     known: HashMap<IVec2, u64>,
@@ -78,6 +79,7 @@ struct Peer {
 impl Peer {
     fn new(io: ServerIo) -> Self {
         Self {
+            known_moving: None,
             io,
             id: None,
             known: HashMap::new(),
@@ -347,6 +349,7 @@ impl Runtime {
                     for peer in &mut self.peers {
                         peer.known.clear();
                         peer.known_lights.clear();
+                        peer.known_moving = None;
                         let _ = peer.io.send(&ServerMessage::WorldReset {
                             tick: self.core.tick,
                         });
@@ -376,6 +379,33 @@ impl Runtime {
                         .map(|(_, m)| m),
                 )?;
                 peer.io.send(&self.core.snapshot(id))?;
+                if peer.known_moving != Some(self.core.moving.revision) {
+                    let center = Vec3::from_array(self.core.players[&id].view.position);
+                    let near = |set: &crate::moving_blocks::Set| {
+                        center.distance_squared(Vec3::from_array(set.position)) <= 128. * 128.
+                    };
+                    peer.io.send(&ServerMessage::MovingBlocks {
+                        tick: self.core.tick,
+                        active: self
+                            .core
+                            .moving
+                            .sets
+                            .iter()
+                            .filter(|s| near(s))
+                            .cloned()
+                            .collect(),
+                        settled: self
+                            .core
+                            .moving
+                            .retired
+                            .iter()
+                            .map(|(_, s)| s)
+                            .filter(|s| near(s))
+                            .cloned()
+                            .collect(),
+                    })?;
+                    peer.known_moving = Some(self.core.moving.revision);
+                }
                 let center = key(Vec3::from_array(self.core.players[&id].view.position)
                     .floor()
                     .as_ivec3());

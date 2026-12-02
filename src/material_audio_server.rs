@@ -6,6 +6,25 @@ use crate::{
 };
 use bevy::math::Vec3;
 impl Core {
+    pub(crate) fn falling_impact_sound(&mut self, value: u32, position: Vec3) {
+        let seed = self.config.seed;
+        let audio = self
+            .blast
+            .material_audio
+            .get_or_insert_with(|| State::new(seed ^ 0x534d5049, seed ^ 0x534d434c));
+        if let Some(sound) = audio.impact(value, position, 1., self.calendar.game_time) {
+            for &id in &self.connected {
+                if let Some(player) = self.players.get(&id) {
+                    self.events.push((
+                        id,
+                        ServerMessage::MaterialSound(sound.for_listeners(std::iter::once(
+                            Vec3::from_array(player.view.position),
+                        ))),
+                    ));
+                }
+            }
+        }
+    }
     pub(crate) fn impact_sound(
         &mut self,
         actor: &Actor,

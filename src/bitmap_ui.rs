@@ -28,6 +28,9 @@ pub fn faces() -> &'static [Face] {
             serde_json::from_str::<Vec<Face>>(include_str!("data/vital-stats-fonts24.json"))
                 .unwrap(),
         );
+        faces.extend(
+            serde_json::from_str::<Vec<Face>>(include_str!("data/debug-font24.json")).unwrap(),
+        );
         faces
     })
 }
@@ -164,7 +167,11 @@ pub fn atlas(face: &Face) -> Image {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
-    image.sampler = ImageSampler::linear();
+    image.sampler = if face.size == 0 {
+        ImageSampler::nearest()
+    } else {
+        ImageSampler::linear()
+    };
     image
 }
 pub fn wrap_ascii(font: &Font, text: &str, width: f32, scale: f32, spacing: Vec2) -> String {
@@ -295,11 +302,12 @@ type Labels<'w, 's> = Query<
         Entity,
         &'static BitmapText,
         &'static TextColor,
+        Option<&'static TextShadow>,
         &'static mut Node,
         Option<&'static Children>,
     ),
     (
-        Or<(Changed<BitmapText>, Changed<TextColor>)>,
+        Or<(Changed<BitmapText>, Changed<TextColor>, Changed<TextShadow>)>,
         Without<GlyphNode>,
     ),
 >;
@@ -324,7 +332,7 @@ pub fn update(
     glyphs: Query<(), With<GlyphNode>>,
     mut unicode: UnicodeLabels,
 ) {
-    'labels: for (entity, label, color, mut node, children) in &mut labels {
+    'labels: for (entity, label, color, shadow, mut node, children) in &mut labels {
         let face = face_for(label.font, label.underlined);
         let f = &face.font;
         if crate::i18n::needs_unicode(&label.value) {
@@ -383,6 +391,9 @@ pub fn update(
                         old_font.set_if_neq(font);
                         *layout = TextLayout::justify(justify);
                         *old_node = child;
+                        if let Some(shadow) = shadow {
+                            commands.entity(c).insert(*shadow);
+                        }
                         continue 'labels;
                     }
                 }
@@ -407,6 +418,9 @@ pub fn update(
                 child_entity.insert(bevy::text::Underline);
             }
             let child_id = child_entity.id();
+            if let Some(shadow) = shadow {
+                commands.entity(child_id).insert(*shadow);
+            }
             commands.entity(entity).add_child(child_id);
             continue;
         }
@@ -457,28 +471,42 @@ pub fn update(
         }
         let atlas = atlases.0[&(face.size, face.underlined)].clone();
         commands.entity(entity).with_children(|p| {
-            for q in quads(f, &value, origin, label.scale, label.spacing, anchor) {
-                p.spawn((
-                    GlyphNode,
-                    Pickable::IGNORE,
-                    ImageNode {
-                        image: atlas.clone(),
-                        rect: Some(Rect::from_corners(
-                            q.uv.min * Vec2::new(f.texture_width as f32, f.texture_height as f32),
-                            q.uv.max * Vec2::new(f.texture_width as f32, f.texture_height as f32),
-                        )),
-                        color: color.0,
-                        ..default()
-                    },
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(q.position.x),
-                        top: Val::Px(q.position.y),
-                        width: Val::Px(q.size.x),
-                        height: Val::Px(q.size.y),
-                        ..default()
-                    },
-                ));
+            let quads = quads(f, &value, origin, label.scale, label.spacing, anchor);
+            for (offset, tint) in shadow
+                .map(|s| {
+                    (
+                        s.offset,
+                        s.color.with_alpha(s.color.alpha() * color.0.alpha()),
+                    )
+                })
+                .into_iter()
+                .chain(std::iter::once((Vec2::ZERO, color.0)))
+            {
+                for q in &quads {
+                    p.spawn((
+                        GlyphNode,
+                        Pickable::IGNORE,
+                        ImageNode {
+                            image: atlas.clone(),
+                            rect: Some(Rect::from_corners(
+                                q.uv.min
+                                    * Vec2::new(f.texture_width as f32, f.texture_height as f32),
+                                q.uv.max
+                                    * Vec2::new(f.texture_width as f32, f.texture_height as f32),
+                            )),
+                            color: tint,
+                            ..default()
+                        },
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(q.position.x + offset.x * label.scale),
+                            top: Val::Px(q.position.y + offset.y * label.scale),
+                            width: Val::Px(q.size.x),
+                            height: Val::Px(q.size.y),
+                            ..default()
+                        },
+                    ));
+                }
             }
         });
     }

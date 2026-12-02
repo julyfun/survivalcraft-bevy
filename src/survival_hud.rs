@@ -28,6 +28,10 @@ pub struct VitalHalf {
 }
 #[derive(Component)]
 pub struct VitalRoot;
+#[derive(Component)]
+pub struct VitalRow;
+#[derive(Component)]
+pub struct LevelLabel;
 
 pub fn available(game: &Session) -> bool {
     game.started
@@ -140,28 +144,43 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             })
             .observe(activate);
     }
-    // GameWidget.xml: ten 15x16 icons, negative spacing and independently lit halves.
-    // Keep the center free for the existing thermometer/level display.
+    // Original centered StackPanel: health, temperature, level, food. Margins
+    // belong to each widget; the complete measured row is centered together.
+    let row = commands
+        .spawn((
+            VitalRow,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.),
+                bottom: Val::Px(76.),
+                height: Val::Px(16.),
+                align_items: AlignItems::Center,
+                display: Display::None,
+                ..default()
+            },
+            UiTransform::from_translation(Val2::percent(-50., 0.)),
+            ZIndex(3),
+            Pickable::IGNORE,
+        ))
+        .id();
     for food in [false, true] {
-        commands
+        let root = commands
             .spawn((
                 VitalRoot,
                 Visibility::Hidden,
                 Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Percent(50.),
-                    bottom: Val::Px(76.),
-                    width: Val::Px(142.),
+                    width: Val::Px(if food { 135. } else { 140. }),
                     height: Val::Px(16.),
+                    margin: UiRect::horizontal(Val::Px(8.)),
                     ..default()
                 },
-                UiTransform::from_translation(Val2::px(if food { 80. } else { -218. }, 0.)),
                 ZIndex(3),
                 Pickable::IGNORE,
             ))
             .with_children(|p| {
                 for index in 0..10 {
-                    let x = index as f32 * if food { 13.5 } else { 14. };
+                    let x = index as f32 * if food { 13.5 } else { 14. }
+                        + if food { -0.75 } else { -0.5 };
                     let tx = 567.;
                     let ty = if food { 183. } else { 201. };
                     p.spawn((
@@ -218,7 +237,24 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                         });
                     });
                 }
-            });
+            })
+            .id();
+        commands.entity(row).add_child(root);
+        if !food {
+            let level = commands
+                .spawn((
+                    LevelLabel,
+                    crate::bitmap_ui::BitmapText::new("", 12),
+                    TextColor(Color::WHITE),
+                    Node {
+                        margin: UiRect::horizontal(Val::Px(8.)),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .id();
+            commands.entity(row).add_child(level);
+        }
     }
 }
 
@@ -259,6 +295,12 @@ pub(crate) fn activate(
     client.queue(Intent::CloseCrafting);
 }
 
+type VitalRows<'w, 's> =
+    Query<'w, 's, &'static mut Node, (With<VitalRow>, Without<Panel>, Without<VitalHalf>)>;
+#[expect(
+    clippy::too_many_arguments,
+    reason = "replicated HUD controls and the original four-widget status row"
+)]
 pub fn update(
     game: Res<Session>,
     mut buttons: Query<(&Panel, &mut Node, Has<bevy::ui::Pressed>)>,
@@ -266,7 +308,25 @@ pub fn update(
     mut bars: Query<(&VitalHalf, &mut Node), Without<Panel>>,
     mut roots: Query<&mut Visibility, With<VitalRoot>>,
     mut labels: Query<&mut crate::i18n::Localized, With<ActionLabel>>,
+    mut row: VitalRows,
+    mut level: Query<&mut crate::bitmap_ui::BitmapText, With<LevelLabel>>,
+    locale: Res<crate::i18n::I18n>,
 ) {
+    for mut node in &mut row {
+        node.display = if available(&game) && game.survival {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    for mut label in &mut level {
+        let mut args = fluent_bundle::FluentArgs::new();
+        args.set("level", game.personal_crafting.level.floor() as u32);
+        let value = locale.format("ui-hud-level", Some(&args));
+        if label.value != value {
+            label.value = value;
+        }
+    }
     let weapon = crate::weapon_editor::supported(game.inventory.slot(game.selected).value);
     for mut label in &mut labels {
         let key = if weapon {

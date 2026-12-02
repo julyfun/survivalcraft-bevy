@@ -138,7 +138,7 @@ pub fn drive(
     mut keys: ResMut<ReplayKeys>,
     mut commands: Commands,
     mut client: ResMut<Client>,
-    display: Query<(&Text, &Node), With<crate::performance_ui::Display>>,
+    display: Query<(&crate::bitmap_ui::BitmapText, &Node), With<crate::performance_ui::Display>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let View {
@@ -248,7 +248,7 @@ pub fn drive(
                 .and_then(|d| d.smoothed());
             let gpu = crate::performance_ui::gpu_time(&diagnostics);
             if options.performance
-                && (!text.0.starts_with("FPS ") || fps.is_none() || timing.cpu_ms.is_none())
+                && (!text.value.starts_with("FPS ") || fps.is_none() || timing.cpu_ms.is_none())
             {
                 return;
             }
@@ -274,7 +274,7 @@ pub fn drive(
             };
             let path = format!("validation/feedback-options-{mode}-{name}.png");
             state.records.push(serde_json::json!({"stage":name,"page":format!("{:?}",game.page),"playing":game.playing,
-                "performance":options.performance,"starter_chests":options.debug_mode,"text":text.0,
+                "performance":options.performance,"starter_chests":options.debug_mode,"text":text.value,
                 "overlay_displayed":node.display==Display::Flex,"fps":fps,"cpu_ms":timing.cpu_ms,"gpu_ms":gpu,"rtt_ms":client.rtt.milliseconds(client.rtt.now()),
                 "atlas_mip_levels":image.texture_descriptor.mip_level_count,"atlas_sampler":format!("{:?}",image.sampler),"image":path}));
             state.pending = true;

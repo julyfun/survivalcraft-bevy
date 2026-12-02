@@ -23,6 +23,9 @@ mod network_timing_tests;
 
 #[derive(Resource)]
 pub struct Client {
+    pub moving: Vec<crate::moving_blocks::Set>,
+    pub settled: Vec<crate::moving_blocks::Set>,
+    pub moving_tick: u64,
     pub rtt: crate::network_timing::RoundTrip,
     pub debug_access: bool,
     pub prediction: crate::movement_prediction::Prediction,
@@ -134,6 +137,9 @@ impl Client {
         Self {
             rtt: Default::default(),
             debug_access: false,
+            moving: Vec::new(),
+            settled: Vec::new(),
+            moving_tick: 0,
             prediction: Default::default(),
             io: None,
             _host: None,
@@ -326,6 +332,9 @@ impl Client {
                             Self {
                                 rtt: Default::default(),
                                 debug_access: false,
+                                moving: Vec::new(),
+                                settled: Vec::new(),
+                                moving_tick: 0,
                                 prediction: Default::default(),
                                 reset_view: false,
                                 world_resets: 0,
@@ -597,6 +606,9 @@ pub fn receive(
                 client.rtt.receive(nonce, now);
             }
             ServerMessage::WorldReset { tick } => {
+                client.moving.clear();
+                client.settled.clear();
+                world.moving = Default::default();
                 client.prediction = Default::default();
                 client.world_resets = client.world_resets.saturating_add(1);
                 if let Some(scene) = &mut landscape {
@@ -617,6 +629,21 @@ pub fn receive(
                 game.clothing_open = false;
                 game.intro = None;
                 game.resume();
+            }
+            ServerMessage::MovingBlocks {
+                tick,
+                active,
+                settled,
+            } => {
+                if active.iter().chain(settled.iter()).any(|s| !s.valid()) {
+                    game.notice = "Invalid moving-block snapshot".into();
+                    client.connected = false;
+                    continue;
+                }
+                world.moving = crate::moving_blocks::colliders(&active);
+                client.moving = active;
+                client.settled = settled;
+                client.moving_tick = tick;
             }
             ServerMessage::Snapshot {
                 debug_access,

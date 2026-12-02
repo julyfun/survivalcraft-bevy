@@ -1,5 +1,5 @@
 //! Original single 50×14 temperature bar, using the seven original atlas regions.
-use crate::{Page, Session};
+use crate::Session;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 #[derive(Component)]
@@ -126,22 +126,42 @@ pub struct Flash {
     serial: u64,
     count: f32,
 }
-pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
-    commands.spawn((
-        TemperatureBar,
-        ImageNode::new(assets.load("imported/Atlases/AtlasTexture.png")),
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Percent(50.),
-            bottom: Val::Px(76.),
-            width: Val::Px(50.),
-            height: Val::Px(14.),
-            ..default()
-        },
-        ZIndex(2),
-        Pickable::IGNORE,
-        Visibility::Hidden,
-    ));
+pub fn setup(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    row: Query<Entity, With<crate::survival_hud::VitalRow>>,
+) {
+    let parent = row.iter().next();
+    let bar = commands
+        .spawn((
+            TemperatureBar,
+            ImageNode::new(assets.load("imported/Atlases/AtlasTexture.png")),
+            if parent.is_some() {
+                Node {
+                    width: Val::Px(50.),
+                    height: Val::Px(14.),
+                    align_self: AlignSelf::FlexEnd,
+                    margin: UiRect::horizontal(Val::Px(8.)),
+                    ..default()
+                }
+            } else {
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(50.),
+                    bottom: Val::Px(76.),
+                    width: Val::Px(50.),
+                    height: Val::Px(14.),
+                    ..default()
+                }
+            },
+            ZIndex(2),
+            Pickable::IGNORE,
+            Visibility::Hidden,
+        ))
+        .id();
+    if let Some(parent) = parent {
+        commands.entity(parent).insert_children(1, &[bar]);
+    }
 }
 fn region(index: i32) -> Rect {
     static REGIONS: std::sync::OnceLock<[Rect; 7]> = std::sync::OnceLock::new();
@@ -173,8 +193,7 @@ pub fn update(
     let (ref mut image, ref mut visible) = *bar;
     **visible = if game.survival
         && game.health > 0.
-        && game.started
-        && game.page == Page::Home
+        && crate::survival_hud::available(&game)
         && !game.sleep.as_ref().is_some_and(|s| s.factor > 0.)
     {
         Visibility::Visible

@@ -198,3 +198,4 @@ ui-action-entry = Action
 ui-action-load = Load (G)
 ui-action-sneak = Sneak
     Hold Alt to click
+ui-hud-level = Level { $level }
