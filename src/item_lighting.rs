@@ -12,9 +12,37 @@ pub fn sample(world: &crate::terrain::Terrain, position: Vec3, previous: u8) -> 
         return previous;
     }
     let f = (position.y - p.y as f32 - 0.75).max(0.) / 0.25;
-    let low = f32::from(world.light_at(p));
-    let high = f32::from(world.light_at(p + bevy::math::IVec3::Y));
+    let low = f32::from(world.display_light_at(p));
+    let high = f32::from(world.display_light_at(p + bevy::math::IVec3::Y));
     (low + (high - low) * f) as u8
+}
+/// A pickable snapshot can arrive before the cell-removal packet. Bootstrap
+/// only fresh, unstuck drops from adjacent known transparent light, exactly as
+/// the terrain's one-cell display preview; never propagate or write authority.
+pub fn fresh(world: &crate::terrain::Terrain, position: Vec3, previous: u8, fresh: bool) -> u8 {
+    let sampled = sample(world, position, previous);
+    let p = position.floor().as_ivec3();
+    if !fresh || crate::lighting::data().items[(world.value(p) & 1023) as usize].transparent {
+        return sampled;
+    }
+    [
+        bevy::math::IVec3::X,
+        bevy::math::IVec3::NEG_X,
+        bevy::math::IVec3::Y,
+        bevy::math::IVec3::NEG_Y,
+        bevy::math::IVec3::Z,
+        bevy::math::IVec3::NEG_Z,
+    ]
+    .into_iter()
+    .filter_map(|d| {
+        let q = p + d;
+        crate::lighting::data().items[(world.value(q) & 1023) as usize]
+            .transparent
+            .then(|| world.display_light_at(q).saturating_sub(1))
+    })
+    .max()
+    .unwrap_or(0)
+    .max(sampled)
 }
 pub fn color(color: [f32; 4], light: u8) -> [f32; 4] {
     use bevy::color::ColorToComponents;

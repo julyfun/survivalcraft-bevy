@@ -33,6 +33,8 @@ struct Target {
 }
 #[derive(Clone, Default, serde::Serialize)]
 pub struct Status {
+    pub light_chunks: usize,
+    pub required_light_chunks: usize,
     pub epoch: u64,
     pub cpu_ready: bool,
     pub total_meshes: usize,
@@ -53,6 +55,8 @@ pub struct Status {
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
 pub struct Bridge {
+    light_chunks: usize,
+    required_light_chunks: usize,
     active: bool,
     epoch: u64,
     cpu_ready: bool,
@@ -113,6 +117,8 @@ fn request(
     camera: Single<(Entity, &Transform), With<Player>>,
     meshes: Query<&Mesh3d>,
     diagnostics: Res<Diagnostics>,
+    images: Res<Assets<Image>>,
+    atlas: Res<crate::world_texture::WorldAtlas>,
 ) {
     let active =
         client.connected && game.started && (diagnostics.0 || game.page == crate::Page::Loading);
@@ -125,6 +131,25 @@ fn request(
     let center = key(camera.1.translation.floor().as_ivec3());
     let mut targets = Vec::new();
     let mut cpu_ready = active && scene.meshes.len() >= 49;
+    let loading = game.page == crate::Page::Loading;
+    let radius = if loading { 3 } else { 1 };
+    bridge.required_light_chunks = ((radius * 2 + 1) * (radius * 2 + 1)) as usize;
+    bridge.light_chunks = 0;
+    for z in -radius..=radius {
+        for x in -radius..=radius {
+            let k = center + IVec2::new(x, z);
+            if world.chunks.get(&k).is_some_and(|c| c.light.is_some())
+                && (!loading || world.lights.contains_key(&k))
+                && !world.dirty.contains(&k)
+            {
+                bridge.light_chunks += 1;
+            }
+        }
+    }
+    cpu_ready &= bridge.light_chunks == bridge.required_light_chunks
+        && images
+            .get(&atlas.image)
+            .is_some_and(|image| image.texture_descriptor.size.width >= 32);
     for z in -1..=1 {
         for x in -1..=1 {
             let k = center + IVec2::new(x, z);
@@ -138,7 +163,10 @@ fn request(
             } else {
                 cpu_ready = false;
             }
-            cpu_ready &= world.chunks.contains_key(&k) && !world.dirty.contains(&k);
+            // A GPU-ready mesh built before its first light packet is still
+            // black. Keep the loading screen until lit geometry is uploaded.
+            cpu_ready &= world.chunks.get(&k).is_some_and(|c| c.light.is_some())
+                && !world.dirty.contains(&k);
         }
     }
     let material = Some(scene.material_id());
@@ -177,6 +205,8 @@ fn acknowledge(
         return;
     }
     let mut report = Status {
+        light_chunks: bridge.light_chunks,
+        required_light_chunks: bridge.required_light_chunks,
         epoch: bridge.epoch,
         cpu_ready: bridge.cpu_ready,
         total_meshes: bridge.total_meshes,

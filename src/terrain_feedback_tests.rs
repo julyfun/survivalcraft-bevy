@@ -1,5 +1,46 @@
 use super::*;
 use bevy::mesh::VertexAttributeValues;
+#[test]
+fn ivy_never_culls_the_solid_support_face_in_any_mounting_direction() {
+    assert!(crate::thermal::properties(197).transparent);
+    for face in 0..4 {
+        let mut w = empty();
+        let p = IVec3::new(8, 90, 8);
+        let n = NORMALS[face];
+        w.edit(p + n, 3);
+        w.edit(p, 197 | ((face as u32) << 14));
+        let (mesh, _) = chunk_mesh(&w, IVec2::ZERO);
+        let VertexAttributeValues::Float32x3(positions) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!()
+        };
+        let VertexAttributeValues::Float32x3(normals) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+        else {
+            panic!()
+        };
+        let Indices::U32(indices) = mesh.indices().unwrap() else {
+            panic!()
+        };
+        let axis = if n.x != 0 { 0 } else { 2 };
+        let plane = p[axis] as f32 + if n[axis] > 0 { 1. } else { 0. };
+        let count = indices
+            .chunks_exact(3)
+            .filter(|tri| {
+                tri.iter().all(|&i| {
+                    normals[i as usize] == (-n).as_vec3().to_array()
+                        && (positions[i as usize][axis] - plane).abs() < 0.00001
+                })
+            })
+            .count();
+        assert_eq!(
+            count, 2,
+            "Solid support face disappeared behind ivy direction {face}"
+        );
+        assert!(!occludes(197 | ((face as u32) << 14), OPPOSITE[face], 3));
+    }
+}
 fn empty() -> Terrain {
     let mut w = Terrain::new(42, true);
     for k in [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {

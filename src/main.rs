@@ -6,6 +6,7 @@ mod animal_eating;
 mod animal_eating_capture;
 mod animal_eating_course;
 mod animal_eating_server;
+mod animated_texture;
 mod audio_queue;
 mod authority;
 mod behavior_ui;
@@ -327,6 +328,9 @@ mod stateful_electric;
 mod stateful_shapes;
 mod stats_inventory_capture;
 mod stats_inventory_course;
+mod surface_feedback_capture;
+#[cfg(test)]
+mod surface_feedback_tests;
 mod survival_hud;
 mod terrain;
 mod thermal;
@@ -633,6 +637,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_motion = false;
     let mut capture_repairs = false;
     let mut capture_loose = false;
+    let mut capture_surface = false;
     let mut capture_repair_cave = false;
     let mut capture_creature_models = false;
     let mut capture_fish: Option<String> = None;
@@ -1994,6 +1999,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--capture-surface-feedback" => {
+                capture_surface = true;
+                capture_hotbar = true;
+                hotbar_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--capture-loose-feedback" => {
                 capture_loose = true;
                 capture_hotbar = true;
@@ -2311,7 +2323,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Bird capture requires a separate fresh private --save-dir".into());
     }
-    if (capture_motion || capture_repairs || capture_loose)
+    if (capture_motion || capture_repairs || capture_loose || capture_surface)
         && (save_directory.as_ref().is_none_or(|p| p.exists())
             || load_save.is_some()
             || source.is_some()
@@ -2981,6 +2993,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         bird_capture::prepare(&mut core, template)?;
                     } else if let Some(template) = &capture_fish {
                         fish_capture::prepare(&mut core, template)?;
+                    } else if capture_surface {
+                        surface_feedback_capture::prepare(&mut core)?;
                     } else if capture_loose {
                         loose_feedback_capture::prepare(&mut core)?;
                     } else if capture_repairs {
@@ -3158,6 +3172,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(world_ready::Diagnostics(
             capture_entry_readiness
                 || capture_loose
+                || capture_surface
                 || capture_repairs
                 || capture_entry_menu
                 || capture_item_processing
@@ -3187,6 +3202,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(hotbar_capture::Capture::new(
             capture_hotbar
                 && !capture_loose
+                && !capture_surface
                 && !capture_repairs
                 && !capture_feedback
                 && !capture_creature_models
@@ -3207,6 +3223,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_repair_cave,
         ))
         .insert_resource(loose_feedback_capture::Capture::new(capture_loose))
+        .insert_resource(surface_feedback_capture::Capture::new(capture_surface))
         .insert_resource(fish_capture::Capture::new(capture_fish.clone()))
         .insert_resource(bird_capture::Capture::new(capture_bird.clone()))
         .insert_resource(feeding_capture::Capture::new(if capture_feeding {
@@ -3426,6 +3443,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_plugins(world_ready::ReadyPlugin)
         .init_resource::<world_texture::WorldAtlas>()
         .add_systems(Update, world_texture::loaded)
+        .init_resource::<animated_texture::Animation>()
+        .add_systems(
+            Update,
+            animated_texture::update
+                .after(world_texture::loaded)
+                .after(client::receive),
+        )
         .insert_resource(client_options)
         .init_resource::<client_options_capture::ReplayKeys>()
         .insert_resource(starter_supplies::Content(starter_supplies::Manifest::load(
@@ -3711,6 +3735,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .before(client::send_input),
         )
         .add_systems(PostUpdate, loose_feedback_capture::observe)
+        .add_systems(
+            Update,
+            surface_feedback_capture::drive
+                .after(player::move_player)
+                .before(client::send_input),
+        )
+        .add_systems(PostUpdate, surface_feedback_capture::observe)
         .add_systems(
             Update,
             repair_capture::drive

@@ -12,7 +12,7 @@ use bevy::{
 #[derive(Resource)]
 pub struct WorldAtlas {
     pub image: Handle<Image>,
-    source: Handle<Image>,
+    pub(crate) source: Handle<Image>,
 }
 impl FromWorld for WorldAtlas {
     fn from_world(world: &mut World) -> Self {

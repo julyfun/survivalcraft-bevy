@@ -52,8 +52,7 @@ for locale, dpi in [('zh-CN', 1), ('en-US', 2)]:
         assert hud['temperature_center'][0] < 590 < hud['level_center'][0] + hud['level_size'][0] / 2
         assert hud['performance_font'] == 0 and hud['performance_background_alpha'] == 0 and not hud['performance_shadow']
         assert 'FPS ' in hud['performance_text'] and 'NET ' in hud['performance_text']
-        assert '%' not in row['selected_text']['value']
-        assert row['selected_text']['shadow_offset'] == [1, 1]
+        assert row['selected_text']['entities'] == 0
     def colors(stage, value):
         row = r['records'][stage]
         ids = {p['id'] for p in row['pickables'] if p['value'] == value}

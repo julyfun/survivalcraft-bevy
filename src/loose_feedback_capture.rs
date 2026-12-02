@@ -237,7 +237,7 @@ pub struct Observations<'w, 's> {
         (&'static ComputedNode, &'static UiGlobalTransform),
         With<crate::survival_hud::LevelLabel>,
     >,
-    item: Single<'w, 's, (&'static Text, Option<&'static TextShadow>), With<crate::ui::ItemName>>,
+    item: Query<'w, 's, &'static Text, With<crate::ui::ItemName>>,
     perf: Performance<'w, 's>,
 }
 type Performance<'w, 's> = Single<
@@ -264,7 +264,7 @@ pub fn observe(mut state: ResMut<Capture>, o: Observations) {
         entry["drops"] = serde_json::json!(drops);
         entry["pickables"] = serde_json::json!(o.client.pickables);
         entry["moving"] = serde_json::json!(moving);
-        entry["selected_text"] = serde_json::json!({"value":o.item.0.0,"shadow_offset":o.item.1.map(|s|s.offset.to_array())});
+        entry["selected_text"] = serde_json::json!({"entities":o.item.iter().count()});
         entry["hud"] = serde_json::json!({"physical_scale":o.scale.0*o.window.scale_factor(),"row_center":o.row.1.translation.to_array(),"row_size":o.row.0.size().to_array(),"temperature_center":o.temperature.1.translation.to_array(),"temperature_size":o.temperature.0.size().to_array(),"level_center":o.level.1.translation.to_array(),"level_size":o.level.0.size().to_array(),"performance_font":o.perf.0.font,"performance_text":o.perf.0.value,"performance_background_alpha":o.perf.1.map_or(0.,|b|b.0.alpha()),"performance_shadow":o.perf.2.is_some()});
     }
 }

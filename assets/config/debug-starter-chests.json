@@ -3,10 +3,10 @@
   "chests": [
     {"id":"tools","items":[
       ["DiamondPickaxeBlock",0,1],["DiamondAxeBlock",0,1],["DiamondShovelBlock",0,1],
-      ["DiamondMacheteBlock",0,1],["IronPickaxeBlock",0,1],["IronAxeBlock",0,1],
-      ["IronShovelBlock",0,1],["IronMacheteBlock",0,1],["IronHammerBlock",0,1],
+      ["CopperPickaxeBlock",0,1],["IronPickaxeBlock",0,1],["IronAxeBlock",0,1],
+      ["IronShovelBlock",0,1],["CopperShovelBlock",0,1],["CopperAxeBlock",0,1],
       ["EmptyBucketBlock",0,1],["WaterBucketBlock",0,1],["MagmaBucketBlock",0,1],
-      ["MatchBlock",0,40],["TorchBlock",0,40],["ChestBlock",0,40],["CraftingTableBlock",0,8]
+      ["MatchBlock",0,40],["TorchBlock",0,40],["ChestBlock",0,40],["IronHammerBlock",0,1]
     ]},
     {"id":"weapons","items":[
       ["BowBlock",0,1],["BowBlock",0,1],["CrossbowBlock",0,1],["MusketBlock",0,1],

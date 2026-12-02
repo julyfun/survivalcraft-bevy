@@ -172,6 +172,7 @@ pub(crate) fn occludes(value: u32, face: usize, current: u16) -> bool {
                     | 104
                     | 120
                     | 174
+                    | 197
                     | 204
                     | 225
                     | 256
@@ -356,7 +357,8 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                         } else {
                             [v[3], v[4]]
                         });
-                        let color = paint.unwrap_or_else(|| {
+                        let appearance = crate::electric_shapes::appearance(value, i);
+                        let color = appearance.map(|a| a.0).or(paint).unwrap_or_else(|| {
                             shape.colors.get(i).map_or([1.; 4], |c| {
                                 Color::srgba_u8(c[0], c[1], c[2], c[3])
                                     .to_linear()
@@ -365,7 +367,7 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                         });
                         colors.push(lit_color(
                             color,
-                            if shape.emissive.get(i) == Some(&true) {
+                            if appearance.map_or(shape.emissive.get(i) == Some(&true), |a| a.1) {
                                 1.
                             } else {
                                 light
@@ -403,6 +405,35 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                     }
                 }
                 let pumpkin = matches!(id, 131 | 244);
+                if id == 197 {
+                    let face = (data & 3) as usize;
+                    let cell = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
+                    let tint = world.tint_at(cell, 197, true);
+                    let color = lit_color(
+                        tint,
+                        light_intensity(world.display_light_at(cell))
+                            * [0.84, 0.62, 0.84, 0.62, 1., 0.5][OPPOSITE[face]],
+                    );
+                    let base = pos.len() as u32;
+                    for (i, corner) in CORNERS[face].iter().enumerate() {
+                        // Original ivy shares the support plane. A sub-mm visual
+                        // offset replaces the source's separate alpha-test pass.
+                        let p = Vec3::new(x as f32, y as f32, z as f32)
+                            + IVec3::from_array(*corner).as_vec3()
+                            - NORMALS[face].as_vec3() / 1024.;
+                        pos.push(p.to_array());
+                        normals.push((-NORMALS[face]).as_vec3().to_array());
+                        uv.push(crate::fluids::atlas_uv(
+                            world.tiles[197] as u32,
+                            if matches!(i, 0 | 3) { 0.01 } else { 0.99 },
+                            if i < 2 { 0.99 } else { 0.01 },
+                            false,
+                        ));
+                        colors.push(color);
+                    }
+                    indices.extend([0, 1, 2, 2, 1, 0, 2, 3, 0, 0, 3, 2].map(|i| base + i));
+                    continue;
+                }
                 let plant = pumpkin || matches!(id, 19 | 20 | 24 | 25 | 28 | 99 | 174 | 204);
                 let water_plant = matches!(id, 232 | 233);
                 for part in 0..if water_plant {
@@ -474,7 +505,7 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                             }
                         }
                         19 => 85,
-                        174 => 87,
+                        174 => rye_tile(value),
                         204 => 30,
                         232 if plant => 104,
                         233 if plant => 105,
@@ -501,6 +532,8 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                     };
                     let tint_id = if fluid_surface.is_some() && crate::fluids::is_water(id) {
                         18
+                    } else if id == 174 && data & 8 != 0 {
+                        19
                     } else {
                         id
                     };
@@ -623,6 +656,14 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
         .with_inserted_indices(Indices::U32(indices)),
         lamps,
     )
+}
+pub(crate) fn rye_tile(value: u32) -> u32 {
+    let d = value >> 14;
+    if d & 8 != 0 {
+        if d & 7 > 2 { 87 } else { 86 }
+    } else {
+        88 + (d & 7)
+    }
 }
 fn fire_mesh(world: &Terrain, k: IVec2) -> Option<Mesh> {
     let points = world.chunks[&k].positions_of(104);

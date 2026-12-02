@@ -285,15 +285,6 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
         .spawn((root, Hud, Visibility::Hidden))
         .with_children(|p| {
             p.spawn((Crosshair, label("+", 22.)));
-            p.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    bottom: Val::Px(114.),
-                    ..default()
-                },
-                ItemName,
-                label("", 17.),
-            ));
             p.spawn(Node {
                 position_type: PositionType::Absolute,
                 bottom: Val::Px(0.),
@@ -372,7 +363,6 @@ pub fn refresh(
     mut menus: MenuVisibility,
     mut hud: Query<&mut Visibility, (With<Hud>, Without<Menu>)>,
     mut info: Query<&mut Text, (With<MenuText>, Without<ItemName>)>,
-    mut selected: Query<&mut Text, (With<ItemName>, Without<MenuText>)>,
     mut leave: Query<&mut Node, (With<LeaveButton>, Without<MoreOptions>)>,
     mut options: Query<&mut Node, (With<MoreOptions>, Without<LeaveButton>)>,
     pause: Option<Res<PauseState>>,
@@ -456,27 +446,6 @@ pub fn refresh(
         };
         if t.0 != s {
             t.0 = s;
-        }
-    }
-    for mut t in &mut selected {
-        let held = game.held().map_or_else(
-            || locale.text("ui-empty-hand"),
-            |v| locale.item_name(v, cat.name(v)),
-        );
-        let label = if game.survival {
-            if game.held().is_some() {
-                let mut args = FluentArgs::new();
-                args.set("item", held);
-                args.set("count", game.inventory.slot(game.selected).count);
-                locale.format("ui-held-count", Some(&args))
-            } else {
-                held
-            }
-        } else {
-            held
-        };
-        if t.0 != label {
-            t.0 = label;
         }
     }
 }

@@ -223,7 +223,12 @@ pub fn update(
         };
         if let Some(mut material) = materials.get_mut(&drop.material) {
             let position = sample_position(item, game.elapsed);
-            drop.light = crate::item_lighting::sample(&world, position, drop.light);
+            drop.light = crate::item_lighting::fresh(
+                &world,
+                position,
+                drop.light,
+                item.stuck.is_none() && game.elapsed - item.creation_time < 0.5,
+            );
             let p = Vec3::from_array(item.position).floor().as_ivec3();
             let color = world.tint_at(p, (item.value & 1023) as u16, true);
             *shape = Mesh3d(lit_mesh(
@@ -269,6 +274,12 @@ pub fn update(
     {
         let p = Vec3::from_array(item.position).floor().as_ivec3();
         let tint = world.tint_at(p, (item.value & 1023) as u16, true);
+        let light = crate::item_lighting::fresh(
+            &world,
+            sample_position(item, game.elapsed),
+            0,
+            item.stuck.is_none() && game.elapsed - item.creation_time < 0.5,
+        );
         let texture = crate::draw_models::model(item.value).map_or_else(
             || {
                 if item.value & 1023 == 248 {
@@ -295,7 +306,7 @@ pub fn update(
                 id: item.id,
                 value: item.value,
                 material: material.clone(),
-                light: 0,
+                light,
             },
             Mesh3d(lit_mesh(
                 item.value,
@@ -303,7 +314,7 @@ pub fn update(
                 &mut cache,
                 &mut meshes,
                 tint,
-                0,
+                light,
             )),
             MeshMaterial3d(material),
             transform(item, game.elapsed, camera.translation),

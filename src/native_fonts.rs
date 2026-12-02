@@ -11,10 +11,7 @@ type ShadowLabels<'w, 's> = Query<
     's,
     Entity,
     (
-        Or<(
-            With<crate::ui::ItemName>,
-            With<crate::survival_hud::LevelLabel>,
-        )>,
+        With<crate::survival_hud::LevelLabel>,
         Without<TextShadow>,
         Without<NoShadow>,
     ),

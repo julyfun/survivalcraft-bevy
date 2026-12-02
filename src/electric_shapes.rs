@@ -3,6 +3,49 @@ use crate::shapes::{BlockShape, Variant};
 use serde::Deserialize;
 use std::sync::OnceLock;
 #[derive(Deserialize)]
+struct LampMaterial {
+    side_count: usize,
+    colors: Vec<[u8; 4]>,
+    emissive: Vec<bool>,
+}
+/// Mesh vertex colors are independent of mounting geometry. Source generation
+/// paints only the frame, while the luminous bulb retains its intensity tint.
+pub fn appearance(value: u32, index: usize) -> Option<([f32; 4], bool)> {
+    if value & 1023 != 139 {
+        return None;
+    }
+    static MATERIALS: OnceLock<Vec<LampMaterial>> = OnceLock::new();
+    let materials = MATERIALS
+        .get_or_init(|| serde_json::from_str(include_str!("data/lamp-materials24.json")).unwrap());
+    let d = value >> 14;
+    let face = d & 7;
+    if face >= 6 {
+        return None;
+    }
+    let intensity = (d >> 3) & 15;
+    let m = &materials[face as usize + if intensity > 0 { 6 } else { 0 }];
+    let base = *m.colors.get(index)?;
+    let tint = if index < m.side_count {
+        if d & 128 != 0 {
+            crate::shapes::palette(((d >> 8) & 15) as usize)
+        } else {
+            [118, 56, 32]
+        }
+    } else if intensity > 0 {
+        [
+            (195 + intensity * 4) as u8,
+            (180 + intensity * 5) as u8,
+            (165 + intensity * 6) as u8,
+        ]
+    } else {
+        [255; 3]
+    };
+    let rgb =
+        std::array::from_fn::<_, 3, _>(|i| (u32::from(base[i]) * u32::from(tint[i]) / 255) as u8);
+    let c = bevy::color::Color::srgba_u8(rgb[0], rgb[1], rgb[2], base[3]).to_linear();
+    Some(([c.red, c.green, c.blue, c.alpha], m.emissive[index]))
+}
+#[derive(Deserialize)]
 struct Registry {
     blocks: Vec<BlockShape>,
     fence_support_ids: Vec<u16>,
