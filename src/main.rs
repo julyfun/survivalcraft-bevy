@@ -294,6 +294,7 @@ mod save;
 mod screen_overlays;
 mod screen_overlays_ui;
 mod server;
+mod server_connection;
 mod shape_parity;
 mod shapes;
 mod sickness;
@@ -627,6 +628,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut stats_inventory_dpi = 1.;
     let mut capture_feeding = false;
     let mut capture_world_menu = false;
+    let mut capture_server_entry = false;
     let mut capture_entry_menu = false;
     let mut capture_world_properties = false;
     let mut feeding_dpi = 1f32;
@@ -1949,6 +1951,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 play = true;
             }
             "--capture-world-menu" => capture_world_menu = true,
+            "--capture-server-entry" => {
+                capture_world_menu = true;
+                capture_server_entry = true;
+            }
             "--capture-entry-world-menu" => {
                 capture_world_menu = true;
                 capture_entry_menu = true;
@@ -3063,14 +3069,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("--server-ticks requires --server".into());
     }
     let (connection, welcome) = if let Some(address) = connect_address {
-        let identity = format!("{address}-{player_name}")
-            .bytes()
-            .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
-        let credential = save_directory
-            .as_deref()
-            .unwrap_or_else(|| dirs.data_local_dir())
-            .join(format!("client-{identity:08x}.json"));
-        client::Client::remote(address, player_name, &credential)?
+        let credential = server_connection::credentials(
+            save_directory
+                .as_deref()
+                .unwrap_or_else(|| dirs.data_local_dir()),
+            address,
+            &player_name,
+        );
+        client::Client::remote(address, player_name.clone(), &credential)?
     } else if play
         || movement_course
         || source.is_some()
@@ -3113,6 +3119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|| dirs.data_local_dir().to_path_buf()),
         host_address,
     );
+    browser.configure_server(connect_address, &player_name);
     if connection.connected {
         browser.begin_entry(&mut game);
     }
@@ -3176,6 +3183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_world_menu,
             capture_world_properties,
             capture_entry_menu,
+            capture_server_entry,
         ))
         .insert_resource(vital_stats_capture::Capture::new(capture_stats))
         .insert_resource(stats_inventory_capture::Capture::new(

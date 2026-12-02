@@ -14,6 +14,8 @@ Apple Silicon 客户端使用 Metal，与 Windows 共用游戏逻辑、权威 Co
 
 连接 Windows 独立服务器时，使用服务器可达的地址及端口：
 
+也可正常启动后在 **Play → 加入服务器** 中填写地址和角色名，直接进入服务器当前运行的世界；取消连接返回本地列表。一个服务器实例对应一个存档，由服主选择该存档。
+
 ```sh
 ./tools/play.sh --connect SERVER_IP:40100 --name MacPlayer --play
 ```

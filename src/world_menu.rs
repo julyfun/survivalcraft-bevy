@@ -26,6 +26,7 @@ use std::{
 mod options;
 
 pub enum Request {
+    Connect(SocketAddr, String),
     Refresh,
     Create,
     Load(PathBuf),
@@ -52,18 +53,29 @@ struct Destination {
     clothing: bool,
 }
 struct Worker {
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     receiver: Mutex<Receiver<JobResult>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            if let Some(cancel) = &self.cancel {
+                cancel.store(true, std::sync::atomic::Ordering::Release);
+                if thread.is_finished() {
+                    let _ = thread.join();
+                }
+            } else {
+                let _ = thread.join();
+            }
         }
     }
 }
 #[derive(Resource)]
 pub struct Browser {
+    connect_open: bool,
+    server_address: String,
+    server_player: String,
     pub request: Option<Request>,
     pub library: Library,
     pub entries: Vec<Entry>,
@@ -88,6 +100,14 @@ pub struct Browser {
 impl Browser {
     pub fn new(root: PathBuf, bind: Option<SocketAddr>) -> Self {
         Self {
+            connect_open: false,
+            server_address: "127.0.0.1:40100".into(),
+            server_player: if cfg!(target_os = "macos") {
+                "MacPlayer"
+            } else {
+                "WinPlayer"
+            }
+            .into(),
             request: None,
             library: Library { root },
             entries: Vec::new(),
@@ -120,6 +140,33 @@ impl Browser {
             selected.and_then(|path| self.entries.iter().position(|entry| entry.path == path));
         self.dirty = true;
     }
+    pub fn configure_server(&mut self, address: Option<SocketAddr>, name: &str) {
+        if let Some(address) = address {
+            self.server_address = address.to_string();
+        }
+        if name != "Player" {
+            self.server_player = name.into();
+        }
+    }
+    pub fn field_value(&self, field: Field) -> String {
+        match field {
+            Field::Address => self.server_address.clone(),
+            Field::PlayerName => self.server_player.clone(),
+            Field::Name => String::from_utf16_lossy(&self.form.name.0),
+            Field::Seed => String::from_utf16_lossy(&self.form.seed.0),
+        }
+    }
+    fn cancel_connection(&mut self) {
+        if self.worker.as_ref().is_some_and(|w| w.cancel.is_some()) {
+            self.worker = None;
+        }
+        if matches!(self.request, Some(Request::Connect(..))) {
+            self.request = None;
+        }
+        self.connect_open = false;
+        self.error.clear();
+        self.dirty = true;
+    }
     pub fn busy(&self) -> bool {
         self.worker.is_some() || self.entering.is_some()
     }
@@ -150,6 +197,9 @@ impl Browser {
 pub struct Root;
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    Server,
+    Connect,
+    CancelConnect,
     Back,
     New,
     Select(usize),
@@ -169,6 +219,8 @@ pub enum Action {
 }
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
+    Address,
+    PlayerName,
     Name,
     Seed,
 }
@@ -215,6 +267,7 @@ pub fn lifecycle(world: &mut World) {
                 browser.dirty = true;
             }
             Ok(Job::World(connection)) => {
+                world.resource_mut::<Browser>().connect_open = false;
                 let (client, welcome) = *connection;
                 crate::world_session::enter(world, client, welcome);
                 world.resource_scope(|world, mut browser: Mut<Browser>| {
@@ -262,7 +315,9 @@ pub fn lifecycle(world: &mut World) {
                 world.resource_mut::<Session>().page = Page::Worlds;
                 let mut browser = world.resource_mut::<Browser>();
                 browser.error = error;
-                browser.request = Some(Request::Refresh);
+                if !browser.connect_open {
+                    browser.request = Some(Request::Refresh);
+                }
                 browser.dirty = true;
             }
         }
@@ -300,6 +355,37 @@ pub fn lifecycle(world: &mut World) {
     let request = world.resource_mut::<Browser>().request.take();
     let Some(request) = request else { return };
     if world.resource::<Browser>().busy() {
+        return;
+    }
+    if let Request::Connect(address, name) = request {
+        let credential = crate::server_connection::credentials(
+            &world.resource::<Browser>().library.root,
+            address,
+            &name,
+        );
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new()
+            .name("Join server".into())
+            .spawn(move || {
+                let result =
+                    Client::remote_cancellable(address, name, &credential, Some(&worker_cancel))
+                        .map(|c| Job::World(Box::new(c)));
+                let _ = tx.send(result);
+            });
+        let mut browser = world.resource_mut::<Browser>();
+        match thread {
+            Ok(thread) => {
+                browser.worker = Some(Worker {
+                    cancel: Some(cancel),
+                    receiver: Mutex::new(rx),
+                    thread: Some(thread),
+                })
+            }
+            Err(e) => browser.error = e.to_string(),
+        }
+        browser.dirty = true;
         return;
     }
     let scanning = matches!(request, Request::Refresh);
@@ -380,6 +466,7 @@ pub fn lifecycle(world: &mut World) {
             let mut browser = world.resource_mut::<Browser>();
             browser.dirty = true;
             browser.worker = Some(Worker {
+                cancel: None,
                 receiver: Mutex::new(rx),
                 thread: Some(thread),
             })
@@ -454,11 +541,13 @@ fn field(p: &mut ChildSpawnerCommands, key: &'static str, field: Field, value: &
         .with_children(|p| {
             p.spawn((
                 TextInput,
-                bevy::input_focus::tab_navigation::TabIndex(if field == Field::Name {
-                    0
-                } else {
-                    1
-                }),
+                bevy::input_focus::tab_navigation::TabIndex(
+                    if matches!(field, Field::Name | Field::Address) {
+                        0
+                    } else {
+                        1
+                    },
+                ),
                 field,
                 EditableText::new(value),
                 TextCursorStyle::default(),
@@ -718,9 +807,10 @@ pub fn draw(
                         ..default()
                     })
                     .with_children(|p| {
-                        button(p, "ui-world-play", 310., Action::Play, true);
-                        button(p, "ui-world-new", 310., Action::New, false);
+                        button(p, "ui-world-play", 240., Action::Play, true);
+                        button(p, "ui-world-new", 240., Action::New, false);
                         button(p, "ui-world-properties", 70., Action::Properties, false);
+                        button(p, "ui-server-join", 220., Action::Server, false);
                         if browser
                             .selected
                             .and_then(|i| browser.entries.get(i))
@@ -896,6 +986,9 @@ pub fn draw(
                     });
                 });
             }
+            if browser.connect_open {
+                connection_form(p, &browser, &locale);
+            }
             if browser.discard_open || browser.delete_confirmation.is_some() {
                 p.spawn((
                     Node {
@@ -957,6 +1050,83 @@ pub fn draw(
             }
         });
 }
+fn connection_form(p: &mut ChildSpawnerCommands, browser: &Browser, locale: &I18n) {
+    p.spawn((
+        GlobalZIndex(110),
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.),
+            height: Val::Percent(100.),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0., 0., 0., 0.7)),
+    ))
+    .with_children(|p| {
+        p.spawn((
+            Node {
+                width: Val::Px(800.),
+                padding: UiRect::all(Val::Px(25.)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(20.),
+                ..default()
+            },
+            BackgroundColor(Color::srgb_u8(24, 25, 24)),
+        ))
+        .with_children(|p| {
+            p.spawn(localized("ui-server-join", 30.));
+            p.spawn(localized("ui-server-description", 20.));
+            field(
+                p,
+                "ui-server-address",
+                Field::Address,
+                &browser.server_address,
+            );
+            field(
+                p,
+                "ui-server-player",
+                Field::PlayerName,
+                &browser.server_player,
+            );
+            let status = if browser.busy() {
+                locale.text("ui-server-connecting")
+            } else {
+                connection_error(&browser.error, locale)
+            };
+            p.spawn((
+                text(&status, 20.),
+                TextColor(if browser.busy() {
+                    Color::WHITE
+                } else {
+                    Color::srgb(1., 0.3, 0.3)
+                }),
+            ));
+            p.spawn(Node {
+                column_gap: Val::Px(20.),
+                justify_content: JustifyContent::Center,
+                ..default()
+            })
+            .with_children(|p| {
+                button(p, "ui-server-connect", 240., Action::Connect, true);
+                button(p, "ui-server-cancel", 240., Action::CancelConnect, false);
+            });
+        });
+    });
+}
+fn connection_error(error: &str, locale: &I18n) -> String {
+    let key = match error {
+        "" => return String::new(),
+        "Protocol version mismatch" => "ui-server-incompatible",
+        "Invalid resume credential" => "ui-server-credential-error",
+        "Player is already connected" => "ui-server-already-connected",
+        "Server is full" => "ui-server-full",
+        "Server handshake timed out" => "ui-server-timeout",
+        e if e.starts_with("ui-server-") => e,
+        _ => return format!("{}: {error}", locale.text("ui-server-failed")),
+    };
+    locale.text(key)
+}
 fn mode_key(mode: u8) -> &'static str {
     [
         "ui-mode-creative",
@@ -976,6 +1146,29 @@ fn activate(
     let Ok(action) = actions.get(event.entity) else {
         return;
     };
+    if browser.connect_open {
+        match action {
+            Action::Back | Action::CancelConnect => browser.cancel_connection(),
+            Action::Connect if !browser.busy() => {
+                match crate::server_connection::address(&browser.server_address) {
+                    Err(key) => browser.error = key.into(),
+                    Ok(_) if !crate::server_connection::valid_name(&browser.server_player) => {
+                        browser.error = "ui-server-invalid-player".into()
+                    }
+                    Ok(address) => {
+                        browser.error.clear();
+                        browser.request = Some(Request::Connect(
+                            address,
+                            browser.server_player.trim().into(),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+        browser.dirty = true;
+        return;
+    }
     if browser.busy() {
         if *action == Action::Back && !browser.cancel_entry() && game.page == Page::Worlds {
             back(&mut browser, &mut game);
@@ -993,6 +1186,10 @@ fn activate(
         return;
     }
     match *action {
+        Action::Server if game.page == Page::Worlds => {
+            browser.connect_open = true;
+            browser.error.clear();
+        }
         Action::Back => back(&mut browser, &mut game),
         Action::New if browser.entries.len() < crate::world_library::MAX_WORLDS => {
             browser.selected = None;
@@ -1097,7 +1294,9 @@ fn changed(browser: &Browser) -> bool {
         .is_some_and(|draft| browser.form.rules().is_ok_and(|rules| rules != draft.rules))
 }
 fn back(browser: &mut Browser, game: &mut Session) {
-    if browser.delete_confirmation.take().is_some() {
+    if browser.connect_open {
+        browser.cancel_connection();
+    } else if browser.delete_confirmation.take().is_some() {
         // Cancel only the confirmation; preserve edits on the properties page.
     } else if browser.mode_open {
         browser.mode_open = false;
@@ -1126,6 +1325,22 @@ fn edited(
         return;
     };
     let value = editable.value().to_string();
+    if matches!(field, Field::Address | Field::PlayerName) {
+        let value: String = value
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(if *field == Field::Address { 64 } else { 32 })
+            .collect();
+        if *field == Field::Address {
+            browser.server_address = value.clone();
+        } else {
+            browser.server_player = value.clone();
+        }
+        if editable.value() != value.as_str() {
+            editable.editor_mut().set_text(&value);
+        }
+        return;
+    }
     let units: Vec<_> = value.encode_utf16().collect();
     let target = if *field == Field::Name {
         &mut browser.form.name
@@ -1173,6 +1388,8 @@ pub fn refresh(
     }
     for (entity, action, mut color, disabled) in &mut buttons {
         let enabled = match action {
+            Action::Server => !browser.busy(),
+            Action::Connect => !browser.busy(),
             Action::Play | Action::Properties => {
                 !browser.busy()
                     && browser
@@ -1198,7 +1415,7 @@ pub fn refresh(
         }
         color.0 = if !enabled {
             Color::srgb_u8(26, 27, 26)
-        } else if matches!(action, Action::Play | Action::Apply) {
+        } else if matches!(action, Action::Play | Action::Apply | Action::Connect) {
             Color::srgb_u8(50, 150, 35)
         } else {
             Color::srgb_u8(42, 43, 42)
@@ -1246,6 +1463,7 @@ pub fn refresh(
     }
     // Drop focus before hidden/despawned text fields can keep consuming input.
     if !matches!(game.page, Page::NewWorld | Page::Properties)
+        && !browser.connect_open
         && focus.get().is_some_and(|entity| inputs.get(entity).is_ok())
     {
         commands.queue(|world: &mut World| world.resource_mut::<InputFocus>().clear());
@@ -1262,6 +1480,54 @@ mod loading_tests {
             .observe(activate)
             .id();
         app.world_mut().trigger(Activate { entity });
+    }
+    #[test]
+    fn frontend_join_server_validates_then_cancel_preserves_the_local_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut browser = Browser::new(dir.path().join("untouched"), None);
+        browser.selected = Some(0);
+        browser.entries.push(Entry {
+            path: "local-world".into(),
+            name: "Local".into(),
+            mode: crate::world_rules::Mode::Survival,
+            saved: std::time::UNIX_EPOCH,
+            bytes: 100,
+            players: 1,
+            error: None,
+        });
+        let mut game = Session::from_welcome(&Welcome::menu());
+        game.page = Page::Worlds;
+        let mut app = App::new();
+        app.insert_resource(browser).insert_resource(game);
+        action(&mut app, Action::Server);
+        assert!(app.world().resource::<Browser>().connect_open);
+        app.world_mut().resource_mut::<Browser>().server_address = "invalid".into();
+        action(&mut app, Action::Connect);
+        assert_eq!(
+            app.world().resource::<Browser>().error,
+            "ui-server-invalid-address"
+        );
+        assert!(app.world().resource::<Browser>().request.is_none());
+        {
+            let mut b = app.world_mut().resource_mut::<Browser>();
+            b.server_address = "127.0.0.1:40100".into();
+            b.server_player = "  UI Player  ".into();
+        }
+        action(&mut app, Action::Connect);
+        assert!(
+            matches!(app.world().resource::<Browser>().request, Some(Request::Connect(_, ref name)) if name == "UI Player")
+        );
+        action(&mut app, Action::CancelConnect);
+        let b = app.world().resource::<Browser>();
+        assert!(!b.connect_open);
+        assert!(b.request.is_none());
+        assert_eq!(b.selected, Some(0));
+        assert_eq!(b.entries[0].name, "Local");
+        assert!(!b.library.root.exists());
+        assert_eq!(app.world().resource::<Session>().page, Page::Worlds);
+        action(&mut app, Action::Server);
+        action(&mut app, Action::Back);
+        assert!(!app.world().resource::<Browser>().connect_open);
     }
     #[test]
     fn frontend_player_options_match_actual_original_visibility_clicks_and_labels() {

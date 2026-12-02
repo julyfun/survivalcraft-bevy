@@ -18,6 +18,7 @@ use bevy::{
 };
 #[derive(Clone, Copy, Debug)]
 enum Step {
+    ConnectionFailed,
     Shot(&'static str),
     Menu(bool),
     Resume,
@@ -144,6 +145,29 @@ fn steps() -> Vec<Step> {
         Step::Menu(false),
         Step::Page(Page::Worlds),
         Step::Shot("survivor-saved"),
+        Step::Done,
+    ]
+}
+fn server_steps() -> Vec<Step> {
+    vec![
+        Step::Shot("home"),
+        Step::Menu(false),
+        Step::Page(Page::Worlds),
+        Step::Click(Action::Server),
+        Step::Shot("join"),
+        Step::Edit(Field::Address, "not-an-address"),
+        Step::Click(Action::Connect),
+        Step::Shot("invalid-address"),
+        Step::Edit(Field::Address, "127.0.0.1:1"),
+        Step::Edit(Field::PlayerName, "UI Player"),
+        Step::Click(Action::Connect),
+        Step::ConnectionFailed,
+        Step::Shot("connection-failed"),
+        Step::Click(Action::CancelConnect),
+        Step::Shot("local-return"),
+        Step::Click(Action::Server),
+        Step::Escape,
+        Step::Shot("escape-return"),
         Step::Done,
     ]
 }
@@ -276,6 +300,7 @@ fn properties_steps() -> Vec<Step> {
 }
 #[derive(Resource, Default)]
 pub struct Capture {
+    server_entry: bool,
     enabled: bool,
     properties: bool,
     readiness: bool,
@@ -293,8 +318,9 @@ pub struct Capture {
     loading_image: Option<String>,
 }
 impl Capture {
-    pub fn new(enabled: bool, properties: bool, readiness: bool) -> Self {
+    pub fn new(enabled: bool, properties: bool, readiness: bool, server_entry: bool) -> Self {
         Self {
+            server_entry,
             enabled,
             properties,
             readiness,
@@ -367,7 +393,9 @@ pub fn drive(
     assert!(
         time.elapsed_secs() < 150.,
         "World menu native timeout at {:?}, phase {}, error {}",
-        (if state.properties {
+        (if state.server_entry {
+            server_steps()
+        } else if state.properties {
             properties_steps()
         } else {
             steps()
@@ -380,7 +408,9 @@ pub fn drive(
         return;
     }
     assert_eq!(window.2.grab_mode, CursorGrabMode::None);
-    let step = (if state.properties {
+    let step = (if state.server_entry {
+        server_steps()
+    } else if state.properties {
         properties_steps()
     } else {
         steps()
@@ -658,7 +688,9 @@ pub fn drive(
                 .as_nanos();
             let filename = format!(
                 "{}-{}-{name}-{stamp}.png",
-                if state.properties {
+                if state.server_entry {
+                    "server-entry"
+                } else if state.properties {
                     "world-properties"
                 } else {
                     "world-menu"
@@ -742,13 +774,8 @@ pub fn drive(
                     );
                 }
                 if state.phase >= 34 {
-                    let actual = if field == Field::Name {
-                        &browser.form.name
-                    } else {
-                        &browser.form.seed
-                    };
                     assert_eq!(
-                        String::from_utf16_lossy(&actual.0),
+                        browser.field_value(field),
                         value,
                         "Normal TextInput did not update form"
                     );
@@ -813,12 +840,17 @@ pub fn drive(
             }
             done = state.phase >= 20;
         }
+        Step::ConnectionFailed => {
+            done = !browser.busy() && !browser.error.is_empty();
+        }
         Step::Done => {
             let report = serde_json::json!({"locale":locale.code(),"images":state.images,"loading_image":state.loading_image,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties,"render_samples":state.render_samples,"editable_font_labels":state.editable_font_labels});
             std::fs::write(
                 format!(
                     "validation/{}-native-{}.json",
-                    if state.readiness {
+                    if state.server_entry {
+                        "server-entry"
+                    } else if state.readiness {
                         "entry-world-menu"
                     } else if state.properties {
                         "world-properties"
