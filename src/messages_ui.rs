@@ -137,11 +137,13 @@ pub fn update(
     }
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub frames: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     #[derive(Deserialize)]
     struct Reference {

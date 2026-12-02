@@ -1,14 +1,17 @@
 //! Unmodified original pickable output, compared frame by frame.
+use crate::pickables::Pickables;
+#[cfg(test)]
 use crate::{
-    catalog::Catalog,
-    craft::Inventory,
-    fluids::Fluids,
-    pickables::{self, Collector, Pickable, Pickables},
-    terrain::{Chunk, Terrain, key},
+    catalog::Catalog, craft::Inventory, fluids::Fluids, pickables, pickables::Collector,
+    pickables::Pickable, terrain::Chunk, terrain::Terrain, terrain::key,
 };
-use bevy::math::{IVec2, IVec3, Vec3};
+use bevy::math::IVec3;
+#[cfg(test)]
+use bevy::math::{IVec2, Vec3};
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     format: String,
     version: String,
@@ -18,6 +21,7 @@ struct Reference {
     cases: Vec<Case>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct RandomSample {
     seed: i32,
     index: u32,
@@ -26,6 +30,7 @@ struct RandomSample {
     state: u64,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     ticks: u32,
@@ -42,6 +47,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Player {
     position: [f32; 3],
     velocity: [f32; 3],
@@ -50,6 +56,7 @@ struct Player {
     partial: bool,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     tick: u32,
     time: f64,
@@ -60,15 +67,18 @@ struct Frame {
     particles: u32,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct ExpectedInventory {
     slots: Vec<[u32; 2]>,
     level: f32,
 }
+#[cfg(test)]
 struct Actor {
     inventory: Inventory,
     level: f32,
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub frames: usize,
@@ -77,11 +87,14 @@ pub struct Report {
     pub max_velocity_error: f32,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 impl Report {
+    #[cfg(test)]
     pub fn matches(&self) -> bool {
         self.differences.is_empty()
     }
 }
+#[cfg(test)]
 fn difference(a: &Pickable, b: &Pickable) -> (f32, f32, Option<String>) {
     let position = Vec3::from_array(a.position).distance(Vec3::from_array(b.position));
     let velocity = Vec3::from_array(a.velocity).distance(Vec3::from_array(b.velocity));
@@ -107,6 +120,7 @@ fn difference(a: &Pickable, b: &Pickable) -> (f32, f32, Option<String>) {
         },
     )
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     let data: Reference = serde_json::from_slice(include_bytes!(
         "../tests/fixtures/pickables24/reference.json"

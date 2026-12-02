@@ -1,13 +1,20 @@
+#[cfg(test)]
 use crate::on_fire::{self, Body, State, World};
-use bevy::math::{IVec3, Vec3};
+use bevy::math::IVec3;
+#[cfg(test)]
+use bevy::math::Vec3;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::collections::BTreeMap;
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Ref {
     cases: Vec<Case>,
     contacts: Vec<Contact>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Contact {
     value: u32,
     min: [f32; 3],
@@ -15,6 +22,7 @@ struct Contact {
     touches: bool,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     dt: f32,
@@ -29,6 +37,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Action {
     tick: usize,
     kind: String,
@@ -38,6 +47,7 @@ struct Action {
     owner: Option<u64>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     tick: usize,
     time: f64,
@@ -56,6 +66,7 @@ struct Frame {
     saved_duration: Option<f32>,
 }
 #[derive(Clone, Deserialize, Serialize, PartialEq, Debug)]
+#[cfg(test)]
 struct Sound {
     name: String,
     pitch: f32,
@@ -63,11 +74,13 @@ struct Sound {
     time: f64,
 }
 #[derive(Default)]
+#[cfg(test)]
 struct Grid {
     values: BTreeMap<[i32; 3], u32>,
     time: f64,
     sounds: Vec<Sound>,
 }
+#[cfg(test)]
 impl World for Grid {
     fn value(&self, p: IVec3) -> u32 {
         self.values.get(&p.to_array()).copied().unwrap_or(0)
@@ -93,12 +106,14 @@ impl World for Grid {
     }
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub frames: usize,
     pub contacts: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     use std::io::Read;
     let mut raw = String::new();
@@ -232,6 +247,7 @@ mod tests {
     }
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct MatchReport {
     pub cases: usize,
     pub calls: usize,
@@ -268,6 +284,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     }
     core.save()
 }
+#[cfg(test)]
 pub fn verify_matches() -> Result<MatchReport, String> {
     #[derive(Deserialize)]
     struct Reference {

@@ -235,6 +235,7 @@ pub fn calculate(world: &impl World, point: IVec3, meter: f32, insulation: f32) 
     }
 }
 /// Original default MidSummer day starts and time offset (other world settings remain pending).
+#[cfg(test)]
 pub fn summer_sky(elapsed: f64) -> f32 {
     let day_start = 0.3f32;
     let duration = 0.2f32 + (0.4f32 - 0.2f32) * (0.5f32 + 0.5f32);

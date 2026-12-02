@@ -1,13 +1,17 @@
 //! Frame-by-frame execution against the installed original's F24/1 traces.
+#[cfg(test)]
 use crate::{
     body_parity::reference_profiles,
     fluids::Fluids,
     locomotion::{Body, Control},
     terrain::{Chunk, Terrain},
 };
+#[cfg(test)]
 use bevy::math::{IVec2, IVec3};
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     format: String,
     version: String,
@@ -18,6 +22,7 @@ struct Reference {
     cases: Vec<Case>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Query {
     cell: [i32; 3],
     time: f64,
@@ -26,6 +31,7 @@ struct Query {
     flow: Option<[f32; 2]>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Vertex {
     values: [u32; 9],
     corners: [f32; 4],
@@ -35,6 +41,7 @@ struct Vertex {
     top_indices: [u32; 6],
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Level {
     id: u16,
     level: u32,
@@ -42,6 +49,7 @@ struct Level {
     friction: f32,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     template: String,
@@ -64,6 +72,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     tick: usize,
     time: f64,
@@ -76,6 +85,7 @@ struct Frame {
     crouch: f32,
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub name: String,
     frames: usize,
@@ -87,7 +97,9 @@ pub struct Report {
     state_mismatches: usize,
     first_difference: Option<String>,
 }
+#[cfg(test)]
 impl Report {
+    #[cfg(test)]
     pub fn matches(&self) -> bool {
         self.max_position_error <= 0.00002
             && self.max_velocity_error <= 0.00002
@@ -97,6 +109,7 @@ impl Report {
             && self.state_mismatches == 0
     }
 }
+#[cfg(test)]
 pub fn verify() -> Result<Vec<Report>, String> {
     let reference: Reference =
         serde_json::from_slice(include_bytes!("../tests/fixtures/fluids24/reference.json"))

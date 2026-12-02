@@ -36,9 +36,12 @@ WASD 移动，鼠标转向，空格跳跃，Shift 潜行；左键挖掘／攻击
 
 ```sh
 cargo dev
+cargo test-dev
 cargo test-dev -- --include-ignored
 cargo clippy --locked --features dev --target-dir target/dev --all-targets -- -D warnings
 ```
+
+权威模拟、联机和存档验收统一通过测试运行；旧的 `--verify-multiplayer` 等权威验收命令已移出游戏入口。带 `--include-ignored` 的测试需要已导入原版素材。
 
 游戏素材不包含在 Git 中，需要从自己的原版安装导入：
 

@@ -131,6 +131,7 @@ pub struct State {
     pub queued: Vec<Request>,
 }
 pub struct Batch {
+    #[cfg(test)]
     pub kernel: Kernel,
     pub post: Postprocess,
     pub processed: Vec<Request>,
@@ -185,6 +186,7 @@ impl State {
         self.random = kernel.random.clone();
         self.queued = std::mem::take(&mut kernel.queued);
         Some(Batch {
+            #[cfg(test)]
             kernel,
             post,
             processed,
@@ -301,6 +303,7 @@ impl Kernel {
         }
     }
     /// Original static-field postprocess. Bodies and existing world items are a separate pass.
+    #[cfg(test)]
     pub fn post_static(
         &mut self,
         world: &mut impl World,

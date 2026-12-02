@@ -65,6 +65,7 @@ struct Clock {
     before: f64,
     after: f64,
 }
+#[cfg(test)]
 pub fn initial_walk_distance() -> Result<f32, String> {
     let r = load()?;
     let t = r

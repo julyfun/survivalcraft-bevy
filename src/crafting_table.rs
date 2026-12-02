@@ -56,6 +56,7 @@ impl Table {
             message: None,
         }
     }
+    #[cfg(test)]
     pub fn random_state(&self) -> u64 {
         self.random.state()
     }

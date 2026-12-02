@@ -42,6 +42,7 @@ impl Core {
             self.simulation_error = Some(error);
         }
     }
+    #[cfg(test)]
     pub(crate) fn update_vitals(&mut self) {
         if let Err(error) = self.run_player_update(crate::simulation::physiology::Pass::Vitals) {
             self.simulation_error = Some(error);

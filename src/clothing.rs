@@ -87,6 +87,7 @@ pub fn garment(value: u32) -> Option<&'static Garment> {
         .get(index as usize)
         .filter(|g| g.index == index)
 }
+#[cfg(test)]
 pub fn nutrition(value: u32) -> f32 {
     crate::food::properties(value).map_or(0., |p| p.nutrition)
 }
@@ -181,6 +182,7 @@ impl State {
                 .is_none_or(|last| g.layer > garment(*last).unwrap().layer)
         })
     }
+    #[cfg(test)]
     pub fn process_capacity(&self, value: u32) -> u32 {
         u32::from(nutrition(value) > 0. || self.can_wear(value))
     }

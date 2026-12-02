@@ -1,32 +1,41 @@
 //! Interaction expectations produced by original Block.Raycast / GetPlacementValue.
+#[cfg(test)]
 use crate::{
     shapes,
     terrain::{Chunk, Terrain},
 };
-use bevy::math::{IVec2, IVec3, Vec3};
+use bevy::math::IVec3;
+#[cfg(test)]
+use bevy::math::{IVec2, Vec3};
+#[cfg(test)]
 use serde::Deserialize;
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     blocks: Vec<Block>,
     placements: Vec<Placement>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Block {
     id: u16,
     variants: Vec<Variant>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Variant {
     data: u32,
     rays: Vec<Ray>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Ray {
     start: [f32; 3],
     direction: [f32; 3],
     distance: Option<f32>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Placement {
     item: u32,
     target: u32,
@@ -36,6 +45,7 @@ struct Placement {
     value: u32,
     merge: bool,
 }
+#[cfg(test)]
 pub fn verify() -> Result<serde_json::Value, String> {
     let reader = flate2::read::GzDecoder::new(
         &include_bytes!("../tests/fixtures/shapes24/interactions.json.gz")[..],

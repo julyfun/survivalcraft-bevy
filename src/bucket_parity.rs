@@ -1,15 +1,17 @@
 //! Original bucket and miner ray output, including inventory and destruction callbacks.
+use crate::craft::Inventory;
+#[cfg(test)]
 use crate::{
-    bucket,
-    catalog::Catalog,
-    craft::Inventory,
-    raycast::{self, Mode},
-    spread::{Spread, WashDrop},
-    terrain::{Chunk, RayHit, Terrain},
+    bucket, catalog::Catalog, raycast, raycast::Mode, spread::Spread, spread::WashDrop,
+    terrain::Chunk, terrain::RayHit, terrain::Terrain,
 };
-use bevy::math::{IVec2, IVec3, Vec3};
+use bevy::math::IVec3;
+#[cfg(test)]
+use bevy::math::{IVec2, Vec3};
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     format: String,
     version: String,
@@ -20,12 +22,14 @@ struct Reference {
     bucket_meshes: Vec<crate::item_models::Model>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Attached {
     id: u32,
     data: u32,
     boxes: Vec<[f32; 6]>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Metadata {
     id: usize,
     digging_transparent: bool,
@@ -35,6 +39,7 @@ struct Metadata {
     cross: bool,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Ray {
     name: String,
     eye: [f32; 3],
@@ -45,6 +50,7 @@ struct Ray {
     result: Expected,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Expected {
     kind: String,
     #[serde(default)]
@@ -57,11 +63,13 @@ struct Expected {
     point: [f32; 3],
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Other {
     position: [f32; 3],
     size: [f32; 3],
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     eye: [f32; 3],
@@ -78,6 +86,7 @@ struct Case {
     drops: Vec<WashDrop>,
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub rays: usize,
     pub bucket_cases: usize,
@@ -86,11 +95,14 @@ pub struct Report {
     pub max_ray_error: f32,
     first_differences: Vec<String>,
 }
+#[cfg(test)]
 impl Report {
+    #[cfg(test)]
     pub fn matches(&self) -> bool {
         self.first_differences.is_empty()
     }
 }
+#[cfg(test)]
 fn world(boxes: &[[i32; 7]], catalog: &Catalog) -> Terrain {
     let mut world = Terrain::new(42, true);
     for cx in -2..=2 {
@@ -113,6 +125,7 @@ fn world(boxes: &[[i32; 7]], catalog: &Catalog) -> Terrain {
     }
     world
 }
+#[cfg(test)]
 fn check_ray(result: Option<&RayHit>, body: bool, expected: &Expected) -> Result<f32, String> {
     let kind = if body {
         "body"
@@ -140,6 +153,7 @@ fn check_ray(result: Option<&RayHit>, body: bool, expected: &Expected) -> Result
     }
     Ok(error)
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     let r: Reference =
         serde_json::from_slice(include_bytes!("../tests/fixtures/buckets24/reference.json"))

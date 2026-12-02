@@ -1,3 +1,4 @@
+#[cfg(test)]
 mod acceptance;
 mod air_fog;
 mod air_fog_ui;
@@ -69,6 +70,7 @@ mod crafting_parity;
 mod crafting_table;
 mod crafting_ui;
 mod creative;
+#[cfg(test)]
 mod creative_parity;
 mod creative_ui;
 mod creature_behavior;
@@ -112,6 +114,7 @@ mod electric_server;
 mod electric_shapes;
 mod electricity;
 mod escape_server;
+#[cfg(test)]
 mod explosion_parity;
 mod explosion_particles;
 mod explosions;
@@ -163,6 +166,7 @@ mod hit_values;
 mod hit_values_parity;
 mod hotbar;
 mod hotbar_capture;
+#[cfg(test)]
 mod hotbar_parity;
 mod hotbar_server;
 mod hud_feedback_capture;
@@ -227,6 +231,7 @@ mod metabolism_parity;
 mod metabolism_ui;
 mod metabolism_view;
 mod meters;
+#[cfg(test)]
 mod meters_parity;
 mod meters_server;
 mod milking;
@@ -236,6 +241,7 @@ mod milking_server;
 mod miner;
 mod miner_ui;
 mod modes_capture;
+#[cfg(test)]
 mod modes_parity;
 mod movement_parity;
 mod movement_prediction;
@@ -360,6 +366,7 @@ mod vital_stats_parity;
 mod vital_stats_server;
 mod vital_stats_ui;
 mod vitals;
+#[cfg(test)]
 mod vitals_parity;
 mod vitals_server;
 mod vitals_ui;
@@ -392,11 +399,13 @@ mod world_browser_parity;
 mod world_delete;
 mod world_drop;
 mod world_drop_capture;
+#[cfg(test)]
 mod world_drop_parity;
 mod world_drop_server;
 #[cfg(test)]
 mod world_edit_tests;
 mod world_fire_effects;
+#[cfg(test)]
 mod world_fire_parity;
 mod world_fog;
 mod world_fog_ui;
@@ -966,62 +975,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--capture-i18n-ui" => capture_i18n = true,
             "--locale" => locale = Some(args.next().ok_or("Missing locale code")?),
             "--ui-scale" => ui_scale = args.next().ok_or("Missing UI scale")?.parse()?,
-            "--verify-world-drop" => {
-                let source = world_drop_parity::verify()?;
-                if source["differences"] != serde_json::json!([]) {
-                    return Err("Source world drop mismatch".into());
-                }
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"source":source,"authority":acceptance::world_drops()?})
-                    )?
-                );
-                return Ok(());
-            }
-            "--verify-feeding" => {
-                println!("{}", serde_json::to_string_pretty(&acceptance::feeding()?)?);
-                return Ok(());
-            }
-            "--verify-hotbar" => {
-                let r = hotbar_parity::verify()?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"source":r,"authority":acceptance::hotbars()?})
-                    )?
-                );
-                if r["differences"] != serde_json::json!([]) {
-                    return Err("Source hotbar mismatch".into());
-                }
-                return Ok(());
-            }
-            "--verify-chest" => {
-                let r = chest_parity::verify()?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"source":r,"authority":acceptance::chests()?})
-                    )?
-                );
-                if r["differences"] != serde_json::json!([]) {
-                    return Err("Source chest mismatch".into());
-                }
-                return Ok(());
-            }
-            "--verify-modes" => {
-                let source = modes_parity::verify()?;
-                if source["differences"] != serde_json::json!([]) {
-                    return Err("Original modes mismatch".into());
-                }
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"source":source,"authority":acceptance::modes()?})
-                    )?
-                );
-                return Ok(());
-            }
             "--verify-i18n" => {
                 let r = i18n::verify()?;
                 println!("{}", serde_json::to_string_pretty(&r)?);
@@ -1210,40 +1163,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
-            "--verify-lightning" => {
-                let source = lightning::verify()?;
-                let drawing = lightning_draw::verify()?;
-                let authority = acceptance::lightning()?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"source":source,"drawing":drawing,"authority":authority})
-                    )?
-                );
-                if source["difference_count"] != 0
-                    || drawing["differences"] != serde_json::json!([])
-                {
-                    return Err("Lightning source mismatch".into());
-                }
-                return Ok(());
-            }
-            "--verify-weather" => {
-                let report = weather::verify()?;
-                let particles = precipitation::verify()?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"weather":report,"particles":particles,"authority":acceptance::weather()?})
-                    )?
-                );
-                if report["differences"] != serde_json::json!([]) {
-                    return Err("Weather differences".into());
-                }
-                if particles["differences"] != serde_json::json!([]) {
-                    return Err("Precipitation differences".into());
-                }
-                return Ok(());
-            }
             "--weather-course" | "--capture-weather" => {
                 weather_course = true;
                 movement_course = true;
@@ -1251,19 +1170,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     capture_weather = true;
                     play = true;
                 }
-            }
-            "--verify-calendar" => {
-                let report = calendar::verify()?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference":report,"authority":acceptance::calendar()?})
-                    )?
-                );
-                if report["differences"] != serde_json::json!([]) {
-                    return Err("Calendar differences".into());
-                }
-                return Ok(());
             }
             "--calendar-course" | "--capture-calendar" => {
                 calendar_course = true;
@@ -1434,169 +1340,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--server-ticks" => {
                 server_ticks = Some(args.next().ok_or("Missing tick count")?.parse::<u64>()?)
             }
-            "--verify-movement" => {
-                let mut reports = movement_parity::verify()?;
-                reports.extend(movement_parity::verify_shapes()?);
-                let stance_reports = stance_parity::verify()?;
-                let body_reports = body_parity::verify()?;
-                let fluid_reports = fluid_parity::verify()?;
-                let spread_reports = spread_parity::verify()?;
-                let passed = reports.iter().all(|r| r.matches())
-                    && stance_reports.iter().all(|r| r.matches())
-                    && body_reports.iter().all(|r| r.matches())
-                    && fluid_reports.iter().all(|r| r.matches())
-                    && spread_reports.iter().all(|r| r.matches());
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference_cases":reports,"stance_cases":stance_reports,"body_cases":body_reports,"fluid_cases":fluid_reports,"spread_cases":spread_reports,"shapes":shape_parity::verify()?,"authority":acceptance::movement()?,"authority_shapes":acceptance::shapes()?,"authority_stance":acceptance::stance()?,"authority_bodies":acceptance::body_dynamics()?,"authority_fluids":acceptance::fluids()?,"authority_spreading":acceptance::spreading()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Movement parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-stance" => {
-                let reports = stance_parity::verify()?;
-                let passed = reports.iter().all(|r| r.matches());
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference_cases":reports,"authority":acceptance::stance()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Stance parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-bodies" => {
-                let reports = body_parity::verify()?;
-                let passed = reports.iter().all(|r| r.matches());
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference_cases":reports,"authority":acceptance::body_dynamics()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Dynamic body parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-fluids" => {
-                let reports = fluid_parity::verify()?;
-                let passed = reports.iter().all(|r| r.matches());
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference_cases":reports,"authority":acceptance::fluids()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Fluid body parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-creative" => {
-                let report = creative_parity::verify()?;
-                let passed = report.matches();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference":report,"authority":acceptance::creative()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Creative inventory parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-crafting" => {
-                let report = crafting_parity::verify()?;
-                let passed = report.matches();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference":report,"authority":acceptance::crafting()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Crafting parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-furnace" => {
-                let report = furnace_parity::verify()?;
-                let passed = report.matches();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference":report,"authority":acceptance::furnaces()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Furnace parity differences".into());
-                }
-                return Ok(());
-            }
             "--verify-projectiles" => {
                 let report = projectile_parity::verify()?;
                 let passed = report.differences.is_empty();
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if !passed {
                     return Err("Projectile parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-explosions" => {
-                let report = explosion_parity::verify()?;
-                let dynamics = explosion_parity::verify_dynamics()?;
-                let batches = explosion_parity::verify_batches()?;
-                let particles = explosion_particles::verify()?;
-                let drop_authority = acceptance::drop_overrides()?;
-                let authority = acceptance::explosions()?;
-                let passed = report.matches()
-                    && dynamics.differences.is_empty()
-                    && batches.differences.is_empty()
-                    && particles.differences.is_empty();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"static": report, "dynamics": dynamics, "batches": batches,"particles":particles, "drop_authority": drop_authority,"authority":authority})
-                    )?
-                );
-                if !passed {
-                    return Err("Explosion parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-inventory" => {
-                let report = inventory_parity::verify()?;
-                let passed = report.matches();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference":report,"authority":acceptance::inventory()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Inventory parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-pickables" => {
-                let report = pickable_parity::verify()?;
-                let passed = report.matches();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference":report,"authority":acceptance::pickables()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Pickable parity differences".into());
                 }
                 return Ok(());
             }
@@ -1614,87 +1363,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
             }
             "--light-body" => light_body = true,
-            "--verify-on-fire" => {
-                let component = on_fire_parity::verify()?;
-                let particles = on_fire_particles::verify()?;
-                let matches = on_fire_parity::verify_matches()?;
-                let passed = component.differences.is_empty()
-                    && particles.differences.is_empty()
-                    && matches.differences.is_empty();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"component":component,"particles":particles,"matches":matches,"authority":acceptance::body_fire()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Body fire parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-campfire" => {
-                let behavior = campfire_parity::verify()?;
-                let particles = campfire_particles::verify()?;
-                let passed = behavior.differences.is_empty() && particles.differences.is_empty();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"behavior":behavior,"particles":particles,"authority":acceptance::campfires()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Campfire parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-world-fire-effects" => {
-                let world = world_fire_parity::verify()?;
-                let debris = burnt_debris::verify()?;
-                let passed = world.differences.is_empty() && debris.differences.is_empty();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"world":world,"debris":debris,"authority":acceptance::world_fire_effects()?})
-                    )?
-                );
-                if !passed {
-                    return Err("World fire effects differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-thermal" => {
-                let r = thermal_parity::verify()?;
-                let meters = meters_parity::verify()?;
-                let geometry = thermal_parity::verify_geometry()?;
-                let ok = r.differences.is_empty()
-                    && meters.differences.is_empty()
-                    && geometry.differences.is_empty();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"thermal":r,"meters":meters,"geometry":geometry,"authority":acceptance::thermal()?})
-                    )?
-                );
-                if !ok {
-                    return Err("Thermal differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-vitals" => {
-                let report = vitals_parity::verify()?;
-                let messages = messages_ui::verify()?;
-                let authority = acceptance::vitals()?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference":report,"authority":authority,"messages":messages})
-                    )?
-                );
-                if !report.differences.is_empty() || !messages.differences.is_empty() {
-                    return Err("Body temperature / wetness differences".into());
-                }
-                return Ok(());
-            }
             "--vitals-course" => {
                 vitals_course = true;
                 movement_course = true;
@@ -1703,25 +1371,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--capture-vitals" => {
                 capture_vitals = true;
                 vitals_in_water = true;
-            }
-            "--verify-clothing" => {
-                let report = clothing_parity::verify()?;
-                let dynamics = clothing_parity::verify_dynamics()?;
-                let transfers = clothing_parity::verify_transfers()?;
-                let authority = acceptance::clothing()?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"inventory":report,"dynamics":dynamics,"transfers":transfers,"authority":authority})
-                    )?
-                );
-                if !report.differences.is_empty()
-                    || !dynamics.differences.is_empty()
-                    || !transfers.differences.is_empty()
-                {
-                    return Err("Clothing differences".into());
-                }
-                return Ok(());
             }
             "--clothing-course" => {
                 clothing_course = true;
@@ -1746,24 +1395,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--light-fire" => {
                 light_fire = true;
                 play = true;
-            }
-            "--verify-fire" => {
-                let report = fire_parity::verify()?;
-                let geometry = fire_geometry::verify()?;
-                let atlas = fire_atlas::verify()?;
-                let passed = report.differences.is_empty()
-                    && geometry.differences.is_empty()
-                    && atlas.differences.is_empty();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference":report,"geometry":geometry,"atlas":atlas,"authority":acceptance::fires()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Fire parity differences".into());
-                }
-                return Ok(());
             }
             "--open-furnace" => {
                 open_furnace = true;
@@ -2124,41 +1755,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pickable_course = true;
                 movement_course = true;
             }
-            "--verify-buckets" => {
-                let report = bucket_parity::verify()?;
-                let passed = report.matches();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference":report,"authority":acceptance::buckets()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Bucket/ray parity differences".into());
-                }
-                return Ok(());
-            }
             "--bucket-course" => {
                 bucket_course = true;
                 movement_course = true;
-            }
-            "--verify-spread" => {
-                let reports = spread_parity::verify()?;
-                let passed = reports.iter().all(|r| r.matches());
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(
-                        &serde_json::json!({"reference_cases":reports,"authority":acceptance::spreading()?})
-                    )?
-                );
-                if !passed {
-                    return Err("Liquid propagation parity differences".into());
-                }
-                return Ok(());
-            }
-            "--verify-multiplayer" => {
-                acceptance::run()?;
-                return Ok(());
             }
             "--movement-course" => movement_course = true,
             "--shape-course" => {
@@ -2284,7 +1883,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --verify-world-drop  Source view throws, perspective and authoritative inventory drops\n  --world-drop-course KIND  Isolated bag|creative|personal|clothing|table|furnace|chest course\n  --capture-world-drop-ui KIND [--capture-world-drop-dpi 1..3]  Hidden normal UI drag-to-world replay"
                 );
                 println!(
-                    "  --ui-scale SCALE  Original virtual UI scale, 0.5..1 (default 0.7)\n  --verify-hotbar  Original toolbar layout and authority checks\n  --hotbar-course  Isolated legacy toolbar migration course\n  --capture-hotbar-ui [--creative] [--capture-hotbar-dpi 1..3]  Hidden private toolbar GPU acceptance"
+                    "  --ui-scale SCALE  Original virtual UI scale, 0.5..1 (default 0.7)\n  --hotbar-course  Isolated legacy toolbar migration course\n  --capture-hotbar-ui [--creative] [--capture-hotbar-dpi 1..3]  Hidden private toolbar GPU acceptance"
                 );
                 println!(
                     "  --verify-modes  Original settings/miner modes and authoritative death/restart checks\n  --capture-modes-ui  Hidden private fall/death UI capture [--mode Cruel|Adventure] [--locale CODE]"
@@ -2305,7 +1904,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --verify-overlays  Original frost geometry and blackout byte colors\n  --capture-overlays  Isolated render/resize pixel audit, then exit\n  --capture-cold-overlay  Isolated authoritative cold-body scene, then exit"
                 );
                 println!(
-                    "survivalcraft-bevy [--play] [--creative] [--no-natural-spawns (private diagnostic only)] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY] [--locale CODE]\n  --verify-i18n  Validate Fluent catalogs, variables and fallback\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --verify-lightning  Original strike/line/color and authority checks\n  --lightning-course  Isolated natural storm initial world\n  --capture-lightning | --capture-lightning-world  Separate render/production captures\n  --verify-multiplayer  Headless authority/transport acceptance\n  --verify-movement  Original movement/shapes/interaction and authority acceptance\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --verify-creative  Original catalog/inventory and authority acceptance\n  --verify-crafting  Original recipes and persistent container acceptance\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --verify-explosions  Original explosion replay and authoritative blast acceptance\n  --verify-vitals  Original body temperature/wetness, messages and authority acceptance\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --verify-clothing  Original clothing inventory, armor and wear\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --verify-thermal  Original temperature, thermometer lifecycle and authority acceptance\n  --thermal-course  Isolated cool/warm wall gauges\n  --verify-world-fire-effects  Original furnace flames, fire sound and burnt debris\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --verify-campfire  Original campfire fuel, decay, particles and authority acceptance\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --verify-on-fire  Original body burning, particles, match and authority acceptance\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --verify-fire  Original fire scanning/geometry and authority acceptance\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --verify-furnace  Original furnace replay and shared authority acceptance\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --verify-inventory  Original slots and item damage plus authority acceptance\n  --inventory-course  Reset and open the inventory and durability course\n  --verify-pickables  Original pickable trajectories and authority acceptance\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --verify-buckets  Original bucket/ray and authority acceptance\n  --bucket-course  Reset and open the isolated bucket pools\n  --verify-spread  Original water/magma grids, queues and authority acceptance\n  --spread-course  Reset and open the water/magma waterfall course\n  --verify-fluids  Original buoyancy/flow and authority acceptance\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --verify-bodies  Original dynamic body/contact and authority acceptance\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --verify-stance  Original stance/camera/recovery and authority acceptance\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
+                    "survivalcraft-bevy [--play] [--creative] [--no-natural-spawns (private diagnostic only)] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY] [--locale CODE]\n  --verify-i18n  Validate Fluent catalogs, variables and fallback\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --lightning-course  Isolated natural storm initial world\n  --capture-lightning | --capture-lightning-world  Separate render/production captures\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --thermal-course  Isolated cool/warm wall gauges\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --inventory-course  Reset and open the inventory and durability course\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --bucket-course  Reset and open the isolated bucket pools\n  --spread-course  Reset and open the water/magma waterfall course\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
                 );
                 return Ok(());
             }

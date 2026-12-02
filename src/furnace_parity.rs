@@ -1,13 +1,18 @@
 //! Differential replay of the original packaged furnace methods, including every tick.
+#[cfg(test)]
 use crate::{
     catalog::{Catalog, Recipe},
     furnace::{Fuel, Furnace},
     inventory::Slot,
 };
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
+#[cfg(test)]
 use std::io::Read;
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Data {
     cases: Vec<Case>,
     #[serde(default)]
@@ -15,11 +20,13 @@ struct Data {
     capacities: Vec<Capacity>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Capacity {
     value: u32,
     slots: Vec<u32>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     size: u8,
@@ -27,6 +34,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     op: Vec<Value>,
     result: Value,
@@ -34,6 +42,7 @@ struct Frame {
     state: State,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct State {
     slots: Vec<[u32; 2]>,
     raw: Vec<[u32; 2]>,
@@ -46,11 +55,13 @@ struct State {
     explosions: Vec<Explosion>,
 }
 #[derive(Debug, Deserialize, PartialEq)]
+#[cfg(test)]
 struct Explosion {
     pressure: f32,
     incendiary: bool,
 }
 #[derive(Debug, Deserialize, PartialEq)]
+#[cfg(test)]
 struct Summary {
     result: u32,
     count: u32,
@@ -59,6 +70,7 @@ struct Summary {
     heat: f32,
     level: f32,
 }
+#[cfg(test)]
 impl From<&Recipe> for Summary {
     fn from(r: &Recipe) -> Self {
         let (remains, remains_count) = r.remains.unwrap_or_default();
@@ -73,6 +85,7 @@ impl From<&Recipe> for Summary {
     }
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Probe {
     grid: [u32; 9],
     heat: f32,
@@ -80,6 +93,7 @@ struct Probe {
     expected: Option<Summary>,
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub operations: usize,
@@ -87,11 +101,14 @@ pub struct Report {
     pub capacity_items: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 impl Report {
+    #[cfg(test)]
     pub fn matches(&self) -> bool {
         self.differences.is_empty()
     }
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     let mut bytes = Vec::new();
     flate2::read::GzDecoder::new(

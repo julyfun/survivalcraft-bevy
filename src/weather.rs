@@ -88,6 +88,7 @@ impl State {
         self.precipitation_end = None;
         self.precipitation_ramp = 1.;
     }
+    #[cfg(test)]
     pub fn manual_precipitation_end(&mut self, time: f64) {
         self.precipitation_ramp = 1.;
         self.precipitation_end = Some(time + 1.);
@@ -97,6 +98,7 @@ impl State {
         self.fog_end = None;
         self.fog_ramp = 3.;
     }
+    #[cfg(test)]
     pub fn manual_fog_end(&mut self, time: f64) {
         self.fog_ramp = 3.;
         self.fog_end = Some(time + 3.);
@@ -234,6 +236,7 @@ pub fn column(world: &crate::terrain::Terrain, x: i32, z: i32) -> Shaft {
         world.weather.precipitation,
     )
 }
+#[cfg(test)]
 pub fn verify() -> Result<serde_json::Value, String> {
     #[derive(Deserialize, Serialize, PartialEq, Debug)]
     struct Snapshot {

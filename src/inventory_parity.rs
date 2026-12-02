@@ -1,14 +1,20 @@
 //! Execute the original assembly's recorded operation stream against Rust's real inventory.
-use crate::{inventory::Inventory, item_damage};
+use crate::inventory::Inventory;
+#[cfg(test)]
+use crate::item_damage;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Data {
     cases: Vec<Case>,
     damage: Vec<Damage>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     visible: u8,
@@ -16,6 +22,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     op: Vec<Value>,
     result: Value,
@@ -23,6 +30,7 @@ struct Frame {
     slots: Vec<[u32; 2]>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Damage {
     value: i32,
     damage: u32,
@@ -31,17 +39,21 @@ struct Damage {
     next: i32,
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub operations: usize,
     pub damage_samples: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 impl Report {
+    #[cfg(test)]
     pub fn matches(&self) -> bool {
         self.differences.is_empty()
     }
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     let data: Data =
         serde_json::from_str(include_str!("../tests/fixtures/inventory24/reference.json"))

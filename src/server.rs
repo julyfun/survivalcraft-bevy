@@ -183,6 +183,7 @@ impl Runtime {
             rx: Mutex::new(c_rx),
         }
     }
+    #[cfg(test)]
     pub fn new(
         core: Core,
         bind: Option<SocketAddr>,

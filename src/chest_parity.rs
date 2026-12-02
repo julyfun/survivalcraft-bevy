@@ -1,6 +1,9 @@
 //! Replay the unchanged packaged ComponentChest, its inherited methods and original widget.
+#[cfg(test)]
 use crate::{chest::Chest, crafting_table::Stores, inventory::Inventory};
+#[cfg(test)]
 use serde_json::{Value, json};
+#[cfg(test)]
 pub fn verify() -> Result<Value, String> {
     let source: Value =
         serde_json::from_str(include_str!("../tests/fixtures/chest24/reference.json"))

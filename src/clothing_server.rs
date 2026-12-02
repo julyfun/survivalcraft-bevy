@@ -120,6 +120,7 @@ impl Core {
             }
         }
     }
+    #[cfg(test)]
     pub(crate) fn update_clothing(&mut self) {
         if self.simulation_error.is_some() {
             return;

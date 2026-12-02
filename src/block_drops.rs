@@ -88,6 +88,7 @@ impl Drops {
             leaf: BTreeMap::new(),
         }
     }
+    #[cfg(test)]
     pub fn state(&self, index: u16) -> (u64, u64) {
         (
             self.base.get(&index).map_or_else(
@@ -100,6 +101,7 @@ impl Drops {
             ),
         )
     }
+    #[cfg(test)]
     pub fn get(&mut self, value: u32, next: u32, tool: u32) -> Outcome {
         self.evaluate(value, next, tool, Parameters::from(properties(value)))
     }

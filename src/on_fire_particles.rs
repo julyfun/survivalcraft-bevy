@@ -91,11 +91,13 @@ impl Pool {
     }
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub frames: usize,
     pub particle_states: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     use std::io::Read;
     #[derive(Deserialize)]

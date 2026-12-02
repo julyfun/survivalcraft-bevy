@@ -1,16 +1,23 @@
+#[cfg(test)]
 use crate::{
     campfire::{State, World},
     explosions::Request,
 };
-use bevy::math::{IVec3, Vec3};
+use bevy::math::IVec3;
+#[cfg(test)]
+use bevy::math::Vec3;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::collections::BTreeMap;
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     cases: Vec<Case>,
     fuels: Vec<Fuel>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     ticks: usize,
@@ -22,6 +29,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Action {
     tick: usize,
     kind: String,
@@ -30,6 +38,7 @@ struct Action {
     point: Option<[i32; 3]>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     tick: usize,
     time: f64,
@@ -43,6 +52,7 @@ struct Frame {
     explosions: Vec<Request>,
 }
 #[derive(Deserialize, Debug, PartialEq)]
+#[cfg(test)]
 struct System {
     point: [i32; 3],
     position: [f32; 3],
@@ -50,6 +60,7 @@ struct System {
     distance: f32,
 }
 #[derive(Deserialize, Debug, PartialEq)]
+#[cfg(test)]
 struct Sound {
     name: String,
     volume: f32,
@@ -57,6 +68,7 @@ struct Sound {
     time: f64,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Fuel {
     value: u32,
     result: bool,
@@ -65,6 +77,7 @@ struct Fuel {
     explosions: Vec<Request>,
 }
 #[derive(Default)]
+#[cfg(test)]
 struct Grid {
     cells: BTreeMap<[i32; 3], u32>,
     rain: f32,
@@ -73,6 +86,7 @@ struct Grid {
     sounds: Vec<Sound>,
     explosions: Vec<Request>,
 }
+#[cfg(test)]
 impl World for Grid {
     fn value(&self, p: IVec3) -> u32 {
         self.cells.get(&p.to_array()).copied().unwrap_or(0)
@@ -130,6 +144,7 @@ impl World for Grid {
     }
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub snapshots: usize,
@@ -137,6 +152,7 @@ pub struct Report {
     pub impacts: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     let r: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
         include_bytes!("../tests/fixtures/campfire24/reference.json.gz").as_slice(),

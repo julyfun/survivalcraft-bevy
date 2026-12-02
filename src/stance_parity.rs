@@ -1,11 +1,16 @@
 //! Original 2.4.40.8 stance, static recovery, ledge and camera traces.
+#[cfg(test)]
 use crate::{
     locomotion::{Body, Control},
     terrain::{Chunk, Terrain},
 };
-use bevy::math::{IVec2, IVec3};
+#[cfg(test)]
+use bevy::math::IVec2;
+use bevy::math::IVec3;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     format: String,
     version: String,
@@ -15,6 +20,7 @@ struct Reference {
     cases: Vec<Case>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Rule {
     id: usize,
     collidable: bool,
@@ -22,6 +28,7 @@ struct Rule {
     no_smooth_rise: bool,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     ticks: usize,
@@ -36,6 +43,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     tick: usize,
     position: [f32; 3],
@@ -47,6 +55,7 @@ struct Frame {
     eye: [f32; 3],
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub name: String,
     frames: usize,
@@ -61,7 +70,9 @@ pub struct Report {
     pub final_crouch: f32,
     pub final_crushed_time: f32,
 }
+#[cfg(test)]
 impl Report {
+    #[cfg(test)]
     pub fn matches(&self) -> bool {
         [
             self.max_position_error,
@@ -76,6 +87,7 @@ impl Report {
             && self.standing_mismatches == 0
     }
 }
+#[cfg(test)]
 pub fn verify() -> Result<Vec<Report>, String> {
     let r: Reference =
         serde_json::from_slice(include_bytes!("../tests/fixtures/stance24/reference.json"))

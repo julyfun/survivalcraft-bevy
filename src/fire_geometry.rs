@@ -64,11 +64,13 @@ pub fn geometry(p: IVec3, value: u32, base: u32, at: impl Fn(IVec3) -> u32) -> V
     result
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub vertices: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     #[derive(Deserialize)]
     struct Reference {

@@ -210,6 +210,7 @@ impl Body {
         self.crushed += dt;
         sound
     }
+    #[cfg(test)]
     pub fn step(&mut self, world: &Terrain, input: &Control, dt: f32) -> Outcome {
         self.drive(world, input, dt);
         self.integrate(world, input, dt, &mut [], &mut Fluids::default(), 0.)

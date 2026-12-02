@@ -64,6 +64,7 @@ impl Spread {
                 d.value & 1023 != 0 && d.count > 0 && d.position.iter().all(|v| v.is_finite())
             })
     }
+    #[cfg(test)]
     pub fn pending(&self, k: usize) -> &[[i32; 3]] {
         &self.pending[k]
     }

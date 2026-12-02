@@ -1,21 +1,27 @@
+#[cfg(test)]
 use crate::{
     terrain::{Chunk, Terrain},
     thermal::{self, Column, World},
 };
+#[cfg(test)]
 use bevy::math::{IVec2, IVec3, Vec3};
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Ref {
     cases: Vec<Case>,
     altitude: Vec<i32>,
     sky_frames: Vec<SkyFrame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct SkyFrame {
     time: f64,
     value: f32,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     point: [i32; 3],
@@ -31,6 +37,7 @@ struct Case {
     queries: Vec<Query>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Query {
     meter: f32,
     insulation: f32,
@@ -39,6 +46,7 @@ struct Query {
     environment: f32,
     queue: Vec<i32>,
 }
+#[cfg(test)]
 pub(crate) struct Grid {
     pub terrain: Terrain,
     pub top: Option<i32>,
@@ -47,6 +55,7 @@ pub(crate) struct Grid {
     pub rain: f32,
     pub sky: f32,
 }
+#[cfg(test)]
 impl World for Grid {
     fn value(&self, p: IVec3) -> u32 {
         self.terrain.value(p)
@@ -87,6 +96,7 @@ impl World for Grid {
     }
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub queries: usize,
@@ -95,6 +105,7 @@ pub struct Report {
     pub sky_queries: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     let r: Ref = serde_json::from_reader(flate2::read::GzDecoder::new(
         include_bytes!("../tests/fixtures/thermal24/reference.json.gz").as_slice(),
@@ -200,12 +211,14 @@ mod tests {
     }
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct GeometryReport {
     pub cases: usize,
     pub vertices: usize,
     pub placements: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify_geometry() -> Result<GeometryReport, String> {
     use bevy::{mesh::VertexAttributeValues, prelude::*};
     #[derive(Deserialize)]

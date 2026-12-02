@@ -1,16 +1,18 @@
-use crate::{
-    catalog::{Catalog, Recipe},
-    crafting_table::{Stores, Table},
-    inventory::{Inventory, Slot},
-};
+#[cfg(test)]
+use crate::{catalog::Catalog, catalog::Recipe, crafting_table::Stores, inventory::Slot};
+use crate::{crafting_table::Table, inventory::Inventory};
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Data {
     probes: Vec<Probe>,
     cases: Vec<Case>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Probe {
     recipe: usize,
     grid: [i32; 9],
@@ -19,6 +21,7 @@ struct Probe {
     expected: Option<Summary>,
 }
 #[derive(Debug, PartialEq, Deserialize)]
+#[cfg(test)]
 struct Summary {
     result: i32,
     count: u32,
@@ -28,6 +31,7 @@ struct Summary {
     level: f32,
     message: Option<String>,
 }
+#[cfg(test)]
 impl From<Recipe> for Summary {
     fn from(r: Recipe) -> Self {
         let (remains, remains_count) = r.remains.unwrap_or_default();
@@ -43,11 +47,13 @@ impl From<Recipe> for Summary {
     }
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Initial {
     bag: Vec<[u32; 2]>,
     table: Vec<[u32; 2]>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     size: u8,
@@ -55,6 +61,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     op: Vec<Value>,
     result: Value,
@@ -65,12 +72,14 @@ struct Frame {
     random_state: u64,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Drop {
     value: u32,
     count: u32,
     velocity: [f32; 3],
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub recipes: usize,
     pub probes: usize,
@@ -79,11 +88,14 @@ pub struct Report {
     pub max_drop_velocity_error: f32,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 impl Report {
+    #[cfg(test)]
     pub fn matches(&self) -> bool {
         self.differences.is_empty()
     }
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     let data: Data =
         serde_json::from_str(include_str!("../tests/fixtures/crafting24/reference.json"))

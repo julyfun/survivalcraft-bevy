@@ -81,6 +81,7 @@ pub fn geometry(input: Input, r: &mut Random) -> Vec<Vertex> {
     }
     vertices
 }
+#[cfg(test)]
 pub fn verify() -> Result<serde_json::Value, String> {
     #[derive(Deserialize)]
     struct Case {

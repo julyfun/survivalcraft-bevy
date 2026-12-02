@@ -161,6 +161,7 @@ impl Inventory {
         let s = self.slot(i);
         (s.count > 0).then_some(s.value)
     }
+    #[cfg(test)]
     pub fn count(&self, value: u32) -> u32 {
         self.slots
             .iter()

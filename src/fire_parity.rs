@@ -1,14 +1,19 @@
 //! Retained actual original fire subsystem calls, including actual terrain notifications.
+#[cfg(test)]
 use crate::fire::{Data, State, World};
 use bevy::math::IVec3;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::collections::BTreeMap;
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     probabilities: Vec<(i32, i32, i32, f32)>,
     cases: Vec<Case>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     ticks: usize,
@@ -18,6 +23,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Action {
     tick: usize,
     kind: String,
@@ -26,6 +32,7 @@ struct Action {
     value: Option<u32>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     tick: usize,
     time: f64,
@@ -41,6 +48,7 @@ struct Frame {
     cells: Vec<[i32; 4]>,
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub ticks: usize,
@@ -49,7 +57,9 @@ pub struct Report {
     pub differences: Vec<String>,
 }
 #[derive(Default)]
+#[cfg(test)]
 struct Grid(BTreeMap<[i32; 3], u32>);
+#[cfg(test)]
 impl World for Grid {
     fn value(&self, p: IVec3) -> u32 {
         self.0.get(&p.to_array()).copied().unwrap_or(0)
@@ -71,6 +81,7 @@ impl World for Grid {
         true
     }
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     use std::io::Read;
     let mut raw = String::new();

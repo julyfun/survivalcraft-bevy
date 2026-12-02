@@ -235,6 +235,7 @@ impl State {
         }
     }
 }
+#[cfg(test)]
 pub fn verify() -> Result<serde_json::Value, String> {
     #[derive(Deserialize)]
     struct Lookup {

@@ -135,6 +135,7 @@ impl Pickables {
                     && p.stuck.is_none_or(|v| v.iter().all(|v| v.is_finite()))
             })
     }
+    #[cfg(test)]
     pub fn random_state(&self) -> u64 {
         self.random.state()
     }
@@ -196,6 +197,7 @@ impl Pickables {
         });
         id
     }
+    #[cfg(test)]
     pub fn update(
         &mut self,
         world: &mut Terrain,
@@ -206,6 +208,7 @@ impl Pickables {
     ) {
         self.update_with(world, fluids, players, time, dt, |_, _, _| {});
     }
+    #[cfg(test)]
     pub fn update_with(
         &mut self,
         world: &mut Terrain,

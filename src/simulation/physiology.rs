@@ -41,8 +41,10 @@ pub struct Request {
 }
 pub enum Pass {
     Conditions,
+    #[cfg(test)]
     Clothing,
     Sickness,
+    #[cfg(test)]
     Vitals,
     VitalNotices,
     Rest(super::rest::Request),
@@ -488,8 +490,10 @@ impl AuthorityWorld {
         let conditions = matches!(&pass, Pass::Conditions);
         match pass {
             Pass::Conditions => self.world.run_schedule(ConditionsStep),
+            #[cfg(test)]
             Pass::Clothing => self.world.run_schedule(ClothingStep),
             Pass::Sickness => self.world.run_schedule(SicknessStep),
+            #[cfg(test)]
             Pass::Vitals => self.world.run_schedule(VitalsStep),
             Pass::VitalNotices => self.world.run_schedule(VitalNoticesStep),
             Pass::Rest(request) => {

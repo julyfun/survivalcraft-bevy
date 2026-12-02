@@ -62,6 +62,7 @@ pub struct Splash {
     pub slot: u8,
 }
 impl Pool {
+    #[cfg(test)]
     pub fn new(world: &impl World, point: IVec2, seed: u32) -> Self {
         Self::with_random(world, point, Random::new(seed))
     }
@@ -309,6 +310,7 @@ impl Pool {
         vertices
     }
 }
+#[cfg(test)]
 pub fn verify() -> Result<serde_json::Value, String> {
     #[derive(Deserialize, Debug, PartialEq)]
     struct Snapshot {

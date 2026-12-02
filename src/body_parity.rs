@@ -1,14 +1,19 @@
 //! Reference execution of original two-phase multi-body contacts and velocity exchange.
+use crate::body_profile::BodyProfile;
+#[cfg(test)]
 use crate::{
-    body_profile::BodyProfile,
-    body_space::BodySpace,
-    locomotion::{Body, BodyId, Control},
-    terrain::{Chunk, Terrain},
+    body_space::BodySpace, locomotion::Body, locomotion::BodyId, locomotion::Control,
+    terrain::Chunk, terrain::Terrain,
 };
-use bevy::math::{IVec2, IVec3, Vec3};
-use serde::{Deserialize, Serialize};
+use bevy::math::IVec3;
+#[cfg(test)]
+use bevy::math::{IVec2, Vec3};
+use serde::Deserialize;
+#[cfg(test)]
+use serde::Serialize;
 use std::collections::BTreeMap;
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     format: String,
     version: String,
@@ -87,6 +92,7 @@ pub fn reference_profiles() -> &'static BTreeMap<String, BodyProfile> {
     })
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     ticks: usize,
@@ -96,6 +102,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Actor {
     template: String,
     position: [f32; 3],
@@ -107,11 +114,13 @@ struct Actor {
     standing_body: i32,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     tick: usize,
     bodies: Vec<State>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct State {
     position: [f32; 3],
     velocity: [f32; 3],
@@ -124,6 +133,7 @@ struct State {
     crushed: f32,
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub name: String,
     frames: usize,
@@ -138,7 +148,9 @@ pub struct Report {
     pub contacts: usize,
     pub final_positions: Vec<[f32; 3]>,
 }
+#[cfg(test)]
 impl Report {
+    #[cfg(test)]
     pub fn matches(&self) -> bool {
         [
             self.max_position_error,
@@ -153,6 +165,7 @@ impl Report {
             && self.contact_mismatches == 0
     }
 }
+#[cfg(test)]
 pub fn verify() -> Result<Vec<Report>, String> {
     let r: Reference =
         serde_json::from_slice(include_bytes!("../tests/fixtures/bodies24/reference.json"))

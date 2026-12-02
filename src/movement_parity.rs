@@ -1,11 +1,16 @@
 //! Runtime comparison of the original assembly's dry-land movement traces.
+#[cfg(test)]
 use crate::{
     locomotion::{Body, Control},
     terrain::Terrain,
 };
-use bevy::math::{IVec2, IVec3};
+#[cfg(test)]
+use bevy::math::IVec2;
+use bevy::math::IVec3;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     format: String,
     version: String,
@@ -15,6 +20,7 @@ struct Reference {
     blocks: Vec<Rule>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Rule {
     id: usize,
     collidable: bool,
@@ -22,6 +28,7 @@ struct Rule {
     no_smooth_rise: bool,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     offset: i32,
@@ -36,6 +43,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     tick: u32,
     position: [f32; 3],
@@ -43,6 +51,7 @@ struct Frame {
     standing: Option<u32>,
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     name: String,
     frames: usize,
@@ -52,21 +61,26 @@ pub struct Report {
     max_feet_height: f32,
     stepped_on_one_metre: bool,
 }
+#[cfg(test)]
 impl Report {
+    #[cfg(test)]
     pub fn matches(&self) -> bool {
         self.max_position_error <= 0.00002
             && self.max_velocity_error <= 0.00002
             && self.standing_mismatches == 0
     }
 }
+#[cfg(test)]
 pub fn verify() -> Result<Vec<Report>, String> {
     verify_bytes(include_bytes!(
         "../tests/fixtures/movement24/reference.json"
     ))
 }
+#[cfg(test)]
 pub fn verify_shapes() -> Result<Vec<Report>, String> {
     verify_bytes(include_bytes!("../tests/fixtures/shapes24/reference.json"))
 }
+#[cfg(test)]
 fn verify_bytes(bytes: &[u8]) -> Result<Vec<Report>, String> {
     let reference: Reference = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if reference.format != "M24/1"

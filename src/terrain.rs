@@ -416,6 +416,7 @@ impl Terrain {
         let i = Chunk::index(x, 0, z);
         &self.chunks[&k].cells[i..i + 256]
     }
+    #[cfg(test)]
     pub fn ray_hit(&self, start: Vec3, dir: Vec3) -> Option<RayHit> {
         crate::raycast::cast(self, start, dir, crate::raycast::Mode::Interaction, 6.)
     }

@@ -1,7 +1,9 @@
 //! Original fifteen-particle burnt debris constructor, collision, byte-color fade and lifetime.
 use crate::noise::Random;
 use bevy::math::Vec3;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(test)]
+use serde::Serialize;
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Particle {
     pub active: bool,
@@ -14,6 +16,7 @@ pub struct Particle {
 }
 pub struct Pool {
     pub particles: Vec<Particle>,
+    #[cfg(test)]
     pub random: Random,
 }
 impl Pool {
@@ -43,7 +46,11 @@ impl Pool {
                 slot: 8,
             });
         }
-        Self { particles, random }
+        Self {
+            particles,
+            #[cfg(test)]
+            random,
+        }
     }
     pub fn simulate(&mut self, dt: f32, mut ray: impl FnMut(Vec3, Vec3) -> Option<usize>) -> bool {
         let dt = dt.clamp(0., 0.1);
@@ -106,6 +113,7 @@ impl Budget {
     }
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub frames: usize,
@@ -113,6 +121,7 @@ pub struct Report {
     pub budget_batches: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     #[derive(Deserialize)]
     struct Ref {

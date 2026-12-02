@@ -1,23 +1,29 @@
 use crate::clothing;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     cases: Vec<Case>,
     starter: Snapshot,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     op: Vec<Value>,
     result: Value,
     state: Snapshot,
 }
 #[derive(Deserialize, Serialize, Debug, PartialEq)]
+#[cfg(test)]
 struct Snapshot {
     layers: [Vec<u32>; 4],
     insulation: f32,
@@ -26,6 +32,7 @@ struct Snapshot {
     density: f32,
     applied: f32,
 }
+#[cfg(test)]
 impl From<&clothing::State> for Snapshot {
     fn from(s: &clothing::State) -> Self {
         Self {
@@ -39,11 +46,13 @@ impl From<&clothing::State> for Snapshot {
     }
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub operations: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     let r: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
         include_bytes!("../tests/fixtures/clothing24/reference.json.gz").as_slice(),
@@ -87,23 +96,27 @@ pub fn verify() -> Result<Report, String> {
     Ok(report)
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Dynamics {
     armor: Vec<ArmorCase>,
     wear: Vec<WearCase>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct ArmorCase {
     mode: String,
     values: Vec<u32>,
     frames: Vec<ArmorFrame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct ArmorFrame {
     power: f32,
     remaining: f32,
     state: DynamicsSnapshot,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct WearCase {
     mode: String,
     wet: f32,
@@ -112,6 +125,7 @@ struct WearCase {
     frames: Vec<WearFrame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct WearFrame {
     time: f64,
     moving: bool,
@@ -119,6 +133,7 @@ struct WearFrame {
     state: DynamicsSnapshot,
 }
 #[derive(Deserialize, Debug, PartialEq)]
+#[cfg(test)]
 struct DynamicsSnapshot {
     #[serde(flatten)]
     state: Snapshot,
@@ -129,23 +144,28 @@ struct DynamicsSnapshot {
     drops: Vec<Drop>,
 }
 #[derive(Deserialize, Debug, PartialEq)]
+#[cfg(test)]
 struct Message {
     text: String,
     blinking: bool,
 }
 #[derive(Deserialize, Debug, PartialEq)]
+#[cfg(test)]
 struct Drop {
     value: u32,
     count: u32,
     position: [f32; 3],
 }
 #[derive(Default)]
+#[cfg(test)]
 struct Events {
     particles: usize,
     messages: Vec<Message>,
     drops: Vec<Drop>,
 }
+#[cfg(test)]
 impl Events {
+    #[cfg(test)]
     fn apply(&mut self, events: Vec<clothing::Effect>) {
         for e in events {
             match e {
@@ -168,6 +188,7 @@ impl Events {
             }
         }
     }
+    #[cfg(test)]
     fn snapshot(&self, s: &clothing::State) -> DynamicsSnapshot {
         DynamicsSnapshot {
             state: s.into(),
@@ -194,6 +215,7 @@ impl Events {
         }
     }
 }
+#[cfg(test)]
 fn dressed(values: Vec<u32>) -> clothing::State {
     let mut s = clothing::State::default();
     for slot in 0..4 {
@@ -209,6 +231,7 @@ fn dressed(values: Vec<u32>) -> clothing::State {
     s
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct DynamicsReport {
     pub armor_cases: usize,
     pub armor_queries: usize,
@@ -216,6 +239,7 @@ pub struct DynamicsReport {
     pub wear_frames: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify_dynamics() -> Result<DynamicsReport, String> {
     let r: Dynamics = serde_json::from_reader(flate2::read::GzDecoder::new(
         include_bytes!("../tests/fixtures/clothing24/dynamics.json.gz").as_slice(),
@@ -284,11 +308,13 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.save()
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct TransferReport {
     pub operations: usize,
     pub accepted: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify_transfers() -> Result<TransferReport, String> {
     #[derive(Deserialize)]
     struct Reference {

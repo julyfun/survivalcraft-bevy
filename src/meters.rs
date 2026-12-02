@@ -53,6 +53,7 @@ impl State {
             .iter()
             .position(|m| m.as_ref().is_some_and(|m| m.point == p.to_array()))
     }
+    #[cfg(test)]
     pub fn reading(&self, p: IVec3) -> i32 {
         self.find(p)
             .map_or(0, |i| self.slots[i].as_ref().unwrap().reading)

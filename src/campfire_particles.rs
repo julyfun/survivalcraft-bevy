@@ -1,7 +1,9 @@
 //! Original ten-particle FireParticleSystem, including hidden startup and retained slots.
 use crate::noise::Random;
 use bevy::math::Vec3;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+#[cfg(test)]
+use serde::Serialize;
 #[derive(Clone, Default, Debug, Deserialize, PartialEq)]
 pub struct Particle {
     pub active: bool,
@@ -91,12 +93,14 @@ impl Pool {
     }
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub cases: usize,
     pub frames: usize,
     pub particle_states: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     #[derive(Deserialize)]
     struct Reference {

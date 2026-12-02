@@ -1,14 +1,21 @@
 //! Actual original terrain grids and ordered notification queues at each sample.
+#[cfg(test)]
 use crate::{
     catalog::Catalog,
     spread::Spread,
     terrain::{Chunk, Terrain},
 };
-use bevy::math::{IVec2, IVec3};
+#[cfg(test)]
+use bevy::math::IVec2;
+use bevy::math::IVec3;
+#[cfg(test)]
 use flate2::read::GzDecoder;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use std::io::Read;
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     format: String,
     version: String,
@@ -17,6 +24,7 @@ struct Reference {
     cases: Vec<Case>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Case {
     name: String,
     ticks: usize,
@@ -28,6 +36,7 @@ struct Case {
     frames: Vec<Frame>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Frame {
     tick: usize,
     time: f64,
@@ -37,6 +46,7 @@ struct Frame {
     drops: Vec<crate::spread::WashDrop>,
 }
 #[derive(Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub name: String,
     pub ticks: usize,
@@ -47,11 +57,14 @@ pub struct Report {
     drop_mismatches: usize,
     first_difference: Option<String>,
 }
+#[cfg(test)]
 impl Report {
+    #[cfg(test)]
     pub fn matches(&self) -> bool {
         self.cell_mismatches == 0 && self.queue_mismatches == 0 && self.drop_mismatches == 0
     }
 }
+#[cfg(test)]
 fn decode(input: &str) -> Result<Vec<u8>, String> {
     let (mut bits, mut count) = (0u32, 0);
     let mut out = Vec::new();
@@ -78,6 +91,7 @@ fn decode(input: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| e.to_string())?;
     Ok(raw)
 }
+#[cfg(test)]
 pub fn verify() -> Result<Vec<Report>, String> {
     let r: Reference =
         serde_json::from_slice(include_bytes!("../tests/fixtures/spread24/reference.json"))

@@ -25,6 +25,7 @@ pub struct Body {
     pub magma: bool,
     pub added: bool,
 }
+#[cfg(test)]
 pub struct Health {
     pub fire_resilience: f32,
     pub level_resilience: f32,
@@ -148,6 +149,7 @@ impl State {
         self.attacker = None;
         self.duration = 0.;
     }
+    #[cfg(test)]
     pub fn update(
         &mut self,
         world: &mut impl World,
@@ -213,6 +215,7 @@ impl State {
         }
     }
     /// The fire/magma branch of original Health.Update; other health systems stay independent.
+    #[cfg(test)]
     pub fn injure(&self, health: f32, body: Body, params: Health, time: f64, dt: f32) -> f32 {
         if params.invulnerable {
             return health;

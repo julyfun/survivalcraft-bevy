@@ -76,10 +76,12 @@ impl Pool {
     }
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Reference {
     groups: Vec<Group>,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Group {
     name: String,
     sets: Vec<[f32; 4]>,
@@ -92,6 +94,7 @@ struct Group {
     empty: bool,
 }
 #[derive(Deserialize)]
+#[cfg(test)]
 struct Expected {
     index: usize,
     position: [f32; 3],
@@ -100,12 +103,14 @@ struct Expected {
     slot: u8,
 }
 #[derive(Default, Serialize)]
+#[cfg(test)]
 pub struct Report {
     pub groups: usize,
     pub sets: usize,
     pub active_states: usize,
     pub differences: Vec<String>,
 }
+#[cfg(test)]
 pub fn verify() -> Result<Report, String> {
     let data: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
         &include_bytes!("../tests/fixtures/explosion24/particles.json.gz")[..],

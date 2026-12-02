@@ -8228,6 +8228,11 @@ pub fn modes() -> Result<serde_json::Value, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "legacy aggregate requires original imported assets; individual authority tests run normally"]
+    fn legacy_authority_acceptance() {
+        super::run().unwrap();
+    }
     fn write_report(
         path: impl AsRef<std::path::Path>,
         bytes: impl AsRef<[u8]>,
