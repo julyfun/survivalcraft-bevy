@@ -1,6 +1,7 @@
 //! Shared, headless authority schedules. Rendering and transport are consumers,
 //! not dependencies of the simulation. Dense terrain remains a resource.
 pub mod entities;
+pub mod items;
 pub mod life;
 
 use crate::{
@@ -31,6 +32,7 @@ struct CreatureDriveStep;
 pub enum Phase {
     Input,
     Life,
+    Items,
     Prepare,
     Drive,
     Spatial,
@@ -136,6 +138,7 @@ impl Plugin for AuthorityPlugin {
                 (
                     Phase::Input,
                     Phase::Life,
+                    Phase::Items,
                     Phase::Prepare,
                     Phase::Drive,
                     Phase::Spatial,
@@ -173,6 +176,7 @@ impl Plugin for AuthorityPlugin {
             )
             .add_systems(AuthorityStep, consume_edges.in_set(Phase::Finish));
         life::configure(app);
+        items::configure(app);
         app.add_systems(IntegrationStep, (register_bodies, integrate_bodies).chain())
             .add_systems(PlayerDriveStep, (clear_body_events, drive_players).chain())
             .add_systems(
@@ -797,6 +801,7 @@ impl AuthorityWorld {
         let mut app = App::new();
         app.add_plugins(AuthorityPlugin)
             .insert_resource(crate::health::Profiles::load()?)
+            .insert_resource(crate::loot::Profiles::load()?)
             .insert_resource(Terrain::new(0, true))
             .insert_resource(Catalog {
                 blocks: Default::default(),
@@ -844,6 +849,8 @@ impl AuthorityWorld {
         self.world.insert_resource(frame);
         self.world.insert_resource(rules);
         self.world.insert_resource(life::Burning(batch.burning));
+        self.world
+            .insert_resource(life::LootBurning(batch.burning_loot));
         match batch.pass {
             life::Pass::Update => self.world.run_schedule(life::LifeStep),
             life::Pass::Finalize => self.world.run_schedule(life::PendingDeathsStep),

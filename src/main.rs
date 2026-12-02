@@ -216,7 +216,6 @@ mod logic_gates;
 mod logic_shapes;
 mod loose_feedback_capture;
 mod loot;
-mod loot_server;
 mod material_audio;
 mod material_audio_server;
 mod material_audio_ui;

@@ -12,6 +12,13 @@ pub struct InjuryStep;
 
 #[derive(Resource, Default)]
 pub struct Burning(pub BTreeSet<BodyId>);
+#[derive(Resource, Default)]
+pub struct LootBurning(pub BTreeSet<BodyId>);
+
+pub struct LootDrop {
+    pub value: u32,
+    pub position: [f32; 3],
+}
 
 pub struct Injury {
     pub target: BodyId,
@@ -39,6 +46,7 @@ pub struct Events {
     pub creature_deaths: Vec<BodyId>,
     pub creature_pains: Vec<u64>,
     pub remove: Vec<u64>,
+    pub loot: Vec<LootDrop>,
 }
 
 pub enum Pass {
@@ -51,6 +59,7 @@ pub struct Batch {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub creatures: Vec<crate::authority::Creature>,
     pub burning: BTreeSet<BodyId>,
+    pub burning_loot: BTreeSet<BodyId>,
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
@@ -60,6 +69,7 @@ pub struct Output {
 
 pub fn configure(app: &mut App) {
     app.init_resource::<Burning>()
+        .init_resource::<LootBurning>()
         .init_resource::<Events>()
         .init_resource::<Injuries>()
         .init_schedule(LifeStep)
@@ -67,7 +77,13 @@ pub fn configure(app: &mut App) {
         .init_schedule(InjuryStep)
         .add_systems(
             LifeStep,
-            (clear_events, update_players, update_creatures).chain(),
+            (
+                clear_events,
+                update_players,
+                update_creatures,
+                drop_creature_loot,
+            )
+                .chain(),
         )
         .add_systems(PendingDeathsStep, (clear_events, finalize_deaths).chain())
         .add_systems(InjuryStep, (clear_events, apply_injuries).chain())
@@ -79,6 +95,7 @@ pub fn configure(app: &mut App) {
                 finalize_deaths,
                 update_players,
                 update_creatures,
+                drop_creature_loot,
             )
                 .chain()
                 .in_set(Phase::Life),
@@ -90,6 +107,7 @@ fn clear_events(mut events: ResMut<Events>) {
     events.creature_deaths.clear();
     events.creature_pains.clear();
     events.remove.clear();
+    events.loot.clear();
 }
 
 fn apply_injuries(
@@ -461,4 +479,56 @@ fn update_creatures(
             events.remove.push(id);
         }
     }
+}
+
+fn drop_creature_loot(
+    frame: Res<Frame>,
+    rules: Res<Rules>,
+    profiles: Res<crate::loot::Profiles>,
+    health: Res<crate::health::Profiles>,
+    burning: Res<LootBurning>,
+    mut creatures: Query<
+        (
+            &Identity,
+            &PhysicalBody,
+            &CreatureIdentity,
+            &Life,
+            &mut CreatureBehavior,
+        ),
+        With<Simulated>,
+    >,
+    mut events: ResMut<Events>,
+) {
+    let mut drops = Vec::new();
+    for (identity, physical, creature, life, mut behavior) in &mut creatures {
+        let Some(profile) = profiles.get(&creature.model) else {
+            continue;
+        };
+        let Some(life) = &life.state else {
+            continue;
+        };
+        if life.death_time.is_none() {
+            continue;
+        }
+        let BodyId::Creature(id) = identity.id else {
+            continue;
+        };
+        let loot = behavior
+            .loot
+            .get_or_insert_with(|| crate::loot::State::new(rules.seed ^ id as u32 ^ 0x4c4f4f54));
+        let items = loot.update(
+            profile,
+            frame.age,
+            life.death_time,
+            health.get(&creature.model).corpse,
+            burning.0.contains(&identity.id),
+        );
+        let (min, max) = physical.body.bounds();
+        let position = ((min + max) / 2.).to_array();
+        for value in items {
+            drops.push((id, LootDrop { value, position }));
+        }
+    }
+    drops.sort_by_key(|(id, _)| *id);
+    events.loot.extend(drops.into_iter().map(|(_, drop)| drop));
 }

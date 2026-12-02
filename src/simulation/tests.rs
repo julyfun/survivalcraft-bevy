@@ -46,6 +46,7 @@ fn fixture() -> (App, Actor) {
     let mut app = App::new();
     app.add_plugins(AuthorityPlugin)
         .insert_resource(crate::health::Profiles::load().unwrap())
+        .insert_resource(crate::loot::Profiles::load().unwrap())
         .insert_resource(terrain)
         .insert_resource(catalog);
     (app, actor)
@@ -668,6 +669,7 @@ fn ecs_damage_before_first_body_frame_keeps_the_legacy_initialization_boundary()
                 players: BTreeMap::from([(1, actor)]),
                 creatures: Vec::new(),
                 burning: BTreeSet::new(),
+                burning_loot: BTreeSet::new(),
             },
         )
         .unwrap();
@@ -675,4 +677,253 @@ fn ecs_damage_before_first_body_frame_keeps_the_legacy_initialization_boundary()
     assert!(actor.body.is_none());
     assert_eq!(actor.view.health, 0.8);
     assert_eq!(actor.life.as_ref().unwrap().last, 1.);
+}
+
+#[test]
+fn ecs_dropped_items_collect_into_stable_player_order_and_remove_on_the_next_step() {
+    let (mut app, actor) = fixture();
+    let mut second = actor.clone();
+    second.view.id = 2;
+    let player2 = entities::spawn_player(app.world_mut(), second, true).unwrap();
+    let player1 = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    let mut pool = crate::pickables::Pickables::new(42);
+    let id = pool.add(2, 7, [0.5, 65.75, 0.5], Some([0.; 3]), None, 0.);
+    let state = pool.items.remove(0);
+    let item = app
+        .world_mut()
+        .spawn(items::DroppedItem { state, order: 0 })
+        .id();
+    app.world_mut().resource_mut::<items::Pool>().0 = pool;
+    app.world_mut().resource_mut::<Frame>().age = 1.;
+    app.world_mut().run_schedule(items::PickupStep);
+    assert_eq!(
+        app.world()
+            .get::<entities::Equipment>(player1)
+            .unwrap()
+            .inventory
+            .slot(0)
+            .count,
+        7
+    );
+    assert_eq!(
+        app.world()
+            .get::<entities::Equipment>(player2)
+            .unwrap()
+            .inventory
+            .slot(0)
+            .count,
+        0
+    );
+    assert!(
+        app.world()
+            .get::<items::DroppedItem>(item)
+            .unwrap()
+            .state
+            .removed
+    );
+    assert!(
+        app.world()
+            .resource::<items::Pool>()
+            .0
+            .events
+            .iter()
+            .all(|e| !matches!(e, crate::pickables::Event::Removed(_)))
+    );
+    app.world_mut().run_schedule(items::PickupStep);
+    assert!(app.world().get_entity(item).is_err());
+    assert!(
+        app.world()
+            .resource::<items::Pool>()
+            .0
+            .events
+            .iter()
+            .any(|e| matches!(e, crate::pickables::Event::Removed(removed) if *removed == id))
+    );
+}
+
+#[test]
+fn ecs_point_body_matches_bulk_reference_with_entry_removals_and_population_lifetimes() {
+    let (mut app, _) = fixture();
+    let mut original = crate::pickables::Pickables::new(7);
+    for i in 0..82 {
+        original.add(
+            2,
+            1,
+            [3.5, 65.75, 3.5],
+            Some([0.; 3]),
+            None,
+            if i == 0 { 0. } else { 30. },
+        );
+    }
+    original.items[0].removed = true;
+    original.items[1].removed = true;
+    let mut expected = original.clone();
+    let mut expected_world = Terrain::new(42, true);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            expected_world.ensure(IVec2::new(x, z));
+        }
+    }
+    // Use the same isolated floor as the ECS fixture, with all objects stationary
+    // in loaded air. Population crosses 80 as pre-removed entries are visited.
+    for chunk in expected_world.chunks.values_mut() {
+        *chunk = crate::terrain::Chunk::empty();
+    }
+    for chunk in app
+        .world_mut()
+        .resource_mut::<Terrain>()
+        .chunks
+        .values_mut()
+    {
+        *chunk = crate::terrain::Chunk::empty();
+    }
+    for (order, state) in original.items.drain(..).enumerate() {
+        app.world_mut().spawn(items::DroppedItem { state, order });
+    }
+    app.world_mut().resource_mut::<items::Pool>().0 = original;
+    app.world_mut().resource_mut::<Frame>().age = 100.;
+    let mut fluids = crate::fluids::Fluids::default();
+    for _ in 0..2 {
+        expected.update(
+            &mut expected_world,
+            &mut fluids,
+            &mut [],
+            100.,
+            crate::protocol::DT,
+        );
+        app.world_mut().run_schedule(items::PickupStep);
+        let mut query = app.world_mut().query::<&items::DroppedItem>();
+        let mut actual: Vec<_> = query
+            .iter(app.world())
+            .map(|item| (item.order, item.state.clone()))
+            .collect();
+        actual.sort_by_key(|(order, _)| *order);
+        assert_eq!(
+            actual.into_iter().map(|(_, item)| item).collect::<Vec<_>>(),
+            expected.items
+        );
+        assert_eq!(
+            app.world().resource::<items::Pool>().0.random_state(),
+            expected.random_state()
+        );
+    }
+}
+
+#[test]
+fn ecs_corpse_loot_is_created_before_entity_removal_and_is_not_replayed() {
+    let (mut app, _) = fixture();
+    app.world_mut().resource_mut::<Rules>().seed = 42;
+    let creature = Creature {
+        constant_spawn: false,
+        udder: None,
+        navigation: None,
+        model_state: None,
+        loot: None,
+        life: Some(crate::health::State {
+            death_time: Some(0.),
+            last: 0.,
+            ..Default::default()
+        }),
+        home: [4., 0.],
+        body: Some(Body {
+            position: [4., 65., 0.],
+            ..Default::default()
+        }),
+        view: CreatureView {
+            pose: None,
+            id: 8,
+            model: "Cow_Brown".into(),
+            position: [4., 65., 0.],
+            yaw: 0.,
+            phase: 0.,
+            speed: 0.,
+            health: 0.,
+        },
+    };
+    let entity = entities::spawn_creature(app.world_mut(), creature).unwrap();
+    app.world_mut().resource_mut::<Frame>().age = 1000.;
+    app.world_mut().run_schedule(life::LifeStep);
+    let events = app.world().resource::<life::Events>();
+    assert!(!events.loot.is_empty());
+    assert!(app.world().get_entity(entity).is_ok());
+    assert!(
+        app.world()
+            .get::<entities::CreatureBehavior>(entity)
+            .unwrap()
+            .loot
+            .as_ref()
+            .unwrap()
+            .dropped
+    );
+    app.world_mut().run_schedule(life::LifeStep);
+    assert!(app.world().resource::<life::Events>().loot.is_empty());
+    app.world_mut().resource_mut::<Frame>().age = 1003.;
+    app.world_mut().run_schedule(life::LifeStep);
+    assert!(app.world().resource::<life::Events>().remove.contains(&8));
+}
+
+#[test]
+fn ecs_complete_step_materializes_death_drops_and_removes_only_the_expired_corpse() {
+    let (mut app, mut actor) = fixture();
+    actor.view.health = 0.;
+    actor.view.inventory.add_slot(0, 2, 7);
+    let player = entities::spawn_player(app.world_mut(), actor, false).unwrap();
+    app.world_mut().resource_mut::<Rules>().seed = 42;
+    let creature = Creature {
+        constant_spawn: false,
+        udder: None,
+        navigation: None,
+        model_state: None,
+        loot: None,
+        life: Some(crate::health::State {
+            death_time: Some(0.),
+            last: 0.,
+            ..Default::default()
+        }),
+        home: [4., 0.],
+        body: Some(Body {
+            position: [4., 65., 0.],
+            ..Default::default()
+        }),
+        view: CreatureView {
+            pose: None,
+            id: 8,
+            model: "Cow_Brown".into(),
+            position: [4., 65., 0.],
+            yaw: 0.,
+            phase: 0.,
+            speed: 0.,
+            health: 0.,
+        },
+    };
+    let corpse = entities::spawn_creature(app.world_mut(), creature).unwrap();
+    app.world_mut().resource_mut::<Frame>().age = 1000.;
+    app.world_mut().run_schedule(AuthorityStep);
+    assert!(app.world().get_entity(corpse).is_ok());
+    let mut query = app.world_mut().query::<&items::DroppedItem>();
+    let first = query.iter(app.world()).count();
+    assert!(
+        first > 1,
+        "both player inventory and animal loot must become entities"
+    );
+    assert!(
+        query
+            .iter(app.world())
+            .any(|i| i.state.value == 2 && i.state.count == 7)
+    );
+    app.world_mut().resource_mut::<Frame>().age = 1003.;
+    app.world_mut().run_schedule(AuthorityStep);
+    assert!(app.world().get_entity(corpse).is_err());
+    assert!(
+        !app.world()
+            .resource::<entities::Identities>()
+            .creatures
+            .contains_key(&8)
+    );
+    assert!(app.world().get_entity(player).is_ok());
+    assert_eq!(
+        query.iter(app.world()).count(),
+        first,
+        "death effects must not replay"
+    );
 }

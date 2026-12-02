@@ -62,7 +62,10 @@ impl Core {
         for id in events.creature_pains {
             self.creature_pain(id);
         }
-        self.update_loot();
+        for drop in events.loot {
+            self.pickables
+                .add(drop.value, 1, drop.position, None, None, self.elapsed);
+        }
         for &id in &events.remove {
             self.remove_creature_attacker(BodyId::Creature(id));
         }
@@ -100,6 +103,7 @@ impl Core {
                 players,
                 creatures: Vec::new(),
                 burning: BTreeSet::new(),
+                burning_loot: BTreeSet::new(),
             })?;
             // Only player transactions run here, even when the world is paused.
             for event in events.players {
@@ -161,6 +165,7 @@ impl Core {
             players,
             creatures,
             burning: BTreeSet::new(),
+            burning_loot: BTreeSet::new(),
         }) {
             self.simulation_error = Some(error);
         }
@@ -213,6 +218,18 @@ impl Core {
                 players,
                 creatures,
                 burning,
+                burning_loot: self
+                    .blast
+                    .on_fire
+                    .iter()
+                    .filter_map(|(&encoded, state)| {
+                        (state.duration > 0.).then_some(if encoded & 1 == 0 {
+                            BodyId::Player(encoded >> 1)
+                        } else {
+                            BodyId::Creature(encoded >> 1)
+                        })
+                    })
+                    .collect(),
             })?;
             self.apply_life_events(events);
             Ok(())

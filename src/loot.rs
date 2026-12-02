@@ -1,7 +1,10 @@
 //! ComponentLoot: original sorted tables, timing, probability and single-item drops.
 use crate::noise::Random;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 #[derive(Debug, Clone, Deserialize)]
 pub struct Entry {
     pub value: u32,
@@ -14,17 +17,25 @@ pub struct Profile {
     pub normal: Vec<Entry>,
     pub burning: Vec<Entry>,
 }
-pub fn profiles() -> &'static BTreeMap<String, Profile> {
-    static DATA: OnceLock<BTreeMap<String, Profile>> = OnceLock::new();
-    DATA.get_or_init(|| {
+#[derive(bevy::prelude::Resource, Clone)]
+pub struct Profiles(Arc<BTreeMap<String, Profile>>);
+impl Profiles {
+    pub fn load() -> Result<Self, String> {
+        static DATA: OnceLock<Result<Profiles, String>> = OnceLock::new();
+        DATA.get_or_init(|| Self::from_json(include_str!("data/loot24.json")))
+            .clone()
+    }
+    pub fn from_json(json: &str) -> Result<Self, String> {
         #[derive(Deserialize)]
         struct Data {
             profiles: BTreeMap<String, Profile>,
         }
-        serde_json::from_str::<Data>(include_str!("data/loot24.json"))
-            .expect("original resolved loot tables")
-            .profiles
-    })
+        let data: Data = serde_json::from_str(json).map_err(|e| format!("Loot profiles: {e}"))?;
+        Ok(Self(Arc::new(data.profiles)))
+    }
+    pub fn get(&self, name: &str) -> Option<&Profile> {
+        self.0.get(name)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
@@ -97,6 +108,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         position: [f32; 3],
         velocity: [f32; 3],
     }
+    let profiles = Profiles::load()?;
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(&include_bytes!("../tests/fixtures/death24/loot.json.gz")[..])
         .read_to_end(&mut raw)
@@ -120,7 +132,9 @@ pub fn verify() -> Result<serde_json::Value, String> {
         let (min, max) = body.bounds();
         let center = ((min + max) / 2.).to_array();
         let mut pickables = crate::pickables::Pickables::new(42);
-        let profile = &profiles()[&t.template];
+        let profile = profiles
+            .get(&t.template)
+            .ok_or("Loot trace template is missing")?;
         for (i, f) in t.frames.iter().enumerate() {
             let new = state.update(profile, f.time, f.death, t.corpse, t.burning);
             item_count += new.len();
@@ -157,7 +171,8 @@ pub fn verify() -> Result<serde_json::Value, String> {
             frames += 1;
         }
         let mut restored: State =
-            serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+            serde_json::from_value(serde_json::to_value(&state).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
         if !restored
             .update(profile, 10000., Some(100.), t.corpse, !t.burning)
             .is_empty()
@@ -168,7 +183,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         }
     }
     Ok(
-        serde_json::json!({"resolved_original_profiles":profiles().len(),"cases":source.traces.len(),"frames":frames,"single_item_drops":item_count,"maximum_spawn_error":maximum_spawn_error,"differences":differences}),
+        serde_json::json!({"resolved_original_profiles":profiles.0.len(),"cases":source.traces.len(),"frames":frames,"single_item_drops":item_count,"maximum_spawn_error":maximum_spawn_error,"differences":differences}),
     )
 }
 #[cfg(test)]

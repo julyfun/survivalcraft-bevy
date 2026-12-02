@@ -1769,88 +1769,17 @@ impl Core {
         self.update_sleep();
         self.update_clothing();
         self.dispatch_animal_food_events();
-        let mut campfire = self.take_campfire();
-        let mut campfire_requests = Vec::new();
-        let mut campfire_effects = Vec::new();
-        let mut chest_sounds = Vec::new();
-        let mut button_hits = Vec::new();
-        {
-            let mut collectors: Vec<_> = self
-                .players
-                .iter_mut()
-                .filter(|(id, _)| self.connected.contains(id))
-                .map(|(&id, a)| {
-                    let position = a.body.as_ref().map_or_else(
-                        || Vec3::from_array(a.view.position) - Vec3::Y * EYE,
-                        |b| Vec3::from_array(b.position),
-                    );
-                    let velocity = a
-                        .body
-                        .as_ref()
-                        .map_or(Vec3::ZERO, |b| Vec3::from_array(b.velocity));
-                    crate::pickables::Collector {
-                        id,
-                        position,
-                        velocity,
-                        alive: a.view.health > 0.,
-                        inventory: &mut a.view.inventory,
-                        level: &mut a.view.level,
-                    }
-                })
-                .collect();
-            self.pickables.update_with(
-                &mut self.world,
-                &mut self.fluids,
-                &mut collectors,
-                self.elapsed,
-                self.sim_dt,
-                |world, hit, item| {
-                    if world.get(hit.cell) == 142 && !item.removed {
-                        button_hits.push(hit.cell);
-                    }
-                    if world.get(hit.cell) == 45 && !item.removed {
-                        let c = self.chests.entry(hit.cell.to_array()).or_insert_with(|| {
-                            crate::chest::Chest::new(
-                                self.revision,
-                                self.config.seed
-                                    ^ (hit.cell.x as u32).wrapping_mul(397)
-                                    ^ hit.cell.z as u32,
-                            )
-                        });
-                        let left = c.acquire(item.value, item.count);
-                        if left < item.count {
-                            chest_sounds.push(item.position);
-                            self.save_requested = true;
-                        }
-                        if left == 0 {
-                            item.removed = true;
-                        } else {
-                            item.count = left;
-                        }
-                    }
-
-                    if world.get(hit.cell) == 209 && !item.removed {
-                        item.removed = campfire.fuel(
-                            &mut crate::campfire::PickableWorld {
-                                terrain: world,
-                                spread: &mut self.spread,
-                                catalog: &self.catalog,
-                                requests: &mut campfire_requests,
-                                effects: &mut campfire_effects,
-                            },
-                            hit.cell,
-                            item.value,
-                            item.count as i32,
-                        );
-                    }
-                },
-            );
-        }
-        self.blast.campfire = Some(campfire);
-        for cell in button_hits {
+        let pickup = match self.update_pickups() {
+            Ok(pickup) => pickup,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return;
+            }
+        };
+        for cell in pickup.buttons {
             self.electric_projectile_hit(cell);
         }
-        for position in chest_sounds {
+        for position in pickup.chest_sounds {
             self.emit_blast(crate::blast::Effect::Sound {
                 directory: "Audio/PickableCollected".into(),
                 pitch: 0.,
@@ -1858,13 +1787,13 @@ impl Core {
                 minimum: 3.,
             });
         }
-
-        for request in campfire_requests {
+        for request in pickup.campfire_requests {
             self.queue_explosion(request);
         }
-        for effect in campfire_effects {
+        for effect in pickup.campfire_effects {
             self.emit_blast(effect);
         }
+        self.save_requested |= pickup.save_requested;
         for p in self.flush_spread_writes() {
             self.update_shapes(p);
         }
@@ -2037,6 +1966,46 @@ impl Core {
                 .retain(|k, _| retained.contains(&k.to_array()));
             self.sync_fire_chunks();
         }
+    }
+    fn update_pickups(&mut self) -> Result<crate::simulation::items::Events, String> {
+        let players = self
+            .connected
+            .iter()
+            .map(|id| {
+                self.players
+                    .remove(id)
+                    .map(|a| (*id, a))
+                    .ok_or("Connected collector is missing")
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let rules = crate::simulation::Rules {
+            seed: self.config.seed,
+            survival: self.config.survival,
+            mode: self.mode() as u8,
+        };
+        let frame = crate::simulation::Frame {
+            tick: self.tick,
+            age: self.elapsed,
+            game_time: self.calendar.game_time,
+            dt: self.sim_dt,
+        };
+        let output = self.simulation.pickup(
+            crate::simulation::items::Context {
+                terrain: &mut self.world,
+                catalog: &mut self.catalog,
+                fluids: &mut self.fluids,
+                spread: &mut self.spread,
+                chests: &mut self.chests,
+                campfire: &mut self.blast.campfire,
+                pickables: &mut self.pickables,
+                rules,
+                frame,
+                revision: self.revision,
+            },
+            players,
+        )?;
+        self.players.extend(output.players);
+        Ok(output.events)
     }
     fn held(&self, a: &Actor) -> Option<u32> {
         a.view.inventory.item(a.view.selected as usize)
