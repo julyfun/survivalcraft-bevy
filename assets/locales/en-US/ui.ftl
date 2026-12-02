@@ -214,3 +214,11 @@ ui-action-load = Load (G)
 ui-action-sneak = Sneak
     Hold Alt to click
 ui-hud-level = Level { $level }
+
+ui-server-setup-title = Create Server World
+ui-server-setup-waiting = Waiting for World Creation
+ui-server-setup-creating = Creating Server World...
+ui-server-setup-hint = You will join automatically when ready. Go back to disconnect.
+ui-server-setup-not-owner = Another player is configuring the world. Please wait.
+ui-server-setup-disconnected = Server connection lost. Please reconnect.
+ui-server-setup-failed = World creation failed. Check the settings or server log and try again.

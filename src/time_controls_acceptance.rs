@@ -77,6 +77,10 @@ fn time_controls_authority_permissions_replication_and_persistence() {
             .unwrap();
             let path = h._dir.path().join("world.server.json");
             h.peers[tcp].saved_tick = 0;
+            // Saved follows Snapshot on the wire and can arrive in a later
+            // read. Pin this request's minimum tick instead of chasing the
+            // continually advancing latest snapshot.
+            let save_after_tick = h.runtime.core.tick + 1;
             let sequence = h.peers[tcp].send(Intent::Save).unwrap();
             h.wait(|h| {
                 h.peers[tcp].accepted(sequence) == Some(true)
@@ -84,12 +88,16 @@ fn time_controls_authority_permissions_replication_and_persistence() {
                         .you
                         .as_ref()
                         .is_some_and(|v| v.acknowledged >= sequence)
-                    && h.peers[tcp].saved_tick >= h.peers[tcp].tick
+                    && h.peers[tcp].saved_tick >= save_after_tick
                     && path.exists()
             })
             .unwrap();
             let restored = core(h._dir.path(), false).unwrap();
             assert_eq!(restored.calendar.offset, offset);
+            assert!(
+                restored.players[&h.peers[tcp].id].view.acknowledged >= sequence,
+                "the acknowledged save must contain this command, not a prior autosave"
+            );
             assert_eq!(restored.mode(), Mode::Creative);
         } else {
             assert_eq!(h.runtime.core.calendar.offset, before);

@@ -19,6 +19,7 @@ use bevy::{
 #[derive(Clone, Copy, Debug)]
 enum Step {
     ConnectionFailed,
+    Setup(crate::protocol::SetupState),
     Shot(&'static str),
     Menu(bool),
     Resume,
@@ -171,6 +172,51 @@ fn server_steps() -> Vec<Step> {
         Step::Done,
     ]
 }
+fn setup_steps(kind: &str) -> Vec<Step> {
+    if kind == "wait" {
+        return vec![
+            Step::Setup(crate::protocol::SetupState::Waiting),
+            Step::Shot("waiting"),
+            Step::Escape,
+            Step::Page(Page::Worlds),
+            Step::Shot("local-return"),
+            Step::Done,
+        ];
+    }
+    let mut steps = if kind == "create" {
+        vec![
+            Step::Page(Page::NewWorld),
+            Step::Shot("new-server-world"),
+            Step::Edit(Field::Name, "Shared Realm"),
+            Step::Edit(Field::Seed, "42"),
+            Step::Click(Action::Mode),
+            Step::Click(Action::Choose(2)),
+            Step::Click(Action::Options),
+            Step::Page(Page::WorldOptions),
+            Step::Shot("server-options"),
+            Step::Click(Action::PlayerOption(PlayerOption::FriendlyFire)),
+            Step::Click(Action::Back),
+            Step::Page(Page::NewWorld),
+            Step::Shot("server-form"),
+            Step::Click(Action::Create),
+        ]
+    } else {
+        Vec::new()
+    };
+    steps.extend([
+        Step::Playing("Shared Realm", 1552, 2),
+        Step::Shot("server-world"),
+        Step::Escape,
+        Step::Page(Page::Pause),
+        Step::Menu(true),
+        Step::Page(Page::Home),
+        Step::Menu(false),
+        Step::Page(Page::Worlds),
+        Step::Shot("local-library"),
+        Step::Done,
+    ]);
+    steps
+}
 fn properties_steps() -> Vec<Step> {
     vec![
         Step::Shot("home"),
@@ -301,6 +347,7 @@ fn properties_steps() -> Vec<Step> {
 #[derive(Resource, Default)]
 pub struct Capture {
     server_entry: bool,
+    server_setup: Option<String>,
     enabled: bool,
     properties: bool,
     readiness: bool,
@@ -318,9 +365,16 @@ pub struct Capture {
     loading_image: Option<String>,
 }
 impl Capture {
-    pub fn new(enabled: bool, properties: bool, readiness: bool, server_entry: bool) -> Self {
+    pub fn new(
+        enabled: bool,
+        properties: bool,
+        readiness: bool,
+        server_entry: bool,
+        server_setup: Option<String>,
+    ) -> Self {
         Self {
             server_entry,
+            server_setup,
             enabled,
             properties,
             readiness,
@@ -393,7 +447,9 @@ pub fn drive(
     assert!(
         time.elapsed_secs() < 150.,
         "World menu native timeout at {:?}, phase {}, error {}",
-        (if state.server_entry {
+        (if let Some(kind) = &state.server_setup {
+            setup_steps(kind)
+        } else if state.server_entry {
             server_steps()
         } else if state.properties {
             properties_steps()
@@ -408,7 +464,9 @@ pub fn drive(
         return;
     }
     assert_eq!(window.2.grab_mode, CursorGrabMode::None);
-    let step = (if state.server_entry {
+    let step = (if let Some(kind) = &state.server_setup {
+        setup_steps(kind)
+    } else if state.server_entry {
         server_steps()
     } else if state.properties {
         properties_steps()
@@ -688,7 +746,9 @@ pub fn drive(
                 .as_nanos();
             let filename = format!(
                 "{}-{}-{name}-{stamp}.png",
-                if state.server_entry {
+                if state.server_setup.is_some() {
+                    "server-setup"
+                } else if state.server_entry {
                     "server-entry"
                 } else if state.properties {
                     "world-properties"
@@ -840,15 +900,18 @@ pub fn drive(
             }
             done = state.phase >= 20;
         }
+        Step::Setup(wanted) => done = browser.setup_state() == Some(wanted),
         Step::ConnectionFailed => {
             done = !browser.busy() && !browser.error.is_empty();
         }
         Step::Done => {
-            let report = serde_json::json!({"locale":locale.code(),"images":state.images,"loading_image":state.loading_image,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties,"render_samples":state.render_samples,"editable_font_labels":state.editable_font_labels});
+            let report = serde_json::json!({"locale":locale.code(),"images":state.images,"loading_image":state.loading_image,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties,"render_samples":state.render_samples,"editable_font_labels":state.editable_font_labels,"server_setup":state.server_setup});
             std::fs::write(
                 format!(
                     "validation/{}-native-{}.json",
-                    if state.server_entry {
+                    if state.server_setup.is_some() {
+                        "server-setup"
+                    } else if state.server_entry {
                         "server-entry"
                     } else if state.readiness {
                         "entry-world-menu"

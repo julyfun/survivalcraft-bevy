@@ -29,6 +29,7 @@ pub enum Request {
     Connect(SocketAddr, String),
     Refresh,
     Create,
+    CreateServer,
     Load(PathBuf),
     Leave,
     QuitToHome,
@@ -71,8 +72,15 @@ impl Drop for Worker {
         }
     }
 }
+struct RemoteSetup {
+    status: Mutex<Receiver<(crate::protocol::SetupState, String)>>,
+    requests: mpsc::SyncSender<Settings>,
+    state: Option<crate::protocol::SetupState>,
+    submitting: bool,
+}
 #[derive(Resource)]
 pub struct Browser {
+    setup: Option<RemoteSetup>,
     connect_open: bool,
     server_address: String,
     server_player: String,
@@ -100,6 +108,7 @@ pub struct Browser {
 impl Browser {
     pub fn new(root: PathBuf, bind: Option<SocketAddr>) -> Self {
         Self {
+            setup: None,
             connect_open: false,
             server_address: "127.0.0.1:40100".into(),
             server_player: if cfg!(target_os = "macos") {
@@ -163,12 +172,26 @@ impl Browser {
         if matches!(self.request, Some(Request::Connect(..))) {
             self.request = None;
         }
+        if self.setup.is_some() {
+            self.request = None;
+        }
+        self.setup = None;
+        self.mode_open = false;
+        self.options_parent = None;
+        self.options_description = None;
         self.connect_open = false;
         self.error.clear();
         self.dirty = true;
     }
+    pub fn setup_state(&self) -> Option<crate::protocol::SetupState> {
+        self.setup.as_ref().and_then(|s| s.state)
+    }
     pub fn busy(&self) -> bool {
-        self.worker.is_some() || self.entering.is_some()
+        (self.worker.is_some()
+            && !self.setup.as_ref().is_some_and(|s| {
+                s.state == Some(crate::protocol::SetupState::Create) && !s.submitting
+            }))
+            || self.entering.is_some()
     }
     pub fn begin_entry(&mut self, game: &mut Session) {
         self.destination = Some(Destination {
@@ -236,6 +259,39 @@ pub struct CreateButton;
 /// The worker owns the Client and file lease. The UI only receives a fully
 /// handshaken transport; no mutable Core is exposed to presentation code.
 pub fn lifecycle(world: &mut World) {
+    let updates: Vec<_> = world
+        .resource_mut::<Browser>()
+        .setup
+        .as_mut()
+        .map(|setup| setup.status.get_mut().unwrap().try_iter().collect())
+        .unwrap_or_default();
+    for (state, error) in updates {
+        world.resource_scope(|world, mut browser: Mut<Browser>| {
+            let Some(setup) = &mut browser.setup else {
+                return;
+            };
+            let first = setup.state.is_none();
+            let promoted = setup.state == Some(crate::protocol::SetupState::Waiting)
+                && state == crate::protocol::SetupState::Create;
+            setup.state = Some(state);
+            setup.submitting = state == crate::protocol::SetupState::Creating;
+            browser.connect_open = false;
+            browser.error = error;
+            browser.dirty = true;
+            let mut game = world.resource_mut::<Session>();
+            if state == crate::protocol::SetupState::Create {
+                if first || promoted {
+                    let mut form = Settings::default();
+                    form.enter_new(false, &mut browser.random);
+                    browser.form = form;
+                }
+                game.page = Page::NewWorld;
+            } else {
+                browser.mode_open = false;
+                game.page = Page::Worlds;
+            }
+        });
+    }
     let result = {
         let mut browser = world.resource_mut::<Browser>();
         let received = browser.worker.as_mut().and_then(|receiver| {
@@ -268,6 +324,7 @@ pub fn lifecycle(world: &mut World) {
             }
             Ok(Job::World(connection)) => {
                 world.resource_mut::<Browser>().connect_open = false;
+                world.resource_mut::<Browser>().setup = None;
                 let (client, welcome) = *connection;
                 crate::world_session::enter(world, client, welcome);
                 world.resource_scope(|world, mut browser: Mut<Browser>| {
@@ -314,8 +371,9 @@ pub fn lifecycle(world: &mut World) {
             Err(error) => {
                 world.resource_mut::<Session>().page = Page::Worlds;
                 let mut browser = world.resource_mut::<Browser>();
+                let remote = browser.setup.take().is_some();
                 browser.error = error;
-                if !browser.connect_open {
+                if !browser.connect_open && !remote {
                     browser.request = Some(Request::Refresh);
                 }
                 browser.dirty = true;
@@ -354,6 +412,25 @@ pub fn lifecycle(world: &mut World) {
     }
     let request = world.resource_mut::<Browser>().request.take();
     let Some(request) = request else { return };
+    if matches!(request, Request::CreateServer) {
+        let mut browser = world.resource_mut::<Browser>();
+        let settings = browser.form.clone();
+        if let Some(setup) = browser.setup.as_mut() {
+            if setup.state == Some(crate::protocol::SetupState::Create) && !setup.submitting {
+                match setup.requests.try_send(settings) {
+                    Ok(()) => setup.submitting = true,
+                    Err(_) => browser.error = "ui-server-setup-disconnected".into(),
+                }
+                browser.dirty = true;
+            }
+        } else {
+            // A failed worker can be collected in the same frame as Create.
+            // A server proposal never becomes a local-library creation request.
+            browser.error = "ui-server-setup-disconnected".into();
+            browser.dirty = true;
+        }
+        return;
+    }
     if world.resource::<Browser>().busy() {
         return;
     }
@@ -366,17 +443,34 @@ pub fn lifecycle(world: &mut World) {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let (tx, rx) = mpsc::sync_channel(1);
+        let (status_tx, status_rx) = mpsc::sync_channel(16);
+        let (request_tx, request_rx) = mpsc::sync_channel(1);
+        let bridge = crate::server_connection::SetupChannel {
+            status: status_tx,
+            requests: request_rx,
+        };
         let thread = std::thread::Builder::new()
             .name("Join server".into())
             .spawn(move || {
-                let result =
-                    Client::remote_cancellable(address, name, &credential, Some(&worker_cancel))
-                        .map(|c| Job::World(Box::new(c)));
+                let result = Client::remote_with_setup(
+                    address,
+                    name,
+                    &credential,
+                    Some(&worker_cancel),
+                    Some(&bridge),
+                )
+                .map(|c| Job::World(Box::new(c)));
                 let _ = tx.send(result);
             });
         let mut browser = world.resource_mut::<Browser>();
         match thread {
             Ok(thread) => {
+                browser.setup = Some(RemoteSetup {
+                    status: Mutex::new(status_rx),
+                    requests: request_tx,
+                    state: None,
+                    submitting: false,
+                });
                 browser.worker = Some(Worker {
                     cancel: Some(cancel),
                     receiver: Mutex::new(rx),
@@ -677,6 +771,17 @@ pub fn draw(
             })
             .with_children(|p| {
                 let title = match game.page {
+                    Page::Worlds if browser.setup.as_ref().is_some_and(|s| s.state.is_some()) => {
+                        locale.text(
+                            if browser.setup.as_ref().unwrap().state
+                                == Some(crate::protocol::SetupState::Creating)
+                            {
+                                "ui-server-setup-creating"
+                            } else {
+                                "ui-server-setup-waiting"
+                            },
+                        )
+                    }
                     Page::Worlds if browser.busy() => locale.text("ui-world-scanning"),
                     Page::Worlds if browser.entries.is_empty() => locale.text("ui-world-none"),
                     Page::Worlds => {
@@ -691,6 +796,9 @@ pub fn draw(
                         );
                         locale.format("ui-world-summary", Some(&args))
                     }
+                    Page::NewWorld if browser.setup.is_some() => {
+                        locale.text("ui-server-setup-title")
+                    }
                     Page::NewWorld => locale.text("ui-world-new-title"),
                     Page::Properties => locale.text("ui-world-properties-title"),
                     Page::WorldOptions => locale.text("ui-world-options-title"),
@@ -699,6 +807,18 @@ pub fn draw(
                 p.spawn(text(&title, 30.));
                 if game.page == Page::WorldOptions {
                     options::draw(p, &browser, &locale);
+                } else if game.page == Page::Worlds
+                    && browser.setup.as_ref().is_some_and(|s| s.state.is_some())
+                {
+                    p.spawn(Node {
+                        flex_grow: 1.,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    })
+                    .with_children(|p| {
+                        p.spawn(text(&locale.text("ui-server-setup-hint"), 24.));
+                    });
                 } else if game.page == Page::Worlds {
                     p.spawn((
                         Node {
@@ -1170,7 +1290,10 @@ fn activate(
         return;
     }
     if browser.busy() {
-        if *action == Action::Back && !browser.cancel_entry() && game.page == Page::Worlds {
+        if *action == Action::Back
+            && !browser.cancel_entry()
+            && (game.page == Page::Worlds || browser.setup.is_some())
+        {
             back(&mut browser, &mut game);
         }
         return;
@@ -1257,7 +1380,11 @@ fn activate(
         }
         Action::Create if browser.form.name.valid_name() => {
             browser.error.clear();
-            browser.request = Some(Request::Create);
+            browser.request = Some(if browser.setup.is_some() {
+                Request::CreateServer
+            } else {
+                Request::Create
+            });
         }
         Action::Mode => {
             if game.page != Page::Properties
@@ -1304,6 +1431,9 @@ fn back(browser: &mut Browser, game: &mut Session) {
         browser.discard_open = false;
     } else if game.page == Page::WorldOptions {
         game.page = browser.options_parent.take().unwrap_or(Page::Worlds);
+    } else if browser.setup.is_some() {
+        browser.cancel_connection();
+        game.page = Page::Worlds;
     } else if game.page == Page::Properties && changed(browser) {
         browser.discard_open = true;
     } else {
@@ -1400,6 +1530,7 @@ pub fn refresh(
             Action::New => {
                 !browser.busy() && browser.entries.len() < crate::world_library::MAX_WORLDS
             }
+            Action::Create => !browser.busy() && browser.form.name.valid_name(),
             Action::Apply => browser.form.name.valid_name() && changed(&browser),
             Action::Mode if game.page == Page::Properties => browser
                 .properties
@@ -1415,7 +1546,10 @@ pub fn refresh(
         }
         color.0 = if !enabled {
             Color::srgb_u8(26, 27, 26)
-        } else if matches!(action, Action::Play | Action::Apply | Action::Connect) {
+        } else if matches!(
+            action,
+            Action::Play | Action::Apply | Action::Connect | Action::Create
+        ) {
             Color::srgb_u8(50, 150, 35)
         } else {
             Color::srgb_u8(42, 43, 42)
@@ -1434,7 +1568,9 @@ pub fn refresh(
     }
     if matches!(game.page, Page::NewWorld | Page::Properties) {
         for mut label in &mut labels {
-            label.0 = if browser.form.name.valid_name() {
+            label.0 = if !browser.error.is_empty() {
+                connection_error(&browser.error, &locale)
+            } else if browser.form.name.valid_name() {
                 String::new()
             } else {
                 locale.text("ui-world-invalid-name")
@@ -1480,6 +1616,83 @@ mod loading_tests {
             .observe(activate)
             .id();
         app.world_mut().trigger(Activate { entity });
+    }
+    #[test]
+    fn frontend_remote_setup_reuses_form_preserves_rejected_draft_and_never_creates_locally() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("client-only");
+        let (status_tx, status_rx) = mpsc::sync_channel(16);
+        let (requests, proposals) = mpsc::sync_channel(1);
+        let mut browser = Browser::new(root.clone(), None);
+        browser.form = Settings {
+            name: "Shared Realm".into(),
+            seed: "42".into(),
+            ..Default::default()
+        };
+        browser.setup = Some(RemoteSetup {
+            status: Mutex::new(status_rx),
+            requests,
+            state: Some(crate::protocol::SetupState::Create),
+            submitting: false,
+        });
+        let draft = browser.form.clone();
+        let mut game = Session::from_welcome(&Welcome::menu());
+        game.page = Page::NewWorld;
+        let mut app = App::new();
+        app.insert_resource(browser).insert_resource(game);
+        action(&mut app, Action::Options);
+        assert_eq!(app.world().resource::<Session>().page, Page::WorldOptions);
+        action(&mut app, Action::Back);
+        assert_eq!(app.world().resource::<Session>().page, Page::NewWorld);
+        action(&mut app, Action::Create);
+        lifecycle(app.world_mut());
+        assert_eq!(proposals.try_recv().unwrap(), draft);
+        assert!(
+            app.world()
+                .resource::<Browser>()
+                .setup
+                .as_ref()
+                .unwrap()
+                .submitting
+        );
+        status_tx
+            .send((crate::protocol::SetupState::Creating, String::new()))
+            .unwrap();
+        status_tx
+            .send((
+                crate::protocol::SetupState::Create,
+                "ui-server-setup-failed".into(),
+            ))
+            .unwrap();
+        lifecycle(app.world_mut());
+        assert_eq!(app.world().resource::<Browser>().form, draft);
+        assert_eq!(app.world().resource::<Session>().page, Page::NewWorld);
+        assert!(
+            !app.world()
+                .resource::<Browser>()
+                .setup
+                .as_ref()
+                .unwrap()
+                .submitting
+        );
+        // A Create click followed by Back in the same frame must not leak a
+        // local-library request after the remote connection has been canceled.
+        action(&mut app, Action::Create);
+        action(&mut app, Action::Back);
+        assert!(app.world().resource::<Browser>().request.is_none());
+        assert!(app.world().resource::<Browser>().setup.is_none());
+        assert_eq!(app.world().resource::<Session>().page, Page::Worlds);
+        assert!(!root.exists());
+        // Model the worker failing between the click and lifecycle dispatch.
+        // No Catalog or Client resource exists here: entering local creation
+        // would panic before it could touch the protected library directory.
+        app.world_mut().resource_mut::<Browser>().request = Some(Request::CreateServer);
+        lifecycle(app.world_mut());
+        assert_eq!(
+            app.world().resource::<Browser>().error,
+            "ui-server-setup-disconnected"
+        );
+        assert!(!root.exists());
     }
     #[test]
     fn frontend_join_server_validates_then_cancel_preserves_the_local_selection() {

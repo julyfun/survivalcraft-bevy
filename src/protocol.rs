@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 47;
+pub const VERSION: u32 = 48;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -144,6 +144,9 @@ pub enum WorldDropSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum ClientMessage {
+    CreateWorld {
+        settings: Box<crate::world_browser::Settings>,
+    },
     Ping {
         nonce: u64,
     },
@@ -251,6 +254,11 @@ pub struct ChunkData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
 pub enum ServerMessage {
+    WorldSetup {
+        version: u32,
+        state: SetupState,
+        error: String,
+    },
     MovingBlocks {
         tick: u64,
         active: Vec<crate::moving_blocks::Set>,
@@ -346,4 +354,12 @@ pub enum ServerMessage {
     MaterialSound(crate::material_audio::Sound),
     HitValue(crate::hit_values::Emission),
     Error(String),
+}
+
+/// A connection-scoped creation lease, never a gameplay/admin privilege.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SetupState {
+    Create,
+    Waiting,
+    Creating,
 }

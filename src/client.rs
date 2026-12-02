@@ -179,7 +179,7 @@ impl Client {
         lease: crate::server::WorldLock,
     ) -> Result<(Self, Welcome), String> {
         let (host, io, resume) = LocalHost::with_lock(core, bind, lease)?;
-        Self::handshake(io, Some(host), "Player".into(), resume, None, None)
+        Self::handshake(io, Some(host), "Player".into(), resume, None, None, None)
     }
     /// Called by the lifecycle worker or final app drop. Flush requests and observe the
     /// Save result before Goodbye; the owned ServerApp then performs its final
@@ -243,8 +243,9 @@ impl Client {
         bind: Option<std::net::SocketAddr>,
     ) -> Result<(Self, Welcome), String> {
         let (host, io, resume) = LocalHost::start(core, bind)?;
-        Self::handshake(io, Some(host), "Player".into(), resume, None, None)
+        Self::handshake(io, Some(host), "Player".into(), resume, None, None, None)
     }
+    #[cfg(test)]
     pub fn remote(
         address: std::net::SocketAddr,
         name: String,
@@ -252,11 +253,21 @@ impl Client {
     ) -> Result<(Self, Welcome), String> {
         Self::remote_cancellable(address, name, credentials, None)
     }
+    #[cfg(test)]
     pub fn remote_cancellable(
         address: std::net::SocketAddr,
         name: String,
         credentials: &Path,
         cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<(Self, Welcome), String> {
+        Self::remote_with_setup(address, name, credentials, cancel, None)
+    }
+    pub fn remote_with_setup(
+        address: std::net::SocketAddr,
+        name: String,
+        credentials: &Path,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        setup: Option<&crate::server_connection::SetupChannel>,
     ) -> Result<(Self, Welcome), String> {
         let token = match fs::read(credentials) {
             Ok(b) => Some(serde_json::from_slice::<String>(&b).map_err(|e| e.to_string())?),
@@ -270,6 +281,7 @@ impl Client {
             token,
             Some(credentials),
             cancel,
+            setup,
         )
     }
     fn handshake(
@@ -279,6 +291,7 @@ impl Client {
         token: Option<String>,
         credentials: Option<&Path>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
+        setup: Option<&crate::server_connection::SetupChannel>,
     ) -> Result<(Self, Welcome), String> {
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
             return Err("Connection canceled".into());
@@ -288,14 +301,60 @@ impl Client {
             name,
             token,
         })?;
-        let start = Instant::now();
+        let mut last_reply = Instant::now();
+        let mut last_ping = Instant::now();
+        let mut configuring = false;
+        let mut goodbye_sent = false;
         let mut incoming = Vec::new();
-        while start.elapsed() < Duration::from_secs(10) {
+        while last_reply.elapsed() < Duration::from_secs(10) {
+            if configuring {
+                let canceling =
+                    cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire));
+                if canceling && !goodbye_sent {
+                    io.send(&ClientMessage::Goodbye)?;
+                    goodbye_sent = true;
+                }
+                // Goodbye may race the server's durable commit and Welcome,
+                // including for waiting visitors. Drain the bounded handshake
+                // so accepted credentials survive before the UI leaves.
+                if !canceling {
+                    if last_ping.elapsed() >= Duration::from_secs(1) {
+                        io.send(&ClientMessage::Ping { nonce: 0 })?;
+                        last_ping = Instant::now();
+                    }
+                    if let Some(setup) = setup
+                        && let Ok(settings) = setup.requests.try_recv()
+                    {
+                        io.send(&ClientMessage::CreateWorld {
+                            settings: Box::new(settings),
+                        })?;
+                    }
+                }
+            }
             // Once Hello was sent, drain the bounded handshake even after UI
             // cancellation, so an accepted character's resume token is retained.
             let mut messages = io.receive()?.into_iter();
             while let Some(m) = messages.next() {
+                last_reply = Instant::now();
                 match m {
+                    ServerMessage::WorldSetup {
+                        version,
+                        state,
+                        error,
+                    } => {
+                        if version != VERSION {
+                            return Err("Protocol version mismatch".into());
+                        }
+                        let setup = setup
+                            .ok_or("This server needs world creation; use Play > Join Server")?;
+                        configuring = true;
+                        if setup.status.try_send((state, error)).is_err()
+                            && !cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire))
+                        {
+                            return Err("World setup UI disconnected".into());
+                        }
+                    }
+                    ServerMessage::Pong { .. } if configuring => {}
                     ServerMessage::Welcome {
                         stats,
                         rules,

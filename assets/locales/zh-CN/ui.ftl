@@ -203,3 +203,11 @@ ui-action-load = 上膛（G）
 ui-action-sneak = 潜行
     按住 Alt 点击
 ui-hud-level = 等级 { $level }
+
+ui-server-setup-title = 创建服务器世界
+ui-server-setup-waiting = 等待创建服务器世界
+ui-server-setup-creating = 正在创建服务器世界……
+ui-server-setup-hint = 世界准备好后将自动进入；返回可断开连接。
+ui-server-setup-not-owner = 另一位玩家正在配置世界，请等待。
+ui-server-setup-disconnected = 服务器连接已断开，请重新连接。
+ui-server-setup-failed = 世界创建失败，请检查设置或服务器日志后重试。

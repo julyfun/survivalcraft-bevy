@@ -24,7 +24,7 @@ pub enum ServerIo {
     },
 }
 impl ServerIo {
-    fn receive(&mut self) -> Result<Vec<ClientMessage>, String> {
+    pub(crate) fn receive(&mut self) -> Result<Vec<ClientMessage>, String> {
         match self {
             Self::Tcp(w) => w.receive().map_err(|e| e.to_string()),
             Self::Local { rx, .. } => {
@@ -41,7 +41,7 @@ impl ServerIo {
             }
         }
     }
-    fn send(&mut self, m: &ServerMessage) -> Result<(), String> {
+    pub(crate) fn send(&mut self, m: &ServerMessage) -> Result<(), String> {
         match self {
             Self::Tcp(w) => w.send(m).map_err(|e| e.to_string()),
             Self::Local { tx, .. } => tx.try_send(m.clone()).map_err(|e| e.to_string()),
@@ -88,6 +88,37 @@ impl Peer {
             last: Instant::now(),
             ready: false,
         }
+    }
+    fn welcome(
+        &mut self,
+        core: &mut Core,
+        name: String,
+        token: Option<String>,
+    ) -> Result<(), String> {
+        let (id, token) = core.join(name, token.as_deref())?;
+        if matches!(self.io, ServerIo::Local { .. }) && core.local_owner.is_none() {
+            core.local_owner = Some(id);
+        }
+        self.id = Some(id);
+        self.born = Instant::now();
+        self.last = Instant::now();
+        self.io.send(&ServerMessage::Welcome {
+            stats: core.stats_view(id),
+            rules: core.rules(),
+            lightning: core.lightning.shown.clone(),
+            game_time: core.calendar.game_time,
+            weather: core.weather.view(),
+            environment: core.calendar.view(core.elapsed),
+            version: VERSION,
+            player: id,
+            token,
+            seed: core.config.seed,
+            flat: core.config.flat,
+            survival: core.config.survival,
+            tick: core.tick,
+            elapsed: core.elapsed,
+            you: core.players[&id].network_view(core.tick),
+        })
     }
 }
 #[derive(Resource)]
@@ -199,6 +230,26 @@ impl Runtime {
             _world_lock: world_lock,
         })
     }
+    /// Keep the listening socket and already authenticated setup connections at
+    /// handoff. No second bind, reconnect or client-side world generation.
+    pub(crate) fn adopt_listener(&mut self, listener: TcpListener) {
+        self.listener = Some(listener);
+    }
+    pub(crate) fn admit_pending(&mut self, io: ServerIo) {
+        self.peers.push(Peer::new(io));
+    }
+    pub(crate) fn admit(&mut self, io: ServerIo, name: String, token: Option<String>) {
+        let mut peer = Peer::new(io);
+        match peer.welcome(&mut self.core, name, token) {
+            Ok(()) => self.peers.push(peer),
+            Err(reason) => {
+                let _ = peer.io.send(&ServerMessage::Error(reason));
+                if let Some(id) = peer.id {
+                    self.core.disconnect(id);
+                }
+            }
+        }
+    }
     pub fn address(&self) -> Option<SocketAddr> {
         self.listener.as_ref().and_then(|l| l.local_addr().ok())
     }
@@ -251,44 +302,14 @@ impl Runtime {
                         name,
                         token,
                     } if peer.id.is_none() => {
-                        let joined = if version == VERSION {
-                            self.core.join(name, token.as_deref())
-                        } else {
-                            Err("Protocol version mismatch".into())
-                        };
-                        match joined {
-                            Ok((id, token)) => {
-                                if matches!(peer.io, ServerIo::Local { .. })
-                                    && self.core.local_owner.is_none()
-                                {
-                                    self.core.local_owner = Some(id);
-                                }
-                                peer.id = Some(id);
-                                let m = ServerMessage::Welcome {
-                                    stats: self.core.stats_view(id),
-                                    rules: self.core.rules(),
-                                    lightning: self.core.lightning.shown.clone(),
-                                    game_time: self.core.calendar.game_time,
-                                    weather: self.core.weather.view(),
-                                    environment: self.core.calendar.view(self.core.elapsed),
-                                    version: VERSION,
-                                    player: id,
-                                    token,
-                                    seed: self.core.config.seed,
-                                    flat: self.core.config.flat,
-                                    survival: self.core.config.survival,
-                                    tick: self.core.tick,
-                                    elapsed: self.core.elapsed,
-                                    you: self.core.players[&id].network_view(self.core.tick),
-                                };
-                                if peer.io.send(&m).is_err() {
-                                    dead.push(i);
-                                }
-                            }
-                            Err(reason) => {
-                                let _ = peer.io.send(&ServerMessage::Error(reason));
-                                dead.push(i);
-                            }
+                        if version != VERSION {
+                            let _ = peer
+                                .io
+                                .send(&ServerMessage::Error("Protocol version mismatch".into()));
+                            dead.push(i);
+                        } else if let Err(reason) = peer.welcome(&mut self.core, name, token) {
+                            let _ = peer.io.send(&ServerMessage::Error(reason));
+                            dead.push(i);
                         }
                     }
                     ClientMessage::Ping { nonce } if peer.id.is_some() => {

@@ -9,6 +9,13 @@ authoritative server. [macOS setup and external-disk caches](docs/macos.zh-CN.md
 
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
+An unconfigured dedicated server now waits for its first visitor to create the
+world through the existing client form. The server grants one connection a
+creation lease, validates the proposal and saves before admitting players;
+other visitors wait and can take over if the creator disconnects. Restarting
+loads the same world directly. Protocol **48** is required on both ends.
+[Dedicated setup and launch commands](docs/server-world-setup.zh-CN.md).
+
 Basic electricity now runs in the shared authoritative server: wire, battery,
 switch, button, bulb and six four-bit logic gates, including pulses, partial-face mining,
 support loss, replicated state and save/reload. Settled circuits use no per-element

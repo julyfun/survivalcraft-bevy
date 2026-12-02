@@ -4,6 +4,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Bounded presentation bridge. Only settings proposals cross into the worker;
+/// no UI object, filesystem path, Core or player state is transported.
+pub struct SetupChannel {
+    pub status: std::sync::mpsc::SyncSender<(crate::protocol::SetupState, String)>,
+    pub requests: std::sync::mpsc::Receiver<crate::world_browser::Settings>,
+}
+
 pub fn address(value: &str) -> Result<SocketAddr, &'static str> {
     value
         .trim()

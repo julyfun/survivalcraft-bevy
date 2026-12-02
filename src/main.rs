@@ -297,6 +297,7 @@ mod screen_overlays;
 mod screen_overlays_ui;
 mod server;
 mod server_connection;
+mod server_setup;
 mod shape_parity;
 mod shapes;
 mod sickness;
@@ -555,6 +556,7 @@ struct CaptureWindow(bool);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut seed = 9217;
+    let mut explicit_seed = false;
     let mut flat = false;
     let mut survival = true;
     let mut ui_scale = 0.7f32;
@@ -633,6 +635,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_feeding = false;
     let mut capture_world_menu = false;
     let mut capture_server_entry = false;
+    let mut capture_server_setup = None;
     let mut capture_entry_menu = false;
     let mut capture_world_properties = false;
     let mut feeding_dpi = 1f32;
@@ -1980,6 +1983,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
+            "--capture-server-setup" => {
+                let kind = args.next().ok_or("Missing setup capture kind")?;
+                if !["create", "wait", "rejoin"].contains(&kind.as_str()) {
+                    return Err("Expected create, wait or rejoin".into());
+                }
+                capture_server_setup = Some(kind);
+                capture_world_menu = true;
+            }
             "--capture-server-entry" => {
                 capture_world_menu = true;
                 capture_server_entry = true;
@@ -2205,7 +2216,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--flat" => flat = true,
             "--play" => play = true,
-            "--seed" => seed = args.next().ok_or("Missing world seed")?.parse()?,
+            "--seed" => {
+                seed = args.next().ok_or("Missing world seed")?.parse()?;
+                explicit_seed = true;
+            }
             "--save-dir" => {
                 save_directory = Some(PathBuf::from(args.next().ok_or("Missing save directory")?))
             }
@@ -2471,7 +2485,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if weapon_editor_course && capture_item_processing {
         return Err("Choose one inventory capture course".into());
     }
+    if capture_server_setup.is_some() {
+        let target = std::env::current_dir()?.join("target");
+        let private = save_directory.as_ref().is_some_and(|path| {
+            let path = if path.is_absolute() {
+                path.clone()
+            } else {
+                std::env::current_dir().unwrap_or_default().join(path)
+            };
+            path.starts_with(&target)
+                && !path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+        });
+        if connect_address.is_none()
+            || !private
+            || server_address.is_some()
+            || host_address.is_some()
+            || movement_course
+            || source.is_some()
+            || load_save.is_some()
+        {
+            return Err(
+                "Setup capture requires --connect and a private --save-dir inside target".into(),
+            );
+        }
+    }
     if capture_world_menu
+        && capture_server_setup.is_none()
         && (save_directory.as_ref().is_none_or(|path| path.exists())
             || play
             || movement_course
@@ -3086,6 +3127,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok::<_, String>((core, lease))
     };
     if let Some(address) = server_address {
+        if !movement_course
+            && source.is_none()
+            && load_config.is_none()
+            && requested_mode.is_none()
+            && requested_name.is_none()
+            && requested_respawn.is_none()
+            && requested_mechanics.is_none()
+            && requested_friendly_fire.is_none()
+            && !flat
+            && survival
+            && !explicit_seed
+        {
+            let root = save_directory
+                .as_deref()
+                .unwrap_or_else(|| dirs.data_local_dir());
+            let dedicated = root.join("dedicated.server.json");
+            // Preserve the former default server save when upgrading an existing
+            // deployment. Never replace an existing world with a fresh lobby.
+            let legacy = save_path.with_extension("server.json");
+            let save = if !dedicated.try_exists()? && legacy.try_exists()? {
+                legacy
+            } else {
+                dedicated
+            };
+            let debug = if client_options.debug_mode {
+                Some(starter_supplies::Manifest::load(
+                    &assets.join("config/debug-starter-chests.json"),
+                )?)
+            } else {
+                None
+            };
+            let service = server_setup::Service::open(
+                save,
+                address,
+                catalog.clone(),
+                debug,
+                !disable_natural_spawning,
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                server_ticks,
+            )?;
+            eprintln!("Dedicated server endpoint: {}", service.address());
+            server_setup::run(service)?;
+            return Ok(());
+        }
         let (core, lease) = make_core()?;
         let runtime = server::Runtime::with_lock(
             core,
@@ -3100,15 +3185,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if server_ticks.is_some() {
         return Err("--server-ticks requires --server".into());
     }
-    let (connection, welcome) = if let Some(address) = connect_address {
-        let credential = server_connection::credentials(
-            save_directory
-                .as_deref()
-                .unwrap_or_else(|| dirs.data_local_dir()),
-            address,
-            &player_name,
-        );
-        client::Client::remote(address, player_name.clone(), &credential)?
+    let (connection, welcome) = if connect_address.is_some() {
+        // CLI connections use the same asynchronous Join Server path as the UI,
+        // including first-visitor world creation and cancellation.
+        (client::Client::dormant(), client::Welcome::menu())
     } else if play
         || movement_course
         || source.is_some()
@@ -3138,7 +3218,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..default()
     };
     let position = Vec3::from_array(welcome.you.position);
-    if play {
+    if play && connection.connected {
         game.resume();
     }
     if open_clothing {
@@ -3152,6 +3232,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         host_address,
     );
     browser.configure_server(connect_address, &player_name);
+    if let Some(address) = connect_address {
+        game.page = Page::Worlds;
+        browser.request = Some(world_menu::Request::Connect(address, player_name.clone()));
+    }
     if connection.connected {
         browser.begin_entry(&mut game);
     }
@@ -3216,6 +3300,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_world_properties,
             capture_entry_menu,
             capture_server_entry,
+            capture_server_setup,
         ))
         .insert_resource(vital_stats_capture::Capture::new(capture_stats))
         .insert_resource(stats_inventory_capture::Capture::new(
