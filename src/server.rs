@@ -28,7 +28,9 @@ impl ServerIo {
         match self {
             Self::Tcp(w) => w.receive().map_err(|e| e.to_string()),
             Self::Local { rx, .. } => {
-                let rx = rx.get_mut().unwrap();
+                let rx = rx
+                    .get_mut()
+                    .map_err(|_| "Local transport receiver is poisoned".to_owned())?;
                 let mut result = Vec::new();
                 for _ in 0..256 {
                     match rx.try_recv() {
@@ -217,7 +219,7 @@ impl Runtime {
             l.set_nonblocking(true).map_err(|e| e.to_string())?;
             eprintln!(
                 "Authoritative server listening on {} (protocol {VERSION}, {HZ} Hz)",
-                l.local_addr().unwrap()
+                l.local_addr().map_err(|e| e.to_string())?
             );
         }
         Ok(Self {
@@ -388,6 +390,14 @@ impl Runtime {
             }
         }
         self.core.step();
+        if let Some(error) = &self.core.simulation_error {
+            self.error = Some(error.clone());
+            self.stop.store(true, Ordering::Release);
+            for peer in &mut self.peers {
+                let _ = peer.io.send(&ServerMessage::Error(error.clone()));
+            }
+            return;
+        }
         let events = std::mem::take(&mut self.core.events);
         let mut dead = Vec::new();
         for (i, peer) in self.peers.iter_mut().enumerate() {
@@ -535,7 +545,12 @@ fn save_on_exit(
         .core
         .save()
         .and_then(|_| runtime.error.clone().map_or(Ok(()), Err));
-    *result.0.lock().unwrap() = Some(saved);
+    match result.0.lock() {
+        Ok(mut slot) => *slot = Some(saved),
+        Err(poisoned) => {
+            *poisoned.into_inner() = Some(Err("Server shutdown result mutex is poisoned".into()))
+        }
+    }
 }
 pub fn run(runtime: Runtime, dedicated: bool) -> Result<(), String> {
     let result = Arc::new(Mutex::new(None));
@@ -556,7 +571,7 @@ pub fn run(runtime: Runtime, dedicated: bool) -> Result<(), String> {
     app.run();
     result
         .lock()
-        .unwrap()
+        .map_err(|_| "Server shutdown result mutex is poisoned".to_owned())?
         .take()
         .unwrap_or_else(|| Err("Server exited before final save".into()))
 }
@@ -584,7 +599,9 @@ impl ClientIo {
         match self {
             Self::Tcp(w) => w.receive().map_err(|e| e.to_string()),
             Self::Local { rx, .. } => {
-                let rx = rx.get_mut().unwrap();
+                let rx = rx
+                    .get_mut()
+                    .map_err(|_| "Local transport receiver is poisoned".to_owned())?;
                 let mut result = Vec::new();
                 for _ in 0..256 {
                     match rx.try_recv() {

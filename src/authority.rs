@@ -121,7 +121,7 @@ impl Actor {
         let state = self.sleep.as_ref();
         Some(crate::sleep::View {
             rest: fatigue.rest,
-            sleeping: state.is_some_and(|s| s.sleeping()),
+            sleeping: state.is_some_and(super::sleep::State::sleeping),
             factor: state.map_or(0., |s| s.factor),
             blackout: self
                 .sleep_overlay
@@ -140,7 +140,7 @@ impl Actor {
         let mut view = self.view.clone();
         view.aim = self.weapon.view.clone();
         view.ranged = self.ranged.clone();
-        view.sickness = self.sickness.as_ref().map(|s| s.view());
+        view.sickness = self.sickness.as_ref().map(super::sickness::State::view);
         view.life = self.life.as_ref().map(|state| {
             let mut life = state.view(tick);
             let body = self
@@ -164,9 +164,15 @@ impl Actor {
         crate::level::calculate(crate::level::Inputs {
             level: self.view.level,
             stamina: self.metabolism.as_ref().map_or(1., |m| m.stamina),
-            clothing: self.clothing.as_ref().map_or(1., |c| c.movement_factor()),
+            clothing: self
+                .clothing
+                .as_ref()
+                .map_or(1., super::clothing::State::movement_factor),
             mode,
-            sick: self.sickness.as_ref().is_some_and(|s| s.sick()),
+            sick: self
+                .sickness
+                .as_ref()
+                .is_some_and(super::sickness::State::sick),
             puking: self.sickness.as_ref().is_some_and(|s| s.puke.is_some()),
             ..Default::default()
         })
@@ -235,7 +241,8 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
-    pub(crate) body_integrator: crate::simulation::BodyIntegrator,
+    pub(crate) simulation: crate::simulation::AuthorityWorld,
+    pub(crate) simulation_error: Option<String>,
     pub moving: crate::moving_blocks::State,
     /// Trusted host session policy; never enabled by a client intent or save.
     pub(crate) debug: Option<crate::debug_tools::Authority>,
@@ -324,7 +331,8 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
-            body_integrator: Default::default(),
+            simulation: Default::default(),
+            simulation_error: None,
             moving: Default::default(),
             natural: None,
             lighting: Default::default(),
@@ -395,10 +403,11 @@ impl Core {
                     .as_ref()
                     .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
             });
-            let escape_data = saved
-                .creatures
-                .iter()
-                .any(|c| c.navigation.as_ref().is_some_and(|n| n.escaping()));
+            let escape_data = saved.creatures.iter().any(|c| {
+                c.navigation
+                    .as_ref()
+                    .is_some_and(super::creature_navigation::State::escaping)
+            });
             if (saved.version == 13 && !escape_data) || (saved.version < 13 && escape_data) {
                 return Err("Saved escape behavior/version mismatch".into());
             }
@@ -507,7 +516,10 @@ impl Core {
                 return Err("Saved udder/version mismatch".into());
             }
             let dynamic = saved.next_creature.is_some()
-                || saved.blast.as_ref().is_some_and(|s| s.dynamic_entities());
+                || saved
+                    .blast
+                    .as_ref()
+                    .is_some_and(super::blast::Saved::dynamic_entities);
             if (saved.version == 10 && !dynamic) || (saved.version < 10 && dynamic) {
                 return Err("Saved dynamic entity/version mismatch".into());
             }
@@ -603,7 +615,10 @@ impl Core {
                     }
                     actor.clothing = Some(state);
                 }
-                let clothing = actor.clothing.as_ref().unwrap();
+                let clothing = actor
+                    .clothing
+                    .as_ref()
+                    .ok_or("Saved player clothing is missing")?;
                 if !clothing.valid() {
                     return Err("Invalid saved clothing".into());
                 }
@@ -624,7 +639,7 @@ impl Core {
                 if actor.sickness.as_ref().is_some_and(|s| !s.valid()) {
                     return Err("Invalid saved sickness".into());
                 }
-                actor.view.sickness = actor.sickness.as_ref().map(|s| s.view());
+                actor.view.sickness = actor.sickness.as_ref().map(super::sickness::State::view);
                 if actor.sleep.is_some() != actor.fatigue.is_some()
                     || actor
                         .sleep
@@ -1038,7 +1053,7 @@ impl Core {
             return Err("Player is already connected".into());
         }
         self.adopt_hotbar(id)?;
-        let a = self.players.get_mut(&id).unwrap();
+        let a = self.players.get_mut(&id).ok_or("Unknown player")?;
         a.input = Input::default();
         a.last_input = self.tick;
         self.save_requested = true;
@@ -1064,6 +1079,9 @@ impl Core {
         tick: u64,
         intent: Intent,
     ) -> Result<(), String> {
+        if let Some(error) = &self.simulation_error {
+            return Err(error.clone());
+        }
         if !self.connected.contains(&id) {
             return Err("Disconnected player".into());
         }
@@ -1103,7 +1121,7 @@ impl Core {
         if !matches!(intent, Intent::Input(_) | Intent::Save) {
             self.cancel_weapon(id);
         }
-        let a = self.players.get_mut(&id).unwrap();
+        let a = self.players.get_mut(&id).ok_or("Unknown player")?;
         if matches!(intent, Intent::CycleTime) {
             if self.mode() != crate::world_rules::Mode::Creative {
                 return Err("Time changes require Creative mode".into());
@@ -1114,7 +1132,7 @@ impl Core {
             return Ok(());
         }
         if matches!(intent, Intent::InspectStats) {
-            let actor = self.players.get_mut(&id).unwrap();
+            let actor = self.players.get_mut(&id).ok_or("Unknown player")?;
             actor.inspecting_stats = true;
             actor.crossbow_drag = None;
             actor.open_bench = None;
@@ -1524,14 +1542,16 @@ impl Core {
         } else {
             self.players.get(&id).ok_or("Unknown player")?.view.level
         };
-        let a = self.players.get_mut(&id).unwrap();
+        let a = self.players.get_mut(&id).ok_or("Unknown player")?;
         let table: &mut dyn crate::crafting_table::Container = if let Some(ref bench) = bench {
             if let Some(chest) = self.chests.get_mut(&bench.cell) {
                 chest
             } else if let Some(furnace) = self.furnaces.get_mut(&bench.cell) {
                 furnace
             } else {
-                self.tables.get_mut(&bench.cell).unwrap()
+                self.tables
+                    .get_mut(&bench.cell)
+                    .ok_or("Crafting table is missing")?
             }
         } else {
             &mut a.view.personal_crafting
@@ -1612,10 +1632,12 @@ impl Core {
         });
     }
     fn update_furnaces(&mut self) {
-        let cells: Vec<_> = self.furnaces.keys().copied().collect();
-        for cell in cells {
-            let level = self.interacting_level(cell);
-            let furnace = self.furnaces.get_mut(&cell).unwrap();
+        let levels: Vec<_> = self
+            .furnaces
+            .keys()
+            .map(|&cell| self.interacting_level(cell))
+            .collect();
+        for ((&cell, furnace), level) in self.furnaces.iter_mut().zip(levels) {
             let before = furnace.slots.clone();
             let previous_heat = furnace.heat;
             let explosion = furnace.tick(&self.catalog, level, self.sim_dt);
@@ -1639,6 +1661,9 @@ impl Core {
         }
     }
     pub fn step(&mut self) {
+        if self.simulation_error.is_some() {
+            return;
+        }
         self.process_block_updates();
         self.tick += 1;
         let expired: Vec<_> = self
@@ -1681,6 +1706,9 @@ impl Core {
             self.clock.next(DT, &players);
             self.sim_dt = self.clock.delta;
             self.simulate();
+            if self.simulation_error.is_some() {
+                return;
+            }
             self.process_block_updates();
             update += 1;
         }
@@ -1735,11 +1763,7 @@ impl Core {
         self.update_sleep();
         self.update_clothing();
         self.dispatch_animal_food_events();
-        let mut campfire = self
-            .blast
-            .campfire
-            .take()
-            .expect("campfire initialized before pickables");
+        let mut campfire = self.take_campfire();
         let mut campfire_requests = Vec::new();
         let mut campfire_effects = Vec::new();
         let mut chest_sounds = Vec::new();
@@ -1855,11 +1879,13 @@ impl Core {
             }
         }
         let ids: Vec<_> = self.connected.iter().copied().collect();
-        let mut controls = BTreeMap::new();
         // Default-order brains run before every Locomotion (1) and Body (2).
         // Prepare identity/geometry without advancing any locomotion first.
         for &id in &ids {
-            let a = self.players.get_mut(&id).unwrap();
+            let Some(a) = self.players.get_mut(&id) else {
+                self.simulation_error = Some(format!("Connected player {id} is missing"));
+                return;
+            };
             a.body
                 .get_or_insert_with(|| Body::from_eye(Vec3::from_array(a.view.position)));
         }
@@ -1868,22 +1894,20 @@ impl Core {
         self.prepare_creature_bodies();
         self.update_creature_brains();
         // Original phase order: all locomotion (1), then all body integration (2).
-        for &id in &ids {
-            let mut a = self.players.remove(&id).unwrap();
-            if self.tick - a.last_input > 15 || !a.input.active || a.sleep_blocked() {
-                a.input = Input {
-                    active: a.input.active,
-                    yaw: a.view.yaw,
-                    pitch: a.view.pitch,
-                    selected: a.view.selected,
-                    ..Default::default()
-                };
-                a.view.mining = None;
+        let controls = match self.drive_players() {
+            Ok(controls) => controls,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return;
             }
-            controls.insert(id, self.prepare_actor(&mut a));
-            self.players.insert(id, a);
-        }
-        let creature_controls = self.prepare_creatures();
+        };
+        let creature_controls = match self.prepare_creatures() {
+            Ok(controls) => controls,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return;
+            }
+        };
         let alive: BTreeSet<_> = ids
             .iter()
             .map(|id| BodyId::Player(*id))
@@ -1901,7 +1925,10 @@ impl Core {
         // Original CreatureModels (10) follows every Body (2), including collision
         // responses that later bodies apply to earlier players.
         for &id in &ids {
-            let mut a = self.players.remove(&id).unwrap();
+            let Some(mut a) = self.players.remove(&id) else {
+                self.simulation_error = Some(format!("Connected player {id} is missing"));
+                return;
+            };
             self.footstep_sound(&mut a);
             self.players.insert(id, a);
         }
@@ -1910,7 +1937,10 @@ impl Core {
         self.update_bird_models();
         self.update_unanimated_spawn_fades();
         for id in ids {
-            let mut a = self.players.remove(&id).unwrap();
+            let Some(mut a) = self.players.remove(&id) else {
+                self.simulation_error = Some(format!("Connected player {id} is missing"));
+                return;
+            };
             // Stable server phase order replaces original Default-order ties.
             a.miner
                 .update(self.sim_dt, self.tick, !self.config.survival, 0.2);
@@ -1991,7 +2021,7 @@ impl Core {
                         .iter()
                         .any(|c| (**k - *c).abs().max_element() <= VIEW_RADIUS + 1)
                 })
-                .map(|k| k.to_array())
+                .map(IVec2::to_array)
                 .collect();
             self.discard_campfires(&retained);
             self.discard_meters(&retained);
@@ -2005,84 +2035,47 @@ impl Core {
     fn held(&self, a: &Actor) -> Option<u32> {
         a.view.inventory.item(a.view.selected as usize)
     }
-    fn prepare_actor(&mut self, a: &mut Actor) -> Control {
-        if self.config.survival {
-            a.view.flying = false;
-        }
-        let pos = Vec3::from_array(a.view.position);
-        let input = &a.input;
-        a.view.yaw = input.yaw;
-        a.view.pitch = if let Some(order) = a.sickness.as_ref().and_then(|s| s.look_order) {
-            (a.view.pitch + self.sim_dt * crate::body_profile::look_speed("Player") * order)
-                .clamp(-1.553, 1.553)
-        } else {
-            input.pitch
+    fn drive_players(&mut self) -> Result<BTreeMap<PlayerId, Control>, String> {
+        let players = self
+            .connected
+            .iter()
+            .map(|id| {
+                self.players
+                    .remove(id)
+                    .map(|a| (*id, a))
+                    .ok_or_else(|| format!("Connected player {id} is missing"))
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let rules = crate::simulation::Rules {
+            seed: self.config.seed,
+            survival: self.config.survival,
+            mode: self.mode() as u8,
         };
-        a.view.selected = input.selected;
-        if input.toggle_flight && !self.config.survival {
-            a.view.flying = !a.view.flying;
-        }
-        let center = key(pos.floor().as_ivec3());
-        for dx in -1..=1 {
-            for dz in -1..=1 {
-                self.world.ensure(center + IVec2::new(dx, dz));
-            }
-        }
-        let mut body = a.body.take().unwrap_or_else(|| Body::from_eye(pos));
-        body.profile = self
-            .catalog
-            .bodies
-            .get("Player")
-            .copied()
-            .unwrap_or_default();
-        let clothing = a.clothing.as_ref().expect("clothing initialized");
-        body.profile.density = if let Some(state) = a.metabolism.as_mut() {
-            state.sync_clothing(clothing.density);
-            state.density
-        } else {
-            clothing.density
-        };
-        if input.toggle_flight && a.view.flying {
-            body.target_crouch = 0.;
-        }
-        let control = Control {
-            water_rotation: [0.; 2],
-            speed_factor: a.level_factors(self.mode() as u8).speed,
-            axes: input.axes,
-            yaw: input.yaw,
-            pitch: a.view.pitch,
-            jump: input.jump || a.metabolism.as_ref().is_some_and(|s| s.auto_jump),
-            flying: a.view.flying,
-            horizontal_flight: true,
-            toggle_crouch: input.toggle_crouch && !input.toggle_flight,
-            walk_order: true,
-            fluid_phase: (a.view.id % 1000) as f64,
+        let frame = crate::simulation::Frame {
+            tick: self.tick,
+            age: self.elapsed,
             game_time: self.calendar.game_time,
+            dt: self.sim_dt,
         };
-        if a.view.health > 0. {
-            body.drive(&self.world, &control, self.sim_dt);
-        } else {
-            body.motion.gravity = true;
-            body.motion.ground_drag = true;
-            body.motion.water_drag = true;
-        }
-        if let Some(state) = a.metabolism.as_mut() {
-            let axes = Vec3::from_array(input.axes).clamp_length_max(1.);
-            let crouch = if body.crouch > 0. { 0.66 } else { 1. };
-            state.last_walk = [axes.x * crouch, -axes.z * crouch];
-            state.last_jump = if control.jump { 1. } else { 0. };
-            state.auto_jump = false;
-            if let Some(factors) = state.factors {
-                a.view.metabolism = Some(state.view(factors));
+        let driven = self.simulation.drive_players(
+            &mut self.world,
+            &mut self.catalog,
+            rules,
+            frame,
+            players,
+        )?;
+        self.players.extend(driven.players);
+        for (id, footfall) in driven.footfalls {
+            if let BodyId::Player(id) = id {
+                let actor = self
+                    .players
+                    .remove(&id)
+                    .ok_or_else(|| format!("Driven player {id} is missing"))?;
+                self.play_body_footfall(&actor, footfall.ladder, footfall.loudness);
+                self.players.insert(id, actor);
             }
         }
-        let footfalls = std::mem::take(&mut body.motion.footfalls);
-        a.clothing_motion = input.axes[0] != 0. || input.axes[2] != 0. || control.jump;
-        a.body = Some(body);
-        for footfall in footfalls {
-            self.play_body_footfall(a, footfall.ladder, footfall.loudness);
-        }
-        control
+        Ok(driven.controls)
     }
     fn interact(&mut self, a: &mut Actor) -> bool {
         // The original player controller gates hit/dig/interact after a completed
@@ -2852,11 +2845,11 @@ impl Core {
                     .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0))
             {
                 14
-            } else if self
-                .creatures
-                .iter()
-                .any(|c| c.navigation.as_ref().is_some_and(|n| n.escaping()))
-            {
+            } else if self.creatures.iter().any(|c| {
+                c.navigation
+                    .as_ref()
+                    .is_some_and(super::creature_navigation::State::escaping)
+            }) {
                 13
             } else if self.creatures.iter().any(|c| {
                 c.navigation
@@ -2932,7 +2925,9 @@ impl Core {
                     || self.natural.is_some()
                     || self.creatures.iter().any(|c| {
                         c.constant_spawn
-                            || c.navigation.as_ref().is_some_and(|n| n.escaping())
+                            || c.navigation
+                                .as_ref()
+                                .is_some_and(super::creature_navigation::State::escaping)
                             || c.navigation
                                 .as_ref()
                                 .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
@@ -2958,13 +2953,16 @@ impl Core {
             furnaces: self.furnaces.iter().map(|(&p, f)| (p, f.save())).collect(),
             pending_explosions: self.pending_explosions.clone(),
             loaded_chunks: Some({
-                let mut chunks: Vec<_> = self.world.chunks.keys().map(|k| k.to_array()).collect();
+                let mut chunks: Vec<_> = self.world.chunks.keys().map(IVec2::to_array).collect();
                 chunks.sort_unstable();
                 chunks
             }),
         }
     }
     pub fn save(&self) -> Result<(), String> {
+        if let Some(error) = &self.simulation_error {
+            return Err(format!("Simulation failed; save preserved: {error}"));
+        }
         crate::save::write_atomic(&self.config.save, &self.stored())
     }
     pub(crate) fn ensure_adventure_snapshot(&mut self) -> Result<(), String> {
@@ -3017,7 +3015,10 @@ impl Core {
                 actor.view.position = fresh.free_spawn();
                 fresh.players.insert(id, actor);
             }
-            let actor = fresh.players.get_mut(&id).unwrap();
+            let actor = fresh
+                .players
+                .get_mut(&id)
+                .ok_or("Restored player is missing")?;
             actor.token = previous.token.clone();
             actor.view.acknowledged = previous.view.acknowledged;
             actor.input = Input::default();
@@ -3028,7 +3029,9 @@ impl Core {
                 fresh.connected.insert(id);
             }
         }
-        for id in fresh.connected.iter().copied().collect::<Vec<_>>() {
+        // Hotbar adoption mutably borrows the authority; retain this ID snapshot.
+        let connected: Vec<_> = fresh.connected.iter().copied().collect();
+        for id in connected {
             fresh.adopt_hotbar(id)?;
         }
         for table in fresh.tables.values_mut() {
@@ -3088,8 +3091,8 @@ impl Core {
             }
         }
     }
-    fn prepare_creatures(&mut self) -> Vec<Control> {
-        use crate::navigation::{BodyInfo, Context, JumpContext, Orders};
+    fn prepare_creatures(&mut self) -> Result<Vec<Control>, String> {
+        use crate::navigation::BodyInfo;
         let bodies: Vec<_> = self
             .body_space
             .all_ids()
@@ -3107,102 +3110,31 @@ impl Core {
                 })
             })
             .collect();
-        let mut controls = Vec::new();
-        let mut sounds = Vec::new();
-        for a in &mut self.creatures {
-            let body = a.body.as_mut().unwrap();
-            let position = Vec3::from_array(body.position);
-            let control = Control {
-                yaw: a.view.yaw,
-                walk_order: false,
-                water_rotation: crate::creature_roaming::profiles()
-                    .get(&a.view.model)
-                    .map_or([0.; 2], |p| [p.water_turn, p.water_sway]),
-                fluid_phase: (a.view.id % 1000) as f64,
-                game_time: self.calendar.game_time,
-                ..Default::default()
-            };
-            if let Some(profile) = crate::navigation::data().profiles.get(&a.view.model) {
-                let seed = self.config.seed ^ a.view.id as u32;
-                let state = a.navigation.get_or_insert_with(|| {
-                    crate::creature_navigation::State::new(
-                        seed ^ 0x50494c54,
-                        seed ^ 0x4c4f434f,
-                        a.view.yaw,
-                    )
-                });
-                state.initialize(profile);
-                body.profile.walk = state.motion.speeds[0];
-                let context = Context {
-                    time: self.calendar.game_time,
-                    me: BodyInfo {
-                        id: BodyId::Creature(a.view.id),
-                        position,
-                        width: body.profile.size[0],
-                    },
-                    forward: state.motion.rotation.forward(),
-                    collision: Vec3::from_array(body.motion.collision),
-                    standing: body.standing.is_some(),
-                    immersion: body.immersion_factor,
-                    walk: state.motion.speeds[0],
-                    fly: state.motion.speeds[1],
-                    swim: state.motion.speeds[2],
-                    air_walk: profile.in_air_walk_factor,
-                    bodies: &bodies,
-                };
-                let mut orders = state.pilot.update(
-                    &mut state.pilot_random,
-                    &context,
-                    &self.world,
-                    &mut body.motion.smooth_rise,
-                    &Orders::default(),
-                );
-                orders.jump = orders.jump.max(state.collision_jump);
-                state.collision_jump = 0.;
-                orders.jump = state.auto.update(
-                    &self.world,
-                    &JumpContext {
-                        time: self.calendar.game_time,
-                        position,
-                        right: state.motion.rotation.right(),
-                        forward: state.motion.rotation.forward(),
-                        collision: Vec3::from_array(body.motion.collision),
-                        last_walk: state.motion.last_walk,
-                        crouch: body.crouch,
-                        enabled: profile.auto_jump,
-                        strength: profile.jump_strength,
-                        jump: orders.jump,
-                    },
-                );
-                state.motion.update(
-                    body,
-                    &self.world,
-                    &crate::creature_motion::Drive {
-                        profile,
-                        orders: &orders,
-                        dt: self.sim_dt,
-                        health: a.view.health,
-                        embedded: body.embedded_in_ice(),
-                    },
-                );
-                state.rotation = state.motion.rotation;
-                a.view.yaw = state.rotation.angle();
-            } else if a.view.health > 0. {
-                body.drive(&self.world, &control, self.sim_dt);
-            } else {
-                body.motion.gravity = true;
-                body.motion.ground_drag = true;
-                body.motion.water_drag = true;
+        let rules = crate::simulation::Rules {
+            seed: self.config.seed,
+            survival: self.config.survival,
+            mode: self.mode() as u8,
+        };
+        let frame = crate::simulation::Frame {
+            tick: self.tick,
+            age: self.elapsed,
+            game_time: self.calendar.game_time,
+            dt: self.sim_dt,
+        };
+        let driven = self.simulation.drive_creatures(
+            &mut self.world,
+            rules,
+            frame,
+            bodies,
+            std::mem::take(&mut self.creatures),
+        )?;
+        self.creatures = driven.creatures;
+        for (id, footfall) in driven.footfalls {
+            if let BodyId::Creature(id) = id {
+                self.creature_footfall(id, footfall.loudness);
             }
-            for footfall in std::mem::take(&mut body.motion.footfalls) {
-                sounds.push((a.view.id, footfall.loudness));
-            }
-            controls.push(control);
         }
-        for (id, loudness) in sounds {
-            self.creature_footfall(id, loudness);
-        }
-        controls
+        Ok(driven.controls)
     }
     fn integrate_bodies(
         &mut self,
@@ -3232,7 +3164,7 @@ impl Core {
             game_time: self.calendar.game_time,
             dt: self.sim_dt,
         };
-        let mut integrated = self.body_integrator.integrate(
+        let mut integrated = self.simulation.integrate(
             &mut self.world,
             &mut self.fluids,
             &mut self.body_space,

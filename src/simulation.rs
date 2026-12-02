@@ -20,9 +20,16 @@ pub struct AuthorityStep;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct IntegrationStep;
 
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct PlayerDriveStep;
+
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct CreatureDriveStep;
+
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
     Input,
+    Prepare,
     Drive,
     Spatial,
     Integrate,
@@ -53,12 +60,14 @@ impl Default for Frame {
 
 #[derive(Resource)]
 pub struct Rules {
+    pub seed: u32,
     pub survival: bool,
     pub mode: u8,
 }
 impl Default for Rules {
     fn default() -> Self {
         Self {
+            seed: 0,
             survival: true,
             mode: 2,
         }
@@ -73,13 +82,19 @@ pub struct Simulated;
 pub struct MotorControl(pub Control);
 
 #[derive(Component, Default)]
-pub struct IntegrationResult(pub Outcome);
+pub struct IntegrationResult {
+    pub outcome: Outcome,
+    pub initial: [f32; 3],
+}
 
 #[derive(Resource, Default)]
 pub struct FluidState(pub Fluids);
 
 #[derive(Resource, Default)]
 pub struct SpatialIndex(pub BodySpace);
+
+#[derive(Resource, Default)]
+pub struct NavigationBodies(pub Vec<crate::navigation::BodyInfo>);
 
 #[derive(Resource, Default)]
 pub struct BodyEvents {
@@ -106,15 +121,19 @@ impl Plugin for AuthorityPlugin {
             .init_resource::<FluidState>()
             .init_resource::<SpatialIndex>()
             .init_resource::<BodyEvents>()
+            .init_resource::<NavigationBodies>()
             .init_resource::<InputQueue>()
             .init_resource::<InputResults>()
             .init_resource::<entities::Identities>()
             .init_schedule(AuthorityStep)
             .init_schedule(IntegrationStep)
+            .init_schedule(PlayerDriveStep)
+            .init_schedule(CreatureDriveStep)
             .configure_sets(
                 AuthorityStep,
                 (
                     Phase::Input,
+                    Phase::Prepare,
                     Phase::Drive,
                     Phase::Spatial,
                     Phase::Integrate,
@@ -124,13 +143,38 @@ impl Plugin for AuthorityPlugin {
                 )
                     .chain(),
             )
-            .add_systems(AuthorityStep, ingest_inputs.in_set(Phase::Input))
-            .add_systems(AuthorityStep, drive_players.in_set(Phase::Drive))
+            .add_systems(
+                AuthorityStep,
+                (clear_body_events, ingest_inputs)
+                    .chain()
+                    .in_set(Phase::Input),
+            )
+            .add_systems(
+                AuthorityStep,
+                (prepare_body_profiles, register_bodies)
+                    .chain()
+                    .in_set(Phase::Prepare),
+            )
+            .add_systems(
+                AuthorityStep,
+                (drive_players, collect_navigation_bodies, drive_creatures)
+                    .chain()
+                    .in_set(Phase::Drive),
+            )
             .add_systems(AuthorityStep, register_bodies.in_set(Phase::Spatial))
             .add_systems(AuthorityStep, integrate_bodies.in_set(Phase::Integrate))
-            .add_systems(AuthorityStep, project_players.in_set(Phase::Project))
+            .add_systems(AuthorityStep, record_body_contacts.in_set(Phase::Act))
+            .add_systems(
+                AuthorityStep,
+                (project_players, project_creatures).in_set(Phase::Project),
+            )
             .add_systems(AuthorityStep, consume_edges.in_set(Phase::Finish));
-        app.add_systems(IntegrationStep, (register_bodies, integrate_bodies).chain());
+        app.add_systems(IntegrationStep, (register_bodies, integrate_bodies).chain())
+            .add_systems(PlayerDriveStep, (clear_body_events, drive_players).chain())
+            .add_systems(
+                CreatureDriveStep,
+                (clear_body_events, drive_creatures).chain(),
+            );
     }
 }
 
@@ -221,6 +265,7 @@ type PlayerDriveData = (
     &'static mut Controller,
     &'static mut entities::Equipment,
     &'static mut MotorControl,
+    &'static mut entities::PlayerProjection,
 );
 
 type PlayerProjectionData = (
@@ -242,7 +287,6 @@ fn drive_players(
     mut events: ResMut<BodyEvents>,
     mut players: Query<PlayerDriveData, With<Simulated>>,
 ) {
-    events.footfalls.clear();
     for (
         identity,
         mut physical,
@@ -251,6 +295,7 @@ fn drive_players(
         mut controller,
         mut equipment,
         mut motor,
+        mut projection,
     ) in &mut players
     {
         if frame.tick.saturating_sub(controller.last_input) > 15
@@ -264,6 +309,7 @@ fn drive_players(
                 selected: values.selected,
                 ..Default::default()
             };
+            projection.0.mining = None;
         }
         let input = &controller.input;
         values.yaw = input.yaw;
@@ -328,6 +374,9 @@ fn drive_players(
             state.last_walk = [axes.x * crouch, -axes.z * crouch];
             state.last_jump = if control.jump { 1. } else { 0. };
             state.auto_jump = false;
+            if let Some(factors) = state.factors {
+                projection.0.metabolism = Some(state.view(factors));
+            }
         }
         equipment.clothing_motion = input.axes[0] != 0. || input.axes[2] != 0. || control.jump;
         events.footfalls.extend(
@@ -335,6 +384,117 @@ fn drive_players(
                 .into_iter()
                 .map(|f| (identity.id, f)),
         );
+        motor.0 = control;
+    }
+}
+
+type CreatureDriveData = (
+    &'static Identity,
+    &'static entities::CreatureIdentity,
+    &'static mut PhysicalBody,
+    &'static mut entities::CreatureBehavior,
+    &'static mut MotorControl,
+);
+
+fn drive_creatures(
+    terrain: Res<Terrain>,
+    frame: Res<Frame>,
+    rules: Res<Rules>,
+    navigation: Res<NavigationBodies>,
+    mut events: ResMut<BodyEvents>,
+    mut creatures: Query<CreatureDriveData, With<Simulated>>,
+) {
+    use crate::navigation::{BodyInfo, Context, JumpContext, Orders};
+    for (identity, creature, mut physical, mut behavior, mut motor) in &mut creatures {
+        let BodyId::Creature(id) = identity.id else {
+            continue;
+        };
+        let body = &mut physical.body;
+        let behavior = &mut *behavior;
+        let yaw = behavior.view.yaw;
+        let health = behavior.view.health;
+        let position = Vec3::from_array(body.position);
+        let control = Control {
+            yaw,
+            walk_order: false,
+            water_rotation: crate::creature_roaming::profiles()
+                .get(&creature.model)
+                .map_or([0.; 2], |p| [p.water_turn, p.water_sway]),
+            fluid_phase: (id % 1000) as f64,
+            game_time: frame.game_time,
+            ..Default::default()
+        };
+        if let Some(profile) = crate::navigation::data().profiles.get(&creature.model) {
+            let seed = rules.seed ^ id as u32;
+            let state = behavior.navigation.get_or_insert_with(|| {
+                crate::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
+            });
+            state.initialize(profile);
+            body.profile.walk = state.motion.speeds[0];
+            let context = Context {
+                time: frame.game_time,
+                me: BodyInfo {
+                    id: BodyId::Creature(id),
+                    position,
+                    width: body.profile.size[0],
+                },
+                forward: state.motion.rotation.forward(),
+                collision: Vec3::from_array(body.motion.collision),
+                standing: body.standing.is_some(),
+                immersion: body.immersion_factor,
+                walk: state.motion.speeds[0],
+                fly: state.motion.speeds[1],
+                swim: state.motion.speeds[2],
+                air_walk: profile.in_air_walk_factor,
+                bodies: &navigation.0,
+            };
+            let mut orders = state.pilot.update(
+                &mut state.pilot_random,
+                &context,
+                &terrain,
+                &mut body.motion.smooth_rise,
+                &Orders::default(),
+            );
+            orders.jump = orders.jump.max(state.collision_jump);
+            state.collision_jump = 0.;
+            orders.jump = state.auto.update(
+                &terrain,
+                &JumpContext {
+                    time: frame.game_time,
+                    position,
+                    right: state.motion.rotation.right(),
+                    forward: state.motion.rotation.forward(),
+                    collision: Vec3::from_array(body.motion.collision),
+                    last_walk: state.motion.last_walk,
+                    crouch: body.crouch,
+                    enabled: profile.auto_jump,
+                    strength: profile.jump_strength,
+                    jump: orders.jump,
+                },
+            );
+            state.motion.update(
+                body,
+                &terrain,
+                &crate::creature_motion::Drive {
+                    profile,
+                    orders: &orders,
+                    dt: frame.dt,
+                    health,
+                    embedded: body.embedded_in_ice(),
+                },
+            );
+            state.rotation = state.motion.rotation;
+            behavior.view.yaw = state.rotation.angle();
+        } else if health > 0. {
+            body.drive(&terrain, &control, frame.dt);
+        } else {
+            body.motion.gravity = true;
+            body.motion.ground_drag = true;
+            body.motion.water_drag = true;
+        }
+        for footfall in std::mem::take(&mut body.motion.footfalls) {
+            events.footfalls.push((identity.id, footfall));
+        }
         motor.0 = control;
     }
 }
@@ -353,6 +513,110 @@ fn register_bodies(
     space.0.retain(|id| live.contains(&id));
     for (id, position) in ordered {
         space.0.update(id, Vec3::from_array(position));
+    }
+}
+
+fn clear_body_events(mut events: ResMut<BodyEvents>) {
+    events.footfalls.clear();
+}
+
+fn prepare_body_profiles(
+    mut terrain: ResMut<Terrain>,
+    catalog: Res<Catalog>,
+    mut bodies: Query<(&Identity, &mut PhysicalBody), With<Simulated>>,
+) {
+    for (identity, mut physical) in &mut bodies {
+        let template = match identity.id {
+            BodyId::Player(_) => "Player",
+            BodyId::Creature(_) => &identity.name,
+        };
+        if let Some(profile) = catalog.bodies.get(template) {
+            physical.body.profile = *profile;
+        }
+        let center =
+            crate::terrain::key(Vec3::from_array(physical.body.position).floor().as_ivec3());
+        for x in -1..=1 {
+            for z in -1..=1 {
+                terrain.ensure(center + IVec2::new(x, z));
+            }
+        }
+    }
+}
+
+fn collect_navigation_bodies(
+    space: Res<SpatialIndex>,
+    bodies: Query<(&Identity, &PhysicalBody), With<Simulated>>,
+    mut navigation: ResMut<NavigationBodies>,
+) {
+    let by_id: BTreeMap<_, _> = bodies
+        .iter()
+        .map(|(identity, physical)| {
+            (
+                identity.id,
+                crate::navigation::BodyInfo {
+                    id: identity.id,
+                    position: Vec3::from_array(physical.body.position),
+                    width: physical.body.profile.size[0],
+                },
+            )
+        })
+        .collect();
+    navigation.0 = space
+        .0
+        .all_ids()
+        .into_iter()
+        .filter_map(|id| by_id.get(&id).cloned())
+        .collect();
+}
+
+fn project_creatures(
+    frame: Res<Frame>,
+    mut creatures: Query<
+        (
+            &PhysicalBody,
+            &MotorControl,
+            &IntegrationResult,
+            &mut entities::CreatureBehavior,
+        ),
+        With<Simulated>,
+    >,
+) {
+    for (physical, motor, result, mut behavior) in &mut creatures {
+        let outcome = &result.outcome;
+        if let Some(state) = behavior.navigation.as_mut() {
+            state.rotation = state.rotation.water(
+                outcome.water_angles,
+                [
+                    outcome.water_rotation && motor.0.water_rotation[0] > 0.,
+                    outcome.water_rotation && motor.0.water_rotation[1] > 0.,
+                ],
+            );
+            state.motion.rotation = state.rotation;
+            behavior.view.yaw = state.rotation.angle();
+        }
+        behavior.view.position = physical.body.position;
+        let delta = Vec3::from_array(physical.body.position) - Vec3::from_array(result.initial);
+        behavior.view.speed = Vec2::new(delta.x, delta.z).length() / frame.dt;
+    }
+}
+
+fn record_body_contacts(
+    identities: Res<entities::Identities>,
+    results: Query<(&Identity, &IntegrationResult), With<Simulated>>,
+    mut creatures: Query<&mut entities::CreatureBehavior>,
+) {
+    for (identity, result) in &results {
+        for &other in &result.outcome.contacts {
+            for id in [identity.id, other] {
+                if let BodyId::Creature(id) = id
+                    && let Some(&entity) = identities.creatures.get(&id)
+                    && let Ok(mut behavior) = creatures.get_mut(entity)
+                    && let Some(navigation) = behavior.navigation.as_mut()
+                {
+                    navigation.auto.collided = true;
+                }
+            }
+        }
     }
 }
 
@@ -408,7 +672,8 @@ fn integrate_bodies(
         if matches!(id, BodyId::Player(_)) {
             space.0.update(id, Vec3::from_array(physical.body.position));
         }
-        result.0 = outcome;
+        result.outcome = outcome;
+        result.initial = initial.to_array();
         for neighbor in neighbors {
             if let Some(&e) = ordered.get(&neighbor.id)
                 && let Ok((_, _, mut physical, _, _)) = bodies.get_mut(e)
@@ -497,23 +762,115 @@ pub struct IntegratedBody {
     pub initial: [f32; 3],
 }
 
-/// Transitional boundary for domains still owned by Core. Only physical bodies
-/// cross it, by move; terrain and fluid resources are swapped in and back.
-/// The integrator is the same ECS system used by AuthorityStep.
-pub struct BodyIntegrator {
+pub struct DrivenPlayers {
+    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub controls: BTreeMap<PlayerId, Control>,
+    pub footfalls: Vec<(BodyId, crate::locomotion_state::Footfall)>,
+}
+
+pub struct DrivenCreatures {
+    pub creatures: Vec<crate::authority::Creature>,
+    pub controls: Vec<Control>,
+    pub footfalls: Vec<(BodyId, crate::locomotion_state::Footfall)>,
+}
+
+/// Shared headless simulation world. Legacy domains temporarily move their
+/// state through adapters; each migrated phase uses the AuthorityStep systems.
+/// Terrain, catalog and fluids cross those boundaries by swap, never by clone.
+pub struct AuthorityWorld {
     world: World,
 }
-impl Default for BodyIntegrator {
+impl Default for AuthorityWorld {
     fn default() -> Self {
         let mut app = App::new();
         app.add_plugins(AuthorityPlugin)
-            .insert_resource(Terrain::new(0, true));
+            .insert_resource(Terrain::new(0, true))
+            .insert_resource(Catalog {
+                blocks: Default::default(),
+                recipes: Vec::new(),
+                bodies: Default::default(),
+            });
         Self {
             world: std::mem::take(app.world_mut()),
         }
     }
 }
-impl BodyIntegrator {
+impl AuthorityWorld {
+    pub fn drive_creatures(
+        &mut self,
+        terrain: &mut Terrain,
+        rules: Rules,
+        frame: Frame,
+        neighbors: Vec<crate::navigation::BodyInfo>,
+        creatures: Vec<crate::authority::Creature>,
+    ) -> Result<DrivenCreatures, String> {
+        for creature in creatures {
+            entities::spawn_creature(&mut self.world, creature)?;
+        }
+        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
+        self.world.insert_resource(rules);
+        self.world.insert_resource(frame);
+        self.world.insert_resource(NavigationBodies(neighbors));
+        self.world.run_schedule(CreatureDriveStep);
+        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
+        let ids: Vec<_> = self
+            .world
+            .resource::<entities::Identities>()
+            .creatures
+            .keys()
+            .copied()
+            .collect();
+        let mut creatures = Vec::with_capacity(ids.len());
+        let mut controls = Vec::with_capacity(ids.len());
+        for id in ids {
+            let (creature, motor) = entities::take_creature(&mut self.world, id)?;
+            creatures.push(creature);
+            controls.push(motor.0);
+        }
+        let mut footfalls = std::mem::take(&mut self.world.resource_mut::<BodyEvents>().footfalls);
+        footfalls.sort_by_key(|(id, _)| *id);
+        Ok(DrivenCreatures {
+            creatures,
+            controls,
+            footfalls,
+        })
+    }
+
+    pub fn drive_players(
+        &mut self,
+        terrain: &mut Terrain,
+        catalog: &mut Catalog,
+        rules: Rules,
+        frame: Frame,
+        players: BTreeMap<PlayerId, crate::authority::Actor>,
+    ) -> Result<DrivenPlayers, String> {
+        let ids: Vec<_> = players.keys().copied().collect();
+        for actor in players.into_values() {
+            entities::spawn_player(&mut self.world, actor, true)?;
+        }
+        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
+        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
+        self.world.insert_resource(rules);
+        self.world.insert_resource(frame);
+        self.world.run_schedule(PlayerDriveStep);
+        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
+        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
+        let mut players = BTreeMap::new();
+        let mut controls = BTreeMap::new();
+        for id in ids {
+            let (actor, motor) = entities::take_player(&mut self.world, id)?;
+            players.insert(id, actor);
+            controls.insert(id, motor.0);
+        }
+        let mut footfalls = std::mem::take(&mut self.world.resource_mut::<BodyEvents>().footfalls);
+        footfalls.sort_by_key(|(id, _)| *id);
+        Ok(DrivenPlayers {
+            players,
+            controls,
+            footfalls,
+        })
+    }
+
     pub fn integrate(
         &mut self,
         terrain: &mut Terrain,
@@ -526,10 +883,6 @@ impl BodyIntegrator {
         std::mem::swap(fluids, &mut self.world.resource_mut::<FluidState>().0);
         std::mem::swap(space, &mut self.world.resource_mut::<SpatialIndex>().0);
         self.world.insert_resource(frame);
-        let initial: BTreeMap<_, _> = bodies
-            .iter()
-            .map(|(id, body, _)| (*id, body.position))
-            .collect();
         for (id, body, control) in bodies {
             self.world.spawn((
                 Identity {
@@ -564,10 +917,10 @@ impl BodyIntegrator {
                 entities.push(entity);
                 IntegratedBody {
                     id: identity.id,
-                    initial: initial[&identity.id],
+                    initial: result.initial,
                     body: std::mem::take(&mut physical.body),
                     control: std::mem::take(&mut motor.0),
-                    outcome: std::mem::take(&mut result.0),
+                    outcome: std::mem::take(&mut result.outcome),
                 }
             })
             .collect();

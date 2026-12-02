@@ -363,3 +363,170 @@ fn ecs_offline_players_do_not_move_or_block_connected_players() {
             .is_empty()
     );
 }
+
+#[test]
+fn ecs_legacy_drive_moves_containers_without_copying_and_reuses_the_world() {
+    let (mut app, mut actor) = fixture();
+    actor.view.inventory.add_slot(3, 2, 17);
+    actor.view.personal_crafting.slots[0] = crate::inventory::Slot { value: 2, count: 3 };
+    actor.input = Input {
+        active: true,
+        axes: [1., 0., 0.],
+        ..Default::default()
+    };
+    actor.personal_spawn = Some([4., 70., 9.]);
+    actor.sleep_statistics.went = 9;
+    let inventory = actor.view.inventory.slots.as_ptr();
+    let crafting = actor.view.personal_crafting.slots.as_ptr();
+    let token = actor.token.clone();
+    let position = actor.view.position;
+    let mut authority = AuthorityWorld::default();
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    for tick in 1..=6 {
+        let driven = authority
+            .drive_players(
+                &mut terrain,
+                &mut catalog,
+                Rules::default(),
+                Frame {
+                    tick,
+                    ..Default::default()
+                },
+                BTreeMap::from([(1, actor)]),
+            )
+            .unwrap();
+        actor = driven.players.into_values().next().unwrap();
+        assert_eq!(actor.view.inventory.slots.as_ptr(), inventory);
+        assert_eq!(actor.view.personal_crafting.slots.as_ptr(), crafting);
+        assert_eq!(actor.view.inventory.slot(3).count, 17);
+        assert_eq!(actor.sleep_statistics.went, 9);
+        assert_eq!(actor.personal_spawn, Some([4., 70., 9.]));
+        assert_eq!(actor.token, token);
+        assert_eq!(
+            actor.view.position, position,
+            "Drive must not publish a Body pose early"
+        );
+        assert!(actor.body.as_ref().unwrap().velocity[0] > 0.);
+        assert!(
+            authority
+                .world
+                .resource::<entities::Identities>()
+                .players
+                .is_empty()
+        );
+        assert_eq!(
+            authority
+                .world
+                .query::<&Identity>()
+                .iter(&authority.world)
+                .count(),
+            0
+        );
+    }
+}
+
+#[test]
+fn ecs_incomplete_entity_is_reported_before_a_bundle_is_removed() {
+    let (mut app, actor) = fixture();
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    app.world_mut().entity_mut(entity).remove::<Controller>();
+    let Err(error) = entities::take_player(app.world_mut(), 1) else {
+        panic!("Incomplete player was accepted");
+    };
+    assert!(error.contains("incomplete"));
+    assert!(app.world().get::<PhysicalBody>(entity).is_some());
+    assert_eq!(
+        app.world().resource::<entities::Identities>().players[&1],
+        entity
+    );
+}
+
+#[test]
+fn ecs_player_and_creature_drive_keep_both_footfall_streams() {
+    let (mut app, mut actor) = fixture();
+    actor.body.as_mut().unwrap().motion.collision[1] = 4.;
+    entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    let creature = Creature {
+        constant_spawn: false,
+        udder: None,
+        navigation: None,
+        model_state: None,
+        loot: None,
+        life: None,
+        home: [4., 0.],
+        body: Some(Body {
+            position: [4., 65., 0.],
+            motion: crate::locomotion_state::State {
+                collision: [0., 4., 0.],
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        view: CreatureView {
+            pose: None,
+            id: 71,
+            model: "Fixture".into(),
+            position: [4., 65., 0.],
+            yaw: 0.,
+            phase: 0.,
+            speed: 0.,
+            health: 1.,
+        },
+    };
+    let entity = entities::spawn_creature(app.world_mut(), creature).unwrap();
+    step(&mut app);
+    let events = &app.world().resource::<BodyEvents>().footfalls;
+    assert!(
+        events
+            .iter()
+            .any(|(id, footfall)| *id == BodyId::Player(1) && footfall.loudness == 2.)
+    );
+    assert!(
+        events
+            .iter()
+            .any(|(id, footfall)| *id == BodyId::Creature(71) && footfall.loudness == 2.)
+    );
+    let physical = app.world().get::<PhysicalBody>(entity).unwrap();
+    let behavior = app
+        .world()
+        .get::<entities::CreatureBehavior>(entity)
+        .unwrap();
+    assert_eq!(physical.body.position, behavior.view.position);
+}
+
+#[test]
+fn ecs_authority_fault_stops_runtime_and_preserves_the_previous_save() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let (app, _) = fixture();
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = Core::open(
+        Config {
+            natural_spawning: false,
+            seed: 42,
+            flat: true,
+            survival: true,
+            save: directory.path().join("world.json"),
+            legacy: None,
+            source: None,
+        },
+        app.world().resource::<Catalog>().clone(),
+    )
+    .unwrap();
+    core.save().unwrap();
+    let before = std::fs::read(&core.config.save).unwrap();
+    core.elapsed += 120.;
+    core.simulation_error = Some("Player components are incomplete".into());
+    assert!(core.save().is_err());
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut runtime = crate::server::Runtime::new(core, None, stop.clone(), None).unwrap();
+    let tick = runtime.core.tick;
+    runtime.cycle();
+    assert_eq!(runtime.core.tick, tick);
+    assert!(stop.load(Ordering::Acquire));
+    assert!(runtime.error.as_ref().unwrap().contains("incomplete"));
+    assert_eq!(before, std::fs::read(&runtime.core.config.save).unwrap());
+}

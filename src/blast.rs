@@ -623,7 +623,7 @@ impl Core {
         fire.process_modified(&mut Environment { core: self });
         self.blast.fire = Some(fire);
     }
-    fn take_campfire(&mut self) -> crate::campfire::State {
+    pub(crate) fn take_campfire(&mut self) -> crate::campfire::State {
         self.blast
             .campfire
             .take()

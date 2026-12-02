@@ -160,10 +160,10 @@ impl From<Actor> for PlayerBundle {
         let body = actor
             .body
             .unwrap_or_else(|| Body::from_eye(Vec3::from_array(actor.view.position)));
-        let view = &actor.view;
+        let mut view = actor.view;
         let identity = Identity {
             id: BodyId::Player(view.id),
-            name: view.name.clone(),
+            name: std::mem::take(&mut view.name),
             token: actor.token,
         };
         let values = CharacterValues {
@@ -180,9 +180,9 @@ impl From<Actor> for PlayerBundle {
             inactive_inventory: actor.inactive_inventory,
             clothing: actor.clothing,
             clothing_motion: actor.clothing_motion,
-            inventory: view.inventory.clone(),
-            personal_crafting: view.personal_crafting.clone(),
-            clothes: view.clothes.clone(),
+            inventory: std::mem::take(&mut view.inventory),
+            personal_crafting: std::mem::take(&mut view.personal_crafting),
+            clothes: std::mem::take(&mut view.clothes),
         };
         let conditions = Conditions {
             sleep: actor.sleep,
@@ -224,11 +224,87 @@ impl From<Actor> for PlayerBundle {
             conditions,
             actions,
             controller,
-            projection: PlayerProjection(actor.view),
+            projection: PlayerProjection(view),
             control: super::MotorControl::default(),
             result: super::IntegrationResult::default(),
         }
     }
+}
+
+impl PlayerBundle {
+    /// Move components back across a not-yet-migrated domain boundary. The pose
+    /// projection is published by Project, after Body, rather than during Drive.
+    pub fn into_legacy(self) -> Result<(Actor, super::MotorControl), String> {
+        let mut view = self.projection.0;
+        view.id = match self.identity.id {
+            BodyId::Player(id) => id,
+            BodyId::Creature(_) => return Err("Creature used as player".into()),
+        };
+        view.name = self.identity.name;
+        view.health = self.values.health;
+        view.food = self.values.food;
+        view.air = self.values.air;
+        view.level = self.values.level;
+        view.selected = self.values.selected;
+        view.flying = self.values.flying;
+        view.yaw = self.values.yaw;
+        view.pitch = self.values.pitch;
+        view.acknowledged = self.controller.acknowledged;
+        view.inventory = self.equipment.inventory;
+        view.personal_crafting = self.equipment.personal_crafting;
+        view.clothes = self.equipment.clothes;
+        let actor = Actor {
+            view,
+            token: self.identity.token,
+            body: Some(self.body.body),
+            grounded: self.body.grounded,
+            inactive_inventory: self.equipment.inactive_inventory,
+            clothing: self.equipment.clothing,
+            clothing_motion: self.equipment.clothing_motion,
+            sleep: self.conditions.sleep,
+            fatigue: self.conditions.fatigue,
+            sleep_statistics: self.conditions.sleep_statistics,
+            personal_spawn: self.conditions.personal_spawn,
+            sleep_overlay: self.conditions.sleep_overlay,
+            life: self.conditions.life,
+            vitals: self.conditions.vitals,
+            vital_sounds: self.conditions.vital_sounds,
+            metabolism: self.conditions.metabolism,
+            sickness: self.conditions.sickness,
+            food_statistics: self.conditions.food_statistics,
+            weapon: self.actions.weapon,
+            ranged: self.actions.ranged,
+            inspecting_stats: self.actions.inspecting_stats,
+            combat: self.actions.combat,
+            miner: self.actions.miner,
+            step_distance: self.actions.step_distance,
+            footsteps: self.actions.footsteps,
+            open_bench: self.actions.open_bench,
+            crossbow_drag: self.actions.crossbow_drag,
+            input: self.controller.input,
+            last_input: self.controller.last_input,
+        };
+        Ok((actor, self.control))
+    }
+}
+
+pub fn take_player(
+    world: &mut World,
+    id: PlayerId,
+) -> Result<(Actor, super::MotorControl), String> {
+    let entity = *world
+        .resource::<Identities>()
+        .players
+        .get(&id)
+        .ok_or("Unknown player")?;
+    let bundle = world
+        .get_entity_mut(entity)
+        .map_err(|_| "Player entity is missing")?
+        .take::<PlayerBundle>()
+        .ok_or("Player components are incomplete")?;
+    world.despawn(entity);
+    world.resource_mut::<Identities>().players.remove(&id);
+    bundle.into_legacy()
 }
 pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
     let identity = world
@@ -365,6 +441,50 @@ impl From<Creature> for CreatureBundle {
             result: super::IntegrationResult::default(),
         }
     }
+}
+
+impl CreatureBundle {
+    pub fn into_legacy(self) -> Result<(Creature, super::MotorControl), String> {
+        let mut view = self.behavior.view;
+        view.id = match self.identity.id {
+            BodyId::Creature(id) => id,
+            BodyId::Player(_) => return Err("Player used as creature".into()),
+        };
+        view.model = self.creature.model;
+        Ok((
+            Creature {
+                constant_spawn: self.creature.constant_spawn,
+                home: self.creature.home,
+                udder: self.behavior.udder,
+                navigation: self.behavior.navigation,
+                model_state: self.behavior.model_state,
+                loot: self.behavior.loot,
+                life: self.behavior.life,
+                view,
+                body: Some(self.body.body),
+            },
+            self.control,
+        ))
+    }
+}
+
+pub fn take_creature(
+    world: &mut World,
+    id: u64,
+) -> Result<(Creature, super::MotorControl), String> {
+    let entity = *world
+        .resource::<Identities>()
+        .creatures
+        .get(&id)
+        .ok_or("Unknown creature")?;
+    let bundle = world
+        .get_entity_mut(entity)
+        .map_err(|_| "Creature entity is missing")?
+        .take::<CreatureBundle>()
+        .ok_or("Creature components are incomplete")?;
+    world.despawn(entity);
+    world.resource_mut::<Identities>().creatures.remove(&id);
+    bundle.into_legacy()
 }
 
 pub fn creature_snapshot(world: &World, entity: Entity) -> Result<Creature, String> {
