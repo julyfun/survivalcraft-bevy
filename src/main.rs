@@ -242,6 +242,7 @@ mod natural_spawn;
 mod navigation;
 mod navigation_parity;
 mod navigation_ui;
+mod network_timing;
 mod noise;
 mod npc_combat;
 mod on_fire;
@@ -258,6 +259,8 @@ mod pickables;
 mod player;
 mod player_spawn;
 mod precipitation;
+#[cfg(test)]
+mod presentation_tests;
 mod projectile_parity;
 mod projectiles;
 mod protocol;
@@ -331,6 +334,7 @@ mod ui_layout;
 mod underground;
 mod value_bar;
 mod value_bar_ui;
+mod vertex_light;
 mod vital_stats;
 mod vital_stats_capture;
 #[cfg(test)]
@@ -344,6 +348,7 @@ mod vitals_ui;
 mod voltage_capture;
 mod voltage_editor;
 mod voltage_ui;
+mod walk_bob;
 mod water_view;
 mod water_view_ui;
 mod weapon_aim;
@@ -3824,6 +3829,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(Update, milking_capture::observe.after(client::send_input))
         .add_systems(
             Update,
+            repair_capture::observe
+                .after(render::stream)
+                .after(campfire_view::update)
+                .after(walk_bob::apply),
+        )
+        .add_systems(
+            Update,
             herding_capture::drive
                 .after(client::receive)
                 .before(player::move_player)
@@ -3907,6 +3919,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 behavior_ui::capture_input,
                 client_options_capture::keyboard,
                 (
+                    walk_bob::restore,
                     client::receive,
                     player::smooth_camera,
                     item_icons::request,
@@ -3955,7 +3968,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     (combat_ui::audit, fear_ui::audit, chase_ui::audit).chain(),
                 )
                     .chain(),
-                client::send_input,
+                (client::send_input, walk_bob::apply).chain(),
                 (client::avatars, clothing_view::update).chain(),
                 (
                     health_view::update,

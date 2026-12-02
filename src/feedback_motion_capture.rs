@@ -28,6 +28,7 @@ pub struct Capture {
     until: f64,
     pending: bool,
     frames: Vec<(f64, u64, [f32; 3])>,
+    bob_frames: Vec<f32>,
     records: Vec<serde_json::Value>,
     save: Option<u64>,
 }
@@ -197,7 +198,9 @@ pub fn drive(
                 .windows(2)
                 .filter(|w| {
                     w[0].1 == w[1].1
-                        && Vec3::from_array(w[0].2).distance_squared(Vec3::from_array(w[1].2))
+                        && Vec3::from_array(w[0].2)
+                            .xz()
+                            .distance_squared(Vec3::from_array(w[1].2).xz())
                             > 1e-10
                 })
                 .count();
@@ -206,7 +209,7 @@ pub fn drive(
                 "Camera must move between authoritative snapshots: {sub_tick}"
             );
             std::fs::write("validation/motion-icons-rain.json",serde_json::to_vec_pretty(&serde_json::json!({
-                "records":state.records,"motion_frames":state.frames,"sub_tick_moving_pairs":sub_tick,
+                "records":state.records,"motion_frames":state.frames,"bob_offsets":state.bob_frames,"sub_tick_moving_pairs":sub_tick,
                 "ordinary_input_and_save":true,"post_runtime_core_session_camera_injection":false,
                 "physical_input_claimed":false,"saved":true,
             })).unwrap()).unwrap();
@@ -220,14 +223,15 @@ pub fn observe(
     mut state: ResMut<Capture>,
     time: Res<Time<Real>>,
     client: Res<Client>,
-    camera: Single<&Transform, With<crate::Player>>,
+    camera: Single<(&Transform, &crate::Player)>,
 ) {
     if state.enabled && state.phase == 1 {
         state.frames.push((
             time.elapsed_secs_f64(),
             client.tick,
-            camera.translation.to_array(),
+            camera.0.translation.to_array(),
         ));
+        state.bob_frames.push(camera.1.bob.offset);
     }
 }
 fn captured(

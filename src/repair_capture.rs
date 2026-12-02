@@ -79,6 +79,7 @@ pub struct Capture {
     pending: bool,
     save: Option<u64>,
     records: Vec<serde_json::Value>,
+    dig_frames: Vec<serde_json::Value>,
 }
 impl Capture {
     pub fn new(enabled: bool, cave: bool) -> Self {
@@ -190,6 +191,23 @@ pub fn drive(
                     shot = Some("cave-torch");
                 }
             }
+            3 => {
+                if capture.frames > 45 {
+                    shot = Some("cave-torch-animated");
+                }
+            }
+            4 => {
+                let target = IVec3::new(1, 39, -3);
+                let d = target.as_vec3() + Vec3::new(0.5, 1., 0.5) - camera.translation;
+                client.input.yaw = (-d.x).atan2(-d.z);
+                client.input.pitch = d.y.atan2(d.xz().length());
+                client.input.dig = true;
+                client.input.target = Some(Target {
+                    cell: target.to_array(),
+                    value: world.value(target),
+                    revision: client.revision(crate::terrain::key(target)),
+                });
+            }
             _ => {
                 finish(&mut capture, &mut client, &mut exit);
             }
@@ -300,9 +318,44 @@ fn finish(capture: &mut Capture, client: &mut Client, exit: &mut MessageWriter<A
         return;
     }
     let name = if capture.cave { "cave" } else { "surface" };
-    std::fs::write(format!("validation/repairs-{name}.json"),serde_json::to_vec_pretty(&serde_json::json!({"records":capture.records,"saved":true,"ordinary_input_and_picking":true,"post_runtime_core_session_camera_injection":false,"physical_input_claimed":false})).unwrap()).unwrap();
+    std::fs::write(format!("validation/repairs-{name}.json"),serde_json::to_vec_pretty(&serde_json::json!({"records":capture.records,"dig_frames":capture.dig_frames,"saved":true,"ordinary_input_and_picking":true,"post_runtime_core_session_camera_injection":false,"physical_input_claimed":false})).unwrap()).unwrap();
     capture.enabled = false;
     exit.write(AppExit::Success);
+}
+/// Observe the first excavated revision even while readiness waits for relighting.
+/// All values are read-only; inputs still pass through the normal authority above.
+pub fn observe(
+    mut capture: ResMut<Capture>,
+    world: Res<crate::terrain::Terrain>,
+    client: Res<Client>,
+    flames: Res<crate::campfire_view::Presentation>,
+    camera: Single<(&Transform, &crate::Player)>,
+    mut commands: Commands,
+) {
+    if !capture.enabled {
+        return;
+    }
+    let frame = serde_json::json!({"tick":client.tick,"rtt_ms":client.rtt.milliseconds(client.rtt.now()),"bob":camera.1.bob.offset,
+        "particles":flames.systems.items.iter().filter(|e|e.drawable).flat_map(|e|e.pool.particles.iter()).filter(|p|p.active).map(|p|serde_json::json!({"position":p.position,"slot":p.slot})).collect::<Vec<_>>()});
+    if capture.pending
+        && let Some(record) = capture.records.last_mut()
+    {
+        record["presentation"] = frame.clone();
+    }
+    if capture.cave
+        && capture.phase == 4
+        && !capture.pending
+        && world.value(IVec3::new(1, 39, -3)) == 0
+    {
+        let p = IVec3::new(1, 39, -3);
+        capture.dig_frames.push(serde_json::json!({"authority":world.light_at(p),"display":world.display_light_at(p),"below_top":crate::vertex_light::level(&world,p,4),"tick":client.tick}));
+        let path = "validation/repairs-cave-excavated.png";
+        capture.records.push(serde_json::json!({"stage":"cave-excavated","image":path,"tick":client.tick,"presentation":frame}));
+        capture.pending = true;
+        commands
+            .spawn((Screenshot::primary_window(), Shot(path.into())))
+            .observe(captured);
+    }
 }
 fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut capture: ResMut<Capture>) {
     let Ok(shot) = shots.get(event.entity) else {

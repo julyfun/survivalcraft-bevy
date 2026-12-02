@@ -21,6 +21,8 @@ pub struct Chunk {
     pub(crate) climate: [(u8, u8); 256],
     /// Decoded, authoritative replica light. Never inferred from daytime.
     pub(crate) light: Option<Box<[u8]>>,
+    /// One-hop visual continuity for newly excavated air until matching light arrives.
+    pub(crate) light_preview: HashMap<usize, u8>,
 }
 impl Chunk {
     pub(crate) fn positions_of(&self, contents: u16) -> Vec<IVec3> {
@@ -43,6 +45,7 @@ impl Chunk {
             cells: vec![0; 65536].into_boxed_slice(),
             climate: [(12, 12); 256],
             light: None,
+            light_preview: HashMap::new(),
         }
     }
     fn index(x: i32, y: i32, z: i32) -> usize {
@@ -210,6 +213,27 @@ impl Terrain {
                 v[(p.y + 256 * ((p.x & 15) + 16 * (p.z & 15))) as usize]
             })
     }
+    pub fn display_light_at(&self, p: IVec3) -> u8 {
+        self.display_sample(p).1
+    }
+    /// Fetch both inputs for a vertex sample with one chunk lookup.
+    pub fn display_sample(&self, p: IVec3) -> (u32, u8) {
+        if !(0..256).contains(&p.y) {
+            return (0, 0);
+        }
+        let Some(c) = self.chunks.get(&key(p)) else {
+            return (0, 0);
+        };
+        let index = Chunk::index(p.x & 15, p.y, p.z & 15);
+        let value =
+            u32::from(c.cells[index]) | (c.variants.get(&index).copied().unwrap_or(0) << 14);
+        let light = c
+            .light_preview
+            .get(&index)
+            .copied()
+            .unwrap_or_else(|| c.light.as_ref().map_or(0, |l| l[index]));
+        (value, light)
+    }
     /// Current loaded shaft, including edits and water; never generated height.
     pub fn top_height(&self, x: i32, z: i32) -> i32 {
         self.chunks
@@ -373,8 +397,10 @@ impl Terrain {
             .set_value(p.x & 15, p.y, p.z & 15, id);
         self.edits.entry(k).or_default().insert(p, id);
         self.light_dirty.insert(k);
-        for step in [IVec3::ZERO, IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
-            self.dirty.insert(key(p + step));
+        for x in -1..=1 {
+            for z in -1..=1 {
+                self.dirty.insert(key(p + IVec3::new(x, 0, z)));
+            }
         }
     }
     pub fn column(&self, k: IVec2, x: i32, z: i32) -> &[u16] {

@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 45;
+pub const VERSION: u32 = 46;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const VIEW_RADIUS: i32 = 5;
@@ -144,6 +144,9 @@ pub enum WorldDropSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum ClientMessage {
+    Ping {
+        nonce: u64,
+    },
     Hello {
         version: u32,
         name: String,
@@ -248,6 +251,9 @@ pub struct ChunkData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
 pub enum ServerMessage {
+    Pong {
+        nonce: u64,
+    },
     WorldReset {
         tick: u64,
     },

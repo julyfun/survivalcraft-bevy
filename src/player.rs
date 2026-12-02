@@ -9,6 +9,7 @@ pub struct Player {
     pub yaw: f32,
     pub pitch: f32,
     pub motion: crate::camera_motion::Motion,
+    pub bob: crate::walk_bob::State,
 }
 impl Default for Player {
     fn default() -> Self {
@@ -16,6 +17,7 @@ impl Default for Player {
             yaw: -1.8,
             pitch: -0.12,
             motion: Default::default(),
+            bob: Default::default(),
         }
     }
 }

@@ -1,6 +1,6 @@
 # Execute original 2.4.40.8 locomotion and rigid-body methods, no copied physics equations.
 [CmdletBinding()]
-param([string]$PackageDirectory,[string]$OutputDirectory,[switch]$Shapes,[switch]$SetupOnly)
+param([string]$PackageDirectory,[string]$OutputDirectory,[switch]$Shapes,[switch]$SetupOnly,[switch]$LevelSpeedCases)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
 if(!$OutputDirectory){$OutputDirectory=Join-Path $root $(if($Shapes){'tests/fixtures/shapes24'}else{'tests/fixtures/movement24'})}
@@ -95,6 +95,17 @@ if($Shapes){
  # A second stair one metre higher exercises both half-metre rises, not just a single edge.
  $cases+=@{name='staircase_ascending';ticks=120;walk=@(1,0);jump=-1;obstacles=@(@(2,65,-2,2,65,2,(49 -bor (3 -shl 14))),@(3,65,-2,3,65,2,3),@(3,66,-2,3,66,2,(49 -bor (3 -shl 14))),@(4,65,-2,8,66,2,3))}
 }
+if($LevelSpeedCases){
+ . (Join-Path $PSScriptRoot 'export_level_reference.ps1') -PackageDirectory $PackageDirectory -OutputDirectory $OutputDirectory -SetupOnly
+ # Its shared setup re-enters this script with -SetupOnly; restore this outer mode.
+ $LevelSpeedCases=$true
+ Setup-Level;$cases=@()
+ foreach($lv in @(1,15,21)){foreach($stamina in @(1,.5)){
+  Set-LevelContext $false $lv $stamina 2 0
+  $speed=$level.CalculateSpeedFactor($null)
+  $cases+=@{name="level-$lv-stamina-$stamina";ticks=180;walk=@(0,1);jump=-1;obstacles=@();speed=$speed;level=$lv;stamina=$stamina}
+ }}
+}
 foreach($case in $cases){
  $offset=if($case.ContainsKey('offset')){[int]$case.offset}else{0}
  $floorId=if($case.ContainsKey('floor_id')){[int]$case.floor_id}else{3}
@@ -105,7 +116,7 @@ foreach($case in $cases){
  }}
  foreach($box in $case.obstacles){for($x=$box[0];$x -le $box[3];$x++){for($y=$box[1];$y -le $box[4];$y++){for($z=$box[2];$z -le $box[5];$z++){$terrain.SetCellValueFast($x+$offset,$y,$z,$box[6])}}}}
  $body=New-ObjectOf 'Game.ComponentBody';$loco=New-ObjectOf 'Game.ComponentLocomotion';$creature=New-Blank 'Game.ComponentCreature';$level=New-Blank 'Game.ComponentLevel'
- Set-Property $level 'SpeedFactor' ([single]1)
+ Set-Property $level 'SpeedFactor' $(if($case.ContainsKey('speed')){[single]$case.speed}else{[single]1})
  Set-Property $creature 'ComponentBody' $body;Set-Property $creature 'ComponentLocomotion' $loco
  $sounds=New-Blank 'Game.ComponentCreatureSounds';$materials=New-Blank 'Game.SubsystemSoundMaterials';Set-Field $materials 'm_subsystemTerrain' $sub
  Set-Field $sounds 'm_componentCreature' $creature;Set-Field $sounds 'm_subsystemSoundMaterials' $materials;Set-Property $creature 'ComponentCreatureSounds' $sounds
@@ -129,14 +140,15 @@ foreach($case in $cases){
   try{$normal.Invoke($loco,@($dt))|Out-Null;$body.Update($dt)}catch{throw "$($case.name) tick $tick : $($_.Exception.ToString())"}
   $rows+=,[ordered]@{tick=$tick;position=@($body.Position.X,$body.Position.Y,$body.Position.Z);velocity=@($body.Velocity.X,$body.Velocity.Y,$body.Velocity.Z);standing=$body.StandingOnValue}
  }
- $output+=,[ordered]@{name=$case.name;offset=$offset;ticks=$case.ticks;walk=$case.walk;jump_tick=$case.jump;start_x=$startX;floor_id=$floorId;stop_tick=$(if($case.ContainsKey('stop_tick')){[int]$case.stop_tick}else{[int]$case.ticks});jump_extra=@($case.jump_extra|Where-Object{$null -ne $_});obstacles=@($case.obstacles);frames=$rows}
+ $output+=,[ordered]@{name=$case.name;offset=$offset;ticks=$case.ticks;walk=$case.walk;jump_tick=$case.jump;start_x=$startX;floor_id=$floorId;stop_tick=$(if($case.ContainsKey('stop_tick')){[int]$case.stop_tick}else{[int]$case.ticks});jump_extra=@($case.jump_extra|Where-Object{$null -ne $_});obstacles=@($case.obstacles);frames=$rows;speed=$(if($case.ContainsKey('speed')){$case.speed}else{1});level=$case.level;stamina=$case.stamina}
  Write-Host "Exported original movement $($case.name)"
 }
 $hashes['BlocksData.txt']=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $root 'assets/imported/BlocksData.txt')))).ToLowerInvariant()
 $hashes['Database.xml']=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $root 'assets/imported/Database.xml')))).ToLowerInvariant()
 $ruleIds=if($Shapes){@(0,2,3,8,49,52,61,62)}else{@(0,2,3,8,61,62)}
 $rules=@();foreach($id in $ruleIds){$rules+=,[ordered]@{id=$id;collidable=$blocks[$id].IsCollidable;friction=$blocks[$id].FrictionFactor;no_smooth_rise=$blocks[$id].NoSmoothRise}}
-$result=[ordered]@{initial_standing='floor block, zero velocity';blocks=$rules;format='M24/1';version='2.4.40.8';command='pwsh -File tools/export_movement_reference.ps1';assemblies=$hashes;dt=[single](1./30.);profile=$profile;scope='Original NormalMovement + ComponentBody.Update; male template, SpeedFactor=1, no fluid/dynamic bodies/crouch, sound output silenced';cases=$output}
+$scope=if($LevelSpeedCases){'Original CalculateSpeedFactor + NormalMovement + ComponentBody.Update; levels 1/15/21, stamina 1/.5, bare male, stone floor, no fluids/dynamic bodies/crouch'}else{'Original NormalMovement + ComponentBody.Update; male template, SpeedFactor=1, no fluid/dynamic bodies/crouch, sound output silenced'}
+$result=[ordered]@{initial_standing='floor block, zero velocity';blocks=$rules;format='M24/1';version='2.4.40.8';command='pwsh -File tools/export_movement_reference.ps1';assemblies=$hashes;dt=[single](1./30.);profile=$profile;scope=$scope;cases=$output}
 $json=ConvertTo-Json -InputObject $result -Depth 30
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'reference.json'),$json)
 
@@ -144,3 +156,8 @@ $raw=[IO.File]::ReadAllBytes((Join-Path $OutputDirectory 'reference.json'))
 $manifest=[ordered]@{format='M24/1';version='2.4.40.8';file='reference.json';sha256=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)).ToLowerInvariant();cases=$output.Count;frames=($output|ForEach-Object{$_.frames.Count}|Measure-Object -Sum).Sum;assemblies=$hashes}
 if($Shapes){$manifest['shapes_sha256']=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes((Join-Path $OutputDirectory 'shapes.json')))).ToLowerInvariant()}
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'manifest.json'),(ConvertTo-Json -InputObject $manifest -Depth 10))
+if($LevelSpeedCases){
+ $ci=ConvertFrom-Json -InputObject $json -AsHashtable
+ foreach($c in $ci.cases){$c.frames=@($c.frames|Where-Object{$_.tick-in@(1,2,5,10,30,60,90,120,150,180)})}
+ [IO.File]::WriteAllText((Join-Path $OutputDirectory 'ci.json'),(ConvertTo-Json $ci -Depth 30 -Compress))
+}

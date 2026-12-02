@@ -517,14 +517,11 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                         };
                     }
                     let cell = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
-                    let sample = if plant { cell } else { cell + NORMALS[face] };
-                    let level = world.light_at(sample).max(crate::lighting::emitted(value));
                     let face_factor = if plant {
                         1.
                     } else {
                         [0.84, 0.62, 0.84, 0.62, 1., 0.5][face]
                     };
-                    tint = lit_color(tint, light_intensity(level) * face_factor);
                     for (i, vertex) in CORNERS[face].iter().enumerate() {
                         let [dx, dy, dz] = if plant {
                             let u = if i == 1 || i == 2 { 1 } else { 0 };
@@ -583,11 +580,22 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                             v,
                             fluid_surface.is_some() || pumpkin,
                         ));
-                        colors.push(tint);
+                        let level = if plant {
+                            world.light_at(cell)
+                        } else {
+                            crate::vertex_light::level(
+                                world,
+                                cell + IVec3::from_array(*vertex),
+                                face,
+                            )
+                        }
+                        .max(crate::lighting::emitted(value));
+                        colors.push(lit_color(tint, light_intensity(level) * face_factor));
                     }
-                    if fluid_surface.is_some() && face == 4 {
-                        // Original height11 -> height22 diagonal; the other diagonal
-                        // changes the geometry of a non-planar fluid surface.
+                    if !plant && matches!(face, 1 | 2 | 4) {
+                        // Source face ordering uses the other diagonal on +X,
+                        // -Z and +Y. This affects corner-light interpolation as
+                        // well as the geometry of a non-planar fluid top.
                         indices.extend(crate::fluids::TOP_TRIANGLES.map(|i| offset + i));
                     } else {
                         indices.extend([

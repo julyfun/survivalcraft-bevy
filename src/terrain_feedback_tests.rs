@@ -137,3 +137,179 @@ fn authority_light_arrival_recolors_caves_without_using_global_daylight() {
         "Retain the last authority light while waiting for a new packet"
     );
 }
+fn packet(world: &Terrain, k: IVec2) -> crate::protocol::ChunkData {
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for z in 0..16 {
+        for x in 0..16 {
+            for y in 0..256 {
+                let value = world.value(IVec3::new(k.x * 16 + x, y, k.y * 16 + z));
+                if let Some((count, v)) = runs.last_mut()
+                    && *v == value
+                {
+                    *count += 1;
+                } else {
+                    runs.push((1, value));
+                }
+            }
+        }
+    }
+    crate::protocol::ChunkData {
+        key: k.to_array(),
+        revision: 2,
+        runs,
+        climate: vec![(12, 12); 256],
+    }
+}
+#[test]
+fn excavation_has_immediate_bounded_visual_light_then_yields_to_authority() {
+    let mut world = empty();
+    let p = IVec3::new(0, 90, 0);
+    world.edit(p, 3);
+    world.edit(p - IVec3::Y, 3);
+    let mut changed = empty();
+    changed.edit(p - IVec3::Y, 3);
+    let data = packet(&changed, IVec2::ZERO);
+    let index = |p: IVec3| (p.y + 256 * ((p.x & 15) + 16 * (p.z & 15))) as usize;
+    world.chunks.get_mut(&IVec2::ZERO).unwrap().light = Some(vec![0; 65536].into_boxed_slice());
+    world
+        .chunks
+        .get_mut(&IVec2::ZERO)
+        .unwrap()
+        .light
+        .as_mut()
+        .unwrap()[index(p + IVec3::Y)] = 15;
+    crate::client::apply_chunk(&mut world, data).unwrap();
+    assert_eq!(
+        world.light_at(p),
+        0,
+        "Never overwrite server light with the visual estimate"
+    );
+    assert_eq!(world.display_light_at(p), 14);
+    assert!(
+        world.dirty.contains(&IVec2::new(-1, -1)),
+        "Corner sampling also invalidates diagonal meshes"
+    );
+    assert!(
+        crate::vertex_light::level(&world, p, 4) >= 13,
+        "First exposed face cannot flash black"
+    );
+    crate::client::apply_light(
+        &mut world,
+        Some(2),
+        crate::lighting_wire::Packet {
+            key: [0, 0],
+            revision: 2,
+            terrain_revision: 2,
+            runs: vec![(65536, 0)],
+            shafts: vec![0; 256],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        world.display_light_at(p),
+        0,
+        "Matching server light completely replaces the estimate"
+    );
+    assert!(world.chunks[&IVec2::ZERO].light_preview.is_empty());
+    let mut dark = empty();
+    dark.edit(p, 3);
+    crate::client::apply_chunk(&mut dark, packet(&empty(), IVec2::ZERO)).unwrap();
+    assert_eq!(
+        dark.display_light_at(p),
+        0,
+        "Excavation cannot invent sunlight in a dark cave"
+    );
+}
+#[test]
+fn cube_face_interpolates_corner_light_with_identical_shared_vertices() {
+    let mut world = empty();
+    world.edit(IVec3::new(8, 90, 8), 3);
+    world.edit(IVec3::new(9, 90, 8), 3);
+    let chunk = world.chunks.get_mut(&IVec2::ZERO).unwrap();
+    let mut light = vec![0; 65536];
+    light[91 + 256 * (7 + 16 * 7)] = 15;
+    chunk.light = Some(light.into_boxed_slice());
+    let (mesh, _) = chunk_mesh(&world, IVec2::ZERO);
+    let VertexAttributeValues::Float32x3(pos) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+    else {
+        panic!()
+    };
+    let VertexAttributeValues::Float32x3(normals) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+    else {
+        panic!()
+    };
+    let VertexAttributeValues::Float32x4(colors) = mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
+    else {
+        panic!()
+    };
+    let top: Vec<_> = pos
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| normals[*i] == [0., 1., 0.])
+        .collect();
+    let values: Vec<_> = top.iter().map(|(i, _)| colors[*i][0]).collect();
+    assert!(
+        values.iter().copied().fold(0., f32::max) > values.iter().copied().fold(1., f32::min) + 0.5,
+        "Need a gradient inside a single face"
+    );
+    for &(i, p) in &top {
+        for &(j, q) in &top {
+            if p == q {
+                assert_eq!(colors[i], colors[j]);
+            }
+        }
+    }
+}
+#[test]
+fn all_six_face_diagonals_match_original_generated_cube_triangles() {
+    let reference: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/presentation24.json")).unwrap();
+    let mut world = empty();
+    let origin = IVec3::new(8, 90, 8);
+    world.edit(origin, 3);
+    let (mesh, _) = chunk_mesh(&world, IVec2::ZERO);
+    let VertexAttributeValues::Float32x3(pos) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+    else {
+        panic!()
+    };
+    let VertexAttributeValues::Float32x3(normals) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+    else {
+        panic!()
+    };
+    let Indices::U32(indices) = mesh.indices().unwrap() else {
+        panic!()
+    };
+    for face in reference["cube"].as_array().unwrap() {
+        let f = face["face"].as_u64().unwrap() as usize;
+        let vertices: Vec<[i32; 3]> = face["vertices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| std::array::from_fn(|i| v[i].as_f64().unwrap() as i32))
+            .collect();
+        let mut expected: Vec<[[i32; 3]; 3]> = face["indices"]
+            .as_array()
+            .unwrap()
+            .chunks_exact(3)
+            .map(|tri| {
+                let mut p = std::array::from_fn(|i| vertices[tri[i].as_u64().unwrap() as usize]);
+                p.sort_unstable();
+                p
+            })
+            .collect();
+        let mut actual: Vec<[[i32; 3]; 3]> = indices
+            .chunks_exact(3)
+            .filter(|tri| normals[tri[0] as usize] == NORMALS[f].as_vec3().to_array())
+            .map(|tri| {
+                let mut p = std::array::from_fn(|i| {
+                    (Vec3::from_array(pos[tri[i] as usize]).as_ivec3() - origin).to_array()
+                });
+                p.sort_unstable();
+                p
+            })
+            .collect();
+        expected.sort_unstable();
+        actual.sort_unstable();
+        assert_eq!(actual, expected, "face{f}");
+    }
+}

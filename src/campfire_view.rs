@@ -18,7 +18,7 @@ struct ChunkEffects {
 type ChunkCells = HashMap<IVec2, ChunkEffects>;
 #[derive(Resource, Default)]
 pub struct Presentation {
-    systems: Emitters,
+    pub(crate) systems: Emitters,
     scan: crate::fire_sound::Scan,
     pub fire_volume: f32,
     cached: ChunkCells,
@@ -100,6 +100,18 @@ pub fn update(
                 .into_iter()
                 .map(|p| ((origin + p).to_array(), Kind::Furnace)),
         );
+        flames.extend(chunk.positions_of(31).into_iter().map(|p| {
+            (
+                (origin + p).to_array(),
+                Kind::Torch(chunk.data(p.x, p.y, p.z)),
+            )
+        }));
+        flames.extend(
+            chunk
+                .positions_of(132)
+                .into_iter()
+                .map(|p| ((origin + p).to_array(), Kind::Lantern)),
+        );
         let fires = chunk
             .positions_of(104)
             .into_iter()
@@ -156,8 +168,15 @@ pub fn update(
         };
     }
     let mut existing = std::collections::BTreeSet::new();
+    let by_serial: HashMap<_, _> = display
+        .systems
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.serial, i))
+        .collect();
     for (entity, id, mut transform, mut visibility, mut mesh) in &mut sprites {
-        let Some(e) = display.systems.items.iter().find(|e| e.serial == id.0) else {
+        let Some(e) = by_serial.get(&id.0).map(|&i| &display.systems.items[i]) else {
             commands.entity(entity).despawn();
             continue;
         };

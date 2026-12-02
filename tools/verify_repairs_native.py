@@ -43,7 +43,7 @@ for cave in (False, True):
         result = json.loads(report.read_bytes())
         assert result['saved'] and result['ordinary_input_and_picking']
         assert not result['post_runtime_core_session_camera_injection'] and not result['physical_input_claimed']
-        expected = ['cave-dark', 'cave-torch'] if cave else ['gallery', 'debug-empty', 'debug-supplies-level2']
+        expected = ['cave-dark', 'cave-torch', 'cave-torch-animated', 'cave-excavated'] if cave else ['gallery', 'debug-empty', 'debug-supplies-level2']
         assert [r['stage'] for r in result['records']] == expected
         for row in result['records']:
             path = ROOT / row['image']
@@ -54,6 +54,10 @@ for cave in (False, True):
         if cave:
             assert result['records'][0]['cave_light'] == 0
             assert result['records'][1]['cave_light'] >= 12
+            assert result['dig_frames'] and result['dig_frames'][0]['below_top'] > 0
+            first, second = (r['presentation'] for r in result['records'][1:3])
+            assert first['rtt_ms'] is not None and second['rtt_ms'] is not None
+            assert first['particles'] and second['particles'] and first['particles'] != second['particles']
         else:
             assert result['records'][-1]['level'] == 2
             with Image.open(case / 'repairs-gallery.png') as original:

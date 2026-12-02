@@ -17,9 +17,13 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+#[cfg(test)]
+#[path = "network_timing_tests.rs"]
+mod network_timing_tests;
 
 #[derive(Resource)]
 pub struct Client {
+    pub rtt: crate::network_timing::RoundTrip,
     pub debug_access: bool,
     pub prediction: crate::movement_prediction::Prediction,
     io: Option<ClientIo>,
@@ -128,6 +132,7 @@ impl Client {
     /// Menu-only state: no transport, local ServerApp, world or save writer.
     pub fn dormant() -> Self {
         Self {
+            rtt: Default::default(),
             debug_access: false,
             prediction: Default::default(),
             io: None,
@@ -319,6 +324,7 @@ impl Client {
                         incoming.extend(messages);
                         return Ok((
                             Self {
+                                rtt: Default::default(),
                                 debug_access: false,
                                 prediction: Default::default(),
                                 reset_view: false,
@@ -457,11 +463,58 @@ pub(crate) fn apply_chunk(world: &mut Terrain, data: ChunkData) -> Result<(), St
     // fluids keep editing cells. Retain the last authoritative light for display
     // instead of flashing the entire chunk black. Packet metadata is invalidated
     // below; only a matching new revision can replace this presentation cache.
+    if let Some(previous) = world.chunks.get(&k) {
+        // Only changed solid->air cells receive an estimate. Read the immutable
+        // previous authority cache, never another estimate: no client flood fill,
+        // invented sunlight, terrain/gameplay writes or propagation chains.
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in 0..256 {
+                    if chunk.id(x, y, z) != 0 {
+                        continue;
+                    }
+                    let index = (y + 256 * (x + 16 * z)) as usize;
+                    if previous.id(x, y, z) == 0 {
+                        if let Some(&light) = previous.light_preview.get(&index) {
+                            chunk.light_preview.insert(index, light);
+                        }
+                        continue;
+                    }
+                    let p = IVec3::new(k.x * 16 + x, y, k.y * 16 + z);
+                    let light = [
+                        IVec3::X,
+                        IVec3::NEG_X,
+                        IVec3::Y,
+                        IVec3::NEG_Y,
+                        IVec3::Z,
+                        IVec3::NEG_Z,
+                    ]
+                    .into_iter()
+                    .map(|d| {
+                        let q = p + d;
+                        let value = world.value(q);
+                        if crate::lighting::data().items[(value & 1023) as usize].transparent {
+                            world.light_at(q).saturating_sub(1)
+                        } else {
+                            0
+                        }
+                    })
+                    .max()
+                    .unwrap_or(0);
+                    if light > world.light_at(p) {
+                        chunk.light_preview.insert(index, light);
+                    }
+                }
+            }
+        }
+    }
     chunk.light = world.chunks.remove(&k).and_then(|previous| previous.light);
     world.chunks.insert(k, chunk);
     world.lights.remove(&k);
-    for d in [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
-        world.dirty.insert(k + d);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            world.dirty.insert(k + IVec2::new(x, z));
+        }
     }
     Ok(())
 }
@@ -486,14 +539,14 @@ pub(crate) fn apply_light(
     for &(count, level) in &data.runs {
         levels.extend(std::iter::repeat_n(level, count as usize));
     }
-    world
-        .chunks
-        .get_mut(&k)
-        .expect("validated light chunk")
-        .light = Some(levels.into_boxed_slice());
+    let chunk = world.chunks.get_mut(&k).expect("validated light chunk");
+    chunk.light = Some(levels.into_boxed_slice());
+    chunk.light_preview.clear();
     // Relighting changes colors without changing the observed block revision.
-    for d in [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
-        world.dirty.insert(k + d);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            world.dirty.insert(k + IVec2::new(x, z));
+        }
     }
     world.lights.insert(k, data);
     Ok(())
@@ -539,6 +592,10 @@ pub fn receive(
     }
     for m in messages {
         match m {
+            ServerMessage::Pong { nonce } => {
+                let now = client.rtt.now();
+                client.rtt.receive(nonce, now);
+            }
             ServerMessage::WorldReset { tick } => {
                 client.prediction = Default::default();
                 client.world_resets = client.world_resets.saturating_add(1);
@@ -679,6 +736,7 @@ pub fn receive(
                         snap_camera,
                     );
                     if snap_camera {
+                        camera.1.bob = Default::default();
                         camera.0.translation = Vec3::from_array(you.position);
                     }
                 } else {
@@ -851,6 +909,12 @@ pub fn send_input(
 ) {
     if !client.connected {
         return;
+    }
+    let now = client.rtt.now();
+    if let Some(nonce) = client.rtt.probe(now)
+        && let Some(io) = &mut client.io
+    {
+        let _ = io.send(&ClientMessage::Ping { nonce });
     }
     if let (Some(world), Some(camera)) = (&world, &mut camera) {
         let enabled = game.playing

@@ -288,6 +288,11 @@ impl Runtime {
                             }
                         }
                     }
+                    ClientMessage::Ping { nonce } if peer.id.is_some() => {
+                        if peer.io.send(&ServerMessage::Pong { nonce }).is_err() {
+                            dead.push(i);
+                        }
+                    }
                     ClientMessage::Command {
                         sequence,
                         tick,

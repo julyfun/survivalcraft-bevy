@@ -26,6 +26,7 @@ for locale,dpi in [('zh-CN',1),('en-US',2)]:
  r=json.loads(report.read_bytes());assert r['saved'] and r['ordinary_input_and_save']
  assert not r['post_runtime_core_session_camera_injection'] and not r['physical_input_claimed']
  assert r['sub_tick_moving_pairs']>=3 and len(r['motion_frames'])>=10
+ assert len(r['bob_offsets'])==len(r['motion_frames']) and max(r['bob_offsets'])-min(r['bob_offsets'])>.02
  assert [x['stage'] for x in r['records']]==['playing','pause','chest']
  for row in r['records']:
   assert row['rain_vertices']>=10 and row['source_mips']==1 and row['terrain_mips']==5

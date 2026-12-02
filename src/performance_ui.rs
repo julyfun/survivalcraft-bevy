@@ -95,6 +95,7 @@ pub fn update(
     diagnostics: Res<DiagnosticsStore>,
     time: Res<Time<Real>>,
     mut timing: ResMut<Timing>,
+    client: Res<crate::client::Client>,
 ) {
     let visible = options.performance && game.started;
     for (mut text, mut node) in &mut nodes {
@@ -115,10 +116,11 @@ pub fn update(
             n.map_or_else(|| "—".to_owned(), |v| format!("{v:.digits$}"))
         };
         text.0 = format!(
-            "FPS {}   CPU {} ms   GPU {} ms",
+            "FPS {}   CPU {} ms   GPU {} ms   NET {} ms",
             number(fps, 0),
             number(timing.cpu_ms, 1),
-            number(gpu, 1)
+            number(gpu, 1),
+            number(client.rtt.milliseconds(client.rtt.now()), 0)
         );
     }
 }

@@ -107,6 +107,29 @@ fn simulate(
     body.motion.footfalls.clear();
 }
 impl Prediction {
+    pub fn walk_motion(&self, dt: f32) -> Option<crate::footsteps::Motion> {
+        let body = self.body.as_ref()?;
+        let fresh = self
+            .received
+            .is_some_and(|at| at.elapsed().as_secs_f32() <= 0.5);
+        Some(crate::footsteps::Motion {
+            velocity: if fresh {
+                Vec3::from_array(body.velocity)
+            } else {
+                Vec3::ZERO
+            },
+            standing_velocity: if fresh {
+                Vec3::from_array(body.standing_velocity)
+            } else {
+                Vec3::ZERO
+            },
+            ladder: body.motion.ladder.is_some(),
+            flying: self.flying,
+            slip: if fresh { body.motion.slip } else { None },
+            speed: 0.48,
+            dt,
+        })
+    }
     pub fn ready(&self) -> bool {
         self.body.is_some()
     }
