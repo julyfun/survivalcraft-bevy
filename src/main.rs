@@ -224,7 +224,6 @@ mod messages_ui;
 mod metabolism;
 mod metabolism_body;
 mod metabolism_parity;
-mod metabolism_server;
 mod metabolism_ui;
 mod metabolism_view;
 mod meters;

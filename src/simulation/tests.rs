@@ -1668,3 +1668,96 @@ fn ecs_bed_profiles_validate_at_load_instead_of_panicking_during_sleep_requests(
     assert!(rest::Beds::from_json(&serde_json::to_string(&values).unwrap()).is_err());
     assert!(rest::Beds::load().unwrap().suitability(2) > 0.);
 }
+
+#[test]
+fn ecs_conditions_keep_owned_inventory_and_cold_body_across_all_five_stages() {
+    let (mut app, mut actor) = fixture();
+    actor.body = None;
+    actor.sleep = None;
+    actor.fatigue = Some(crate::sleep::Fatigue::new(0.));
+    actor.view.food = 0.5;
+    let slots = actor.view.inventory.slots.as_ptr();
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut authority = AuthorityWorld::new().unwrap();
+    let output = authority
+        .player_update(
+            Rules::default(),
+            Frame::default(),
+            physiology::Pass::Conditions,
+            BTreeMap::from([(1, actor)]),
+            physiology::Context {
+                world: &mut terrain,
+                sleep_clock: Some(rest::Clock::default()),
+            },
+        )
+        .unwrap();
+    assert_eq!(output.events.len(), 5);
+    assert!(output.events.iter().all(|events| events.error.is_none()));
+    assert!(!output.events[0].save_requested);
+    assert!(
+        output.events[1].save_requested,
+        "fatigue-induced sleep retains its own delivery stage"
+    );
+    assert!(!output.events[2].save_requested);
+    assert!(output.events[1].disease.iter().any(|effect| matches!(
+        effect,
+        disease::Effect::Sound {
+            directory: "Audio/Creatures/MaleMoan",
+            ..
+        }
+    )));
+    let actor = &output.players[&1];
+    assert_eq!(actor.view.inventory.slots.as_ptr(), slots);
+    assert!(actor.body.is_none());
+    assert!(actor.metabolism.is_some());
+    assert!(actor.sleep.as_ref().unwrap().sleeping());
+    assert!(actor.view.sleep.as_ref().unwrap().sleeping);
+    assert!(
+        authority
+            .world
+            .resource::<entities::Identities>()
+            .players
+            .is_empty()
+    );
+}
+
+#[test]
+fn ecs_conditions_stop_after_a_fault_and_restore_owned_state_before_reporting_it() {
+    let (mut app, mut actor) = fixture();
+    actor.body = None;
+    actor.clothing = None;
+    actor.sleep = None;
+    actor.metabolism = None;
+    actor.fatigue = None;
+    let slots = actor.view.inventory.slots.as_ptr();
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut authority = AuthorityWorld::new().unwrap();
+    let output = authority
+        .player_update(
+            Rules::default(),
+            Frame::default(),
+            physiology::Pass::Conditions,
+            BTreeMap::from([(1, actor)]),
+            physiology::Context {
+                world: &mut terrain,
+                sleep_clock: Some(rest::Clock::default()),
+            },
+        )
+        .unwrap();
+    assert_eq!(output.events.len(), 1);
+    assert_eq!(
+        output.events[0].error.as_deref(),
+        Some("Player clothing is missing")
+    );
+    let actor = &output.players[&1];
+    assert_eq!(actor.view.inventory.slots.as_ptr(), slots);
+    assert!(actor.sleep.is_none() && actor.fatigue.is_none() && actor.metabolism.is_none());
+    assert!(actor.body.is_none());
+    assert!(
+        authority
+            .world
+            .resource::<entities::Identities>()
+            .players
+            .is_empty()
+    );
+}

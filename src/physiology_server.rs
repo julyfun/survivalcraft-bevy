@@ -43,7 +43,7 @@ impl Core {
             game_time: self.calendar.game_time,
             dt: self.sim_dt,
         };
-        let sleep_clock = matches!(&pass, Pass::Sleep).then(|| {
+        let sleep_clock = matches!(&pass, Pass::Conditions).then(|| {
             let day = self.calendar.view(self.elapsed);
             crate::simulation::rest::Clock {
                 fade_dt: if self.clock.updates > 1 {
@@ -67,49 +67,58 @@ impl Core {
             },
         )?;
         self.players.extend(output.players);
-        let events = output.events;
-        if let Some(error) = events.error {
-            return Err(error);
-        }
-        self.events.extend(events.notices);
-        for change in events.clothing {
-            self.clothing_effects(
-                change.player,
-                bevy::math::Vec3::from_array(change.position),
-                change.effects,
-            );
-        }
-        self.blast.clothing_random.extend(events.randoms);
-        self.save_requested |= events.save_requested;
-        for effect in events.blasts {
-            self.emit_blast(effect);
-        }
-        for effect in events.disease {
-            match effect {
-                crate::simulation::disease::Effect::Sound {
-                    directory,
-                    pitch,
-                    position,
-                    minimum,
-                } => {
-                    self.physiology_sound(directory, pitch, position, minimum);
+        let mut results = Vec::new();
+        for events in output.events {
+            if let Some(error) = events.error {
+                return Err(error);
+            }
+            self.events.extend(events.notices);
+            for change in events.clothing {
+                self.clothing_effects(
+                    change.player,
+                    bevy::math::Vec3::from_array(change.position),
+                    change.effects,
+                );
+            }
+            self.blast.clothing_random.extend(events.randoms);
+            self.save_requested |= events.save_requested;
+            for effect in events.blasts {
+                self.emit_blast(effect);
+            }
+            for effect in events.disease {
+                match effect {
+                    crate::simulation::disease::Effect::Sound {
+                        directory,
+                        pitch,
+                        position,
+                        minimum,
+                    } => {
+                        self.physiology_sound(directory, pitch, position, minimum);
+                    }
+                    crate::simulation::disease::Effect::Notice(player, notice) => {
+                        self.events.push((
+                            player,
+                            crate::protocol::ServerMessage::PhysiologyNotice(notice),
+                        ))
+                    }
+                    crate::simulation::disease::Effect::Noise { player, position } => self
+                        .make_noise(
+                            Some(crate::locomotion::BodyId::Player(player)),
+                            bevy::math::Vec3::from_array(position),
+                            0.25,
+                            10.,
+                        ),
                 }
-                crate::simulation::disease::Effect::Notice(player, notice) => self.events.push((
-                    player,
-                    crate::protocol::ServerMessage::PhysiologyNotice(notice),
-                )),
-                crate::simulation::disease::Effect::Noise { player, position } => self.make_noise(
-                    Some(crate::locomotion::BodyId::Player(player)),
-                    bevy::math::Vec3::from_array(position),
-                    0.25,
-                    10.,
-                ),
+            }
+            results.extend(events.results);
+            if let Some(error) = &self.simulation_error {
+                return Err(error.clone());
             }
         }
         if let Some(error) = &self.simulation_error {
             return Err(error.clone());
         }
-        Ok(events.results)
+        Ok(results)
     }
     pub(crate) fn run_gear(&mut self, request: Request) -> Result<f32, String> {
         self.run_player_update(Pass::Gear(request))?

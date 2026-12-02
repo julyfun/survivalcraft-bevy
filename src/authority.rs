@@ -1769,24 +1769,9 @@ impl Core {
         self.update_meters();
         self.update_moving_blocks();
         self.update_electricity();
-        self.update_metabolism();
-        if self.simulation_error.is_some() {
-            return;
-        }
-        self.update_fatigue();
-        if self.simulation_error.is_some() {
-            return;
-        }
-        self.update_vitals();
-        if self.simulation_error.is_some() {
-            return;
-        }
-        self.update_sleep();
-        if self.simulation_error.is_some() {
-            return;
-        }
-        self.update_clothing();
-        if self.simulation_error.is_some() {
+        if let Err(error) = self.run_player_update(crate::simulation::physiology::Pass::Conditions)
+        {
+            self.simulation_error = Some(error);
             return;
         }
         self.dispatch_animal_food_events();

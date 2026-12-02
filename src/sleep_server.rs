@@ -31,11 +31,6 @@ impl Core {
             self.simulation_error = Some(error);
         }
     }
-    pub(crate) fn update_fatigue(&mut self) {
-        if let Err(error) = self.run_player_update(Pass::Fatigue) {
-            self.simulation_error = Some(error);
-        }
-    }
     /// The source runs 20 fixed 0.05s updates per PRESENTED frame while asleep.
     /// Use a stable 60Hz reference on the authority, independent of network and
     /// client rendering rates. Recheck the source policy after every substep so
@@ -46,11 +41,6 @@ impl Core {
                 as u32
         } else {
             self.clock.updates
-        }
-    }
-    pub(crate) fn update_sleep(&mut self) {
-        if let Err(error) = self.run_player_update(Pass::Sleep) {
-            self.simulation_error = Some(error);
         }
     }
     pub(crate) fn respawn_position(&mut self, id: u64) -> [f32; 3] {

@@ -20,6 +20,8 @@ pub struct FatigueStep;
 pub struct SleepStep;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RestRequestStep;
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ConditionsStep;
 
 pub struct Transfer {
     pub from: usize,
@@ -38,13 +40,11 @@ pub struct Request {
     pub operation: Operation,
 }
 pub enum Pass {
-    Metabolism,
+    Conditions,
     Clothing,
     Sickness,
     Vitals,
     VitalNotices,
-    Fatigue,
-    Sleep,
     Rest(super::rest::Request),
     Gear(Request),
 }
@@ -69,7 +69,12 @@ pub struct Events {
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub events: Events,
+    pub events: Vec<Events>,
+}
+#[derive(Resource, Default)]
+struct Stages {
+    events: Vec<Events>,
+    failed: bool,
 }
 pub struct Context<'a> {
     pub world: &'a mut Terrain,
@@ -79,6 +84,7 @@ pub struct Context<'a> {
 pub fn configure(app: &mut App) {
     app.init_resource::<Requests>()
         .init_resource::<Events>()
+        .init_resource::<Stages>()
         .init_resource::<super::rest::Clock>()
         .init_resource::<super::rest::Requests>()
         .init_schedule(MetabolismStep)
@@ -90,6 +96,24 @@ pub fn configure(app: &mut App) {
         .init_schedule(FatigueStep)
         .init_schedule(SleepStep)
         .init_schedule(RestRequestStep)
+        .init_schedule(ConditionsStep)
+        .add_systems(
+            ConditionsStep,
+            (
+                clear_conditions,
+                update_metabolism,
+                finish_stage,
+                super::rest::fatigue.run_if(conditions_healthy),
+                finish_stage,
+                super::temperature::update.run_if(conditions_healthy),
+                finish_stage,
+                super::rest::sleeping.run_if(conditions_healthy),
+                finish_stage,
+                update_clothing.run_if(conditions_healthy),
+                finish_stage,
+            )
+                .chain(),
+        )
         .add_systems(MetabolismStep, (clear_events, update_metabolism).chain())
         .add_systems(ClothingStep, (clear_events, update_clothing).chain())
         .add_systems(GearStep, (clear_events, process_gear).chain())
@@ -137,6 +161,21 @@ pub fn configure(app: &mut App) {
 }
 fn clear_events(mut events: ResMut<Events>) {
     *events = Events::default();
+}
+fn clear_conditions(mut events: ResMut<Events>, mut stages: ResMut<Stages>) {
+    *events = Events::default();
+    *stages = Stages::default();
+}
+fn conditions_healthy(stages: Res<Stages>) -> bool {
+    !stages.failed
+}
+fn finish_stage(mut events: ResMut<Events>, mut stages: ResMut<Stages>) {
+    if stages.failed {
+        return;
+    }
+    let events = std::mem::take(&mut *events);
+    stages.failed = events.error.is_some();
+    stages.events.push(events);
 }
 
 type MetabolicData = (
@@ -446,14 +485,13 @@ impl AuthorityWorld {
         if let Some(clock) = context.sleep_clock {
             self.world.insert_resource(clock);
         }
+        let conditions = matches!(&pass, Pass::Conditions);
         match pass {
-            Pass::Metabolism => self.world.run_schedule(MetabolismStep),
+            Pass::Conditions => self.world.run_schedule(ConditionsStep),
             Pass::Clothing => self.world.run_schedule(ClothingStep),
             Pass::Sickness => self.world.run_schedule(SicknessStep),
             Pass::Vitals => self.world.run_schedule(VitalsStep),
             Pass::VitalNotices => self.world.run_schedule(VitalNoticesStep),
-            Pass::Fatigue => self.world.run_schedule(FatigueStep),
-            Pass::Sleep => self.world.run_schedule(SleepStep),
             Pass::Rest(request) => {
                 self.world
                     .resource_mut::<super::rest::Requests>()
@@ -475,7 +513,11 @@ impl AuthorityWorld {
             }
             players.insert(id, actor);
         }
-        let events = std::mem::take(&mut *self.world.resource_mut::<Events>());
+        let events = if conditions {
+            std::mem::take(&mut self.world.resource_mut::<Stages>().events)
+        } else {
+            vec![std::mem::take(&mut *self.world.resource_mut::<Events>())]
+        };
         Ok(Output { players, events })
     }
 }
