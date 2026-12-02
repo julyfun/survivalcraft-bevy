@@ -331,7 +331,7 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
-            simulation: Default::default(),
+            simulation: crate::simulation::AuthorityWorld::new()?,
             simulation_error: None,
             moving: Default::default(),
             natural: None,
@@ -1681,6 +1681,9 @@ impl Core {
         self.update_vital_notices();
         self.lightning.synchronize_view();
         self.finish_pending_player_deaths();
+        if self.simulation_error.is_some() {
+            return;
+        }
         let active = self.connected.iter().any(|id| {
             self.players[id].input.active && self.tick - self.players[id].last_input <= 15
         });
@@ -1748,6 +1751,9 @@ impl Core {
         self.update_on_fire();
         self.update_sickness();
         self.update_health();
+        if self.simulation_error.is_some() {
+            return;
+        }
         self.spread
             .update(&mut self.world, &self.catalog, self.elapsed, self.sim_dt);
         let modified = self.flush_spread_writes();

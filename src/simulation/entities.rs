@@ -20,10 +20,14 @@ pub struct PhysicalBody {
     pub grounded: bool,
 }
 #[derive(Component, Clone)]
-pub struct CharacterValues {
+pub struct Life {
     pub health: f32,
-    pub food: f32,
     pub air: f32,
+    pub state: Option<crate::health::State>,
+}
+#[derive(Component, Clone)]
+pub struct CharacterValues {
+    pub food: f32,
     pub level: f32,
     pub selected: u8,
     pub flying: bool,
@@ -57,7 +61,6 @@ pub struct Conditions {
     pub sleep_statistics: crate::sleep::Statistics,
     pub personal_spawn: Option<[f32; 3]>,
     pub sleep_overlay: crate::sleep::Overlay,
-    pub life: Option<crate::health::State>,
     pub vitals: crate::vitals::State,
     pub vital_sounds: Option<(f64, crate::noise::Random)>,
     pub metabolism: Option<crate::metabolism::State>,
@@ -81,23 +84,29 @@ impl Conditions {
         self.metabolism
             .as_ref()
             .and_then(|s| s.factors)
-            .unwrap_or_else(|| {
-                crate::level::calculate(crate::level::Inputs {
-                    level: values.level,
-                    stamina: self.metabolism.as_ref().map_or(1., |m| m.stamina),
-                    clothing: equipment
-                        .clothing
-                        .as_ref()
-                        .map_or(1., super::super::clothing::State::movement_factor),
-                    mode,
-                    sick: self
-                        .sickness
-                        .as_ref()
-                        .is_some_and(super::super::sickness::State::sick),
-                    puking: self.sickness.as_ref().is_some_and(|s| s.puke.is_some()),
-                    ..Default::default()
-                })
-            })
+            .unwrap_or_else(|| self.calculate_level_factors(values, equipment, mode))
+    }
+    pub fn calculate_level_factors(
+        &self,
+        values: &CharacterValues,
+        equipment: &Equipment,
+        mode: u8,
+    ) -> crate::level::Factors {
+        crate::level::calculate(crate::level::Inputs {
+            level: values.level,
+            stamina: self.metabolism.as_ref().map_or(1., |m| m.stamina),
+            clothing: equipment
+                .clothing
+                .as_ref()
+                .map_or(1., crate::clothing::State::movement_factor),
+            mode,
+            sick: self
+                .sickness
+                .as_ref()
+                .is_some_and(crate::sickness::State::sick),
+            puking: self.sickness.as_ref().is_some_and(|s| s.puke.is_some()),
+            ..Default::default()
+        })
     }
 
     pub fn sleep_view(&self, age: f64) -> Option<crate::sleep::View> {
@@ -146,6 +155,7 @@ pub struct Controller {
 pub struct PlayerBundle {
     pub identity: Identity,
     pub body: PhysicalBody,
+    pub life: Life,
     pub values: CharacterValues,
     pub equipment: Equipment,
     pub conditions: Conditions,
@@ -167,9 +177,7 @@ impl From<Actor> for PlayerBundle {
             token: actor.token,
         };
         let values = CharacterValues {
-            health: view.health,
             food: view.food,
-            air: view.air,
             level: view.level,
             selected: view.selected,
             flying: view.flying,
@@ -190,7 +198,6 @@ impl From<Actor> for PlayerBundle {
             sleep_statistics: actor.sleep_statistics,
             personal_spawn: actor.personal_spawn,
             sleep_overlay: actor.sleep_overlay,
-            life: actor.life,
             vitals: actor.vitals,
             vital_sounds: actor.vital_sounds,
             metabolism: actor.metabolism,
@@ -219,6 +226,11 @@ impl From<Actor> for PlayerBundle {
                 body,
                 grounded: actor.grounded,
             },
+            life: Life {
+                health: view.health,
+                air: view.air,
+                state: actor.life,
+            },
             values,
             equipment,
             conditions,
@@ -241,9 +253,9 @@ impl PlayerBundle {
             BodyId::Creature(_) => return Err("Creature used as player".into()),
         };
         view.name = self.identity.name;
-        view.health = self.values.health;
+        view.health = self.life.health;
         view.food = self.values.food;
-        view.air = self.values.air;
+        view.air = self.life.air;
         view.level = self.values.level;
         view.selected = self.values.selected;
         view.flying = self.values.flying;
@@ -266,7 +278,7 @@ impl PlayerBundle {
             sleep_statistics: self.conditions.sleep_statistics,
             personal_spawn: self.conditions.personal_spawn,
             sleep_overlay: self.conditions.sleep_overlay,
-            life: self.conditions.life,
+            life: self.life.state,
             vitals: self.conditions.vitals,
             vital_sounds: self.conditions.vital_sounds,
             metabolism: self.conditions.metabolism,
@@ -313,6 +325,7 @@ pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
     let body = world
         .get::<PhysicalBody>(entity)
         .ok_or("Player body is missing")?;
+    let life = world.get::<Life>(entity).ok_or("Player life is missing")?;
     let values = world
         .get::<CharacterValues>(entity)
         .ok_or("Player vitals are missing")?;
@@ -339,9 +352,9 @@ pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
     };
     view.name = identity.name.clone();
     view.position = body.body.eye_with_yaw(values.yaw).to_array();
-    view.health = values.health;
+    view.health = life.health;
     view.food = values.food;
-    view.air = values.air;
+    view.air = life.air;
     view.level = values.level;
     view.selected = values.selected;
     view.flying = values.flying;
@@ -365,7 +378,7 @@ pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
         sleep_statistics: conditions.sleep_statistics.clone(),
         personal_spawn: conditions.personal_spawn,
         sleep_overlay: conditions.sleep_overlay.clone(),
-        life: conditions.life.clone(),
+        life: life.state.clone(),
         vitals: conditions.vitals.clone(),
         vital_sounds: conditions.vital_sounds.clone(),
         metabolism: conditions.metabolism.clone(),
@@ -396,7 +409,6 @@ pub struct CreatureBehavior {
     pub navigation: Option<crate::creature_navigation::State>,
     pub model_state: Option<crate::creature_model::State>,
     pub loot: Option<crate::loot::State>,
-    pub life: Option<crate::health::State>,
     pub view: CreatureView,
 }
 #[derive(Bundle)]
@@ -405,6 +417,7 @@ pub struct CreatureBundle {
     pub creature: CreatureIdentity,
     pub behavior: CreatureBehavior,
     pub body: PhysicalBody,
+    pub life: Life,
     pub control: super::MotorControl,
     pub result: super::IntegrationResult,
 }
@@ -414,6 +427,11 @@ impl From<Creature> for CreatureBundle {
             position: c.view.position,
             ..Default::default()
         });
+        let life = Life {
+            health: c.view.health,
+            air: c.life.as_ref().map_or(1., |s| s.air),
+            state: c.life,
+        };
         Self {
             identity: Identity {
                 id: BodyId::Creature(c.view.id),
@@ -430,9 +448,9 @@ impl From<Creature> for CreatureBundle {
                 navigation: c.navigation,
                 model_state: c.model_state,
                 loot: c.loot,
-                life: c.life,
                 view: c.view,
             },
+            life,
             body: PhysicalBody {
                 body,
                 grounded: false,
@@ -451,6 +469,7 @@ impl CreatureBundle {
             BodyId::Player(_) => return Err("Player used as creature".into()),
         };
         view.model = self.creature.model;
+        view.health = self.life.health;
         Ok((
             Creature {
                 constant_spawn: self.creature.constant_spawn,
@@ -459,7 +478,7 @@ impl CreatureBundle {
                 navigation: self.behavior.navigation,
                 model_state: self.behavior.model_state,
                 loot: self.behavior.loot,
-                life: self.behavior.life,
+                life: self.life.state,
                 view,
                 body: Some(self.body.body),
             },
@@ -497,8 +516,12 @@ pub fn creature_snapshot(world: &World, entity: Entity) -> Result<Creature, Stri
     let behavior = world
         .get::<CreatureBehavior>(entity)
         .ok_or("Creature behavior is missing")?;
+    let life = world
+        .get::<Life>(entity)
+        .ok_or("Creature life is missing")?;
     let mut view = behavior.view.clone();
     view.position = body.body.position;
+    view.health = life.health;
     view.model.clone_from(&identity.model);
     Ok(Creature {
         constant_spawn: identity.constant_spawn,
@@ -507,7 +530,7 @@ pub fn creature_snapshot(world: &World, entity: Entity) -> Result<Creature, Stri
         navigation: behavior.navigation.clone(),
         model_state: behavior.model_state.clone(),
         loot: behavior.loot.clone(),
-        life: behavior.life.clone(),
+        life: life.state.clone(),
         view,
         body: Some(body.body.clone()),
     })

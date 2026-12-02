@@ -1,9 +1,12 @@
 //! Port of 2.4.40.8 ComponentHealth.Update ordering and scalar arithmetic.
 //! Inputs describe the previous Body frame; transport and presentation live elsewhere.
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
     pub breathing: String,
     pub air_capacity: f32,
@@ -13,43 +16,97 @@ pub struct Profile {
     pub fire: f32,
     pub corpse: f32,
 }
-pub fn profile(name: &str) -> &'static Profile {
-    static ALL: OnceLock<HashMap<String, Profile>> = OnceLock::new();
-    let all = ALL.get_or_init(|| {
-        let doc =
-            roxmltree::Document::parse(include_str!("../assets/imported/Database.xml")).unwrap();
+#[derive(bevy::prelude::Resource, Clone)]
+pub struct Profiles(Arc<ProfileData>);
+struct ProfileData {
+    entries: HashMap<String, Profile>,
+    fallback: Profile,
+}
+impl Profiles {
+    pub fn load() -> Result<Self, String> {
+        static DATA: OnceLock<Result<Profiles, String>> = OnceLock::new();
+        DATA.get_or_init(|| Self::from_xml(include_str!("../assets/imported/Database.xml")))
+            .clone()
+    }
+    pub fn from_xml(xml: &str) -> Result<Self, String> {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| format!("Health database: {e}"))?;
         let by = doc
             .descendants()
             .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
             .collect();
-        doc.descendants()
+        let mut entries = HashMap::new();
+        for node in doc
+            .descendants()
             .filter(|n| n.has_tag_name("EntityTemplate"))
-            .filter_map(|n| {
-                let v = crate::body_profile::component(n, "Health", &by, 0).unwrap();
-                if v.is_empty() {
-                    return None;
-                }
-                let number = |key: &str| v.get(key).and_then(|v| v.parse::<f32>().ok()).unwrap();
-                Some((
-                    n.attribute("Name")?.into(),
-                    Profile {
-                        breathing: v.get("BreathingMode").cloned().unwrap(),
-                        air_capacity: number("AirCapacity"),
-                        can_strand: v
-                            .get("CanStrand")
-                            .is_some_and(|v| v.eq_ignore_ascii_case("true")),
-                        attack: number("AttackResilience"),
-                        fall: number("FallResilience"),
-                        fire: number("FireResilience"),
-                        corpse: number("CorpseDuration"),
-                    },
-                ))
-            })
-            .collect()
-    });
-    all.get(name)
-        .or_else(|| all.get("Player"))
-        .expect("Original health profile")
+        {
+            let values = crate::body_profile::component(node, "Health", &by, 0)?;
+            if values.is_empty() {
+                continue;
+            }
+            let name = node
+                .attribute("Name")
+                .ok_or("Health template name is missing")?;
+            let number = |key: &str| -> Result<f32, String> {
+                values
+                    .get(key)
+                    .ok_or_else(|| format!("Health {name}: missing {key}"))?
+                    .parse()
+                    .map_err(|e| format!("Health {name}/{key}: {e}"))
+            };
+            entries.insert(
+                name.to_owned(),
+                Profile {
+                    breathing: values
+                        .get("BreathingMode")
+                        .cloned()
+                        .ok_or_else(|| format!("Health {name}: missing BreathingMode"))?,
+                    air_capacity: number("AirCapacity")?,
+                    can_strand: values
+                        .get("CanStrand")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("true")),
+                    attack: number("AttackResilience")?,
+                    fall: number("FallResilience")?,
+                    fire: number("FireResilience")?,
+                    corpse: number("CorpseDuration")?,
+                },
+            );
+        }
+        let fallback = entries
+            .get("Player")
+            .cloned()
+            .ok_or("Health database has no Player profile")?;
+        Ok(Self(Arc::new(ProfileData { entries, fallback })))
+    }
+    pub fn get(&self, name: &str) -> &Profile {
+        self.0.entries.get(name).unwrap_or(&self.0.fallback)
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    #[test]
+    fn health_profiles_report_invalid_databases_and_preserve_unknown_template_fallback() {
+        assert!(Profiles::from_xml("<broken").is_err());
+        assert!(Profiles::from_xml("<Database/>").is_err());
+        let profiles = Profiles::load().unwrap();
+        assert!(profiles.get("Player").attack > 0.);
+        assert_eq!(profiles.get("unknown-template"), profiles.get("Player"));
+        let xml = include_str!("../assets/imported/Database.xml");
+        let doc = roxmltree::Document::parse(xml).unwrap();
+        let parameter = doc
+            .descendants()
+            .find(|n| n.attribute("Name") == Some("AirCapacity"))
+            .unwrap();
+        let value = parameter.attribute("Value").unwrap();
+        let range = parameter.range();
+        let tag = xml[range.clone()].replace(&format!("Value=\"{value}\""), "Value=\"invalid\"");
+        let invalid = format!("{}{}{}", &xml[..range.start], tag, &xml[range.end..]);
+        let Err(error) = Profiles::from_xml(&invalid) else {
+            panic!("Invalid health parameter was accepted");
+        };
+        assert!(error.contains("AirCapacity"));
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct State {

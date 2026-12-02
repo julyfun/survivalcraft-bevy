@@ -45,6 +45,7 @@ fn fixture() -> (App, Actor) {
     }
     let mut app = App::new();
     app.add_plugins(AuthorityPlugin)
+        .insert_resource(crate::health::Profiles::load().unwrap())
         .insert_resource(terrain)
         .insert_resource(catalog);
     (app, actor)
@@ -208,10 +209,7 @@ fn ecs_input_rejects_invalid_values_and_preserves_edges_until_consumed() {
 fn ecs_projection_cannot_overwrite_authoritative_health_or_inventory() {
     let (mut app, actor) = fixture();
     let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
-    app.world_mut()
-        .get_mut::<CharacterValues>(entity)
-        .unwrap()
-        .health = 0.3;
+    app.world_mut().get_mut::<Life>(entity).unwrap().health = 0.3;
     app.world_mut()
         .get_mut::<entities::Equipment>(entity)
         .unwrap()
@@ -229,7 +227,8 @@ fn ecs_projection_cannot_overwrite_authoritative_health_or_inventory() {
         .get::<entities::PlayerProjection>(entity)
         .unwrap()
         .0;
-    assert_eq!(view.health, 0.3);
+    assert_eq!(view.health, app.world().get::<Life>(entity).unwrap().health);
+    assert!(view.health < 0.31); // The health system may regenerate a small amount.
     assert_eq!(view.inventory.slot(0).count, 7);
 }
 
@@ -380,7 +379,7 @@ fn ecs_legacy_drive_moves_containers_without_copying_and_reuses_the_world() {
     let crafting = actor.view.personal_crafting.slots.as_ptr();
     let token = actor.token.clone();
     let position = actor.view.position;
-    let mut authority = AuthorityWorld::default();
+    let mut authority = AuthorityWorld::new().unwrap();
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     for tick in 1..=6 {
@@ -529,4 +528,151 @@ fn ecs_authority_fault_stops_runtime_and_preserves_the_previous_save() {
     assert!(stop.load(Ordering::Acquire));
     assert!(runtime.error.as_ref().unwrap().contains("incomplete"));
     assert_eq!(before, std::fs::read(&runtime.core.config.save).unwrap());
+}
+
+#[test]
+fn ecs_injury_uses_one_life_component_for_players_and_creatures() {
+    let (mut app, actor) = fixture();
+    let player = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    let creature = Creature {
+        constant_spawn: false,
+        udder: None,
+        navigation: None,
+        model_state: None,
+        loot: None,
+        life: None,
+        home: [4., 0.],
+        body: None,
+        view: CreatureView {
+            pose: None,
+            id: 8,
+            model: "Cow".into(),
+            position: [4., 65., 0.],
+            yaw: 0.,
+            phase: 0.,
+            speed: 0.,
+            health: 1.,
+        },
+    };
+    let animal = entities::spawn_creature(app.world_mut(), creature).unwrap();
+    app.world_mut().resource_mut::<Rules>().survival = false;
+    for target in [BodyId::Player(1), BodyId::Creature(8)] {
+        app.world_mut()
+            .resource_mut::<life::Injuries>()
+            .0
+            .push(life::Injury {
+                target,
+                amount: 0.4,
+                ignore: false,
+                cause: "test".into(),
+            });
+    }
+    app.world_mut().run_schedule(life::InjuryStep);
+    assert_eq!(app.world().get::<Life>(player).unwrap().health, 1.);
+    assert_eq!(app.world().get::<Life>(animal).unwrap().health, 0.6);
+    app.world_mut()
+        .resource_mut::<life::Injuries>()
+        .0
+        .push(life::Injury {
+            target: BodyId::Player(1),
+            amount: 0.4,
+            ignore: true,
+            cause: "forced".into(),
+        });
+    app.world_mut().run_schedule(life::InjuryStep);
+    assert_eq!(app.world().get::<Life>(player).unwrap().health, 0.6);
+    assert_eq!(
+        entities::actor_snapshot(app.world(), player)
+            .unwrap()
+            .view
+            .health,
+        0.6
+    );
+    assert_eq!(
+        entities::creature_snapshot(app.world(), animal)
+            .unwrap()
+            .view
+            .health,
+        0.6
+    );
+}
+
+#[test]
+fn ecs_death_transaction_runs_once_for_an_offline_player_and_drops_owned_items() {
+    let (mut app, mut actor) = fixture();
+    actor.view.level = 15.;
+    actor.view.health = 0.;
+    actor.body = None;
+    actor.view.inventory.add_slot(0, 2, 17);
+    actor.view.personal_crafting.slots[0] = crate::inventory::Slot { value: 3, count: 2 };
+    let entity = entities::spawn_player(app.world_mut(), actor, false).unwrap();
+    app.world_mut().resource_mut::<Frame>().tick = 60;
+    app.world_mut().run_schedule(life::PendingDeathsStep);
+    let snapshot = entities::actor_snapshot(app.world(), entity).unwrap();
+    assert_eq!(snapshot.view.level, 7.);
+    assert_eq!(snapshot.life.as_ref().unwrap().death_tick, Some(60));
+    assert_eq!(snapshot.view.inventory.slot(0).count, 0);
+    assert_eq!(snapshot.view.personal_crafting.slots[0].count, 0);
+    let events = &app.world().resource::<life::Events>().players;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, life::PlayerEffect::Death(BodyId::Player(1))))
+            .count(),
+        1
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        life::PlayerEffect::Drop {
+            value: 2,
+            count: 17,
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        life::PlayerEffect::Drop {
+            value: 3,
+            count: 2,
+            ..
+        }
+    )));
+    app.world_mut().run_schedule(life::PendingDeathsStep);
+    assert!(app.world().resource::<life::Events>().players.is_empty());
+    assert_eq!(
+        app.world().get::<CharacterValues>(entity).unwrap().level,
+        7.
+    );
+}
+
+#[test]
+fn ecs_damage_before_first_body_frame_keeps_the_legacy_initialization_boundary() {
+    let (mut app, mut actor) = fixture();
+    actor.body = None;
+    let mut authority = AuthorityWorld::new().unwrap();
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let output = authority
+        .life(
+            &mut terrain,
+            &mut catalog,
+            Rules::default(),
+            Frame::default(),
+            life::Batch {
+                pass: life::Pass::Injury(life::Injury {
+                    target: BodyId::Player(1),
+                    amount: 0.2,
+                    ignore: false,
+                    cause: "test".into(),
+                }),
+                players: BTreeMap::from([(1, actor)]),
+                creatures: Vec::new(),
+                burning: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    let actor = &output.players[&1];
+    assert!(actor.body.is_none());
+    assert_eq!(actor.view.health, 0.8);
+    assert_eq!(actor.life.as_ref().unwrap().last, 1.);
 }

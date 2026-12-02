@@ -27,7 +27,7 @@ impl Core {
                 profile,
                 self.elapsed,
                 life.death_time,
-                crate::health::profile(&a.view.model).corpse,
+                self.simulation.health_profile(&a.view.model).corpse,
                 burning,
             );
             let (min, max) = body.bounds();

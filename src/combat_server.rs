@@ -154,14 +154,14 @@ impl Core {
             let (health, resilience, invulnerable) = match target_id {
                 BodyId::Player(id) => (
                     self.players[&id].view.health,
-                    crate::health::profile("Player").attack,
+                    self.simulation.health_profile("Player").attack,
                     !self.config.survival,
                 ),
                 BodyId::Creature(id) => {
                     let c = self.creatures.iter().find(|c| c.view.id == id).unwrap();
                     (
                         c.view.health,
-                        crate::health::profile(&c.view.model).attack,
+                        self.simulation.health_profile(&c.view.model).attack,
                         false,
                     )
                 }

@@ -94,18 +94,19 @@ impl Core {
                 .resilience;
         }
         let resilience = match id {
-            BodyId::Player(_) => crate::health::profile("Player").attack,
+            BodyId::Player(_) => self.simulation.health_profile("Player").attack,
             BodyId::Creature(id) => {
-                crate::health::profile(
-                    &self
-                        .creatures
-                        .iter()
-                        .find(|c| c.view.id == id)
-                        .unwrap()
-                        .view
-                        .model,
-                )
-                .attack
+                self.simulation
+                    .health_profile(
+                        &self
+                            .creatures
+                            .iter()
+                            .find(|c| c.view.id == id)
+                            .unwrap()
+                            .view
+                            .model,
+                    )
+                    .attack
             }
         };
         let body = self.body(id).unwrap();

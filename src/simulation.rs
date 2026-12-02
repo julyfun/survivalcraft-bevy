@@ -1,6 +1,7 @@
 //! Shared, headless authority schedules. Rendering and transport are consumers,
 //! not dependencies of the simulation. Dense terrain remains a resource.
 pub mod entities;
+pub mod life;
 
 use crate::{
     body_space::BodySpace,
@@ -11,7 +12,7 @@ use crate::{
     terrain::Terrain,
 };
 use bevy::{ecs::schedule::ScheduleLabel, prelude::*};
-use entities::{CharacterValues, Conditions, Controller, Identity, PhysicalBody};
+use entities::{CharacterValues, Conditions, Controller, Identity, Life, PhysicalBody};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -29,6 +30,7 @@ struct CreatureDriveStep;
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
     Input,
+    Life,
     Prepare,
     Drive,
     Spatial,
@@ -133,6 +135,7 @@ impl Plugin for AuthorityPlugin {
                 AuthorityStep,
                 (
                     Phase::Input,
+                    Phase::Life,
                     Phase::Prepare,
                     Phase::Drive,
                     Phase::Spatial,
@@ -169,6 +172,7 @@ impl Plugin for AuthorityPlugin {
                 (project_players, project_creatures).in_set(Phase::Project),
             )
             .add_systems(AuthorityStep, consume_edges.in_set(Phase::Finish));
+        life::configure(app);
         app.add_systems(IntegrationStep, (register_bodies, integrate_bodies).chain())
             .add_systems(PlayerDriveStep, (clear_body_events, drive_players).chain())
             .add_systems(
@@ -188,6 +192,7 @@ fn ingest_inputs(
         (
             &mut Controller,
             &CharacterValues,
+            &Life,
             &Conditions,
             &entities::Equipment,
         ),
@@ -201,7 +206,7 @@ fn ingest_inputs(
                 .players
                 .get(&command.player)
                 .ok_or("Unknown player")?;
-            let (mut controller, values, conditions, equipment) = players
+            let (mut controller, values, life, conditions, equipment) = players
                 .get_mut(*entity)
                 .map_err(|_| "Player is not connected")?;
             if command.sequence <= controller.acknowledged {
@@ -209,7 +214,7 @@ fn ingest_inputs(
             }
             let mut input = command.input;
             validate_input(&input, rules.survival)?;
-            if values.health <= 0. || conditions.sleep_blocked() {
+            if life.health <= 0. || conditions.sleep_blocked() {
                 input = Input {
                     active: input.active,
                     yaw: values.yaw,
@@ -261,6 +266,7 @@ type PlayerDriveData = (
     &'static Identity,
     &'static mut PhysicalBody,
     &'static mut CharacterValues,
+    &'static Life,
     &'static mut Conditions,
     &'static mut Controller,
     &'static mut entities::Equipment,
@@ -272,6 +278,7 @@ type PlayerProjectionData = (
     &'static Identity,
     &'static PhysicalBody,
     &'static mut CharacterValues,
+    &'static Life,
     &'static Conditions,
     &'static Controller,
     &'static entities::Equipment,
@@ -291,6 +298,7 @@ fn drive_players(
         identity,
         mut physical,
         mut values,
+        life,
         mut conditions,
         mut controller,
         mut equipment,
@@ -361,7 +369,7 @@ fn drive_players(
             game_time: frame.game_time,
             ..Default::default()
         };
-        if values.health > 0. {
+        if life.health > 0. {
             body.drive(&terrain, &control, frame.dt);
         } else {
             body.motion.gravity = true;
@@ -393,6 +401,7 @@ type CreatureDriveData = (
     &'static entities::CreatureIdentity,
     &'static mut PhysicalBody,
     &'static mut entities::CreatureBehavior,
+    &'static Life,
     &'static mut MotorControl,
 );
 
@@ -405,14 +414,14 @@ fn drive_creatures(
     mut creatures: Query<CreatureDriveData, With<Simulated>>,
 ) {
     use crate::navigation::{BodyInfo, Context, JumpContext, Orders};
-    for (identity, creature, mut physical, mut behavior, mut motor) in &mut creatures {
+    for (identity, creature, mut physical, mut behavior, life, mut motor) in &mut creatures {
         let BodyId::Creature(id) = identity.id else {
             continue;
         };
         let body = &mut physical.body;
         let behavior = &mut *behavior;
         let yaw = behavior.view.yaw;
-        let health = behavior.view.health;
+        let health = life.health;
         let position = Vec3::from_array(body.position);
         let control = Control {
             yaw,
@@ -576,12 +585,13 @@ fn project_creatures(
             &PhysicalBody,
             &MotorControl,
             &IntegrationResult,
+            &Life,
             &mut entities::CreatureBehavior,
         ),
         With<Simulated>,
     >,
 ) {
-    for (physical, motor, result, mut behavior) in &mut creatures {
+    for (physical, motor, result, life, mut behavior) in &mut creatures {
         let outcome = &result.outcome;
         if let Some(state) = behavior.navigation.as_mut() {
             state.rotation = state.rotation.water(
@@ -595,6 +605,7 @@ fn project_creatures(
             behavior.view.yaw = state.rotation.angle();
         }
         behavior.view.position = physical.body.position;
+        behavior.view.health = life.health;
         let delta = Vec3::from_array(physical.body.position) - Vec3::from_array(result.initial);
         behavior.view.speed = Vec2::new(delta.x, delta.z).length() / frame.dt;
     }
@@ -689,6 +700,7 @@ fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) 
         identity,
         physical,
         mut values,
+        life,
         conditions,
         controller,
         equipment,
@@ -709,9 +721,9 @@ fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) 
         view.yaw = values.yaw;
         view.pitch = values.pitch;
         view.flying = values.flying;
-        view.health = values.health;
+        view.health = life.health;
         view.food = values.food;
-        view.air = values.air;
+        view.air = life.air;
         view.level = values.level;
         view.selected = values.selected;
         view.acknowledged = controller.acknowledged;
@@ -730,7 +742,7 @@ fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) 
             .as_ref()
             .and_then(|s| s.factors.map(|f| s.view(f)));
         view.sleep = conditions.sleep_view(frame.age);
-        view.life = conditions.life.as_ref().map(|state| {
+        view.life = life.state.as_ref().map(|state| {
             let mut life = state.view(frame.tick);
             let (min, max) = physical.body.bounds();
             life.center = ((min + max) / 2.).to_array();
@@ -780,22 +792,99 @@ pub struct DrivenCreatures {
 pub struct AuthorityWorld {
     world: World,
 }
-impl Default for AuthorityWorld {
-    fn default() -> Self {
+impl AuthorityWorld {
+    pub fn new() -> Result<Self, String> {
         let mut app = App::new();
         app.add_plugins(AuthorityPlugin)
+            .insert_resource(crate::health::Profiles::load()?)
             .insert_resource(Terrain::new(0, true))
             .insert_resource(Catalog {
                 blocks: Default::default(),
                 recipes: Vec::new(),
                 bodies: Default::default(),
             });
-        Self {
+        Ok(Self {
             world: std::mem::take(app.world_mut()),
-        }
+        })
+    }
+    pub fn health_profile(&self, name: &str) -> &crate::health::Profile {
+        self.world.resource::<crate::health::Profiles>().get(name)
     }
 }
 impl AuthorityWorld {
+    pub fn life(
+        &mut self,
+        terrain: &mut Terrain,
+        catalog: &mut Catalog,
+        rules: Rules,
+        frame: Frame,
+        batch: life::Batch,
+    ) -> Result<life::Output, String> {
+        let preserve_uninitialized = matches!(&batch.pass, life::Pass::Injury(_));
+        let uninitialized: BTreeSet<_> = batch
+            .players
+            .iter()
+            .filter_map(|(id, a)| a.body.is_none().then_some(BodyId::Player(*id)))
+            .chain(
+                batch
+                    .creatures
+                    .iter()
+                    .filter_map(|c| c.body.is_none().then_some(BodyId::Creature(c.view.id))),
+            )
+            .collect();
+        let player_ids: Vec<_> = batch.players.keys().copied().collect();
+        for actor in batch.players.into_values() {
+            entities::spawn_player(&mut self.world, actor, true)?;
+        }
+        for creature in batch.creatures {
+            entities::spawn_creature(&mut self.world, creature)?;
+        }
+        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
+        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
+        self.world.insert_resource(frame);
+        self.world.insert_resource(rules);
+        self.world.insert_resource(life::Burning(batch.burning));
+        match batch.pass {
+            life::Pass::Update => self.world.run_schedule(life::LifeStep),
+            life::Pass::Finalize => self.world.run_schedule(life::PendingDeathsStep),
+            life::Pass::Injury(injury) => {
+                self.world.resource_mut::<life::Injuries>().0.push(injury);
+                self.world.run_schedule(life::InjuryStep);
+            }
+        }
+        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
+        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
+        let mut players = BTreeMap::new();
+        for id in player_ids {
+            let (mut actor, _) = entities::take_player(&mut self.world, id)?;
+            if preserve_uninitialized && uninitialized.contains(&BodyId::Player(id)) {
+                actor.body = None;
+            }
+            players.insert(id, actor);
+        }
+        let creature_ids: Vec<_> = self
+            .world
+            .resource::<entities::Identities>()
+            .creatures
+            .keys()
+            .copied()
+            .collect();
+        let mut creatures = Vec::new();
+        for id in creature_ids {
+            let (mut creature, _) = entities::take_creature(&mut self.world, id)?;
+            if preserve_uninitialized && uninitialized.contains(&BodyId::Creature(id)) {
+                creature.body = None;
+            }
+            creatures.push(creature);
+        }
+        let events = std::mem::take(&mut *self.world.resource_mut::<life::Events>());
+        Ok(life::Output {
+            players,
+            creatures,
+            events,
+        })
+    }
+
     pub fn drive_creatures(
         &mut self,
         terrain: &mut Terrain,

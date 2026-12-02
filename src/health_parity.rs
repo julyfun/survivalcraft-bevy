@@ -40,6 +40,7 @@ struct Snapshot {
     messages: Vec<String>,
 }
 pub fn verify() -> Result<serde_json::Value, String> {
+    let profiles = crate::health::Profiles::load()?;
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(
         &include_bytes!("../tests/fixtures/health24/reference.json.gz")[..],
@@ -75,7 +76,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
             let effects = state.update(
                 &mut health,
                 &mut air,
-                crate::health::profile(&trace.template),
+                profiles.get(&trace.template),
                 &f.context,
             );
             if effects.contains(&Effect::Death) {
