@@ -2,6 +2,7 @@
 import argparse, hashlib, json, os, shutil, subprocess, time
 from pathlib import Path
 from PIL import Image
+from native_runtime import environment
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -12,9 +13,7 @@ binary, output = args.binary.resolve(), args.save_dir.resolve()
 assert output.is_relative_to(ROOT / 'target') and not output.exists()
 output.mkdir(parents=True)
 digest = hashlib.sha256(binary.read_bytes()).hexdigest()
-env = os.environ.copy()
-env.setdefault('WGPU_BACKEND', 'dx12')
-env['PATH'] = os.pathsep.join([str(binary.parent / 'deps'), subprocess.check_output(['rustc', '--print', 'target-libdir'], text=True).strip(), env['PATH']])
+env = environment(binary)
 records = []
 for cave in (False, True):
     for locale, dpi in [('zh-CN', 1), ('en-US', 2)]:

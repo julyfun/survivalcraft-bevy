@@ -2,6 +2,7 @@
 import argparse, hashlib, json, os, shutil, subprocess, time
 from pathlib import Path
 from PIL import Image
+from native_runtime import environment
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -15,9 +16,7 @@ sha = hashlib.sha256(exe.read_bytes()).hexdigest()
 font = json.loads((ROOT / 'src/data/debug-font24.json').read_bytes())[0]
 raw = bytes(v for count, v in font['alpha_rle'] for _ in range(count))
 atlas = Image.frombytes('L', (font['font']['texture_width'], font['font']['texture_height']), raw)
-env = os.environ.copy()
-env.setdefault('WGPU_BACKEND', 'dx12')
-env['PATH'] = os.pathsep.join([str(exe.parent / 'deps'), subprocess.check_output(['rustc', '--print', 'target-libdir'], text=True).strip(), env['PATH']])
+env = environment(exe)
 runs = []
 for locale, dpi, ui in [('zh-CN', 1, .7), ('en-US', 1.25, .7), ('zh-CN', 1.5, 1), ('en-US', 2, .5)]:
     case = output / f'{locale}-dpi{dpi}-ui{ui}'

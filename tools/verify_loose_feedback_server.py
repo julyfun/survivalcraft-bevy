@@ -3,6 +3,7 @@ import argparse, hashlib, json, math, os, re, shutil, subprocess, time
 from pathlib import Path
 from server_probe_client import Peer
 from protocol_version import VERSION
+from native_runtime import environment
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -21,8 +22,7 @@ save = output / source.name
 shutil.copy2(source, save)
 initial = json.loads(save.read_bytes())
 tokens = [next(iter(initial['players'].values()))['token'], None]
-env = os.environ.copy()
-env['PATH'] = os.pathsep.join([str(exe.parent / 'deps'), subprocess.check_output(['rustc', '--print', 'target-libdir'], text=True).strip(), env['PATH']])
+env = environment(exe)
 before = None
 runs = []
 

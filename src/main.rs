@@ -3399,54 +3399,58 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     primary_window: Some(Window {
                         title: format!("Survivalcraft 2 · Bevy 0.20.1 · {}", welcome.you.name),
                         resolution,
-                        visible: !capture_i18n
-                            && capture_mining_audio.is_none()
-                            && !capture_chest
-                            && !capture_modes
-                            && !capture_hotbar
-                            && !capture_world_drop
-                            && !capture_feeding
-                            && !capture_world_menu
-                            && !capture_sleep
-                            && !capture_stats
-                            && !capture_stats_inventory
-                            && !capture_item_processing
-                            && !capture_weapon_editor
-                            && !capture_ranged
-                            && !capture_electricity
-                            && !capture_voltage
-                            && !capture_delay
-                            && !capture_stateful
-                            && !capture_eggs
-                            && !capture_random_feed
-                            && !capture_animal_eating
-                            && !capture_herding
-                            && !capture_milking
-                            && !capture_converters,
-                        focused: !capture_i18n
-                            && capture_mining_audio.is_none()
-                            && !capture_chest
-                            && !capture_modes
-                            && !capture_hotbar
-                            && !capture_world_drop
-                            && !capture_feeding
-                            && !capture_world_menu
-                            && !capture_sleep
-                            && !capture_stats
-                            && !capture_stats_inventory
-                            && !capture_item_processing
-                            && !capture_weapon_editor
-                            && !capture_ranged
-                            && !capture_electricity
-                            && !capture_voltage
-                            && !capture_delay
-                            && !capture_stateful
-                            && !capture_eggs
-                            && !capture_random_feed
-                            && !capture_animal_eating
-                            && !capture_herding
-                            && !capture_milking
-                            && !capture_converters,
+                        // Metal needs a visible drawable for render-readiness
+                        // and screenshot courses; hidden Cocoa windows stall.
+                        visible: cfg!(target_os = "macos")
+                            || !capture_i18n
+                                && capture_mining_audio.is_none()
+                                && !capture_chest
+                                && !capture_modes
+                                && !capture_hotbar
+                                && !capture_world_drop
+                                && !capture_feeding
+                                && !capture_world_menu
+                                && !capture_sleep
+                                && !capture_stats
+                                && !capture_stats_inventory
+                                && !capture_item_processing
+                                && !capture_weapon_editor
+                                && !capture_ranged
+                                && !capture_electricity
+                                && !capture_voltage
+                                && !capture_delay
+                                && !capture_stateful
+                                && !capture_eggs
+                                && !capture_random_feed
+                                && !capture_animal_eating
+                                && !capture_herding
+                                && !capture_milking
+                                && !capture_converters,
+                        focused: cfg!(target_os = "macos")
+                            || !capture_i18n
+                                && capture_mining_audio.is_none()
+                                && !capture_chest
+                                && !capture_modes
+                                && !capture_hotbar
+                                && !capture_world_drop
+                                && !capture_feeding
+                                && !capture_world_menu
+                                && !capture_sleep
+                                && !capture_stats
+                                && !capture_stats_inventory
+                                && !capture_item_processing
+                                && !capture_weapon_editor
+                                && !capture_ranged
+                                && !capture_electricity
+                                && !capture_voltage
+                                && !capture_delay
+                                && !capture_stateful
+                                && !capture_eggs
+                                && !capture_random_feed
+                                && !capture_animal_eating
+                                && !capture_herding
+                                && !capture_milking
+                                && !capture_converters,
                         ..default()
                     }),
                     ..default()

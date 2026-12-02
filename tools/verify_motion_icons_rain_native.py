@@ -2,12 +2,12 @@
 import argparse,hashlib,json,os,shutil,subprocess,time
 from pathlib import Path
 from PIL import Image
+from native_runtime import environment
 ROOT=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Path,required=True);p.add_argument('--save-dir',type=Path,required=True)
 a=p.parse_args();exe=a.binary.resolve();directory=a.save_dir.resolve()
 assert directory.is_relative_to(ROOT/'target') and not directory.exists();directory.mkdir(parents=True)
-sha=hashlib.sha256(exe.read_bytes()).hexdigest();env=os.environ.copy();env.setdefault('WGPU_BACKEND','dx12')
-env['PATH']=os.pathsep.join([str(exe.parent/'deps'),subprocess.check_output(['rustc','--print','target-libdir'],text=True).strip(),env['PATH']])
+sha=hashlib.sha256(exe.read_bytes()).hexdigest();env=environment(exe)
 cases=[]
 for locale,dpi in [('zh-CN',1),('en-US',2)]:
  case=directory/f'{locale}-dpi{dpi}';case.mkdir();started=time.time_ns()

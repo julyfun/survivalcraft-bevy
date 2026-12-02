@@ -74,7 +74,7 @@ pub use feeding_scenarios::verify as feeding;
 use std::{
     collections::HashMap,
     sync::{Arc, atomic::AtomicBool},
-    time::Duration,
+    time::{Duration, Instant},
 };
 fn require(ok: bool, what: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(what.into()) }
@@ -162,6 +162,9 @@ struct Peer {
     id: u64,
     token: String,
     seq: u64,
+    pending: Option<u64>,
+    ready: bool,
+    save_after_tick: Option<u64>,
     tick: u64,
     you: Option<PlayerView>,
     environment: Option<crate::calendar::View>,
@@ -206,6 +209,9 @@ impl Peer {
             id: 0,
             token: String::new(),
             seq: 0,
+            pending: None,
+            ready: false,
+            save_after_tick: None,
             tick: 0,
             you: None,
             environment: None,
@@ -311,7 +317,12 @@ impl Peer {
                     sequence,
                     accepted,
                     reason,
-                } => self.results.push((sequence, accepted, reason)),
+                } => {
+                    self.results.push((sequence, accepted, reason));
+                    if self.pending == Some(sequence) {
+                        self.pending = None;
+                    }
+                }
                 ServerMessage::Chunk(c) => {
                     self.lights.remove(&IVec2::from_array(c.key));
                     self.chunks.insert(IVec2::from_array(c.key), c);
@@ -332,7 +343,7 @@ impl Peer {
                     }
                 }
                 ServerMessage::Saved { tick } => {
-                    self.saved = true;
+                    self.saved = self.save_after_tick.is_none_or(|before| tick > before);
                     self.saved_tick = tick;
                 }
                 ServerMessage::Lightning(view) => self.strikes.push(view),
@@ -353,6 +364,14 @@ impl Peer {
     }
     fn send(&mut self, intent: Intent) -> Result<u64, String> {
         self.seq += 1;
+        self.pending = Some(self.seq);
+        if matches!(intent, Intent::Input(_)) {
+            self.ready = true;
+        }
+        if matches!(intent, Intent::Save) {
+            self.saved = false;
+            self.save_after_tick = Some(self.tick);
+        }
         self.io.send(&ClientMessage::Command {
             sequence: self.seq,
             tick: self.tick,
@@ -390,10 +409,40 @@ impl Harness {
         })
     }
     fn pump(&mut self) -> Result<(), String> {
+        // An accelerated test tick is not a real network tick. Wait for the
+        // actual ordered commands before stepping, then consume that tick's
+        // snapshot before testing state. Socket scheduling must not add hidden
+        // physics steps or make an operation Result stand in for a Snapshot.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            self.runtime.poll_io();
+            for p in &mut self.peers {
+                p.receive()?;
+            }
+            if self.peers.iter().all(|p| p.id != 0 && p.pending.is_none()) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("Timed out receiving test commands before simulation step".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         self.runtime.cycle();
-        std::thread::sleep(Duration::from_millis(1));
-        for p in &mut self.peers {
-            p.receive()?;
+        let tick = self.runtime.core.tick;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            for p in &mut self.peers {
+                p.receive()?;
+            }
+            if self.peers.iter().all(|p| !p.ready || p.tick == tick) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("Timed out receiving test simulation snapshot".into());
+            }
+            // Flush partial writes / replies, without advancing another tick.
+            self.runtime.poll_io();
+            std::thread::sleep(Duration::from_millis(1));
         }
         Ok(())
     }

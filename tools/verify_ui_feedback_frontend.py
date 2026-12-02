@@ -9,6 +9,7 @@ import subprocess
 import time
 
 from PIL import Image
+from native_runtime import environment
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -19,11 +20,7 @@ binary = a.binary.resolve()
 directory = a.save_dir.resolve()
 assert directory.is_relative_to(ROOT / "target") and not directory.exists()
 directory.mkdir(parents=True)
-env = os.environ.copy()
-if os.name == 'nt':
-    env.setdefault('WGPU_BACKEND', 'dx12')
-env["PATH"] = os.pathsep.join([str(binary.parent / "deps"), subprocess.check_output(
-    ["rustc", "--print", "target-libdir"], text=True).strip(), env["PATH"]])
+env = environment(binary)
 sha = hashlib.sha256(binary.read_bytes()).hexdigest()
 cases = []
 for locale, properties in [("en-US", False), ("zh-CN", False), ("zh-CN", True)]:

@@ -202,7 +202,8 @@ impl Runtime {
     pub fn address(&self) -> Option<SocketAddr> {
         self.listener.as_ref().and_then(|l| l.local_addr().ok())
     }
-    pub fn cycle(&mut self) {
+    /// Poll ordered transport commands without advancing the simulation clock.
+    pub(crate) fn poll_io(&mut self) {
         if let Some(listener) = &self.listener {
             for _ in 0..16 {
                 match listener.accept() {
@@ -343,6 +344,9 @@ impl Runtime {
             }
             self.peers.remove(i);
         }
+    }
+    pub fn cycle(&mut self) {
+        self.poll_io();
         if self.core.restart_requested {
             match self.core.restart_adventure() {
                 Ok(()) => {

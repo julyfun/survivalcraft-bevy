@@ -2,6 +2,11 @@
 
 A playable, partial desktop port of the Windows Store game **Survivalcraft 2.4.40.8**. The game loop, terrain, input, rendering, crafting, and save handling run in Rust with Bevy 0.20.1. The original executable is needed only to import content.
 
+Apple Silicon macOS can build and run natively with Metal. After supplying the
+imported runtime assets, launch `./tools/play.sh` (Rust 1.97.1 and Xcode tools
+required). This retains Bevy's development dynamic linking and the shared
+authoritative server. [macOS setup and external-disk caches](docs/macos.zh-CN.md).
+
 [中文 1:1 复刻计划与 AI 交接](PARITY_PLAN.zh-CN.md)
 
 Basic electricity now runs in the shared authoritative server: wire, battery,
