@@ -1750,6 +1750,9 @@ impl Core {
         self.update_campfires();
         self.update_on_fire();
         self.update_sickness();
+        if self.simulation_error.is_some() {
+            return;
+        }
         self.update_health();
         if self.simulation_error.is_some() {
             return;

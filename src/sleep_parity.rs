@@ -201,8 +201,9 @@ fn sleep_fatigue_replays_actual_original_component_calls() {
                     Effect::Moan if time > last_voice + 1. => {
                         last_voice = time;
                         let _pitch = -0.1 + 0.2 * voice.unit();
-                        let paths =
-                            crate::feeding_audio::paths("Audio/Creatures/MaleMoan").unwrap();
+                        let paths = crate::feeding_audio::paths("Audio/Creatures/MaleMoan")
+                            .unwrap()
+                            .unwrap();
                         queued.push(paths[clips.range(0, paths.len() as i32 - 1) as usize].clone());
                         voice_count += 1;
                     }

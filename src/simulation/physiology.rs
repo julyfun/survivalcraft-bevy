@@ -8,6 +8,8 @@ pub struct MetabolismStep;
 pub struct ClothingStep;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct GearStep;
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SicknessStep;
 
 pub struct Transfer {
     pub from: usize,
@@ -28,6 +30,7 @@ pub struct Request {
 pub enum Pass {
     Metabolism,
     Clothing,
+    Sickness,
     Gear(Request),
 }
 
@@ -44,6 +47,7 @@ pub struct Events {
     pub clothing: Vec<ClothingEffect>,
     pub results: Vec<Result<f32, String>>,
     pub randoms: Vec<(PlayerId, crate::noise::Random)>,
+    pub disease: Vec<super::disease::Effect>,
     pub error: Option<String>,
 }
 pub struct Output {
@@ -57,15 +61,23 @@ pub fn configure(app: &mut App) {
         .init_schedule(MetabolismStep)
         .init_schedule(ClothingStep)
         .init_schedule(GearStep)
+        .init_schedule(SicknessStep)
         .add_systems(MetabolismStep, (clear_events, update_metabolism).chain())
         .add_systems(ClothingStep, (clear_events, update_clothing).chain())
         .add_systems(GearStep, (clear_events, process_gear).chain())
         .add_systems(
-            AuthorityStep,
-            (clear_events, process_gear, update_metabolism)
-                .chain()
-                .in_set(Phase::Metabolism),
+            SicknessStep,
+            (clear_events, super::disease::update_sickness).chain(),
         )
+        .add_systems(
+            AuthorityStep,
+            (clear_events, process_gear).chain().in_set(Phase::Input),
+        )
+        .add_systems(
+            AuthorityStep,
+            super::disease::update_sickness.in_set(Phase::Sickness),
+        )
+        .add_systems(AuthorityStep, update_metabolism.in_set(Phase::Metabolism))
         .add_systems(AuthorityStep, update_clothing.in_set(Phase::Clothing));
 }
 fn clear_events(mut events: ResMut<Events>) {
@@ -245,11 +257,21 @@ fn update_clothing(
     events.clothing.extend(effects);
 }
 
+type GearData = (
+    &'static PhysicalBody,
+    &'static Actions,
+    &'static mut Equipment,
+    &'static mut Life,
+    &'static mut CharacterValues,
+    &'static mut Conditions,
+    &'static mut Metabolism,
+);
 fn process_gear(
     mut requests: ResMut<Requests>,
     identities: Res<Identities>,
     rules: Res<Rules>,
-    mut players: Query<(&PhysicalBody, &Actions, &mut Equipment)>,
+    frame: Res<Frame>,
+    mut players: Query<GearData>,
     mut events: ResMut<Events>,
 ) {
     for request in requests.0.drain(..) {
@@ -258,16 +280,24 @@ fn process_gear(
                 .players
                 .get(&request.player)
                 .ok_or("Unknown player")?;
-            let (body, actions, mut equipment) = players
+            let (
+                body,
+                actions,
+                mut equipment,
+                mut life,
+                mut values,
+                mut conditions,
+                mut metabolism,
+            ) = players
                 .get_mut(entity)
                 .map_err(|_| "Player equipment is missing")?;
             let equipment = &mut *equipment;
-            let state = equipment
-                .clothing
-                .as_mut()
-                .ok_or("Player clothing is missing")?;
             let power = match request.operation {
                 Operation::Armor(power) => {
+                    let state = equipment
+                        .clothing
+                        .as_mut()
+                        .ok_or("Player clothing is missing")?;
                     let (power, changes) = state.armor(power, !rules.survival);
                     events.randoms.push((request.player, state.random.clone()));
                     events.clothing.push(ClothingEffect {
@@ -287,8 +317,35 @@ fn process_gear(
                     {
                         return Err("Inventory slot hidden".into());
                     }
-                    if !crate::clothing_server::transfer(
-                        state,
+                    let feeding = !transfer.split
+                        && transfer.from < 26
+                        && (crate::clothing::FIRST..crate::clothing::FIRST + 4)
+                            .contains(&transfer.to)
+                        && crate::food::properties(transfer.source.value)
+                            .is_some_and(|properties| properties.nutrition > 0.);
+                    if feeding {
+                        super::disease::feed(
+                            &mut super::disease::Patient {
+                                life: &mut life,
+                                values: &mut values,
+                                conditions: &mut conditions,
+                                equipment,
+                                metabolism: &mut metabolism,
+                            },
+                            &super::disease::Context {
+                                player: request.player,
+                                position: body.body.position,
+                                frame: &frame,
+                                rules: &rules,
+                            },
+                            &transfer,
+                            &mut events.disease,
+                        )?;
+                    } else if !crate::clothing_server::transfer(
+                        equipment
+                            .clothing
+                            .as_mut()
+                            .ok_or("Player clothing is missing")?,
                         &mut equipment.inventory,
                         transfer.from,
                         transfer.to,
@@ -302,7 +359,9 @@ fn process_gear(
                     0.
                 }
             };
-            equipment.clothes = (&*state).into();
+            if let Some(state) = &equipment.clothing {
+                equipment.clothes = state.into();
+            }
             Ok(power)
         })();
         events.results.push(result);
@@ -330,6 +389,7 @@ impl AuthorityWorld {
         match pass {
             Pass::Metabolism => self.world.run_schedule(MetabolismStep),
             Pass::Clothing => self.world.run_schedule(ClothingStep),
+            Pass::Sickness => self.world.run_schedule(SicknessStep),
             Pass::Gear(request) => {
                 self.world.resource_mut::<Requests>().0.push(request);
                 self.world.run_schedule(GearStep);

@@ -1099,3 +1099,335 @@ fn ecs_metabolism_ignores_uninitialized_body_immersion_until_preparation() {
             .playing
     );
 }
+
+#[test]
+fn ecs_feeding_validates_observed_slots_and_consumes_food_once() {
+    use crate::inventory::Slot;
+    use physiology::{Operation, Request, Requests, Transfer};
+    let (mut app, mut actor) = fixture();
+    actor.view.food = 0.3;
+    actor.view.inventory = crate::inventory::Inventory::default();
+    actor.view.inventory.add_slot(0, 131, 3);
+    let source = actor.view.inventory.slot(0);
+    let target = actor.clothing.as_ref().unwrap().slot(0);
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    let request = |target| Request {
+        player: 1,
+        operation: Operation::Transfer(Transfer {
+            from: 0,
+            to: crate::clothing::FIRST,
+            source,
+            target,
+            single: false,
+            split: false,
+        }),
+    };
+    app.world_mut()
+        .resource_mut::<Requests>()
+        .0
+        .push(request(Slot { value: 2, count: 1 }));
+    app.world_mut().run_schedule(physiology::GearStep);
+    assert!(app.world().resource::<physiology::Events>().results[0].is_err());
+    assert_eq!(
+        app.world().get::<CharacterValues>(entity).unwrap().food,
+        0.3
+    );
+    assert!(app.world().get::<Metabolism>(entity).unwrap().0.is_none());
+    assert_eq!(
+        app.world()
+            .get::<entities::Equipment>(entity)
+            .unwrap()
+            .inventory
+            .slot(0),
+        source
+    );
+    app.world_mut()
+        .resource_mut::<Requests>()
+        .0
+        .push(request(target));
+    app.world_mut().run_schedule(physiology::GearStep);
+    let events = app.world().resource::<physiology::Events>();
+    assert!(events.results[0].is_ok());
+    assert_eq!(events.disease.len(), 2);
+    assert!(matches!(
+        events.disease[0],
+        disease::Effect::Sound {
+            directory: "Audio/Creatures/HumanEat",
+            minimum: 2.,
+            ..
+        }
+    ));
+    assert_eq!(
+        app.world().get::<CharacterValues>(entity).unwrap().food,
+        0.3 + 0.15
+    );
+    assert_eq!(
+        app.world()
+            .get::<Conditions>(entity)
+            .unwrap()
+            .food_statistics
+            .eaten,
+        1
+    );
+    assert_eq!(
+        app.world()
+            .get::<entities::Equipment>(entity)
+            .unwrap()
+            .inventory
+            .slot(0)
+            .count,
+        2
+    );
+    let random = app
+        .world()
+        .get::<Metabolism>(entity)
+        .unwrap()
+        .0
+        .as_ref()
+        .unwrap()
+        .random
+        .state();
+    app.world_mut()
+        .resource_mut::<Requests>()
+        .0
+        .push(request(target));
+    app.world_mut().run_schedule(physiology::GearStep);
+    assert!(app.world().resource::<physiology::Events>().results[0].is_err());
+    assert_eq!(
+        app.world()
+            .get::<Metabolism>(entity)
+            .unwrap()
+            .0
+            .as_ref()
+            .unwrap()
+            .random
+            .state(),
+        random
+    );
+    assert!(
+        app.world()
+            .resource::<physiology::Events>()
+            .disease
+            .is_empty()
+    );
+}
+
+#[test]
+fn ecs_bucket_feeding_keeps_stacks_and_returns_the_empty_bucket() {
+    use physiology::{Operation, Request, Requests, Transfer};
+    let (mut app, mut actor) = fixture();
+    actor.view.food = 0.3;
+    actor.view.inventory = crate::inventory::Inventory::default();
+    // Survival buckets do not stack. The creative inventory supplies the real
+    // whole-stack case covered by the original widget processing rules.
+    actor.view.inventory.creative = true;
+    assert!(actor.view.inventory.add_slot(0, 110, 1));
+    let stack = actor.view.inventory.slot(0).count;
+    let target = actor.clothing.as_ref().unwrap().slot(0);
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    let request = |count| Request {
+        player: 1,
+        operation: Operation::Transfer(Transfer {
+            from: 0,
+            to: crate::clothing::FIRST,
+            source: crate::inventory::Slot { value: 110, count },
+            target,
+            single: false,
+            split: false,
+        }),
+    };
+    app.world_mut()
+        .resource_mut::<Requests>()
+        .0
+        .push(request(stack));
+    app.world_mut().run_schedule(physiology::GearStep);
+    assert!(app.world().resource::<physiology::Events>().results[0].is_ok());
+    assert_eq!(
+        app.world()
+            .get::<entities::Equipment>(entity)
+            .unwrap()
+            .inventory
+            .slot(0)
+            .count,
+        stack
+    );
+    assert_eq!(
+        app.world().get::<CharacterValues>(entity).unwrap().food,
+        0.3
+    );
+    assert!(
+        app.world()
+            .resource::<physiology::Events>()
+            .disease
+            .is_empty()
+    );
+    assert_eq!(
+        app.world()
+            .get::<Conditions>(entity)
+            .unwrap()
+            .food_statistics
+            .eaten,
+        0
+    );
+    {
+        let mut equipment = app
+            .world_mut()
+            .get_mut::<entities::Equipment>(entity)
+            .unwrap();
+        equipment.inventory.creative = false;
+        equipment.inventory.slots[0] = crate::inventory::Slot {
+            value: 110,
+            count: 1,
+        };
+    }
+    app.world_mut()
+        .resource_mut::<Requests>()
+        .0
+        .push(request(1));
+    app.world_mut().run_schedule(physiology::GearStep);
+    assert!(app.world().resource::<physiology::Events>().results[0].is_ok());
+    assert_eq!(
+        app.world()
+            .get::<entities::Equipment>(entity)
+            .unwrap()
+            .inventory
+            .slot(0),
+        crate::inventory::Slot {
+            value: 90,
+            count: 1
+        }
+    );
+    assert_eq!(
+        app.world().get::<CharacterValues>(entity).unwrap().food,
+        0.3 + 0.15
+    );
+    assert_eq!(
+        app.world()
+            .get::<Conditions>(entity)
+            .unwrap()
+            .food_statistics
+            .eaten,
+        1
+    );
+}
+
+#[test]
+fn ecs_sickness_delayed_injury_precedes_nausea_and_offline_players_are_untouched() {
+    let (mut app, mut actor) = fixture();
+    actor.view.health = 0.15;
+    actor.sickness = Some(crate::sickness::State {
+        duration: 10.,
+        pending: vec![crate::sickness::Pending {
+            at: 3.,
+            injury: Some(0.1),
+        }],
+        ..Default::default()
+    });
+    let mut resident = actor.clone();
+    resident.view.id = 2;
+    let offline = entities::spawn_player(app.world_mut(), resident, false).unwrap();
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    {
+        let mut frame = app.world_mut().resource_mut::<Frame>();
+        frame.game_time = 3.;
+        frame.dt = 0.1;
+    }
+    app.world_mut().run_schedule(physiology::SicknessStep);
+    let snapshot = entities::actor_snapshot(app.world(), entity).unwrap();
+    assert_eq!(snapshot.view.health, 0.15 - 0.1);
+    let state = snapshot.sickness.as_ref().unwrap();
+    assert_eq!(state.last_nausea, Some(3.));
+    assert!(
+        state.pending.is_empty(),
+        "nausea must observe the already reduced health"
+    );
+    assert_eq!(snapshot.food_statistics.puked, 1);
+    assert_eq!(state.puke.as_ref().unwrap().duration, 0.1);
+    assert_eq!(
+        snapshot.view.sickness.as_ref().unwrap().look_order,
+        state.look_order
+    );
+    assert_eq!(app.world().get::<Life>(offline).unwrap().health, 0.15);
+    assert_eq!(
+        app.world()
+            .get::<Conditions>(offline)
+            .unwrap()
+            .sickness
+            .as_ref()
+            .unwrap()
+            .pending
+            .len(),
+        1
+    );
+    let events = &app.world().resource::<physiology::Events>().disease;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|effect| matches!(effect, disease::Effect::Sound { .. }))
+            .count(),
+        2
+    );
+    assert!(matches!(
+        events.last(),
+        Some(disease::Effect::Noise { player: 1, .. })
+    ));
+}
+
+#[test]
+fn ecs_full_schedule_retains_disease_events_and_shared_voice_cooldown() {
+    let (mut app, mut actor) = fixture();
+    actor.sickness = Some(crate::sickness::State {
+        duration: 900.,
+        ..Default::default()
+    });
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    {
+        let mut frame = app.world_mut().resource_mut::<Frame>();
+        frame.game_time = 3.;
+        frame.age = 3.;
+        frame.dt = 0.1;
+    }
+    app.world_mut().run_schedule(AuthorityStep);
+    assert!(
+        app.world()
+            .resource::<physiology::Events>()
+            .disease
+            .iter()
+            .any(|effect| matches!(effect, disease::Effect::Noise { player: 1, .. }))
+    );
+    let first_random = app
+        .world()
+        .get::<Conditions>(entity)
+        .unwrap()
+        .vital_sounds
+        .as_ref()
+        .unwrap()
+        .1
+        .state();
+    // The existing health pain and sickness moan use the same voice timer/RNG.
+    app.world_mut().get_mut::<Life>(entity).unwrap().health -= 0.1;
+    app.world_mut().run_schedule(life::LifeStep);
+    assert_eq!(
+        app.world()
+            .get::<Conditions>(entity)
+            .unwrap()
+            .vital_sounds
+            .as_ref()
+            .unwrap()
+            .1
+            .state(),
+        first_random
+    );
+    app.world_mut().resource_mut::<Rules>().mechanics = false;
+    app.world_mut().run_schedule(physiology::SicknessStep);
+    assert_eq!(
+        app.world()
+            .get::<Conditions>(entity)
+            .unwrap()
+            .sickness
+            .as_ref()
+            .unwrap()
+            .duration,
+        0.
+    );
+}

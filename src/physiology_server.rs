@@ -57,6 +57,31 @@ impl Core {
             );
         }
         self.blast.clothing_random.extend(events.randoms);
+        for effect in events.disease {
+            match effect {
+                crate::simulation::disease::Effect::Sound {
+                    directory,
+                    pitch,
+                    position,
+                    minimum,
+                } => {
+                    self.physiology_sound(directory, pitch, position, minimum);
+                }
+                crate::simulation::disease::Effect::Notice(player, notice) => self.events.push((
+                    player,
+                    crate::protocol::ServerMessage::PhysiologyNotice(notice),
+                )),
+                crate::simulation::disease::Effect::Noise { player, position } => self.make_noise(
+                    Some(crate::locomotion::BodyId::Player(player)),
+                    bevy::math::Vec3::from_array(position),
+                    0.25,
+                    10.,
+                ),
+            }
+        }
+        if let Some(error) = &self.simulation_error {
+            return Err(error.clone());
+        }
         Ok(events.results)
     }
     pub(crate) fn run_gear(&mut self, request: Request) -> Result<f32, String> {

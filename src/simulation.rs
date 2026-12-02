@@ -1,5 +1,6 @@
 //! Shared, headless authority schedules. Rendering and transport are consumers,
 //! not dependencies of the simulation. Dense terrain remains a resource.
+pub mod disease;
 pub mod entities;
 pub mod items;
 pub mod life;
@@ -32,6 +33,7 @@ struct CreatureDriveStep;
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
     Input,
+    Sickness,
     Life,
     Metabolism,
     Clothing,
@@ -142,6 +144,7 @@ impl Plugin for AuthorityPlugin {
                 AuthorityStep,
                 (
                     Phase::Input,
+                    Phase::Sickness,
                     Phase::Life,
                     Phase::Metabolism,
                     Phase::Clothing,

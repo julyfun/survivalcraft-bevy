@@ -1,19 +1,20 @@
 //! Original resource-list order. Gameplay pitch and shared clip selection are
 //! server-owned; the client receives the final sound and listener attenuation.
 use std::{collections::BTreeMap, sync::OnceLock};
-pub fn paths(directory: &str) -> Option<&'static [String]> {
+pub fn paths(directory: &str) -> Result<Option<&'static [String]>, String> {
     #[derive(serde::Deserialize)]
     struct Data {
         directories: BTreeMap<String, Vec<String>>,
     }
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_slice(include_bytes!("data/feeding-audio24.json"))
-            .expect("original feeding sound names")
-    })
-    .directories
-    .get(directory)
-    .map(Vec::as_slice)
+    static DATA: OnceLock<Result<Data, String>> = OnceLock::new();
+    let data = DATA
+        .get_or_init(|| {
+            serde_json::from_slice(include_bytes!("data/feeding-audio24.json"))
+                .map_err(|error| format!("Invalid physiology sound catalog: {error}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    Ok(data.directories.get(directory).map(Vec::as_slice))
 }
 #[test]
 fn original_queue_clip_rng_and_attenuation() {
@@ -45,7 +46,7 @@ fn original_queue_clip_rng_and_attenuation() {
         assert_eq!(state.clips.state(), c.before);
         let sound = state
             .select_paths(
-                paths(&c.directory).unwrap(),
+                paths(&c.directory).unwrap().unwrap(),
                 1.,
                 0.125,
                 bevy::math::Vec3::ZERO,
