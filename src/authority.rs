@@ -1764,10 +1764,16 @@ impl Core {
         self.update_moving_blocks();
         self.update_electricity();
         self.update_metabolism();
+        if self.simulation_error.is_some() {
+            return;
+        }
         self.update_fatigue();
         self.update_vitals();
         self.update_sleep();
         self.update_clothing();
+        if self.simulation_error.is_some() {
+            return;
+        }
         self.dispatch_animal_food_events();
         let pickup = match self.update_pickups() {
             Ok(pickup) => pickup,
@@ -1982,6 +1988,7 @@ impl Core {
             seed: self.config.seed,
             survival: self.config.survival,
             mode: self.mode() as u8,
+            mechanics: self.mechanics(),
         };
         let frame = crate::simulation::Frame {
             tick: self.tick,
@@ -2025,6 +2032,7 @@ impl Core {
             seed: self.config.seed,
             survival: self.config.survival,
             mode: self.mode() as u8,
+            mechanics: self.mechanics(),
         };
         let frame = crate::simulation::Frame {
             tick: self.tick,
@@ -3089,6 +3097,7 @@ impl Core {
             seed: self.config.seed,
             survival: self.config.survival,
             mode: self.mode() as u8,
+            mechanics: self.mechanics(),
         };
         let frame = crate::simulation::Frame {
             tick: self.tick,

@@ -121,40 +121,25 @@ impl Core {
         }
     }
     pub(crate) fn update_clothing(&mut self) {
-        let dt = self.sim_dt;
-        let mechanics = self.mechanics();
-        let ids: Vec<_> = self.connected.iter().copied().collect();
-        for id in ids {
-            let a = self.players.get_mut(&id).unwrap();
-            let state = a.clothing.as_mut().expect("clothing initialized");
-            let effects = state.update(
-                self.elapsed,
-                dt,
-                a.view.level,
-                !self.config.survival,
-                mechanics,
-                a.clothing_motion,
-                a.vitals.wetness,
-            );
-            a.view.clothes = (&*state).into();
-            let position = a.body.as_ref().map_or(
-                Vec3::from_array(a.view.position) - Vec3::Y * crate::locomotion::EYE,
-                |b| Vec3::from_array(b.position),
-            );
-            self.clothing_effects(id, position, effects);
+        if self.simulation_error.is_some() {
+            return;
+        }
+        if let Err(error) = self.run_player_update(crate::simulation::physiology::Pass::Clothing) {
+            self.simulation_error = Some(error);
         }
     }
     pub(crate) fn armor_power(&mut self, id: u64, power: f32) -> f32 {
-        let a = self.players.get_mut(&id).unwrap();
-        let state = a.clothing.as_mut().expect("clothing initialized");
-        let (power, effects) = state.armor(power, !self.config.survival);
-        a.view.clothes = (&*state).into();
-        self.blast.clothing_random.insert(id, state.random.clone());
-        let position = a.body.as_ref().map_or(
-            Vec3::from_array(a.view.position) - Vec3::Y * crate::locomotion::EYE,
-            |b| Vec3::from_array(b.position),
-        );
-        self.clothing_effects(id, position, effects);
-        power
+        use crate::simulation::physiology::{Operation, Request};
+        let result = self.run_gear(Request {
+            player: id,
+            operation: Operation::Armor(power),
+        });
+        match result {
+            Ok(power) => power,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                0.
+            }
+        }
     }
 }

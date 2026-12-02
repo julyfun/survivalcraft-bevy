@@ -17,6 +17,7 @@ impl Core {
             seed: self.config.seed,
             survival: self.config.survival,
             mode: self.mode() as u8,
+            mechanics: self.mechanics(),
         };
         let frame = Frame {
             tick: self.tick,

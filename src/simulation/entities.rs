@@ -19,6 +19,9 @@ pub struct PhysicalBody {
     pub body: Body,
     pub grounded: bool,
 }
+/// The legacy spawn has no prior Body frame until the preparation phase.
+#[derive(Component)]
+pub struct BodyPending;
 #[derive(Component, Clone)]
 pub struct Life {
     pub health: f32,
@@ -55,6 +58,9 @@ pub struct Equipment {
 }
 
 #[derive(Component, Clone)]
+pub struct Metabolism(pub Option<crate::metabolism::State>);
+
+#[derive(Component, Clone)]
 pub struct Conditions {
     pub sleep: Option<crate::sleep::State>,
     pub fatigue: Option<crate::sleep::Fatigue>,
@@ -63,7 +69,6 @@ pub struct Conditions {
     pub sleep_overlay: crate::sleep::Overlay,
     pub vitals: crate::vitals::State,
     pub vital_sounds: Option<(f64, crate::noise::Random)>,
-    pub metabolism: Option<crate::metabolism::State>,
     pub sickness: Option<crate::sickness::State>,
     pub food_statistics: crate::sickness::Statistics,
 }
@@ -79,22 +84,25 @@ impl Conditions {
         &self,
         values: &CharacterValues,
         equipment: &Equipment,
+        metabolism: &Metabolism,
         mode: u8,
     ) -> crate::level::Factors {
-        self.metabolism
+        metabolism
+            .0
             .as_ref()
             .and_then(|s| s.factors)
-            .unwrap_or_else(|| self.calculate_level_factors(values, equipment, mode))
+            .unwrap_or_else(|| self.calculate_level_factors(values, equipment, metabolism, mode))
     }
     pub fn calculate_level_factors(
         &self,
         values: &CharacterValues,
         equipment: &Equipment,
+        metabolism: &Metabolism,
         mode: u8,
     ) -> crate::level::Factors {
         crate::level::calculate(crate::level::Inputs {
             level: values.level,
-            stamina: self.metabolism.as_ref().map_or(1., |m| m.stamina),
+            stamina: metabolism.0.as_ref().map_or(1., |m| m.stamina),
             clothing: equipment
                 .clothing
                 .as_ref()
@@ -159,6 +167,7 @@ pub struct PlayerBundle {
     pub values: CharacterValues,
     pub equipment: Equipment,
     pub conditions: Conditions,
+    pub metabolism: Metabolism,
     pub actions: Actions,
     pub controller: Controller,
     pub projection: PlayerProjection,
@@ -200,7 +209,6 @@ impl From<Actor> for PlayerBundle {
             sleep_overlay: actor.sleep_overlay,
             vitals: actor.vitals,
             vital_sounds: actor.vital_sounds,
-            metabolism: actor.metabolism,
             sickness: actor.sickness,
             food_statistics: actor.food_statistics,
         };
@@ -231,6 +239,7 @@ impl From<Actor> for PlayerBundle {
                 air: view.air,
                 state: actor.life,
             },
+            metabolism: Metabolism(actor.metabolism),
             values,
             equipment,
             conditions,
@@ -281,7 +290,7 @@ impl PlayerBundle {
             life: self.life.state,
             vitals: self.conditions.vitals,
             vital_sounds: self.conditions.vital_sounds,
-            metabolism: self.conditions.metabolism,
+            metabolism: self.metabolism.0,
             sickness: self.conditions.sickness,
             food_statistics: self.conditions.food_statistics,
             weapon: self.actions.weapon,
@@ -335,6 +344,9 @@ pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
     let conditions = world
         .get::<Conditions>(entity)
         .ok_or("Player conditions are missing")?;
+    let metabolism = world
+        .get::<Metabolism>(entity)
+        .ok_or("Player metabolism is missing")?;
     let actions = world
         .get::<Actions>(entity)
         .ok_or("Player actions are missing")?;
@@ -381,7 +393,7 @@ pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
         life: life.state.clone(),
         vitals: conditions.vitals.clone(),
         vital_sounds: conditions.vital_sounds.clone(),
-        metabolism: conditions.metabolism.clone(),
+        metabolism: metabolism.0.clone(),
         sickness: conditions.sickness.clone(),
         food_statistics: conditions.food_statistics.clone(),
         weapon: actions.weapon.clone(),
@@ -538,10 +550,14 @@ pub fn creature_snapshot(world: &World, entity: Entity) -> Result<Creature, Stri
 
 pub fn spawn_player(world: &mut World, actor: Actor, simulated: bool) -> Result<Entity, String> {
     let id = actor.view.id;
+    let pending = actor.body.is_none();
     if world.resource::<Identities>().players.contains_key(&id) {
         return Err(format!("Duplicate player identity {id}"));
     }
     let mut entity = world.spawn(PlayerBundle::from(actor));
+    if pending {
+        entity.insert(BodyPending);
+    }
     if simulated {
         entity.insert(super::Simulated);
     }

@@ -78,22 +78,23 @@ impl Core {
             && (crate::clothing::FIRST..crate::clothing::FIRST + 4).contains(&to)
             && crate::food::properties(source.value).is_some_and(|p| p.nutrition > 0.);
         if !feeding {
-            let clothes = actor.clothing.as_mut().expect("clothing initialized");
-            if !crate::clothing_server::transfer(
-                clothes,
-                &mut actor.view.inventory,
-                from,
-                to,
-                source,
-                target,
-                single,
-                split,
-            ) {
-                return Err("Clothing slots changed or layering is invalid".into());
-            }
-            actor.view.clothes = (&*clothes).into();
-            self.save_requested = true;
-            return Ok(());
+            return self
+                .run_gear(crate::simulation::physiology::Request {
+                    player: id,
+                    operation: crate::simulation::physiology::Operation::Transfer(
+                        crate::simulation::physiology::Transfer {
+                            from,
+                            to,
+                            source,
+                            target,
+                            single,
+                            split,
+                        },
+                    ),
+                })
+                .map(|_| {
+                    self.save_requested = true;
+                });
         }
         if source.count == 0
             || actor.view.inventory.slot(from) != source

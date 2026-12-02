@@ -927,3 +927,175 @@ fn ecs_complete_step_materializes_death_drops_and_removes_only_the_expired_corps
         "death effects must not replay"
     );
 }
+
+#[test]
+fn ecs_metabolism_obeys_world_mechanics_and_stops_dead_players_breathing() {
+    let (mut app, mut actor) = fixture();
+    actor.view.food = 0.1;
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    app.world_mut().resource_mut::<Rules>().mechanics = false;
+    app.world_mut().run_schedule(physiology::MetabolismStep);
+    assert_eq!(
+        app.world().get::<CharacterValues>(entity).unwrap().food,
+        0.9
+    );
+    assert!(app.world().get::<Metabolism>(entity).unwrap().0.is_some());
+    app.world_mut().get_mut::<Life>(entity).unwrap().health = 0.;
+    app.world_mut()
+        .get_mut::<CharacterValues>(entity)
+        .unwrap()
+        .food = 0.2;
+    app.world_mut()
+        .get_mut::<Metabolism>(entity)
+        .unwrap()
+        .0
+        .as_mut()
+        .unwrap()
+        .breath
+        .playing = true;
+    app.world_mut().run_schedule(physiology::MetabolismStep);
+    assert!(
+        !app.world()
+            .get::<Metabolism>(entity)
+            .unwrap()
+            .0
+            .as_ref()
+            .unwrap()
+            .breath
+            .playing
+    );
+    assert_eq!(
+        app.world().get::<CharacterValues>(entity).unwrap().food,
+        0.2
+    );
+}
+
+#[test]
+fn ecs_gear_rejects_stale_slots_then_transfers_and_preserves_armor_random_state() {
+    use physiology::{Operation, Request, Requests, Transfer};
+    let (mut app, mut actor) = fixture();
+    let clothing = crate::clothing::State::starter(1);
+    let slot = clothing
+        .layers
+        .iter()
+        .position(|layer| !layer.is_empty())
+        .unwrap();
+    let source = clothing.slot(slot);
+    actor.view.clothes = (&clothing).into();
+    actor.clothing = Some(clothing);
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    let enqueue = |app: &mut App, target| {
+        app.world_mut().resource_mut::<Requests>().0.push(Request {
+            player: 1,
+            operation: Operation::Transfer(Transfer {
+                from: crate::clothing::FIRST + slot,
+                to: 0,
+                source,
+                target,
+                single: true,
+                split: false,
+            }),
+        })
+    };
+    enqueue(&mut app, crate::inventory::Slot { value: 2, count: 1 });
+    app.world_mut().run_schedule(physiology::GearStep);
+    assert!(app.world().resource::<physiology::Events>().results[0].is_err());
+    assert_eq!(
+        app.world()
+            .get::<entities::Equipment>(entity)
+            .unwrap()
+            .clothing
+            .as_ref()
+            .unwrap()
+            .slot(slot),
+        source
+    );
+    assert_eq!(
+        app.world()
+            .get::<entities::Equipment>(entity)
+            .unwrap()
+            .inventory
+            .slot(0)
+            .count,
+        0
+    );
+    enqueue(&mut app, Default::default());
+    app.world_mut().run_schedule(physiology::GearStep);
+    assert!(app.world().resource::<physiology::Events>().results[0].is_ok());
+    assert_eq!(
+        app.world()
+            .get::<entities::Equipment>(entity)
+            .unwrap()
+            .inventory
+            .slot(0)
+            .value,
+        source.value
+    );
+    let before = app
+        .world()
+        .get::<entities::Equipment>(entity)
+        .unwrap()
+        .clothing
+        .as_ref()
+        .unwrap()
+        .random
+        .state();
+    app.world_mut().resource_mut::<Requests>().0.push(Request {
+        player: 1,
+        operation: Operation::Armor(10.),
+    });
+    app.world_mut().run_schedule(physiology::GearStep);
+    let events = app.world().resource::<physiology::Events>();
+    let power = events.results[0].as_ref().unwrap();
+    assert!((0. ..=10.).contains(power));
+    let random = app
+        .world()
+        .get::<entities::Equipment>(entity)
+        .unwrap()
+        .clothing
+        .as_ref()
+        .unwrap()
+        .random
+        .state();
+    assert_ne!(random, before);
+    assert_eq!(events.randoms[0].1.state(), random);
+}
+
+#[test]
+fn ecs_metabolism_ignores_uninitialized_body_immersion_until_preparation() {
+    let (mut app, mut actor) = fixture();
+    actor.body = None;
+    actor.metabolism = Some(crate::metabolism::State::new(actor.view.food, 42, 0.8));
+    actor.metabolism.as_mut().unwrap().stamina = 0.1;
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    {
+        let mut body = app.world_mut().get_mut::<PhysicalBody>(entity).unwrap();
+        body.body.immersion_depth = 3.;
+        body.body.immersion_factor = 1.;
+    }
+    app.world_mut().run_schedule(physiology::MetabolismStep);
+    assert!(
+        app.world()
+            .get::<Metabolism>(entity)
+            .unwrap()
+            .0
+            .as_ref()
+            .unwrap()
+            .breath
+            .playing
+    );
+    app.world_mut()
+        .entity_mut(entity)
+        .remove::<entities::BodyPending>();
+    app.world_mut().run_schedule(physiology::MetabolismStep);
+    assert!(
+        !app.world()
+            .get::<Metabolism>(entity)
+            .unwrap()
+            .0
+            .as_ref()
+            .unwrap()
+            .breath
+            .playing
+    );
+}

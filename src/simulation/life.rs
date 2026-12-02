@@ -186,6 +186,7 @@ type PlayerData = (
     &'static mut Life,
     &'static mut CharacterValues,
     &'static mut Conditions,
+    &'static Metabolism,
     &'static mut Equipment,
     &'static mut Actions,
     &'static mut PlayerProjection,
@@ -279,6 +280,7 @@ fn finalize_deaths(
             mut life,
             mut values,
             _,
+            _,
             mut equipment,
             mut actions,
             mut projection,
@@ -341,6 +343,7 @@ fn update_players(
             mut life,
             mut values,
             mut conditions,
+            metabolism,
             mut equipment,
             mut actions,
             mut projection,
@@ -363,7 +366,7 @@ fn update_players(
         c.food = values.food;
         c.sleep = conditions.sleep.as_ref().map_or(0., |s| s.factor);
         c.resilience = conditions
-            .calculate_level_factors(&values, &equipment, rules.mode)
+            .calculate_level_factors(&values, &equipment, metabolism, rules.mode)
             .resilience;
         c.invulnerable = !rules.survival;
         let life = &mut *life;

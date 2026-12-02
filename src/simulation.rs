@@ -3,6 +3,7 @@
 pub mod entities;
 pub mod items;
 pub mod life;
+pub mod physiology;
 
 use crate::{
     body_space::BodySpace,
@@ -13,7 +14,7 @@ use crate::{
     terrain::Terrain,
 };
 use bevy::{ecs::schedule::ScheduleLabel, prelude::*};
-use entities::{CharacterValues, Conditions, Controller, Identity, Life, PhysicalBody};
+use entities::{CharacterValues, Conditions, Controller, Identity, Life, Metabolism, PhysicalBody};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -32,6 +33,8 @@ struct CreatureDriveStep;
 pub enum Phase {
     Input,
     Life,
+    Metabolism,
+    Clothing,
     Items,
     Prepare,
     Drive,
@@ -67,6 +70,7 @@ pub struct Rules {
     pub seed: u32,
     pub survival: bool,
     pub mode: u8,
+    pub mechanics: bool,
 }
 impl Default for Rules {
     fn default() -> Self {
@@ -74,6 +78,7 @@ impl Default for Rules {
             seed: 0,
             survival: true,
             mode: 2,
+            mechanics: true,
         }
     }
 }
@@ -138,6 +143,8 @@ impl Plugin for AuthorityPlugin {
                 (
                     Phase::Input,
                     Phase::Life,
+                    Phase::Metabolism,
+                    Phase::Clothing,
                     Phase::Items,
                     Phase::Prepare,
                     Phase::Drive,
@@ -176,6 +183,7 @@ impl Plugin for AuthorityPlugin {
             )
             .add_systems(AuthorityStep, consume_edges.in_set(Phase::Finish));
         life::configure(app);
+        physiology::configure(app);
         items::configure(app);
         app.add_systems(IntegrationStep, (register_bodies, integrate_bodies).chain())
             .add_systems(PlayerDriveStep, (clear_body_events, drive_players).chain())
@@ -272,6 +280,7 @@ type PlayerDriveData = (
     &'static mut CharacterValues,
     &'static Life,
     &'static mut Conditions,
+    &'static mut Metabolism,
     &'static mut Controller,
     &'static mut entities::Equipment,
     &'static mut MotorControl,
@@ -284,6 +293,7 @@ type PlayerProjectionData = (
     &'static mut CharacterValues,
     &'static Life,
     &'static Conditions,
+    &'static Metabolism,
     &'static Controller,
     &'static entities::Equipment,
     &'static entities::Actions,
@@ -303,7 +313,8 @@ fn drive_players(
         mut physical,
         mut values,
         life,
-        mut conditions,
+        conditions,
+        mut metabolism,
         mut controller,
         mut equipment,
         mut motor,
@@ -348,7 +359,7 @@ fn drive_players(
         let body = &mut physical.body;
         body.profile = catalog.bodies.get("Player").copied().unwrap_or_default();
         if let Some(clothing) = &equipment.clothing {
-            body.profile.density = if let Some(state) = conditions.metabolism.as_mut() {
+            body.profile.density = if let Some(state) = metabolism.0.as_mut() {
                 state.sync_clothing(clothing.density);
                 state.density
             } else {
@@ -358,13 +369,13 @@ fn drive_players(
         if input.toggle_flight && values.flying {
             body.target_crouch = 0.;
         }
-        let factors = conditions.level_factors(&values, &equipment, rules.mode);
+        let factors = conditions.level_factors(&values, &equipment, &metabolism, rules.mode);
         let control = Control {
             speed_factor: factors.speed,
             axes: input.axes,
             yaw: input.yaw,
             pitch: values.pitch,
-            jump: input.jump || conditions.metabolism.as_ref().is_some_and(|s| s.auto_jump),
+            jump: input.jump || metabolism.0.as_ref().is_some_and(|s| s.auto_jump),
             flying: values.flying,
             toggle_crouch: input.toggle_crouch && !input.toggle_flight,
             fluid_phase: match identity.id {
@@ -380,7 +391,7 @@ fn drive_players(
             body.motion.ground_drag = true;
             body.motion.water_drag = true;
         }
-        if let Some(state) = conditions.metabolism.as_mut() {
+        if let Some(state) = metabolism.0.as_mut() {
             let axes = Vec3::from_array(input.axes).clamp_length_max(1.);
             let crouch = if body.crouch > 0. { 0.66 } else { 1. };
             state.last_walk = [axes.x * crouch, -axes.z * crouch];
@@ -534,11 +545,13 @@ fn clear_body_events(mut events: ResMut<BodyEvents>) {
 }
 
 fn prepare_body_profiles(
+    mut commands: Commands,
     mut terrain: ResMut<Terrain>,
     catalog: Res<Catalog>,
-    mut bodies: Query<(&Identity, &mut PhysicalBody), With<Simulated>>,
+    mut bodies: Query<(Entity, &Identity, &mut PhysicalBody), With<Simulated>>,
 ) {
-    for (identity, mut physical) in &mut bodies {
+    for (entity, identity, mut physical) in &mut bodies {
+        commands.entity(entity).remove::<entities::BodyPending>();
         let template = match identity.id {
             BodyId::Player(_) => "Player",
             BodyId::Creature(_) => &identity.name,
@@ -706,6 +719,7 @@ fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) 
         mut values,
         life,
         conditions,
+        metabolism,
         controller,
         equipment,
         actions,
@@ -741,8 +755,8 @@ fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) 
             .sickness
             .as_ref()
             .map(super::sickness::State::view);
-        view.metabolism = conditions
-            .metabolism
+        view.metabolism = metabolism
+            .0
             .as_ref()
             .and_then(|s| s.factors.map(|f| s.view(f)));
         view.sleep = conditions.sleep_view(frame.age);

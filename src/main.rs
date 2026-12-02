@@ -264,6 +264,7 @@ mod pathfinding_parity;
 mod performance_capture;
 mod performance_ui;
 mod perspective;
+mod physiology_server;
 mod pickable_parity;
 mod pickables;
 mod player;
