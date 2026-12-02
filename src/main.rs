@@ -260,6 +260,7 @@ mod on_fire_view;
 mod parity;
 mod pathfinding;
 mod pathfinding_parity;
+mod performance_capture;
 mod performance_ui;
 mod perspective;
 mod pickable_parity;
@@ -638,6 +639,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_repairs = false;
     let mut capture_loose = false;
     let mut capture_surface = false;
+    let mut capture_performance = false;
     let mut capture_repair_cave = false;
     let mut capture_creature_models = false;
     let mut capture_fish: Option<String> = None;
@@ -2006,6 +2008,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 movement_course = true;
                 play = true;
             }
+            "--capture-performance" => {
+                capture_performance = true;
+                capture_hotbar = true;
+                hotbar_course = true;
+                movement_course = true;
+                play = true;
+            }
             "--capture-loose-feedback" => {
                 capture_loose = true;
                 capture_hotbar = true;
@@ -2323,7 +2332,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Bird capture requires a separate fresh private --save-dir".into());
     }
-    if (capture_motion || capture_repairs || capture_loose || capture_surface)
+    if (capture_motion
+        || capture_repairs
+        || capture_loose
+        || capture_surface
+        || capture_performance)
         && (save_directory.as_ref().is_none_or(|p| p.exists())
             || load_save.is_some()
             || source.is_some()
@@ -3201,6 +3214,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(modes_capture::Capture::new(capture_modes))
         .insert_resource(hotbar_capture::Capture::new(
             capture_hotbar
+                && !capture_performance
                 && !capture_loose
                 && !capture_surface
                 && !capture_repairs
@@ -3224,6 +3238,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ))
         .insert_resource(loose_feedback_capture::Capture::new(capture_loose))
         .insert_resource(surface_feedback_capture::Capture::new(capture_surface))
+        .insert_resource(performance_capture::Capture::new(capture_performance))
         .insert_resource(fish_capture::Capture::new(capture_fish.clone()))
         .insert_resource(bird_capture::Capture::new(capture_bird.clone()))
         .insert_resource(feeding_capture::Capture::new(if capture_feeding {
@@ -3463,7 +3478,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(Startup, (client_options::setup, performance_ui::setup))
         .add_systems(First, performance_ui::begin)
         .add_systems(Last, performance_ui::end)
-        .add_systems(Update, (client_options::update, performance_ui::update))
+        .add_systems(
+            Update,
+            (
+                client_options::update,
+                performance_ui::update.after(ui_layout::update),
+            ),
+        )
+        .add_systems(Update, performance_capture::drive.after(ui_layout::update))
+        .add_systems(PostUpdate, performance_capture::observe)
         .add_plugins(MaterialPlugin::<sky_material::SkyMaterial>::default())
         .add_observer(world_fog_view::ready)
         .init_resource::<sky::Override>()

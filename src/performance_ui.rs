@@ -8,7 +8,7 @@ use std::time::Instant;
 pub struct Timing {
     start: Option<Instant>,
     pub cpu_ms: Option<f64>,
-    next: f64,
+    pub(crate) next: f64,
 }
 #[derive(Component)]
 pub struct Display;
@@ -83,6 +83,10 @@ pub fn gpu_time(diagnostics: &DiagnosticsStore) -> Option<f64> {
             .collect::<Vec<_>>(),
     )
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "independent client telemetry, UI layout and physical display resources"
+)]
 pub fn update(
     mut nodes: Query<(&mut crate::bitmap_ui::BitmapText, &mut Node), With<Display>>,
     options: Res<crate::client_options::Options>,
@@ -91,9 +95,19 @@ pub fn update(
     time: Res<Time<Real>>,
     mut timing: ResMut<Timing>,
     client: Res<crate::client::Client>,
+    scale: Res<UiScale>,
+    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
     let visible = options.performance && game.started;
+    // PerformanceManager.Draw rounds the physical root scale to 1..4.
+    // Compensate for both Bevy UI scaling and OS DPI so each source pixel
+    // occupies an integer number of screen pixels, including after resizing.
+    let physical = scale.0 * window.scale_factor();
+    let pixel_scale = physical.clamp(1., 4.).round_ties_even() / physical;
     for (mut text, mut node) in &mut nodes {
+        if text.scale != pixel_scale {
+            text.scale = pixel_scale;
+        }
         node.display = if visible {
             bevy::ui::Display::Flex
         } else {

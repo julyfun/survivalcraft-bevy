@@ -483,17 +483,21 @@ pub fn update(
                 .chain(std::iter::once((Vec2::ZERO, color.0)))
             {
                 for q in &quads {
+                    let extent = Vec2::new(f.texture_width as f32, f.texture_height as f32);
+                    let mut rect = Rect::from_corners(q.uv.min * extent, q.uv.max * extent);
+                    if face.size == 0 {
+                        // DebugFont regions are exact texels. Float UV roundoff
+                        // (e.g. T's width 7.999996) otherwise truncates Bevy's
+                        // natural image size and letterboxes/shrinks the glyph.
+                        rect.min = rect.min.round();
+                        rect.max = rect.max.round();
+                    }
                     p.spawn((
                         GlyphNode,
                         Pickable::IGNORE,
                         ImageNode {
                             image: atlas.clone(),
-                            rect: Some(Rect::from_corners(
-                                q.uv.min
-                                    * Vec2::new(f.texture_width as f32, f.texture_height as f32),
-                                q.uv.max
-                                    * Vec2::new(f.texture_width as f32, f.texture_height as f32),
-                            )),
+                            rect: Some(rect),
                             color: tint,
                             ..default()
                         },
