@@ -758,6 +758,22 @@ impl Core {
         }
         can_ignite
     }
+    pub(crate) fn magma_effect(&mut self, p: IVec3) {
+        if !(0..256).contains(&p.y) || !self.world.chunks.contains_key(&key(p)) {
+            return;
+        }
+        Environment { core: self }.ignite(p, 1.);
+        match self.world.get(p) {
+            61 | 62 => self.spread.destroy(&mut self.world, &self.catalog, p, 0),
+            8 => self.spread.change(&mut self.world, p, 2),
+            _ => return,
+        }
+        self.flush_spread_writes();
+        self.emit_blast(Effect::BurntDebris {
+            cell: p.to_array(),
+            batch: (self.elapsed / 5.).floor() as u64,
+        });
+    }
     pub(crate) fn blast_modified(&mut self) {
         let modified = std::mem::take(&mut self.blast.modified);
         for p in modified {

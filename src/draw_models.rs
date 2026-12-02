@@ -313,6 +313,14 @@ impl Geometry {
     }
 }
 pub fn mesh(value: u32, mode: Mode) -> Option<Mesh> {
+    if crate::leaves::supported(value) {
+        let climate = crate::terrain::tint_color((value & 1023) as u16, 8, 15, 64, true);
+        return Some(crate::leaves::mesh(
+            value,
+            mode,
+            crate::leaves::color(value, climate, None),
+        ));
+    }
     model(value).map(|m| m.geometry(mode).mesh())
 }
 

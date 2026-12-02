@@ -56,6 +56,9 @@ mod roaming_scenarios;
 #[path = "starter_supplies_acceptance.rs"]
 mod starter_supplies_scenarios;
 #[cfg(test)]
+#[path = "terrain_support_acceptance.rs"]
+mod terrain_support_scenarios;
+#[cfg(test)]
 #[path = "time_controls_acceptance.rs"]
 mod time_controls_scenarios;
 #[cfg(test)]

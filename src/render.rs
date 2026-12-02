@@ -268,7 +268,7 @@ pub(crate) const CORNERS: [[[i32; 3]; 4]; 6] = [
     [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]],
     [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
 ];
-fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
+pub(crate) fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
     let mut lamps = Vec::new();
     let mut pos = Vec::new();
     let mut normals = Vec::new();
@@ -327,7 +327,20 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                     // The authority can publish an isolated source before its
                     // first periodic spread. Don't render that transient source
                     // as a zero-height sheet. Flow levels and physics stay intact.
-                    if id == 92 && data & 15 == 0 && surface.heights == [0.; 4] {
+                    if id == 92
+                        && data & 15 == 0
+                        && surface.heights == [0.; 4]
+                        && !crate::fluids::same_family(id, world.get(p - IVec3::Y))
+                        && (-1..=1).all(|dx| {
+                            (-1..=1).all(|dz| {
+                                (dx == 0 && dz == 0)
+                                    || !crate::fluids::same_family(
+                                        id,
+                                        world.get(p + IVec3::new(dx, 0, dz)),
+                                    )
+                            })
+                        })
+                    {
                         surface.heights = [crate::fluids::level_height(value).unwrap(); 4];
                     }
                     Some(surface)
@@ -434,6 +447,13 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                     indices.extend([0, 1, 2, 2, 1, 0, 2, 3, 0, 0, 3, 2].map(|i| base + i));
                     continue;
                 }
+                let leaf_tint = crate::leaves::supported(value).then(|| {
+                    crate::leaves::world_color(
+                        world,
+                        IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z),
+                        value,
+                    )
+                });
                 let plant = pumpkin || matches!(id, 19 | 20 | 24 | 25 | 28 | 99 | 174 | 204);
                 let water_plant = matches!(id, 232 | 233);
                 for part in 0..if water_plant {
@@ -463,6 +483,7 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                     };
                     let neighbor_value = if crate::shapes::block(next).is_some()
                         || crate::fluids::max_level(next).is_some()
+                        || crate::leaves::supported(u32::from(next))
                     {
                         world
                             .value(IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z) + NORMALS[face])
@@ -473,7 +494,14 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                         && fluid_surface
                             .as_ref()
                             .is_some_and(|s| s.heights.iter().any(|h| *h < 1.));
-                    if !plant && !lowered_top && occludes(neighbor_value, OPPOSITE[face], id) {
+                    let winter_leaf_boundary = crate::leaves::deciduous(value)
+                        && next == id
+                        && (((value >> 17) & 3) == 2) != (((neighbor_value >> 17) & 3) == 2);
+                    if !plant
+                        && !lowered_top
+                        && !winter_leaf_boundary
+                        && occludes(neighbor_value, OPPOSITE[face], id)
+                    {
                         continue;
                     }
                     let offset = pos.len() as u32;
@@ -510,6 +538,7 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                         232 if plant => 104,
                         233 if plant => 105,
                         8 => tile(id, face),
+                        _ if crate::leaves::supported(value) => crate::leaves::tile(value),
                         45 => crate::chest::face_texture(value, face),
                         _ if crate::wire_through::supported(value) => {
                             crate::wire_through::tile(value, face)
@@ -537,11 +566,13 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                     } else {
                         id
                     };
-                    let mut tint = world.tint_at(
-                        IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z),
-                        tint_id,
-                        face == 4,
-                    );
+                    let mut tint = leaf_tint.unwrap_or_else(|| {
+                        world.tint_at(
+                            IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z),
+                            tint_id,
+                            face == 4,
+                        )
+                    });
                     if pumpkin {
                         tint = if data & 7 == 7 {
                             Color::srgb_u8(160, 160, 160).to_linear().to_f32_array()
@@ -583,11 +614,7 @@ fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8)>) {
                             (z + dz) as f32,
                         ]);
                         normals.push(NORMALS[face].as_vec3().to_array());
-                        let padding = if fluid_surface.is_some() || pumpkin {
-                            0.001
-                        } else {
-                            0.01
-                        };
+                        let padding = 0.001;
                         let mut u = if i == 0 || i == 3 {
                             padding
                         } else {

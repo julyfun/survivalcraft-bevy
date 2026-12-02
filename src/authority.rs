@@ -272,6 +272,7 @@ pub struct Core {
     pub body_contacts: Vec<(BodyId, BodyId)>,
     pub fluids: Fluids,
     pub spread: Spread,
+    pub(crate) block_updates: crate::block_updates::Pending,
     pub pickables: Pickables,
     pub tables: BTreeMap<[i32; 3], crate::crafting_table::Table>,
     pub chests: BTreeMap<[i32; 3], crate::chest::Chest>,
@@ -359,6 +360,7 @@ impl Core {
             body_space: BodySpace::default(),
             body_contacts: Vec::new(),
             fluids: Fluids::default(),
+            block_updates: Default::default(),
             spread: Spread::default(),
             pickables,
             tables: BTreeMap::new(),
@@ -1649,6 +1651,7 @@ impl Core {
         }
     }
     pub fn step(&mut self) {
+        self.process_block_updates();
         self.tick += 1;
         let expired: Vec<_> = self
             .connected
@@ -1690,6 +1693,7 @@ impl Core {
             self.clock.next(DT, &players);
             self.sim_dt = self.clock.delta;
             self.simulate();
+            self.process_block_updates();
             update += 1;
         }
         self.lightning
@@ -2541,6 +2545,7 @@ impl Core {
         for cell in self.flush_spread_writes() {
             self.update_shapes(cell);
         }
+        self.process_block_updates();
     }
     pub fn edit(&mut self, p: IVec3, value: u32) {
         if !(0..256).contains(&p.y) || self.world.value(p) == value {
@@ -2548,6 +2553,7 @@ impl Core {
         }
         self.write_edit(p, value);
         self.update_shapes(p);
+        self.process_block_updates();
     }
     pub(crate) fn update_shapes(&mut self, p: IVec3) {
         use std::collections::VecDeque;
@@ -2585,6 +2591,17 @@ impl Core {
                     for changed in self.flush_spread_writes() {
                         pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
                     }
+                }
+            } else if let Some(no_drop) =
+                crate::block_updates::unsupported(&self.world, cell, value)
+            {
+                if no_drop {
+                    self.spread.destroy_no_drop(&mut self.world, cell);
+                } else {
+                    self.spread.destroy(&mut self.world, &self.catalog, cell, 0);
+                }
+                for changed in self.flush_spread_writes() {
+                    pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
                 }
             } else if neighbor_changed && crate::locomotion_state::is_ladder(value) {
                 let face = (value >> 14 & 3) as usize;
@@ -2625,8 +2642,12 @@ impl Core {
             );
         }
         let writes = self.spread.take_writes();
+        self.block_updates
+            .magma
+            .extend(self.spread.take_added_magma());
         let mut cells = Vec::with_capacity(writes.len());
         for p in writes {
+            self.block_updates.changed(p);
             let p = IVec3::from_array(p);
             self.notify_loose(p);
             if self.electricity.detached

@@ -41,6 +41,8 @@ pub struct Spread {
     block_drops: Option<crate::block_drops::Drops>,
     #[serde(skip)]
     writes: Vec<[i32; 3]>,
+    #[serde(skip)]
+    added_magma: Vec<[i32; 3]>,
 }
 pub fn periodic(time: f64, dt: f32, period: f64) -> bool {
     let boundary = (time / period).floor() * period;
@@ -68,8 +70,14 @@ impl Spread {
     pub fn take_writes(&mut self) -> Vec<[i32; 3]> {
         std::mem::take(&mut self.writes)
     }
+    pub fn take_added_magma(&mut self) -> Vec<[i32; 3]> {
+        std::mem::take(&mut self.added_magma)
+    }
     fn raw(&mut self, world: &mut Terrain, p: IVec3, value: u32) {
         if world.chunks.contains_key(&key(p)) && world.value(p) != value {
+            if value & 1023 == 92 && world.get(p) != 92 {
+                self.added_magma.push(p.to_array());
+            }
             world.edit(p, value);
             self.writes.push(p.to_array());
         }
@@ -93,7 +101,6 @@ impl Spread {
         if matches!(value & 1023, 18 | 92) {
             self.top(world, p);
         }
-        // Magma ignition/thermal neighborhood effects are a separate pending subsystem.
     }
     pub fn process_modified(&mut self, world: &mut Terrain) {
         let modified = std::mem::take(&mut self.modified);
@@ -158,6 +165,17 @@ impl Spread {
     }
     pub fn destroy(&mut self, world: &mut Terrain, catalog: &Catalog, p: IVec3, value: u32) {
         self.destroy_with_tool(world, catalog, p, value, 0);
+    }
+    pub fn destroy_no_drop(&mut self, world: &mut Terrain, p: IVec3) {
+        let value = world.value(p);
+        if value & 1023 != 0 {
+            self.debris.push(crate::block_debris::Request {
+                value,
+                position: (p.as_vec3() + bevy::math::Vec3::splat(0.5)).to_array(),
+                strength: 1.,
+            });
+            self.change(world, p, 0);
+        }
     }
     pub fn destroy_with_tool(
         &mut self,

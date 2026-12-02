@@ -48,6 +48,13 @@ fn registry() -> &'static Registry {
     })
 }
 pub fn block(id: u16) -> Option<&'static BlockShape> {
+    if id == 127 {
+        static CACTUS: OnceLock<BlockShape> = OnceLock::new();
+        return Some(CACTUS.get_or_init(|| {
+            serde_json::from_str(include_str!("data/cactus-shape24.json"))
+                .expect("original cactus mesh")
+        }));
+    }
     if id == 31 {
         static TORCH: OnceLock<BlockShape> = OnceLock::new();
         return Some(TORCH.get_or_init(|| {
@@ -139,6 +146,8 @@ pub fn variant(value: u32) -> Option<&'static Variant> {
         data
     } else if b.kind == "ladder" {
         data.min(4)
+    } else if b.kind == "cactus" {
+        0
     } else if matches!(b.kind.as_str(), "furnace" | "campfire") {
         data
     } else if b.kind == "slab" {
@@ -154,7 +163,7 @@ pub fn paint(value: u32) -> Option<[f32; 4]> {
     let b = block((value & 1023) as u16)?;
     if matches!(
         b.kind.as_str(),
-        "furnace" | "campfire" | "ladder" | "workbench" | "pumpkin" | "torch"
+        "furnace" | "campfire" | "ladder" | "workbench" | "pumpkin" | "torch" | "cactus"
     ) {
         return None;
     }

@@ -354,3 +354,110 @@ fn all_six_face_diagonals_match_original_generated_cube_triangles() {
         assert_eq!(actual, expected, "face{f}");
     }
 }
+
+#[test]
+fn cactus_uses_original_alpha_mesh_and_preserves_each_neighbor_support_face() {
+    let shape = crate::shapes::variant(127).unwrap();
+    assert_eq!(shape.vertices.len(), 24);
+    assert!(shape.transparent_faces.iter().all(|v| *v));
+    for (face, &n) in NORMALS.iter().enumerate() {
+        let mut w = empty();
+        let p = IVec3::new(8, 90, 8);
+        w.edit(p, 127);
+        w.edit(p + n, 3);
+        assert!(!occludes(127, face, 3));
+        let (mesh, _) = chunk_mesh(&w, IVec2::ZERO);
+        let VertexAttributeValues::Float32x3(normals) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+        else {
+            panic!()
+        };
+        let Indices::U32(indices) = mesh.indices().unwrap() else {
+            panic!()
+        };
+        let count = indices
+            .chunks_exact(3)
+            .filter(|t| {
+                t.iter()
+                    .all(|i| normals[*i as usize] == (-n).as_vec3().to_array())
+            })
+            .count();
+        assert!(count >= 2, "support face {face}");
+    }
+}
+#[test]
+fn leaf_seasons_match_original_item_colors_and_do_not_amplify_blue_channels() {
+    // Actual Leaves.GetLeavesItemColor probes, 2.4.40.8, environment [8,15].
+    for (value, slot, rgb) in [
+        (12, 52, [30, 191, 1]),
+        (196620, 52, [255, 184, 10]),
+        (245772, 52, [242, 105, 10]),
+        (262156, 106, [255, 255, 255]),
+        (393228, 107, [160, 255, 90]),
+        (13, 107, [77, 235, 96]),
+        (245773, 107, [237, 200, 50]),
+        (262157, 106, [255, 255, 255]),
+    ] {
+        let c = crate::leaves::color(
+            value,
+            crate::terrain::tint_color((value & 1023) as u16, 8, 15, 64, true),
+            None,
+        );
+        assert_eq!(crate::leaves::bytes(c), rgb, "leaf {value}");
+        assert_eq!(crate::leaves::tile(value), slot);
+    }
+    let catalog = crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap();
+    let mut cache = crate::dropped::DropMeshes::default();
+    let mut meshes = Assets::default();
+    for t in [0, 8, 15] {
+        for h in [0, 15] {
+            let value = 12 | (15 << 14);
+            let tint = crate::terrain::tint_color(12, t, h, 64, true);
+            let handle =
+                crate::dropped::lit_mesh(value, &catalog, &mut cache, &mut meshes, tint, 15);
+            let VertexAttributeValues::Float32x4(colors) = meshes
+                .get(&handle)
+                .unwrap()
+                .attribute(Mesh::ATTRIBUTE_COLOR)
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert!(colors.iter().all(|c|c.iter().all(|n|n.is_finite()&&*n>=0.&&*n<=1.)&&c[2]<0.01));
+        }
+    }
+}
+
+#[test]
+fn magma_source_stops_the_isolated_volume_override_once_a_flow_neighbor_exists() {
+    for d in [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z] {
+        let mut w = empty();
+        let p = IVec3::new(8, 90, 8);
+        w.edit(p - IVec3::Y, 3);
+        w.edit(p, 92 | (16 << 14));
+        w.edit(p + d, 92 | (17 << 14));
+        let (mesh, _) = chunk_mesh(&w, IVec2::ZERO);
+        let VertexAttributeValues::Float32x3(pos) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
+        else {
+            panic!()
+        };
+        assert!(
+            pos.iter().all(|v| v[1] <= 90.),
+            "Source and its zero-height first-flow neighbor must agree, direction {d:?}"
+        );
+    }
+}
+
+#[test]
+fn birch_winter_summer_boundary_keeps_both_original_alpha_faces() {
+    for (data, triangles) in [(0, 20), (15, 20), (16, 24)] {
+        let mut w = empty();
+        w.edit(IVec3::new(8, 90, 8), 13);
+        w.edit(IVec3::new(9, 90, 8), 13 | (data << 14));
+        assert_eq!(
+            chunk_mesh(&w, IVec2::ZERO).0.indices().unwrap().len() / 3,
+            triangles
+        );
+    }
+}

@@ -103,6 +103,16 @@ pub(crate) fn lit_mesh(
     tint: [f32; 4],
     light: u8,
 ) -> Handle<Mesh> {
+    let tint = if crate::leaves::supported(value) {
+        let climate = if tint == [1.; 4] {
+            crate::terrain::tint_color((value & 1023) as u16, 8, 15, 64, true)
+        } else {
+            tint
+        };
+        crate::leaves::color(value, climate, None)
+    } else {
+        tint
+    };
     cache
         .0
         .entry((
@@ -111,7 +121,9 @@ pub(crate) fn lit_mesh(
             light,
         ))
         .or_insert_with(|| {
-            let mut mesh = if let Some(m) = crate::draw_models::model(value) {
+            let mut mesh = if crate::leaves::supported(value) {
+                crate::leaves::mesh(value, crate::draw_models::Mode::World, tint)
+            } else if let Some(m) = crate::draw_models::model(value) {
                 m.geometry(crate::draw_models::Mode::World)
                     .world_mesh(value, tint)
             } else if flat(value) {
@@ -239,7 +251,9 @@ pub fn update(
                 color,
                 drop.light,
             ));
-            let color = if crate::draw_models::model(item.value).is_some() {
+            let color = if crate::draw_models::model(item.value).is_some()
+                || crate::leaves::supported(item.value)
+            {
                 [1.; 4]
             } else {
                 color

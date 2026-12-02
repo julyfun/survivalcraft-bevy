@@ -24,6 +24,7 @@ mod block_debris_ui;
 mod block_debris_view;
 mod block_drops;
 mod block_properties;
+mod block_updates;
 mod body_parity;
 mod body_profile;
 mod body_space;
@@ -193,6 +194,7 @@ mod ladder_ui;
 mod ladders;
 mod lamp_view;
 mod lay_egg;
+mod leaves;
 mod level;
 mod level_details;
 mod level_movement;
@@ -335,6 +337,8 @@ mod surface_feedback_capture;
 mod surface_feedback_tests;
 mod survival_hud;
 mod terrain;
+mod terrain_edge_capture;
+mod terrain_feedback_parity;
 mod thermal;
 mod thermal_parity;
 mod thermometer;
@@ -641,6 +645,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut capture_repairs = false;
     let mut capture_loose = false;
     let mut capture_surface = false;
+    let mut capture_edges: Option<u16> = None;
     let mut capture_performance = false;
     let mut capture_repair_cave = false;
     let mut capture_creature_models = false;
@@ -1950,7 +1955,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 survival = true;
                 play = true;
             }
+            "--capture-terrain-edge" => {
+                capture_edges = Some(match args.next().as_deref() {
+                    Some("water") => 18,
+                    Some("magma") => 92,
+                    _ => return Err("Expected water or magma".into()),
+                });
+                movement_course = true;
+                hotbar_course = true;
+                capture_hotbar = true;
+                flat = true;
+                seed = 42;
+                survival = false;
+                play = true;
+            }
             "--capture-world-menu" => capture_world_menu = true,
+            "--verify-terrain-feedback" => {
+                let directory =
+                    PathBuf::from(args.next().ok_or("Missing feedback reference directory")?);
+                let report = terrain_feedback_parity::verify(&directory)?;
+                println!("{}", serde_json::to_string(&report)?);
+                if report["matches"] != true {
+                    return Err("Original terrain feedback comparison failed".into());
+                }
+                return Ok(());
+            }
             "--capture-server-entry" => {
                 capture_world_menu = true;
                 capture_server_entry = true;
@@ -2342,6 +2371,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         || capture_repairs
         || capture_loose
         || capture_surface
+        || capture_edges.is_some()
         || capture_performance)
         && (save_directory.as_ref().is_none_or(|p| p.exists())
             || load_save.is_some()
@@ -3012,6 +3042,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         bird_capture::prepare(&mut core, template)?;
                     } else if let Some(template) = &capture_fish {
                         fish_capture::prepare(&mut core, template)?;
+                    } else if let Some(id) = capture_edges {
+                        terrain_edge_capture::prepare(&mut core, id)?;
                     } else if capture_surface {
                         surface_feedback_capture::prepare(&mut core)?;
                     } else if capture_loose {
@@ -3194,6 +3226,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             capture_entry_readiness
                 || capture_loose
                 || capture_surface
+                || capture_edges.is_some()
                 || capture_repairs
                 || capture_entry_menu
                 || capture_item_processing
@@ -3225,6 +3258,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 && !capture_performance
                 && !capture_loose
                 && !capture_surface
+                && capture_edges.is_none()
                 && !capture_repairs
                 && !capture_feedback
                 && !capture_creature_models
@@ -3246,6 +3280,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ))
         .insert_resource(loose_feedback_capture::Capture::new(capture_loose))
         .insert_resource(surface_feedback_capture::Capture::new(capture_surface))
+        .insert_resource(terrain_edge_capture::Capture::new(capture_edges))
+        .add_systems(
+            Update,
+            terrain_edge_capture::drive
+                .after(player::move_player)
+                .before(client::send_input),
+        )
         .insert_resource(performance_capture::Capture::new(capture_performance))
         .insert_resource(fish_capture::Capture::new(capture_fish.clone()))
         .insert_resource(bird_capture::Capture::new(capture_bird.clone()))
@@ -3405,7 +3446,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: format!("Survivalcraft 2 · Bevy 0.20.1 · {}", welcome.you.name),
+                        title: format!("Survivalcraft 2 路 Bevy 0.20.1 路 {}", welcome.you.name),
                         resolution,
                         // Metal needs a visible drawable for render-readiness
                         // and screenshot courses; hidden Cocoa windows stall.
