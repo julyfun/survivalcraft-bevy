@@ -10,6 +10,16 @@ pub struct ClothingStep;
 pub struct GearStep;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SicknessStep;
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct VitalsStep;
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct VitalNoticesStep;
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FatigueStep;
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SleepStep;
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RestRequestStep;
 
 pub struct Transfer {
     pub from: usize,
@@ -31,6 +41,11 @@ pub enum Pass {
     Metabolism,
     Clothing,
     Sickness,
+    Vitals,
+    VitalNotices,
+    Fatigue,
+    Sleep,
+    Rest(super::rest::Request),
     Gear(Request),
 }
 
@@ -48,20 +63,33 @@ pub struct Events {
     pub results: Vec<Result<f32, String>>,
     pub randoms: Vec<(PlayerId, crate::noise::Random)>,
     pub disease: Vec<super::disease::Effect>,
+    pub blasts: Vec<crate::blast::Effect>,
+    pub save_requested: bool,
     pub error: Option<String>,
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub events: Events,
 }
+pub struct Context<'a> {
+    pub world: &'a mut Terrain,
+    pub sleep_clock: Option<super::rest::Clock>,
+}
 
 pub fn configure(app: &mut App) {
     app.init_resource::<Requests>()
         .init_resource::<Events>()
+        .init_resource::<super::rest::Clock>()
+        .init_resource::<super::rest::Requests>()
         .init_schedule(MetabolismStep)
         .init_schedule(ClothingStep)
         .init_schedule(GearStep)
         .init_schedule(SicknessStep)
+        .init_schedule(VitalsStep)
+        .init_schedule(VitalNoticesStep)
+        .init_schedule(FatigueStep)
+        .init_schedule(SleepStep)
+        .init_schedule(RestRequestStep)
         .add_systems(MetabolismStep, (clear_events, update_metabolism).chain())
         .add_systems(ClothingStep, (clear_events, update_clothing).chain())
         .add_systems(GearStep, (clear_events, process_gear).chain())
@@ -70,14 +98,41 @@ pub fn configure(app: &mut App) {
             (clear_events, super::disease::update_sickness).chain(),
         )
         .add_systems(
+            VitalsStep,
+            (clear_events, super::temperature::update).chain(),
+        )
+        .add_systems(
+            VitalNoticesStep,
+            (clear_events, super::temperature::delayed_notices).chain(),
+        )
+        .add_systems(FatigueStep, (clear_events, super::rest::fatigue).chain())
+        .add_systems(SleepStep, (clear_events, super::rest::sleeping).chain())
+        .add_systems(
+            RestRequestStep,
+            (clear_events, super::rest::process_requests).chain(),
+        )
+        .add_systems(
             AuthorityStep,
-            (clear_events, process_gear).chain().in_set(Phase::Input),
+            (
+                clear_events,
+                super::temperature::delayed_notices,
+                process_gear,
+                super::rest::process_requests,
+            )
+                .chain()
+                .in_set(Phase::Input),
         )
         .add_systems(
             AuthorityStep,
             super::disease::update_sickness.in_set(Phase::Sickness),
         )
         .add_systems(AuthorityStep, update_metabolism.in_set(Phase::Metabolism))
+        .add_systems(AuthorityStep, super::rest::fatigue.in_set(Phase::Fatigue))
+        .add_systems(
+            AuthorityStep,
+            super::temperature::update.in_set(Phase::Vitals),
+        )
+        .add_systems(AuthorityStep, super::rest::sleeping.in_set(Phase::Sleep))
         .add_systems(AuthorityStep, update_clothing.in_set(Phase::Clothing));
 }
 fn clear_events(mut events: ResMut<Events>) {
@@ -375,6 +430,7 @@ impl AuthorityWorld {
         frame: Frame,
         pass: Pass,
         players: BTreeMap<PlayerId, crate::authority::Actor>,
+        context: Context,
     ) -> Result<Output, String> {
         let cold: BTreeSet<_> = players
             .iter()
@@ -386,15 +442,31 @@ impl AuthorityWorld {
         }
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
+        std::mem::swap(context.world, &mut self.world.resource_mut::<Terrain>());
+        if let Some(clock) = context.sleep_clock {
+            self.world.insert_resource(clock);
+        }
         match pass {
             Pass::Metabolism => self.world.run_schedule(MetabolismStep),
             Pass::Clothing => self.world.run_schedule(ClothingStep),
             Pass::Sickness => self.world.run_schedule(SicknessStep),
+            Pass::Vitals => self.world.run_schedule(VitalsStep),
+            Pass::VitalNotices => self.world.run_schedule(VitalNoticesStep),
+            Pass::Fatigue => self.world.run_schedule(FatigueStep),
+            Pass::Sleep => self.world.run_schedule(SleepStep),
+            Pass::Rest(request) => {
+                self.world
+                    .resource_mut::<super::rest::Requests>()
+                    .0
+                    .push(request);
+                self.world.run_schedule(RestRequestStep);
+            }
             Pass::Gear(request) => {
                 self.world.resource_mut::<Requests>().0.push(request);
                 self.world.run_schedule(GearStep);
             }
         }
+        std::mem::swap(context.world, &mut self.world.resource_mut::<Terrain>());
         let mut players = BTreeMap::new();
         for id in ids {
             let (mut actor, _) = take_player(&mut self.world, id)?;

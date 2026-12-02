@@ -47,6 +47,7 @@ fn fixture() -> (App, Actor) {
     app.add_plugins(AuthorityPlugin)
         .insert_resource(crate::health::Profiles::load().unwrap())
         .insert_resource(crate::loot::Profiles::load().unwrap())
+        .insert_resource(rest::Beds::load().unwrap())
         .insert_resource(terrain)
         .insert_resource(catalog);
     (app, actor)
@@ -1430,4 +1431,240 @@ fn ecs_full_schedule_retains_disease_events_and_shared_voice_cooldown() {
             .duration,
         0.
     );
+}
+
+#[test]
+fn ecs_sleep_request_checks_shelter_and_strict_wake_delay_then_handles_attacks() {
+    let (mut app, mut actor) = fixture();
+    actor.body.as_mut().unwrap().standing = Some(2);
+    actor.fatigue = Some(crate::sleep::Fatigue::new(0.5));
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    let request = |command| rest::Request { player: 1, command };
+    app.world_mut().resource_mut::<Frame>().age = 100.;
+    app.world_mut()
+        .resource_mut::<rest::Requests>()
+        .0
+        .push(request(rest::Command::Sleep));
+    app.world_mut().run_schedule(physiology::RestRequestStep);
+    assert!(matches!(
+        &app.world().resource::<physiology::Events>().notices[0].1,
+        crate::protocol::ServerMessage::SleepNotice {
+            reason: crate::sleep::Notice::Shelter,
+            ..
+        }
+    ));
+    assert!(!app.world().resource::<physiology::Events>().save_requested);
+    for x in -1..=1 {
+        for z in -1..=1 {
+            let point = IVec3::new(x, 68, z);
+            app.world_mut()
+                .resource_mut::<Terrain>()
+                .chunks
+                .get_mut(&crate::terrain::key(point))
+                .unwrap()
+                .set_value(x & 15, 68, z & 15, 2);
+        }
+    }
+    app.world_mut()
+        .resource_mut::<rest::Requests>()
+        .0
+        .push(request(rest::Command::Sleep));
+    app.world_mut().run_schedule(physiology::RestRequestStep);
+    assert!(app.world().resource::<physiology::Events>().results[0].is_ok());
+    assert_eq!(
+        app.world()
+            .get::<Conditions>(entity)
+            .unwrap()
+            .sleep
+            .as_ref()
+            .unwrap()
+            .start,
+        Some(100.)
+    );
+    app.world_mut().resource_mut::<Frame>().age = 110.;
+    app.world_mut()
+        .resource_mut::<rest::Requests>()
+        .0
+        .push(request(rest::Command::Wake));
+    app.world_mut().run_schedule(physiology::RestRequestStep);
+    assert!(app.world().resource::<physiology::Events>().results[0].is_err());
+    app.world_mut().resource_mut::<Frame>().age = 110.01;
+    app.world_mut().resource_mut::<Frame>().game_time = 300.;
+    app.world_mut()
+        .resource_mut::<rest::Requests>()
+        .0
+        .push(request(rest::Command::Wake));
+    app.world_mut().run_schedule(physiology::RestRequestStep);
+    let conditions = app.world().get::<Conditions>(entity).unwrap();
+    assert!(!conditions.sleep.as_ref().unwrap().sleeping());
+    assert_eq!(conditions.personal_spawn, Some([0.5, 65.1, 0.5]));
+    assert_eq!(conditions.sleep.as_ref().unwrap().pending[0].at, 302.);
+    app.world_mut()
+        .resource_mut::<rest::Requests>()
+        .0
+        .push(request(rest::Command::Sleep));
+    app.world_mut().run_schedule(physiology::RestRequestStep);
+    app.world_mut()
+        .resource_mut::<rest::Requests>()
+        .0
+        .push(request(rest::Command::Attacked));
+    app.world_mut().run_schedule(physiology::RestRequestStep);
+    let conditions = app.world().get::<Conditions>(entity).unwrap();
+    assert!(!conditions.sleep.as_ref().unwrap().sleeping());
+    assert_eq!(conditions.fatigue.as_ref().unwrap().last_attack, Some(300.));
+    assert!(app.world().resource::<physiology::Events>().save_requested);
+}
+
+#[test]
+fn ecs_sleep_fade_uses_presented_frame_time_and_leaves_offline_residents_unchanged() {
+    let (mut app, mut actor) = fixture();
+    let mut sleep = crate::sleep::State::default();
+    sleep.sleep(100., true, &mut actor.sleep_statistics);
+    sleep.factor = 0.25;
+    actor.sleep = Some(sleep);
+    actor.fatigue = Some(crate::sleep::Fatigue::new(0.5));
+    let mut resident = actor.clone();
+    resident.view.id = 2;
+    let offline = entities::spawn_player(app.world_mut(), resident, false).unwrap();
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    {
+        let mut frame = app.world_mut().resource_mut::<Frame>();
+        frame.age = 101.;
+        frame.game_time = 10000.;
+        frame.dt = 0.05;
+    }
+    app.world_mut().resource_mut::<rest::Clock>().fade_dt = 1. / 60.;
+    app.world_mut().run_schedule(physiology::SleepStep);
+    let conditions = app.world().get::<Conditions>(entity).unwrap();
+    assert_eq!(conditions.sleep.as_ref().unwrap().factor, 0.25 + 0.33 / 60.);
+    assert_eq!(conditions.sleep_statistics.slept, f64::from(0.05f32));
+    assert_eq!(
+        app.world()
+            .get::<Conditions>(offline)
+            .unwrap()
+            .sleep
+            .as_ref()
+            .unwrap()
+            .factor,
+        0.25
+    );
+}
+
+#[test]
+fn ecs_fatigue_exhaustion_shares_metabolic_random_and_closes_player_panels() {
+    let (mut app, mut actor) = fixture();
+    actor.fatigue = Some(crate::sleep::Fatigue::new(0.));
+    actor.open_bench = Some([1, 65, 1]);
+    actor.crossbow_drag = Some(3);
+    actor.inspecting_stats = true;
+    actor.metabolism = Some(crate::metabolism::State::new(
+        actor.view.food,
+        42,
+        actor.clothing.as_ref().unwrap().density,
+    ));
+    let random = actor.metabolism.as_ref().unwrap().random.state();
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    app.world_mut().run_schedule(physiology::FatigueStep);
+    let conditions = app.world().get::<Conditions>(entity).unwrap();
+    assert!(conditions.sleep.as_ref().unwrap().sleeping());
+    assert!(!conditions.sleep.as_ref().unwrap().manual);
+    assert_eq!(conditions.sleep_statistics.went, 1);
+    assert_ne!(
+        app.world()
+            .get::<Metabolism>(entity)
+            .unwrap()
+            .0
+            .as_ref()
+            .unwrap()
+            .random
+            .state(),
+        random
+    );
+    let actions = app.world().get::<entities::Actions>(entity).unwrap();
+    assert!(
+        actions.open_bench.is_none()
+            && actions.crossbow_drag.is_none()
+            && !actions.inspecting_stats
+    );
+    assert!(app.world().resource::<physiology::Events>().save_requested);
+}
+
+#[test]
+fn ecs_wetness_uses_prepared_body_and_notices_use_network_time_during_sleep_acceleration() {
+    let (mut app, mut actor) = fixture();
+    actor.body = None;
+    let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    {
+        let mut body = app.world_mut().get_mut::<PhysicalBody>(entity).unwrap();
+        body.body.immersion_factor = 1.;
+        body.body.immersion_fluid = Some(18);
+    }
+    {
+        let mut frame = app.world_mut().resource_mut::<Frame>();
+        frame.game_time = 10000.;
+        frame.dt = 0.1;
+    }
+    app.world_mut().run_schedule(physiology::VitalsStep);
+    assert_eq!(
+        app.world()
+            .get::<Conditions>(entity)
+            .unwrap()
+            .vitals
+            .wetness,
+        0.
+    );
+    app.world_mut()
+        .entity_mut(entity)
+        .remove::<entities::BodyPending>();
+    app.world_mut().run_schedule(physiology::VitalsStep);
+    assert!(
+        app.world()
+            .get::<Conditions>(entity)
+            .unwrap()
+            .vitals
+            .wetness
+            > 0.5
+    );
+    {
+        let mut conditions = app.world_mut().get_mut::<Conditions>(entity).unwrap();
+        conditions.vitals.wetness = 1.;
+        conditions.vitals.pending = vec![crate::vitals::Pending { at: 2., kind: 0 }];
+    }
+    app.world_mut().run_schedule(physiology::VitalNoticesStep);
+    assert!(
+        app.world()
+            .resource::<physiology::Events>()
+            .notices
+            .is_empty()
+    );
+    app.world_mut().resource_mut::<Frame>().tick = 60;
+    app.world_mut().run_schedule(physiology::VitalNoticesStep);
+    assert_eq!(
+        app.world().resource::<physiology::Events>().notices.len(),
+        1
+    );
+    assert!(
+        app.world()
+            .get::<Conditions>(entity)
+            .unwrap()
+            .vitals
+            .pending
+            .is_empty()
+    );
+    app.world_mut().run_schedule(physiology::VitalNoticesStep);
+    assert!(
+        app.world()
+            .resource::<physiology::Events>()
+            .notices
+            .is_empty()
+    );
+}
+
+#[test]
+fn ecs_bed_profiles_validate_at_load_instead_of_panicking_during_sleep_requests() {
+    assert!(rest::Beds::from_json("[]").is_err());
+    assert!(rest::Beds::from_json("[NaN]").is_err());
+    let values = vec![-1.; 1024];
+    assert!(rest::Beds::from_json(&serde_json::to_string(&values).unwrap()).is_err());
+    assert!(rest::Beds::load().unwrap().suitability(2) > 0.);
 }

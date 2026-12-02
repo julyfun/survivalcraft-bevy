@@ -1679,6 +1679,9 @@ impl Core {
             self.cancel_weapon(id);
         }
         self.update_vital_notices();
+        if self.simulation_error.is_some() {
+            return;
+        }
         self.lightning.synchronize_view();
         self.finish_pending_player_deaths();
         if self.simulation_error.is_some() {
@@ -1771,8 +1774,17 @@ impl Core {
             return;
         }
         self.update_fatigue();
+        if self.simulation_error.is_some() {
+            return;
+        }
         self.update_vitals();
+        if self.simulation_error.is_some() {
+            return;
+        }
         self.update_sleep();
+        if self.simulation_error.is_some() {
+            return;
+        }
         self.update_clothing();
         if self.simulation_error.is_some() {
             return;

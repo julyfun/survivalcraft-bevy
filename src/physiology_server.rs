@@ -19,6 +19,7 @@ impl Core {
         }
         let ids: Vec<PlayerId> = match &pass {
             Pass::Gear(request) => vec![request.player],
+            Pass::Rest(request) => vec![request.player],
             _ => self.connected.iter().copied().collect(),
         };
         let players: BTreeMap<_, _> = ids
@@ -42,7 +43,29 @@ impl Core {
             game_time: self.calendar.game_time,
             dt: self.sim_dt,
         };
-        let output = self.simulation.player_update(rules, frame, pass, players)?;
+        let sleep_clock = matches!(&pass, Pass::Sleep).then(|| {
+            let day = self.calendar.view(self.elapsed);
+            crate::simulation::rest::Clock {
+                fade_dt: if self.clock.updates > 1 {
+                    (1. / crate::simulation::rest::REFERENCE_HZ) as f32
+                } else {
+                    crate::protocol::DT
+                },
+                day: day.time_of_day,
+                day_start: day.starts[1],
+                dusk_start: day.starts[2],
+            }
+        });
+        let output = self.simulation.player_update(
+            rules,
+            frame,
+            pass,
+            players,
+            crate::simulation::physiology::Context {
+                world: &mut self.world,
+                sleep_clock,
+            },
+        )?;
         self.players.extend(output.players);
         let events = output.events;
         if let Some(error) = events.error {
@@ -57,6 +80,10 @@ impl Core {
             );
         }
         self.blast.clothing_random.extend(events.randoms);
+        self.save_requested |= events.save_requested;
+        for effect in events.blasts {
+            self.emit_blast(effect);
+        }
         for effect in events.disease {
             match effect {
                 crate::simulation::disease::Effect::Sound {

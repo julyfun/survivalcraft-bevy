@@ -5,6 +5,8 @@ pub mod entities;
 pub mod items;
 pub mod life;
 pub mod physiology;
+pub mod rest;
+pub mod temperature;
 
 use crate::{
     body_space::BodySpace,
@@ -36,6 +38,9 @@ pub enum Phase {
     Sickness,
     Life,
     Metabolism,
+    Fatigue,
+    Vitals,
+    Sleep,
     Clothing,
     Items,
     Prepare,
@@ -147,6 +152,9 @@ impl Plugin for AuthorityPlugin {
                     Phase::Sickness,
                     Phase::Life,
                     Phase::Metabolism,
+                    Phase::Fatigue,
+                    Phase::Vitals,
+                    Phase::Sleep,
                     Phase::Clothing,
                     Phase::Items,
                     Phase::Prepare,
@@ -819,6 +827,7 @@ impl AuthorityWorld {
         app.add_plugins(AuthorityPlugin)
             .insert_resource(crate::health::Profiles::load()?)
             .insert_resource(crate::loot::Profiles::load()?)
+            .insert_resource(rest::Beds::load()?)
             .insert_resource(Terrain::new(0, true))
             .insert_resource(Catalog {
                 blocks: Default::default(),
