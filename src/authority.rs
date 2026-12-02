@@ -4,7 +4,7 @@ use crate::{
     catalog::Catalog,
     craft::Inventory,
     fluids::Fluids,
-    locomotion::{Body, BodyId, Control, EYE, HEIGHT, Neighbor, WIDTH},
+    locomotion::{Body, BodyId, Control, EYE, HEIGHT, WIDTH},
     pickables::Pickables,
     protocol::*,
     regions::SourceWorld,
@@ -69,7 +69,7 @@ pub struct Actor {
     #[serde(skip)]
     pub(crate) miner: crate::miner::State,
     #[serde(default)]
-    step_distance: f32, // Retained legacy save field; original phase below replaces it.
+    pub(crate) step_distance: f32, // Retained legacy save field; original phase below replaces it.
     #[serde(skip)]
     pub(crate) footsteps: crate::footsteps::Phase,
     #[serde(skip)]
@@ -235,6 +235,7 @@ struct Stored {
     lightning: Option<crate::lightning::State>,
 }
 pub struct Core {
+    pub(crate) body_integrator: crate::simulation::BodyIntegrator,
     pub moving: crate::moving_blocks::State,
     /// Trusted host session policy; never enabled by a client intent or save.
     pub(crate) debug: Option<crate::debug_tools::Authority>,
@@ -323,6 +324,7 @@ impl Core {
         let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
+            body_integrator: Default::default(),
             moving: Default::default(),
             natural: None,
             lighting: Default::default(),
@@ -1259,16 +1261,7 @@ impl Core {
                 self.save_requested = true;
             }
             Intent::Input(mut input) => {
-                if input.axes.iter().any(|v| !v.is_finite() || v.abs() > 1.)
-                    || !input.yaw.is_finite()
-                    || !input.pitch.is_finite()
-                    || input.selected >= 10
-                {
-                    return Err("Invalid input".into());
-                }
-                if input.toggle_flight && self.config.survival {
-                    return Err("Flight is not allowed in survival".into());
-                }
+                crate::simulation::validate_input(&input, self.config.survival)?;
                 if a.view.health <= 0. || a.sleep_blocked() {
                     input = Input {
                         active: input.active,
@@ -1298,12 +1291,7 @@ impl Core {
                     a.crossbow_drag = None;
                 }
                 // Keep rising edges if multiple inputs arrive before the same simulation tick.
-                input.aim_started |= a.input.aim_started;
-                input.cancel_aim |= a.input.cancel_aim;
-                input.jump |= a.input.jump;
-                input.use_item |= a.input.use_item;
-                input.toggle_flight |= a.input.toggle_flight;
-                input.toggle_crouch |= a.input.toggle_crouch;
+                crate::simulation::merge_edges(&mut input, &a.input);
                 a.input = input;
                 a.last_input = self.tick;
             }
@@ -1908,13 +1896,7 @@ impl Core {
                 self.body_space.update(id, position);
             }
         }
-        // Stable player IDs, then creature IDs, replace the original hash-code tie order.
-        for &id in &ids {
-            let mut a = self.players.remove(&id).unwrap();
-            self.move_actor(&mut a, &controls[&id]);
-            self.players.insert(id, a);
-        }
-        self.move_creatures(&creature_controls);
+        self.integrate_bodies(controls, creature_controls);
         self.update_creature_contacts();
         // Original CreatureModels (10) follows every Body (2), including collision
         // responses that later bodies apply to earlier players.
@@ -2101,37 +2083,6 @@ impl Core {
             self.play_body_footfall(a, footfall.ladder, footfall.loudness);
         }
         control
-    }
-    fn move_actor(&mut self, a: &mut Actor, control: &Control) {
-        let input = &a.input;
-        let mut body = a.body.take().expect("prepared player body");
-        let initial = Vec3::from_array(body.position);
-        let id = BodyId::Player(a.view.id);
-        let mut neighbors = self.neighbors(id, initial);
-        let result = body.integrate(
-            &self.world,
-            control,
-            self.sim_dt,
-            &mut neighbors,
-            &mut self.fluids,
-            self.elapsed,
-        );
-        self.apply_neighbors(neighbors);
-        self.apply_body_result(id, &result);
-        let pos = body.eye_with_yaw(input.yaw);
-        a.view.crouch = body.crouch;
-        if body.target_crouch > 0. {
-            a.view.flying = false;
-        }
-        if result.crushed_sound {
-            self.events
-                .push((a.view.id, ServerMessage::Effect("crushed".into())));
-        }
-        a.grounded = body.standing.is_some();
-        a.body = Some(body);
-        a.view.position = pos.to_array();
-        self.body_space
-            .update(id, Vec3::from_array(a.body.as_ref().unwrap().position));
     }
     fn interact(&mut self, a: &mut Actor) -> bool {
         // The original player controller gates hit/dig/interact after a completed
@@ -3253,41 +3204,85 @@ impl Core {
         }
         controls
     }
-    fn move_creatures(&mut self, controls: &[Control]) {
-        for (i, control) in controls.iter().enumerate() {
-            let id = BodyId::Creature(self.creatures[i].view.id);
-            let mut body = self.creatures[i]
-                .body
-                .take()
-                .expect("prepared creature body");
-            let initial = Vec3::from_array(body.position);
-            let mut neighbors = self.neighbors(id, initial);
-            let result = body.integrate(
-                &self.world,
-                control,
-                self.sim_dt,
-                &mut neighbors,
-                &mut self.fluids,
-                self.elapsed,
-            );
-            self.apply_neighbors(neighbors);
-            self.apply_body_result(id, &result);
-            let speed = (Vec3::from_array(body.position) - initial).xz().length() / self.sim_dt;
-            let a = &mut self.creatures[i];
-            if let Some(state) = a.navigation.as_mut() {
-                state.rotation = state.rotation.water(
-                    result.water_angles,
-                    [
-                        result.water_rotation && control.water_rotation[0] > 0.,
-                        result.water_rotation && control.water_rotation[1] > 0.,
-                    ],
-                );
-                state.motion.rotation = state.rotation;
-                a.view.yaw = state.rotation.angle();
+    fn integrate_bodies(
+        &mut self,
+        controls: BTreeMap<PlayerId, Control>,
+        creature_controls: Vec<Control>,
+    ) {
+        let mut bodies = Vec::with_capacity(controls.len() + creature_controls.len());
+        for (id, control) in controls {
+            if let Some(actor) = self.players.get_mut(&id) {
+                let body = actor
+                    .body
+                    .take()
+                    .unwrap_or_else(|| Body::from_eye(Vec3::from_array(actor.view.position)));
+                bodies.push((BodyId::Player(id), body, control));
             }
-            a.view.position = body.position;
-            a.view.speed = speed;
-            a.body = Some(body);
+        }
+        for (creature, control) in self.creatures.iter_mut().zip(creature_controls) {
+            let body = creature.body.take().unwrap_or_else(|| Body {
+                position: creature.view.position,
+                ..Default::default()
+            });
+            bodies.push((BodyId::Creature(creature.view.id), body, control));
+        }
+        let frame = crate::simulation::Frame {
+            tick: self.tick,
+            age: self.elapsed,
+            game_time: self.calendar.game_time,
+            dt: self.sim_dt,
+        };
+        let mut integrated = self.body_integrator.integrate(
+            &mut self.world,
+            &mut self.fluids,
+            &mut self.body_space,
+            frame,
+            bodies,
+        );
+        integrated.sort_by_key(|b| b.id);
+        for result in integrated {
+            self.apply_body_result(result.id, &result.outcome);
+            match result.id {
+                BodyId::Player(id) => {
+                    if let Some(actor) = self.players.get_mut(&id) {
+                        actor.view.position = result.body.eye_with_yaw(actor.input.yaw).to_array();
+                        actor.view.crouch = result.body.crouch;
+                        if result.body.target_crouch > 0. {
+                            actor.view.flying = false;
+                        }
+                        actor.grounded = result.body.standing.is_some();
+                        actor.body = Some(result.body);
+                        if result.outcome.crushed_sound {
+                            self.events
+                                .push((id, ServerMessage::Effect("crushed".into())));
+                        }
+                    }
+                }
+                BodyId::Creature(id) => {
+                    if let Some(creature) = self.creatures.iter_mut().find(|c| c.view.id == id) {
+                        if let Some(state) = creature.navigation.as_mut() {
+                            state.rotation = state.rotation.water(
+                                result.outcome.water_angles,
+                                [
+                                    result.outcome.water_rotation
+                                        && result.control.water_rotation[0] > 0.,
+                                    result.outcome.water_rotation
+                                        && result.control.water_rotation[1] > 0.,
+                                ],
+                            );
+                            state.motion.rotation = state.rotation;
+                            creature.view.yaw = state.rotation.angle();
+                        }
+                        creature.view.position = result.body.position;
+                        creature.view.speed = (Vec3::from_array(result.body.position)
+                            - Vec3::from_array(result.initial))
+                        .xz()
+                        .length()
+                            / self.sim_dt;
+                        creature.body = Some(result.body);
+                    }
+                }
+            }
         }
     }
     pub(crate) fn body(&self, id: BodyId) -> Option<&Body> {
@@ -3299,29 +3294,6 @@ impl Core {
                 .find(|a| a.view.id == id)?
                 .body
                 .as_ref(),
-        }
-    }
-    fn neighbors(&self, id: BodyId, position: Vec3) -> Vec<Neighbor> {
-        self.body_space
-            .nearby(position)
-            .into_iter()
-            .filter(|other| *other != id)
-            .filter_map(|other| self.body(other).map(|b| b.neighbor(other)))
-            .collect()
-    }
-    fn apply_neighbors(&mut self, neighbors: Vec<Neighbor>) {
-        for n in neighbors {
-            let body = match n.id {
-                BodyId::Player(id) => self.players.get_mut(&id).and_then(|a| a.body.as_mut()),
-                BodyId::Creature(id) => self
-                    .creatures
-                    .iter_mut()
-                    .find(|a| a.view.id == id)
-                    .and_then(|a| a.body.as_mut()),
-            };
-            if let Some(body) = body {
-                body.velocity = n.velocity.to_array();
-            }
         }
     }
     fn apply_body_result(&mut self, id: BodyId, result: &crate::locomotion::Outcome) {
@@ -3340,9 +3312,6 @@ impl Core {
         }
         self.body_contacts
             .extend(result.contacts.iter().map(|other| (id, *other)));
-        for &position in &result.positions {
-            self.body_space.update(id, Vec3::from_array(position));
-        }
     }
 }
 fn actor_bounds(actor: &Actor, inset: f32) -> (Vec3, Vec3) {

@@ -1,0 +1,438 @@
+//! Authoritative ECS components and adapters for the legacy actor/save format.
+//! Stable identities cross the wire; Bevy Entity values stay inside this world.
+use crate::{
+    authority::{Actor, Creature},
+    locomotion::{Body, BodyId},
+    protocol::*,
+};
+use bevy::prelude::*;
+use std::collections::BTreeMap;
+
+#[derive(Component, Clone)]
+pub struct Identity {
+    pub id: BodyId,
+    pub name: String,
+    pub token: String,
+}
+#[derive(Component, Clone)]
+pub struct PhysicalBody {
+    pub body: Body,
+    pub grounded: bool,
+}
+#[derive(Component, Clone)]
+pub struct CharacterValues {
+    pub health: f32,
+    pub food: f32,
+    pub air: f32,
+    pub level: f32,
+    pub selected: u8,
+    pub flying: bool,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+/// Derived protocol read model, refreshed after gameplay systems. It is never
+/// queried as the source of physics, health, inventory or controller state.
+#[derive(Component, Clone)]
+pub struct PlayerProjection(pub(crate) PlayerView);
+#[derive(Resource, Default)]
+pub struct Identities {
+    pub players: BTreeMap<PlayerId, Entity>,
+    pub creatures: BTreeMap<u64, Entity>,
+}
+
+#[derive(Component, Clone)]
+pub struct Equipment {
+    pub inactive_inventory: Option<crate::inventory_modes::Inactive>,
+    pub clothing: Option<crate::clothing::State>,
+    pub clothing_motion: bool,
+    pub inventory: crate::inventory::Inventory,
+    pub personal_crafting: crate::crafting_table::Table,
+    pub clothes: crate::clothing::View,
+}
+
+#[derive(Component, Clone)]
+pub struct Conditions {
+    pub sleep: Option<crate::sleep::State>,
+    pub fatigue: Option<crate::sleep::Fatigue>,
+    pub sleep_statistics: crate::sleep::Statistics,
+    pub personal_spawn: Option<[f32; 3]>,
+    pub sleep_overlay: crate::sleep::Overlay,
+    pub life: Option<crate::health::State>,
+    pub vitals: crate::vitals::State,
+    pub vital_sounds: Option<(f64, crate::noise::Random)>,
+    pub metabolism: Option<crate::metabolism::State>,
+    pub sickness: Option<crate::sickness::State>,
+    pub food_statistics: crate::sickness::Statistics,
+}
+
+impl Conditions {
+    pub fn sleep_blocked(&self) -> bool {
+        self.sleep
+            .as_ref()
+            .is_some_and(|s| s.sleeping() || s.factor > 0.)
+    }
+
+    pub fn level_factors(
+        &self,
+        values: &CharacterValues,
+        equipment: &Equipment,
+        mode: u8,
+    ) -> crate::level::Factors {
+        self.metabolism
+            .as_ref()
+            .and_then(|s| s.factors)
+            .unwrap_or_else(|| {
+                crate::level::calculate(crate::level::Inputs {
+                    level: values.level,
+                    stamina: self.metabolism.as_ref().map_or(1., |m| m.stamina),
+                    clothing: equipment
+                        .clothing
+                        .as_ref()
+                        .map_or(1., super::super::clothing::State::movement_factor),
+                    mode,
+                    sick: self
+                        .sickness
+                        .as_ref()
+                        .is_some_and(super::super::sickness::State::sick),
+                    puking: self.sickness.as_ref().is_some_and(|s| s.puke.is_some()),
+                    ..Default::default()
+                })
+            })
+    }
+
+    pub fn sleep_view(&self, age: f64) -> Option<crate::sleep::View> {
+        let fatigue = self.fatigue.as_ref()?;
+        let state = self.sleep.as_ref();
+        Some(crate::sleep::View {
+            rest: fatigue.rest,
+            sleeping: state.is_some_and(super::super::sleep::State::sleeping),
+            factor: state.map_or(0., |s| s.factor),
+            blackout: self
+                .sleep_overlay
+                .blackout
+                .max(state.map_or(0., |s| s.factor)),
+            floating: self.sleep_overlay.floating,
+            floating_factor: self.sleep_overlay.floating_factor,
+            message: self.sleep_overlay.message,
+            message_factor: self.sleep_overlay.message_factor,
+            manual_wake: state
+                .is_some_and(|s| s.manual && s.start.is_some_and(|t| (age - t) as f32 > 10.)),
+            statistics: self.sleep_statistics.clone(),
+        })
+    }
+}
+
+#[derive(Component, Clone)]
+pub struct Actions {
+    pub weapon: crate::weapon_server::Session,
+    pub ranged: Option<crate::weapon_aim::Statistics>,
+    pub inspecting_stats: bool,
+    pub combat: Option<crate::combat::Miner>,
+    pub miner: crate::miner::State,
+    pub step_distance: f32,
+    pub footsteps: crate::footsteps::Phase,
+    pub open_bench: Option<[i32; 3]>,
+    pub crossbow_drag: Option<usize>,
+}
+
+#[derive(Component, Clone)]
+pub struct Controller {
+    pub input: Input,
+    pub last_input: u64,
+    pub acknowledged: u64,
+}
+
+#[derive(Bundle)]
+pub struct PlayerBundle {
+    pub identity: Identity,
+    pub body: PhysicalBody,
+    pub values: CharacterValues,
+    pub equipment: Equipment,
+    pub conditions: Conditions,
+    pub actions: Actions,
+    pub controller: Controller,
+    pub projection: PlayerProjection,
+    pub control: super::MotorControl,
+    pub result: super::IntegrationResult,
+}
+impl From<Actor> for PlayerBundle {
+    fn from(actor: Actor) -> Self {
+        let body = actor
+            .body
+            .unwrap_or_else(|| Body::from_eye(Vec3::from_array(actor.view.position)));
+        let view = &actor.view;
+        let identity = Identity {
+            id: BodyId::Player(view.id),
+            name: view.name.clone(),
+            token: actor.token,
+        };
+        let values = CharacterValues {
+            health: view.health,
+            food: view.food,
+            air: view.air,
+            level: view.level,
+            selected: view.selected,
+            flying: view.flying,
+            yaw: view.yaw,
+            pitch: view.pitch,
+        };
+        let equipment = Equipment {
+            inactive_inventory: actor.inactive_inventory,
+            clothing: actor.clothing,
+            clothing_motion: actor.clothing_motion,
+            inventory: view.inventory.clone(),
+            personal_crafting: view.personal_crafting.clone(),
+            clothes: view.clothes.clone(),
+        };
+        let conditions = Conditions {
+            sleep: actor.sleep,
+            fatigue: actor.fatigue,
+            sleep_statistics: actor.sleep_statistics,
+            personal_spawn: actor.personal_spawn,
+            sleep_overlay: actor.sleep_overlay,
+            life: actor.life,
+            vitals: actor.vitals,
+            vital_sounds: actor.vital_sounds,
+            metabolism: actor.metabolism,
+            sickness: actor.sickness,
+            food_statistics: actor.food_statistics,
+        };
+        let actions = Actions {
+            weapon: actor.weapon,
+            ranged: actor.ranged,
+            inspecting_stats: actor.inspecting_stats,
+            combat: actor.combat,
+            miner: actor.miner,
+            step_distance: actor.step_distance,
+            footsteps: actor.footsteps,
+            open_bench: actor.open_bench,
+            crossbow_drag: actor.crossbow_drag,
+        };
+        let controller = Controller {
+            input: actor.input,
+            last_input: actor.last_input,
+            acknowledged: view.acknowledged,
+        };
+        Self {
+            identity,
+            body: PhysicalBody {
+                body,
+                grounded: actor.grounded,
+            },
+            values,
+            equipment,
+            conditions,
+            actions,
+            controller,
+            projection: PlayerProjection(actor.view),
+            control: super::MotorControl::default(),
+            result: super::IntegrationResult::default(),
+        }
+    }
+}
+pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
+    let identity = world
+        .get::<Identity>(entity)
+        .ok_or("Player identity is missing")?;
+    let body = world
+        .get::<PhysicalBody>(entity)
+        .ok_or("Player body is missing")?;
+    let values = world
+        .get::<CharacterValues>(entity)
+        .ok_or("Player vitals are missing")?;
+    let equipment = world
+        .get::<Equipment>(entity)
+        .ok_or("Player equipment is missing")?;
+    let conditions = world
+        .get::<Conditions>(entity)
+        .ok_or("Player conditions are missing")?;
+    let actions = world
+        .get::<Actions>(entity)
+        .ok_or("Player actions are missing")?;
+    let controller = world
+        .get::<Controller>(entity)
+        .ok_or("Player controller is missing")?;
+    let mut view = world
+        .get::<PlayerProjection>(entity)
+        .ok_or("Player projection is missing")?
+        .0
+        .clone();
+    view.id = match identity.id {
+        BodyId::Player(id) => id,
+        BodyId::Creature(_) => return Err("Creature used as player".into()),
+    };
+    view.name = identity.name.clone();
+    view.position = body.body.eye_with_yaw(values.yaw).to_array();
+    view.health = values.health;
+    view.food = values.food;
+    view.air = values.air;
+    view.level = values.level;
+    view.selected = values.selected;
+    view.flying = values.flying;
+    view.yaw = values.yaw;
+    view.pitch = values.pitch;
+    view.crouch = body.body.crouch;
+    view.acknowledged = controller.acknowledged;
+    view.inventory = equipment.inventory.clone();
+    view.personal_crafting = equipment.personal_crafting.clone();
+    view.clothes = equipment.clothes.clone();
+    Ok(Actor {
+        view,
+        token: identity.token.clone(),
+        body: Some(body.body.clone()),
+        grounded: body.grounded,
+        inactive_inventory: equipment.inactive_inventory.clone(),
+        clothing: equipment.clothing.clone(),
+        clothing_motion: equipment.clothing_motion,
+        sleep: conditions.sleep.clone(),
+        fatigue: conditions.fatigue.clone(),
+        sleep_statistics: conditions.sleep_statistics.clone(),
+        personal_spawn: conditions.personal_spawn,
+        sleep_overlay: conditions.sleep_overlay.clone(),
+        life: conditions.life.clone(),
+        vitals: conditions.vitals.clone(),
+        vital_sounds: conditions.vital_sounds.clone(),
+        metabolism: conditions.metabolism.clone(),
+        sickness: conditions.sickness.clone(),
+        food_statistics: conditions.food_statistics.clone(),
+        weapon: actions.weapon.clone(),
+        ranged: actions.ranged.clone(),
+        inspecting_stats: actions.inspecting_stats,
+        combat: actions.combat.clone(),
+        miner: actions.miner.clone(),
+        step_distance: actions.step_distance,
+        footsteps: actions.footsteps.clone(),
+        open_bench: actions.open_bench,
+        crossbow_drag: actions.crossbow_drag,
+        input: controller.input.clone(),
+        last_input: controller.last_input,
+    })
+}
+#[derive(Component, Clone)]
+pub struct CreatureIdentity {
+    pub model: String,
+    pub home: [f32; 2],
+    pub constant_spawn: bool,
+}
+#[derive(Component, Clone)]
+pub struct CreatureBehavior {
+    pub udder: Option<crate::milking::State>,
+    pub navigation: Option<crate::creature_navigation::State>,
+    pub model_state: Option<crate::creature_model::State>,
+    pub loot: Option<crate::loot::State>,
+    pub life: Option<crate::health::State>,
+    pub view: CreatureView,
+}
+#[derive(Bundle)]
+pub struct CreatureBundle {
+    pub identity: Identity,
+    pub creature: CreatureIdentity,
+    pub behavior: CreatureBehavior,
+    pub body: PhysicalBody,
+    pub control: super::MotorControl,
+    pub result: super::IntegrationResult,
+}
+impl From<Creature> for CreatureBundle {
+    fn from(c: Creature) -> Self {
+        let body = c.body.unwrap_or_else(|| Body {
+            position: c.view.position,
+            ..Default::default()
+        });
+        Self {
+            identity: Identity {
+                id: BodyId::Creature(c.view.id),
+                name: c.view.model.clone(),
+                token: String::new(),
+            },
+            creature: CreatureIdentity {
+                model: c.view.model.clone(),
+                home: c.home,
+                constant_spawn: c.constant_spawn,
+            },
+            behavior: CreatureBehavior {
+                udder: c.udder,
+                navigation: c.navigation,
+                model_state: c.model_state,
+                loot: c.loot,
+                life: c.life,
+                view: c.view,
+            },
+            body: PhysicalBody {
+                body,
+                grounded: false,
+            },
+            control: super::MotorControl::default(),
+            result: super::IntegrationResult::default(),
+        }
+    }
+}
+
+pub fn creature_snapshot(world: &World, entity: Entity) -> Result<Creature, String> {
+    let identity = world
+        .get::<CreatureIdentity>(entity)
+        .ok_or("Creature identity is missing")?;
+    let body = world
+        .get::<PhysicalBody>(entity)
+        .ok_or("Creature body is missing")?;
+    let behavior = world
+        .get::<CreatureBehavior>(entity)
+        .ok_or("Creature behavior is missing")?;
+    let mut view = behavior.view.clone();
+    view.position = body.body.position;
+    view.model.clone_from(&identity.model);
+    Ok(Creature {
+        constant_spawn: identity.constant_spawn,
+        home: identity.home,
+        udder: behavior.udder.clone(),
+        navigation: behavior.navigation.clone(),
+        model_state: behavior.model_state.clone(),
+        loot: behavior.loot.clone(),
+        life: behavior.life.clone(),
+        view,
+        body: Some(body.body.clone()),
+    })
+}
+
+pub fn spawn_player(world: &mut World, actor: Actor, simulated: bool) -> Result<Entity, String> {
+    let id = actor.view.id;
+    if world.resource::<Identities>().players.contains_key(&id) {
+        return Err(format!("Duplicate player identity {id}"));
+    }
+    let mut entity = world.spawn(PlayerBundle::from(actor));
+    if simulated {
+        entity.insert(super::Simulated);
+    }
+    let entity = entity.id();
+    world
+        .resource_mut::<Identities>()
+        .players
+        .insert(id, entity);
+    Ok(entity)
+}
+
+pub fn spawn_creature(world: &mut World, creature: Creature) -> Result<Entity, String> {
+    let id = creature.view.id;
+    if world.resource::<Identities>().creatures.contains_key(&id) {
+        return Err(format!("Duplicate creature identity {id}"));
+    }
+    let entity = world
+        .spawn((CreatureBundle::from(creature), super::Simulated))
+        .id();
+    world
+        .resource_mut::<Identities>()
+        .creatures
+        .insert(id, entity);
+    Ok(entity)
+}
+
+pub fn remove_player(world: &mut World, id: PlayerId) -> Result<Actor, String> {
+    let entity = *world
+        .resource::<Identities>()
+        .players
+        .get(&id)
+        .ok_or("Unknown player")?;
+    let actor = actor_snapshot(world, entity)?;
+    world.despawn(entity);
+    world.resource_mut::<Identities>().players.remove(&id);
+    Ok(actor)
+}
