@@ -14,6 +14,7 @@ pub mod physiology;
 pub mod rest;
 pub mod strikes;
 pub mod temperature;
+pub mod terrain_changes;
 pub mod weapons;
 
 use crate::{
@@ -38,6 +39,7 @@ pub enum Phase {
     Processing,
     Sickness,
     Life,
+    Terrain,
     Metabolism,
     Fatigue,
     Vitals,
@@ -170,6 +172,10 @@ impl Plugin for AuthorityPlugin {
                     .after(Phase::Inventory)
                     .before(Phase::Sickness),
             )
+            .configure_sets(
+                AuthorityStep,
+                Phase::Terrain.after(Phase::Life).before(Phase::Metabolism),
+            )
             .add_systems(AuthorityStep, clear_body_events.in_set(Phase::Input))
             .add_systems(
                 AuthorityStep,
@@ -211,6 +217,7 @@ impl Plugin for AuthorityPlugin {
         strikes::configure(app);
         melee::configure(app);
         inventories::configure(app);
+        terrain_changes::configure(app);
         weapons::configure(app);
     }
 }

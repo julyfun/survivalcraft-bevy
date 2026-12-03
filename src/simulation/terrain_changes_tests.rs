@@ -1,0 +1,366 @@
+use super::*;
+use crate::spread::{Spread, WashDrop};
+
+fn fixture() -> App {
+    let (mut app, _) = crate::simulation::tests::fixture();
+    for (id, blocker) in [
+        (0, false),
+        (2, true),
+        (3, true),
+        (4, false),
+        (18, false),
+        (67, true),
+        (92, false),
+    ] {
+        app.world_mut().resource_mut::<Catalog>().blocks.insert(
+            id,
+            crate::catalog::Block {
+                name: format!("Block{id}"),
+                crafting: format!("block{id}"),
+                drop_id: id,
+                tile: 0,
+                collidable: blocker,
+                friction: 1.,
+                no_smooth_rise: false,
+                fluid_blocker: blocker,
+                drop_count: 1.,
+                experience_count: 0.,
+                required_tool: 0,
+                tool_level: 0,
+                ray_flags: 3,
+                placeable: true,
+                dig: 0,
+                resilience: 1.,
+                power: [1.; 3],
+            },
+        );
+    }
+    app
+}
+fn edits(terrain: &Terrain) -> BTreeMap<[i32; 3], u32> {
+    terrain
+        .edits
+        .values()
+        .flat_map(|edits| edits.iter().map(|(p, value)| (p.to_array(), *value)))
+        .collect()
+}
+fn debris(requests: &[crate::block_debris::Request]) -> Vec<(u32, [f32; 3], f32)> {
+    requests
+        .iter()
+        .map(|r| (r.value, r.position, r.strength))
+        .collect()
+}
+fn set(app: &mut App, cell: IVec3, value: u32) {
+    app.world_mut()
+        .resource_scope(|world, mut state: Mut<items::SpreadState>| {
+            state
+                .0
+                .change(&mut world.resource_mut::<Terrain>(), cell, value);
+        });
+}
+
+#[test]
+fn ecs_fluid_180_ticks_match_ordered_scalar_notifications_grids_drops_and_rng() {
+    let mut app = fixture();
+    let mut expected_app = fixture();
+    let mut terrain = expected_app
+        .world_mut()
+        .remove_resource::<Terrain>()
+        .unwrap();
+    let catalog = expected_app
+        .world_mut()
+        .remove_resource::<Catalog>()
+        .unwrap();
+    let mut expected = Spread::default();
+    for (p, value) in [
+        (IVec3::new(1, 66, 1), 18),
+        (IVec3::new(-4, 65, -4), 92),
+        (IVec3::new(2, 65, 1), 4),
+    ] {
+        expected.change(&mut terrain, p, value);
+        set(&mut app, p, value);
+    }
+    let mut time = 0.;
+    for tick in 0..180 {
+        time += f64::from(DT);
+        if tick == 45 {
+            expected.change(&mut terrain, IVec3::new(1, 66, 1), 0);
+            set(&mut app, IVec3::new(1, 66, 1), 0);
+        }
+        if tick == 80 {
+            expected.change(&mut terrain, IVec3::new(-3, 64, -4), 0);
+            set(&mut app, IVec3::new(-3, 64, -4), 0);
+        }
+        app.world_mut().insert_resource(Frame {
+            age: time,
+            game_time: 1000.,
+            dt: DT,
+            ..Default::default()
+        });
+        expected.update(&mut terrain, &catalog, time, DT);
+        app.world_mut().run_schedule(FluidStep);
+        assert!(app.world().resource::<Status>().error.is_none());
+        assert_eq!(
+            edits(app.world().resource::<Terrain>()),
+            edits(&terrain),
+            "grid at tick {tick}"
+        );
+        let mut actual = app.world_mut().resource_mut::<items::SpreadState>();
+        assert_eq!(
+            serde_json::to_value(&actual.0).unwrap(),
+            serde_json::to_value(&expected).unwrap(),
+            "queues at tick {tick}"
+        );
+        assert_eq!(
+            actual.0.take_writes(),
+            expected.take_writes(),
+            "writes at tick {tick}"
+        );
+        assert_eq!(
+            actual.0.take_added_magma(),
+            expected.take_added_magma(),
+            "magma at tick {tick}"
+        );
+        assert_eq!(debris(&actual.0.debris), debris(&expected.debris));
+    }
+    assert!(
+        !expected.drops.is_empty(),
+        "Scene must wash away a real block"
+    );
+}
+
+#[test]
+fn ecs_water_and_magma_keep_distinct_update_periods_and_use_elapsed_time() {
+    let mut app = fixture();
+    set(&mut app, IVec3::new(1, 65, 1), 18);
+    set(&mut app, IVec3::new(-4, 65, -4), 92);
+    app.world_mut().insert_resource(Frame {
+        age: 0.1,
+        game_time: 100.,
+        dt: 0.01,
+        ..Default::default()
+    });
+    app.world_mut().run_schedule(FluidStep);
+    assert_eq!(
+        app.world().resource::<Terrain>().get(IVec3::new(2, 65, 1)),
+        0
+    );
+    assert_eq!(
+        app.world()
+            .resource::<Terrain>()
+            .get(IVec3::new(-3, 65, -4)),
+        0
+    );
+    app.world_mut().resource_mut::<Frame>().age = 0.25;
+    app.world_mut().run_schedule(FluidStep);
+    assert_eq!(
+        app.world().resource::<Terrain>().get(IVec3::new(2, 65, 1)),
+        18
+    );
+    assert_eq!(
+        app.world()
+            .resource::<Terrain>()
+            .get(IVec3::new(-3, 65, -4)),
+        0
+    );
+    app.world_mut().resource_mut::<Frame>().age = 2.;
+    app.world_mut().run_schedule(FluidStep);
+    assert_eq!(
+        app.world()
+            .resource::<Terrain>()
+            .get(IVec3::new(-3, 65, -4)),
+        92
+    );
+}
+
+#[test]
+fn ecs_terrain_emissions_share_pickable_ids_and_rng_and_are_drained_once() {
+    let mut app = fixture();
+    set(&mut app, IVec3::new(1, 65, 1), 92);
+    let mut state = app
+        .world_mut()
+        .remove_resource::<items::SpreadState>()
+        .unwrap()
+        .0;
+    state.debris.push(crate::block_debris::Request {
+        value: 3,
+        position: [4.5, 65.5, 4.5],
+        strength: 1.,
+    });
+    state.drops.extend([
+        WashDrop {
+            value: 4,
+            count: 3,
+            position: [3.5, 65.5, 4.5],
+        },
+        WashDrop {
+            value: 248,
+            count: 1,
+            position: [4.5, 65.5, 4.5],
+        },
+    ]);
+    let mut oracle_state = state.clone();
+    let writes = oracle_state.take_writes();
+    let magma = oracle_state.take_added_magma();
+    let mut pool = crate::pickables::Pickables::new(17);
+    pool.items.reserve(16);
+    pool.add(2, 1, [50., 65., 50.], Some([0.; 3]), None, 0.);
+    let pointer = pool.items.as_ptr();
+    let mut expected = pool.clone();
+    for drop in &state.drops {
+        expected.add(drop.value, drop.count, drop.position, None, None, 10.);
+    }
+    let mut authority = AuthorityWorld::new().unwrap();
+    let result = authority
+        .terrain_emissions(
+            Frame {
+                age: 10.,
+                ..Default::default()
+            },
+            &mut state,
+            &mut pool,
+        )
+        .unwrap();
+    assert_eq!(result.writes, writes);
+    assert_eq!(result.magma, magma);
+    assert_eq!(result.debris.len(), 1);
+    assert_eq!(result.debris[0].value, 3);
+    assert_eq!(pool.items.as_ptr(), pointer);
+    assert_eq!(
+        serde_json::to_value(&pool).unwrap(),
+        serde_json::to_value(&expected).unwrap()
+    );
+    assert!(!state.has_emissions());
+    let result = authority
+        .terrain_emissions(
+            Frame {
+                age: 11.,
+                ..Default::default()
+            },
+            &mut state,
+            &mut pool,
+        )
+        .unwrap();
+    assert!(result.writes.is_empty() && result.debris.is_empty() && result.magma.is_empty());
+    assert_eq!(
+        serde_json::to_value(&pool).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+    assert_eq!(
+        authority
+            .world
+            .query::<&items::DroppedItem>()
+            .iter(&authority.world)
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn ecs_complete_schedule_retains_real_terrain_drops_between_frames() {
+    let mut app = fixture();
+    app.world_mut().resource_mut::<Frame>().age = 10.;
+    app.world_mut()
+        .resource_mut::<items::SpreadState>()
+        .0
+        .drops
+        .push(WashDrop {
+            value: 4,
+            count: 3,
+            position: [4.5, 66., 4.5],
+        });
+    app.world_mut().run_schedule(AuthorityStep);
+    let mut query = app.world_mut().query::<(Entity, &items::DroppedItem)>();
+    let (entity, item) = query.single(app.world()).unwrap();
+    let id = item.state.id;
+    assert_eq!(item.state.count, 3);
+    assert_eq!(item.state.creation_time, 10.);
+    assert!(app.world().resource::<items::Pool>().0.items.is_empty());
+    app.world_mut().resource_mut::<Frame>().age += f64::from(DT);
+    app.world_mut().run_schedule(AuthorityStep);
+    let (next, item) = query.single(app.world()).unwrap();
+    assert_eq!(next, entity);
+    assert_eq!(item.state.id, id);
+    assert_eq!(item.state.count, 3);
+}
+
+#[test]
+fn ecs_fluid_adapter_moves_dense_terrain_without_cloning_and_preserves_idle_state() {
+    let mut app = fixture();
+    set(&mut app, IVec3::new(1, 65, 1), 18);
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let mut state = app
+        .world_mut()
+        .remove_resource::<items::SpreadState>()
+        .unwrap()
+        .0;
+    let address = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
+    let mut authority = AuthorityWorld::new().unwrap();
+    authority
+        .spread(
+            Frame {
+                age: 0.25,
+                ..Default::default()
+            },
+            &mut terrain,
+            &mut catalog,
+            &mut state,
+        )
+        .unwrap();
+    assert_eq!(
+        std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
+        address
+    );
+    assert_eq!(terrain.get(IVec3::new(2, 65, 1)), 18);
+    let mut idle = Spread::default();
+    let before = edits(&terrain);
+    authority
+        .spread(
+            Frame {
+                age: 3.,
+                ..Default::default()
+            },
+            &mut terrain,
+            &mut catalog,
+            &mut idle,
+        )
+        .unwrap();
+    assert_eq!(edits(&terrain), before);
+    assert!(!idle.has_work());
+}
+
+#[test]
+fn ecs_invalid_fluid_or_emission_clock_leaves_queued_work_and_pool_intact() {
+    let mut app = fixture();
+    set(&mut app, IVec3::new(1, 65, 1), 18);
+    app.world_mut()
+        .resource_mut::<items::SpreadState>()
+        .0
+        .drops
+        .push(WashDrop {
+            value: 4,
+            count: 1,
+            position: [1., 65., 1.],
+        });
+    let before = serde_json::to_value(&app.world().resource::<items::SpreadState>().0).unwrap();
+    let terrain = edits(app.world().resource::<Terrain>());
+    app.world_mut().resource_mut::<Frame>().age = f64::NAN;
+    app.world_mut().run_schedule(FluidStep);
+    assert!(app.world().resource::<Status>().error.is_some());
+    app.world_mut().run_schedule(EmissionStep);
+    assert!(app.world().resource::<Emissions>().error.is_some());
+    assert_eq!(
+        serde_json::to_value(&app.world().resource::<items::SpreadState>().0).unwrap(),
+        before
+    );
+    assert_eq!(edits(app.world().resource::<Terrain>()), terrain);
+    assert!(app.world().resource::<items::Pool>().0.items.is_empty());
+    assert_eq!(
+        app.world_mut()
+            .query::<&items::DroppedItem>()
+            .iter(app.world())
+            .count(),
+        0
+    );
+}

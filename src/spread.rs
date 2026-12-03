@@ -52,6 +52,12 @@ impl Spread {
     pub fn has_work(&self) -> bool {
         !self.modified.is_empty() || self.pending.iter().any(|v| !v.is_empty())
     }
+    pub fn has_emissions(&self) -> bool {
+        !self.drops.is_empty()
+            || !self.debris.is_empty()
+            || !self.writes.is_empty()
+            || !self.added_magma.is_empty()
+    }
     pub fn valid(&self) -> bool {
         self.pending
             .iter()
@@ -306,11 +312,15 @@ impl Context<'_> {
         SIDES
             .into_iter()
             .map(|d| self.nearest(p + d, level + 1, visited))
-            .min()
-            .unwrap()
+            .fold(i32::MAX, i32::min)
     }
     fn pass(&mut self) {
-        for cell in self.state.pending[self.kind].clone() {
+        // This pass buffers writes; pending changes only after the pass ends.
+        let count = self.state.pending[self.kind].len();
+        let mut cursor = 0;
+        while cursor < count {
+            let cell = self.state.pending[self.kind][cursor];
+            cursor += 1;
             let p = IVec3::from_array(cell);
             let value = self.world.value(p);
             let id = (value & 1023) as u16;

@@ -1408,8 +1408,20 @@ impl Core {
         if self.simulation_error.is_some() {
             return;
         }
-        self.spread
-            .update(&mut self.world, &self.catalog, self.elapsed, self.sim_dt);
+        if let Err(error) = self.simulation.spread(
+            crate::simulation::Frame {
+                tick: self.tick,
+                age: self.elapsed,
+                game_time: self.calendar.game_time,
+                dt: self.sim_dt,
+            },
+            &mut self.world,
+            &mut self.catalog,
+            &mut self.spread,
+        ) {
+            self.simulation_error = Some(error);
+            return;
+        }
         let modified = self.flush_spread_writes();
         for p in modified {
             self.update_shapes(p);
@@ -2161,7 +2173,26 @@ impl Core {
         self.flush_spread_writes();
     }
     pub(crate) fn flush_spread_writes(&mut self) -> Vec<IVec3> {
-        for request in std::mem::take(&mut self.spread.debris) {
+        if !self.spread.has_emissions() {
+            return Vec::new();
+        }
+        let emissions = match self.simulation.terrain_emissions(
+            crate::simulation::Frame {
+                tick: self.tick,
+                age: self.elapsed,
+                game_time: self.calendar.game_time,
+                dt: self.sim_dt,
+            },
+            &mut self.spread,
+            &mut self.pickables,
+        ) {
+            Ok(emissions) => emissions,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return Vec::new();
+            }
+        };
+        for request in emissions.debris {
             self.emit_debris(
                 request.value,
                 Vec3::from_array(request.position),
@@ -2171,20 +2202,8 @@ impl Core {
             );
         }
 
-        for drop in std::mem::take(&mut self.spread.drops) {
-            self.pickables.add(
-                drop.value,
-                drop.count,
-                drop.position,
-                None,
-                None,
-                self.elapsed,
-            );
-        }
-        let writes = self.spread.take_writes();
-        self.block_updates
-            .magma
-            .extend(self.spread.take_added_magma());
+        let writes = emissions.writes;
+        self.block_updates.magma.extend(emissions.magma);
         let mut cells = Vec::with_capacity(writes.len());
         for p in writes {
             self.block_updates.changed(p);
