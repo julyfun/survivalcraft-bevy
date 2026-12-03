@@ -1,6 +1,6 @@
 //! Native interaction/publication boundaries for the shared ECS action systems.
 use super::*;
-use crate::simulation::{Frame, Rules, player_actions, weapons};
+use crate::simulation::{Frame, Rules, mining, player_actions, weapons};
 
 impl Core {
     pub(super) fn tick_player_action(&mut self, id: PlayerId) {
@@ -32,9 +32,11 @@ impl Core {
         let result = (|| -> Result<(), String> {
             let mut resume = None;
             loop {
-                let Some(call) = self
-                    .simulation
-                    .player_action_step(&mut self.world, resume.take())?
+                let Some(call) = self.simulation.player_action_step(
+                    &mut self.world,
+                    &mut self.catalog,
+                    resume.take(),
+                )?
                 else {
                     return Ok(());
                 };
@@ -79,18 +81,19 @@ impl Core {
     fn player_action_callback(
         &mut self,
         operation: player_actions::Operation,
-        actor: Actor,
+        mut actor: Actor,
     ) -> Result<(Actor, player_actions::Feedback), String> {
         let (actor, feedback) = match operation {
-            player_actions::Operation::Interact => {
-                let (actor, used) = self.interact_owned(actor)?;
-                (actor, player_actions::Feedback::Interacted(used))
-            }
+            player_actions::Operation::Interact => self.interact_owned(actor)?,
             player_actions::Operation::Effects(effects) => {
                 for effect in effects {
                     self.weapon_effect(&actor, effect);
                 }
                 (actor, player_actions::Feedback::EffectsPublished)
+            }
+            player_actions::Operation::MiningEffect(effect) => {
+                self.mining_effect(&mut actor, effect);
+                (actor, player_actions::Feedback::MiningPublished)
             }
         };
         if let Some(error) = &self.simulation_error {
@@ -99,5 +102,38 @@ impl Core {
             return Err(error);
         }
         Ok((actor, feedback))
+    }
+    fn mining_effect(&mut self, actor: &mut Actor, effect: mining::Effect) {
+        match effect {
+            mining::Effect::Tap { value, cell, point } => {
+                self.impact_sound(actor, value, cell.as_vec3(), 1.);
+                self.emit_debris(value, point, 0.35, point, 16.);
+            }
+            mining::Effect::Break {
+                value,
+                cell,
+                replacement,
+                tool_level,
+            } => {
+                self.spread.destroy_with_tool(
+                    &mut self.world,
+                    &self.catalog,
+                    cell,
+                    replacement,
+                    tool_level,
+                );
+                for cell in self.flush_spread_writes() {
+                    self.update_shapes(cell);
+                }
+                if self.config.survival {
+                    crate::item_damage::active(
+                        &mut actor.view.inventory,
+                        usize::from(actor.view.selected),
+                        1,
+                    );
+                }
+                self.impact_sound(actor, value, cell.as_vec3(), 2.);
+            }
+        }
     }
 }

@@ -7,11 +7,14 @@ use bevy::ecs::schedule::SingleThreadedExecutor;
 pub enum Operation {
     Interact,
     Effects(Vec<weapons::Effect>),
+    MiningEffect(mining::Effect),
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum Feedback {
     Interacted(bool),
     EffectsPublished,
+    Mine(crate::terrain::RayHit),
+    MiningPublished,
 }
 pub struct Token(u64);
 pub struct Call {
@@ -52,6 +55,7 @@ enum Phase {
     Weapon,
     AfterWeapon,
     Interact,
+    Mining,
     Finish,
     Waiting,
     Done,
@@ -61,6 +65,7 @@ enum Boundary {
     Priority,
     Effects,
     Interaction,
+    Mining,
 }
 #[derive(Resource, Default)]
 struct Runtime {
@@ -236,6 +241,14 @@ fn resume_callback(world: &mut World, resume: Resume) -> Result<(), String> {
         (Boundary::Interaction, Feedback::Interacted(_)) => {
             world.resource_mut::<Runtime>().phase = Phase::Finish
         }
+        (Boundary::Interaction, Feedback::Mine(hit)) => {
+            let id = world.resource::<Runtime>().id;
+            world.resource_mut::<mining::Target>().0 = Some((id, hit));
+            world.resource_mut::<Runtime>().phase = Phase::Mining;
+        }
+        (Boundary::Mining, Feedback::MiningPublished) => {
+            world.resource_mut::<Runtime>().phase = Phase::Finish
+        }
         _ => return Err("Action callback has the wrong result".into()),
     }
     Ok(())
@@ -293,6 +306,19 @@ fn run(world: &mut World) -> Result<Option<Call>, String> {
             Phase::Interact => {
                 return callback(world, Operation::Interact, Boundary::Interaction).map(Some);
             }
+            Phase::Mining => {
+                world.run_schedule(mining::MiningStep);
+                let effect = world
+                    .resource_mut::<mining::Events>()
+                    .0
+                    .take()
+                    .ok_or("Mining result is missing")??;
+                world.resource_mut::<Runtime>().phase = Phase::Finish;
+                if let Some(effect) = effect {
+                    return callback(world, Operation::MiningEffect(effect), Boundary::Mining)
+                        .map(Some);
+                }
+            }
             Phase::Finish => {
                 world
                     .run_system_cached(finish_player)
@@ -344,6 +370,7 @@ impl AuthorityWorld {
     pub fn player_action_step(
         &mut self,
         terrain: &mut Terrain,
+        catalog: &mut Catalog,
         resume: Option<Resume>,
     ) -> Result<Option<Call>, String> {
         let runtime = self.world.resource::<Runtime>();
@@ -363,6 +390,8 @@ impl AuthorityWorld {
                             Boundary::Priority | Boundary::Interaction,
                             Feedback::Interacted(_)
                         ) | (Boundary::Effects, Feedback::EffectsPublished)
+                            | (Boundary::Interaction, Feedback::Mine(_))
+                            | (Boundary::Mining, Feedback::MiningPublished)
                     ) {
                         return Err("Action callback has the wrong result".into());
                     }
@@ -386,7 +415,9 @@ impl AuthorityWorld {
         self.world.insert_resource(rules);
         self.world.resource_mut::<Input>().0 = resume;
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
+        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
         self.world.run_schedule(PlayerActionStep);
+        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         self.world
             .resource_mut::<Reply>()

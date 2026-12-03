@@ -1395,18 +1395,27 @@ impl Core {
     fn held(&self, a: &Actor) -> Option<u32> {
         a.view.inventory.item(a.view.selected as usize)
     }
-    fn interact_owned(&mut self, mut actor: Actor) -> Result<(Actor, bool), String> {
+    fn interact_owned(
+        &mut self,
+        mut actor: Actor,
+    ) -> Result<(Actor, crate::simulation::player_actions::Feedback), String> {
         let mut melee = None;
-        let used = self.interact(&mut actor, &mut melee);
+        let mut mining = None;
+        let used = self.interact(&mut actor, &mut melee, &mut mining);
         if let Some(request) = melee {
             actor = self.player_melee(actor, request)?;
         }
-        Ok((actor, used))
+        let feedback = mining.map_or(
+            crate::simulation::player_actions::Feedback::Interacted(used),
+            crate::simulation::player_actions::Feedback::Mine,
+        );
+        Ok((actor, feedback))
     }
     fn interact(
         &mut self,
         a: &mut Actor,
         melee: &mut Option<crate::simulation::melee::Request>,
+        mining: &mut Option<crate::terrain::RayHit>,
     ) -> bool {
         // The original player controller gates hit/dig/interact after a completed
         // dig or shot. A fresh network actor has no recorded action yet.
@@ -1551,70 +1560,8 @@ impl Core {
             return false;
         }
         if a.input.dig {
-            let value = self.world.value(block);
-            let Some(target) = self.catalog.blocks.get(&id) else {
-                return false;
-            };
-            let tool = (held.unwrap_or(0) & 1023) as u16;
-            let power = self
-                .catalog
-                .blocks
-                .get(&tool)
-                .and_then(|b| b.power.get(target.dig))
-                .copied()
-                .unwrap_or(0.);
-            let duration = crate::miner::dig_time(
-                target.resilience,
-                power,
-                a.level_factors(self.mode() as u8).strength,
-                !self.config.survival,
-                self.mode() == crate::world_rules::Mode::Adventure,
-            );
-            let sufficient = self.simulation.miner_profiles().sufficient(
-                tool,
-                a.view.level,
-                !self.config.survival,
-                self.mechanics(),
-            );
-            match a.miner.dig(
-                block.to_array(),
-                self.simulation.time().calendar.game_time,
-                self.tick,
-                duration,
-                sufficient,
-                !self.config.survival,
-            ) {
-                crate::miner::Action::None => return false,
-                crate::miner::Action::Tap => {
-                    self.impact_sound(a, value, block.as_vec3(), 1.);
-                    let normal = (hit.adjacent - hit.cell).as_vec3();
-                    let point = hit.point + normal * 0.1;
-                    self.emit_debris(value, point, 0.35, point, 16.);
-                    return false;
-                }
-                crate::miner::Action::Break => {}
-            }
-            a.weapon.last_action = self.simulation.time().calendar.game_time;
-            a.view.mining = None;
-            let tool_level = self
-                .catalog
-                .blocks
-                .get(&((held.unwrap_or(0) & 1023) as u16))
-                .map_or(0, |b| b.tool_level);
-            let next = if id == 133 {
-                crate::electricity::dig_wire(value, hit.box_index)
-            } else {
-                0
-            };
-            self.spread
-                .destroy_with_tool(&mut self.world, &self.catalog, block, next, tool_level);
-            for p in self.flush_spread_writes() {
-                self.update_shapes(p);
-            }
-            if self.config.survival {
-                crate::item_damage::active(&mut a.view.inventory, a.view.selected as usize, 1);
-            }
-            self.impact_sound(a, value, block.as_vec3(), 2.);
+            *mining = Some(hit);
+            return false;
         } else {
             if id == 209 {
                 let previous = self.world.value(block);

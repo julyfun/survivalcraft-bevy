@@ -17,6 +17,7 @@ pub mod inventories;
 pub mod items;
 pub mod life;
 pub mod melee;
+pub mod mining;
 pub mod models;
 pub mod motion;
 pub mod moving;
@@ -289,6 +290,7 @@ impl Plugin for AuthorityPlugin {
         contacts::configure(app);
         strikes::configure(app);
         melee::configure(app);
+        mining::configure(app);
         inventories::configure(app);
         terrain_changes::configure(app);
         support::configure(app);
@@ -901,9 +903,6 @@ impl AuthorityWorld {
         Ok(Self {
             world: std::mem::take(app.world_mut()),
         })
-    }
-    pub fn miner_profiles(&self) -> &crate::miner::Profiles {
-        self.world.resource::<crate::miner::Profiles>()
     }
     pub fn combat_profiles(&self) -> &crate::combat::Profiles {
         self.world.resource::<crate::combat::Profiles>()

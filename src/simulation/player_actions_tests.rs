@@ -20,6 +20,7 @@ fn randoms() -> weapons::Randoms {
 
 #[test]
 fn ordinary_interaction_retains_inventory_storage_and_consumes_only_the_source_input_edges() {
+    let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
     for survival in [true, false] {
         let (mut world, mut terrain, mut actor) = fixture(9);
         actor.input.dig = true;
@@ -39,7 +40,7 @@ fn ordinary_interaction_retains_inventory_storage_and_consumes_only_the_source_i
             .unwrap();
         let entity = world.world.resource::<Runtime>().entity.unwrap();
         let call = world
-            .player_action_step(&mut terrain, None)
+            .player_action_step(&mut terrain, &mut catalog, None)
             .unwrap()
             .unwrap();
         assert!(matches!(call.operation, Operation::Interact));
@@ -53,7 +54,7 @@ fn ordinary_interaction_retains_inventory_storage_and_consumes_only_the_source_i
             .respond(Ok((call.actor, Feedback::Interacted(false))), call.randoms);
         assert!(
             world
-                .player_action_step(&mut terrain, Some(resume))
+                .player_action_step(&mut terrain, &mut catalog, Some(resume))
                 .unwrap()
                 .is_none()
         );
@@ -69,6 +70,7 @@ fn ordinary_interaction_retains_inventory_storage_and_consumes_only_the_source_i
 
 #[test]
 fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on_the_same_entity() {
+    let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
     let (mut world, mut terrain, mut actor) = fixture(BOW);
     actor.input.use_item = true;
     actor.input.dig = true;
@@ -86,16 +88,11 @@ fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on
         .unwrap();
     let entity = world.world.resource::<Runtime>().entity.unwrap();
     let call = world
-        .player_action_step(&mut terrain, None)
+        .player_action_step(&mut terrain, &mut catalog, None)
         .unwrap()
         .unwrap();
     assert!(matches!(call.operation, Operation::Interact));
     assert!(!call.actor.input.dig);
-    let mut catalog = Catalog {
-        blocks: Default::default(),
-        recipes: vec![],
-        bodies: Default::default(),
-    };
     let output = world
         .inventory_changes(
             Rules::default(),
@@ -122,7 +119,7 @@ fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on
         .reply
         .respond(Ok((actor, Feedback::Interacted(true))), randoms);
     let mut next = world
-        .player_action_step(&mut terrain, Some(resume))
+        .player_action_step(&mut terrain, &mut catalog, Some(resume))
         .unwrap();
     while let Some(call) = next {
         assert!(
@@ -132,6 +129,7 @@ fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on
         next = world
             .player_action_step(
                 &mut terrain,
+                &mut catalog,
                 Some(
                     call.reply
                         .respond(Ok((call.actor, Feedback::EffectsPublished)), call.randoms),
@@ -149,6 +147,7 @@ fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on
 
 #[test]
 fn bow_release_runs_the_existing_weapon_system_without_replacing_the_action_entity() {
+    let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
     let (mut world, mut terrain, mut actor) = fixture(BOW);
     actor.weapon.binding = Some((0, BOW));
     actor.weapon.direction = Vec3::NEG_Z;
@@ -169,7 +168,7 @@ fn bow_release_runs_the_existing_weapon_system_without_replacing_the_action_enti
     let mut resume = None;
     let mut effects = 0;
     while let Some(call) = world
-        .player_action_step(&mut terrain, resume.take())
+        .player_action_step(&mut terrain, &mut catalog, resume.take())
         .unwrap()
     {
         let Operation::Effects(ref entries) = call.operation else {
@@ -191,12 +190,13 @@ fn bow_release_runs_the_existing_weapon_system_without_replacing_the_action_enti
 
 #[test]
 fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_loan() {
+    let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
     let (mut world, mut terrain, actor) = fixture(9);
     world
         .begin_player_action(Frame::default(), Rules::default(), actor, randoms())
         .unwrap();
     let call = world
-        .player_action_step(&mut terrain, None)
+        .player_action_step(&mut terrain, &mut catalog, None)
         .unwrap()
         .unwrap();
     let ticket = call.reply.0;
@@ -205,12 +205,14 @@ fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_loa
     for (ticket, actor, feedback) in [
         (ticket, wrong_actor, Feedback::Interacted(false)),
         (ticket, call.actor.clone(), Feedback::EffectsPublished),
+        (ticket, call.actor.clone(), Feedback::MiningPublished),
         (ticket + 1, call.actor.clone(), Feedback::Interacted(false)),
     ] {
         assert!(
             world
                 .player_action_step(
                     &mut terrain,
+                    &mut catalog,
                     Some(Resume {
                         ticket,
                         outcome: Ok((actor, feedback)),
@@ -226,7 +228,7 @@ fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_loa
         .respond(Ok((call.actor, Feedback::Interacted(false))), call.randoms);
     assert!(
         world
-            .player_action_step(&mut terrain, Some(resume))
+            .player_action_step(&mut terrain, &mut catalog, Some(resume))
             .unwrap()
             .is_none()
     );
@@ -235,6 +237,7 @@ fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_loa
 
 #[test]
 fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losing_shared_streams() {
+    let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
     let (mut world, mut terrain, mut actor) = fixture(BOW);
     actor.weapon.binding = Some((0, BOW));
     actor.weapon.direction = Vec3::NEG_Z;
@@ -255,7 +258,7 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
         .unwrap();
     let entity = world.world.resource::<Runtime>().entity.unwrap();
     let call = world
-        .player_action_step(&mut terrain, None)
+        .player_action_step(&mut terrain, &mut catalog, None)
         .unwrap()
         .unwrap();
     assert!(matches!(call.operation, Operation::Effects(_)));
@@ -289,7 +292,7 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
         .respond(Ok((call.actor, Feedback::EffectsPublished)), output.randoms);
     assert!(
         world
-            .player_action_step(&mut terrain, Some(resume))
+            .player_action_step(&mut terrain, &mut catalog, Some(resume))
             .unwrap()
             .is_none()
     );
@@ -302,4 +305,92 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
     );
     assert_eq!(world.projectile_count(), 1);
     assert!(output.error.is_none());
+}
+
+#[test]
+fn mining_runs_between_native_validation_and_publication_on_the_action_entity() {
+    let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
+    let (mut world, mut terrain, mut actor) = fixture(9);
+    actor.input.dig = true;
+    let inventory = actor.view.inventory.slots.as_ptr();
+    let cell = IVec3::new(0, 65, 0);
+    terrain.edit(cell, 2);
+    world
+        .begin_player_action(
+            Frame {
+                tick: 90,
+                game_time: 3.,
+                ..Default::default()
+            },
+            Rules {
+                survival: false,
+                ..Default::default()
+            },
+            actor,
+            randoms(),
+        )
+        .unwrap();
+    let entity = world.world.resource::<Runtime>().entity.unwrap();
+    let call = world
+        .player_action_step(&mut terrain, &mut catalog, None)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(call.operation, Operation::Interact));
+    let hit = crate::terrain::RayHit {
+        cell,
+        adjacent: cell + IVec3::Z,
+        face: 0,
+        box_index: 0,
+        point: cell.as_vec3() + Vec3::splat(0.5),
+        distance: 1.,
+    };
+    let resume = call
+        .reply
+        .respond(Ok((call.actor, Feedback::Mine(hit))), call.randoms);
+    let call = world
+        .player_action_step(&mut terrain, &mut catalog, Some(resume))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        call.operation,
+        Operation::MiningEffect(mining::Effect::Break {
+            value: 2,
+            replacement: 0,
+            ..
+        })
+    ));
+    assert_eq!(call.actor.weapon.last_action, 3.);
+    assert!(call.actor.miner.cell.is_none());
+    assert_eq!(call.actor.view.inventory.slots.as_ptr(), inventory);
+    assert_eq!(terrain.value(cell), 2); // Publication has not run yet.
+    assert!(world.world.get_entity(entity).is_ok());
+    assert!(world.world.get::<Equipment>(entity).is_none());
+    assert!(
+        world
+            .player_action_step(
+                &mut terrain,
+                &mut catalog,
+                Some(Resume {
+                    ticket: call.reply.0,
+                    outcome: Ok((call.actor.clone(), Feedback::Interacted(false))),
+                    randoms: randoms()
+                }),
+            )
+            .is_err()
+    );
+    let resume = call
+        .reply
+        .respond(Ok((call.actor, Feedback::MiningPublished)), call.randoms);
+    assert!(
+        world
+            .player_action_step(&mut terrain, &mut catalog, Some(resume))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(world.world.resource::<Identities>().players[&1], entity);
+    let output = world.finish_player_action().unwrap();
+    assert!(output.error.is_none());
+    let actor = output.actor.unwrap();
+    assert_eq!(actor.view.inventory.slots.as_ptr(), inventory);
+    assert!(!actor.input.dig);
 }
