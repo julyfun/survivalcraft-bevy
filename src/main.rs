@@ -181,6 +181,7 @@ mod inventory_modes;
 mod inventory_panel_parity;
 mod inventory_parity;
 mod inventory_presentation_parity;
+mod inventory_server;
 mod inventory_skin;
 mod inventory_ui;
 mod item_damage;

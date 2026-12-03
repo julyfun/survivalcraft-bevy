@@ -67,11 +67,14 @@ impl Catalog {
         let mining = crate::miner::Profiles::load()?;
         let classes: HashMap<_, _> = include_str!("block_ids.txt")
             .lines()
-            .map(|row| {
-                let (id, class) = row.split_once(' ').expect("block index table");
-                (class, id.parse::<u16>().expect("block index"))
+            .map(|row| -> Result<_, String> {
+                let (id, class) = row.split_once(' ').ok_or("Invalid block index row")?;
+                let id = id
+                    .parse::<u16>()
+                    .map_err(|e| format!("Invalid block index: {e}"))?;
+                Ok((class, id))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let data = fs::read_to_string(assets.join("imported/BlocksData.txt"))?;
         let mut lines = data.lines();
         let names: Vec<_> = lines.next().ok_or("Empty BlocksData")?.split(';').collect();
@@ -227,9 +230,15 @@ impl Catalog {
             if used.len() != xs.len() {
                 return false;
             }
-            let min = used.iter().map(|(x, _, _)| *x).min().unwrap();
-            let max = used.iter().map(|(x, _, _)| *x).max().unwrap();
-            let top = used.iter().map(|(_, y, _)| *y).min().unwrap();
+            let Some(((min, max), top)) = used
+                .iter()
+                .map(|(x, _, _)| *x)
+                .min()
+                .zip(used.iter().map(|(x, _, _)| *x).max())
+                .zip(used.iter().map(|(_, y, _)| *y).min())
+            else {
+                return false;
+            };
             [false, true].into_iter().any(|flip| {
                 used.iter().all(|(x, y, s)| {
                     let col = minx + if flip { max - x } else { x - min };

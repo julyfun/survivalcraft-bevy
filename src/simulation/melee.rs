@@ -40,6 +40,7 @@ pub struct Report {
 #[derive(Resource, Default)]
 struct Active {
     request: Option<Request>,
+    selected_body: bool,
     attempt: Option<Attempt>,
     strike: Option<strikes::Request>,
     damage: Option<strikes::Report>,
@@ -131,6 +132,15 @@ fn prepare(
         if pending.is_some() || life.health <= 0. || conditions.sleep_blocked() {
             return Ok(());
         }
+        active.selected_body = true;
+        actions.miner.cell = None;
+        let miner = actions.combat.get_or_insert_with(|| {
+            combat::Miner::new(context.rules.seed ^ request.player as u32 ^ 0x4d454c45)
+        });
+        miner.dig_blocked = true;
+        if crate::material_audio::distance(request.point, body.body.eye_with_yaw(values.yaw)) > 2. {
+            return Ok(());
+        }
         let data = context.combat.data();
         let profile = &data.profiles["Player"];
         let item = equipment
@@ -146,24 +156,18 @@ fn prepare(
         let strength = conditions
             .level_factors(values, equipment, metabolism, context.rules.mode)
             .strength;
-        let Some(swing) = actions
-            .combat
-            .get_or_insert_with(|| {
-                combat::Miner::new(context.rules.seed ^ request.player as u32 ^ 0x4d454c45)
-            })
-            .hit_with(
-                data,
-                &combat::Hit {
-                    time: context.frame.game_time,
-                    item,
-                    power: profile.power,
-                    strength,
-                    target_velocity: Vec3::from_array(target_body.body.velocity),
-                    player: true,
-                    sufficient,
-                },
-            )
-        else {
+        let Some(swing) = miner.hit_with(
+            data,
+            &combat::Hit {
+                time: context.frame.game_time,
+                item,
+                power: profile.power,
+                strength,
+                target_velocity: Vec3::from_array(target_body.body.velocity),
+                player: true,
+                sufficient,
+            },
+        ) else {
             return Ok(());
         };
         actions.miner.poke(false);
@@ -219,7 +223,7 @@ fn finish(
     let Some(request) = active.request else {
         return;
     };
-    if active.attempt.is_none() {
+    if !active.selected_body {
         return;
     }
     let result = (|| -> Result<(), String> {

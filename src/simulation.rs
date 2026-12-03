@@ -3,6 +3,7 @@
 pub mod contacts;
 pub mod disease;
 pub mod entities;
+pub mod inventories;
 pub mod items;
 pub mod life;
 pub mod melee;
@@ -31,6 +32,7 @@ pub struct AuthorityStep;
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
     Input,
+    Inventory,
     Sickness,
     Life,
     Metabolism,
@@ -146,6 +148,7 @@ impl Plugin for AuthorityPlugin {
                 AuthorityStep,
                 (
                     Phase::Input,
+                    Phase::Inventory,
                     Phase::Sickness,
                     Phase::Life,
                     Phase::Metabolism,
@@ -211,6 +214,7 @@ impl Plugin for AuthorityPlugin {
         contacts::configure(app);
         strikes::configure(app);
         melee::configure(app);
+        inventories::configure(app);
     }
 }
 

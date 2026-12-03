@@ -38,6 +38,7 @@ fn ecs_melee_source_rng_statistics_and_wear_match_the_original_swing_kernel() {
     creature.body.as_mut().unwrap().velocity = [0.; 3];
     spawn_creature(app.world_mut(), creature).unwrap();
     let mut expected = combat::Miner::new(42 ^ 1 ^ 0x4d454c45);
+    expected.dig_blocked = true;
     let metadata = combat::Profiles::load().unwrap();
     let swing = expected
         .hit_with(
@@ -326,6 +327,50 @@ fn ecs_melee_adapter_moves_player_containers_without_copying_and_preserves_stats
     );
     assert!(world.world.resource::<Identities>().players.is_empty());
     assert!(world.world.resource::<Identities>().creatures.is_empty());
+}
+
+#[test]
+fn ecs_melee_body_selection_stops_digging_even_beyond_strike_range() {
+    let (mut app, mut actor) = armed();
+    actor.miner.cell = Some([0, 64, 0]);
+    actor.view.mining = Some(([0, 64, 0], 0.5));
+    let source = spawn_player(app.world_mut(), actor, true).unwrap();
+    spawn_creature(
+        app.world_mut(),
+        model_creature(7, "Cow_Brown", [0.5, 65., -3.]),
+    )
+    .unwrap();
+    let mut far = request(1, BodyId::Creature(7));
+    far.point.z = -3.;
+    let report = run(&mut app, far);
+    assert!(report.attempt.is_none() && report.damage.is_none());
+    let actions = app.world().get::<Actions>(source).unwrap();
+    assert!(actions.miner.cell.is_none());
+    let combat = actions.combat.as_ref().unwrap();
+    assert!(combat.dig_blocked);
+    assert_eq!((combat.attempts, combat.last), (0, 0.));
+    assert_eq!(
+        combat.random.state(),
+        combat::Miner::new(42 ^ 1 ^ 0x4d454c45).random.state()
+    );
+    assert!(
+        app.world()
+            .get::<PlayerProjection>(source)
+            .unwrap()
+            .0
+            .mining
+            .is_none()
+    );
+    assert_eq!(
+        app.world()
+            .get::<Equipment>(source)
+            .unwrap()
+            .inventory
+            .slot(0)
+            .value,
+        29
+    );
+    assert!(app.world().resource::<strikes::State>().0.is_none());
 }
 
 #[test]

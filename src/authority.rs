@@ -1176,18 +1176,6 @@ impl Core {
                 crate::electric_parameter::Kind::Voltage,
             );
         }
-        if let Intent::ContainerMove {
-            bench,
-            from,
-            to,
-            source,
-            target,
-            single,
-            split,
-        } = intent
-        {
-            return self.container_move(id, bench, from, to, source, target, single, split);
-        }
         if let Intent::ClothingMove {
             from,
             to,
@@ -1199,85 +1187,10 @@ impl Core {
         {
             return self.clothing_move(id, from, to, source, target, single, split);
         }
+        if let Some(operation) = crate::inventory_server::operation(&intent) {
+            return self.inventory_command(id, operation);
+        }
         match intent {
-            Intent::CrossbowDraw {
-                slot,
-                expected,
-                action,
-            } => {
-                let slot = usize::from(slot);
-                let inv = &mut a.view.inventory;
-                if a.open_bench.is_some()
-                    || slot >= crate::inventory::SLOTS
-                    || expected.count == 0
-                    || inv.slot(slot) != expected
-                    || (!inv.creative && expected.count != 1)
-                {
-                    return Err("Crossbow inventory slot changed".into());
-                }
-                use crate::weapon_editor::CrossbowAction;
-                if !matches!(action, CrossbowAction::Begin) && a.crossbow_drag != Some(slot) {
-                    return Err("Crossbow pull has not begun".into());
-                }
-                let value = crate::weapon_editor::transition(expected.value, action)?;
-                a.crossbow_drag = match action {
-                    CrossbowAction::Release => None,
-                    _ => Some(slot),
-                };
-                inv.remove_slot(slot, 1);
-                if !inv.add_slot(slot, value, 1) {
-                    return Err("Cannot update crossbow".into());
-                }
-                self.save_requested = true;
-            }
-            Intent::ClothingMove { .. } => unreachable!(),
-            Intent::CreativePage { category, page } => {
-                if self.config.survival || a.open_bench.is_some() {
-                    return Err("Creative inventory is unavailable".into());
-                }
-                let category =
-                    (category as usize).min(crate::creative::catalog().categories.len() - 1);
-                let page = if category != a.view.inventory.category {
-                    0
-                } else {
-                    (page as usize).min(crate::creative::pages(category).saturating_sub(1))
-                };
-                a.view.inventory.category = category;
-                a.view.inventory.page = page;
-                self.save_requested = true;
-            }
-            Intent::CreativeMove {
-                from,
-                to,
-                source,
-                target,
-                single,
-                split,
-            } => {
-                let inv = &mut a.view.inventory;
-                if self.config.survival || !inv.creative || a.open_bench.is_some() {
-                    return Err("Creative inventory is unavailable".into());
-                }
-                let (from, to) = (from as usize, to as usize);
-                if from == to
-                    || from >= inv.slots_count()
-                    || to >= inv.slots_count()
-                    || source.count == 0
-                    || inv.slot(from) != source
-                    || inv.slot(to) != target
-                {
-                    return Err("Creative inventory slots changed".into());
-                }
-                let moved = if split {
-                    inv.move_items(from, to, if single { 1 } else { u32::MAX })
-                } else {
-                    inv.drag(from, to, single)
-                };
-                if !moved {
-                    return Err("Cannot move creative item".into());
-                }
-                self.save_requested = true;
-            }
             Intent::Input(mut input) => {
                 crate::simulation::validate_input(&input, self.config.survival)?;
                 if a.view.health <= 0. || a.sleep_blocked() {
@@ -1313,44 +1226,6 @@ impl Core {
                 a.input = input;
                 a.last_input = self.tick;
             }
-            Intent::Equip { slot, item } => {
-                if slot >= a.view.inventory.visible
-                    || !a.view.inventory.counts().contains_key(&item)
-                {
-                    return Err("Item is not owned".into());
-                }
-                if !a.view.inventory.equip(slot as usize, item) {
-                    return Err("Cannot equip item".into());
-                }
-            }
-            Intent::InventoryMove {
-                from,
-                to,
-                source,
-                target,
-                single,
-                split,
-            } => {
-                let from = from as usize;
-                let to = to as usize;
-                if from >= crate::inventory::SLOTS
-                    || to >= crate::inventory::SLOTS
-                    || from == to
-                    || a.view.inventory.slot(from) != source
-                    || a.view.inventory.slot(to) != target
-                {
-                    return Err("Inventory changed; refresh slots".into());
-                }
-                let moved = if split {
-                    a.view.inventory.move_items(from, to, 1)
-                } else {
-                    a.view.inventory.drag(from, to, single)
-                };
-                if !moved {
-                    return Err("Cannot move inventory items".into());
-                }
-                self.save_requested = true;
-            }
             Intent::Drop { slot, expected } => {
                 let slot = slot as usize;
                 if slot >= crate::inventory::HOT_SLOTS
@@ -1383,11 +1258,13 @@ impl Core {
             }
             Intent::ContainerMove { .. } => unreachable!(),
             Intent::EditVoltage { .. } | Intent::EditDelay { .. } => unreachable!(),
-            Intent::CloseCrafting => {
-                a.crossbow_drag = None;
-                a.open_bench = None;
-                a.inspecting_stats = false;
-            }
+            Intent::Equip { .. }
+            | Intent::InventoryMove { .. }
+            | Intent::CrossbowDraw { .. }
+            | Intent::CreativePage { .. }
+            | Intent::CreativeMove { .. }
+            | Intent::ClothingMove { .. }
+            | Intent::CloseCrafting => unreachable!("inventory handled by ECS transaction"),
             Intent::Save => self.save_requested = true,
             Intent::Debug(_) => unreachable!("debug handled before inventory dispatch"),
             Intent::CycleTime => unreachable!("time change handled before inventory dispatch"),
@@ -1521,64 +1398,6 @@ impl Core {
             return Err("Container closed, removed or out of reach".into());
         }
         Ok(self.interacting_level(bench.cell))
-    }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors the observed-slot intent envelope"
-    )]
-    fn container_move(
-        &mut self,
-        id: PlayerId,
-        bench: Option<BenchTarget>,
-        from: u8,
-        to: u8,
-        source: crate::inventory::Slot,
-        target: crate::inventory::Slot,
-        single: bool,
-        split: bool,
-    ) -> Result<(), String> {
-        let level = if let Some(ref bench) = bench {
-            self.validate_bench(id, bench)?
-        } else {
-            self.players.get(&id).ok_or("Unknown player")?.view.level
-        };
-        let a = self.players.get_mut(&id).ok_or("Unknown player")?;
-        let table: &mut dyn crate::crafting_table::Container = if let Some(ref bench) = bench {
-            if let Some(chest) = self.chests.get_mut(&bench.cell) {
-                chest
-            } else if let Some(furnace) = self.furnaces.get_mut(&bench.cell) {
-                furnace
-            } else {
-                self.tables
-                    .get_mut(&bench.cell)
-                    .ok_or("Crafting table is missing")?
-            }
-        } else {
-            &mut a.view.personal_crafting
-        };
-        let mut stores = crate::crafting_table::Stores {
-            bag: &mut a.view.inventory,
-            table,
-            catalog: &self.catalog,
-            level,
-        };
-        if from == to
-            || !stores.valid(from as usize)
-            || !stores.valid(to as usize)
-            || stores.slot(from as usize) != source
-            || stores.slot(to as usize) != target
-        {
-            return Err("Container slots changed; refresh the container".into());
-        }
-        if !stores.transfer(from as usize, to as usize, single, split) {
-            return Err("Cannot move container items".into());
-        }
-        if bench.is_none() {
-            a.open_bench = None;
-            a.crossbow_drag = None;
-        }
-        self.save_requested = true;
-        Ok(())
     }
     fn interacting_level(&self, cell: [i32; 3]) -> f32 {
         let point = IVec3::from_array(cell).as_vec3();
@@ -2055,23 +1874,15 @@ impl Core {
             if actor_hit
                 && let Some((target, distance)) = self.nearest_body_hit(a.view.id, eye, dir, reach)
             {
-                a.combat
-                    .get_or_insert_with(|| {
-                        crate::combat::Miner::new(self.config.seed ^ a.view.id as u32 ^ 0x4d454c45)
-                    })
-                    .dig_blocked = true;
-                a.miner.cell = None;
                 let normalized = crate::navigation::normalize(dir);
                 let segment = crate::navigation::normalize((eye + normalized * 15.) - eye);
                 let point = eye + distance * segment;
-                if crate::material_audio::distance(point, eye) <= 2. {
-                    *melee = Some(crate::simulation::melee::Request {
-                        player: a.view.id,
-                        target,
-                        point,
-                        direction: dir,
-                    });
-                }
+                *melee = Some(crate::simulation::melee::Request {
+                    player: a.view.id,
+                    target,
+                    point,
+                    direction: dir,
+                });
                 return false;
             }
             if a.combat.as_ref().is_some_and(|c| c.dig_blocked) {
