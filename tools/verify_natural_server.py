@@ -51,7 +51,9 @@ try:
    seq=p.input(active=i==0);wait(peers,lambda:seq in p.results);assert p.results[seq],p.result_reasons[seq]
   time.sleep(.025)
  wait(peers,lambda:all(p.view['creatures']for p in peers))
- before=save_world();assert before['version']==11 and before['natural']['chunks']
+ # Natural population was introduced in v11; flight, escape and moving-body
+ # state legitimately select newer envelopes without changing its payload.
+ before=save_world();assert before['version']>=11 and before['natural']['chunks']
  ids=[c['view']['id']for c in before['creatures']];assert len(ids)==len(set(ids))and ids
  observed=set(c['id']for c in peers[0].view['creatures']);assert observed<=set(ids)
  assert observed==set(c['id']for c in peers[1].view['creatures'])
@@ -60,7 +62,7 @@ try:
  assert [c['view']['id']for c in after['creatures']]==ids
  assert all(set(c['id']for c in p.view['creatures'])==observed for p in peers)
  stop()
- report=dict(mode=a.mode,terrain=a.terrain,protocol=VERSION,save_version=11,binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),declared_offline_scene_sha256=declared,bootstrap_processes=1,gameplay_server_processes=2,independent_tcp_clients=2,fresh_world_has_no_synthetic_residents=True,naturally_created=len(ids),replica_ids_identical=True,actual_restart_population_random_chunks_and_allocator_exact=True,paused_clock_exact=True,post_runtime_state_injection=False,maximum_observed_save_ack_seconds=max(ack))
+ report=dict(mode=a.mode,terrain=a.terrain,protocol=VERSION,save_version=before['version'],reloaded_save_version=after['version'],binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),declared_offline_scene_sha256=declared,bootstrap_processes=1,gameplay_server_processes=2,independent_tcp_clients=2,fresh_world_has_no_synthetic_residents=True,naturally_created=len(ids),replica_ids_identical=True,actual_restart_population_random_chunks_and_allocator_exact=True,paused_clock_exact=True,post_runtime_state_injection=False,maximum_observed_save_ack_seconds=max(ack))
  (ROOT/'validation'/('natural-server-'+a.mode+(''if a.terrain=='Flat'else'-Continent')+'.json')).write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
  for p in peers:

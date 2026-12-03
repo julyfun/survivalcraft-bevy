@@ -1,9 +1,10 @@
 //! Server-owned entity allocation and real egg impact integration.
 use crate::{
-    authority::{Core, Creature},
-    locomotion::{Body, BodyId},
+    authority::Core,
+    locomotion::BodyId,
     noise::Random,
-    protocol::{CreatureView, ServerMessage},
+    protocol::ServerMessage,
+    simulation::entities::{CreatureBirth, CreatureBundle},
 };
 use bevy::math::Vec3;
 impl Core {
@@ -31,38 +32,18 @@ impl Core {
             return Err("Creature identity space exhausted".into());
         }
         self.next_creature = Some(id + 1);
-        let seed = self.config.seed ^ id as u32;
-        let navigation =
-            crate::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw);
-        let mut model = crate::quadruped::State::new(seed ^ 0x51475044, self.elapsed);
-        model.spawn_duration = duration;
-        self.creatures.push(Creature {
-            constant_spawn: crate::natural_spawn::data()
-                .defaults
-                .get(template)
-                .is_some_and(|p| p.constant),
-            udder: None,
-            navigation: Some(navigation),
-            model_state: Some(model.clone()),
-            loot: None,
-            life: None,
-            body: Some(Body {
-                profile,
-                position: position.to_array(),
-                ..Default::default()
-            }),
-            home: [position.x, position.z],
-            view: CreatureView {
-                id,
-                model: template.into(),
-                position: position.to_array(),
-                yaw,
-                phase: 0.,
-                speed: 0.,
-                health: 1.,
-                pose: Some(model.view),
-            },
-        });
+        let (creature, _) = CreatureBundle::born(CreatureBirth {
+            id,
+            template,
+            position,
+            yaw,
+            duration,
+            seed: self.config.seed,
+            age: self.elapsed,
+            profile,
+        })
+        .into_legacy()?;
+        self.creatures.push(creature);
         self.body_space.update(BodyId::Creature(id), position);
         self.save_requested = true;
         Ok(id)

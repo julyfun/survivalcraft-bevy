@@ -1509,7 +1509,10 @@ impl Core {
                 .get_or_insert_with(|| Body::from_eye(Vec3::from_array(a.view.position)));
         }
         self.dispatch_animal_food_events();
-        self.update_natural_population();
+        if let Err(error) = self.update_natural_population() {
+            self.simulation_error = Some(error);
+            return;
+        }
         self.prepare_creature_bodies();
         self.update_creature_brains();
         // Locomotion (1) and Body (2) run on the same ECS entities.

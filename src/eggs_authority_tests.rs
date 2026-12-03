@@ -140,7 +140,7 @@ fn natural_legacy_population_reserves_identity_before_any_successful_spawn_or_re
     c.config.natural_spawning = true;
     c.calendar.game_time = 1.;
     c.elapsed = 1.;
-    c.update_natural_population();
+    c.update_natural_population().unwrap();
     assert_eq!(c.next_creature, Some(901));
     // No cameras or ready terrain: no successful population creation can initialize it for us.
     assert_eq!(c.creatures.len(), 1);

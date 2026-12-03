@@ -484,6 +484,83 @@ pub struct CreatureBundle {
     pub control: super::MotorControl,
     pub result: super::IntegrationResult,
 }
+pub struct CreatureBirth<'a> {
+    pub id: u64,
+    pub template: &'a str,
+    pub position: Vec3,
+    pub yaw: f32,
+    pub duration: f32,
+    pub seed: u32,
+    pub age: f64,
+    pub profile: crate::body_profile::BodyProfile,
+}
+impl CreatureBundle {
+    pub fn born(birth: CreatureBirth<'_>) -> Self {
+        let CreatureBirth {
+            id,
+            template,
+            position,
+            yaw,
+            duration,
+            seed,
+            age,
+            profile,
+        } = birth;
+        let seed = seed ^ id as u32;
+        let navigation =
+            crate::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw);
+        let mut model = crate::quadruped::State::new(seed ^ 0x51475044, age);
+        model.spawn_duration = duration;
+        Self {
+            identity: Identity {
+                id: BodyId::Creature(id),
+                name: template.into(),
+                token: String::new(),
+            },
+            creature: CreatureIdentity {
+                model: template.into(),
+                home: [position.x, position.z],
+                constant_spawn: crate::natural_spawn::data()
+                    .defaults
+                    .get(template)
+                    .is_some_and(|p| p.constant),
+            },
+            behavior: CreatureBehavior {
+                udder: None,
+                navigation: Some(navigation),
+                loot: None,
+            },
+            projection: CreatureProjection(CreatureView {
+                id,
+                model: template.into(),
+                position: position.to_array(),
+                yaw,
+                phase: 0.,
+                speed: 0.,
+                health: 1.,
+                pose: Some(model.view.clone()),
+            }),
+            model: CreatureModel(Some(model)),
+            facing: CreatureFacing(yaw),
+            order: CreatureOrder(id),
+            body: PhysicalBody {
+                body: Body {
+                    profile,
+                    position: position.to_array(),
+                    ..Default::default()
+                },
+                grounded: false,
+            },
+            life: Life {
+                health: 1.,
+                air: 1.,
+                state: None,
+            },
+            control: super::MotorControl::default(),
+            result: super::IntegrationResult::default(),
+        }
+    }
+}
 impl From<Creature> for CreatureBundle {
     fn from(c: Creature) -> Self {
         let body = c.body.unwrap_or_else(|| Body {

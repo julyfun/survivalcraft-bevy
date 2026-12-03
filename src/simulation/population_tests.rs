@@ -1,0 +1,644 @@
+use super::*;
+fn fixture() -> App {
+    let (mut app, _) = crate::simulation::tests::fixture();
+    app.world_mut()
+        .insert_resource(Catalog::load(std::path::Path::new("assets")).unwrap());
+    let keys: Vec<_> = app
+        .world()
+        .resource::<Terrain>()
+        .chunks
+        .keys()
+        .copied()
+        .collect();
+    let mut light = crate::lighting::State::default();
+    light.last_sky = Some(15);
+    for key in keys {
+        light.ensure(key.to_array());
+        let chunk = light.chunks.get_mut(&key.to_array()).unwrap();
+        chunk.phase = crate::lighting::Phase::Ready;
+        chunk.light.fill(15);
+        chunk.shafts.fill(64);
+        app.world_mut()
+            .resource_mut::<Terrain>()
+            .chunks
+            .get_mut(&key)
+            .unwrap()
+            .climate
+            .fill((10, 10));
+    }
+    app.world_mut()
+        .resource_mut::<Terrain>()
+        .light_dirty
+        .clear();
+    app.world_mut().insert_resource(LogicalLight(light));
+    app.world_mut().insert_resource(Policy {
+        enabled: true,
+        living: false,
+        ..Default::default()
+    });
+    app.world_mut().insert_resource(Frame {
+        game_time: 1.,
+        age: 100.,
+        ..Default::default()
+    });
+    app.world_mut().resource_mut::<Rules>().seed = 42;
+    let mut state = original::State::new(42);
+    state.next = [f64::INFINITY; 4];
+    app.world_mut().resource_mut::<Population>().0 = Some(state);
+    app
+}
+fn player(app: &mut App, id: u64, position: [f32; 3], online: bool) -> Entity {
+    let (_, mut actor) = crate::simulation::tests::fixture();
+    actor.view.id = id;
+    actor.view.position =
+        (Vec3::from_array(position) + Vec3::Y * crate::locomotion::EYE).to_array();
+    actor.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
+        actor.view.position,
+    )));
+    spawn_player(app.world_mut(), actor, online).unwrap()
+}
+fn creature(app: &mut App, id: u64, name: &str, position: [f32; 3], constant: bool) -> Entity {
+    let profile = app.world().resource::<Catalog>().bodies[name];
+    let mut bundle = CreatureBundle::born(CreatureBirth {
+        id,
+        template: name,
+        position: Vec3::from_array(position),
+        yaw: 0.,
+        duration: 2.,
+        seed: 42,
+        age: 0.,
+        profile,
+    });
+    bundle.creature.constant_spawn = constant;
+    let (legacy, _) = bundle.into_legacy().unwrap();
+    spawn_creature(app.world_mut(), legacy).unwrap()
+}
+fn stored(app: &mut App, descriptors: Vec<original::Descriptor>) {
+    let mut state = app.world_mut().resource_mut::<Population>();
+    let state = state.0.as_mut().unwrap();
+    state.next[2] = 1.;
+    state.chunks.insert(
+        [0, 0],
+        original::Chunk {
+            spawned: false,
+            visited: Some(100.),
+            stored: descriptors,
+        },
+    );
+}
+fn descriptor(name: &str, constant: bool) -> original::Descriptor {
+    original::Descriptor {
+        template: name.into(),
+        position: [4.5, 65., 4.5],
+        constant,
+    }
+}
+fn run(app: &mut App) {
+    app.world_mut().run_schedule(PopulationStep);
+    assert!(app.world().resource::<Events>().error.is_none());
+}
+
+#[test]
+fn ecs_population_recreates_real_entities_and_reserves_legacy_ids_before_the_same_frame_fade() {
+    let mut app = fixture();
+    player(&mut app, 1, [0.5, 65., 0.5], true);
+    let old = creature(&mut app, 900, "Cow_Brown", [70.5, 65., 0.5], false);
+    app.world_mut()
+        .get_mut::<CreatureProjection>(old)
+        .unwrap()
+        .0
+        .position = [0.5, 65., 0.5];
+    stored(
+        &mut app,
+        vec![
+            descriptor("Cow_Brown", true),
+            descriptor("Cow_Brown", false),
+        ],
+    );
+    app.world_mut()
+        .resource_mut::<Population>()
+        .0
+        .as_mut()
+        .unwrap()
+        .next[3] = 1.;
+    let mut random = app
+        .world()
+        .resource::<Population>()
+        .0
+        .as_ref()
+        .unwrap()
+        .respawn_random
+        .clone();
+    let yaws = [
+        random.unit() * std::f32::consts::TAU,
+        random.unit() * std::f32::consts::TAU,
+    ];
+    run(&mut app);
+    assert_eq!(app.world().resource::<Events>().born, [901, 902]);
+    assert_eq!(app.world().resource::<Events>().fading, [900]);
+    assert!(app.world().resource::<Events>().save);
+    assert_eq!(
+        app.world()
+            .get::<Life>(old)
+            .unwrap()
+            .state
+            .as_ref()
+            .unwrap()
+            .despawn_time,
+        Some(100.)
+    );
+    assert_eq!(app.world().resource::<Allocation>().next, Some(903));
+    assert_eq!(
+        app.world()
+            .resource::<Population>()
+            .0
+            .as_ref()
+            .unwrap()
+            .respawn_random
+            .state(),
+        random.state()
+    );
+    assert!(
+        app.world()
+            .resource::<Population>()
+            .0
+            .as_ref()
+            .unwrap()
+            .chunks[&[0, 0]]
+            .stored
+            .is_empty()
+    );
+    for ((id, yaw), constant) in [901, 902].into_iter().zip(yaws).zip([true, false]) {
+        let entity = app.world().resource::<Identities>().creatures[&id];
+        assert_eq!(
+            app.world()
+                .get::<PhysicalBody>(entity)
+                .unwrap()
+                .body
+                .position,
+            [4.5, 65., 4.5]
+        );
+        assert_eq!(
+            app.world()
+                .get::<CreatureFacing>(entity)
+                .unwrap()
+                .0
+                .to_bits(),
+            yaw.to_bits()
+        );
+        assert_eq!(
+            app.world()
+                .get::<CreatureIdentity>(entity)
+                .unwrap()
+                .constant_spawn,
+            constant
+        );
+        assert!(
+            app.world()
+                .get::<CreatureBehavior>(entity)
+                .unwrap()
+                .navigation
+                .is_some()
+        );
+        let model = app
+            .world()
+            .get::<CreatureModel>(entity)
+            .unwrap()
+            .0
+            .as_ref()
+            .unwrap();
+        assert_eq!((model.spawn_time, model.spawn_duration), (100., 2.));
+        assert!(app.world().get::<BodyPending>(entity).is_none());
+        assert!(
+            app.world()
+                .resource::<SpatialIndex>()
+                .0
+                .nearby(Vec3::new(4.5, 65., 4.5))
+                .contains(&BodyId::Creature(id))
+        );
+    }
+}
+
+#[test]
+fn ecs_population_fade_uses_exact_horizontal_distance_canonical_bodies_and_only_online_cameras() {
+    let mut app = fixture();
+    player(&mut app, 1, [0.5, 65., 0.5], true);
+    player(&mut app, 2, [60.500004, 65., 0.5], false);
+    let near = creature(&mut app, 1, "Cow_Brown", [60.5, 165., 0.5], false);
+    let far = creature(&mut app, 2, "Cow_Brown", [60.500004, 65., 0.5], false);
+    let fading = creature(&mut app, 3, "Cow_Brown", [80., 65., 0.5], false);
+    app.world_mut().get_mut::<Life>(fading).unwrap().state = Some(crate::health::State {
+        despawn_time: Some(42.),
+        ..Default::default()
+    });
+    let cold = creature(&mut app, 4, "Cow_Brown", [80., 65., 0.5], false);
+    app.world_mut().entity_mut(cold).insert(BodyPending);
+    let boat = creature(&mut app, 5, "Boat", [80., 65., 0.5], false);
+    app.world_mut()
+        .resource_mut::<Population>()
+        .0
+        .as_mut()
+        .unwrap()
+        .next[3] = 1.;
+    run(&mut app);
+    assert_eq!(app.world().resource::<Events>().fading, [2]);
+    assert!(app.world().get::<Life>(near).unwrap().state.is_none());
+    assert_eq!(
+        app.world()
+            .get::<Life>(far)
+            .unwrap()
+            .state
+            .as_ref()
+            .unwrap()
+            .despawn_time,
+        Some(100.)
+    );
+    assert_eq!(
+        app.world()
+            .get::<Life>(fading)
+            .unwrap()
+            .state
+            .as_ref()
+            .unwrap()
+            .despawn_time,
+        Some(42.)
+    );
+    assert!(app.world().get::<Life>(cold).unwrap().state.is_none());
+    assert!(app.world().get::<Life>(boat).unwrap().state.is_none());
+    assert!(
+        app.world_mut()
+            .query::<&DespawnAt>()
+            .iter(app.world())
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn ecs_population_waits_for_the_current_sky_and_neighbor_terrain_lighting_epoch() {
+    for variant in 0..3 {
+        let mut app = fixture();
+        player(&mut app, 1, [0.5, 65., 0.5], true);
+        stored(&mut app, vec![descriptor("Cow_Brown", false)]);
+        match variant {
+            0 => app.world_mut().resource_mut::<LogicalLight>().0.last_sky = Some(14),
+            1 => {
+                app.world_mut()
+                    .resource_mut::<LogicalLight>()
+                    .0
+                    .chunks
+                    .get_mut(&[0, 0])
+                    .unwrap()
+                    .phase = crate::lighting::Phase::Propagate
+            }
+            _ => {
+                app.world_mut()
+                    .resource_mut::<Terrain>()
+                    .light_dirty
+                    .insert(IVec2::new(1, 1));
+            }
+        }
+        let random = app
+            .world()
+            .resource::<Population>()
+            .0
+            .as_ref()
+            .unwrap()
+            .respawn_random
+            .state();
+        run(&mut app);
+        assert!(app.world().resource::<Events>().born.is_empty());
+        let state = app.world().resource::<Population>().0.as_ref().unwrap();
+        assert_eq!(state.chunks[&[0, 0]].stored.len(), 1);
+        assert!(!state.chunks[&[0, 0]].spawned);
+        assert_eq!(state.respawn_random.state(), random);
+    }
+}
+
+#[test]
+fn ecs_population_duplicate_cameras_keep_source_chunk_events_without_duplicate_recreation() {
+    let mut app = fixture();
+    player(&mut app, 8, [0.5, 65., 0.5], true);
+    player(&mut app, 2, [0.5, 65., 0.5], true);
+    stored(&mut app, vec![descriptor("Cow_Brown", false)]);
+    run(&mut app);
+    assert_eq!(app.world().resource::<Events>().born.len(), 1);
+    let state = app.world().resource::<Population>().0.as_ref().unwrap();
+    assert_eq!(state.spawn_chunks.len(), 18);
+    assert_eq!(state.new_chunks.len(), 9);
+    for key in &state.new_chunks {
+        assert_eq!(state.spawn_chunks.iter().filter(|k| *k == key).count(), 2);
+    }
+}
+
+#[test]
+fn ecs_population_exhausted_allocator_consumes_yaw_only_for_valid_templates_and_drops_failed_restores()
+ {
+    let mut app = fixture();
+    player(&mut app, 1, [0.5, 65., 0.5], true);
+    stored(
+        &mut app,
+        vec![
+            descriptor("Unknown mod animal", false),
+            descriptor("Cow_Brown", false),
+            descriptor("Cow_Brown", true),
+        ],
+    );
+    app.world_mut().resource_mut::<Allocation>().next = Some(u64::MAX / 2);
+    let mut random = app
+        .world()
+        .resource::<Population>()
+        .0
+        .as_ref()
+        .unwrap()
+        .respawn_random
+        .clone();
+    random.unit();
+    random.unit();
+    run(&mut app);
+    let state = app.world().resource::<Population>().0.as_ref().unwrap();
+    assert_eq!(state.respawn_random.state(), random.state());
+    assert!(state.chunks[&[0, 0]].stored.is_empty());
+    assert!(app.world().resource::<Events>().born.is_empty());
+    assert_eq!(
+        app.world().resource::<Allocation>().next,
+        Some(u64::MAX / 2)
+    );
+}
+
+#[test]
+fn ecs_population_caps_include_online_player_bodies_and_ignore_poisoned_creature_views() {
+    let mut app = fixture();
+    player(&mut app, 1, [0.5, 65., 0.5], true);
+    player(&mut app, 2, [0.5, 65., 0.5], true);
+    let resident = creature(&mut app, 1, "Cow_Brown", [0.5, 65., 0.5], false);
+    app.world_mut()
+        .get_mut::<CreatureProjection>(resident)
+        .unwrap()
+        .0
+        .position = [400., 65., 400.];
+    app.world_mut().resource_mut::<Policy>().living = true;
+    app.world_mut().resource_mut::<Frame>().game_time = 3.;
+    app.world_mut()
+        .resource_mut::<Population>()
+        .0
+        .as_mut()
+        .unwrap()
+        .new_chunks = vec![[0, 0]];
+    let random = app
+        .world()
+        .resource::<Population>()
+        .0
+        .as_ref()
+        .unwrap()
+        .random
+        .state();
+    run(&mut app);
+    assert!(app.world().resource::<Events>().born.is_empty());
+    assert_eq!(
+        app.world()
+            .resource::<Population>()
+            .0
+            .as_ref()
+            .unwrap()
+            .random
+            .state(),
+        random
+    );
+    assert!(
+        app.world()
+            .resource::<Population>()
+            .0
+            .as_ref()
+            .unwrap()
+            .new_chunks
+            .is_empty()
+    );
+}
+
+#[test]
+fn ecs_population_disabled_initial_delay_and_invalid_clock_leave_entities_rng_and_allocator_untouched()
+ {
+    for variant in 0..3 {
+        let mut app = fixture();
+        creature(&mut app, 700, "Cow_Brown", [70., 65., 0.], false);
+        match variant {
+            0 => app.world_mut().resource_mut::<Policy>().enabled = false,
+            1 => {
+                app.world_mut().resource_mut::<Population>().0 = None;
+                app.world_mut().resource_mut::<Frame>().game_time = 0.999;
+            }
+            _ => app.world_mut().resource_mut::<Frame>().dt = f32::NAN,
+        }
+        app.world_mut().run_schedule(PopulationStep);
+        assert_eq!(
+            app.world().resource::<Events>().error.is_some(),
+            variant == 2
+        );
+        assert_eq!(app.world().resource::<Allocation>().next, None);
+        assert_eq!(app.world().resource::<Identities>().creatures.len(), 1);
+        assert!(app.world().resource::<Events>().born.is_empty());
+        assert!(app.world().resource::<Events>().fading.is_empty());
+    }
+}
+
+#[test]
+fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and_resource_storage()
+{
+    let mut app = fixture();
+    player(&mut app, 1, [0.5, 65., 0.5], true);
+    let cold = creature(&mut app, 8, "Cow_Brown", [100., 65., 0.5], false);
+    app.world_mut().entity_mut(cold).insert(BodyPending);
+    creature(&mut app, 2, "Cow_Brown", [1.5, 65., 1.5], false);
+    let (mut cold, _) = take_creature(app.world_mut(), 8).unwrap();
+    cold.body = None;
+    let (second, _) = take_creature(app.world_mut(), 2).unwrap();
+    let (actor, _) = take_player(app.world_mut(), 1).unwrap();
+    let inventory = actor.view.inventory.slots.as_ptr();
+    stored(&mut app, vec![descriptor("Cow_Brown", true)]);
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let mut light = app.world_mut().remove_resource::<LogicalLight>().unwrap().0;
+    let chunk = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
+    let light_chunk = light.chunks[&[0, 0]].light.as_ptr();
+    let state = app.world_mut().resource_mut::<Population>().0.take();
+    let mut spatial = crate::body_space::BodySpace::default();
+    let mut authority = AuthorityWorld::new().unwrap();
+    let output = authority
+        .population(
+            Context {
+                terrain: &mut terrain,
+                catalog: &mut catalog,
+                lighting: &mut light,
+                spatial: &mut spatial,
+                frame: Frame {
+                    game_time: 1.,
+                    age: 100.,
+                    ..Default::default()
+                },
+                rules: Rules {
+                    seed: 42,
+                    ..Default::default()
+                },
+                policy: Policy {
+                    enabled: true,
+                    living: false,
+                    ..Default::default()
+                },
+            },
+            Batch {
+                state,
+                next: None,
+                players: BTreeMap::from([(1, actor)]),
+                creatures: vec![cold, second],
+            },
+        )
+        .unwrap();
+    assert!(output.events.error.is_none());
+    assert_eq!(
+        output
+            .creatures
+            .iter()
+            .map(|c| c.view.id)
+            .collect::<Vec<_>>(),
+        [8, 2, 9]
+    );
+    assert!(output.creatures[0].body.is_none());
+    assert!(output.creatures[2].constant_spawn);
+    assert_eq!(output.players[&1].view.inventory.slots.as_ptr(), inventory);
+    assert_eq!(
+        std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
+        chunk
+    );
+    assert_eq!(light.chunks[&[0, 0]].light.as_ptr(), light_chunk);
+    assert_eq!(output.next, Some(10));
+    assert!(
+        authority
+            .world
+            .resource::<Identities>()
+            .creatures
+            .is_empty()
+    );
+    assert!(authority.world.resource::<Identities>().players.is_empty());
+    assert!(authority.world.resource::<Population>().0.is_none());
+}
+
+#[test]
+fn ecs_population_replays_original_shared_queue_shuffles_density_and_same_frame_births() {
+    let source: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(
+        &include_bytes!("../../tests/fixtures/population-update24/reference.json.gz")[..],
+    ))
+    .unwrap();
+    let mut cases = 0;
+    let mut births = 0;
+    for row in source["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["input"]["queues"] == true)
+    {
+        let mut app = fixture();
+        let habitat: rules::Habitat = serde_json::from_value(row["habitat"].clone()).unwrap();
+        assert_eq!(
+            (habitat.y, habitat.top, habitat.under, habitat.light),
+            (65, 64, 8, 15)
+        );
+        assert!(row["cameras"].as_array().unwrap().is_empty());
+        // The source scene has a constant inland shore distance. This flat
+        // terrain stays above every shore threshold for all sampled species.
+        for x in -64..64 {
+            let actual = rules::Habitat {
+                shore: app.world().resource::<Terrain>().shore_distance(x, x),
+                ..habitat
+            };
+            for kind in 0..58 {
+                assert_eq!(rules::weight(kind, actual), rules::weight(kind, habitat));
+            }
+        }
+        let mut lighting = crate::lighting::State::default();
+        lighting.last_sky = Some(15);
+        for x in -3..=3 {
+            for z in -3..=3 {
+                let key = IVec2::new(x, z);
+                let mut chunk = crate::terrain::Chunk::empty();
+                chunk
+                    .climate
+                    .fill((habitat.temperature as u8, habitat.humidity as u8));
+                for cx in 0..16 {
+                    for cz in 0..16 {
+                        for y in 0..65 {
+                            chunk.set(cx, y, cz, 8);
+                        }
+                    }
+                }
+                app.world_mut()
+                    .resource_mut::<Terrain>()
+                    .chunks
+                    .insert(key, chunk);
+                lighting.ensure(key.to_array());
+                let light = lighting.chunks.get_mut(&key.to_array()).unwrap();
+                light.phase = crate::lighting::Phase::Ready;
+                light.light.fill(15);
+                light.shafts.fill(64);
+            }
+        }
+        app.world_mut().insert_resource(LogicalLight(lighting));
+        let input = &row["input"];
+        app.world_mut().insert_resource(Frame {
+            game_time: input["time"].as_f64().unwrap(),
+            dt: input["dt"].as_f64().unwrap() as f32,
+            age: 100.,
+            tick: 1,
+        });
+        app.world_mut().insert_resource(Policy {
+            enabled: true,
+            season: input["season"].as_u64().unwrap() as u8,
+            living: input["living"].as_bool().unwrap(),
+            ..Default::default()
+        });
+        let state = app.world_mut().resource_mut::<Population>();
+        let state = state.into_inner().0.as_mut().unwrap();
+        state.random = Random::new(input["seed"].as_u64().unwrap() as u32);
+        state.new_chunks = vec![[0, 0], [1, 0]];
+        state.spawn_chunks = vec![[0, 0], [1, 0], [0, 0]];
+        run(&mut app);
+        let state = app.world().resource::<Population>().0.as_ref().unwrap();
+        assert_eq!(
+            state.random.state(),
+            row["after"].as_u64().unwrap(),
+            "input {input}"
+        );
+        assert_eq!(
+            state.new_chunks,
+            serde_json::from_value::<Vec<[i32; 2]>>(row["new"].clone()).unwrap()
+        );
+        assert_eq!(
+            state.spawn_chunks,
+            serde_json::from_value::<Vec<[i32; 2]>>(row["spawn"].clone()).unwrap()
+        );
+        let expected = row["added"].as_array().unwrap();
+        let ids = &app.world().resource::<Events>().born;
+        assert_eq!(ids.len(), expected.len(), "input {input}");
+        for (&id, expected) in ids.iter().zip(expected) {
+            let entity = app.world().resource::<Identities>().creatures[&id];
+            let kind = app.world().get::<CreatureIdentity>(entity).unwrap();
+            let position = app
+                .world()
+                .get::<PhysicalBody>(entity)
+                .unwrap()
+                .body
+                .position;
+            assert_eq!(kind.model, expected["template"].as_str().unwrap());
+            assert_eq!(kind.constant_spawn, expected["constant"].as_bool().unwrap());
+            assert_eq!(
+                position.map(f32::to_bits),
+                serde_json::from_value::<[f32; 3]>(expected["position"].clone())
+                    .unwrap()
+                    .map(f32::to_bits)
+            );
+        }
+        cases += 1;
+        births += ids.len();
+    }
+    assert_eq!((cases, births), (6, 10));
+}
