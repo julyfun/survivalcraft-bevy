@@ -58,20 +58,18 @@ pub fn configure(app: &mut App) {
         .add_systems(PickupStep, update_pickables)
         .add_systems(
             AuthorityStep,
-            (spawn_corpse_loot, remove_corpses, update_pickables)
+            (
+                spawn_corpse_loot,
+                flush_pending,
+                remove_corpses,
+                update_pickables,
+            )
                 .chain()
                 .in_set(Phase::Items),
         );
 }
 
-fn spawn_corpse_loot(
-    mut effects: ResMut<life::Events>,
-    mut pool: ResMut<Pool>,
-    frame: Res<Frame>,
-    mut commands: Commands,
-    existing: Query<&DroppedItem>,
-) {
-    let mut order = existing.iter().map(|i| i.order).max().map_or(0, |i| i + 1);
+fn spawn_corpse_loot(mut effects: ResMut<life::Events>, mut pool: ResMut<Pool>, frame: Res<Frame>) {
     for effect in &effects.players {
         if let life::PlayerEffect::Drop {
             value,
@@ -88,9 +86,16 @@ fn spawn_corpse_loot(
         pool.0
             .add(drop.value, 1, drop.position, None, None, frame.age);
     }
-    for state in std::mem::take(&mut pool.0.items) {
+}
+
+pub(super) fn flush_pending(
+    mut pool: ResMut<Pool>,
+    mut commands: Commands,
+    existing: Query<&DroppedItem>,
+) {
+    let start_order = existing.iter().map(|i| i.order).max().map_or(0, |i| i + 1);
+    for (order, state) in (start_order..).zip(std::mem::take(&mut pool.0.items)) {
         commands.spawn(DroppedItem { state, order });
-        order += 1;
     }
 }
 

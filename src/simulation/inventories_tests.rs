@@ -412,6 +412,82 @@ fn ecs_inventory_creative_commands_respect_server_mode_and_open_container() {
 }
 
 #[test]
+fn ecs_inventory_parameter_edits_use_owned_slots_and_preserve_creative_replacement_rules() {
+    use crate::electric_parameter::Kind;
+    for creative in [false, true] {
+        for (kind, value, level) in [(Kind::Voltage, 138, 9), (Kind::Delay, 224, 31)] {
+            let (mut app, mut actor) = fixture();
+            if creative {
+                actor.view.inventory = crate::inventory::Inventory::creative();
+            }
+            actor.view.inventory.add_slot(0, value, 3);
+            let expected = actor.view.inventory.slot(0);
+            let entity = spawn_player(app.world_mut(), actor, true).unwrap();
+            app.world_mut()
+                .get_mut::<PlayerProjection>(entity)
+                .unwrap()
+                .0
+                .inventory
+                .slots[0] = Slot::default();
+            for _ in 0..2 {
+                enqueue(
+                    &mut app,
+                    1,
+                    Operation::Parameter {
+                        slot: 0,
+                        expected,
+                        level,
+                        kind,
+                    },
+                );
+            }
+            let results = execute(&mut app);
+            assert_eq!(results[0], Ok(true));
+            assert_eq!(results[1].as_ref().unwrap_err(), kind.changed());
+            let current = app
+                .world()
+                .get::<Equipment>(entity)
+                .unwrap()
+                .inventory
+                .slot(0);
+            assert_eq!(kind.read(current.value), level);
+            assert_eq!(
+                current.count,
+                if creative { crate::creative::COUNT } else { 1 }
+            );
+            enqueue(
+                &mut app,
+                1,
+                Operation::Parameter {
+                    slot: 0,
+                    expected: current,
+                    level,
+                    kind,
+                },
+            );
+            assert_eq!(execute(&mut app), [Ok(false)]);
+        }
+    }
+}
+
+#[test]
+fn ecs_inventory_inspection_closes_container_and_drag_sessions_on_the_owned_entity() {
+    let (mut app, mut actor) = fixture();
+    actor.open_bench = Some([0, 65, 1]);
+    actor.crossbow_drag = Some(0);
+    let entity = spawn_player(app.world_mut(), actor, true).unwrap();
+    enqueue(&mut app, 1, Operation::Inspect);
+    assert_eq!(execute(&mut app), [Ok(false)]);
+    let actions = app.world().get::<Actions>(entity).unwrap();
+    assert!(actions.inspecting_stats);
+    assert!(actions.open_bench.is_none() && actions.crossbow_drag.is_none());
+    app.world_mut().get_mut::<Life>(entity).unwrap().health = 0.;
+    enqueue(&mut app, 1, Operation::Close);
+    assert_eq!(execute(&mut app), [Ok(false)]);
+    assert!(!app.world().get::<Actions>(entity).unwrap().inspecting_stats);
+}
+
+#[test]
 fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_transactions() {
     for kind in 0..3 {
         let (app, mut actor) = fixture();
@@ -434,9 +510,11 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
             Contents::Furnace(c) => serde_json::to_value(c).unwrap(),
         };
         let mut world = AuthorityWorld::new().unwrap();
+        let mut pickables = crate::pickables::Pickables::default();
         let output = world
             .inventory_changes(
                 Rules::default(),
+                Frame::default(),
                 Batch {
                     players: BTreeMap::from([(1, actor)]),
                     stores: vec![Store {
@@ -453,6 +531,7 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
                     }],
                 },
                 &mut catalog,
+                &mut pickables,
             )
             .unwrap();
         assert!(output.events.0[0].is_err());
@@ -478,6 +557,7 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
         let output = world
             .inventory_changes(
                 Rules::default(),
+                Frame::default(),
                 Batch {
                     players: output.players,
                     stores: output.stores,
@@ -490,6 +570,7 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
                     }],
                 },
                 &mut catalog,
+                &mut pickables,
             )
             .unwrap();
         assert_eq!(output.events.0, [Ok(true)]);

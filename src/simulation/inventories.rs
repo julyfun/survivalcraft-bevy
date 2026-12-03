@@ -3,6 +3,8 @@
 pub use super::physiology::Transfer;
 use super::{entities::*, *};
 use crate::{crafting_table, inventory::Slot, protocol::BenchTarget};
+#[path = "inventory_drops.rs"]
+pub mod drops;
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct InventoryStep;
@@ -28,6 +30,20 @@ pub enum Operation {
         slots: Transfer,
     },
     Close,
+    Inspect,
+    Parameter {
+        slot: usize,
+        expected: Slot,
+        level: u8,
+        kind: crate::electric_parameter::Kind,
+    },
+    ActiveDrop {
+        slot: usize,
+        expected: Slot,
+    },
+    WorldDrop(drops::Request),
+    HotbarSize(u8),
+    AdoptHotbar,
 }
 pub struct Request {
     pub player: PlayerId,
@@ -66,6 +82,13 @@ impl Store {
             Contents::Furnace(c) => c,
         }
     }
+    fn len(&self) -> usize {
+        match &self.contents {
+            Contents::Chest(c) => c.slots.len(),
+            Contents::Table(c) => c.slots.len(),
+            Contents::Furnace(c) => c.slots.len(),
+        }
+    }
 }
 #[derive(Resource, Default)]
 struct Stores(BTreeMap<[i32; 3], Entity>);
@@ -84,9 +107,16 @@ pub fn configure(app: &mut App) {
     app.init_resource::<Requests>()
         .init_resource::<Events>()
         .init_resource::<Stores>()
+        .init_resource::<drops::Pending>()
+        .init_resource::<drops::Spawned>()
         .init_schedule(InventoryStep)
-        .add_systems(InventoryStep, process)
-        .add_systems(AuthorityStep, process.in_set(Phase::Inventory));
+        .add_systems(InventoryStep, (process, drops::materialize).chain())
+        .add_systems(
+            AuthorityStep,
+            (items::flush_pending, process, drops::materialize)
+                .chain()
+                .in_set(Phase::Inventory),
+        );
 }
 pub fn spawn_store(world: &mut World, store: Store) -> Result<Entity, String> {
     if world.resource::<Stores>().0.contains_key(&store.cell) {
@@ -124,16 +154,12 @@ fn process(
     mut requests: ResMut<Requests>,
     mut events: ResMut<Events>,
     context: Context,
-    mut players: Query<(
-        &mut Equipment,
-        &mut Actions,
-        &CharacterValues,
-        &Life,
-        &Conditions,
-    )>,
+    mut players: Query<InventoryPlayer>,
     mut stores: Query<&mut Store>,
+    mut drops: ResMut<drops::Pending>,
 ) {
     events.0.clear();
+    drops.0.clear();
     for request in std::mem::take(&mut requests.0) {
         let result = (|| -> Result<bool, String> {
             let entity = context
@@ -141,24 +167,110 @@ fn process(
                 .players
                 .get(&request.player)
                 .ok_or("Unknown player")?;
-            let (mut equipment, mut actions, values, life, conditions) =
-                players
-                    .get_mut(*entity)
-                    .map_err(|_| "Inventory player components are missing")?;
+            let (
+                mut equipment,
+                mut actions,
+                mut values,
+                life,
+                conditions,
+                body,
+                mut controller,
+                pending,
+            ) = players
+                .get_mut(*entity)
+                .map_err(|_| "Inventory player components are missing")?;
             if matches!(request.operation, Operation::Close) {
                 actions.crossbow_drag = None;
                 actions.open_bench = None;
                 actions.inspecting_stats = false;
                 return Ok(false);
             }
-            if life.health <= 0. {
-                return Err("Player is dead".into());
-            }
-            if conditions.sleep_blocked() {
-                return Err("Player input is locked during sleep".into());
+            let capacity = matches!(
+                request.operation,
+                Operation::HotbarSize(_) | Operation::AdoptHotbar
+            );
+            if !capacity {
+                if life.health <= 0. {
+                    return Err("Player is dead".into());
+                }
+                if conditions.sleep_blocked() {
+                    return Err("Player input is locked during sleep".into());
+                }
             }
             let inventory = &mut equipment.inventory;
             match request.operation {
+                Operation::Inspect => {
+                    actions.inspecting_stats = true;
+                    actions.crossbow_drag = None;
+                    actions.open_bench = None;
+                    Ok(false)
+                }
+                Operation::Parameter {
+                    slot,
+                    expected,
+                    level,
+                    kind,
+                } => {
+                    if level > kind.maximum() {
+                        return Err(kind.invalid().into());
+                    }
+                    if slot >= crate::inventory::SLOTS
+                        || inventory.slot(slot) != expected
+                        || expected.count == 0
+                    {
+                        return Err(kind.changed().into());
+                    }
+                    let next = kind
+                        .edited_slot(expected, level, inventory.creative)
+                        .ok_or(kind.invalid())?;
+                    if next == expected {
+                        return Ok(false);
+                    }
+                    inventory.remove_slot(slot, expected.count);
+                    if !inventory.add_slot(slot, next.value, 1) {
+                        return Err(kind.invalid().into());
+                    }
+                    Ok(true)
+                }
+                operation @ (Operation::ActiveDrop { .. }
+                | Operation::WorldDrop(_)
+                | Operation::HotbarSize(_)
+                | Operation::AdoptHotbar) => {
+                    let mut store = if let Operation::WorldDrop(ref request) = operation {
+                        request.validate()?;
+                        if let Some(bench) = request.bench() {
+                            let entity = context
+                                .stores
+                                .0
+                                .get(&bench.cell)
+                                .ok_or("Container closed, removed or out of reach")?;
+                            Some(
+                                stores
+                                    .get_mut(*entity)
+                                    .map_err(|_| "Container component is missing")?,
+                            )
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    drops::apply(
+                        &mut drops::Player {
+                            equipment: &mut equipment,
+                            actions: &actions,
+                            values: &mut values,
+                            body: &body.body,
+                            controller: &mut controller,
+                            pending: pending.is_some(),
+                        },
+                        operation,
+                        &context.rules,
+                        &context.catalog,
+                        store.as_deref_mut(),
+                        &mut drops.0,
+                    )
+                }
                 Operation::Equip { slot, item } => {
                     if slot >= usize::from(inventory.visible)
                         || !inventory.counts().contains_key(&item)
@@ -309,6 +421,16 @@ fn process(
         events.0.push(result);
     }
 }
+type InventoryPlayer = (
+    &'static mut Equipment,
+    &'static mut Actions,
+    &'static mut CharacterValues,
+    &'static Life,
+    &'static Conditions,
+    &'static PhysicalBody,
+    &'static mut Controller,
+    Option<&'static BodyPending>,
+);
 fn transfer(stores: &mut crafting_table::Stores<'_>, t: &Transfer) -> Result<(), String> {
     if t.from == t.to
         || !stores.valid(t.from)
@@ -328,8 +450,10 @@ impl AuthorityWorld {
     pub fn inventory_changes(
         &mut self,
         rules: Rules,
+        frame: Frame,
         batch: Batch,
         catalog: &mut Catalog,
+        pickables: &mut crate::pickables::Pickables,
     ) -> Result<Output, String> {
         let ids: Vec<_> = batch.players.keys().copied().collect();
         let cold: BTreeSet<_> = batch
@@ -346,10 +470,23 @@ impl AuthorityWorld {
             spawn_store(&mut self.world, store)?;
         }
         self.world.insert_resource(rules);
+        self.world.insert_resource(frame);
         self.world.resource_mut::<Requests>().0 = batch.requests;
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
+        std::mem::swap(pickables, &mut self.world.resource_mut::<items::Pool>().0);
         self.world.run_schedule(InventoryStep);
+        std::mem::swap(pickables, &mut self.world.resource_mut::<items::Pool>().0);
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
+        for entity in std::mem::take(&mut self.world.resource_mut::<drops::Spawned>().0) {
+            let item = self
+                .world
+                .get_entity_mut(entity)
+                .map_err(|_| "Inventory drop entity is missing")?
+                .take::<items::DroppedItem>()
+                .ok_or("Inventory drop component is missing")?;
+            pickables.items.push(item.state);
+            self.world.despawn(entity);
+        }
         let mut players = BTreeMap::new();
         for id in ids {
             let (mut actor, _) = take_player(&mut self.world, id)?;

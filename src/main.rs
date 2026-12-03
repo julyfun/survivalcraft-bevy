@@ -167,7 +167,6 @@ mod hotbar;
 mod hotbar_capture;
 #[cfg(test)]
 mod hotbar_parity;
-mod hotbar_server;
 mod hud_feedback_capture;
 mod i18n;
 mod i18n_capture;
@@ -403,7 +402,6 @@ mod world_drop;
 mod world_drop_capture;
 #[cfg(test)]
 mod world_drop_parity;
-mod world_drop_server;
 #[cfg(test)]
 mod world_edit_tests;
 mod world_fire_effects;

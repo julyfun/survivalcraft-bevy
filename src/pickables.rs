@@ -148,6 +148,22 @@ impl Pickables {
         stuck: Option<[f32; 16]>,
         time: f64,
     ) -> u64 {
+        let item = self.create(value, count, position, velocity, stuck, time);
+        let id = item.id;
+        self.items.push(item);
+        id
+    }
+    /// Allocate shared identity, randomness and network events without choosing
+    /// a storage owner. ECS callers retain the returned state as a component.
+    pub(crate) fn create(
+        &mut self,
+        value: u32,
+        count: u32,
+        position: [f32; 3],
+        velocity: Option<[f32; 3]>,
+        stuck: Option<[f32; 16]>,
+        time: f64,
+    ) -> Pickable {
         let velocity = velocity.unwrap_or_else(|| {
             if value & 1023 == 248 {
                 let v = loop {
@@ -178,7 +194,7 @@ impl Pickables {
         });
         let id = self.next_id;
         self.next_id += 1;
-        self.items.push(Pickable {
+        let item = Pickable {
             id,
             value,
             count,
@@ -189,13 +205,13 @@ impl Pickables {
             stuck,
             splash: true,
             removed: false,
-        });
+        };
         self.events.push(Event::Added {
             id,
             value,
             position,
         });
-        id
+        item
     }
     #[cfg(test)]
     pub fn update(

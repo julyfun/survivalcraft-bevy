@@ -3,7 +3,7 @@ use crate::{
     authority::Core,
     protocol::{Intent, PlayerId},
     simulation::{
-        Rules,
+        Frame, Rules,
         inventories::{self, Contents, Operation, Store, Transfer},
     },
 };
@@ -86,6 +86,25 @@ pub fn operation(intent: &Intent) -> Option<Operation> {
             action: *action,
         },
         Intent::CloseCrafting => Operation::Close,
+        Intent::InspectStats => Operation::Inspect,
+        Intent::Drop { slot, expected } => Operation::ActiveDrop {
+            slot: usize::from(*slot),
+            expected: *expected,
+        },
+        Intent::HotbarSize { slots } => Operation::HotbarSize(*slots),
+        Intent::WorldDrop {
+            inventory,
+            slot,
+            expected,
+            single,
+            direction,
+        } => Operation::WorldDrop(inventories::drops::Request {
+            source: inventory.clone(),
+            index: usize::from(*slot),
+            expected: *expected,
+            single: *single,
+            direction: *direction,
+        }),
         _ => return None,
     })
 }
@@ -98,14 +117,19 @@ impl Core {
         if let Some(error) = &self.simulation_error {
             return Err(error.clone());
         }
+        if let Operation::WorldDrop(request) = &operation {
+            request.validate()?;
+        }
         if !self.players.contains_key(&id) {
             return Err("Unknown player".into());
         }
         let mut stores = Vec::new();
-        if let Operation::Transfer {
-            bench: Some(bench), ..
-        } = &operation
-        {
+        let bench = match &operation {
+            Operation::Transfer { bench, .. } => bench.as_ref(),
+            Operation::WorldDrop(request) => request.bench(),
+            _ => None,
+        };
+        if let Some(bench) = bench {
             let level = self.validate_bench(id, bench)?;
             let contents = if let Some(chest) = self.chests.remove(&bench.cell) {
                 Contents::Chest(chest)
@@ -133,6 +157,12 @@ impl Core {
         };
         let output = self.simulation.inventory_changes(
             rules,
+            Frame {
+                tick: self.tick,
+                age: self.elapsed,
+                game_time: self.calendar.game_time,
+                dt: self.sim_dt,
+            },
             inventories::Batch {
                 requests: vec![inventories::Request {
                     player: id,
@@ -142,6 +172,7 @@ impl Core {
                 stores,
             },
             &mut self.catalog,
+            &mut self.pickables,
         );
         let output = match output {
             Ok(output) => output,
@@ -172,5 +203,8 @@ impl Core {
             .ok_or("Inventory transaction result is missing")??;
         self.save_requested |= changed;
         Ok(())
+    }
+    pub(crate) fn adopt_hotbar(&mut self, id: PlayerId) -> Result<(), String> {
+        self.inventory_command(id, Operation::AdoptHotbar)
     }
 }

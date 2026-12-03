@@ -1131,13 +1131,6 @@ impl Core {
             self.events.push((id, ServerMessage::TimeNotice(period)));
             return Ok(());
         }
-        if matches!(intent, Intent::InspectStats) {
-            let actor = self.players.get_mut(&id).ok_or("Unknown player")?;
-            actor.inspecting_stats = true;
-            actor.crossbow_drag = None;
-            actor.open_bench = None;
-            return Ok(());
-        }
         if matches!(intent, Intent::Choke) {
             self.injure_body(BodyId::Player(id), 0.1, true, "Choked");
             self.save_requested = true;
@@ -1151,19 +1144,6 @@ impl Core {
         }
         if matches!(intent, Intent::Respawn) {
             return self.respawn(id);
-        }
-        if let Intent::WorldDrop {
-            inventory,
-            slot,
-            expected,
-            single,
-            direction,
-        } = intent
-        {
-            return self.world_drop(id, inventory, slot, expected, single, direction);
-        }
-        if let Intent::HotbarSize { slots } = intent {
-            return self.set_hotbar_visible(id, slots);
         }
         if let Intent::EditDelay { target, delay } = intent {
             return self.edit_parameter(id, target, delay, crate::electric_parameter::Kind::Delay);
@@ -1226,39 +1206,10 @@ impl Core {
                 a.input = input;
                 a.last_input = self.tick;
             }
-            Intent::Drop { slot, expected } => {
-                let slot = slot as usize;
-                if slot >= crate::inventory::HOT_SLOTS
-                    || slot != a.input.selected as usize
-                    || expected.count == 0
-                    || a.view.inventory.slot(slot) != expected
-                {
-                    return Err("Active inventory slot changed".into());
-                }
-                let (feet, height) = a.body.as_ref().map_or(
-                    (Vec3::from_array(a.view.position) - Vec3::Y * EYE, HEIGHT),
-                    |b| (Vec3::from_array(b.position), b.height()),
-                );
-                let forward = Quat::from_rotation_y(a.view.yaw) * Vec3::NEG_Z;
-                let position = feet + Vec3::Y * (height * 0.66) + forward * 0.25;
-                let velocity =
-                    Quat::from_euler(bevy::math::EulerRot::YXZ, a.view.yaw, a.view.pitch, 0.)
-                        * Vec3::NEG_Z
-                        * 8.;
-                let count = a.view.inventory.remove_slot(slot, expected.count);
-                self.pickables.add(
-                    expected.value,
-                    count,
-                    position.to_array(),
-                    Some(velocity.to_array()),
-                    None,
-                    self.elapsed,
-                );
-                self.save_requested = true;
-            }
             Intent::ContainerMove { .. } => unreachable!(),
             Intent::EditVoltage { .. } | Intent::EditDelay { .. } => unreachable!(),
             Intent::Equip { .. }
+            | Intent::Drop { .. }
             | Intent::InventoryMove { .. }
             | Intent::CrossbowDraw { .. }
             | Intent::CreativePage { .. }
@@ -1292,23 +1243,15 @@ impl Core {
         }
         match target {
             VoltageTarget::Item { slot, expected } => {
-                let actor = self.players.get_mut(&id).ok_or("Unknown player")?;
-                let index = usize::from(slot);
-                let inventory = &mut actor.view.inventory;
-                if index >= crate::inventory::SLOTS
-                    || inventory.slot(index) != expected
-                    || expected.count == 0
-                {
-                    return Err(kind.changed().into());
-                }
-                let next = kind
-                    .edited_slot(expected, level, inventory.creative)
-                    .ok_or(kind.invalid())?;
-                if next != expected {
-                    inventory.remove_slot(index, expected.count);
-                    assert!(inventory.add_slot(index, next.value, 1));
-                    self.save_requested = true;
-                }
+                self.inventory_command(
+                    id,
+                    crate::simulation::inventories::Operation::Parameter {
+                        slot: usize::from(slot),
+                        expected,
+                        level,
+                        kind,
+                    },
+                )?;
             }
             VoltageTarget::Block(target) => {
                 let actor = self.players.get(&id).ok_or("Unknown player")?;
