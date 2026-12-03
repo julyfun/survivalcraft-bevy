@@ -4,14 +4,14 @@ use crate::{
     catalog::Catalog,
     craft::Inventory,
     fluids::Fluids,
-    locomotion::{Body, BodyId, Control, EYE, HEIGHT, WIDTH},
+    locomotion::{Body, BodyId, EYE, HEIGHT, WIDTH},
     pickables::Pickables,
     protocol::*,
     regions::SourceWorld,
     spread::Spread,
     terrain::{Terrain, key, solid},
 };
-use bevy::math::{IVec2, IVec3, Quat, Vec2, Vec3, Vec3Swizzles};
+use bevy::math::{IVec2, IVec3, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -1834,34 +1834,11 @@ impl Core {
         self.update_natural_population();
         self.prepare_creature_bodies();
         self.update_creature_brains();
-        // Original phase order: all locomotion (1), then all body integration (2).
-        let controls = match self.drive_players() {
-            Ok(controls) => controls,
-            Err(error) => {
-                self.simulation_error = Some(error);
-                return;
-            }
-        };
-        let creature_controls = match self.prepare_creatures() {
-            Ok(controls) => controls,
-            Err(error) => {
-                self.simulation_error = Some(error);
-                return;
-            }
-        };
-        let alive: BTreeSet<_> = ids
-            .iter()
-            .map(|id| BodyId::Player(*id))
-            .chain(self.creatures.iter().map(|a| BodyId::Creature(a.view.id)))
-            .collect();
-        self.body_space.retain(|id| alive.contains(&id));
-        for id in alive {
-            if let Some(body) = self.body(id) {
-                let position = Vec3::from_array(body.position);
-                self.body_space.update(id, position);
-            }
+        // Locomotion (1) and Body (2) run on the same ECS entities.
+        if let Err(error) = self.update_motion() {
+            self.simulation_error = Some(error);
+            return;
         }
-        self.integrate_bodies(controls, creature_controls);
         self.update_creature_contacts();
         // Original CreatureModels (10) follows every Body (2), including collision
         // responses that later bodies apply to earlier players.
@@ -2016,49 +1993,6 @@ impl Core {
     }
     fn held(&self, a: &Actor) -> Option<u32> {
         a.view.inventory.item(a.view.selected as usize)
-    }
-    fn drive_players(&mut self) -> Result<BTreeMap<PlayerId, Control>, String> {
-        let players = self
-            .connected
-            .iter()
-            .map(|id| {
-                self.players
-                    .remove(id)
-                    .map(|a| (*id, a))
-                    .ok_or_else(|| format!("Connected player {id} is missing"))
-            })
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
-        let rules = crate::simulation::Rules {
-            seed: self.config.seed,
-            survival: self.config.survival,
-            mode: self.mode() as u8,
-            mechanics: self.mechanics(),
-        };
-        let frame = crate::simulation::Frame {
-            tick: self.tick,
-            age: self.elapsed,
-            game_time: self.calendar.game_time,
-            dt: self.sim_dt,
-        };
-        let driven = self.simulation.drive_players(
-            &mut self.world,
-            &mut self.catalog,
-            rules,
-            frame,
-            players,
-        )?;
-        self.players.extend(driven.players);
-        for (id, footfall) in driven.footfalls {
-            if let BodyId::Player(id) = id {
-                let actor = self
-                    .players
-                    .remove(&id)
-                    .ok_or_else(|| format!("Driven player {id} is missing"))?;
-                self.play_body_footfall(&actor, footfall.ladder, footfall.loudness);
-                self.players.insert(id, actor);
-            }
-        }
-        Ok(driven.controls)
     }
     fn interact(&mut self, a: &mut Actor) -> bool {
         // The original player controller gates hit/dig/interact after a completed
@@ -3074,133 +3008,6 @@ impl Core {
             }
         }
     }
-    fn prepare_creatures(&mut self) -> Result<Vec<Control>, String> {
-        use crate::navigation::BodyInfo;
-        let bodies: Vec<_> = self
-            .body_space
-            .all_ids()
-            .into_iter()
-            .filter_map(|id| {
-                if let BodyId::Player(player) = id
-                    && !self.connected.contains(&player)
-                {
-                    return None;
-                }
-                self.body(id).map(|b| BodyInfo {
-                    id,
-                    position: Vec3::from_array(b.position),
-                    width: b.profile.size[0],
-                })
-            })
-            .collect();
-        let rules = crate::simulation::Rules {
-            seed: self.config.seed,
-            survival: self.config.survival,
-            mode: self.mode() as u8,
-            mechanics: self.mechanics(),
-        };
-        let frame = crate::simulation::Frame {
-            tick: self.tick,
-            age: self.elapsed,
-            game_time: self.calendar.game_time,
-            dt: self.sim_dt,
-        };
-        let driven = self.simulation.drive_creatures(
-            &mut self.world,
-            rules,
-            frame,
-            bodies,
-            std::mem::take(&mut self.creatures),
-        )?;
-        self.creatures = driven.creatures;
-        for (id, footfall) in driven.footfalls {
-            if let BodyId::Creature(id) = id {
-                self.creature_footfall(id, footfall.loudness);
-            }
-        }
-        Ok(driven.controls)
-    }
-    fn integrate_bodies(
-        &mut self,
-        controls: BTreeMap<PlayerId, Control>,
-        creature_controls: Vec<Control>,
-    ) {
-        let mut bodies = Vec::with_capacity(controls.len() + creature_controls.len());
-        for (id, control) in controls {
-            if let Some(actor) = self.players.get_mut(&id) {
-                let body = actor
-                    .body
-                    .take()
-                    .unwrap_or_else(|| Body::from_eye(Vec3::from_array(actor.view.position)));
-                bodies.push((BodyId::Player(id), body, control));
-            }
-        }
-        for (creature, control) in self.creatures.iter_mut().zip(creature_controls) {
-            let body = creature.body.take().unwrap_or_else(|| Body {
-                position: creature.view.position,
-                ..Default::default()
-            });
-            bodies.push((BodyId::Creature(creature.view.id), body, control));
-        }
-        let frame = crate::simulation::Frame {
-            tick: self.tick,
-            age: self.elapsed,
-            game_time: self.calendar.game_time,
-            dt: self.sim_dt,
-        };
-        let mut integrated = self.simulation.integrate(
-            &mut self.world,
-            &mut self.fluids,
-            &mut self.body_space,
-            frame,
-            bodies,
-        );
-        integrated.sort_by_key(|b| b.id);
-        for result in integrated {
-            self.apply_body_result(result.id, &result.outcome);
-            match result.id {
-                BodyId::Player(id) => {
-                    if let Some(actor) = self.players.get_mut(&id) {
-                        actor.view.position = result.body.eye_with_yaw(actor.input.yaw).to_array();
-                        actor.view.crouch = result.body.crouch;
-                        if result.body.target_crouch > 0. {
-                            actor.view.flying = false;
-                        }
-                        actor.grounded = result.body.standing.is_some();
-                        actor.body = Some(result.body);
-                        if result.outcome.crushed_sound {
-                            self.events
-                                .push((id, ServerMessage::Effect("crushed".into())));
-                        }
-                    }
-                }
-                BodyId::Creature(id) => {
-                    if let Some(creature) = self.creatures.iter_mut().find(|c| c.view.id == id) {
-                        if let Some(state) = creature.navigation.as_mut() {
-                            state.rotation = state.rotation.water(
-                                result.outcome.water_angles,
-                                [
-                                    result.outcome.water_rotation
-                                        && result.control.water_rotation[0] > 0.,
-                                    result.outcome.water_rotation
-                                        && result.control.water_rotation[1] > 0.,
-                                ],
-                            );
-                            state.motion.rotation = state.rotation;
-                            creature.view.yaw = state.rotation.angle();
-                        }
-                        creature.view.position = result.body.position;
-                        creature.view.speed = (Vec3::from_array(result.body.position)
-                            - Vec3::from_array(result.initial))
-                        .xz()
-                        .length()
-                            / self.sim_dt;
-                        creature.body = Some(result.body);
-                    }
-                }
-            }
-        }
-    }
     pub(crate) fn body(&self, id: BodyId) -> Option<&Body> {
         match id {
             BodyId::Player(id) => self.players.get(&id)?.body.as_ref(),
@@ -3211,23 +3018,6 @@ impl Core {
                 .body
                 .as_ref(),
         }
-    }
-    fn apply_body_result(&mut self, id: BodyId, result: &crate::locomotion::Outcome) {
-        for &other in &result.contacts {
-            for actor in [id, other] {
-                if let BodyId::Creature(creature) = actor
-                    && let Some(state) = self
-                        .creatures
-                        .iter_mut()
-                        .find(|a| a.view.id == creature)
-                        .and_then(|a| a.navigation.as_mut())
-                {
-                    state.auto.collided = true;
-                }
-            }
-        }
-        self.body_contacts
-            .extend(result.contacts.iter().map(|other| (id, *other)));
     }
 }
 fn actor_bounds(actor: &Actor, inset: f32) -> (Vec3, Vec3) {

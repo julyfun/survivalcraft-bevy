@@ -5,6 +5,7 @@ pub mod entities;
 pub mod items;
 pub mod life;
 pub mod models;
+pub mod motion;
 pub mod physiology;
 pub mod rest;
 pub mod temperature;
@@ -23,15 +24,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AuthorityStep;
-
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-struct IntegrationStep;
-
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-struct PlayerDriveStep;
-
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-struct CreatureDriveStep;
 
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
@@ -144,9 +136,6 @@ impl Plugin for AuthorityPlugin {
             .init_resource::<InputResults>()
             .init_resource::<entities::Identities>()
             .init_schedule(AuthorityStep)
-            .init_schedule(IntegrationStep)
-            .init_schedule(PlayerDriveStep)
-            .init_schedule(CreatureDriveStep)
             .configure_sets(
                 AuthorityStep,
                 (
@@ -184,13 +173,23 @@ impl Plugin for AuthorityPlugin {
             )
             .add_systems(
                 AuthorityStep,
-                (drive_players, collect_navigation_bodies, drive_creatures)
+                (
+                    drive_players,
+                    collect_navigation_bodies,
+                    drive_creatures,
+                    motion::capture_footfalls,
+                )
                     .chain()
                     .in_set(Phase::Drive),
             )
             .add_systems(AuthorityStep, register_bodies.in_set(Phase::Spatial))
             .add_systems(AuthorityStep, integrate_bodies.in_set(Phase::Integrate))
-            .add_systems(AuthorityStep, record_body_contacts.in_set(Phase::Act))
+            .add_systems(
+                AuthorityStep,
+                (record_body_contacts, motion::collect_outcomes)
+                    .chain()
+                    .in_set(Phase::Act),
+            )
             .add_systems(
                 AuthorityStep,
                 (project_players, project_creatures).in_set(Phase::Project),
@@ -200,12 +199,7 @@ impl Plugin for AuthorityPlugin {
         physiology::configure(app);
         items::configure(app);
         models::configure(app);
-        app.add_systems(IntegrationStep, (register_bodies, integrate_bodies).chain())
-            .add_systems(PlayerDriveStep, (clear_body_events, drive_players).chain())
-            .add_systems(
-                CreatureDriveStep,
-                (clear_body_events, drive_creatures).chain(),
-            );
+        motion::configure(app);
     }
 }
 
@@ -820,26 +814,6 @@ fn consume_edges(rules: Res<Rules>, mut players: Query<&mut Controller, With<Sim
     }
 }
 
-pub struct IntegratedBody {
-    pub id: BodyId,
-    pub body: crate::locomotion::Body,
-    pub control: Control,
-    pub outcome: Outcome,
-    pub initial: [f32; 3],
-}
-
-pub struct DrivenPlayers {
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub controls: BTreeMap<PlayerId, Control>,
-    pub footfalls: Vec<(BodyId, crate::locomotion_state::Footfall)>,
-}
-
-pub struct DrivenCreatures {
-    pub creatures: Vec<crate::authority::Creature>,
-    pub controls: Vec<Control>,
-    pub footfalls: Vec<(BodyId, crate::locomotion_state::Footfall)>,
-}
-
 /// Shared headless simulation world. Legacy domains temporarily move their
 /// state through adapters; each migrated phase uses the AuthorityStep systems.
 /// Terrain, catalog and fluids cross those boundaries by swap, never by clone.
@@ -942,140 +916,6 @@ impl AuthorityWorld {
             creatures,
             events,
         })
-    }
-
-    pub fn drive_creatures(
-        &mut self,
-        terrain: &mut Terrain,
-        rules: Rules,
-        frame: Frame,
-        neighbors: Vec<crate::navigation::BodyInfo>,
-        creatures: Vec<crate::authority::Creature>,
-    ) -> Result<DrivenCreatures, String> {
-        for creature in creatures {
-            entities::spawn_creature(&mut self.world, creature)?;
-        }
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        self.world.insert_resource(rules);
-        self.world.insert_resource(frame);
-        self.world.insert_resource(NavigationBodies(neighbors));
-        self.world.run_schedule(CreatureDriveStep);
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        let ids: Vec<_> = self
-            .world
-            .resource::<entities::Identities>()
-            .creatures
-            .keys()
-            .copied()
-            .collect();
-        let mut creatures = Vec::with_capacity(ids.len());
-        let mut controls = Vec::with_capacity(ids.len());
-        for id in ids {
-            let (creature, motor) = entities::take_creature(&mut self.world, id)?;
-            creatures.push(creature);
-            controls.push(motor.0);
-        }
-        let mut footfalls = std::mem::take(&mut self.world.resource_mut::<BodyEvents>().footfalls);
-        footfalls.sort_by_key(|(id, _)| *id);
-        Ok(DrivenCreatures {
-            creatures,
-            controls,
-            footfalls,
-        })
-    }
-
-    pub fn drive_players(
-        &mut self,
-        terrain: &mut Terrain,
-        catalog: &mut Catalog,
-        rules: Rules,
-        frame: Frame,
-        players: BTreeMap<PlayerId, crate::authority::Actor>,
-    ) -> Result<DrivenPlayers, String> {
-        let ids: Vec<_> = players.keys().copied().collect();
-        for actor in players.into_values() {
-            entities::spawn_player(&mut self.world, actor, true)?;
-        }
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        self.world.insert_resource(rules);
-        self.world.insert_resource(frame);
-        self.world.run_schedule(PlayerDriveStep);
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        let mut players = BTreeMap::new();
-        let mut controls = BTreeMap::new();
-        for id in ids {
-            let (actor, motor) = entities::take_player(&mut self.world, id)?;
-            players.insert(id, actor);
-            controls.insert(id, motor.0);
-        }
-        let mut footfalls = std::mem::take(&mut self.world.resource_mut::<BodyEvents>().footfalls);
-        footfalls.sort_by_key(|(id, _)| *id);
-        Ok(DrivenPlayers {
-            players,
-            controls,
-            footfalls,
-        })
-    }
-
-    pub fn integrate(
-        &mut self,
-        terrain: &mut Terrain,
-        fluids: &mut Fluids,
-        space: &mut BodySpace,
-        frame: Frame,
-        bodies: Vec<(BodyId, crate::locomotion::Body, Control)>,
-    ) -> Vec<IntegratedBody> {
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(fluids, &mut self.world.resource_mut::<FluidState>().0);
-        std::mem::swap(space, &mut self.world.resource_mut::<SpatialIndex>().0);
-        self.world.insert_resource(frame);
-        for (id, body, control) in bodies {
-            self.world.spawn((
-                Identity {
-                    id,
-                    name: String::new(),
-                    token: String::new(),
-                },
-                PhysicalBody {
-                    body,
-                    grounded: false,
-                },
-                MotorControl(control),
-                IntegrationResult::default(),
-                Simulated,
-            ));
-        }
-        self.world.run_schedule(IntegrationStep);
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(fluids, &mut self.world.resource_mut::<FluidState>().0);
-        std::mem::swap(space, &mut self.world.resource_mut::<SpatialIndex>().0);
-        let mut query = self.world.query::<(
-            Entity,
-            &Identity,
-            &mut PhysicalBody,
-            &mut MotorControl,
-            &mut IntegrationResult,
-        )>();
-        let mut entities = Vec::new();
-        let output = query
-            .iter_mut(&mut self.world)
-            .map(|(entity, identity, mut physical, mut motor, mut result)| {
-                entities.push(entity);
-                IntegratedBody {
-                    id: identity.id,
-                    initial: result.initial,
-                    body: std::mem::take(&mut physical.body),
-                    control: std::mem::take(&mut motor.0),
-                    outcome: std::mem::take(&mut result.outcome),
-                }
-            })
-            .collect();
-        for entity in entities {
-            self.world.despawn(entity);
-        }
-        output
     }
 }
 

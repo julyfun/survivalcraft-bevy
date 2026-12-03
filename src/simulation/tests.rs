@@ -367,7 +367,7 @@ fn ecs_offline_players_do_not_move_or_block_connected_players() {
 }
 
 #[test]
-fn ecs_legacy_drive_moves_containers_without_copying_and_reuses_the_world() {
+fn ecs_motion_moves_containers_without_copying_and_reuses_the_world() {
     let (mut app, mut actor) = fixture();
     actor.view.inventory.add_slot(3, 2, 17);
     actor.view.personal_crafting.slots[0] = crate::inventory::Slot { value: 2, count: 3 };
@@ -385,17 +385,26 @@ fn ecs_legacy_drive_moves_containers_without_copying_and_reuses_the_world() {
     let mut authority = AuthorityWorld::new().unwrap();
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let mut fluids = Fluids::default();
+    let mut space = BodySpace::default();
     for tick in 1..=6 {
         let driven = authority
-            .drive_players(
-                &mut terrain,
-                &mut catalog,
+            .motion(
+                motion::Environment {
+                    terrain: &mut terrain,
+                    catalog: &mut catalog,
+                    fluids: &mut fluids,
+                    space: &mut space,
+                },
                 Rules::default(),
                 Frame {
                     tick,
                     ..Default::default()
                 },
-                BTreeMap::from([(1, actor)]),
+                motion::Batch {
+                    players: BTreeMap::from([(1, actor)]),
+                    creatures: Vec::new(),
+                },
             )
             .unwrap();
         actor = driven.players.into_values().next().unwrap();
@@ -405,9 +414,16 @@ fn ecs_legacy_drive_moves_containers_without_copying_and_reuses_the_world() {
         assert_eq!(actor.sleep_statistics.went, 9);
         assert_eq!(actor.personal_spawn, Some([4., 70., 9.]));
         assert_eq!(actor.token, token);
+        assert!(actor.view.position[0] > position[0]);
         assert_eq!(
-            actor.view.position, position,
-            "Drive must not publish a Body pose early"
+            actor.view.position,
+            actor
+                .body
+                .as_ref()
+                .unwrap()
+                .eye_with_yaw(actor.view.yaw)
+                .to_array(),
+            "Motion publishes the final integrated body pose"
         );
         assert!(actor.body.as_ref().unwrap().velocity[0] > 0.);
         assert!(
@@ -425,6 +441,138 @@ fn ecs_legacy_drive_moves_containers_without_copying_and_reuses_the_world() {
                 .count(),
             0
         );
+    }
+}
+
+#[test]
+fn ecs_motion_matches_scalar_body_and_preserves_pre_integration_sounds() {
+    let (mut app, mut actor) = fixture();
+    actor.clothing = None;
+    actor.metabolism = None;
+    actor.vitals.wetness = 0.7;
+    actor.input = Input {
+        active: true,
+        axes: [1., 0., 0.],
+        ..Default::default()
+    };
+    let body = actor.body.as_mut().unwrap();
+    body.standing = Some(2);
+    body.motion.collision[1] = 4.;
+    body.velocity = [3., 0., 0.];
+    let source_position = body.position;
+    let listener_position = actor.view.position;
+    let mut expected = actor.body.clone().unwrap();
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let frame = Frame {
+        tick: 1,
+        age: 10.,
+        game_time: 10.,
+        ..Default::default()
+    };
+    let control = Control {
+        axes: actor.input.axes,
+        speed_factor: actor.level_factors(2).speed,
+        fluid_phase: 0.001,
+        game_time: frame.game_time,
+        ..Default::default()
+    };
+    expected.profile = catalog.bodies["Player"];
+    expected.drive(&terrain, &control, frame.dt);
+    assert!(!expected.motion.footfalls.is_empty());
+    expected.integrate(
+        &terrain,
+        &control,
+        frame.dt,
+        &mut [],
+        &mut Fluids::default(),
+        frame.age,
+    );
+    let mut simulation = AuthorityWorld::new().unwrap();
+    let mut fluids = Fluids::default();
+    let mut space = BodySpace::default();
+    let output = simulation
+        .motion(
+            motion::Environment {
+                terrain: &mut terrain,
+                catalog: &mut catalog,
+                fluids: &mut fluids,
+                space: &mut space,
+            },
+            Rules::default(),
+            frame,
+            motion::Batch {
+                players: BTreeMap::from([(1, actor)]),
+                creatures: Vec::new(),
+            },
+        )
+        .unwrap();
+    let actual = output.players[&1].body.as_ref().unwrap();
+    assert_eq!(
+        serde_json::to_value(actual).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+    assert!(actual.position[0] > source_position[0]);
+    let sound = &output.events.footsteps[0];
+    assert_eq!(sound.position.to_array(), source_position);
+    assert_eq!(sound.wetness, Some(0.7));
+    assert_eq!(sound.loudness, 2.);
+    assert_eq!(sound.material, crate::material_audio::material(2));
+    assert_eq!(
+        output.events.listeners,
+        vec![(1, Vec3::from_array(listener_position))]
+    );
+}
+
+#[test]
+fn ecs_motion_retains_the_same_entities_across_locomotion_and_collision() {
+    #[derive(Component)]
+    struct Stamp;
+    #[derive(Resource, Default)]
+    struct Observed(Vec<(BodyId, Entity)>);
+    fn observe(mut seen: ResMut<Observed>, bodies: Query<(Entity, &Identity), With<Stamp>>) {
+        seen.0 = bodies.iter().map(|(entity, id)| (id.id, entity)).collect();
+    }
+    let (mut app, mut actor) = fixture();
+    actor.input = Input {
+        active: true,
+        axes: [1., 0., 0.],
+        ..Default::default()
+    };
+    let player = entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    let creature =
+        entities::spawn_creature(app.world_mut(), model_creature(7, "Cow", [3., 65., 0.5]))
+            .unwrap();
+    app.world_mut().entity_mut(player).insert(Stamp);
+    app.world_mut().entity_mut(creature).insert(Stamp);
+    app.init_resource::<Observed>().add_systems(
+        motion::MotionStep,
+        observe.after(drive_creatures).before(integrate_bodies),
+    );
+    // Match the normal authority's body preparation before the movement phase.
+    app.world_mut()
+        .resource_mut::<SpatialIndex>()
+        .0
+        .update(BodyId::Player(1), Vec3::new(0.5, 65., 0.5));
+    app.world_mut()
+        .resource_mut::<SpatialIndex>()
+        .0
+        .update(BodyId::Creature(7), Vec3::new(3., 65., 0.5));
+    app.world_mut().run_schedule(motion::MotionStep);
+    let ids = app.world().resource::<entities::Identities>();
+    assert_eq!(ids.players[&1], player);
+    assert_eq!(ids.creatures[&7], creature);
+    let mut observed = app.world().resource::<Observed>().0.clone();
+    observed.sort_by_key(|(id, _)| *id);
+    assert_eq!(
+        observed,
+        vec![(BodyId::Player(1), player), (BodyId::Creature(7), creature)]
+    );
+    for entity in [player, creature] {
+        assert!(app.world().get::<Stamp>(entity).is_some());
+        let physical = app.world().get::<PhysicalBody>(entity).unwrap();
+        assert!(physical.body.valid());
+        assert!(app.world().get::<IntegrationResult>(entity).is_some());
     }
 }
 

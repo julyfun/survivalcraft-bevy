@@ -242,6 +242,7 @@ mod miner_ui;
 mod modes_capture;
 #[cfg(test)]
 mod modes_parity;
+mod motion_server;
 mod movement_parity;
 mod movement_prediction;
 mod moving_blocks;
