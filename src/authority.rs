@@ -1325,7 +1325,10 @@ impl Core {
         if self.simulation_error.is_some() {
             return;
         }
-        self.lightning.synchronize_view();
+        if let Err(error) = self.synchronize_lightning() {
+            self.simulation_error = Some(error);
+            return;
+        }
         self.finish_pending_player_deaths();
         if self.simulation_error.is_some() {
             return;
@@ -1358,8 +1361,10 @@ impl Core {
             self.process_block_updates();
             update += 1;
         }
-        self.lightning
-            .finish_frame(self.calendar.game_time, self.sim_dt);
+        if let Err(error) = self.finish_lightning_frame() {
+            self.simulation_error = Some(error);
+            return;
+        }
         self.discard_distant_chunks();
         self.update_lighting();
     }
@@ -1373,7 +1378,10 @@ impl Core {
                 return;
             }
         };
-        self.update_lightning();
+        if let Err(error) = self.update_lightning() {
+            self.simulation_error = Some(error);
+            return;
+        }
         if let Err(error) = self.finish_environment(environment.season) {
             self.simulation_error = Some(error);
             return;

@@ -111,12 +111,6 @@ impl Core {
                 .is_some_and(|c| profiles.supports(&c.view.model)),
         }
     }
-    pub(crate) fn lightning_can_burn(&self, id: BodyId) -> bool {
-        self.body_fire_supported(id)
-    }
-    pub(crate) fn lightning_burn(&mut self, id: BodyId, duration: f32) {
-        self.ignite_body(id, None, duration);
-    }
     pub(crate) fn ignite_body(&mut self, target: BodyId, attacker: Option<u64>, duration: f32) {
         if let Err(error) = self.on_fire_action(Operation::Set {
             target,

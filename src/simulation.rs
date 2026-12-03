@@ -16,6 +16,7 @@ pub mod motion;
 pub mod moving;
 pub mod physiology;
 pub mod rest;
+pub mod storms;
 pub mod strikes;
 pub mod temperature;
 pub mod terrain_changes;
@@ -256,6 +257,7 @@ impl Plugin for AuthorityPlugin {
         ignition::configure(app);
         moving::configure(app);
         timeflow::configure(app);
+        storms::configure(app);
         weapons::configure(app);
     }
 }
@@ -774,6 +776,7 @@ fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) 
         view.food = values.food;
         view.air = life.air;
         view.level = values.level;
+        view.lightning_strikes = values.lightning_strikes;
         view.selected = values.selected;
         view.acknowledged = controller.acknowledged;
         view.inventory.clone_from(&equipment.inventory);

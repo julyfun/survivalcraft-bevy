@@ -1,130 +1,117 @@
 //! Server-only natural strikes. No client intent can choose a strike or a body.
-use crate::{authority::Core, lightning, locomotion::BodyId, protocol::ServerMessage};
+use crate::{
+    authority::Core,
+    lightning,
+    protocol::ServerMessage,
+    simulation::{
+        Frame, Rules, ignition,
+        storms::{self, Operation},
+    },
+};
 use bevy::math::{IVec2, IVec3, Vec3};
-fn encoded(id: BodyId) -> u64 {
-    match id {
-        BodyId::Player(i) => i << 1,
-        BodyId::Creature(i) => (i << 1) | 1,
-    }
-}
-fn decoded(id: u64) -> BodyId {
-    if id & 1 == 0 {
-        BodyId::Player(id >> 1)
-    } else {
-        BodyId::Creature(id >> 1)
-    }
-}
+use std::collections::BTreeMap;
 impl Core {
-    pub(crate) fn update_lightning(&mut self) {
-        let dt = self.sim_dt;
-        if self.weather.precipitation != 1.
-            || !crate::spread::periodic(self.calendar.game_time, dt, 1.)
-        {
-            return;
+    fn storm_action(&mut self, operation: Operation) -> Result<(), String> {
+        if let Some(error) = &self.simulation_error {
+            return Err(error.clone());
         }
-        // Stable server residency order replaces the source runtime HashSet order.
-        // Neither view rendering nor client requests advance this RNG.
-        let mut chunks: Vec<_> = self
-            .world
-            .chunks
-            .keys()
-            .map(|k| (k.to_array(), true))
-            .collect();
-        chunks.sort_by_key(|(k, _)| *k);
-        let world = &self.world;
-        let target = lightning::select(
-            &mut self.weather.random,
-            self.weather.precipitation,
-            self.weather.lightning,
-            self.calendar.game_time,
-            dt,
-            &chunks,
-            |x, z| {
-                let key = IVec2::new(x >> 4, z >> 4);
-                if world.chunks.contains_key(&key) {
-                    world
-                        .column(key, x & 15, z & 15)
-                        .iter()
-                        .rposition(|v| v & 1023 != 0)
-                        .unwrap_or(0) as i32
-                } else {
-                    0
-                }
+        let frame = Frame {
+            tick: self.tick,
+            age: self.elapsed,
+            game_time: self.calendar.game_time,
+            dt: self.sim_dt,
+        };
+        let rules = Rules {
+            seed: self.config.seed,
+            survival: self.config.survival,
+            mode: self.mode() as u8,
+            mechanics: self.mechanics(),
+        };
+        let need_bodies =
+            matches!(operation, Operation::Sample) && storms::can_sample(&self.weather, &frame);
+        let mut players = BTreeMap::new();
+        if need_bodies {
+            for id in &self.connected {
+                players.insert(
+                    *id,
+                    self.players
+                        .remove(id)
+                        .ok_or("Connected storm listener is missing")?,
+                );
+            }
+        }
+        let creatures = if need_bodies {
+            std::mem::take(&mut self.creatures)
+        } else {
+            Vec::new()
+        };
+        let output = self.simulation.storms(
+            storms::Context {
+                terrain: &mut self.world,
+                catalog: &mut self.catalog,
+                spatial: &mut self.body_space,
+                weather: &mut self.weather,
+                rules,
+                frame,
             },
-        );
-        let Some(target) = target else {
-            return;
-        };
-        self.initialize_blast_bodies();
-        let p = Vec3::from_array(target);
-        let bodies: Vec<_> = self
-            .body_space
-            .nearby(p)
-            .into_iter()
-            .filter_map(|id| {
-                self.body(id).map(|b| lightning::Body {
-                    id: encoded(id),
-                    position: b.position,
-                    fire: self.lightning_can_burn(id),
-                    player: matches!(id, BodyId::Player(_)),
-                })
-            })
-            .collect();
-        let cell = p.floor().as_ivec3();
-        let mut leaves = false;
-        for x in -1..=1 {
-            for y in -1..=1 {
-                for z in -1..=1 {
-                    leaves |= crate::block_properties::is_leaf(
-                        self.world.value(cell + IVec3::new(x, y, z)),
-                    );
-                }
+            storms::Batch {
+                operation,
+                players,
+                creatures,
+                storm: std::mem::replace(&mut self.lightning, lightning::State::new(0)),
+                saved: ignition::Saved {
+                    states: std::mem::take(&mut self.blast.on_fire),
+                    players: std::mem::take(&mut self.blast.player_fire),
+                    creatures: std::mem::take(&mut self.blast.creature_fire),
+                    matches: std::mem::replace(
+                        &mut self.blast.match_random,
+                        crate::noise::Random::new(0),
+                    ),
+                },
+            },
+        )?;
+        self.players.extend(output.players);
+        if need_bodies {
+            self.creatures = output.creatures;
+        }
+        self.lightning = output.storm;
+        self.blast.on_fire = output.saved.states;
+        self.blast.player_fire = output.saved.players;
+        self.blast.creature_fire = output.saved.creatures;
+        self.blast.match_random = output.saved.matches;
+        if let Some(error) = output.events.error {
+            return Err(error);
+        }
+        if let Some(out) = output.events.outcome {
+            let cell = Vec3::from_array(out.view.position).floor().as_ivec3();
+            if let Some(pressure) = out.pressure {
+                self.queue_explosion(crate::explosions::Request {
+                    cell: (cell + IVec3::Y).to_array(),
+                    pressure,
+                    incendiary: false,
+                    silent: true,
+                });
             }
-        }
-        let listener_distance = lightning::listener_distance(
-            target,
-            self.connected
-                .iter()
-                .map(|id| self.players[id].view.position),
-        );
-        let Some(out) = self.lightning.make(lightning::Context {
-            time: self.calendar.game_time,
-            target,
-            manual: false,
-            listener_distance,
-            bodies: &bodies,
-            leaves,
-            value: self.world.value(cell),
-        }) else {
-            return;
-        };
-        for (id, duration) in out.burns {
-            self.lightning_burn(decoded(id), duration);
-        }
-        for id in out.stats {
-            if let BodyId::Player(id) = decoded(id)
-                && let Some(a) = self.players.get_mut(&id)
-            {
-                a.view.lightning_strikes += 1;
+            if out.debris {
+                let point = cell.as_vec3() + Vec3::new(0.5, 1.5, 0.5);
+                self.emit_debris(self.world.value(cell), point, 2.5, point, 160.);
             }
+            for &id in &self.connected {
+                self.events
+                    .push((id, ServerMessage::Lightning(out.view.clone())));
+            }
+            self.save_requested = true;
         }
-        if let Some(pressure) = out.pressure {
-            self.queue_explosion(crate::explosions::Request {
-                cell: (cell + IVec3::Y).to_array(),
-                pressure,
-                incendiary: false,
-                silent: true,
-            });
-        }
-        if out.debris {
-            let point = cell.as_vec3() + Vec3::new(0.5, 1.5, 0.5);
-            self.emit_debris(self.world.value(cell), point, 2.5, point, 160.);
-        }
-        for &id in &self.connected {
-            self.events
-                .push((id, ServerMessage::Lightning(out.view.clone())));
-        }
-        self.save_requested = true;
+        Ok(())
+    }
+    pub(crate) fn update_lightning(&mut self) -> Result<(), String> {
+        self.storm_action(Operation::Sample)
+    }
+    pub(crate) fn synchronize_lightning(&mut self) -> Result<(), String> {
+        self.storm_action(Operation::Synchronize)
+    }
+    pub(crate) fn finish_lightning_frame(&mut self) -> Result<(), String> {
+        self.storm_action(Operation::Finish)
     }
 }
 

@@ -140,15 +140,7 @@ fn ensure(
         if !profiles.supports(template) || existing.is_some() {
             continue;
         }
-        let key = encoded(identity.id);
-        let old = match identity.id {
-            BodyId::Player(id) => saved.players.remove(&id),
-            BodyId::Creature(id) => saved.creatures.remove(&id),
-        }
-        .unwrap_or(0.);
-        let state = saved.states.remove(&key).unwrap_or_else(|| {
-            State::load_duration(rules.seed ^ 0x4f4e46 ^ key as u32 ^ (key >> 32) as u32, old)
-        });
+        let state = take_saved_state(&mut saved, rules.seed, identity.id);
         commands.entity(entity).insert(BodyFire(state));
     }
 }
@@ -156,35 +148,14 @@ fn prepare(
     requests: Res<Requests>,
     events: Res<Events>,
     catalog: Res<Catalog>,
-    mut bodies: Query<
-        (Entity, &Identity, &mut PhysicalBody, Option<&CreatureOrder>),
-        With<Simulated>,
-    >,
+    mut bodies: Query<PreparingBody, With<Simulated>>,
     mut spatial: ResMut<SpatialIndex>,
     mut commands: Commands,
 ) {
     if events.error.is_some() || !requests.0.iter().any(|op| matches!(op, Operation::Update)) {
         return;
     }
-    let mut ordered: Vec<_> = bodies
-        .iter()
-        .map(|(entity, identity, _, order)| (body_order(identity.id, order), entity))
-        .collect();
-    ordered.sort_by_key(|(key, _)| *key);
-    for (_, entity) in ordered {
-        let Ok((_, identity, mut body, _)) = bodies.get_mut(entity) else {
-            continue;
-        };
-        let template = match identity.id {
-            BodyId::Player(_) => "Player",
-            BodyId::Creature(_) => &identity.name,
-        };
-        body.body.profile = catalog.bodies.get(template).copied().unwrap_or_default();
-        spatial
-            .0
-            .update(identity.id, Vec3::from_array(body.body.position));
-        commands.entity(entity).remove::<BodyPending>();
-    }
+    prepare_bodies(&catalog, &mut spatial.0, &mut bodies, &mut commands);
 }
 struct Environment<'a> {
     terrain: &'a Terrain,
@@ -217,12 +188,6 @@ type Data = (
     &'static mut BodyFire,
     Option<&'static CreatureOrder>,
 );
-fn body_order(id: BodyId, order: Option<&CreatureOrder>) -> (u8, u64) {
-    match id {
-        BodyId::Player(id) => (0, id),
-        BodyId::Creature(id) => (1, order.map_or(id, |o| o.0)),
-    }
-}
 #[derive(bevy::ecs::system::SystemParam)]
 struct Resources<'w> {
     terrain: Res<'w, Terrain>,
@@ -407,7 +372,7 @@ impl AuthorityWorld {
             creatures: output_creatures,
         })
     }
-    fn export_body_fire(&mut self, entity: Entity, id: BodyId) -> Result<(), String> {
+    pub(super) fn export_body_fire(&mut self, entity: Entity, id: BodyId) -> Result<(), String> {
         let fire = self
             .world
             .get_entity_mut(entity)
@@ -424,6 +389,17 @@ impl AuthorityWorld {
     pub fn on_fire_profiles(&self) -> &Profiles {
         self.world.resource::<Profiles>()
     }
+}
+pub(super) fn take_saved_state(saved: &mut Saved, seed: u32, id: BodyId) -> State {
+    let key = encoded(id);
+    let old = match id {
+        BodyId::Player(id) => saved.players.remove(&id),
+        BodyId::Creature(id) => saved.creatures.remove(&id),
+    }
+    .unwrap_or(0.);
+    saved.states.remove(&key).unwrap_or_else(|| {
+        State::load_duration(seed ^ 0x4f4e46 ^ key as u32 ^ (key >> 32) as u32, old)
+    })
 }
 #[cfg(test)]
 #[path = "ignition_tests.rs"]

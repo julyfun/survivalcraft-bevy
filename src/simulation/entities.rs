@@ -30,6 +30,7 @@ pub struct Life {
 }
 #[derive(Component, Clone)]
 pub struct CharacterValues {
+    pub lightning_strikes: u64,
     pub food: f32,
     pub level: f32,
     pub selected: u8,
@@ -186,6 +187,7 @@ impl From<Actor> for PlayerBundle {
             token: actor.token,
         };
         let values = CharacterValues {
+            lightning_strikes: view.lightning_strikes,
             food: view.food,
             level: view.level,
             selected: view.selected,
@@ -266,6 +268,7 @@ impl PlayerBundle {
         view.food = self.values.food;
         view.air = self.life.air;
         view.level = self.values.level;
+        view.lightning_strikes = self.values.lightning_strikes;
         view.selected = self.values.selected;
         view.flying = self.values.flying;
         view.yaw = self.values.yaw;
@@ -368,6 +371,7 @@ pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
     view.food = values.food;
     view.air = life.air;
     view.level = values.level;
+    view.lightning_strikes = values.lightning_strikes;
     view.selected = values.selected;
     view.flying = values.flying;
     view.yaw = values.yaw;
@@ -430,6 +434,42 @@ pub struct CreatureProjection(pub(crate) CreatureView);
 /// Preserve saved resident/sound order without relying on archetype iteration.
 #[derive(Component, Clone)]
 pub struct CreatureOrder(pub u64);
+pub(super) type PreparingBody = (
+    Entity,
+    &'static Identity,
+    &'static mut PhysicalBody,
+    Option<&'static CreatureOrder>,
+);
+pub(super) fn body_order(id: BodyId, order: Option<&CreatureOrder>) -> (u8, u64) {
+    match id {
+        BodyId::Player(id) => (0, id),
+        BodyId::Creature(id) => (1, order.map_or(id, |o| o.0)),
+    }
+}
+pub(super) fn prepare_bodies(
+    catalog: &crate::catalog::Catalog,
+    space: &mut crate::body_space::BodySpace,
+    bodies: &mut Query<PreparingBody, With<super::Simulated>>,
+    commands: &mut Commands,
+) {
+    let mut ordered: Vec<_> = bodies
+        .iter()
+        .map(|(entity, identity, _, order)| (body_order(identity.id, order), entity))
+        .collect();
+    ordered.sort_by_key(|(key, _)| *key);
+    for (_, entity) in ordered {
+        let Ok((_, identity, mut body, _)) = bodies.get_mut(entity) else {
+            continue;
+        };
+        let template = match identity.id {
+            BodyId::Player(_) => "Player",
+            BodyId::Creature(_) => &identity.name,
+        };
+        body.body.profile = catalog.bodies.get(template).copied().unwrap_or_default();
+        space.update(identity.id, Vec3::from_array(body.body.position));
+        commands.entity(entity).remove::<BodyPending>();
+    }
+}
 #[derive(Bundle)]
 pub struct CreatureBundle {
     pub identity: Identity,
