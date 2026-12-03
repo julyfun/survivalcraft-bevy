@@ -4877,7 +4877,8 @@ pub fn thermal() -> Result<serde_json::Value, String> {
             h.peers[owner].thermometers == h.peers[observer].thermometers,
             "Gauge readings differ between clients",
         )?;
-        let meters = h.runtime.core.meters.as_ref().unwrap();
+        let saved_meters = h.runtime.core.simulation.saved_meters();
+        let meters = saved_meters.as_ref().unwrap();
         let warm = meters.reading(IVec3::new(2, 65, 0));
         let cold = meters.reading(IVec3::new(-2, 65, 0));
         require(warm > cold, "Campfire did not warm the nearer gauge")?;
@@ -4896,7 +4897,8 @@ pub fn thermal() -> Result<serde_json::Value, String> {
         let cooled = h
             .runtime
             .core
-            .meters
+            .simulation
+            .saved_meters()
             .as_ref()
             .unwrap()
             .reading(IVec3::new(2, 65, 0));
@@ -4906,7 +4908,8 @@ pub fn thermal() -> Result<serde_json::Value, String> {
             h.runtime.core.config.clone(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        let meter_json = |core: &Core| serde_json::to_value(&core.meters).unwrap();
+        let meter_json =
+            |core: &Core| serde_json::to_value(core.simulation.saved_meters()).unwrap();
         require(
             meter_json(&restored) == meter_json(&h.runtime.core),
             "Gauge work list lost on save",
@@ -5562,7 +5565,14 @@ pub fn calendar() -> Result<serde_json::Value, String> {
         h.runtime.core.edit(gauge - IVec3::Z, 3);
         h.runtime.core.edit(gauge, 120);
         h.runtime.core.update_meters();
-        let warm_reading = h.runtime.core.meters.as_ref().unwrap().reading(gauge);
+        let warm_reading = h
+            .runtime
+            .core
+            .simulation
+            .saved_meters()
+            .as_ref()
+            .unwrap()
+            .reading(gauge);
         let before_revision = h.runtime.core.revision;
         let before_edits = h.runtime.core.world.edits.clone();
         let mut replica = Terrain::new(42, true);
@@ -5603,7 +5613,7 @@ pub fn calendar() -> Result<serde_json::Value, String> {
                 && !replica.dirty.is_empty(),
             "Winter climate does not recolor client terrain",
         )?;
-        let world = crate::meters_server::LiveWorld {
+        let world = crate::thermal::TerrainWorld {
             world: &h.runtime.core.world,
             time: h.runtime.core.simulation.time().elapsed,
         };
@@ -5617,10 +5627,16 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             .round_ties_even() as i32;
         // Re-register a real gauge through the production Environment adapter.
         // This catches an adapter still using summer even if LiveWorld is correct.
-        h.runtime.core.meters = None;
-        h.runtime.core.meter_chunks.clear();
+        h.runtime.core.simulation.restore_meters(None)?;
         h.runtime.core.update_meters();
-        let cold_reading = h.runtime.core.meters.as_ref().unwrap().reading(gauge);
+        let cold_reading = h
+            .runtime
+            .core
+            .simulation
+            .saved_meters()
+            .as_ref()
+            .unwrap()
+            .reading(gauge);
         require(
             cold_reading == expected_reading && cold_reading < warm_reading,
             "Production gauge ignored the seasonal environment",

@@ -274,8 +274,6 @@ pub struct Core {
     pub body_contacts: Vec<(BodyId, BodyId)>,
     pub pending_explosions: Vec<crate::furnace::ExplosionRequest>,
     pub(crate) furnace_chunks: BTreeSet<[i32; 2]>,
-    pub meters: Option<crate::meters::State>,
-    pub(crate) meter_chunks: BTreeSet<[i32; 2]>,
     pub(crate) naked_spawn: bool,
 }
 fn token() -> Result<String, String> {
@@ -347,8 +345,6 @@ impl Core {
             body_contacts: Vec::new(),
             pending_explosions: Vec::new(),
             furnace_chunks: BTreeSet::new(),
-            meters: Some(crate::meters::State::default()),
-            meter_chunks: BTreeSet::new(),
             naked_spawn: false,
         };
         *core.simulation.storm_mut() = crate::lightning::State::new(core.config.seed ^ 0x4c4954);
@@ -791,7 +787,7 @@ impl Core {
                 if !meters.valid() {
                     return Err("Invalid saved thermometer state".into());
                 }
-                core.meters = Some(meters);
+                core.simulation.restore_meters(Some(meters))?;
             }
             // Notifications read terrain before locomotion can request nearby chunks.
             // A saved in-progress propagation must see the same loaded boundaries.
@@ -803,10 +799,7 @@ impl Core {
                 || core.simulation.has_fuses()
                 || core.simulation.has_projectiles()
                 || core.simulation.has_explosions()
-                || core
-                    .meters
-                    .as_ref()
-                    .is_some_and(crate::meters::State::has_work))
+                || core.simulation.has_meters())
                 && let Some(chunks) = saved.loaded_chunks
             {
                 for [x, z] in chunks {
@@ -2086,7 +2079,7 @@ impl Core {
             spread: self.simulation.spread_state().clone(),
             pickables: Some(self.simulation.pickable_snapshot()),
             blast: Some(self.saved_blast()),
-            meters: self.meters.clone(),
+            meters: self.simulation.saved_meters(),
             chests: self
                 .simulation
                 .chests()

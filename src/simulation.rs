@@ -12,6 +12,7 @@ pub mod exploding;
 pub mod fires;
 pub mod flight;
 pub mod footfalls;
+pub mod gauges;
 pub mod ignition;
 pub mod inventories;
 pub mod items;
@@ -65,6 +66,7 @@ pub enum Phase {
     Life,
     Terrain,
     Moving,
+    Gauges,
     Metabolism,
     Fatigue,
     Vitals,
@@ -227,6 +229,10 @@ impl Plugin for AuthorityPlugin {
             )
             .configure_sets(
                 AuthorityStep,
+                Phase::Gauges.after(Phase::Terrain).before(Phase::Moving),
+            )
+            .configure_sets(
+                AuthorityStep,
                 Phase::Moving
                     .after(Phase::Terrain)
                     .before(Phase::Metabolism),
@@ -304,6 +310,7 @@ impl Plugin for AuthorityPlugin {
         fires::configure(app);
         ignition::configure(app);
         moving::configure(app);
+        gauges::configure(app);
         timeflow::configure(app);
         tick::configure(app);
         storms::configure(app);

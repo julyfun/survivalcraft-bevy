@@ -40,8 +40,9 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     }
     core.simulation.clear_tables();
     core.simulation.clear_furnaces();
-    core.meters = Some(crate::meters::State::default());
-    core.meter_chunks.clear();
+    core.simulation
+        .restore_meters(Some(crate::meters::State::default()))
+        .unwrap_or_else(|error| core.simulation_error = Some(error));
     // Two north-facing gauges: the right one receives a campfire's heat ray.
     core.edit(IVec3::new(3, 65, 0), 209 | (15 << 14));
     for x in [-2, 2] {

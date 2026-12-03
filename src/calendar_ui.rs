@@ -155,7 +155,7 @@ fn captured(
         .save(format!("{stem}.png"))
         .expect("Save calendar screenshot");
     let expected = crate::thermal::calculate(
-        &crate::meters_server::LiveWorld {
+        &crate::thermal::TerrainWorld {
             world: &state.world,
             time: game.elapsed,
         },

@@ -260,3 +260,46 @@ pub fn summer_sky(elapsed: f64) -> f32 {
         1. - interval(dusk, t) / interval(dusk, night)
     }
 }
+
+pub struct TerrainWorld<'a> {
+    pub world: &'a crate::terrain::Terrain,
+    pub time: f64,
+}
+impl World for TerrainWorld<'_> {
+    fn value(&self, p: IVec3) -> u32 {
+        self.world.value(p)
+    }
+    fn column(&self, x: i32, z: i32) -> Option<Column> {
+        let k = crate::terrain::key(IVec3::new(x, 0, z));
+        let c = self.world.chunks.get(&k)?;
+        let (t, h) = c.climate[((x & 15) + 16 * (z & 15)) as usize];
+        let top = self
+            .world
+            .column(k, x & 15, z & 15)
+            .iter()
+            .rposition(|v| *v != 0)
+            .unwrap_or(0) as i32;
+        Some(Column {
+            temperature: t as f32,
+            humidity: h as f32,
+            top,
+            ready: true,
+        })
+    }
+    fn season(&self) -> f32 {
+        self.world.environment.season_temperature as f32
+    }
+    fn sky(&self) -> f32 {
+        self.world.environment.sky_at(self.time)
+    }
+    fn rain(&self) -> f32 {
+        self.world.weather.precipitation
+    }
+    fn ray_blocked(&self, a: Vec3, b: Vec3) -> bool {
+        crate::raycast::segment_matching(self.world, a, b, |v| {
+            let p = properties(v);
+            p.collidable && !p.transparent
+        })
+        .is_some()
+    }
+}

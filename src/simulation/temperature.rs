@@ -75,7 +75,7 @@ pub(super) fn update(
             let point = (Vec3::from_array(body.body.position) + 0.1 * Vec3::Y)
                 .floor()
                 .as_ivec3();
-            let world = crate::meters_server::LiveWorld {
+            let world = crate::thermal::TerrainWorld {
                 world: &terrain,
                 time: frame.age,
             };
