@@ -182,7 +182,11 @@ fn udder_save_version_nine_legacy_default_optional_electric_memory_and_corruptio
     for electric in [false, true] {
         c.creatures[0].udder = Some(crate::milking::State { last: 1234.5 });
         if electric {
-            c.electricity.state.persistent.write([1, 65, 0], -0f32);
+            c.simulation
+                .circuit_mut()
+                .state
+                .persistent
+                .write([1, 65, 0], -0f32);
         }
         c.save().unwrap();
         let good: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -190,7 +194,10 @@ fn udder_save_version_nine_legacy_default_optional_electric_memory_and_corruptio
         let cfg = c.config.clone();
         let reloaded = Core::open(cfg.clone(), c.catalog.clone()).unwrap();
         assert_eq!(reloaded.creatures[0].udder.as_ref().unwrap().last, 1234.5);
-        assert_eq!(reloaded.electricity.state.persistent.active(), electric);
+        assert_eq!(
+            reloaded.simulation.circuit().state.persistent.active(),
+            electric
+        );
         for kind in 0..4 {
             let mut bad = good.clone();
             match kind {
@@ -241,7 +248,11 @@ fn udder_world_library_mode_conversion_and_adventure_restart_preserve_cooldown_a
         1.,
     ));
     c.creatures[0].udder = Some(crate::milking::State { last: 1234.5 });
-    c.electricity.state.persistent.write([1, 65, 0], -1.);
+    c.simulation
+        .circuit_mut()
+        .state
+        .persistent
+        .write([1, 65, 0], -1.);
     c.save().unwrap();
     let path = c.config.save.clone();
     drop(c);
@@ -256,7 +267,10 @@ fn udder_world_library_mode_conversion_and_adventure_restart_preserve_cooldown_a
         let cfg = crate::world_rules::saved_config(&path).unwrap();
         let mut c = Core::open(cfg, catalog).unwrap();
         assert_eq!(c.creatures[0].udder.as_ref().unwrap().last, 1234.5);
-        assert_eq!(c.electricity.state.persistent.get([1, 65, 0]), Some(-1.));
+        assert_eq!(
+            c.simulation.circuit().state.persistent.get([1, 65, 0]),
+            Some(-1.)
+        );
         if mode == Mode::Adventure {
             c.ensure_adventure_snapshot().unwrap();
             c.creatures[0].udder.as_mut().unwrap().last = 2000.;

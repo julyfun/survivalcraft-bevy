@@ -15,10 +15,54 @@ impl CellFace {
         Self { cell, face }
     }
 }
+// Retired scalar adapter retained only as a source-fixture oracle.
+#[cfg(test)]
 pub trait World {
     fn value(&self, cell: Point) -> u32;
     fn loaded(&self, cell: Point) -> bool;
     fn change(&mut self, cell: Point, value: u32);
+}
+/// Read-only topology access, also usable while authoritative writes are suspended.
+pub trait ReadWorld {
+    fn read(&self, cell: Point) -> u32;
+    fn is_loaded(&self, cell: Point) -> bool;
+}
+#[cfg(test)]
+impl<T: World + ?Sized> ReadWorld for T {
+    fn read(&self, cell: Point) -> u32 {
+        self.value(cell)
+    }
+    fn is_loaded(&self, cell: Point) -> bool {
+        self.loaded(cell)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Write {
+    pub cell: Point,
+    pub value: u32,
+}
+/// First-notification order with last-notification reset flags, as in the source.
+#[derive(Default)]
+pub struct Notifications {
+    entries: Vec<(Point, bool)>,
+    index: BTreeMap<Point, usize>,
+}
+impl Notifications {
+    pub fn notify(&mut self, cell: Point, reset: bool) {
+        if let Some(&slot) = self.index.get(&cell) {
+            self.entries[slot].1 = reset;
+        } else {
+            self.index.insert(cell, self.entries.len());
+            self.entries.push((cell, reset));
+        }
+    }
+    pub fn drain(&mut self) -> Vec<(Point, bool)> {
+        self.index.clear();
+        std::mem::take(&mut self.entries)
+    }
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 struct Tables {
     ids: [u16; 12],
@@ -212,8 +256,8 @@ pub fn dig_wire(value: u32, index: usize) -> u32 {
 fn offset(a: Point, b: [i8; 3]) -> Point {
     std::array::from_fn(|i| a[i] + i32::from(b[i]))
 }
-fn paths(world: &impl World, from: CellFace) -> Vec<([i8; 6], u8, u8)> {
-    connection_paths(from, |p| world.value(p))
+fn paths(world: &impl ReadWorld, from: CellFace) -> Vec<([i8; 6], u8, u8)> {
+    connection_paths(from, |p| world.read(p))
 }
 /// Read-only connection query shared by simulation and terrain presentation.
 /// At most twenty local paths; never scans the circuit or advances it.
@@ -319,8 +363,7 @@ pub struct State {
     pub persistent: crate::electric_memory::Store,
     pub by_face: BTreeMap<CellFace, u64>,
     next_id: u64,
-    pending: VecDeque<Point>,
-    pending_set: BTreeMap<Point, bool>,
+    notifications: Notifications,
     queue: BTreeMap<i32, Vec<u64>>,
     queued: BTreeSet<(i32, u64)>,
 }
@@ -338,15 +381,10 @@ impl State {
         self.notify(cell, true)
     }
     pub fn notify(&mut self, cell: Point, reset: bool) {
-        if self.pending_set.insert(cell, reset).is_none() {
-            self.pending.push_back(cell)
-        }
+        self.notifications.notify(cell, reset);
     }
     pub fn drain_notifications(&mut self) -> Vec<(Point, bool)> {
-        self.pending
-            .drain(..)
-            .map(|p| (p, self.pending_set.remove(&p).unwrap()))
-            .collect()
+        self.notifications.drain()
     }
     fn schedule(&mut self, id: u64, step: i32) {
         if step > self.step && self.queued.insert((step, id)) {
@@ -379,11 +417,11 @@ impl State {
             }
         }
     }
-    fn add(&mut self, world: &impl World, kind: Kind, cells: Vec<CellFace>) {
+    fn add(&mut self, world: &impl ReadWorld, kind: Kind, cells: Vec<CellFace>) {
         if cells.is_empty() {
             return;
         }
-        let value = world.value(cells[0].cell);
+        let value = world.read(cells[0].cell);
         self.next_id += 1;
         let id = self.next_id;
         let voltage = match kind {
@@ -421,7 +459,6 @@ impl State {
         if let Some(Internal::Memory(memory)) = node.internal.as_deref() {
             node.voltage = memory.output(Some(0));
         }
-        self.nodes.insert(id, node);
         for cf in cells {
             self.by_face.insert(cf, id);
             for (p, port, other_port) in paths(world, cf) {
@@ -432,35 +469,31 @@ impl State {
                 if id == other {
                     continue;
                 }
-                self.nodes
-                    .get_mut(&id)
-                    .unwrap()
-                    .connections
-                    .push(Connection {
-                        other,
-                        port,
-                        other_port,
-                        face: p[4] as u8,
-                        other_face: p[5] as u8,
-                    });
-                self.nodes
-                    .get_mut(&other)
-                    .unwrap()
-                    .connections
-                    .push(Connection {
-                        other: id,
-                        port: other_port,
-                        other_port: port,
-                        face: p[5] as u8,
-                        other_face: p[4] as u8,
-                    });
+                let Some(neighbor) = self.nodes.get_mut(&other) else {
+                    continue;
+                };
+                node.connections.push(Connection {
+                    other,
+                    port,
+                    other_port,
+                    face: p[4] as u8,
+                    other_face: p[5] as u8,
+                });
+                neighbor.connections.push(Connection {
+                    other: id,
+                    port: other_port,
+                    other_port: port,
+                    face: p[5] as u8,
+                    other_face: p[4] as u8,
+                });
             }
         }
+        self.nodes.insert(id, node);
         self.schedule(id, self.step + 1);
         self.schedule_outputs(id, self.step + 2);
     }
-    fn topology(&mut self, world: &impl World) {
-        if self.pending.is_empty() {
+    fn topology(&mut self, world: &impl ReadWorld) {
+        if self.notifications.is_empty() {
             return;
         }
         let points = self.drain_notifications();
@@ -484,7 +517,7 @@ impl State {
                     }
                 }
             }
-            let value = world.value(point);
+            let value = world.read(point);
             if wire(value) {
                 if wire_set.insert(point) {
                     wires.push(point)
@@ -537,10 +570,10 @@ impl State {
                 let mut stack = vec![CellFace::new(point, face)];
                 let mut cells = Vec::new();
                 while let Some(cf) = stack.pop() {
-                    if visited.contains(&cf) || !world.loaded(cf.cell) {
+                    if visited.contains(&cf) || !world.is_loaded(cf.cell) {
                         continue;
                     }
-                    let mask = connected_wire_faces(world.value(cf.cell), cf.face);
+                    let mask = connected_wire_faces(world.read(cf.cell), cf.face);
                     for face in 0..6 {
                         if mask & (1 << face) != 0 {
                             let cf = CellFace::new(cf.cell, face);
@@ -561,7 +594,7 @@ impl State {
             }
         }
         for point in normals {
-            let value = world.value(point);
+            let value = world.read(point);
             let face = mounted_face(value);
             if face > 5 {
                 continue;
@@ -591,7 +624,9 @@ impl State {
         let Some(&id) = self.by_face.get(&cf) else {
             return false;
         };
-        let node = self.nodes.get_mut(&id).unwrap();
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return false;
+        };
         if node.kind != Kind::Button || node.pressed || node.voltage != 0. {
             return false;
         }
@@ -599,10 +634,8 @@ impl State {
         self.schedule(id, self.step + 1);
         true
     }
-    fn simulate(&mut self, world: &mut impl World, id: u64) {
-        let Some(node) = self.nodes.get(&id) else {
-            return;
-        };
+    fn simulate(&mut self, world: &impl ReadWorld, id: u64) -> Option<Write> {
+        let node = self.nodes.get(&id)?;
         let inputs: Vec<_> = node
             .connections
             .iter()
@@ -632,11 +665,12 @@ impl State {
         } else {
             0
         };
-        let node = self.nodes.get_mut(&id).unwrap();
+        let node = self.nodes.get_mut(&id)?;
         let old = node.voltage;
         let mut again = None;
         let mut persistent_write = None;
         let mut converter_changed = false;
+        let mut write = None;
         match node.kind {
             Kind::Wire => {
                 let bits = inputs
@@ -663,11 +697,14 @@ impl State {
                 node.intensity = intensity;
                 if elapsed >= 10 {
                     let cell = node.cells[0].cell;
-                    let value = world.value(cell);
-                    world.change(
+                    let value = world.read(cell);
+                    write = Some(Write {
                         cell,
-                        set_data(value, ((value >> 14) & !120) | (u32::from(intensity) << 3)),
-                    );
+                        value: set_data(
+                            value,
+                            ((value >> 14) & !120) | (u32::from(intensity) << 3),
+                        ),
+                    });
                 } else {
                     again = Some(self.step + 10 - elapsed)
                 }
@@ -707,6 +744,7 @@ impl State {
         if changed {
             self.schedule_outputs(id, self.step + 1)
         }
+        write
     }
     fn delay_predecessors(&self, mut id: u64) -> usize {
         let mut count = 0;
@@ -728,15 +766,48 @@ impl State {
         }
         count
     }
+    #[cfg(test)]
     fn run_due(&mut self, world: &mut impl World) {
         if let Some(due) = self.queue.remove(&self.step) {
             self.simulated += due.len();
             for id in due {
                 self.queued.remove(&(self.step, id));
-                self.simulate(world, id)
+                if let Some(write) = self.simulate(world, id) {
+                    world.change(write.cell, write.value);
+                }
             }
         }
     }
+    pub(crate) fn begin_frame(&mut self, dt: f32) {
+        self.frame_start = self.step;
+        self.simulated = 0;
+        self.remaining = (self.remaining + dt).min(0.1);
+    }
+    pub(crate) fn next_write(
+        &mut self,
+        world: &impl ReadWorld,
+        due: &mut VecDeque<u64>,
+    ) -> Option<Write> {
+        loop {
+            while let Some(id) = due.pop_front() {
+                self.queued.remove(&(self.step, id));
+                if let Some(write) = self.simulate(world, id) {
+                    return Some(write);
+                }
+            }
+            if self.remaining < 0.01 {
+                return None;
+            }
+            self.topology(world);
+            self.step += 1;
+            self.remaining -= 0.01;
+            if let Some(batch) = self.queue.remove(&self.step) {
+                self.simulated += batch.len();
+                *due = batch.into();
+            }
+        }
+    }
+    #[cfg(test)]
     pub fn update(&mut self, world: &mut impl World, dt: f32) {
         self.frame_start = self.step;
         self.simulated = 0;

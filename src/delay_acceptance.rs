@@ -71,7 +71,8 @@ fn until(h: &mut Harness, who: usize, p: IVec3, done: impl Fn(&Harness) -> bool)
     }
     panic!(
         "delay authority timeout at tick {} step {}",
-        h.runtime.core.tick, h.runtime.core.electricity.state.step
+        h.runtime.core.tick,
+        h.runtime.core.simulation.circuit().state.step
     );
 }
 fn signal(h: &mut Harness, who: usize, other: usize, lamp: IVec3, intensity: u8) {
@@ -103,7 +104,12 @@ fn delay_authority_chains_wire_gap_adjustable_and_actual_restart_local_tcp_modes
                     scene(survival, tcp, id, count, gap, delay, false);
                 until(&mut h, who, IVec3::new(2, 65, 0), |h| {
                     observed(h, who, lamp).is_some()
-                        && h.runtime.core.electricity.state.observes(last.to_array())
+                        && h.runtime
+                            .core
+                            .simulation
+                            .circuit()
+                            .state
+                            .observes(last.to_array())
                 });
                 signal(&mut h, who, other, lamp, 0);
                 let inventory = h.peers[who].you.as_ref().unwrap().inventory.clone();
@@ -111,11 +117,12 @@ fn delay_authority_chains_wire_gap_adjustable_and_actual_restart_local_tcp_modes
                 signal(&mut h, who, other, lamp, 15);
                 let tick = h.runtime.core.tick;
                 until(&mut h, who, last, |h| h.runtime.core.tick >= tick + 15);
-                let evaluated = h.runtime.core.electricity.evaluated;
+                let evaluated = h.runtime.core.simulation.circuit().evaluated;
                 let tick = h.runtime.core.tick;
                 until(&mut h, who, last, |h| h.runtime.core.tick >= tick + 20);
                 assert_eq!(
-                    h.runtime.core.electricity.evaluated, evaluated,
+                    h.runtime.core.simulation.circuit().evaluated,
+                    evaluated,
                     "settled delay circuits must not poll elements"
                 );
                 use_at(&mut h, who, IVec3::new(0, 65, 0));
@@ -128,7 +135,12 @@ fn delay_authority_chains_wire_gap_adjustable_and_actual_restart_local_tcp_modes
                 let (mut h, who, other) = super::gates::reopen(h, who, other, tcp);
                 until(&mut h, who, IVec3::new(2, 65, 0), |h| {
                     observed(h, who, last).is_some()
-                        && h.runtime.core.electricity.state.observes(last.to_array())
+                        && h.runtime
+                            .core
+                            .simulation
+                            .circuit()
+                            .state
+                            .observes(last.to_array())
                 });
                 assert_eq!(value(&h, who, last), word);
                 assert_eq!(h.peers[who].you.as_ref().unwrap().inventory, inventory);

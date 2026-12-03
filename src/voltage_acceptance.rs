@@ -129,7 +129,12 @@ fn voltage_editor_authority_world_circuits_restart_local_tcp_modes() {
                     |h| aim(h, who, p, false, false, 0),
                     |h| {
                         observed(h, who, p).is_some()
-                            && h.runtime.core.electricity.state.observes(p.to_array())
+                            && h.runtime
+                                .core
+                                .simulation
+                                .circuit()
+                                .state
+                                .observes(p.to_array())
                     },
                 );
                 let inventory = h.peers[who].you.as_ref().unwrap().inventory.clone();
@@ -193,7 +198,12 @@ fn voltage_editor_authority_world_circuits_restart_local_tcp_modes() {
                     |h| aim(h, who, p, false, false, 0),
                     |h| {
                         observed(h, who, p).is_some()
-                            && h.runtime.core.electricity.state.observes(p.to_array())
+                            && h.runtime
+                                .core
+                                .simulation
+                                .circuit()
+                                .state
+                                .observes(p.to_array())
                     },
                 );
                 assert_eq!(value(&h, who, p), saved);

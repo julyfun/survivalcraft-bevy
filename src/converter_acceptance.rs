@@ -139,9 +139,9 @@ fn converters_authority_all_materials_gray_codes_rotations_and_actual_restarts_l
                 }
                 levels(&mut h, who, other, [15; 4]);
                 settled(&mut h, who);
-                let evaluated = h.runtime.core.electricity.evaluated;
+                let evaluated = h.runtime.core.simulation.circuit().evaluated;
                 settled(&mut h, who);
-                assert_eq!(h.runtime.core.electricity.evaluated, evaluated);
+                assert_eq!(h.runtime.core.simulation.circuit().evaluated, evaluated);
                 inventory_command(&mut h, who, Intent::Input(Input::default()), true).unwrap();
                 inventory_command(&mut h, who, Intent::Save, true).unwrap();
                 h.wait(|h| h.peers[who].saved).unwrap();

@@ -36,7 +36,8 @@ fn press(h: &mut Harness, who: usize, cell: IVec3) {
 fn memory(h: &Harness, cell: IVec3) -> Option<u32> {
     h.runtime
         .core
-        .electricity
+        .simulation
+        .circuit()
         .state
         .persistent
         .get(cell.to_array())
@@ -86,9 +87,9 @@ fn stateful_authority_counter_overflow_latch_clock_actual_restart_local_tcp_mode
             signal(&mut h, who, other, p(6, -2), 15);
             let before = [memory(&h, p(0, 0)), memory(&h, p(6, 0))];
             settled(&mut h, who);
-            let evaluated = h.runtime.core.electricity.evaluated;
+            let evaluated = h.runtime.core.simulation.circuit().evaluated;
             settled(&mut h, who);
-            assert_eq!(h.runtime.core.electricity.evaluated, evaluated);
+            assert_eq!(h.runtime.core.simulation.circuit().evaluated, evaluated);
             inventory_command(&mut h, who, Intent::Input(Input::default()), true).unwrap();
             inventory_command(&mut h, who, Intent::Save, true).unwrap();
             h.wait(|h| h.peers[who].saved).unwrap();
@@ -143,8 +144,9 @@ fn stateful_authority_normal_rotations_mining_placement_support_and_fresh_memory
                     assert!(actor.view.inventory.add_slot(0, 162, 1));
                     actor.view.inventory.remove_slot(5, crate::creative::COUNT);
                     assert!(actor.view.inventory.add_slot(5, id, 8));
-                    c.electricity.state.drain_notifications();
-                    c.electricity
+                    c.simulation.circuit_mut().state.drain_notifications();
+                    c.simulation
+                        .circuit_mut()
                         .state
                         .persistent
                         .write([2, 65, 0], if id == 184 { 14. / 15. } else { 1. });

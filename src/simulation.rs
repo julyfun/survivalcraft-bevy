@@ -3,6 +3,7 @@
 pub mod actors;
 pub mod brains;
 pub mod campfires;
+pub mod circuits;
 pub mod contacts;
 pub mod controls;
 pub mod disease;
@@ -285,6 +286,7 @@ impl Plugin for AuthorityPlugin {
         inventories::configure(app);
         terrain_changes::configure(app);
         support::configure(app);
+        circuits::configure(app);
         campfires::configure(app);
         fires::configure(app);
         ignition::configure(app);

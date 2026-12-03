@@ -154,8 +154,9 @@ pub fn prepare_stateful(core: &mut Core) -> Result<(), String> {
     core.spawn = [3.5, 65. + EYE, 2.5];
     // Pending terrain edits must run before fixture memory is seeded, matching
     // source generated-chunk initialization instead of clearing this declared seed.
-    core.electricity.state.drain_notifications();
-    core.electricity
+    core.simulation.circuit_mut().state.drain_notifications();
+    core.simulation
+        .circuit_mut()
         .state
         .persistent
         .write([0, 65, 0], 14. / 15.);

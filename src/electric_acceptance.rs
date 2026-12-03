@@ -140,8 +140,8 @@ fn drive(
     );
     panic!(
         "Electric authority timeout: step {} nodes {} input {:?} replica inventory {:?} ray {:?} wire {} lamp {}",
-        h.runtime.core.electricity.state.step,
-        h.runtime.core.electricity.state.nodes.len(),
+        h.runtime.core.simulation.circuit().state.step,
+        h.runtime.core.simulation.circuit().state.nodes.len(),
         request,
         h.peers[who].you.as_ref().unwrap().inventory,
         h.runtime
@@ -166,7 +166,7 @@ fn aim_offset(h: &Harness, who: usize, p: IVec3, offset: Vec3) -> Input {
     input
 }
 fn voltage(h: &Harness, p: IVec3) -> f32 {
-    let state = &h.runtime.core.electricity.state;
+    let state = &h.runtime.core.simulation.circuit().state;
     state
         .by_face
         .get(&crate::electricity::CellFace::new(p.to_array(), 4))
@@ -190,7 +190,7 @@ fn electric_authority_button_pulse_and_thrown_item_local_tcp() {
             &mut h,
             who,
             |h| aim(h, who, button, false, false, 0),
-            |h| h.runtime.core.electricity.state.nodes.len() >= 6,
+            |h| h.runtime.core.simulation.circuit().state.nodes.len() >= 6,
         );
         use_at(&mut h, who, button);
         drive(
@@ -199,7 +199,7 @@ fn electric_authority_button_pulse_and_thrown_item_local_tcp() {
             |h| aim(h, who, button, false, false, 0),
             |h| voltage(h, button) == 1.,
         );
-        let first = h.runtime.core.electricity.state.step;
+        let first = h.runtime.core.simulation.circuit().state.step;
         use_at(&mut h, who, button);
         drive(
             &mut h,
@@ -208,7 +208,7 @@ fn electric_authority_button_pulse_and_thrown_item_local_tcp() {
             |h| voltage(h, button) == 0.,
         );
         assert!(
-            h.runtime.core.electricity.state.step <= first + 13,
+            h.runtime.core.simulation.circuit().state.step <= first + 13,
             "Repeated use must not extend the pulse"
         );
         let tick = h.runtime.core.tick;
@@ -281,7 +281,7 @@ fn electric_authority_wire_cut_place_and_support_local_tcp_modes() {
                 &mut h,
                 who,
                 |h| aim(h, who, switch, false, false, 0),
-                |h| h.runtime.core.electricity.state.nodes.len() >= 6,
+                |h| h.runtime.core.simulation.circuit().state.nodes.len() >= 6,
             );
             use_at(&mut h, who, switch);
             drive(
@@ -517,7 +517,7 @@ fn electric_authority_switch_replication_quiet_save_reload_local_tcp_modes() {
                 |h| aim(h, who, switch, false, false, 0),
                 |h| {
                     observed(h, who, lamp).is_some()
-                        && h.runtime.core.electricity.state.nodes.len() >= 5
+                        && h.runtime.core.simulation.circuit().state.nodes.len() >= 5
                 },
             );
             use_at(&mut h, who, switch);
@@ -540,8 +540,8 @@ fn electric_authority_switch_replication_quiet_save_reload_local_tcp_modes() {
                 |h| aim(h, who, switch, false, false, 0),
                 |h| h.runtime.core.tick >= tick + 20,
             );
-            let evaluated = h.runtime.core.electricity.evaluated;
-            let step = h.runtime.core.electricity.state.step;
+            let evaluated = h.runtime.core.simulation.circuit().evaluated;
+            let step = h.runtime.core.simulation.circuit().state.step;
             let tick = h.runtime.core.tick;
             drive(
                 &mut h,
@@ -550,10 +550,11 @@ fn electric_authority_switch_replication_quiet_save_reload_local_tcp_modes() {
                 |h| h.runtime.core.tick >= tick + 80,
             );
             assert_eq!(
-                h.runtime.core.electricity.evaluated, evaluated,
+                h.runtime.core.simulation.circuit().evaluated,
+                evaluated,
                 "Settled network must not poll its nodes"
             );
-            assert!(h.runtime.core.electricity.state.step > step + 200);
+            assert!(h.runtime.core.simulation.circuit().state.step > step + 200);
             assert_eq!(h.peers[who].you.as_ref().unwrap().inventory, before);
             use_at(&mut h, who, switch);
             drive(
@@ -603,7 +604,7 @@ fn electric_authority_switch_replication_quiet_save_reload_local_tcp_modes() {
                 Catalog::load(std::path::Path::new("assets")).unwrap(),
             )
             .unwrap();
-            assert!(loaded.electricity.state.nodes.is_empty());
+            assert!(loaded.simulation.circuit().state.nodes.is_empty());
             assert_eq!(crate::electricity::intensity(loaded.world.value(lamp)), 15);
             assert_eq!(loaded.players[&ids[0]].view.inventory, before);
             let runtime = Runtime::new(
@@ -626,7 +627,7 @@ fn electric_authority_switch_replication_quiet_save_reload_local_tcp_modes() {
                 who,
                 |h| aim(h, who, switch, false, false, 0),
                 |h| {
-                    h.runtime.core.electricity.state.nodes.len() >= 5
+                    h.runtime.core.simulation.circuit().state.nodes.len() >= 5
                         && observed(h, who, lamp).is_some()
                 },
             );

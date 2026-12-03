@@ -128,7 +128,8 @@ fn logic_gate_authority_all_six_truth_rotation_dig_place_support_local_tcp_modes
                     |h| {
                         h.runtime
                             .core
-                            .electricity
+                            .simulation
+                            .circuit()
                             .state
                             .by_face
                             .contains_key(&crate::electricity::CellFace::new(gate.to_array(), 4))
@@ -156,7 +157,7 @@ fn logic_gate_authority_all_six_truth_rotation_dig_place_support_local_tcp_modes
                     |h| aim(h, who, gate, false, false, 0),
                     |h| h.runtime.core.tick >= tick + 12,
                 );
-                let before = h.runtime.core.electricity.evaluated;
+                let before = h.runtime.core.simulation.circuit().evaluated;
                 let tick = h.runtime.core.tick;
                 drive(
                     &mut h,
@@ -165,7 +166,8 @@ fn logic_gate_authority_all_six_truth_rotation_dig_place_support_local_tcp_modes
                     |h| h.runtime.core.tick >= tick + 32,
                 );
                 assert_eq!(
-                    h.runtime.core.electricity.evaluated, before,
+                    h.runtime.core.simulation.circuit().evaluated,
+                    before,
                     "stable gate must not poll"
                 );
                 for rot in [2, 3, 0, 1] {
@@ -282,7 +284,7 @@ pub(super) fn reopen(h: Harness, who: usize, other: usize, tcp: bool) -> (Harnes
         Catalog::load(std::path::Path::new("assets")).unwrap(),
     )
     .unwrap();
-    assert!(core.electricity.state.nodes.is_empty());
+    assert!(core.simulation.circuit().state.nodes.is_empty());
     let runtime = Runtime::new(
         core,
         Some("127.0.0.1:0".parse().unwrap()),
@@ -328,7 +330,8 @@ fn logic_gate_authority_actual_restart_preserves_rotation_and_rebuilds_local_tcp
                     observed(h, who, gate).is_some()
                         && h.runtime
                             .core
-                            .electricity
+                            .simulation
+                            .circuit()
                             .state
                             .by_face
                             .contains_key(&crate::electricity::CellFace::new(gate.to_array(), 4))

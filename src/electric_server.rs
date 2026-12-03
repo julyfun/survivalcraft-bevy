@@ -1,105 +1,30 @@
 //! Shared authority adapter. Clock, queues and topology stay out of the client.
 use crate::{
     authority::{Actor, Core},
-    electricity::{self, CellFace, World},
-    terrain::key,
+    electricity::{self, CellFace},
 };
 use bevy::math::{IVec3, Vec3};
 use std::collections::BTreeSet;
-#[derive(Default)]
-pub struct Runtime {
-    pub state: electricity::State,
-    chunks: BTreeSet<[i32; 2]>,
-    pub indexed_cells: u64,
-    pub evaluated: u64,
-    pub detached: bool,
-}
-struct Environment<'a> {
-    core: &'a mut Core,
-}
-impl World for Environment<'_> {
-    fn value(&self, point: [i32; 3]) -> u32 {
-        let p = IVec3::from_array(point);
-        if !(0..256).contains(&p.y) || !self.core.world.chunks.contains_key(&key(p)) {
-            return 0;
-        }
-        self.core.world.value(p)
-    }
-    fn loaded(&self, point: [i32; 3]) -> bool {
-        self.core
-            .world
-            .chunks
-            .contains_key(&key(IVec3::from_array(point)))
-    }
-    fn change(&mut self, point: [i32; 3], value: u32) {
-        self.core.edit(IVec3::from_array(point), value)
-    }
-}
 impl Core {
     pub(crate) fn update_electricity(&mut self) {
-        // Scan each loaded chunk once. Subsequent edits arrive through normal
-        // terrain notifications; settled circuits never poll every element.
-        let new: Vec<_> = self
-            .world
-            .chunks
-            .keys()
-            .filter(|k| !self.electricity.chunks.contains(&k.to_array()))
-            .copied()
-            .collect();
-        for chunk in new {
-            self.electricity.chunks.insert(chunk.to_array());
-            for x in 0..16 {
-                for z in 0..16 {
-                    for (y, &id) in self.world.column(chunk, x, z).iter().enumerate() {
-                        self.electricity.indexed_cells += 1;
-                        if electricity::supported(u32::from(id)) {
-                            self.electricity.state.changed([
-                                chunk.x * 16 + x,
-                                y as i32,
-                                chunk.y * 16 + z,
-                            ])
-                        }
-                    }
+        use crate::simulation::circuits::Signal;
+        let mut begin = Some(self.sim_dt);
+        loop {
+            match self.simulation.circuit_step(&mut self.world, begin.take()) {
+                Ok(Signal::Write(write)) => self.edit(IVec3::from_array(write.cell), write.value),
+                Ok(Signal::Complete { save }) => {
+                    self.save_requested |= save;
+                    return;
+                }
+                Err(error) => {
+                    self.simulation_error = Some(error);
+                    return;
                 }
             }
         }
-        let mut runtime = std::mem::take(&mut self.electricity);
-        self.electricity.detached = true;
-        let dt = self.sim_dt;
-        runtime.state.update(&mut Environment { core: self }, dt);
-        runtime.evaluated += runtime.state.simulated as u64;
-        // Normal ChangeCell callbacks executed while the state was detached.
-        // Feed them to the next update, matching the terrain notification phase.
-        for (p, reset) in self.electricity.state.drain_notifications() {
-            runtime.state.notify(p, reset)
-        }
-        if runtime.state.persistent.take_dirty() {
-            self.save_requested = true;
-        }
-        self.electricity = runtime;
     }
     pub(crate) fn discard_electricity(&mut self, retained: &BTreeSet<[i32; 2]>) {
-        let removed: BTreeSet<_> = self
-            .electricity
-            .chunks
-            .difference(retained)
-            .copied()
-            .collect();
-        if removed.is_empty() {
-            return;
-        }
-        self.electricity.chunks.retain(|k| retained.contains(k));
-        let points: Vec<_> = self
-            .electricity
-            .state
-            .by_face
-            .keys()
-            .filter(|cf| removed.contains(&[cf.cell[0] >> 4, cf.cell[2] >> 4]))
-            .map(|cf| cf.cell)
-            .collect();
-        for point in points {
-            self.electricity.state.changed(point)
-        }
+        self.simulation.discard_circuits(retained);
     }
     pub(crate) fn electric_interact(&mut self, a: &Actor, cell: IVec3) -> bool {
         let value = self.world.value(cell);
@@ -111,7 +36,7 @@ impl Core {
             }
             142 => {
                 let cf = CellFace::new(cell.to_array(), ((value >> 14) & 7) as u8);
-                self.electricity.state.press(cf)
+                self.simulation.circuit_mut().state.press(cf)
             }
             _ if crate::logic_gates::supported(value)
                 || crate::delay_gates::supported(value)
@@ -166,7 +91,7 @@ impl Core {
         let value = self.world.value(cell);
         if value & 1023 == 142 {
             let cf = CellFace::new(cell.to_array(), ((value >> 14) & 7) as u8);
-            if self.electricity.state.press(cf) {
+            if self.simulation.circuit_mut().state.press(cf) {
                 self.electric_click(cell, None);
             }
         }

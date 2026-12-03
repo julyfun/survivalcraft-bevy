@@ -248,7 +248,6 @@ pub struct Core {
     pub(crate) debug: Option<crate::debug_tools::Authority>,
     pub natural: Option<crate::natural_population::State>,
     pub lighting: crate::lighting::State,
-    pub(crate) electricity: crate::electric_server::Runtime,
     pub(crate) weapon_randoms: [crate::noise::Random; 3],
     pub(crate) sim_dt: f32,
     pub(crate) clock: crate::sleep::TimePolicy,
@@ -335,7 +334,6 @@ impl Core {
             moving: Default::default(),
             natural: None,
             lighting: Default::default(),
-            electricity: Default::default(),
             weapon_randoms: std::array::from_fn(|i| {
                 crate::noise::Random::new(config.seed ^ (0x57455000 + i as u32))
             }),
@@ -386,7 +384,8 @@ impl Core {
             .as_ref()
             .and_then(|s| s.electric_memory.clone())
         {
-            core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
+            core.simulation.circuit_mut().state.persistent =
+                crate::electric_memory::Store::restore(rows)?;
         }
         if let Some(saved) = saved {
             if (saved.version == 8 && saved.electric_memory.is_none())
@@ -444,7 +443,8 @@ impl Core {
                 .transpose()?;
             let imported_memory = saved.electric_memory.is_none();
             if let Some(rows) = saved.electric_memory {
-                core.electricity.state.persistent = crate::electric_memory::Store::restore(rows)?;
+                core.simulation.circuit_mut().state.persistent =
+                    crate::electric_memory::Store::restore(rows)?;
             }
             if !(2..=15).contains(&saved.version)
                 || saved.physics_version > 1
@@ -739,7 +739,11 @@ impl Core {
                     return Err("Invalid saved edit".into());
                 }
                 if imported_memory {
-                    core.electricity.state.persistent.remove(p.to_array());
+                    core.simulation
+                        .circuit_mut()
+                        .state
+                        .persistent
+                        .remove(p.to_array());
                 }
                 core.world.edits.entry(key(p)).or_default().insert(p, v);
                 core.chunk_revisions.insert(key(p), core.revision);
@@ -1213,12 +1217,12 @@ impl Core {
                 if next != target.value {
                     self.edit(hit.cell, next);
                     if kind == crate::electric_parameter::Kind::Delay {
-                        self.electricity
-                            .state
-                            .queue_cell(crate::electricity::CellFace::new(
+                        self.simulation.circuit_mut().state.queue_cell(
+                            crate::electricity::CellFace::new(
                                 hit.cell.to_array(),
                                 crate::electricity::mounted_face(target.value),
-                            ));
+                            ),
+                        );
                     }
                     self.save_requested = true;
                 }
@@ -2176,17 +2180,18 @@ impl Core {
             self.simulation.changed_block(p);
             let p = IVec3::from_array(p);
             self.notify_loose(p);
-            if self.electricity.detached
+            if self.simulation.circuit().detached
                 || crate::electricity::supported(self.world.value(p))
-                || self.electricity.state.observes(p.to_array())
+                || self.simulation.circuit().state.observes(p.to_array())
                 || self
-                    .electricity
+                    .simulation
+                    .circuit()
                     .state
                     .persistent
                     .get(p.to_array())
                     .is_some()
             {
-                self.electricity.state.modified(p.to_array());
+                self.simulation.circuit_modified(p.to_array());
             }
             self.fire_changed(p);
             self.campfire_changed(p);
@@ -2342,7 +2347,7 @@ impl Core {
                 .natural
                 .as_ref()
                 .map(crate::natural_population::State::save),
-            electric_memory: self.electricity.state.persistent.save(),
+            electric_memory: self.simulation.circuit().state.persistent.save(),
             world_settings: self.world_settings.clone(),
             world_rules: self.world_rules.clone(),
             source: self.config.source.clone(),
@@ -2383,7 +2388,7 @@ impl Core {
                 10
             } else if self.creatures.iter().any(|a| a.udder.is_some()) {
                 9
-            } else if self.electricity.state.persistent.active() {
+            } else if self.simulation.circuit().state.persistent.active() {
                 8
             } else if self.players.values().any(|a| {
                 a.sleep.is_some()

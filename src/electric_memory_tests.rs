@@ -31,14 +31,19 @@ fn electric_memory_save_versions_empty_state_corruption_and_old_compatibility() 
     let legacy = saved(&path);
     assert_eq!(legacy["version"], 2);
     assert!(legacy.get("electric_memory").is_none());
-    core.electricity.state.persistent.write([1, 65, 0], -0f32);
+    core.simulation
+        .circuit_mut()
+        .state
+        .persistent
+        .write([1, 65, 0], -0f32);
     core.save().unwrap();
     let v8 = saved(&path);
     assert_eq!(v8["version"], 8);
     assert_eq!(
         open(cfg.clone())
             .unwrap()
-            .electricity
+            .simulation
+            .circuit()
             .state
             .persistent
             .get([1, 65, 0])
@@ -60,14 +65,26 @@ fn electric_memory_save_versions_empty_state_corruption_and_old_compatibility() 
         fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
         assert!(open(cfg.clone()).is_err());
     }
-    core.electricity.state.persistent.remove([1, 65, 0]);
+    core.simulation
+        .circuit_mut()
+        .state
+        .persistent
+        .remove([1, 65, 0]);
     core.save().unwrap();
     assert_eq!(saved(&path)["electric_memory"], serde_json::json!([]));
     let loaded = open(cfg.clone()).unwrap();
-    assert!(loaded.electricity.state.persistent.active());
-    assert!(loaded.electricity.state.nodes.is_empty());
+    assert!(loaded.simulation.circuit().state.persistent.active());
+    assert!(loaded.simulation.circuit().state.nodes.is_empty());
     fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-    assert!(!open(cfg).unwrap().electricity.state.persistent.active());
+    assert!(
+        !open(cfg)
+            .unwrap()
+            .simulation
+            .circuit()
+            .state
+            .persistent
+            .active()
+    );
 }
 #[test]
 fn electric_memory_original_import_scope_legacy_edits_and_explicit_empty_override() {
@@ -80,10 +97,13 @@ fn electric_memory_original_import_scope_legacy_edits_and_explicit_empty_overrid
     cfg.source = Some(source.canonicalize().unwrap());
     let mut core = open(cfg.clone()).unwrap();
     assert_eq!(
-        core.electricity.state.persistent.get([0, 65, 0]),
+        core.simulation.circuit().state.persistent.get([0, 65, 0]),
         Some(7. / 15.)
     );
-    assert_eq!(core.electricity.state.persistent.get([1, 65, 0]), Some(1.));
+    assert_eq!(
+        core.simulation.circuit().state.persistent.get([1, 65, 0]),
+        Some(1.)
+    );
     core.save().unwrap();
     let mut legacy = saved(&path);
     legacy["version"] = 4.into();
@@ -91,17 +111,21 @@ fn electric_memory_original_import_scope_legacy_edits_and_explicit_empty_overrid
     legacy["edits"] = serde_json::json!([[[0, 65, 0], 0]]);
     fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
     let loaded = open(cfg.clone()).unwrap();
-    assert_eq!(loaded.electricity.state.persistent.get([0, 65, 0]), None);
     assert_eq!(
-        loaded.electricity.state.persistent.get([1, 65, 0]),
+        loaded.simulation.circuit().state.persistent.get([0, 65, 0]),
+        None
+    );
+    assert_eq!(
+        loaded.simulation.circuit().state.persistent.get([1, 65, 0]),
         Some(1.)
     );
-    core.electricity.state.persistent = Store::restore(Vec::new()).unwrap();
+    core.simulation.circuit_mut().state.persistent = Store::restore(Vec::new()).unwrap();
     core.save().unwrap();
     assert!(
         open(cfg)
             .unwrap()
-            .electricity
+            .simulation
+            .circuit()
             .state
             .persistent
             .all()
@@ -128,7 +152,11 @@ fn electric_memory_mode_conversion_library_and_adventure_snapshot_preserve_versi
             42,
         )
         .unwrap();
-    core.electricity.state.persistent.write([1, 65, 0], -1.);
+    core.simulation
+        .circuit_mut()
+        .state
+        .persistent
+        .write([1, 65, 0], -1.);
     core.save().unwrap();
     let path = core.config.save.clone();
     drop(core);
@@ -143,15 +171,20 @@ fn electric_memory_mode_conversion_library_and_adventure_snapshot_preserve_versi
         let cfg = crate::world_rules::saved_config(&path).unwrap();
         let mut loaded = open(cfg).unwrap();
         assert_eq!(
-            loaded.electricity.state.persistent.get([1, 65, 0]),
+            loaded.simulation.circuit().state.persistent.get([1, 65, 0]),
             Some(-1.)
         );
         if mode == Mode::Adventure {
             loaded.ensure_adventure_snapshot().unwrap();
-            loaded.electricity.state.persistent.remove([1, 65, 0]);
+            loaded
+                .simulation
+                .circuit_mut()
+                .state
+                .persistent
+                .remove([1, 65, 0]);
             loaded.restart_adventure().unwrap();
             assert_eq!(
-                loaded.electricity.state.persistent.get([1, 65, 0]),
+                loaded.simulation.circuit().state.persistent.get([1, 65, 0]),
                 Some(-1.)
             );
         }
@@ -167,21 +200,27 @@ fn electric_memory_chunk_discard_and_rescan_preserve_state_without_retaining_gra
     for _ in 0..20 {
         core.update_electricity();
     }
-    let before = core.electricity.state.persistent.get([0, 65, 0]);
+    let before = core.simulation.circuit().state.persistent.get([0, 65, 0]);
     assert_eq!(before, Some(14. / 15.));
     let retained = std::collections::BTreeSet::new();
     core.discard_electricity(&retained);
     core.world.chunks.clear();
     core.update_electricity();
-    assert!(core.electricity.state.nodes.is_empty());
-    assert_eq!(core.electricity.state.persistent.get([0, 65, 0]), before);
+    assert!(core.simulation.circuit().state.nodes.is_empty());
+    assert_eq!(
+        core.simulation.circuit().state.persistent.get([0, 65, 0]),
+        before
+    );
     core.world.ensure(IVec2::ZERO);
     core.world.ensure(IVec2::new(-1, 0));
     core.world.ensure(IVec2::new(0, -1));
     for _ in 0..20 {
         core.update_electricity();
     }
-    assert_eq!(core.electricity.state.persistent.get([0, 65, 0]), before);
+    assert_eq!(
+        core.simulation.circuit().state.persistent.get([0, 65, 0]),
+        before
+    );
     assert_eq!(
         crate::electricity::intensity(core.world.value(IVec3::new(0, 65, -2))),
         13
