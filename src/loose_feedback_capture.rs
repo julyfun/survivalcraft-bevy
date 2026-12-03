@@ -132,14 +132,16 @@ pub fn drive(
             let d = p.as_vec3() + Vec3::new(0.5, 1., 0.5) - v.camera.translation;
             client.input.yaw = (-d.x).atan2(-d.z);
             client.input.pitch = d.y.atan2(d.xz().length());
+            // Normal player input reports its observed target on every frame,
+            // including idle frames coalesced with the one-shot use edge.
+            client.input.target = Some(Target {
+                cell: p.to_array(),
+                value: v.world.value(p),
+                revision: client.revision(crate::terrain::key(p)),
+            });
             let sequence = *state.placed.get_or_insert(client.sequence);
             if client.sequence == sequence {
                 client.input.use_item = true;
-                client.input.target = Some(Target {
-                    cell: p.to_array(),
-                    value: v.world.value(p),
-                    revision: client.revision(crate::terrain::key(p)),
-                });
             }
             if v.world.get(p + IVec3::Y) == 31 {
                 state.phase = 4;

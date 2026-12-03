@@ -145,8 +145,11 @@ impl Space {
     }
 }
 pub fn colliders(sets: &[Set]) -> Space {
+    colliders_from(sets)
+}
+pub fn colliders_from<'a>(sets: impl IntoIterator<Item = &'a Set>) -> Space {
     let mut space = Space::default();
-    for c in sets.iter().flat_map(|s| {
+    for c in sets.into_iter().flat_map(|s| {
         s.blocks.iter().map(|b| {
             let p = Vec3::from_array(s.position) + IVec3::from_array(b.offset).as_vec3();
             Collider {

@@ -1436,7 +1436,10 @@ impl Core {
             self.update_shapes(p);
         }
         self.update_meters();
-        self.update_moving_blocks();
+        if let Err(error) = self.update_moving_blocks() {
+            self.simulation_error = Some(error);
+            return;
+        }
         self.update_electricity();
         if let Err(error) = self.run_player_update(crate::simulation::physiology::Pass::Conditions)
         {

@@ -13,6 +13,7 @@ pub mod life;
 pub mod melee;
 pub mod models;
 pub mod motion;
+pub mod moving;
 pub mod physiology;
 pub mod rest;
 pub mod strikes;
@@ -46,6 +47,7 @@ pub enum Phase {
     Sickness,
     Life,
     Terrain,
+    Moving,
     Metabolism,
     Fatigue,
     Vitals,
@@ -184,6 +186,12 @@ impl Plugin for AuthorityPlugin {
             )
             .configure_sets(
                 AuthorityStep,
+                Phase::Moving
+                    .after(Phase::Terrain)
+                    .before(Phase::Metabolism),
+            )
+            .configure_sets(
+                AuthorityStep,
                 Phase::Campfires
                     .after(Phase::Processing)
                     .before(Phase::Sickness),
@@ -245,6 +253,7 @@ impl Plugin for AuthorityPlugin {
         campfires::configure(app);
         fires::configure(app);
         ignition::configure(app);
+        moving::configure(app);
         weapons::configure(app);
     }
 }

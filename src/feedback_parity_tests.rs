@@ -174,7 +174,7 @@ fn original_loose_support_destructibility_neighbor_trigger_and_motion_traces() {
         }
         for tick in 1..=150 {
             core.tick = tick;
-            core.update_moving_blocks();
+            core.update_moving_blocks().unwrap();
             if let Some(frame) = c["frames"]
                 .as_array()
                 .unwrap()
@@ -299,7 +299,7 @@ fn falling_state_survives_save_reload_and_rejects_inconsistent_legacy_headers() 
     c.world.edit(IVec3::new(0, 70, 0), 7);
     c.world.edit(IVec3::new(0, 71, 0), 6);
     c.edit(IVec3::new(1, 70, 0), 3);
-    c.update_moving_blocks();
+    c.update_moving_blocks().unwrap();
     assert_eq!(c.moving.sets.len(), 1);
     let expected = c.moving.sets[0].position;
     c.save().unwrap();
@@ -322,8 +322,8 @@ fn falling_state_survives_save_reload_and_rejects_inconsistent_legacy_headers() 
     for tick in 1..=150 {
         c.tick = tick;
         reloaded.tick = tick;
-        c.update_moving_blocks();
-        reloaded.update_moving_blocks();
+        c.update_moving_blocks().unwrap();
+        reloaded.update_moving_blocks().unwrap();
     }
     assert_eq!(
         c.world.value(IVec3::new(0, 65, 0)),
