@@ -73,6 +73,7 @@ impl Default for Presentation {
 }
 #[derive(SystemParam)]
 pub struct View<'w> {
+    profiles: Res<'w, crate::projectiles::Profiles>,
     client: ResMut<'w, Client>,
     game: Res<'w, Session>,
     catalog: Res<'w, crate::catalog::Catalog>,
@@ -107,10 +108,10 @@ pub(crate) fn quad(slot: usize) -> Mesh {
     )
     .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]))
 }
-fn pose(p: &Projectile, camera: &Transform) -> Transform {
+fn pose(p: &Projectile, camera: &Transform, profiles: &crate::projectiles::Profiles) -> Transform {
     let position = Vec3::from_array(p.position);
     let velocity = Vec3::from_array(p.velocity);
-    let rotation = if crate::projectiles::properties(p.value).align {
+    let rotation = if profiles.get(p.value).align {
         let up = crate::explosions::normalized(velocity);
         let right = crate::explosions::normalized(up.cross(Vec3::Y));
         let backward = -crate::explosions::normalized(up.cross(right));
@@ -170,6 +171,7 @@ pub fn update(
     mut queries: ParamSet<(Flights, Sprites)>,
 ) {
     let View {
+        profiles,
         mut client,
         game,
         catalog,
@@ -306,7 +308,7 @@ pub fn update(
     for (entity, flight, mut transform, mut visibility) in &mut queries.p0() {
         if let Some(p) = client.projectiles.iter().find(|p| p.id == flight.0) {
             existing.insert(p.id);
-            let target = pose(p, &camera);
+            let target = pose(p, &camera, &profiles);
             let t = (25. * time.delta_secs()).min(1.);
             transform.translation = transform.translation.lerp(target.translation, t);
             transform.rotation = transform.rotation.slerp(target.rotation, t);
@@ -367,7 +369,7 @@ pub fn update(
                 [1.; 4],
             )),
             MeshMaterial3d(material),
-            pose(p, &camera),
+            pose(p, &camera, &profiles),
             Visibility::Hidden,
         ));
     }

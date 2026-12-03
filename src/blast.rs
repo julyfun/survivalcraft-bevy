@@ -81,7 +81,7 @@ pub struct Fuse {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {
     #[serde(skip)]
-    bomb_registered: BTreeSet<u64>,
+    pub(crate) bomb_registered: BTreeSet<u64>,
     #[serde(default)]
     pub material_audio: Option<crate::material_audio::State>,
     #[serde(default = "first_debris")]
@@ -914,51 +914,9 @@ impl Core {
         let mut projectiles =
             std::mem::replace(&mut self.blast.projectiles, projectiles::State::new(0));
         let elapsed = self.elapsed;
-        projectiles.update(&mut Environment { core: self }, elapsed, dt);
+        let profiles = self.simulation.projectile_profiles().clone();
+        projectiles.update(&profiles, &mut Environment { core: self }, elapsed, dt);
         self.blast.projectiles = projectiles;
-    }
-    pub(crate) fn fire_weapon_projectile(
-        &mut self,
-        shot: crate::weapon_aim::Shot,
-        bounds: (Vec3, Vec3),
-        owner: u64,
-    ) -> bool {
-        let Some(position) = crate::weapon_aim::launch_position(
-            shot.position,
-            shot.velocity,
-            projectiles::tip(shot.value),
-            Some(bounds),
-            |a, b| crate::raycast::segment(&self.world, a, b).is_some(),
-        ) else {
-            return false;
-        };
-        let fire = shot.value & 1023 == 192 && (shot.value >> 14) & 15 == 4;
-        let debris = Debris {
-            value: shot.value,
-            position: position.to_array(),
-            velocity: shot.velocity.to_array(),
-            angular: shot.angular.to_array(),
-            stop: u8::from(shot.disappear || fire),
-            incendiary: fire,
-            trail: fire.then_some(explosions::Trail {
-                size: 0.5,
-                duration: f32::MAX,
-            }),
-        };
-        let id = self.blast.next_projectile;
-        self.blast.next_projectile += 1;
-        let mut state = std::mem::replace(&mut self.blast.projectiles, projectiles::State::new(0));
-        let elapsed = self.elapsed;
-        state.add(
-            &Environment { core: self },
-            id,
-            debris,
-            elapsed,
-            Some(owner << 1),
-        );
-        self.blast.projectiles = state;
-        self.blast.scan_bombs();
-        true
     }
     fn add_blast_projectile(&mut self, debris: Debris) {
         let id = self.blast.next_projectile;

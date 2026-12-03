@@ -147,6 +147,7 @@ fn time_controls_pointer_releases_game_actions_but_keeps_world_active() {
             delta: Vec2::new(20., 30.),
         })
         .init_resource::<AccumulatedMouseScroll>()
+        .insert_resource(crate::throwable::Profiles::load().unwrap())
         .insert_resource(crate::terrain::Terrain::new(42, true))
         .add_systems(Update, crate::player::move_player);
     let camera = app

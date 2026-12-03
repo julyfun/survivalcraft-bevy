@@ -141,7 +141,7 @@ impl Conditions {
 
 #[derive(Component, Clone)]
 pub struct Actions {
-    pub weapon: crate::weapon_server::Session,
+    pub weapon: crate::weapon_aim::Session,
     pub ranged: Option<crate::weapon_aim::Statistics>,
     pub inspecting_stats: bool,
     pub combat: Option<crate::combat::Miner>,

@@ -6,7 +6,7 @@ use crate::{
 };
 use bevy::math::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Deserialize)]
 pub struct Properties {
@@ -19,20 +19,47 @@ pub struct Properties {
     stick_probability: f32,
     power: Vec<f32>,
 }
-pub fn properties(value: u32) -> &'static Properties {
-    #[derive(Deserialize)]
-    struct Data {
-        items: Vec<Properties>,
+#[derive(bevy::prelude::Resource, Clone)]
+pub struct Profiles(Arc<Vec<Properties>>);
+impl Profiles {
+    pub fn load() -> Result<Self, String> {
+        static DATA: OnceLock<Result<Profiles, String>> = OnceLock::new();
+        DATA.get_or_init(|| Self::from_json(include_str!("data/projectile-properties24.json")))
+            .as_ref()
+            .cloned()
+            .map_err(Clone::clone)
     }
-    static DATA: OnceLock<Vec<Properties>> = OnceLock::new();
-    &DATA.get_or_init(|| {
-        serde_json::from_str::<Data>(include_str!("data/projectile-properties24.json"))
-            .expect("original projectile properties")
-            .items
-    })[(value & 1023) as usize]
-}
-pub(crate) fn tip(value: u32) -> f32 {
-    properties(value).tip
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Data {
+            items: Vec<Properties>,
+        }
+        let data: Data =
+            serde_json::from_str(json).map_err(|e| format!("Invalid projectile catalog: {e}"))?;
+        if data.items.len() != 1024
+            || data.items.iter().any(|p| {
+                !p.tip.is_finite()
+                    || p.tip < 0.
+                    || !p.damping.is_finite()
+                    || !(0. ..=1.).contains(&p.damping)
+                    || !p.resilience.is_finite()
+                    || !(0. ..=1.).contains(&p.resilience)
+                    || !p.stick_probability.is_finite()
+                    || !(0. ..=1.).contains(&p.stick_probability)
+                    || p.power.len() != 16
+                    || p.power.iter().any(|v| !v.is_finite() || *v < 0.)
+            })
+        {
+            return Err("Invalid projectile profile".into());
+        }
+        Ok(Self(Arc::new(data.items)))
+    }
+    pub fn get(&self, value: u32) -> &Properties {
+        &self.0[(value & 1023) as usize]
+    }
+    pub fn tip(&self, value: u32) -> f32 {
+        self.get(value).tip
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Trail {
@@ -60,6 +87,39 @@ pub struct Projectile {
     pub trail: Option<Trail>,
     #[serde(default)]
     pub owner: Option<u64>,
+}
+impl Projectile {
+    pub fn create(
+        id: u64,
+        debris: explosions::Debris,
+        time: f64,
+        owner: Option<u64>,
+        water: bool,
+    ) -> Self {
+        Self {
+            id,
+            value: debris.value,
+            position: debris.position,
+            velocity: debris.velocity,
+            rotation: [0.; 3],
+            angular: debris.angular,
+            water,
+            last_noise: 0.,
+            creation_time: time,
+            removed: false,
+            no_chunk: false,
+            incendiary: debris.incendiary,
+            stop: debris.stop,
+            trail: debris.trail.map(|t| Trail {
+                size: t.size,
+                duration: t.duration,
+                position: [0.; 3],
+                stopped: false,
+                offset: [0.; 3],
+            }),
+            owner,
+        }
+    }
 }
 pub struct BodyHit {
     pub id: u64,
@@ -246,38 +306,18 @@ impl State {
         time: f64,
         owner: Option<u64>,
     ) {
-        self.items.push(Projectile {
-            id,
-            value: debris.value,
-            position: debris.position,
-            velocity: debris.velocity,
-            rotation: [0.; 3],
-            angular: debris.angular,
-            water: is_water(world, Vec3::from_array(debris.position)),
-            last_noise: 0.,
-            creation_time: time,
-            removed: false,
-            no_chunk: false,
-            incendiary: debris.incendiary,
-            stop: debris.stop,
-            trail: debris.trail.map(|t| Trail {
-                size: t.size,
-                duration: t.duration,
-                position: [0.; 3],
-                stopped: false,
-                offset: [0.; 3],
-            }),
-            owner,
-        });
+        let water = is_water(world, Vec3::from_array(debris.position));
+        self.items
+            .push(Projectile::create(id, debris, time, owner, water));
     }
-    pub fn update(&mut self, world: &mut impl World, time: f64, dt: f32) {
+    pub fn update(&mut self, profiles: &Profiles, world: &mut impl World, time: f64, dt: f32) {
         let mut remove = Vec::new();
         for (index, item) in self.items.iter_mut().enumerate() {
             if item.removed {
                 remove.push(index);
                 continue;
             }
-            let block = properties(item.value);
+            let block = profiles.get(item.value);
             if time - item.creation_time > 40. {
                 item.removed = true;
             }
@@ -326,7 +366,7 @@ impl State {
                 angular *= -0.05;
             } else if let Some(hit) = &terrain {
                 let value = world.value(hit.cell);
-                let target = properties(value);
+                let target = profiles.get(value);
                 let speed = length(velocity);
                 world.on_hit_by(hit, item);
                 velocity = Vec3::from_array(item.velocity);

@@ -35,7 +35,7 @@ pub struct Config {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Actor {
     #[serde(skip)]
-    pub weapon: crate::weapon_server::Session,
+    pub weapon: crate::weapon_aim::Session,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ranged: Option<crate::weapon_aim::Statistics>,
     #[serde(skip)]
@@ -1555,7 +1555,9 @@ impl Core {
                 .view
                 .inventory
                 .item(a.view.selected as usize)
-                .is_some_and(crate::weapon_aim::supported);
+                .is_some_and(|v| {
+                    crate::weapon_aim::supported(v, self.simulation.throwable_profiles())
+                });
             let priority_use = aimable
                 && a.input.use_item
                 && a.input.active
@@ -1579,12 +1581,20 @@ impl Core {
             } else {
                 false
             };
-            let aiming = if used {
-                self.cancel_actor_weapon(&mut a);
-                false
+            let operation = if used {
+                crate::simulation::weapons::Operation::Cancel
             } else {
-                self.update_weapon(&mut a)
+                crate::simulation::weapons::Operation::Update
             };
+            let (actor, consumed) = match self.weapon_action(a, operation) {
+                Ok(result) => result,
+                Err(error) => {
+                    self.simulation_error = Some(error);
+                    return;
+                }
+            };
+            a = actor;
+            let aiming = !used && consumed;
             if !aiming
                 && !priority_use
                 && a.input.active

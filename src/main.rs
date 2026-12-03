@@ -3036,6 +3036,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(item_icons::Precache(precache_icons))
         .insert_resource(world)
         .insert_resource(catalog)
+        .insert_resource(throwable::Profiles::load()?)
+        .insert_resource(projectiles::Profiles::load()?)
         .init_resource::<dropped::DropMeshes>()
         .init_resource::<blast_view::Presentation>()
         .init_resource::<burnt_view::Presentation>()

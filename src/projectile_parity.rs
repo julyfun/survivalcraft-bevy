@@ -269,6 +269,7 @@ pub struct Report {
     pub differences: Vec<String>,
 }
 pub fn verify() -> Result<Report, String> {
+    let profiles = projectiles::Profiles::load()?;
     let data: Data = serde_json::from_reader(flate2::read::GzDecoder::new(
         &include_bytes!("../tests/fixtures/projectiles24/reference.json.gz")[..],
     ))
@@ -361,7 +362,7 @@ pub fn verify() -> Result<Report, String> {
                 }
             }
             space.time = expected.time;
-            state.update(&mut space, expected.time, data.dt);
+            state.update(&profiles, &mut space, expected.time, data.dt);
             let mut differences = Vec::new();
             if state.items != expected.items {
                 differences.push(format!(

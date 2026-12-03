@@ -44,6 +44,7 @@ type Controls<'w> = (
     Res<'w, AccumulatedMouseMotion>,
     Res<'w, AccumulatedMouseScroll>,
     Res<'w, ButtonInput<MouseButton>>,
+    Res<'w, crate::throwable::Profiles>,
 );
 #[expect(
     clippy::too_many_arguments,
@@ -59,7 +60,7 @@ pub fn move_player(
     stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
     voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
-    let (keys, motion, scroll, mouse) = controls;
+    let (keys, motion, scroll, mouse, throwables) = controls;
     let (pos, p) = &mut *camera;
     game.selected = game
         .selected
@@ -172,7 +173,9 @@ pub fn move_player(
     client.input.jump |= control && keys.just_pressed(KeyCode::Space);
     client.input.toggle_flight |= control && !game.survival && keys.just_pressed(KeyCode::KeyF);
     client.input.toggle_crouch |= control && keys.just_pressed(KeyCode::ShiftLeft);
-    let weapon = game.held().is_some_and(crate::weapon_aim::supported);
+    let weapon = game
+        .held()
+        .is_some_and(|v| crate::weapon_aim::supported(v, &throwables));
     client.input.aim = control && weapon && mouse.pressed(MouseButton::Right);
     client.input.aim_started |= control && weapon && mouse.just_pressed(MouseButton::Right);
     client.input.cancel_aim |= !control;

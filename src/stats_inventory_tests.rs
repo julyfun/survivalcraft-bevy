@@ -181,6 +181,7 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                     .insert_resource(ButtonInput::<MouseButton>::default())
                     .insert_resource(AccumulatedMouseMotion::default())
                     .insert_resource(AccumulatedMouseScroll::default())
+                    .insert_resource(crate::throwable::Profiles::load().unwrap())
                     .add_message::<WindowEvent>()
                     .add_systems(
                         Update,

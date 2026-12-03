@@ -18,6 +18,15 @@ pub struct State {
     pub start: Option<f64>,
     pub pose: Option<Pose>,
 }
+#[derive(Clone, Default)]
+pub struct Session {
+    pub binding: Option<(usize, u32)>,
+    pub state: State,
+    pub view: Option<View>,
+    pub direction: Vec3,
+    pub blocked: bool,
+    pub last_action: f64,
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     pub hand: f32,
@@ -381,6 +390,6 @@ pub fn launch_position(
 #[cfg(test)]
 mod tests;
 
-pub fn supported(value: u32) -> bool {
-    crate::weapon_editor::supported(value) || crate::throwable::supported(value)
+pub fn supported(value: u32, throwables: &crate::throwable::Profiles) -> bool {
+    crate::weapon_editor::supported(value) || throwables.supported(value)
 }

@@ -14,6 +14,7 @@ pub mod physiology;
 pub mod rest;
 pub mod strikes;
 pub mod temperature;
+pub mod weapons;
 
 use crate::{
     body_space::BodySpace,
@@ -50,6 +51,7 @@ pub enum Phase {
     Project,
     Contacts,
     Models,
+    Ranged,
     /// Player actions follow model updates; AI uses StrikeStep earlier in its phase.
     Combat,
     Finish,
@@ -157,6 +159,10 @@ impl Plugin for AuthorityPlugin {
                 )
                     .chain(),
             )
+            .configure_sets(
+                AuthorityStep,
+                Phase::Ranged.after(Phase::Models).before(Phase::Combat),
+            )
             .add_systems(AuthorityStep, clear_body_events.in_set(Phase::Input))
             .add_systems(
                 AuthorityStep,
@@ -198,6 +204,7 @@ impl Plugin for AuthorityPlugin {
         strikes::configure(app);
         melee::configure(app);
         inventories::configure(app);
+        weapons::configure(app);
     }
 }
 
@@ -769,6 +776,8 @@ impl AuthorityWorld {
             .insert_resource(crate::health::Profiles::load()?)
             .insert_resource(crate::combat::Profiles::load()?)
             .insert_resource(crate::miner::Profiles::load()?)
+            .insert_resource(crate::throwable::Profiles::load()?)
+            .insert_resource(crate::projectiles::Profiles::load()?)
             .insert_resource(crate::loot::Profiles::load()?)
             .insert_resource(rest::Beds::load()?)
             .insert_resource(models::Profiles::load()?)
@@ -788,6 +797,12 @@ impl AuthorityWorld {
     }
     pub fn combat_profiles(&self) -> &crate::combat::Profiles {
         self.world.resource::<crate::combat::Profiles>()
+    }
+    pub fn throwable_profiles(&self) -> &crate::throwable::Profiles {
+        self.world.resource::<crate::throwable::Profiles>()
+    }
+    pub fn projectile_profiles(&self) -> &crate::projectiles::Profiles {
+        self.world.resource::<crate::projectiles::Profiles>()
     }
 }
 impl AuthorityWorld {
