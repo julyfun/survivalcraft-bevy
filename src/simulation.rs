@@ -16,6 +16,7 @@ pub mod motion;
 pub mod moving;
 pub mod physiology;
 pub mod population;
+pub mod reactions;
 pub mod rest;
 pub mod storms;
 pub mod strikes;
@@ -57,6 +58,7 @@ pub enum Phase {
     Sleep,
     Clothing,
     Items,
+    Reactions,
     Population,
     Prepare,
     Drive,
@@ -184,6 +186,12 @@ impl Plugin for AuthorityPlugin {
             )
             .configure_sets(
                 AuthorityStep,
+                Phase::Reactions
+                    .after(Phase::Items)
+                    .before(Phase::Population),
+            )
+            .configure_sets(
+                AuthorityStep,
                 Phase::Processing
                     .after(Phase::Inventory)
                     .before(Phase::Sickness),
@@ -265,6 +273,7 @@ impl Plugin for AuthorityPlugin {
         timeflow::configure(app);
         storms::configure(app);
         population::configure(app);
+        reactions::configure(app);
         weapons::configure(app);
     }
 }

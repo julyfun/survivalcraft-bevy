@@ -1,7 +1,7 @@
 //! Server-only bucket/udder and health-event herd callbacks.
 use crate::{
     authority::{Actor, Core},
-    creature_chase, creature_navigation,
+    creature_chase,
     creature_reactions::VoiceCall,
     locomotion::BodyId,
     material_audio, milking,
@@ -17,50 +17,15 @@ impl Core {
         time: f32,
         persistent: bool,
     ) {
-        let Some(group) = self
-            .creatures
-            .iter()
-            .find(|a| a.view.id == caller)
-            .and_then(|a| milking::profile(&a.view.model))
-            .and_then(|p| p.herd.as_ref())
-        else {
-            return;
-        };
-        // Spawn registration order, no RNG and no per-frame scan. The original
-        // does not filter dead bodies here; their brain handles health later.
-        for a in &mut self.creatures {
-            let Some(herd) = milking::profile(&a.view.model).and_then(|p| p.herd.as_ref()) else {
-                continue;
-            };
-            let position = a.body.as_ref().map_or(a.view.position, |b| b.position);
-            let busy = a
-                .navigation
-                .as_ref()
-                .and_then(|n| n.chase.as_ref())
-                .is_some_and(|c| c.target.is_some());
-            if !milking::recruit(
-                &group.name,
-                herd,
-                crate::chase_server::chase_profile(&a.view.model).is_some(),
-                busy,
-                (Vec3::from_array(position) - target.position).to_array(),
-            ) {
-                continue;
-            }
-            let seed = self.config.seed ^ a.view.id as u32;
-            a.navigation
-                .get_or_insert_with(|| {
-                    creature_navigation::State::new(
-                        seed ^ 0x50494c54,
-                        seed ^ 0x4c4f434f,
-                        a.view.yaw,
-                    )
-                })
-                .chase
-                .get_or_insert_with(|| creature_chase::State::new(seed ^ 0x43484153))
-                .attack(target, 20., time, persistent);
-            self.save_requested = true;
-        }
+        self.reaction_request(
+            crate::simulation::reactions::Operation::Herd {
+                caller,
+                target: target.clone(),
+                time,
+                persistent,
+            },
+            None,
+        );
     }
     pub(crate) fn milk_body(&mut self, actor: &mut Actor, id: BodyId, item: u32) {
         let BodyId::Creature(id) = id else { return };

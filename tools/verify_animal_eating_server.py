@@ -31,7 +31,8 @@ proc = log = None
 def start(restart=False):
     path = directory.parent / f'{directory.name}-{"restart" if restart else "initial"}.log'
     stream = path.open('w', encoding='utf8')
-    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '600', '--save-dir', str(directory)]
+    # Keep the declared course's population policy across an ordinary reload.
+    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '600', '--no-natural-spawns', '--save-dir', str(directory)]
     args += ['--load-save', str(save)] if restart else ['--animal-eating-course', '--mode', a.mode]
     process = subprocess.Popen(args, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -86,15 +87,15 @@ try:
     attach(address,tokens)
     before=owner.you['inventory']['slots'][0]['count']
     food=drop();drive(lambda:gone(food))
-    saved=save_world();assert saved['version']==7 and not saved['pickables']['items']
+    saved=save_world();assert saved['version']==7 and not saved['pickables']['items'] and saved.get('natural') is None
     state=saved['creatures'][0]['navigation']['eating'];assert set(state)=={'random'}
     assert owner.you['inventory']['slots'][0]['count']==(before-1 if a.mode=='Survival' else before)
     assert all(not p.view['pickables'] for p in peers)
     stop();proc,log,address=start(True);attach(address,tokens)
-    after=save_world();assert after['creatures'][0]['navigation']['eating']==state
+    after=save_world();assert after['creatures'][0]['navigation']['eating']==state and after.get('natural') is None
     assert all(not p.view['pickables'] for p in peers)
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=7,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,ordinary_world_drop=True,animal_consumed=True,replicas_agree=True,actual_restart=True,only_random_state_saved=True,random_preserved=True,post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=7,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,ordinary_world_drop=True,animal_consumed=True,replicas_agree=True,actual_restart=True,only_random_state_saved=True,random_preserved=True,isolated_scene_natural_population_disabled=True,post_runtime_state_injection=False)
     (ROOT/'validation'/f'eating-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
     for peer in peers:
