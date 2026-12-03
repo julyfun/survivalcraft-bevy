@@ -30,6 +30,7 @@ pub mod strikes;
 pub mod support;
 pub mod temperature;
 pub mod terrain_changes;
+pub mod tick;
 pub mod timeflow;
 pub mod weapons;
 
@@ -298,6 +299,7 @@ impl Plugin for AuthorityPlugin {
         ignition::configure(app);
         moving::configure(app);
         timeflow::configure(app);
+        tick::configure(app);
         storms::configure(app);
         population::configure(app);
         reactions::configure(app);
