@@ -5,6 +5,7 @@ pub mod disease;
 pub mod entities;
 pub mod items;
 pub mod life;
+pub mod melee;
 pub mod models;
 pub mod motion;
 pub mod physiology;
@@ -209,6 +210,7 @@ impl Plugin for AuthorityPlugin {
         motion::configure(app);
         contacts::configure(app);
         strikes::configure(app);
+        melee::configure(app);
     }
 }
 
@@ -835,6 +837,7 @@ impl AuthorityWorld {
         app.add_plugins(AuthorityPlugin)
             .insert_resource(crate::health::Profiles::load()?)
             .insert_resource(crate::combat::Profiles::load()?)
+            .insert_resource(crate::miner::Profiles::load()?)
             .insert_resource(crate::loot::Profiles::load()?)
             .insert_resource(rest::Beds::load()?)
             .insert_resource(models::Profiles::load()?)
@@ -848,6 +851,9 @@ impl AuthorityWorld {
         Ok(Self {
             world: std::mem::take(app.world_mut()),
         })
+    }
+    pub fn miner_profiles(&self) -> &crate::miner::Profiles {
+        self.world.resource::<crate::miner::Profiles>()
     }
     pub fn combat_profiles(&self) -> &crate::combat::Profiles {
         self.world.resource::<crate::combat::Profiles>()

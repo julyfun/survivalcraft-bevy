@@ -61,6 +61,7 @@ struct Expected {
     texts: Vec<Value>,
 }
 pub fn verify() -> Result<Value, String> {
+    let mining = crate::miner::Profiles::load()?;
     let source: Source =
         serde_json::from_str(include_str!("../tests/fixtures/combat24/reference.json"))
             .map_err(|e| e.to_string())?;
@@ -104,7 +105,7 @@ pub fn verify() -> Result<Value, String> {
                     strength: t.case.strength.unwrap_or(1.),
                     target_velocity: Vec3::from_array(t.case.velocity),
                     player: !t.case.npc,
-                    sufficient: crate::miner::level_sufficient(
+                    sufficient: mining.sufficient(
                         (tool & 1023) as u16,
                         t.case.level.unwrap_or(100.),
                         t.case.creative,

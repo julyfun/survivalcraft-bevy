@@ -4,6 +4,8 @@ use crate::combat as kernel;
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct StrikeStep;
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Commands;
 
 /// Constructed by server-owned hit selection, never deserialized from a client.
 pub struct Source {
@@ -70,7 +72,10 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(StrikeStep)
         .add_systems(StrikeStep, process)
-        .add_systems(AuthorityStep, process.in_set(Phase::Combat));
+        .add_systems(
+            AuthorityStep,
+            process.in_set(Phase::Combat).in_set(Commands),
+        );
 }
 
 type TargetData = (

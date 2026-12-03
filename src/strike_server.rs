@@ -79,6 +79,10 @@ impl Core {
         else {
             return Ok(None);
         };
+        self.strike_effects(&mut report);
+        Ok(Some(report))
+    }
+    pub(crate) fn strike_effects(&mut self, report: &mut Report) {
         if let Some(clothing) = report.clothing.take() {
             self.clothing_effects(
                 clothing.player,
@@ -90,6 +94,5 @@ impl Core {
             self.blast.clothing_random.insert(player, random);
         }
         self.save_requested |= report.save_requested;
-        Ok(Some(report))
     }
 }

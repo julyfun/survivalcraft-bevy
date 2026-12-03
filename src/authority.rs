@@ -1876,7 +1876,14 @@ impl Core {
             let used = if priority_use {
                 let dig = a.input.dig;
                 a.input.dig = false;
-                let used = self.interact(&mut a);
+                let (actor, used) = match self.interact_owned(a) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        self.simulation_error = Some(error);
+                        return;
+                    }
+                };
+                a = actor;
                 a.input.dig = dig;
                 used
             } else {
@@ -1894,7 +1901,13 @@ impl Core {
                 && !a.sleep_blocked()
                 && !(aimable && a.input.cancel_aim)
             {
-                self.interact(&mut a);
+                a = match self.interact_owned(a) {
+                    Ok((actor, _)) => actor,
+                    Err(error) => {
+                        self.simulation_error = Some(error);
+                        return;
+                    }
+                };
             }
             a.view.poking = a.miner.phase;
             a.view.dig_time = a.miner.visible_time(self.calendar.game_time);
@@ -1993,7 +2006,19 @@ impl Core {
     fn held(&self, a: &Actor) -> Option<u32> {
         a.view.inventory.item(a.view.selected as usize)
     }
-    fn interact(&mut self, a: &mut Actor) -> bool {
+    fn interact_owned(&mut self, mut actor: Actor) -> Result<(Actor, bool), String> {
+        let mut melee = None;
+        let used = self.interact(&mut actor, &mut melee);
+        if let Some(request) = melee {
+            actor = self.player_melee(actor, request)?;
+        }
+        Ok((actor, used))
+    }
+    fn interact(
+        &mut self,
+        a: &mut Actor,
+        melee: &mut Option<crate::simulation::melee::Request>,
+    ) -> bool {
         // The original player controller gates hit/dig/interact after a completed
         // dig or shot. A fresh network actor has no recorded action yet.
         if a.weapon.last_action > 0.
@@ -2040,7 +2065,12 @@ impl Core {
                 let segment = crate::navigation::normalize((eye + normalized * 15.) - eye);
                 let point = eye + distance * segment;
                 if crate::material_audio::distance(point, eye) <= 2. {
-                    self.player_melee(a, target, point, dir);
+                    *melee = Some(crate::simulation::melee::Request {
+                        player: a.view.id,
+                        target,
+                        point,
+                        direction: dir,
+                    });
                 }
                 return false;
             }
@@ -2158,7 +2188,7 @@ impl Core {
                 !self.config.survival,
                 self.mode() == crate::world_rules::Mode::Adventure,
             );
-            let sufficient = crate::miner::level_sufficient(
+            let sufficient = self.simulation.miner_profiles().sufficient(
                 tool,
                 a.view.level,
                 !self.config.survival,

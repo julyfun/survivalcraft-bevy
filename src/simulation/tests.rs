@@ -47,6 +47,7 @@ pub(super) fn fixture() -> (App, Actor) {
     app.add_plugins(AuthorityPlugin)
         .insert_resource(crate::health::Profiles::load().unwrap())
         .insert_resource(crate::combat::Profiles::load().unwrap())
+        .insert_resource(crate::miner::Profiles::load().unwrap())
         .insert_resource(crate::loot::Profiles::load().unwrap())
         .insert_resource(rest::Beds::load().unwrap())
         .insert_resource(models::Profiles::load().unwrap())

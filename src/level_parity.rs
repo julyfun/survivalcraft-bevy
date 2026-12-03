@@ -19,6 +19,7 @@ struct Garment {
     factors: [Option<f32>; 4],
 }
 pub fn verify() -> Result<serde_json::Value, String> {
+    let mining = crate::miner::Profiles::load()?;
     let source: Source = serde_json::from_reader(flate2::read::GzDecoder::new(
         &include_bytes!("../tests/fixtures/level24/reference.json.gz")[..],
     ))
@@ -84,8 +85,8 @@ pub fn verify() -> Result<serde_json::Value, String> {
         );
     }
     for &(lv, target, tool, expected) in &source.dig {
-        let p = &crate::miner::profiles()[&target];
-        let t = &crate::miner::profiles()[&tool];
+        let p = &mining.all()[&target];
+        let t = &mining.all()[&tool];
         let power = p
             .method
             .checked_sub(1)

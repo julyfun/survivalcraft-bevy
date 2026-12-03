@@ -1,6 +1,9 @@
 //! Original miner timing and phase. Authority supplies validated targets and clocks.
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 #[derive(Deserialize)]
 pub struct Profile {
@@ -10,20 +13,54 @@ pub struct Profile {
     pub power: [f32; 3],
     pub level: u32,
 }
-pub fn profiles() -> &'static BTreeMap<u16, Profile> {
-    #[derive(Deserialize)]
-    struct Data {
-        blocks: Vec<Profile>,
+#[derive(bevy::prelude::Resource, Clone)]
+pub struct Profiles(Arc<BTreeMap<u16, Profile>>);
+impl Profiles {
+    fn cached() -> Result<&'static Self, String> {
+        static DATA: OnceLock<Result<Profiles, String>> = OnceLock::new();
+        DATA.get_or_init(|| Self::from_json(include_str!("data/miner24.json")))
+            .as_ref()
+            .map_err(Clone::clone)
     }
-    static DATA: OnceLock<BTreeMap<u16, Profile>> = OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_str::<Data>(include_str!("data/miner24.json"))
-            .unwrap()
-            .blocks
-            .into_iter()
-            .map(|p| (p.id, p))
-            .collect()
-    })
+    pub fn load() -> Result<Self, String> {
+        Self::cached().cloned()
+    }
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Data {
+            blocks: Vec<Profile>,
+        }
+        let data: Data =
+            serde_json::from_str(json).map_err(|e| format!("Invalid mining catalog: {e}"))?;
+        let mut result = BTreeMap::new();
+        for profile in data.blocks {
+            if profile.id >= 1024
+                || profile.method > 3
+                || profile.power.iter().any(|v| !v.is_finite() || *v < 0.)
+                || profile.resilience.is_some_and(|v| !v.is_finite() || v < 0.)
+            {
+                return Err(format!("Invalid mining profile {}", profile.id));
+            }
+            let id = profile.id;
+            if result.insert(id, profile).is_some() {
+                return Err(format!("Duplicate mining profile {id}"));
+            }
+        }
+        if !result.contains_key(&0) {
+            return Err("Mining catalog has no unarmed profile".into());
+        }
+        Ok(Self(Arc::new(result)))
+    }
+    pub fn all(&self) -> &BTreeMap<u16, Profile> {
+        &self.0
+    }
+    pub fn sufficient(&self, tool: u16, level: f32, creative: bool, mechanics: bool) -> bool {
+        creative || !mechanics || self.0.get(&tool).is_none_or(|p| level >= p.level as f32)
+    }
+}
+#[cfg(test)]
+pub fn profiles() -> &'static BTreeMap<u16, Profile> {
+    Profiles::cached().unwrap().all()
 }
 pub fn dig_time(
     resilience: f32,
@@ -46,13 +83,6 @@ pub fn dig_time(
     } else {
         f32::INFINITY
     }
-}
-pub fn level_sufficient(tool: u16, level: f32, creative: bool, mechanics: bool) -> bool {
-    creative
-        || !mechanics
-        || profiles()
-            .get(&tool)
-            .is_none_or(|p| level >= p.level as f32)
 }
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct State {
@@ -146,6 +176,7 @@ impl State {
     }
 }
 pub fn verify() -> Result<serde_json::Value, String> {
+    let metadata = Profiles::load()?;
     #[derive(Deserialize)]
     struct Frame {
         tick: u64,
@@ -192,8 +223,8 @@ pub fn verify() -> Result<serde_json::Value, String> {
     for case in &source.cases {
         let mut s = State::default();
         let creative = case.mode == "Creative";
-        let block = &profiles()[&case.initial_value];
-        let tool = &profiles()[&case.initial_tool];
+        let block = &metadata.all()[&case.initial_value];
+        let tool = &metadata.all()[&case.initial_tool];
         let power = block
             .method
             .checked_sub(1)
@@ -247,10 +278,11 @@ pub fn verify() -> Result<serde_json::Value, String> {
         }
     }
     Ok(
-        serde_json::json!({"cases":source.cases.len(),"frames":frames,"taps":taps,"completed":completed,"registered_profiles":profiles().len(),"differences":differences}),
+        serde_json::json!({"cases":source.cases.len(),"frames":frames,"taps":taps,"completed":completed,"registered_profiles":metadata.all().len(),"differences":differences}),
     )
 }
 pub fn verify_dig_time() -> Result<serde_json::Value, String> {
+    let metadata = Profiles::load()?;
     #[derive(Deserialize)]
     struct Grid {
         mode: String,
@@ -281,8 +313,8 @@ pub fn verify_dig_time() -> Result<serde_json::Value, String> {
         assert_eq!(grid.times.len(), source.ids.len() * source.ids.len());
         for (a, &target) in source.ids.iter().enumerate() {
             for (b, &tool) in source.ids.iter().enumerate() {
-                let p = &profiles()[&target];
-                let t = &profiles()[&tool];
+                let p = &metadata.all()[&target];
+                let t = &metadata.all()[&tool];
                 let power = p
                     .method
                     .checked_sub(1)
@@ -309,7 +341,7 @@ pub fn verify_dig_time() -> Result<serde_json::Value, String> {
     }
     for sample in &source.levels {
         for (&tool, &expected) in source.ids.iter().zip(&sample.sufficient) {
-            if level_sufficient(
+            if metadata.sufficient(
                 tool,
                 sample.level,
                 sample.mode == "Creative",

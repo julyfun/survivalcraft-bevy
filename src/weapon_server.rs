@@ -256,13 +256,16 @@ impl Core {
         if self.calendar.game_time - a.weapon.last_action <= f64::from(wait) {
             return false;
         }
-        if !crate::miner::level_sufficient(
+        if !self.simulation.miner_profiles().sufficient(
             (item & 1023) as u16,
             a.view.level,
             !self.config.survival,
             self.mechanics(),
         ) {
-            let level = crate::miner::profiles()
+            let level = self
+                .simulation
+                .miner_profiles()
+                .all()
                 .get(&((item & 1023) as u16))
                 .map_or(1, |p| p.level);
             self.events.push((

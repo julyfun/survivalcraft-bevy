@@ -1,6 +1,7 @@
 //! Read-only replay of executed original WorldSettings and mode-dependent miner methods.
 use serde_json::{Value, json};
 pub fn verify() -> Result<Value, String> {
+    let mining = crate::miner::Profiles::load()?;
     use crate::world_rules::{Mode, Rules};
     let r: Value = serde_json::from_str(include_str!("../tests/fixtures/modes24/reference.json"))
         .map_err(|e| e.to_string())?;
@@ -47,8 +48,8 @@ pub fn verify() -> Result<Value, String> {
     let mut maximum = 0f32;
     for row in r["dig"].as_array().unwrap() {
         let mode = row[0].as_u64().unwrap();
-        let target = &crate::miner::profiles()[&(row[1].as_u64().unwrap() as u16)];
-        let tool = &crate::miner::profiles()[&(row[2].as_u64().unwrap() as u16)];
+        let target = &mining.all()[&(row[1].as_u64().unwrap() as u16)];
+        let tool = &mining.all()[&(row[2].as_u64().unwrap() as u16)];
         let actual = crate::miner::dig_time(
             target.resilience.unwrap_or(f32::INFINITY),
             target
@@ -68,7 +69,7 @@ pub fn verify() -> Result<Value, String> {
         }
     }
     for row in r["tool_levels"].as_array().unwrap() {
-        if crate::miner::level_sufficient(
+        if mining.sufficient(
             row[3].as_u64().unwrap() as u16,
             row[2].as_f64().unwrap() as f32,
             row[0] == 0,
