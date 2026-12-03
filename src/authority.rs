@@ -250,14 +250,12 @@ pub struct Core {
     pub moving: crate::moving_blocks::State,
     /// Trusted host session policy; never enabled by a client intent or save.
     pub(crate) debug: Option<crate::debug_tools::Authority>,
-    pub natural: Option<crate::natural_population::State>,
     pub lighting: crate::lighting::State,
     pub(crate) weapon_randoms: [crate::noise::Random; 3],
     pub(crate) sim_dt: f32,
     pub world_settings: Option<crate::world_browser::Settings>,
     pub(crate) restart_requested: bool,
     pub world_rules: Option<crate::world_rules::Rules>,
-    pub(crate) paths: crate::pathfinding::Scheduler,
     pub combat: Option<crate::combat::Shared>,
     pub blast: crate::blast::State,
     pub config: Config,
@@ -270,7 +268,6 @@ pub struct Core {
     pub spawn: [f32; 3],
     pub chunk_revisions: HashMap<IVec2, u64>,
     pub creatures: Vec<Creature>,
-    pub(crate) next_creature: Option<u64>,
     pub events: Vec<(PlayerId, ServerMessage)>,
     pub save_requested: bool,
     pub local_owner: Option<PlayerId>,
@@ -326,7 +323,6 @@ impl Core {
             simulation: crate::simulation::AuthorityWorld::new()?,
             simulation_error: None,
             moving: Default::default(),
-            natural: None,
             lighting: Default::default(),
             weapon_randoms: std::array::from_fn(|i| {
                 crate::noise::Random::new(config.seed ^ (0x57455000 + i as u32))
@@ -336,7 +332,6 @@ impl Core {
             world_settings: None,
             restart_requested: false,
             world_rules: None,
-            paths: Default::default(),
             combat: None,
             blast,
             config,
@@ -349,7 +344,6 @@ impl Core {
             spawn: [0.; 3],
             chunk_revisions: HashMap::new(),
             creatures: Vec::new(),
-            next_creature: None,
             events: Vec::new(),
             save_requested: false,
             local_owner: None,
@@ -427,7 +421,7 @@ impl Core {
                 }
                 core.moving = moving;
             }
-            core.natural = saved
+            *core.simulation.population_state_mut() = saved
                 .natural
                 .map(crate::natural_population::State::load)
                 .transpose()?;
@@ -518,7 +512,7 @@ impl Core {
             {
                 return Err("Invalid creature identity counter".into());
             }
-            core.next_creature = saved.next_creature;
+            core.simulation.set_next_creature(saved.next_creature);
             core.creatures = saved.creatures;
             core.body_space = saved.body_space;
             core.fluids = saved.fluids;
@@ -2072,7 +2066,8 @@ impl Core {
         Stored {
             moving_blocks: self.moving.populated().then(|| self.moving.clone()),
             natural: self
-                .natural
+                .simulation
+                .population_state()
                 .as_ref()
                 .map(crate::natural_population::State::save),
             electric_memory: self.simulation.circuit().state.persistent.save(),
@@ -2107,9 +2102,11 @@ impl Core {
                     .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
             }) {
                 12
-            } else if self.natural.is_some() || self.creatures.iter().any(|c| c.constant_spawn) {
+            } else if self.simulation.population_state().is_some()
+                || self.creatures.iter().any(|c| c.constant_spawn)
+            {
                 11
-            } else if self.next_creature.is_some()
+            } else if self.simulation.next_creature().is_some()
                 || self.blast.egg_random.is_some()
                 || self.blast.throw_random.is_some()
             {
@@ -2162,7 +2159,7 @@ impl Core {
                     creature
                 })
                 .collect(),
-            next_creature: self.next_creature.or_else(|| {
+            next_creature: self.simulation.next_creature().or_else(|| {
                 (self.moving.populated()
                     || self
                         .creatures
@@ -2172,7 +2169,7 @@ impl Core {
                         .players
                         .values()
                         .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0))
-                    || self.natural.is_some()
+                    || self.simulation.population_state().is_some()
                     || self.creatures.iter().any(|c| {
                         c.constant_spawn
                             || c.navigation

@@ -455,19 +455,31 @@ pub struct Context<'a> {
     pub policy: Policy,
 }
 pub struct Batch {
-    pub state: Option<original::State>,
-    pub next: Option<u64>,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub creatures: Vec<crate::authority::Creature>,
 }
 pub struct Output {
-    pub state: Option<original::State>,
-    pub next: Option<u64>,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub creatures: Vec<crate::authority::Creature>,
     pub events: Events,
 }
 impl AuthorityWorld {
+    pub fn population_state(&self) -> &Option<original::State> {
+        &self.world.resource::<Population>().0
+    }
+    pub fn population_state_mut(
+        &mut self,
+    ) -> bevy::ecs::change_detection::Mut<'_, Option<original::State>> {
+        self.world
+            .resource_mut::<Population>()
+            .map_unchanged(|population| &mut population.0)
+    }
+    pub fn next_creature(&self) -> Option<u64> {
+        self.world.resource::<Allocation>().next
+    }
+    pub fn set_next_creature(&mut self, next: Option<u64>) {
+        self.world.resource_mut::<Allocation>().next = next;
+    }
     pub fn population(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
         let mut players = Vec::new();
         let mut cold = BTreeSet::new();
@@ -484,8 +496,6 @@ impl AuthorityWorld {
                 .entity_mut(entity)
                 .insert(CreatureOrder(order as u64));
         }
-        self.world.insert_resource(Population(batch.state));
-        self.world.insert_resource(Allocation { next: batch.next });
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
         self.world.insert_resource(context.policy);
@@ -537,8 +547,6 @@ impl AuthorityWorld {
             creatures.push(creature);
         }
         Ok(Output {
-            state: self.world.resource_mut::<Population>().0.take(),
-            next: self.world.resource::<Allocation>().next,
             players: output_players,
             creatures,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),

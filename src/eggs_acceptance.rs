@@ -189,7 +189,7 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
                     .spawn_duration,
                 2.
             );
-            assert_eq!(h.runtime.core.next_creature, Some(next));
+            assert_eq!(h.runtime.core.simulation.next_creature(), Some(next));
             assert_eq!(
                 serde_json::to_value(&h.runtime.core.blast.egg_random).unwrap(),
                 random
@@ -595,7 +595,7 @@ fn eggs_runtime_collision_frame_atomic_save_retires_projectile_without_replaying
             |h| h.runtime.core.tick >= until,
         );
         assert_eq!(h.runtime.core.creatures.len(), 1);
-        assert_eq!(h.runtime.core.next_creature, Some(2));
+        assert_eq!(h.runtime.core.simulation.next_creature(), Some(2));
         reports.push(json!({"tcp_owner":tcp,"automatic_save_on_collision_frame":true,"actual_runtime_restart":true,"retired_projectiles":removed,"hatch_not_replayed":true,"post_runtime_state_injection":false}));
     }
     std::fs::write(

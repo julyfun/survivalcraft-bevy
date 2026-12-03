@@ -20,7 +20,7 @@ impl Core {
             .bodies
             .get(template)
             .ok_or("Unknown creature body")?;
-        let id = self.next_creature.unwrap_or_else(|| {
+        let id = self.simulation.next_creature().unwrap_or_else(|| {
             self.creatures
                 .iter()
                 .map(|c| c.view.id)
@@ -31,7 +31,7 @@ impl Core {
         if id == 0 || id >= u64::MAX / 2 {
             return Err("Creature identity space exhausted".into());
         }
-        self.next_creature = Some(id + 1);
+        self.simulation.set_next_creature(Some(id + 1));
         let (creature, _) = CreatureBundle::born(CreatureBirth {
             id,
             template,

@@ -10,7 +10,8 @@ impl Core {
             return Err(error.clone());
         }
         if !self.config.natural_spawning
-            || (self.natural.is_none() && self.simulation.time().calendar.game_time < 1.)
+            || (self.simulation.population_state().is_none()
+                && self.simulation.time().calendar.game_time < 1.)
         {
             return Ok(());
         }
@@ -61,14 +62,10 @@ impl Core {
                 policy,
             },
             population::Batch {
-                state: self.natural.take(),
-                next: self.next_creature,
                 players,
                 creatures: std::mem::take(&mut self.creatures),
             },
         )?;
-        self.natural = output.state;
-        self.next_creature = output.next;
         self.players.extend(output.players);
         self.creatures = output.creatures;
         self.save_requested |= output.events.save;

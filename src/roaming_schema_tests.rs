@@ -23,7 +23,7 @@ fn roaming_save12_legacy10_and11_library_headers_random_counter_and_template_val
     let legacy10: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(legacy10["version"], 10);
     Core::open(cfg.clone(), cat.clone()).unwrap();
-    c.natural = Some(crate::natural_population::State::new(42));
+    *c.simulation.population_state_mut() = Some(crate::natural_population::State::new(42));
     c.save().unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["version"],

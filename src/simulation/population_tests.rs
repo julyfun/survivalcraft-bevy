@@ -464,7 +464,8 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
     let state = app.world_mut().resource_mut::<Population>().0.take();
     let mut spatial = crate::body_space::BodySpace::default();
     let mut authority = AuthorityWorld::new().unwrap();
-    let output = authority
+    *authority.population_state_mut() = state;
+    let mut output = authority
         .population(
             Context {
                 terrain: &mut terrain,
@@ -487,8 +488,6 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
                 },
             },
             Batch {
-                state,
-                next: None,
                 players: BTreeMap::from([(1, actor)]),
                 creatures: vec![cold, second],
             },
@@ -511,7 +510,7 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
         chunk
     );
     assert_eq!(light.chunks[&[0, 0]].light.as_ptr(), light_chunk);
-    assert_eq!(output.next, Some(10));
+    assert_eq!(authority.next_creature(), Some(10));
     assert!(
         authority
             .world
@@ -520,7 +519,99 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
             .is_empty()
     );
     assert!(authority.world.resource::<Identities>().players.is_empty());
-    assert!(authority.world.resource::<Population>().0.is_none());
+    assert!(authority.world.resource::<Population>().0.is_some());
+    let population_address = std::ptr::from_ref(authority.population_state().as_ref().unwrap());
+    let allocation_address = std::ptr::from_ref(authority.world.resource::<Allocation>());
+    let first_random = authority
+        .population_state()
+        .as_ref()
+        .unwrap()
+        .respawn_random
+        .state();
+    for tick in 2..=90 {
+        let time = 1. + tick as f64 * f64::from(DT);
+        if tick == 45 {
+            // Another birth path can allocate from this same counter between phases.
+            authority.set_next_creature(Some(1000));
+        }
+        if tick == 90 {
+            let population = authority.population_state_mut();
+            let state = population.into_inner().as_mut().unwrap();
+            state
+                .chunks
+                .get_mut(&[0, 0])
+                .unwrap()
+                .stored
+                .push(descriptor("Cow_Brown", true));
+            state.next[2] = time;
+        }
+        output = authority
+            .population(
+                Context {
+                    terrain: &mut terrain,
+                    catalog: &mut catalog,
+                    lighting: &mut light,
+                    spatial: &mut spatial,
+                    frame: Frame {
+                        tick,
+                        game_time: time,
+                        age: 100. + time,
+                        ..Default::default()
+                    },
+                    rules: Rules {
+                        seed: 42,
+                        ..Default::default()
+                    },
+                    policy: Policy {
+                        enabled: true,
+                        living: false,
+                        ..Default::default()
+                    },
+                },
+                Batch {
+                    players: output.players,
+                    creatures: output.creatures,
+                },
+            )
+            .unwrap();
+        assert!(output.events.error.is_none());
+        assert_eq!(
+            std::ptr::from_ref(authority.population_state().as_ref().unwrap()),
+            population_address
+        );
+        assert_eq!(
+            std::ptr::from_ref(authority.world.resource::<Allocation>()),
+            allocation_address
+        );
+        assert_eq!(output.players[&1].view.inventory.slots.as_ptr(), inventory);
+        if tick < 90 {
+            assert_eq!(
+                authority
+                    .population_state()
+                    .as_ref()
+                    .unwrap()
+                    .respawn_random
+                    .state(),
+                first_random
+            );
+            assert_eq!(
+                authority.next_creature(),
+                Some(if tick < 45 { 10 } else { 1000 })
+            );
+        } else {
+            assert_eq!(output.events.born, vec![1000]);
+            assert_eq!(authority.next_creature(), Some(1001));
+            assert_ne!(
+                authority
+                    .population_state()
+                    .as_ref()
+                    .unwrap()
+                    .respawn_random
+                    .state(),
+                first_random
+            );
+        }
+    }
 }
 
 #[test]

@@ -55,7 +55,6 @@ pub struct Context<'a> {
     pub lighting: &'a mut crate::lighting::State,
     pub fluids: &'a mut Fluids,
     pub spatial: &'a mut crate::body_space::BodySpace,
-    pub paths: &'a mut crate::pathfinding::Scheduler,
     pub frame: Frame,
     pub rules: Rules,
     pub sky: f32,
@@ -117,10 +116,6 @@ impl AuthorityWorld {
             &mut self.world.resource_mut::<SpatialIndex>().0,
         );
         std::mem::swap(
-            context.paths,
-            &mut self.world.resource_mut::<brains::Paths>().0,
-        );
-        std::mem::swap(
             context.fluids,
             &mut self.world.resource_mut::<FluidState>().0,
         );
@@ -138,10 +133,6 @@ impl AuthorityWorld {
         std::mem::swap(
             context.spatial,
             &mut self.world.resource_mut::<SpatialIndex>().0,
-        );
-        std::mem::swap(
-            context.paths,
-            &mut self.world.resource_mut::<brains::Paths>().0,
         );
         let mut output_players = BTreeMap::new();
         for (id, cold) in players {

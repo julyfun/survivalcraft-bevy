@@ -14,7 +14,24 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
     let mut campfire = None;
     let mut light = crate::lighting::State::default();
     let mut spatial = crate::body_space::BodySpace::default();
-    let mut paths = crate::pathfinding::Scheduler::default();
+    let mut reference_paths = crate::pathfinding::Scheduler::default();
+    for id in 1..=11 {
+        let request = crate::pathfinding::Search {
+            start: Vec3::new(1.5, 65., 1.5),
+            end: Vec3::new(5.5, 65., 5.5),
+            size: Vec3::new(0.6, 1.8, 0.6),
+            range: 0.5,
+            budget: 32,
+            ignore: false,
+        };
+        reference_paths.queue(id, request.clone(), &mut Default::default());
+        authority.world.resource_mut::<brains::Paths>().0.queue(
+            id,
+            request,
+            &mut Default::default(),
+        );
+    }
+    let paths_address = std::ptr::from_ref(&authority.world.resource::<brains::Paths>().0);
     for tick in 0..180 {
         let frame = || Frame {
             tick,
@@ -45,7 +62,6 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                     fluids: &mut fluids,
                     lighting: &mut light,
                     spatial: &mut spatial,
-                    paths: &mut paths,
                     frame: frame(),
                     rules: Rules::default(),
                     sky: 1.,
@@ -60,10 +76,19 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                 },
             )
             .unwrap();
+        reference_paths.poll(&terrain, frame().game_time);
+        let paths = &authority.world.resource::<brains::Paths>().0;
+        assert_eq!(std::ptr::from_ref(paths), paths_address);
+        assert_eq!(paths.completed, reference_paths.completed);
+        assert_eq!(paths.rejected, reference_paths.rejected);
+        assert_eq!(paths.positions, reference_paths.positions);
+        assert_eq!(paths.len(), reference_paths.len());
         assert_eq!(authority.pickable_entity(id), Some(entity));
         assert!(authority.world.resource::<Pool>().0.items.is_empty());
         assert_eq!(authority.pickable_count(), 1);
     }
+    assert_eq!(reference_paths.completed, 10);
+    assert_eq!(reference_paths.rejected, 1);
     authority.apply_pickable_dynamics(&[crate::explosions::BlastPickable {
         value: 2,
         count: 3,

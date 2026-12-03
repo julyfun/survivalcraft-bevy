@@ -41,9 +41,9 @@ fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save11_validation_and_
         ids.push(id);
     }
     assert!(ids.windows(2).all(|w| w[1] == w[0] + 1));
-    let next = c.next_creature.unwrap();
+    let next = c.simulation.next_creature().unwrap();
     assert!(c.spawn_creature("unknown", Vec3::ZERO, 0., 0.25).is_err());
-    assert_eq!(c.next_creature, Some(next));
+    assert_eq!(c.simulation.next_creature(), Some(next));
     c.creatures.pop();
     c.save().unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -135,20 +135,20 @@ fn natural_legacy_population_reserves_identity_before_any_successful_spawn_or_re
         .unwrap();
     // Declared legacy input, before any Runtime: old resident formats had no allocator.
     c.creatures[0].view.id = 900;
-    c.next_creature = None;
+    c.simulation.set_next_creature(None);
     c.body_space = Default::default();
     c.config.natural_spawning = true;
     c.simulation.time_mut().calendar.game_time = 1.;
     c.simulation.time_mut().elapsed = 1.;
     c.update_natural_population().unwrap();
-    assert_eq!(c.next_creature, Some(901));
+    assert_eq!(c.simulation.next_creature(), Some(901));
     // No cameras or ready terrain: no successful population creation can initialize it for us.
     assert_eq!(c.creatures.len(), 1);
     c.creatures.clear();
     c.body_space = Default::default();
     c.save().unwrap();
     let mut loaded = Core::open(c.config.clone(), c.catalog.clone()).unwrap();
-    assert_eq!(loaded.next_creature, Some(901));
+    assert_eq!(loaded.simulation.next_creature(), Some(901));
     assert_eq!(
         loaded
             .spawn_creature("Cow_Brown", Vec3::new(0.5, 65., 0.5), 0., 2.)

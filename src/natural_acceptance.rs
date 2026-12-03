@@ -40,7 +40,7 @@ fn setup(survival: bool, tcp: bool) -> (Harness, u64) {
             stored: Vec::new(),
         },
     );
-    c.natural = Some(population);
+    *c.simulation.population_state_mut() = Some(population);
     let runtime = Runtime::new(
         c,
         Some("127.0.0.1:0".parse().unwrap()),
@@ -68,7 +68,7 @@ fn drive(h: &mut Harness, request: Input, done: impl Fn(&Harness) -> bool) {
             return;
         }
     }
-    std::fs::write("target/natural-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"time":h.runtime.core.simulation.time().calendar.game_time,"creatures":h.runtime.core.creatures,"players":h.peers.iter().map(|p|&p.you).collect::<Vec<_>>(),"chunks":h.runtime.core.natural.as_ref().map(super::super::natural_population::State::save)})).unwrap()).unwrap();
+    std::fs::write("target/natural-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"time":h.runtime.core.simulation.time().calendar.game_time,"creatures":h.runtime.core.creatures,"players":h.peers.iter().map(|p|&p.you).collect::<Vec<_>>(),"chunks":h.runtime.core.simulation.population_state().as_ref().map(super::super::natural_population::State::save)})).unwrap()).unwrap();
     panic!(
         "Natural runtime timeout at time {}",
         h.runtime.core.simulation.time().calendar.game_time
@@ -121,7 +121,16 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
                 h.runtime.core.lighting.settled() && h.runtime.core.world.light_dirty.is_empty()
             });
             assert_eq!(h.runtime.core.simulation.time().calendar.game_time, 0.);
-            assert_eq!(h.runtime.core.natural.as_ref().unwrap().next, [1.; 4]);
+            assert_eq!(
+                h.runtime
+                    .core
+                    .simulation
+                    .population_state()
+                    .as_ref()
+                    .unwrap()
+                    .next,
+                [1.; 4]
+            );
             let active = Input {
                 active: true,
                 ..Default::default()
@@ -146,7 +155,8 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
             assert!(
                 h.runtime
                     .core
-                    .natural
+                    .simulation
+                    .population_state()
                     .as_ref()
                     .unwrap()
                     .chunks
@@ -177,7 +187,7 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
                 yaw: 0.,
                 ..Default::default()
             };
-            let minimum = h.runtime.core.next_creature.unwrap();
+            let minimum = h.runtime.core.simulation.next_creature().unwrap();
             drive(&mut h, request, |h| {
                 h.runtime.core.creatures.iter().any(|c| {
                     c.view.id >= minimum

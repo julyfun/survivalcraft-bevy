@@ -31,7 +31,6 @@ impl Core {
                 lighting: &mut self.lighting,
                 spatial: &mut self.body_space,
                 fluids: &mut self.fluids,
-                paths: &mut self.paths,
                 frame,
                 rules,
                 sky,
