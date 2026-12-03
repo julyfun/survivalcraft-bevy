@@ -1,5 +1,6 @@
 //! Shared, headless authority schedules. Rendering and transport are consumers,
 //! not dependencies of the simulation. Dense terrain remains a resource.
+pub mod actors;
 pub mod brains;
 pub mod campfires;
 pub mod contacts;
@@ -266,6 +267,7 @@ impl Plugin for AuthorityPlugin {
         physiology::configure(app);
         items::configure(app);
         models::configure(app);
+        actors::configure(app);
         motion::configure(app);
         contacts::configure(app);
         strikes::configure(app);

@@ -41,6 +41,7 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(BrainStep)
         .add_systems(BrainStep, advance)
+        .add_systems(actors::ActorsStep, advance.in_set(Phase::Brains))
         .add_systems(AuthorityStep, advance.in_set(Phase::Brains));
 }
 fn entity(world: &World, id: BodyId) -> Option<Entity> {
@@ -1309,127 +1310,6 @@ impl Engine<'_> {
         }
         self.events.save = true;
         Ok(report.health)
-    }
-}
-
-pub struct Context<'a> {
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
-    pub lighting: &'a mut crate::lighting::State,
-    pub spatial: &'a mut crate::body_space::BodySpace,
-    pub paths: &'a mut crate::pathfinding::Scheduler,
-    pub frame: Frame,
-    pub rules: Rules,
-    pub sky: f32,
-}
-pub struct Batch {
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub connected: BTreeSet<PlayerId>,
-    pub creatures: Vec<crate::authority::Creature>,
-    pub pickables: crate::pickables::Pickables,
-    pub shared: Option<combat::Shared>,
-    pub audio: Option<material_audio::State>,
-    pub friendly_fire: bool,
-}
-pub struct Output {
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub creatures: Vec<crate::authority::Creature>,
-    pub pickables: crate::pickables::Pickables,
-    pub shared: Option<combat::Shared>,
-    pub audio: Option<material_audio::State>,
-    pub events: Events,
-}
-impl AuthorityWorld {
-    pub fn brains(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
-        let mut players = Vec::new();
-        for actor in batch.players.into_values() {
-            let online = batch.connected.contains(&actor.view.id);
-            players.push((actor.view.id, !online && actor.body.is_none()));
-            spawn_player(&mut self.world, actor, online)?;
-        }
-        for creature in batch.creatures {
-            spawn_creature(&mut self.world, creature)?;
-        }
-        self.world.insert_resource(context.frame);
-        self.world.insert_resource(context.rules);
-        self.world.insert_resource(Policy {
-            enabled: true,
-            sky: context.sky,
-        });
-        self.world.insert_resource(items::Pool(batch.pickables));
-        self.world.insert_resource(strikes::State(batch.shared));
-        self.world.insert_resource(strikes::Policy {
-            friendly_fire: batch.friendly_fire,
-        });
-        self.world.insert_resource(reactions::Audio(batch.audio));
-        self.world.resource_mut::<reactions::Audience>().0 = None;
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.lighting,
-            &mut self.world.resource_mut::<population::LogicalLight>().0,
-        );
-        std::mem::swap(
-            context.spatial,
-            &mut self.world.resource_mut::<SpatialIndex>().0,
-        );
-        std::mem::swap(context.paths, &mut self.world.resource_mut::<Paths>().0);
-        self.world.run_schedule(BrainStep);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.lighting,
-            &mut self.world.resource_mut::<population::LogicalLight>().0,
-        );
-        std::mem::swap(
-            context.spatial,
-            &mut self.world.resource_mut::<SpatialIndex>().0,
-        );
-        std::mem::swap(context.paths, &mut self.world.resource_mut::<Paths>().0);
-        let mut output_players = BTreeMap::new();
-        for (id, cold) in players {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold {
-                actor.body = None;
-            }
-            output_players.insert(id, actor);
-        }
-        let ids: Vec<_> = self
-            .world
-            .resource::<Identities>()
-            .creatures
-            .keys()
-            .copied()
-            .collect();
-        let mut creatures = Vec::new();
-        for id in ids {
-            creatures.push(take_creature(&mut self.world, id)?.0);
-        }
-        let mut order: Vec<_> = self
-            .world
-            .query::<(Entity, &items::DroppedItem)>()
-            .iter(&self.world)
-            .map(|(e, p)| (p.order, e))
-            .collect();
-        order.sort_by_key(|(order, _)| *order);
-        let mut pickables = std::mem::take(&mut self.world.resource_mut::<items::Pool>().0);
-        for (_, entity) in order {
-            let item = self
-                .world
-                .entity_mut(entity)
-                .take::<items::DroppedItem>()
-                .ok_or("Brain point item missing")?;
-            pickables.items.push(item.state);
-            self.world.despawn(entity);
-        }
-        Ok(Output {
-            players: output_players,
-            creatures,
-            pickables,
-            shared: self.world.resource_mut::<strikes::State>().0.take(),
-            audio: self.world.resource_mut::<reactions::Audio>().0.take(),
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
-        })
     }
 }
 

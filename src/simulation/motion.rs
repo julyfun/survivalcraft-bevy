@@ -21,15 +21,17 @@ pub struct Events {
     pub crushed: Vec<PlayerId>,
 }
 
+// Isolated component-test harness; production ownership uses ActorsStep.
+#[cfg(test)]
 pub struct Batch {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub creatures: Vec<crate::authority::Creature>,
 }
+#[cfg(test)]
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub creatures: Vec<crate::authority::Creature>,
     pub events: Events,
 }
+#[cfg(test)]
 pub struct Environment<'a> {
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
@@ -57,7 +59,37 @@ pub fn configure(app: &mut App) {
                 contacts::react,
             )
                 .chain(),
-        );
+        )
+        .add_systems(
+            actors::ActorsStep,
+            (
+                clear_body_events,
+                drive_players,
+                collect_navigation_bodies,
+                drive_creatures,
+                capture_footfalls,
+            )
+                .chain()
+                .in_set(Phase::Drive),
+        )
+        .add_systems(actors::ActorsStep, register_bodies.in_set(Phase::Spatial))
+        .add_systems(
+            actors::ActorsStep,
+            integrate_bodies.in_set(Phase::Integrate),
+        )
+        .add_systems(
+            actors::ActorsStep,
+            (record_body_contacts, collect_outcomes)
+                .chain()
+                .in_set(Phase::Act),
+        )
+        .add_systems(
+            actors::ActorsStep,
+            (project_motion_players, project_creatures)
+                .chain()
+                .in_set(Phase::Project),
+        )
+        .add_systems(actors::ActorsStep, contacts::react.in_set(Phase::Contacts));
 }
 
 fn project_motion_players(
@@ -168,6 +200,7 @@ pub(super) fn collect_outcomes(
     }
 }
 
+#[cfg(test)]
 impl AuthorityWorld {
     pub fn motion(
         &mut self,
@@ -177,12 +210,8 @@ impl AuthorityWorld {
         batch: Batch,
     ) -> Result<Output, String> {
         let player_ids: Vec<_> = batch.players.keys().copied().collect();
-        let creature_ids: Vec<_> = batch.creatures.iter().map(|c| c.view.id).collect();
         for actor in batch.players.into_values() {
             entities::spawn_player(&mut self.world, actor, true)?;
-        }
-        for creature in batch.creatures {
-            entities::spawn_creature(&mut self.world, creature)?;
         }
         let Environment {
             terrain,
@@ -206,14 +235,8 @@ impl AuthorityWorld {
             let (actor, _) = entities::take_player(&mut self.world, id)?;
             players.insert(id, actor);
         }
-        let mut creatures = Vec::with_capacity(creature_ids.len());
-        for id in creature_ids {
-            let (creature, _) = entities::take_creature(&mut self.world, id)?;
-            creatures.push(creature);
-        }
         Ok(Output {
             players,
-            creatures,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }

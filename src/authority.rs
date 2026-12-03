@@ -1513,12 +1513,8 @@ impl Core {
             self.simulation_error = Some(error);
             return;
         }
-        if let Err(error) = self.update_creature_brains() {
-            self.simulation_error = Some(error);
-            return;
-        }
-        // Locomotion (1) and Body (2) run on the same ECS entities.
-        if let Err(error) = self.update_motion() {
+        // Brains (0), Locomotion (1) and Body (2) share one resident entity set.
+        if let Err(error) = self.update_actors() {
             self.simulation_error = Some(error);
             return;
         }

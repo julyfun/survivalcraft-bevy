@@ -449,7 +449,7 @@ fn ecs_brain_policy_and_invalid_clock_do_not_initialize_or_reseed_residents() {
 }
 
 #[test]
-fn brain_adapter_moves_actual_records_offline_players_items_and_dense_resource_storage() {
+fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_storage() {
     let (mut app, actor) = fixture();
     let inventory = actor.view.inventory.slots.as_ptr();
     creature(&mut app, 9, "Duck", Vec3::new(3.5, 65., 3.5));
@@ -466,12 +466,13 @@ fn brain_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
     pickables.add(2, 3, [5., 65., 5.], Some([0.; 3]), None, 0.);
     let mut authority = AuthorityWorld::new().unwrap();
     let out = authority
-        .brains(
-            Context {
+        .actors(
+            actors::Context {
                 terrain: &mut terrain,
                 catalog: &mut catalog,
                 lighting: &mut lighting,
                 spatial: &mut spatial,
+                fluids: &mut Fluids::default(),
                 paths: &mut paths,
                 frame: Frame {
                     game_time: 2.,
@@ -484,7 +485,7 @@ fn brain_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
                 },
                 sky: 1.,
             },
-            Batch {
+            actors::Batch {
                 players: BTreeMap::from([(1, actor)]),
                 connected: BTreeSet::new(),
                 creatures: vec![bird, cow],

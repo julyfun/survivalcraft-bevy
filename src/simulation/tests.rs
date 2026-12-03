@@ -413,7 +413,6 @@ fn ecs_motion_moves_containers_without_copying_and_reuses_the_world() {
                 },
                 motion::Batch {
                     players: BTreeMap::from([(1, actor)]),
-                    creatures: Vec::new(),
                 },
             )
             .unwrap();
@@ -513,7 +512,6 @@ fn ecs_motion_matches_scalar_body_and_preserves_pre_integration_sounds() {
             frame,
             motion::Batch {
                 players: BTreeMap::from([(1, actor)]),
-                creatures: Vec::new(),
             },
         )
         .unwrap();
