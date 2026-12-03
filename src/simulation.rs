@@ -8,6 +8,7 @@ pub mod contacts;
 pub mod controls;
 pub mod disease;
 pub mod entities;
+pub mod exploding;
 pub mod fires;
 pub mod flight;
 pub mod footfalls;
@@ -291,6 +292,7 @@ impl Plugin for AuthorityPlugin {
         circuits::configure(app);
         munitions::configure(app);
         flight::configure(app);
+        exploding::configure(app);
         campfires::configure(app);
         fires::configure(app);
         ignition::configure(app);

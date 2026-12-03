@@ -175,7 +175,7 @@ pub fn verify() -> Result<Report, String> {
 pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::furnace_parity::prepare_course(core)?;
     core.blast = crate::blast::State::new(core.config.seed);
-    core.import_blast_projectiles()?;
+    core.import_blast_runtime()?;
     core.simulation.clear_fuses();
     core.pending_explosions.clear();
     core.creatures.clear();

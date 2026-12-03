@@ -73,6 +73,7 @@ struct Space {
     changes: Vec<[i32; 3]>,
     drops: Drops,
     fires: Vec<(IVec3, f32)>,
+    sync: Vec<IVec3>,
 }
 impl World for Space {
     fn refresh_dynamics(&mut self, _dynamics: &mut crate::explosions::Dynamics) {}
@@ -84,6 +85,7 @@ impl World for Space {
             return;
         }
         self.cells.insert(p.to_array(), value);
+        self.sync.push(p);
         if !self.changes.contains(&p.to_array()) {
             self.changes.push(p.to_array());
         }
@@ -114,6 +116,49 @@ impl World for Space {
             }
         }
     }
+}
+/// Source adapter: both runners use the same sparse fixture values. The ECS
+/// solver samples real Terrain; callback writes are transferred before resuming.
+fn ecs_update(
+    simulation: &mut crate::simulation::AuthorityWorld,
+    state: &mut crate::explosions::State,
+    world: &mut Space,
+    dynamics: &mut crate::explosions::Dynamics,
+    listener: Vec3,
+) -> Result<Option<crate::simulation::exploding::Output>, String> {
+    let mut terrain = crate::terrain::Terrain::new(42, true);
+    for (&point, &value) in &world.cells {
+        let point = IVec3::from_array(point);
+        terrain
+            .chunks
+            .entry(crate::terrain::key(point))
+            .or_insert_with(crate::terrain::Chunk::empty);
+        terrain.edit(point, value);
+    }
+    world.sync.clear();
+    crate::simulation::exploding::seed_reference(
+        simulation,
+        std::mem::replace(state, crate::explosions::State::new(0)),
+    );
+    simulation.explosion_begin(dynamics, listener)?;
+    let mut resume = None;
+    while let Some(call) = simulation.explosion_step(&mut terrain, resume.take())? {
+        resume = Some(crate::simulation::exploding::dispatch(call, world)?);
+        for point in std::mem::take(&mut world.sync) {
+            let value = world.value(point);
+            terrain
+                .chunks
+                .entry(crate::terrain::key(point))
+                .or_insert_with(crate::terrain::Chunk::empty);
+            terrain.edit(point, value);
+        }
+    }
+    let mut output = simulation.explosion_finish()?;
+    if let Some(output) = &mut output {
+        *dynamics = std::mem::take(&mut output.dynamics);
+    }
+    *state = simulation.explosion_state().clone();
+    Ok(output)
 }
 #[derive(Serialize)]
 pub struct Report {
@@ -156,6 +201,7 @@ pub fn verify() -> Result<Report, String> {
             changes: Vec::new(),
             drops: Drops::new(9217),
             fires: Vec::new(),
+            sync: Vec::new(),
         };
         for [x0, y0, z0, x1, y1, z1, value] in c.boxes {
             for x in x0..=x1 {
@@ -427,6 +473,7 @@ pub fn verify_batches() -> Result<BatchReport, String> {
     ))
     .map_err(|e| e.to_string())?;
     let mut report = BatchReport::default();
+    let mut simulation = crate::simulation::AuthorityWorld::new()?;
     for c in data.cases {
         report.cases += 1;
         let mut world = Space {
@@ -434,6 +481,7 @@ pub fn verify_batches() -> Result<BatchReport, String> {
             changes: Vec::new(),
             drops: Drops::new(9217),
             fires: Vec::new(),
+            sync: Vec::new(),
         };
         for [x0, y0, z0, x1, y1, z1, value] in c.boxes {
             for x in x0..=x1 {
@@ -464,7 +512,13 @@ pub fn verify_batches() -> Result<BatchReport, String> {
             report.updates += 1;
             // Save continuation must preserve queued order and explosion RNG between batches.
             state = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
-            let batch = state.update(&mut world, &mut dynamics, Vec3::new(17., 73., -11.));
+            let batch = ecs_update(
+                &mut simulation,
+                &mut state,
+                &mut world,
+                &mut dynamics,
+                Vec3::new(17., 73., -11.),
+            )?;
             let mut differences = Vec::new();
             if batch.is_some() != frame.active {
                 differences.push("active batch".into());
@@ -574,12 +628,14 @@ pub fn verify_dynamics() -> Result<DynamicReport, String> {
     ))
     .map_err(|e| e.to_string())?;
     let mut report = DynamicReport::default();
+    let mut simulation = crate::simulation::AuthorityWorld::new()?;
     for c in data.cases {
         let mut world = Space {
             cells: BTreeMap::new(),
             changes: Vec::new(),
             drops: Drops::new(9217),
             fires: Vec::new(),
+            sync: Vec::new(),
         };
         if c.wall {
             for y in 55..=80 {
@@ -588,26 +644,31 @@ pub fn verify_dynamics() -> Result<DynamicReport, String> {
                 }
             }
         }
-        let mut kernel = Kernel::new(IVec3::new(0, 65, 0), c.seed);
-        kernel.simulate(&mut world, IVec3::new(0, 65, 0), c.pressure, false);
+        let mut state = crate::explosions::State::new(c.seed);
+        state.queued.push(crate::explosions::Request {
+            cell: [0, 65, 0],
+            pressure: c.pressure,
+            incendiary: false,
+            silent: !c.sound,
+        });
         let mut dynamics = c.before;
         let existing = dynamics.projectiles.len();
         report.cases += 1;
         report.bodies += dynamics.bodies.len();
         report.pickables += dynamics.pickables.len();
         report.existing_projectiles += existing;
-        let post = kernel.postprocess(
+        let batch = ecs_update(
+            &mut simulation,
+            &mut state,
             &mut world,
-            Vec3::new(17., 73., -11.),
-            c.sound,
             &mut dynamics,
-        );
-        report.converted_pickables += dynamics.projectiles.len() - existing;
+            Vec3::new(17., 73., -11.),
+        )?
+        .ok_or("Expected dynamic explosion batch")?;
+        let kernel = batch.kernel;
+        let post = batch.post;
         report.generated_debris += kernel.debris.len();
-        // The original keeps all projectiles in one list, but skips this explosion's generated ones.
-        dynamics
-            .projectiles
-            .splice(existing..existing, kernel.debris.iter().cloned());
+        report.converted_pickables += dynamics.projectiles.len() - existing - kernel.debris.len();
         let mut differences = Vec::new();
         for (name, actual, expected) in [
             (
@@ -641,7 +702,7 @@ pub fn verify_dynamics() -> Result<DynamicReport, String> {
                 ));
             }
         }
-        if kernel.queued != c.queued {
+        if state.queued != c.queued {
             differences.push("queued chain explosions".into());
         }
         if kernel.random.state() != c.random {
@@ -664,4 +725,102 @@ pub fn verify_dynamics() -> Result<DynamicReport, String> {
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod ecs_pressure_differential {
+    use super::*;
+    fn fixture(boxes: &[[i32; 7]]) -> Space {
+        let mut world = Space {
+            cells: BTreeMap::new(),
+            changes: Vec::new(),
+            drops: Drops::new(9217),
+            fires: Vec::new(),
+            sync: Vec::new(),
+        };
+        for &[x0, y0, z0, x1, y1, z1, value] in boxes {
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    for z in z0..=z1 {
+                        world.cells.insert([x, y, z], value as u32);
+                    }
+                }
+            }
+        }
+        world
+    }
+    #[test]
+    fn ecs_explosions_match_scalar_pressure_traversal_callbacks_debris_and_rng_all_42_scenes() {
+        let data: Data = serde_json::from_reader(flate2::read::GzDecoder::new(
+            &include_bytes!("../tests/fixtures/explosion24/reference.json.gz")[..],
+        ))
+        .unwrap();
+        let mut simulation = crate::simulation::AuthorityWorld::new().unwrap();
+        for case in data.cases {
+            let mut actual = fixture(&case.boxes);
+            let mut expected = fixture(&case.boxes);
+            let mut source = crate::explosions::State::new(42);
+            source.queued.push(crate::explosions::Request {
+                cell: case.center,
+                pressure: case.pressure,
+                incendiary: case.incendiary,
+                silent: false,
+            });
+            let mut state = source.clone();
+            let mut actual_dynamics = crate::explosions::Dynamics::default();
+            let mut expected_dynamics = crate::explosions::Dynamics::default();
+            let listener = Vec3::from_array(case.post.listener);
+            let scalar = source
+                .update(&mut expected, &mut expected_dynamics, listener)
+                .unwrap();
+            let ecs = ecs_update(
+                &mut simulation,
+                &mut state,
+                &mut actual,
+                &mut actual_dynamics,
+                listener,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                ecs.kernel.pressures.ordered(),
+                scalar.kernel.pressures.ordered(),
+                "{} pressure",
+                case.name
+            );
+            assert_eq!(
+                ecs.kernel.surrounding.ordered(),
+                scalar.kernel.surrounding.ordered(),
+                "{} surrounding",
+                case.name
+            );
+            assert_eq!(
+                serde_json::to_vec(&ecs.kernel.debris).unwrap(),
+                serde_json::to_vec(&scalar.kernel.debris).unwrap(),
+                "{} debris",
+                case.name
+            );
+            assert_eq!(
+                serde_json::to_vec(&ecs.post).unwrap(),
+                serde_json::to_vec(&scalar.post).unwrap(),
+                "{} post",
+                case.name
+            );
+            assert_eq!(ecs.processed, scalar.processed);
+            assert_eq!(state.queued, source.queued);
+            assert_eq!(state.random.state(), source.random.state());
+            assert_eq!(actual.changes, expected.changes);
+            assert_eq!(actual.cells, expected.cells);
+            assert_eq!(actual.fires, expected.fires);
+            assert_eq!(actual_dynamics, expected_dynamics);
+            for id in 0..1024 {
+                assert_eq!(
+                    actual.drops.state(id),
+                    expected.drops.state(id),
+                    "{} drop RNG {id}",
+                    case.name
+                );
+            }
+        }
+    }
 }

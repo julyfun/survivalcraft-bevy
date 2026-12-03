@@ -83,7 +83,8 @@ pub struct State {
     pub material_audio: Option<crate::material_audio::State>,
     #[serde(default = "first_debris")]
     pub next_debris: u64,
-    pub explosions: explosions::State,
+    #[serde(rename = "explosions")]
+    pub(crate) imported_explosions: explosions::State,
     #[serde(rename = "projectiles")]
     pub(crate) imported_projectiles: projectiles::State,
     #[serde(rename = "next_projectile")]
@@ -154,6 +155,10 @@ impl Saved {
         self.state.imported_next_projectile = simulation.projectile_next();
         self
     }
+    fn with_explosions(mut self, simulation: &crate::simulation::AuthorityWorld) -> Self {
+        self.state.imported_explosions = simulation.explosion_state().clone();
+        self
+    }
     pub(crate) fn dynamic_entities(&self) -> bool {
         self.state.egg_random.is_some()
             || self.state.throw_random.is_some()
@@ -169,7 +174,7 @@ impl State {
             imported_bomb_registered: BTreeSet::new(),
             material_audio: None,
             next_debris: 1,
-            explosions: explosions::State::new(seed ^ 0x455850),
+            imported_explosions: explosions::State::new(seed ^ 0x455850),
             imported_projectiles: projectiles::State::new(seed ^ 0x50524a),
             imported_next_projectile: 1,
             imported_fuses: Vec::new(),
@@ -238,7 +243,7 @@ impl State {
                 .imported_fuses
                 .iter()
                 .any(|f| !f.remaining.is_finite() || !(0..256).contains(&f.cell[1]))
-            || state.explosions.queued.iter().any(|r| {
+            || state.imported_explosions.queued.iter().any(|r| {
                 !r.pressure.is_finite() || r.pressure <= 0. || !(0..256).contains(&r.cell[1])
             })
             || state
@@ -270,7 +275,7 @@ impl State {
         self.on_fire
             .values()
             .any(|s| s.duration > 0. || s.touches || s.particles)
-            || !self.explosions.queued.is_empty()
+            || !self.imported_explosions.queued.is_empty()
             || !self.imported_projectiles.items.is_empty()
             || !self.imported_fuses.is_empty()
             || !self.fires.is_empty()
@@ -485,20 +490,26 @@ impl Core {
             self.blast.campfire = Some(state);
         }
     }
-    pub(crate) fn import_blast_projectiles(&mut self) -> Result<(), String> {
+    pub(crate) fn import_blast_runtime(&mut self) -> Result<(), String> {
         let state = std::mem::replace(
             &mut self.blast.imported_projectiles,
             projectiles::State::new(0),
         );
         let next = std::mem::replace(&mut self.blast.imported_next_projectile, 1);
         let bombs = std::mem::take(&mut self.blast.imported_bomb_registered);
-        self.simulation.restore_projectiles(state, next, bombs)
+        self.simulation.restore_projectiles(state, next, bombs)?;
+        let explosions = std::mem::replace(
+            &mut self.blast.imported_explosions,
+            explosions::State::new(0),
+        );
+        self.simulation.restore_explosions(explosions)
     }
     pub(crate) fn saved_blast(&self) -> Saved {
         self.blast
             .save()
             .with_fuses(self.simulation.fuses())
             .with_projectiles(&self.simulation)
+            .with_explosions(&self.simulation)
     }
     pub(crate) fn initialize_blast_bodies(&mut self) {
         for id in ids(self) {
@@ -516,7 +527,7 @@ impl Core {
             bodies: dynamic_bodies(self),
             ..Default::default()
         };
-        self.blast.explosions.add(request, &mut d);
+        self.simulation.queue_explosion(request, &mut d);
         apply_bodies(self, &d.bodies);
         self.save_requested = true;
     }
@@ -622,6 +633,7 @@ impl Core {
             && !self.blast.has_work()
             && !self.simulation.has_fuses()
             && !self.simulation.has_projectiles()
+            && !self.simulation.has_explosions()
             && !self
                 .blast
                 .player_fire
@@ -666,7 +678,6 @@ impl Core {
                 self.world.value(IVec3::from_array(cell)),
             );
         }
-        let mut state = std::mem::replace(&mut self.blast.explosions, explosions::State::new(0));
         let mut dynamics = Dynamics {
             bodies: dynamic_bodies(self),
             pickables: dynamic_pickables(self),
@@ -676,10 +687,29 @@ impl Core {
             Vec3::from_array(self.players[id].view.position)
         });
         let old = self.simulation.projectile_count();
-        let batch = state.update(&mut Environment { core: self }, &mut dynamics, listener);
-        state.queued.append(&mut self.blast.explosions.queued);
-        self.blast.explosions = state;
+        let result = (|| -> Result<Option<crate::simulation::exploding::Output>, String> {
+            self.simulation.explosion_begin(&mut dynamics, listener)?;
+            let mut resume = None;
+            while let Some(call) = self
+                .simulation
+                .explosion_step(&mut self.world, resume.take())?
+            {
+                resume = Some(crate::simulation::exploding::dispatch(
+                    call,
+                    &mut Environment { core: self },
+                )?);
+            }
+            self.simulation.explosion_finish()
+        })();
+        let batch = match result {
+            Ok(batch) => batch,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return;
+            }
+        };
         if let Some(batch) = batch {
+            let dynamics = batch.dynamics;
             apply_bodies(self, &dynamics.bodies);
             for (p, after) in self.pickables.items.iter_mut().zip(&dynamics.pickables) {
                 p.velocity = after.velocity;
@@ -762,7 +792,7 @@ struct Environment<'a> {
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     crate::furnace_parity::prepare_course(core)?;
     core.blast = State::new(core.config.seed);
-    core.import_blast_projectiles()?;
+    core.import_blast_runtime()?;
     core.simulation.clear_fuses();
     core.pending_explosions.clear();
     for x in -8..=8 {

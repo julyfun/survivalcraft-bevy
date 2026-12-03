@@ -378,7 +378,7 @@ impl Core {
             meter_chunks: BTreeSet::new(),
             naked_spawn: false,
         };
-        core.import_blast_projectiles()?;
+        core.import_blast_runtime()?;
         if let Some(rows) = core
             .world
             .source
@@ -536,7 +536,7 @@ impl Core {
             core.spread = saved.spread;
             if let Some(blast) = saved.blast {
                 core.blast = crate::blast::State::load(blast)?;
-                core.import_blast_projectiles()?;
+                core.import_blast_runtime()?;
                 core.simulation
                     .restore_fuses(std::mem::take(&mut core.blast.imported_fuses))?;
             }
@@ -825,6 +825,7 @@ impl Core {
                 || core.blast.has_work()
                 || core.simulation.has_fuses()
                 || core.simulation.has_projectiles()
+                || core.simulation.has_explosions()
                 || core
                     .meters
                     .as_ref()

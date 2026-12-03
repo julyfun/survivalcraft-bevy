@@ -1,8 +1,7 @@
 //! Original axis-front pressure propagation and debris generation, in original traversal order.
-use crate::{
-    inventory::Slot,
-    noise::{self, Random},
-};
+#[cfg(test)]
+use crate::noise;
+use crate::{inventory::Slot, noise::Random};
 use bevy::math::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -114,6 +113,15 @@ pub trait World {
     /// Lifecycle callbacks may have created pickables while pressure/static callbacks ran.
     fn refresh_dynamics(&mut self, dynamics: &mut Dynamics);
 }
+/// Pressure and impulse sampling never mutates terrain.
+pub trait ReadWorld {
+    fn read(&self, p: IVec3) -> u32;
+}
+impl<T: World + ?Sized> ReadWorld for T {
+    fn read(&self, p: IVec3) -> u32 {
+        self.value(p)
+    }
+}
 #[derive(Debug, Default, Serialize)]
 pub struct Postprocess {
     pub particles: Vec<([i32; 3], f32)>,
@@ -130,6 +138,7 @@ pub struct State {
     pub random: Random,
     pub queued: Vec<Request>,
 }
+#[cfg(test)]
 pub struct Batch {
     #[cfg(test)]
     pub kernel: Kernel,
@@ -152,6 +161,7 @@ impl State {
             false
         }
     }
+    #[cfg(test)]
     pub fn update(
         &mut self,
         world: &mut impl World,
@@ -254,6 +264,7 @@ impl<T: Copy + Default + PartialEq> Grid<T> {
             .collect()
     }
 }
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct Point {
     p: IVec3,
@@ -312,6 +323,7 @@ impl Kernel {
     ) -> Postprocess {
         self.postprocess(world, listener, sound, &mut Dynamics::default())
     }
+    #[cfg(test)]
     pub fn postprocess(
         &mut self,
         world: &mut impl World,
@@ -377,7 +389,59 @@ impl Kernel {
         }
         out
     }
-    fn affect_dynamics(&mut self, world: &impl World, dynamics: &mut Dynamics) {
+    pub(crate) fn particles(&mut self, listener: Vec3) -> Postprocess {
+        let mut out = Postprocess::default();
+        let mut nearest = f32::MAX;
+        for (p, pressure) in self.pressures.ordered() {
+            out.total_pressure += pressure;
+            let distance = length(listener - p.as_vec3());
+            if distance < nearest {
+                nearest = distance;
+                out.sound_position = p.to_array();
+            }
+            let reduction = 0.001 * pow(out.total_pressure, 0.5);
+            let strength =
+                (pressure / 15. - reduction).clamp(0., 1.) * (0.2 + 0.8 * self.random.unit());
+            if strength > 0.1 {
+                out.particles.push((p.to_array(), strength));
+            }
+        }
+        out
+    }
+    pub(crate) fn finish_post(
+        &mut self,
+        world: &impl ReadWorld,
+        sound: bool,
+        dynamics: &mut Dynamics,
+        out: &mut Postprocess,
+    ) {
+        self.affect_dynamics(world, dynamics);
+        for request in std::mem::take(&mut self.shakes) {
+            apply_shaking(&request, &mut dynamics.bodies);
+        }
+        let total = out.total_pressure;
+        (out.sound, out.noise_range) = if total > 2_000_000. {
+            (7, 130.)
+        } else if total > 400_000. {
+            (6, 100.)
+        } else if total > 80_000. {
+            (5, 70.)
+        } else if total > 16_000. {
+            (4, 50.)
+        } else if total > 3500. {
+            (3, 40.)
+        } else if total > 80. {
+            (2, 35.)
+        } else if total > 0. {
+            (1, 30.)
+        } else {
+            (0, 0.)
+        };
+        if out.sound != 0 && sound {
+            out.pitch = Some(-0.1 + 0.2 * self.random.unit());
+        }
+    }
+    fn affect_dynamics(&mut self, world: &impl ReadWorld, dynamics: &mut Dynamics) {
         for body in &mut dynamics.bodies {
             let center =
                 (Vec3::from_array(body.bounds_min) + Vec3::from_array(body.bounds_max)) * 0.5;
@@ -449,7 +513,7 @@ impl Kernel {
     }
     pub fn impulse(
         &self,
-        world: &impl World,
+        world: &impl ReadWorld,
         position: Vec3,
         mass: f32,
         obstacle: Option<f32>,
@@ -463,7 +527,7 @@ impl Kernel {
                 for z in -1..=1 {
                     let d = IVec3::new(x, y, z);
                     let p = center + d;
-                    let v = if world.value(p) & 1023 != 0 {
+                    let v = if world.read(p) & 1023 != 0 {
                         obstacle
                     } else {
                         self.pressures.get(p)
@@ -479,6 +543,7 @@ impl Kernel {
         let v = normalized(direction) * 5.5555553 * length(direction).sqrt();
         (v * (1. / scale), 2.5925925 * sum.sqrt() / scale)
     }
+    #[cfg(test)]
     pub fn simulate(
         &mut self,
         world: &mut impl World,
@@ -539,6 +604,7 @@ impl Kernel {
             std::mem::swap(&mut delayed, &mut ahead);
         }
     }
+    #[cfg(test)]
     fn add_point(
         &mut self,
         world: &mut impl World,
@@ -597,7 +663,7 @@ impl Kernel {
         list.push(point);
         processed.set(p, true);
     }
-    fn try_explode(&mut self, p: IVec3, value: u32) -> bool {
+    pub(crate) fn try_explode(&mut self, p: IVec3, value: u32) -> bool {
         let block = properties(value);
         let pressure = block.pressure[((value >> 14) & 15) as usize];
         if pressure > 0. {
@@ -614,6 +680,7 @@ impl Kernel {
             false
         }
     }
+    #[cfg(test)]
     fn make_debris(
         &mut self,
         world: &mut impl World,
@@ -624,7 +691,19 @@ impl Kernel {
     ) {
         let position = p.as_vec3() + Vec3::splat(0.5);
         let (impulse, _) = self.impulse(world, position, 60., Some(2. * pressure));
-        let mut drops = world.drops(value, 0, 0);
+        let drops = world.drops(value, 0, 0);
+        self.debris_from_drops(p, value, pressure, incendiary, impulse, drops);
+    }
+    pub(crate) fn debris_from_drops(
+        &mut self,
+        p: IVec3,
+        value: u32,
+        pressure: f32,
+        incendiary: bool,
+        impulse: Vec3,
+        mut drops: Vec<Slot>,
+    ) {
+        let position = p.as_vec3() + Vec3::splat(0.5);
         let fallback = drops.is_empty();
         if fallback {
             drops.push(Slot { value, count: 1 });
