@@ -110,8 +110,8 @@ impl Text {
         let ascii = |v: u16| v <= 127 && (v as u8).is_ascii_alphanumeric();
         !self.0.is_empty()
             && self.0.len() <= TEXT_LIMIT
-            && ascii(self.0[0])
-            && ascii(*self.0.last().unwrap())
+            && self.0.first().is_some_and(|&v| ascii(v))
+            && self.0.last().is_some_and(|&v| ascii(v))
             && self.0.iter().all(|&v| ascii(v) || v == 32)
     }
 }

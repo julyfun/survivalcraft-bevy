@@ -174,15 +174,16 @@ fn finish(
         }
         return Err("Incomplete world deletion journal; retained for inspection".into());
     }
-    if !save.parent().ok_or("World has no directory")?.exists() {
+    let save_parent = save.parent().ok_or("World has no directory")?;
+    if !save_parent.exists() {
         // Original managed directory was already removed. Do not acquire a
         // lease here: acquire would create a new empty world directory.
         drop(lease);
         complete(stage, journal)?;
         return remove_stage(root, stage);
     }
-    plain(save.parent().unwrap())?;
-    let parent = save.parent().unwrap().canonicalize().map_err(io)?;
+    plain(save_parent)?;
+    let parent = save_parent.canonicalize().map_err(io)?;
     if !parent.starts_with(root) {
         return Err("World deletion escaped the library".into());
     }
@@ -230,14 +231,12 @@ pub fn delete(root: &Path, entry: &Entry) -> Result<(), String> {
     let root = root.canonicalize().map_err(io)?;
     let _allocation = WorldLock::acquire(&root.join("world-library"))?;
     plain(&entry.path)?;
-    plain(entry.path.parent().ok_or("World has no directory")?)?;
-    if entry
-        .path
-        .parent()
-        .and_then(Path::parent)
-        .is_some_and(|p| p.ends_with("Worlds"))
+    let entry_parent = entry.path.parent().ok_or("World has no directory")?;
+    plain(entry_parent)?;
+    if let Some(worlds) = entry_parent.parent()
+        && worlds.ends_with("Worlds")
     {
-        plain(entry.path.parent().unwrap().parent().unwrap())?;
+        plain(worlds)?;
     }
     let save = entry.path.canonicalize().map_err(io)?;
     let relative = save
@@ -245,9 +244,10 @@ pub fn delete(root: &Path, entry: &Entry) -> Result<(), String> {
         .map_err(|_| "World is outside this library")?
         .to_path_buf();
     let is_managed = managed(&relative)?;
+    let save_parent = save.parent().ok_or("World has no directory")?;
     if is_managed {
         plain(&root.join("Worlds"))?;
-        plain(save.parent().unwrap())?;
+        plain(save_parent)?;
     }
     let lease = WorldLock::acquire(&save)?;
     let metadata = plain(&save)?;
@@ -259,7 +259,7 @@ pub fn delete(root: &Path, entry: &Entry) -> Result<(), String> {
     }
     tree(&save)?;
     if is_managed {
-        tree(save.parent().unwrap())?;
+        tree(save_parent)?;
     } else {
         for path in sidecars(&save) {
             if path.exists() {

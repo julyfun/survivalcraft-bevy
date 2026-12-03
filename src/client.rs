@@ -614,7 +614,6 @@ pub(crate) fn apply_light(
     data.validate()?;
     let k = IVec2::from_array(data.key);
     if physical != Some(data.terrain_revision)
-        || !world.chunks.contains_key(&k)
         || world
             .lights
             .get(&k)
@@ -622,11 +621,13 @@ pub(crate) fn apply_light(
     {
         return Ok(());
     }
+    let Some(chunk) = world.chunks.get_mut(&k) else {
+        return Ok(());
+    };
     let mut levels = Vec::with_capacity(65536);
     for &(count, level) in &data.runs {
         levels.extend(std::iter::repeat_n(level, count as usize));
     }
-    let chunk = world.chunks.get_mut(&k).expect("validated light chunk");
     chunk.light = Some(levels.into_boxed_slice());
     chunk.light_preview.clear();
     // Relighting changes colors without changing the observed block revision.

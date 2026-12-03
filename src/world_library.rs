@@ -79,7 +79,11 @@ impl Library {
         for path in paths {
             let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
             let mut entry = Entry {
-                name: path.file_name().unwrap().to_string_lossy().into_owned(),
+                name: path
+                    .file_name()
+                    .ok_or("World path has no file name")?
+                    .to_string_lossy()
+                    .into_owned(),
                 path: path.clone(),
                 mode: crate::world_rules::Mode::Survival,
                 saved: metadata.modified().map_err(|e| e.to_string())?,

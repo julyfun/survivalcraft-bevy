@@ -16,6 +16,7 @@ pub struct Wire {
     queued: usize,
     eof: bool,
 }
+
 impl Wire {
     pub fn new(socket: TcpStream) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
@@ -78,9 +79,8 @@ impl Wire {
         }
         let mut consumed = 0;
         let mut messages = Vec::new();
-        while self.input.len() - consumed >= 4 {
-            let size =
-                u32::from_le_bytes(self.input[consumed..consumed + 4].try_into().unwrap()) as usize;
+        while let Some(header) = self.input[consumed..].first_chunk::<4>() {
+            let size = u32::from_le_bytes(*header) as usize;
             if size == 0 || size > MAX_FRAME {
                 return Err(io::Error::other("Invalid frame length"));
             }
@@ -100,5 +100,79 @@ impl Wire {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         Ok(messages)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+
+    fn pair() -> (TcpStream, Wire) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        (peer, Wire::new(socket).unwrap())
+    }
+
+    fn frame(body: &[u8]) -> Vec<u8> {
+        let mut result = (body.len() as u32).to_le_bytes().to_vec();
+        result.extend_from_slice(body);
+        result
+    }
+
+    fn receive(wire: &mut Wire) -> io::Result<Vec<serde_json::Value>> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let messages = wire.receive()?;
+            if !messages.is_empty() {
+                return Ok(messages);
+            }
+            assert!(Instant::now() < deadline, "loopback receive timed out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn wire_preserves_partial_headers_bodies_and_coalesced_frames_before_eof() {
+        let (mut peer, mut wire) = pair();
+        let first = frame(br#"{"value":1}"#);
+        // No partial length or JSON body may be decoded prematurely.
+        for byte in &first[..first.len() - 1] {
+            peer.write_all(&[*byte]).unwrap();
+            assert!(wire.receive::<serde_json::Value>().unwrap().is_empty());
+        }
+        let mut tail = vec![first[first.len() - 1]];
+        tail.extend(frame(br#"[2,3]"#));
+        peer.write_all(&tail).unwrap();
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut messages = receive(&mut wire).unwrap();
+        while messages.len() < 2 {
+            messages.extend(receive(&mut wire).unwrap());
+        }
+        assert_eq!(
+            messages,
+            [serde_json::json!({"value":1}), serde_json::json!([2, 3])]
+        );
+        assert_eq!(
+            receive(&mut wire).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn wire_rejects_invalid_lengths_and_malformed_json() {
+        for packet in [
+            0_u32.to_le_bytes().to_vec(),
+            ((MAX_FRAME + 1) as u32).to_le_bytes().to_vec(),
+            frame(b"{"),
+        ] {
+            let (mut peer, mut wire) = pair();
+            peer.write_all(&packet).unwrap();
+            assert!(receive(&mut wire).is_err());
+        }
     }
 }

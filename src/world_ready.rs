@@ -75,9 +75,29 @@ impl Bridge {
         self.targets.clear();
     }
     pub fn status(&self) -> Status {
-        let mut report = self.feedback.lock().unwrap().clone();
+        let mut report = match self.feedback.lock() {
+            Ok(report) => report.clone(),
+            Err(_) => {
+                // A partially written render acknowledgement must never
+                // release the loading screen. A complete publication repairs it.
+                return Status {
+                    epoch: self.epoch,
+                    errors: vec!["Render readiness feedback was interrupted".into()],
+                    ..default()
+                };
+            }
+        };
         report.ready &= self.active && self.cpu_ready && report.epoch == self.epoch;
         report
+    }
+    fn publish(&self, report: Status) {
+        let mut feedback = self
+            .feedback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *feedback = report;
+        // Only a complete replacement is trusted after interrupted publication.
+        self.feedback.clear_poison();
     }
     /// Loading must not display the previous world's completed mesh counters.
     /// Keep status()'s raw epoch for diagnostics of late render acknowledgements.
@@ -296,7 +316,7 @@ fn acknowledge(
         && report.pending_render_pipelines == 0
         && report.pending_compute_pipelines == 0
         && report.errors.is_empty();
-    *bridge.feedback.lock().unwrap() = report;
+    bridge.publish(report);
 }
 
 fn pending_pipelines<'a>(pipelines: impl Iterator<Item = &'a CachedPipeline>, report: &mut Status) {
@@ -326,6 +346,44 @@ fn pending_pipelines<'a>(pipelines: impl Iterator<Item = &'a CachedPipeline>, re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_render_feedback_requires_a_complete_current_epoch_publication() {
+        let bridge = Bridge {
+            active: true,
+            cpu_ready: true,
+            epoch: 7,
+            ..default()
+        };
+        let interrupted = bridge.clone();
+        assert!(
+            std::thread::spawn(move || {
+                let mut feedback = interrupted.feedback.lock().unwrap();
+                feedback.ready = true;
+                panic!("interrupted acknowledgement");
+            })
+            .join()
+            .is_err()
+        );
+        let status = bridge.status();
+        assert!(!status.ready);
+        assert_eq!(status.errors.len(), 1);
+        bridge.publish(Status {
+            epoch: 6,
+            ready: true,
+            ..default()
+        });
+        assert!(
+            !bridge.status().ready,
+            "old acknowledgement cannot release loading"
+        );
+        bridge.publish(Status {
+            epoch: 7,
+            ready: true,
+            ..default()
+        });
+        assert!(bridge.status().ready);
+        assert!(bridge.status().errors.is_empty());
+    }
     #[test]
     fn pipeline_probe_includes_compute_work_needed_before_mesh_draws() {
         use bevy::render::render_resource::{ComputePipelineDescriptor, RenderPipelineDescriptor};

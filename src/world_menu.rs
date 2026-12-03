@@ -263,7 +263,16 @@ pub fn lifecycle(world: &mut World) {
         .resource_mut::<Browser>()
         .setup
         .as_mut()
-        .map(|setup| setup.status.get_mut().unwrap().try_iter().collect())
+        // Only the receiver is protected: channel messages remain valid even
+        // if an earlier exclusive UI operation unwound while holding it.
+        .map(|setup| {
+            setup
+                .status
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .try_iter()
+                .collect()
+        })
         .unwrap_or_default();
     for (state, error) in updates {
         world.resource_scope(|world, mut browser: Mut<Browser>| {
@@ -295,7 +304,12 @@ pub fn lifecycle(world: &mut World) {
     let result = {
         let mut browser = world.resource_mut::<Browser>();
         let received = browser.worker.as_mut().and_then(|receiver| {
-            match receiver.receiver.get_mut().unwrap().try_recv() {
+            match receiver
+                .receiver
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .try_recv()
+            {
                 Ok(result) => Some(result),
                 Err(mpsc::TryRecvError::Empty) => None,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -393,9 +407,18 @@ pub fn lifecycle(world: &mut World) {
                 .status()
                 .ready;
             let mut browser = world.resource_mut::<Browser>();
-            if ready && browser.entering.unwrap().elapsed().as_secs_f32() >= 1. {
+            if ready
+                && browser
+                    .entering
+                    .is_some_and(|entered| entered.elapsed().as_secs_f32() >= 1.)
+            {
                 browser.entering = None;
-                let destination = browser.destination.take().unwrap();
+                let Some(destination) = browser.destination.take() else {
+                    browser.error = "World entry destination is missing".into();
+                    browser.request = Some(Request::Leave);
+                    browser.dirty = true;
+                    return;
+                };
                 let mut game = world.resource_mut::<Session>();
                 if destination.playing {
                     game.resume();
@@ -502,8 +525,7 @@ pub fn lifecycle(world: &mut World) {
     let departing = if scanning {
         None
     } else if matches!(request, Request::Leave | Request::QuitToHome) {
-        let client = world.remove_resource::<Client>().unwrap();
-        world.insert_resource(Client::dormant());
+        let client = std::mem::replace(&mut *world.resource_mut::<Client>(), Client::dormant());
         crate::world_session::clear(world);
         Some(client)
     } else {
@@ -771,17 +793,13 @@ pub fn draw(
             })
             .with_children(|p| {
                 let title = match game.page {
-                    Page::Worlds if browser.setup.as_ref().is_some_and(|s| s.state.is_some()) => {
-                        locale.text(
-                            if browser.setup.as_ref().unwrap().state
-                                == Some(crate::protocol::SetupState::Creating)
-                            {
-                                "ui-server-setup-creating"
-                            } else {
-                                "ui-server-setup-waiting"
-                            },
-                        )
-                    }
+                    Page::Worlds if browser.setup_state().is_some() => locale.text(
+                        if browser.setup_state() == Some(crate::protocol::SetupState::Creating) {
+                            "ui-server-setup-creating"
+                        } else {
+                            "ui-server-setup-waiting"
+                        },
+                    ),
                     Page::Worlds if browser.busy() => locale.text("ui-world-scanning"),
                     Page::Worlds if browser.entries.is_empty() => locale.text("ui-world-none"),
                     Page::Worlds => {
