@@ -45,8 +45,6 @@ pub(super) struct Emission {
 }
 #[derive(Resource, Default)]
 pub(super) struct Pending(pub Vec<Emission>);
-#[derive(Resource, Default)]
-pub(super) struct Spawned(pub Vec<Entity>);
 
 pub(super) fn apply(
     player: &mut Player<'_>,
@@ -226,15 +224,12 @@ pub(super) fn world(
 
 pub(super) fn materialize(
     mut pending: ResMut<Pending>,
-    mut spawned: ResMut<Spawned>,
+    mut registry: ResMut<items::Registry>,
     mut pool: ResMut<items::Pool>,
     frame: Res<Frame>,
     existing: Query<&items::DroppedItem>,
     mut commands: Commands,
 ) {
-    spawned.0.clear();
-    // The standalone adapter leaves untouched legacy objects in Pool.items;
-    // the complete authority schedule flushes those into ECS before this step.
     let start_order = existing
         .iter()
         .map(|i| i.order)
@@ -249,9 +244,10 @@ pub(super) fn materialize(
             None,
             frame.age,
         );
-        spawned
-            .0
-            .push(commands.spawn(items::DroppedItem { state, order }).id());
+        registry.0.insert(
+            order,
+            commands.spawn(items::DroppedItem { state, order }).id(),
+        );
     }
 }
 

@@ -489,9 +489,8 @@ fn electric_authority_wire_face_merge_partial_dig_local_tcp_modes() {
             assert!(
                 h.runtime
                     .core
-                    .pickables
-                    .items
-                    .iter()
+                    .simulation
+                    .pickables()
                     .any(|p| p.value & 1023 == 133 && p.count == 1 && !p.removed)
             );
             reports.push(serde_json::json!({"survival":survival,"tcp":tcp,"normal_place_merges_faces":true,"normal_dig_removes_hit_face_only":true,"one_wire_dropped":true,"post_runtime_state_injection":false}));

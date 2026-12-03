@@ -279,7 +279,6 @@ pub struct Core {
     pub body_contacts: Vec<(BodyId, BodyId)>,
     pub fluids: Fluids,
     pub spread: Spread,
-    pub pickables: Pickables,
     pub tables: BTreeMap<[i32; 3], crate::crafting_table::Table>,
     pub chests: BTreeMap<[i32; 3], crate::chest::Chest>,
     pub furnaces: BTreeMap<[i32; 3], crate::furnace::Furnace>,
@@ -326,7 +325,6 @@ impl Core {
             world.no_smooth_rise[id as usize] = b.no_smooth_rise;
             world.ray_flags[id as usize] = b.ray_flags;
         }
-        let pickables = Pickables::new(config.seed);
         let blast = crate::blast::State::new(config.seed);
         let mut core = Self {
             simulation: crate::simulation::AuthorityWorld::new()?,
@@ -368,7 +366,6 @@ impl Core {
             body_contacts: Vec::new(),
             fluids: Fluids::default(),
             spread: Spread::default(),
-            pickables,
             tables: BTreeMap::new(),
             furnaces: BTreeMap::new(),
             chests: BTreeMap::new(),
@@ -378,6 +375,8 @@ impl Core {
             meter_chunks: BTreeSet::new(),
             naked_spawn: false,
         };
+        core.simulation
+            .restore_pickables(Pickables::new(core.config.seed))?;
         core.import_blast_runtime()?;
         if let Some(rows) = core
             .world
@@ -540,12 +539,11 @@ impl Core {
                 core.simulation
                     .restore_fuses(std::mem::take(&mut core.blast.imported_fuses))?;
             }
-            core.pickables = saved
-                .pickables
-                .unwrap_or_else(|| Pickables::new(core.config.seed));
-            if !core.pickables.valid() {
-                return Err("Invalid saved pickables".into());
-            }
+            core.simulation.restore_pickables(
+                saved
+                    .pickables
+                    .unwrap_or_else(|| Pickables::new(core.config.seed)),
+            )?;
             if !core.spread.valid() {
                 return Err("Invalid saved liquid updates".into());
             }
@@ -712,7 +710,7 @@ impl Core {
                 }
                 for extra in std::mem::take(&mut actor.view.inventory.overflow) {
                     let position = Vec3::from_array(actor.view.position) - Vec3::Y * (EYE - 0.5);
-                    core.pickables.add(
+                    core.simulation.add_pickable(
                         extra.value,
                         extra.count,
                         position.to_array(),
@@ -821,7 +819,7 @@ impl Core {
             // A saved in-progress propagation must see the same loaded boundaries.
             if (core.weather.enabled
                 || core.spread.has_work()
-                || !core.pickables.items.is_empty()
+                || core.simulation.pickable_count() > 0
                 || core.blast.has_work()
                 || core.simulation.has_fuses()
                 || core.simulation.has_projectiles()
@@ -971,7 +969,7 @@ impl Core {
         self.elapsed = s["elapsed"].as_f64().unwrap_or(0.);
         for extra in std::mem::take(&mut actor.view.inventory.overflow) {
             let position = Vec3::from_array(actor.view.position) - Vec3::Y * (EYE - 0.5);
-            self.pickables.add(
+            self.simulation.add_pickable(
                 extra.value,
                 extra.count,
                 position.to_array(),
@@ -1490,7 +1488,7 @@ impl Core {
         for p in self.flush_spread_writes() {
             self.update_shapes(p);
         }
-        for effect in std::mem::take(&mut self.pickables.effects) {
+        for effect in self.simulation.take_pickable_effects() {
             if let Some(id) = effect.player {
                 self.events
                     .push((id, ServerMessage::Effect(effect.kind.into())));
@@ -1677,7 +1675,6 @@ impl Core {
                 spread: &mut self.spread,
                 chests: &mut self.chests,
                 campfire: &mut self.blast.campfire,
-                pickables: &mut self.pickables,
                 rules,
                 frame,
                 revision: self.revision,
@@ -2162,7 +2159,6 @@ impl Core {
                 dt: self.sim_dt,
             },
             &mut self.spread,
-            &mut self.pickables,
         ) {
             Ok(emissions) => emissions,
             Err(error) => {
@@ -2324,9 +2320,8 @@ impl Core {
             burning: self.burning_views(center),
             thermometers: self.meter_views(center.to_array()),
             pickables: self
-                .pickables
-                .items
-                .iter()
+                .simulation
+                .pickables()
                 .filter(|p| center.distance_squared(Vec3::from_array(p.position)) <= 128f32.powi(2))
                 .cloned()
                 .collect(),
@@ -2472,7 +2467,7 @@ impl Core {
             body_space: self.body_space.clone(),
             fluids: self.fluids.clone(),
             spread: self.spread.clone(),
-            pickables: Some(self.pickables.clone()),
+            pickables: Some(self.simulation.pickable_snapshot()),
             blast: Some(self.saved_blast()),
             meters: self.meters.clone(),
             chests: self.chests.iter().map(|(&p, c)| (p, c.saved())).collect(),

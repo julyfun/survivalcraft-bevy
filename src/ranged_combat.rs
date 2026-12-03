@@ -102,7 +102,7 @@ impl Core {
             actor.ranged.get_or_insert_default().kills += 1;
             self.set_death_side(target_id, center);
             for velocity in report.experience {
-                self.pickables.add(
+                self.simulation.add_pickable(
                     248,
                     1,
                     report.position,

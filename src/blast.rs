@@ -378,9 +378,8 @@ fn dynamic_bodies(core: &Core) -> Vec<BlastBody> {
         .collect()
 }
 fn dynamic_pickables(core: &Core) -> Vec<BlastPickable> {
-    core.pickables
-        .items
-        .iter()
+    core.simulation
+        .pickables()
         .map(|p| BlastPickable {
             value: p.value,
             count: p.count as i32,
@@ -711,10 +710,7 @@ impl Core {
         if let Some(batch) = batch {
             let dynamics = batch.dynamics;
             apply_bodies(self, &dynamics.bodies);
-            for (p, after) in self.pickables.items.iter_mut().zip(&dynamics.pickables) {
-                p.velocity = after.velocity;
-                p.removed = after.to_remove;
-            }
+            self.simulation.apply_pickable_dynamics(&dynamics.pickables);
             if let Err(error) = self
                 .simulation
                 .apply_projectile_dynamics(&dynamics.projectiles)
@@ -1106,9 +1102,14 @@ impl projectiles::World for Environment<'_> {
         on_fire(self.core, p)
     }
     fn pickable(&mut self, value: u32, position: [f32; 3], stuck: Option<[f32; 16]>) {
-        self.core
-            .pickables
-            .add(value, 1, position, Some([0.; 3]), stuck, self.core.elapsed);
+        self.core.simulation.add_pickable(
+            value,
+            1,
+            position,
+            Some([0.; 3]),
+            stuck,
+            self.core.elapsed,
+        );
     }
     fn effect(&mut self, effect: projectiles::Effect) {
         match effect {

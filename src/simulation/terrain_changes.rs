@@ -16,13 +16,10 @@ pub struct Emissions {
     pub writes: Vec<[i32; 3]>,
     pub magma: Vec<[i32; 3]>,
 }
-#[derive(Resource, Default)]
-struct Spawned(Vec<Entity>);
 
 pub fn configure(app: &mut App) {
     app.init_resource::<Status>()
         .init_resource::<Emissions>()
-        .init_resource::<Spawned>()
         .init_schedule(FluidStep)
         .init_schedule(EmissionStep)
         .add_systems(FluidStep, advance)
@@ -59,11 +56,10 @@ fn materialize(
     mut pool: ResMut<items::Pool>,
     frame: Res<Frame>,
     mut emissions: ResMut<Emissions>,
-    mut spawned: ResMut<Spawned>,
+    mut registry: ResMut<items::Registry>,
     existing: Query<&items::DroppedItem>,
     mut commands: Commands,
 ) {
-    spawned.0.clear();
     *emissions = Emissions::default();
     if !frame.age.is_finite() {
         emissions.error = Some("Terrain emission time must be finite".into());
@@ -85,9 +81,10 @@ fn materialize(
         let state = pool
             .0
             .create(drop.value, drop.count, drop.position, None, None, frame.age);
-        spawned
-            .0
-            .push(commands.spawn(items::DroppedItem { state, order }).id());
+        registry.0.insert(
+            order,
+            commands.spawn(items::DroppedItem { state, order }).id(),
+        );
     }
 }
 
@@ -126,7 +123,6 @@ impl AuthorityWorld {
         &mut self,
         frame: Frame,
         state: &mut crate::spread::Spread,
-        pool: &mut crate::pickables::Pickables,
     ) -> Result<Emissions, String> {
         if !frame.age.is_finite() {
             return Err("Terrain emission time must be finite".into());
@@ -136,23 +132,11 @@ impl AuthorityWorld {
             state,
             &mut self.world.resource_mut::<items::SpreadState>().0,
         );
-        std::mem::swap(pool, &mut self.world.resource_mut::<items::Pool>().0);
         self.world.run_schedule(EmissionStep);
         std::mem::swap(
             state,
             &mut self.world.resource_mut::<items::SpreadState>().0,
         );
-        std::mem::swap(pool, &mut self.world.resource_mut::<items::Pool>().0);
-        for entity in std::mem::take(&mut self.world.resource_mut::<Spawned>().0) {
-            let drop = self
-                .world
-                .get_entity_mut(entity)
-                .map_err(|_| "Terrain drop entity is missing")?
-                .take::<items::DroppedItem>()
-                .ok_or("Terrain drop component is missing")?;
-            pool.items.push(drop.state);
-            self.world.despawn(entity);
-        }
         Ok(std::mem::take(&mut *self.world.resource_mut::<Emissions>()))
     }
 }

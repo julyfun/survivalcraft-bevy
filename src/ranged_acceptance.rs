@@ -585,9 +585,8 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
         assert!(
             h.runtime
                 .core
-                .pickables
-                .items
-                .iter()
+                .simulation
+                .pickables()
                 .any(|p| p.value == 248)
         );
         let animal = h

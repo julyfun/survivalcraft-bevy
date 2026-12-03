@@ -205,12 +205,13 @@ fn ecs_terrain_emissions_share_pickable_ids_and_rng_and_are_drained_once() {
     let mut pool = crate::pickables::Pickables::new(17);
     pool.items.reserve(16);
     pool.add(2, 1, [50., 65., 50.], Some([0.; 3]), None, 0.);
-    let pointer = pool.items.as_ptr();
     let mut expected = pool.clone();
     for drop in &state.drops {
         expected.add(drop.value, drop.count, drop.position, None, None, 10.);
     }
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.restore_pickables(pool).unwrap();
+    let retained = authority.pickable_entity(1);
     let result = authority
         .terrain_emissions(
             Frame {
@@ -218,16 +219,15 @@ fn ecs_terrain_emissions_share_pickable_ids_and_rng_and_are_drained_once() {
                 ..Default::default()
             },
             &mut state,
-            &mut pool,
         )
         .unwrap();
     assert_eq!(result.writes, writes);
     assert_eq!(result.magma, magma);
     assert_eq!(result.debris.len(), 1);
     assert_eq!(result.debris[0].value, 3);
-    assert_eq!(pool.items.as_ptr(), pointer);
+    assert_eq!(authority.pickable_entity(1), retained);
     assert_eq!(
-        serde_json::to_value(&pool).unwrap(),
+        serde_json::to_value(authority.pickable_snapshot()).unwrap(),
         serde_json::to_value(&expected).unwrap()
     );
     assert!(!state.has_emissions());
@@ -238,12 +238,11 @@ fn ecs_terrain_emissions_share_pickable_ids_and_rng_and_are_drained_once() {
                 ..Default::default()
             },
             &mut state,
-            &mut pool,
         )
         .unwrap();
     assert!(result.writes.is_empty() && result.debris.is_empty() && result.magma.is_empty());
     assert_eq!(
-        serde_json::to_value(&pool).unwrap(),
+        serde_json::to_value(authority.pickable_snapshot()).unwrap(),
         serde_json::to_value(expected).unwrap()
     );
     assert_eq!(
@@ -252,7 +251,7 @@ fn ecs_terrain_emissions_share_pickable_ids_and_rng_and_are_drained_once() {
             .query::<&items::DroppedItem>()
             .iter(&authority.world)
             .count(),
-        0
+        3
     );
 }
 

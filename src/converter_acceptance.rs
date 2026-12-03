@@ -214,9 +214,8 @@ fn converter_authority_normal_rotations_mine_place_and_support_local_tcp_modes()
                 assert!(
                     h.runtime
                         .core
-                        .pickables
-                        .items
-                        .iter()
+                        .simulation
+                        .pickables()
                         .any(|p| p.value == id && !p.removed)
                 );
                 let count = h.peers[who].you.as_ref().unwrap().inventory.slot(5).count;
@@ -234,9 +233,8 @@ fn converter_authority_normal_rotations_mine_place_and_support_local_tcp_modes()
                 let old: std::collections::BTreeSet<_> = h
                     .runtime
                     .core
-                    .pickables
-                    .items
-                    .iter()
+                    .simulation
+                    .pickables()
                     .map(|p| p.id)
                     .collect();
                 drive(
@@ -254,9 +252,8 @@ fn converter_authority_normal_rotations_mine_place_and_support_local_tcp_modes()
                 assert!(
                     h.runtime
                         .core
-                        .pickables
-                        .items
-                        .iter()
+                        .simulation
+                        .pickables()
                         .any(|p| p.value == id && !p.removed && !old.contains(&p.id))
                 );
                 reports.push(json!({"id":id,"survival":survival,"tcp":tcp,"four_rotations":true,"normal_mining_default_drop":true,"normal_placement_eye_orientation":true,"mode_consumption":true,"support_loss_new_drop":true,"post_runtime_state_injection":false}));
@@ -320,9 +317,8 @@ fn through_wire_authority_three_eye_axes_all_materials_normal_placement_and_mini
             let old: std::collections::BTreeSet<_> = h
                 .runtime
                 .core
-                .pickables
-                .items
-                .iter()
+                .simulation
+                .pickables()
                 .map(|p| p.id)
                 .collect();
             drive(
@@ -334,9 +330,8 @@ fn through_wire_authority_three_eye_axes_all_materials_normal_placement_and_mini
             assert!(
                 h.runtime
                     .core
-                    .pickables
-                    .items
-                    .iter()
+                    .simulation
+                    .pickables()
                     .any(|p| p.value == u32::from(id) && !p.removed && !old.contains(&p.id))
             );
             reports.push(json!({"id":id,"axis":axis,"survival":survival,"tcp":tcp,"eye_direction_placement":true,"normal_mining_default_drop":true,"mode_consumption":true,"post_runtime_state_injection":false}));
@@ -441,9 +436,8 @@ fn through_wire_authority_signal_three_axes_actual_restart_and_support_collapse(
             let old: std::collections::BTreeSet<_> = h
                 .runtime
                 .core
-                .pickables
-                .items
-                .iter()
+                .simulation
+                .pickables()
                 .map(|p| p.id)
                 .collect();
             drive(
@@ -465,9 +459,8 @@ fn through_wire_authority_signal_three_axes_actual_restart_and_support_collapse(
                 assert!(
                     h.runtime
                         .core
-                        .pickables
-                        .items
-                        .iter()
+                        .simulation
+                        .pickables()
                         .any(|p| p.value == value && !p.removed && !old.contains(&p.id))
                 );
             }

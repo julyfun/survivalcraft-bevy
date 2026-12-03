@@ -199,7 +199,6 @@ fn ecs_lifecycle_adapter_preserves_legacy_drop_rng_order_and_unrelated_residents
     let mut pickables = crate::pickables::Pickables::new(17);
     pickables.items.reserve(16);
     pickables.add(2, 1, [50., 65., 50.], Some([0.; 3]), None, 0.);
-    let pointer = pickables.items.as_ptr();
     let mut expected = pickables.clone();
     for (slot, velocity) in expected_drops {
         expected.add(
@@ -212,6 +211,8 @@ fn ecs_lifecycle_adapter_preserves_legacy_drop_rng_order_and_unrelated_residents
         );
     }
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.restore_pickables(pickables).unwrap();
+    let retained = authority.pickable_entity(1);
     let unrelated = spawn_store(
         &mut authority.world,
         Store {
@@ -231,7 +232,6 @@ fn ecs_lifecycle_adapter_preserves_legacy_drop_rng_order_and_unrelated_residents
                 },
                 terrain: &mut terrain,
                 catalog: &mut catalog,
-                pickables: &mut pickables,
             },
             Batch {
                 change: Change {
@@ -268,7 +268,8 @@ fn ecs_lifecycle_adapter_preserves_legacy_drop_rng_order_and_unrelated_residents
         output.players[&1].view.inventory.slots.as_ptr(),
         inventory_pointer
     );
-    assert_eq!(pickables.items.as_ptr(), pointer);
+    assert_eq!(authority.pickable_entity(1), retained);
+    let pickables = authority.pickable_snapshot();
     assert_eq!(
         serde_json::to_value(&pickables).unwrap(),
         serde_json::to_value(expected).unwrap()

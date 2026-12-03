@@ -125,9 +125,8 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
             assert_eq!(
                 h.runtime
                     .core
-                    .pickables
-                    .items
-                    .iter()
+                    .simulation
+                    .pickables()
                     .filter(|p| p.value & 1023 == 127)
                     .map(|p| p.count)
                     .sum::<u32>(),

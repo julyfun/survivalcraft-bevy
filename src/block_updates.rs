@@ -80,9 +80,8 @@ mod tests {
                 assert_eq!(c.world.get(p + IVec3::Y * y), 0);
             }
             assert_eq!(
-                c.pickables
-                    .items
-                    .iter()
+                c.simulation
+                    .pickables()
                     .filter(|d| d.value & 1023 == 127)
                     .map(|d| d.count)
                     .sum::<u32>(),
@@ -93,15 +92,14 @@ mod tests {
             for y in (90..=93).rev() {
                 c.edit(IVec3::new(3, y, 0), 197);
             }
-            let drops = c.pickables.items.len();
+            let drops = c.simulation.pickable_count();
             c.destroy(support, 0);
             for y in 90..=93 {
                 assert_eq!(c.world.get(IVec3::new(3, y, 0)), 0);
             }
             assert!(
-                c.pickables
-                    .items
-                    .iter()
+                c.simulation
+                    .pickables()
                     .skip(drops)
                     .all(|d| d.value & 1023 != 197)
             );

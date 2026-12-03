@@ -42,8 +42,14 @@ impl Core {
                     position,
                     velocity,
                 } => {
-                    self.pickables
-                        .add(value, count, position, Some(velocity), None, self.elapsed);
+                    self.simulation.add_pickable(
+                        value,
+                        count,
+                        position,
+                        Some(velocity),
+                        None,
+                        self.elapsed,
+                    );
                 }
                 PlayerEffect::Death(id) => self.emit_death_particles(id),
                 PlayerEffect::Blast(effect) => self.emit_blast(effect),
@@ -64,8 +70,8 @@ impl Core {
             self.creature_pain(id);
         }
         for drop in events.loot {
-            self.pickables
-                .add(drop.value, 1, drop.position, None, None, self.elapsed);
+            self.simulation
+                .add_pickable(drop.value, 1, drop.position, None, None, self.elapsed);
         }
         for &id in &events.remove {
             self.remove_creature_attacker(BodyId::Creature(id));
@@ -115,7 +121,7 @@ impl Core {
                         position,
                         velocity,
                     } => {
-                        self.pickables.add(
+                        self.simulation.add_pickable(
                             value,
                             count,
                             position,

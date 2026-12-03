@@ -356,22 +356,23 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
             core.edit(IVec3::new(x + 6, 65, z), 92);
         }
     }
-    core.pickables = Pickables::new(core.config.seed);
+    core.simulation
+        .restore_pickables(Pickables::new(core.config.seed))?;
     for (index, value) in [3, 9, 52, 49, 90, 91, 93, 19, 232, 248]
         .into_iter()
         .enumerate()
     {
         let x = -2.5 + (index % 5) as f32 * 1.5;
         let z = if index < 5 { 1.0 } else { -0.5 };
-        core.pickables
-            .add(value, 1, [x, 65.3, z], Some([0.; 3]), None, 0.);
+        core.simulation
+            .add_pickable(value, 1, [x, 65.3, z], Some([0.; 3]), None, 0.);
     }
-    core.pickables
-        .add(9, 2, [0.5, 67., -3.5], Some([0.; 3]), None, 0.);
-    core.pickables
-        .add(3, 1, [1., 67., -3.5], Some([0.; 3]), None, 0.);
-    core.pickables
-        .add(9, 1, [6.5, 69., -3.5], Some([0., -1., 0.]), None, 0.);
+    core.simulation
+        .add_pickable(9, 2, [0.5, 67., -3.5], Some([0.; 3]), None, 0.);
+    core.simulation
+        .add_pickable(3, 1, [1., 67., -3.5], Some([0.; 3]), None, 0.);
+    core.simulation
+        .add_pickable(9, 1, [6.5, 69., -3.5], Some([0., -1., 0.]), None, 0.);
     core.edit(IVec3::new(0, 66, 1), 9);
     if core.players.is_empty() {
         let (id, _) = core.join("Player".into(), None)?;

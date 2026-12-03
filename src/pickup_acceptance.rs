@@ -14,8 +14,8 @@ fn pickup_hotbar_local_and_tcp_replicate_and_persist() {
             } else {
                 crate::inventory::Inventory::creative()
             };
-            c.pickables
-                .add(9, 3, [0.5, 65.75, 0.5], Some([0.; 3]), None, -1.);
+            c.simulation
+                .add_pickable(9, 3, [0.5, 65.75, 0.5], Some([0.; 3]), None, -1.);
             let runtime = Runtime::new(
                 c,
                 Some("127.0.0.1:0".parse().unwrap()),
@@ -56,9 +56,8 @@ fn pickup_hotbar_local_and_tcp_replicate_and_persist() {
             assert_eq!(restored.players[&id].view.inventory.item(0), Some(9));
             assert!(
                 restored
-                    .pickables
-                    .items
-                    .iter()
+                    .simulation
+                    .pickables()
                     .all(|p| p.removed || p.value != 9)
             );
         }

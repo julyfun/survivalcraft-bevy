@@ -75,7 +75,7 @@ fn drive(
         "Egg course {label}: tick {}, creatures {}, items {}, aim {:?}, selected {:?}",
         h.runtime.core.tick,
         h.runtime.core.creatures.len(),
-        h.runtime.core.pickables.items.len(),
+        h.runtime.core.simulation.pickable_count(),
         h.peers[who].you.as_ref().and_then(|p| p.aim.as_ref()),
         h.peers[who].you.as_ref().map(|p| p.selected)
     );

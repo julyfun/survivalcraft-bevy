@@ -64,7 +64,6 @@ pub struct Batch {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub connected: BTreeSet<PlayerId>,
     pub creatures: Vec<crate::authority::Creature>,
-    pub pickables: crate::pickables::Pickables,
     pub shared: Option<combat::Shared>,
     pub audio: Option<material_audio::State>,
     pub friendly_fire: bool,
@@ -72,7 +71,6 @@ pub struct Batch {
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub creatures: Vec<crate::authority::Creature>,
-    pub pickables: crate::pickables::Pickables,
     pub shared: Option<combat::Shared>,
     pub audio: Option<material_audio::State>,
     pub events: brains::Events,
@@ -102,7 +100,6 @@ impl AuthorityWorld {
             enabled: true,
             sky: context.sky,
         });
-        self.world.insert_resource(items::Pool(batch.pickables));
         self.world.insert_resource(strikes::State(batch.shared));
         self.world.insert_resource(strikes::Policy {
             friendly_fire: batch.friendly_fire,
@@ -165,27 +162,9 @@ impl AuthorityWorld {
         for id in ids {
             creatures.push(take_creature(&mut self.world, id)?.0);
         }
-        let mut order: Vec<_> = self
-            .world
-            .query::<(Entity, &items::DroppedItem)>()
-            .iter(&self.world)
-            .map(|(e, p)| (p.order, e))
-            .collect();
-        order.sort_by_key(|(order, _)| *order);
-        let mut pickables = std::mem::take(&mut self.world.resource_mut::<items::Pool>().0);
-        for (_, entity) in order {
-            let item = self
-                .world
-                .entity_mut(entity)
-                .take::<items::DroppedItem>()
-                .ok_or("Brain point item missing")?;
-            pickables.items.push(item.state);
-            self.world.despawn(entity);
-        }
         Ok(Output {
             players: output_players,
             creatures,
-            pickables,
             shared: self.world.resource_mut::<strikes::State>().0.take(),
             audio: self.world.resource_mut::<reactions::Audio>().0.take(),
             events: std::mem::take(&mut *self.world.resource_mut::<brains::Events>()),

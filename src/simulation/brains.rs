@@ -291,6 +291,7 @@ fn advance(world: &mut World) {
         ));
         next += 1;
     }
+    world.resource_mut::<items::Registry>().0 = points.iter().copied().collect();
     let order: Vec<_> = points.into_iter().map(|(_, entity)| entity).collect();
     let index = order
         .iter()
@@ -1087,6 +1088,10 @@ impl Engine<'_> {
         let order = self.next_item_order;
         self.next_item_order += 1;
         let entity = self.ecs.spawn(items::DroppedItem { state, order }).id();
+        self.ecs
+            .resource_mut::<items::Registry>()
+            .0
+            .insert(order, entity);
         self.item_order.push(entity);
     }
     fn egg_laid(&mut self, egg: crate::lay_egg::Laid) {

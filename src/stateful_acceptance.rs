@@ -175,9 +175,8 @@ fn stateful_authority_normal_rotations_mining_placement_support_and_fresh_memory
                 assert!(
                     h.runtime
                         .core
-                        .pickables
-                        .items
-                        .iter()
+                        .simulation
+                        .pickables()
                         .any(|p| p.value == id && !p.removed)
                 );
                 let count = h.peers[who].you.as_ref().unwrap().inventory.slot(5).count;
@@ -198,9 +197,8 @@ fn stateful_authority_normal_rotations_mining_placement_support_and_fresh_memory
                 let old: std::collections::BTreeSet<_> = h
                     .runtime
                     .core
-                    .pickables
-                    .items
-                    .iter()
+                    .simulation
+                    .pickables()
                     .map(|p| p.id)
                     .collect();
                 drive(
@@ -218,9 +216,8 @@ fn stateful_authority_normal_rotations_mining_placement_support_and_fresh_memory
                 assert!(
                     h.runtime
                         .core
-                        .pickables
-                        .items
-                        .iter()
+                        .simulation
+                        .pickables()
                         .any(|p| p.value == id && !p.removed && !old.contains(&p.id))
                 );
                 reports.push(json!({"id":id,"survival":survival,"tcp":tcp,"four_rotations_clear_memory":true,"normal_mine_default_drop":true,"normal_placement_eye_orientation":true,"mode_consumption":true,"replacement_starts_empty":true,"support_loss_new_drop":true,"post_runtime_state_injection":false}));

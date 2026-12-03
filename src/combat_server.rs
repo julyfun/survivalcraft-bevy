@@ -216,7 +216,7 @@ impl Core {
             if damage.outcome.killed {
                 self.set_death_side(request.target, attempt.source_center);
                 for velocity in damage.experience {
-                    self.pickables.add(
+                    self.simulation.add_pickable(
                         248,
                         1,
                         attempt.target_position.to_array(),

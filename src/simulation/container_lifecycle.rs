@@ -29,7 +29,6 @@ pub struct Context<'a> {
     pub frame: Frame,
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
-    pub pickables: &'a mut crate::pickables::Pickables,
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
@@ -207,27 +206,9 @@ impl AuthorityWorld {
         self.world.resource_mut::<Requests>().0 = vec![batch.change];
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.pickables,
-            &mut self.world.resource_mut::<items::Pool>().0,
-        );
         self.world.run_schedule(LifecycleStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.pickables,
-            &mut self.world.resource_mut::<items::Pool>().0,
-        );
-        for entity in std::mem::take(&mut self.world.resource_mut::<drops::Spawned>().0) {
-            let drop = self
-                .world
-                .get_entity_mut(entity)
-                .map_err(|_| "Container drop entity is missing")?
-                .take::<items::DroppedItem>()
-                .ok_or("Container drop component is missing")?;
-            context.pickables.items.push(drop.state);
-            self.world.despawn(entity);
-        }
         let mut output_players = BTreeMap::new();
         for (id, cold) in players {
             let (mut actor, _) = take_player(&mut self.world, id)?;

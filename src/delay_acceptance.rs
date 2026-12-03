@@ -310,9 +310,8 @@ fn delay_authority_normal_rotation_mining_replacement_support_and_tuned_drops() 
                 assert!(
                     h.runtime
                         .core
-                        .pickables
-                        .items
-                        .iter()
+                        .simulation
+                        .pickables()
                         .any(|p| p.value == expected && !p.removed)
                 );
                 let slot = if id == 224 { 6 } else { 5 };
@@ -341,9 +340,8 @@ fn delay_authority_normal_rotation_mining_replacement_support_and_tuned_drops() 
                 assert!(
                     h.runtime
                         .core
-                        .pickables
-                        .items
-                        .iter()
+                        .simulation
+                        .pickables()
                         .any(|p| p.value == expected && !p.removed)
                 );
                 reports.push(json!({"survival":survival,"tcp_owner":tcp,"id":id,"four_normal_rotations_preserve_parameter":true,"normal_dig_and_replacement":true,"support_loss_drops":true,"tuned_drop_retained":true,"post_runtime_state_injection":false}));

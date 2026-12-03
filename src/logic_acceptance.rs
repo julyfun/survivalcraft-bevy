@@ -254,9 +254,8 @@ fn logic_gate_authority_all_six_truth_rotation_dig_place_support_local_tcp_modes
                 assert!(
                     h.runtime
                         .core
-                        .pickables
-                        .items
-                        .iter()
+                        .simulation
+                        .pickables()
                         .any(|p| p.value & 1023 == u32::from(id) && !p.removed)
                 );
                 reports.push(json!({"id":id,"survival":survival,"tcp_owner":tcp,"source_truth_shared_lamp":true,"normal_four_rotations":true,"normal_dig_and_replacement":true,"placement_eye_orientation":true,"mode_consumption":true,"normal_support_removal_drops_gate":true,"settled_evaluations":0,"post_runtime_state_injection":false}));

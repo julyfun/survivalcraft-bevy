@@ -114,7 +114,6 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_resource::<Stores>()
         .init_resource::<drops::Pending>()
-        .init_resource::<drops::Spawned>()
         .init_schedule(InventoryStep)
         .add_systems(InventoryStep, (process, drops::materialize).chain())
         .add_systems(
@@ -472,7 +471,6 @@ impl AuthorityWorld {
         frame: Frame,
         batch: Batch,
         catalog: &mut Catalog,
-        pickables: &mut crate::pickables::Pickables,
     ) -> Result<Output, String> {
         let ids: Vec<_> = batch.players.keys().copied().collect();
         let cold: BTreeSet<_> = batch
@@ -492,20 +490,8 @@ impl AuthorityWorld {
         self.world.insert_resource(frame);
         self.world.resource_mut::<Requests>().0 = batch.requests;
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(pickables, &mut self.world.resource_mut::<items::Pool>().0);
         self.world.run_schedule(InventoryStep);
-        std::mem::swap(pickables, &mut self.world.resource_mut::<items::Pool>().0);
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        for entity in std::mem::take(&mut self.world.resource_mut::<drops::Spawned>().0) {
-            let item = self
-                .world
-                .get_entity_mut(entity)
-                .map_err(|_| "Inventory drop entity is missing")?
-                .take::<items::DroppedItem>()
-                .ok_or("Inventory drop component is missing")?;
-            pickables.items.push(item.state);
-            self.world.despawn(entity);
-        }
         let mut players = BTreeMap::new();
         for id in ids {
             let (mut actor, _) = take_player(&mut self.world, id)?;

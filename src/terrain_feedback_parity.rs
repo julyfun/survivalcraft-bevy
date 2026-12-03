@@ -204,7 +204,7 @@ pub fn verify(directory: &Path) -> Result<serde_json::Value, String> {
         core.process_block_updates();
         let got = cells(&core.world);
         let mut drops = BTreeMap::<u32, u32>::new();
-        for d in &core.pickables.items {
+        for d in &core.simulation.pickable_snapshot().items {
             *drops.entry(d.value).or_default() += d.count;
         }
         let mut expected_drops = BTreeMap::<u32, u32>::new();

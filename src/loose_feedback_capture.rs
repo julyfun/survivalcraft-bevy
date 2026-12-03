@@ -24,7 +24,7 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
         (132, -2.25, -4.5),
         (248, 2.5, -4.5),
     ] {
-        core.pickables.add(
+        core.simulation.add_pickable(
             value,
             1,
             [x, 40.1, z],

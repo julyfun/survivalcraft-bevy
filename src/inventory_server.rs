@@ -172,7 +172,6 @@ impl Core {
                 stores,
             },
             &mut self.catalog,
-            &mut self.pickables,
         );
         let output = match output {
             Ok(output) => output,

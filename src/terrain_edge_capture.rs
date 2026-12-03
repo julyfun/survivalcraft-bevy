@@ -41,7 +41,7 @@ pub fn prepare(c: &mut crate::authority::Core, id: u16) -> Result<(), String> {
         c.edit(IVec3::new(x, 66, -4), 13 | (data << 14));
     }
     for (x, data) in [(-2.5, 12), (-3.5, 15), (-4.5, 16)] {
-        c.pickables.add(
+        c.simulation.add_pickable(
             12 | (data << 14),
             1,
             [x, 65.3, -1.5],

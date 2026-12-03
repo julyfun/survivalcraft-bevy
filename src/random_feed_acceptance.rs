@@ -141,9 +141,8 @@ fn random_feed_authority_ostrich_pecks_walks_saves_and_reacquires_after_actual_r
             assert!(
                 h.runtime
                     .core
-                    .pickables
-                    .items
-                    .iter()
+                    .simulation
+                    .pickables()
                     .all(|p| p.value == crate::eggs::laid_value(35))
             );
             let mut existing = h.peers[who].you.as_ref().unwrap().inventory.clone();

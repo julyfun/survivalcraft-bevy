@@ -510,7 +510,6 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
             Contents::Furnace(c) => serde_json::to_value(c).unwrap(),
         };
         let mut world = AuthorityWorld::new().unwrap();
-        let mut pickables = crate::pickables::Pickables::default();
         let output = world
             .inventory_changes(
                 Rules::default(),
@@ -531,7 +530,6 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
                     }],
                 },
                 &mut catalog,
-                &mut pickables,
             )
             .unwrap();
         assert!(output.events.0[0].is_err());
@@ -570,7 +568,6 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
                     }],
                 },
                 &mut catalog,
-                &mut pickables,
             )
             .unwrap();
         assert_eq!(output.events.0, [Ok(true)]);

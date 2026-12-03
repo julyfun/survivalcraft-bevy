@@ -114,7 +114,7 @@ fn drive(h: &mut Harness, who: usize, label: &str, condition: impl Fn(&Harness) 
         "Eating timeout {label}: state {:?}, body {:?}, drops {:?}",
         eater(h),
         h.runtime.core.creatures[0].view,
-        h.runtime.core.pickables.items
+        h.runtime.core.simulation.pickable_snapshot().items
     );
 }
 fn drop_one(h: &mut Harness, who: usize) -> u64 {
@@ -137,15 +137,20 @@ fn drop_one(h: &mut Harness, who: usize) -> u64 {
     )
     .unwrap();
     drive(h, who, "drop event", |h| {
-        !h.runtime.core.pickables.items.is_empty()
+        !h.runtime
+            .core
+            .simulation
+            .pickable_snapshot()
+            .items
+            .is_empty()
     });
-    h.runtime.core.pickables.items[0].id
+    h.runtime.core.simulation.pickable_snapshot().items[0].id
 }
 fn eating(h: &Harness) -> bool {
     eater(h).phase == crate::animal_eating::Phase::Eat && eater(h).feed && eater(h).eat_time > 1.
 }
 fn gone(h: &Harness, id: u64) -> bool {
-    h.runtime.core.pickables.items.iter().all(|p| p.id != id)
+    h.runtime.core.simulation.pickables().all(|p| p.id != id)
 }
 fn count(h: &Harness, who: usize) -> u32 {
     h.peers[who].you.as_ref().unwrap().inventory.slot(0).count
@@ -159,7 +164,7 @@ fn animal_eating_authority_real_drop_consume_two_replicas_actual_restart_modes_l
             let before = count(&h, who);
             let id = drop_one(&mut h, who);
             drive(&mut h, who, "approach and feed", eating);
-            let feeding = json!({"time":h.runtime.core.elapsed,"position":h.runtime.core.creatures[0].view.position,"eat_time":eater(&h).eat_time,"food":h.runtime.core.pickables.items});
+            let feeding = json!({"time":h.runtime.core.elapsed,"position":h.runtime.core.creatures[0].view.position,"eat_time":eater(&h).eat_time,"food":h.runtime.core.simulation.pickable_snapshot().items});
             drive(&mut h, who, "consume", |h| {
                 gone(h, id) && eater(h).satiation > 0.
             });
@@ -255,10 +260,10 @@ fn animal_eating_authority_player_pickup_clears_animal_target_without_satiation(
             let p = h
                 .runtime
                 .core
-                .pickables
-                .items
-                .iter()
+                .simulation
+                .pickables()
                 .find(|p| p.id == id)
+                .cloned()
                 .unwrap();
             let d = Vec3::from_array(p.position)
                 - Vec3::from_array(h.peers[who].you.as_ref().unwrap().position);

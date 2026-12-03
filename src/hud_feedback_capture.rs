@@ -56,8 +56,8 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
         .inventory
         .add_slot(7, crate::item_damage::set(29, durability as u32 / 2), 1);
     // The normal server must collect this original-valued drop; no replica slot injection.
-    core.pickables
-        .add(9, 3, [0.5, 65.75, 0.5], Some([0.; 3]), None, -1.);
+    core.simulation
+        .add_pickable(9, 3, [0.5, 65.75, 0.5], Some([0.; 3]), None, -1.);
     core.edit(IVec3::new(-2, 65, -3), 27);
     core.edit(IVec3::new(0, 65, -3), 131);
     core.edit(IVec3::new(2, 65, -4), 244);

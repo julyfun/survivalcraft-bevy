@@ -465,6 +465,8 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
     let mut pickables = crate::pickables::Pickables::new(42);
     pickables.add(2, 3, [5., 65., 5.], Some([0.; 3]), None, 0.);
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.restore_pickables(pickables).unwrap();
+    let retained = authority.pickable_entity(1);
     let out = authority
         .actors(
             actors::Context {
@@ -489,7 +491,6 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
                 players: BTreeMap::from([(1, actor)]),
                 connected: BTreeSet::new(),
                 creatures: vec![bird, cow],
-                pickables,
                 shared: None,
                 audio: None,
                 friendly_fire: true,
@@ -507,7 +508,10 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
         chunk
     );
     assert_eq!(
-        (out.pickables.items.len(), out.pickables.items[0].count),
+        (
+            authority.pickable_count(),
+            authority.pickables().next().unwrap().count
+        ),
         (1, 3)
     );
     assert!(authority.world.resource::<Identities>().players.is_empty());
@@ -518,12 +522,5 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
             .creatures
             .is_empty()
     );
-    assert!(
-        authority
-            .world
-            .query::<&items::DroppedItem>()
-            .iter(&authority.world)
-            .next()
-            .is_none()
-    );
+    assert_eq!(authority.pickable_entity(1), retained);
 }

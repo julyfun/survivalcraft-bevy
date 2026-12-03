@@ -125,7 +125,6 @@ impl Core {
                 },
                 terrain: &mut self.world,
                 catalog: &mut self.catalog,
-                pickables: &mut self.pickables,
             },
             lifecycle::Batch {
                 change: lifecycle::Change {

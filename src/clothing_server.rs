@@ -102,8 +102,14 @@ impl Core {
         for effect in effects {
             match effect {
                 Effect::Drop(value) => {
-                    self.pickables
-                        .add(value, 1, position.to_array(), None, None, self.elapsed);
+                    self.simulation.add_pickable(
+                        value,
+                        1,
+                        position.to_array(),
+                        None,
+                        None,
+                        self.elapsed,
+                    );
                 }
                 Effect::Message(text) => self.events.push((id, ServerMessage::Notification(text))),
                 Effect::Sound { directory, pitch } => {

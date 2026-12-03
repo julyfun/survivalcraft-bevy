@@ -616,7 +616,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
                 .values()
                 .map(|a| a.view.position)
                 .collect::<Vec<_>>(),
-            h.runtime.core.pickables.items
+            h.runtime.core.simulation.pickable_snapshot().items
         )
     })?;
     require(
@@ -2373,8 +2373,8 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             "Normal mining did not destroy dirt",
         )?;
         require(
-            h.runtime.core.pickables.items.len() == 1
-                && h.runtime.core.pickables.items[0].value == 2
+            h.runtime.core.simulation.pickable_count() == 1
+                && h.runtime.core.simulation.pickable_snapshot().items[0].value == 2
                 && h.runtime.core.players[&id]
                     .view
                     .inventory
@@ -2382,7 +2382,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
                     .is_empty(),
             "Mining did not create a separate server-owned drop",
         )?;
-        let drop_id = h.runtime.core.pickables.items[0].id;
+        let drop_id = h.runtime.core.simulation.pickable_snapshot().items[0].id;
         h.wait(|h| {
             h.peers[observer]
                 .pickables
@@ -2399,9 +2399,8 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         require(
             h.runtime
                 .core
-                .pickables
-                .items
-                .iter()
+                .simulation
+                .pickables()
                 .any(|p| p.id == drop_id && p.position[1] < 65.1),
             "Mined drop did not fall and bounce on the floor",
         )?;
@@ -2428,8 +2427,8 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             }
             require(
                 h.runtime.core.elapsed.to_bits() == restored.elapsed.to_bits()
-                    && serde_json::to_value(&h.runtime.core.pickables).unwrap()
-                        == serde_json::to_value(&restored.pickables).unwrap(),
+                    && serde_json::to_value(h.runtime.core.simulation.pickable_snapshot()).unwrap()
+                        == serde_json::to_value(restored.simulation.pickable_snapshot()).unwrap(),
                 "Pickable state/RNG diverged after reload",
             )?;
         }
@@ -2441,9 +2440,8 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         let drop_pos = h
             .runtime
             .core
-            .pickables
-            .items
-            .iter()
+            .simulation
+            .pickables()
             .find(|p| p.id == drop_id)
             .unwrap()
             .position;
@@ -2465,9 +2463,8 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         h.wait(|h| {
             h.runtime
                 .core
-                .pickables
-                .items
-                .iter()
+                .simulation
+                .pickables()
                 .all(|p| p.id != drop_id)
         })?;
         let total = [id, other]
@@ -2491,7 +2488,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         a.view.position = [10.5, 65. + EYE, 0.5];
         a.body = None;
         let pos = h.runtime.core.players[&id].body.as_ref().unwrap().position;
-        h.runtime.core.pickables.add(
+        h.runtime.core.simulation.add_pickable(
             248,
             4,
             [pos[0], 65.75, pos[2]],
@@ -2537,7 +2534,8 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            old.pickables.items.is_empty() && old.players[&id].view.level == 1.,
+            old.simulation.pickable_snapshot().items.is_empty()
+                && old.players[&id].view.level == 1.,
             "Old v2 defaults failed",
         )?;
         reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"normal_mining_spawns_entity":true,"observer_receives_drop":true,"falls_and_bounces":true,"reload_continuation_ticks":90,"complete_state_and_rng_equal":true,"single_collection_for_two_peers":true,"collection_removal_replicates":true,"experience_and_save":true,"old_v2_defaults":true}));
@@ -2576,7 +2574,7 @@ pub fn drop_overrides() -> Result<serde_json::Value, String> {
         h.runtime.core.edit(cell - IVec3::Y, 8);
         let mut multiple = false;
         for _ in 0..8 {
-            h.runtime.core.pickables.items.clear();
+            h.runtime.core.simulation.clear_pickable_items();
             h.runtime.core.edit(cell, 204 | (2 << 14));
             for _ in 0..100 {
                 let target = h.target(cell);
@@ -2596,7 +2594,7 @@ pub fn drop_overrides() -> Result<serde_json::Value, String> {
                 h.runtime.core.world.get(cell) == 0,
                 "Normal input did not harvest mature cotton",
             )?;
-            let drops = &h.runtime.core.pickables.items;
+            let drops = &h.runtime.core.simulation.pickable_snapshot().items;
             require(
                 drops.iter().all(|p| matches!(p.value, 98477 | 205 | 248))
                     && drops.iter().filter(|p| p.value == 98477).count() == 1
@@ -2783,8 +2781,8 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         let drop = h
             .runtime
             .core
-            .pickables
-            .items
+            .simulation
+            .pickables()
             .last()
             .ok_or("Drop entity missing")?;
         require(
@@ -2880,9 +2878,8 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         require(
             migrated.players[&id].view.inventory.count(9) == max * 26
                 && migrated
-                    .pickables
-                    .items
-                    .iter()
+                    .simulation
+                    .pickables()
                     .any(|p| p.value == 9 && p.count == max)
                 && migrated.players[&id].view.inventory.overflow.is_empty(),
             "Aggregate migration lost or duplicated items",
@@ -3296,14 +3293,13 @@ pub fn crafting() -> Result<serde_json::Value, String> {
             !h.runtime.core.tables.contains_key(&p)
                 && h.runtime
                     .core
-                    .pickables
-                    .items
-                    .iter()
+                    .simulation
+                    .pickables()
                     .filter(|v| v.value == 9)
                     .map(|v| v.count)
                     .sum::<u32>()
                     == 3
-                && h.runtime.core.pickables.items.iter().all(|v| v.value != 21),
+                && h.runtime.core.simulation.pickables().all(|v| v.value != 21),
             "Removing a workbench lost materials or dropped the virtual result",
         )?;
         inventory_command(&mut h, owner, stale.clone(), false)?;
@@ -3494,9 +3490,8 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
             require(
                 h.runtime
                     .core
-                    .pickables
-                    .items
-                    .iter()
+                    .simulation
+                    .pickables()
                     .filter(|v| v.value == value)
                     .map(|v| v.count)
                     .sum::<u32>()
@@ -4047,9 +4042,8 @@ pub fn fires() -> Result<serde_json::Value, String> {
             contents_dropped |= h
                 .runtime
                 .core
-                .pickables
-                .items
-                .iter()
+                .simulation
+                .pickables()
                 .any(|p| p.value == 249 && p.count == 3);
             burnt_wood |= h.runtime.core.world.get(wood) == 0;
             burnt_table |= h.runtime.core.world.get(table) == 0;
@@ -4536,30 +4530,32 @@ pub fn campfires() -> Result<serde_json::Value, String> {
         // Pickables invoke the original callback in the collision phase, passing the whole stack.
         h.runtime.core.edit(p, 209 | (3 << 14));
         let now = h.runtime.core.elapsed;
-        h.runtime
-            .core
-            .pickables
-            .add(9, 2, [0.5, 66., 0.5], Some([0., -4., 0.]), None, now);
+        h.runtime.core.simulation.add_pickable(
+            9,
+            2,
+            [0.5, 66., 0.5],
+            Some([0., -4., 0.]),
+            None,
+            now,
+        );
         h.wait(|h| h.runtime.core.world.value(p) >> 14 == 11)
             .map_err(|e| {
                 format!(
                     "{e}: pickable fuel {}, items {:?}",
                     h.runtime.core.world.value(p) >> 14,
-                    h.runtime.core.pickables.items
+                    h.runtime.core.simulation.pickable_snapshot().items
                 )
             })?;
         require(
             h.runtime
                 .core
-                .pickables
-                .items
-                .iter()
+                .simulation
+                .pickables()
                 .any(|v| v.value == 9 && v.count == 2 && v.removed)
                 || h.runtime
                     .core
-                    .pickables
-                    .items
-                    .iter()
+                    .simulation
+                    .pickables()
                     .all(|v| v.value != 9 || v.count != 2),
             "Fuel stack remained collectible",
         )?;
@@ -4851,9 +4847,8 @@ pub fn thermal() -> Result<serde_json::Value, String> {
         require(
             h.runtime
                 .core
-                .pickables
-                .items
-                .iter()
+                .simulation
+                .pickables()
                 .any(|p| p.value & 1023 == 120),
             "Unsupported gauge did not drop",
         )?;
@@ -7534,9 +7529,8 @@ pub fn chests() -> Result<serde_json::Value, String> {
         let old_identity = reloaded.chests[&p].identity;
         reloaded.edit(cell, 0);
         let drops: u32 = reloaded
-            .pickables
-            .items
-            .iter()
+            .simulation
+            .pickables()
             .filter(|s| s.value == 9)
             .map(|s| s.count)
             .sum();
@@ -7642,7 +7636,8 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
                 a.body = None;
             }
             c.disconnect(observer_id);
-            let random = serde_json::to_value(&c.pickables).unwrap()["random"].clone();
+            let random =
+                serde_json::to_value(c.simulation.pickable_snapshot()).unwrap()["random"].clone();
             let runtime = Runtime::new(
                 c,
                 Some("127.0.0.1:0".parse().unwrap()),
@@ -7840,8 +7835,9 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[owner].saved)?;
             let saved = Core::open(h.runtime.core.config.clone(), catalog())?;
             require(
-                saved.pickables.items == drops
-                    && serde_json::to_value(&saved.pickables).unwrap()["random"] == random
+                saved.simulation.pickable_snapshot().items == drops
+                    && serde_json::to_value(saved.simulation.pickable_snapshot()).unwrap()["random"]
+                        == random
                     && saved.players[&id].token == token,
                 "World drop save/RNG/identity",
             )?;
@@ -7989,7 +7985,7 @@ pub fn hotbars() -> Result<serde_json::Value, String> {
             let saved = Core::open(h.runtime.core.config.clone(), catalog())?;
             require(
                 saved.players[&id].view.inventory.visible == 7
-                    && saved.pickables.items.len() == 3
+                    && saved.simulation.pickable_count() == 3
                     && saved.players[&id].token == token,
                 "Migration save/identity readback",
             )?;
@@ -8357,8 +8353,8 @@ mod tests {
         let mut c = core(dir.path(), true).unwrap();
         let cell = IVec3::new(0, 65, -3);
         c.edit(cell, 45);
-        c.pickables
-            .add(9, 3, [0.5, 65.6, -1.5], Some([0., 0., -5.]), None, 0.);
+        c.simulation
+            .add_pickable(9, 3, [0.5, 65.6, -1.5], Some([0., 0., -5.]), None, 0.);
         let projectile = crate::projectiles::Projectile {
             id: 1,
             value: 21,
@@ -8416,15 +8412,14 @@ mod tests {
                 == 4
         })
         .unwrap();
-        h.wait(|h|h.peers[owner].blasts.iter().filter(|e|matches!(e,crate::blast::Effect::Sound{directory,..} if directory=="Audio/PickableCollected")).count()==2 && h.runtime.core.simulation.projectiles().next().is_none() && h.runtime.core.pickables.items.iter().all(|s|s.value!=9 && s.value!=21)).unwrap();
+        h.wait(|h|h.peers[owner].blasts.iter().filter(|e|matches!(e,crate::blast::Effect::Sound{directory,..} if directory=="Audio/PickableCollected")).count()==2 && h.runtime.core.simulation.projectiles().next().is_none() && h.runtime.core.simulation.pickables().all(|s|s.value!=9 && s.value!=21)).unwrap();
         let c = &h.runtime.core;
         let chest = &c.chests[&cell.to_array()];
         assert!(chest.slots.iter().any(|s| s.value == 9 && s.count == 3));
         assert!(chest.slots.iter().any(|s| s.value == 21 && s.count == 1));
         assert!(
-            c.pickables
-                .items
-                .iter()
+            c.simulation
+                .pickables()
                 .all(|s| s.value != 9 && s.value != 21)
         );
         assert!(c.simulation.projectiles().next().is_none());

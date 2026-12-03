@@ -397,8 +397,9 @@ fn ecs_drop_adapter_preserves_untouched_objects_storage_events_and_saved_ids() {
     let mut oracle = pool.clone();
     oracle.add(9, 4, eye, Some([0., 0., -12.]), None, 10.);
     pool.items.reserve(4);
-    let item_storage = pool.items.as_ptr();
     let mut world = AuthorityWorld::new().unwrap();
+    world.restore_pickables(pool).unwrap();
+    let retained = world.pickable_entity(1);
     let output = world
         .inventory_changes(
             Rules::default(),
@@ -415,11 +416,11 @@ fn ecs_drop_adapter_preserves_untouched_objects_storage_events_and_saved_ids() {
                 }],
             },
             &mut catalog,
-            &mut pool,
         )
         .unwrap();
     assert_eq!(output.events.0, [Ok(true)]);
-    assert_eq!(pool.items.as_ptr(), item_storage);
+    assert_eq!(world.pickable_entity(1), retained);
+    let pool = world.pickable_snapshot();
     assert_eq!(output.players[&1].view.inventory.slots.as_ptr(), bag);
     assert!(output.players[&1].body.is_none());
     assert_eq!(
@@ -442,6 +443,6 @@ fn ecs_drop_adapter_preserves_untouched_objects_storage_events_and_saved_ids() {
             .query::<&items::DroppedItem>()
             .iter(&world.world)
             .count(),
-        0
+        2
     );
 }

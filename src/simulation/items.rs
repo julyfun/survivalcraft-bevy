@@ -11,6 +11,8 @@ pub struct DroppedItem {
 #[derive(Resource, Default)]
 pub struct Pool(pub Pickables);
 #[derive(Resource, Default)]
+pub(super) struct Registry(pub BTreeMap<usize, Entity>);
+#[derive(Resource, Default)]
 pub struct SpreadState(pub crate::spread::Spread);
 #[derive(Resource, Default)]
 pub struct Chests(pub BTreeMap<[i32; 3], crate::chest::Chest>);
@@ -37,7 +39,6 @@ pub struct Context<'a> {
     pub spread: &'a mut crate::spread::Spread,
     pub chests: &'a mut BTreeMap<[i32; 3], crate::chest::Chest>,
     pub campfire: &'a mut Option<crate::campfire::State>,
-    pub pickables: &'a mut Pickables,
     pub frame: Frame,
     pub rules: Rules,
     pub revision: u64,
@@ -49,6 +50,7 @@ pub struct Output {
 
 pub fn configure(app: &mut App) {
     app.init_resource::<Pool>()
+        .init_resource::<Registry>()
         .init_resource::<SpreadState>()
         .init_resource::<Chests>()
         .init_resource::<Campfire>()
@@ -92,10 +94,13 @@ pub(super) fn flush_pending(
     mut pool: ResMut<Pool>,
     mut commands: Commands,
     existing: Query<&DroppedItem>,
+    mut registry: ResMut<Registry>,
 ) {
     let start_order = existing.iter().map(|i| i.order).max().map_or(0, |i| i + 1);
     for (order, state) in (start_order..).zip(std::mem::take(&mut pool.0.items)) {
-        commands.spawn(DroppedItem { state, order });
+        registry
+            .0
+            .insert(order, commands.spawn(DroppedItem { state, order }).id());
     }
 }
 
@@ -139,6 +144,7 @@ fn update_pickables(
     environment: Environment,
     mut players: Query<Collectors, With<Simulated>>,
     mut items: Query<(Entity, &mut DroppedItem)>,
+    mut registry: ResMut<Registry>,
     mut events: ResMut<Events>,
     mut commands: Commands,
 ) {
@@ -180,6 +186,7 @@ fn update_pickables(
         .map(|(entity, item)| (item.order, entity))
         .collect();
     ordered.sort_by_key(|(order, _)| *order);
+    registry.0 = ordered.iter().copied().collect();
     let population = ordered.len();
     let mut removed = Vec::new();
     let mut step = Step::new(
@@ -196,7 +203,7 @@ fn update_pickables(
         };
         let item = &mut dropped.state;
         if item.removed {
-            removed.push((entity, item.id));
+            removed.push((entity, item.id, dropped.order));
             continue;
         }
         step.population = population - removed.len();
@@ -244,7 +251,8 @@ fn update_pickables(
         });
     }
     // Newly removed objects survive this step, including their final pose.
-    for (entity, id) in removed {
+    for (entity, id, order) in removed {
+        registry.0.remove(&order);
         pool.0.events.push(crate::pickables::Event::Removed(id));
         commands.entity(entity).despawn();
     }
@@ -264,19 +272,12 @@ impl AuthorityWorld {
         for actor in players.into_values() {
             spawn_player(&mut self.world, actor, true)?;
         }
-        for (order, state) in std::mem::take(&mut context.pickables.items)
-            .into_iter()
-            .enumerate()
-        {
-            self.world.spawn(DroppedItem { state, order });
-        }
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
         std::mem::swap(
             context.fluids,
             &mut self.world.resource_mut::<FluidState>().0,
         );
-        std::mem::swap(context.pickables, &mut self.world.resource_mut::<Pool>().0);
         std::mem::swap(
             context.spread,
             &mut self.world.resource_mut::<SpreadState>().0,
@@ -296,7 +297,6 @@ impl AuthorityWorld {
             context.fluids,
             &mut self.world.resource_mut::<FluidState>().0,
         );
-        std::mem::swap(context.pickables, &mut self.world.resource_mut::<Pool>().0);
         std::mem::swap(
             context.spread,
             &mut self.world.resource_mut::<SpreadState>().0,
@@ -306,22 +306,6 @@ impl AuthorityWorld {
             context.campfire,
             &mut self.world.resource_mut::<Campfire>().0,
         );
-        let mut query = self.world.query::<(Entity, &DroppedItem)>();
-        let mut remaining: Vec<_> = query
-            .iter(&self.world)
-            .map(|(entity, dropped)| (dropped.order, entity))
-            .collect();
-        remaining.sort_by_key(|(order, _)| *order);
-        for (_, entity) in remaining {
-            let dropped = self
-                .world
-                .get_entity_mut(entity)
-                .map_err(|_| "Dropped entity is missing")?
-                .take::<DroppedItem>()
-                .ok_or("Dropped item state is missing")?;
-            context.pickables.items.push(dropped.state);
-            self.world.despawn(entity);
-        }
         let mut players = BTreeMap::new();
         for id in ids {
             let (mut actor, _) = take_player(&mut self.world, id)?;
@@ -334,3 +318,130 @@ impl AuthorityWorld {
         Ok(Output { players, events })
     }
 }
+
+impl AuthorityWorld {
+    /// Read the canonical objects in insertion order without copying their state.
+    pub fn pickables(&self) -> impl Iterator<Item = &Pickable> {
+        self.world
+            .resource::<Registry>()
+            .0
+            .values()
+            .filter_map(|&entity| {
+                self.world
+                    .get::<DroppedItem>(entity)
+                    .map(|item| &item.state)
+            })
+            .chain(self.world.resource::<Pool>().0.items.iter())
+    }
+    pub fn pickable_count(&self) -> usize {
+        self.world.resource::<Registry>().0.len() + self.world.resource::<Pool>().0.items.len()
+    }
+    pub fn pickable_snapshot(&self) -> Pickables {
+        let mut projection = self.world.resource::<Pool>().0.clone();
+        projection.items = self.pickables().cloned().collect();
+        projection
+    }
+    pub fn restore_pickables(&mut self, mut saved: Pickables) -> Result<(), String> {
+        // Validate before replacing any live entities, including allocator state.
+        if !saved.valid() {
+            return Err("Invalid saved pickables".into());
+        }
+        let items = std::mem::take(&mut saved.items);
+        let entities: Vec<_> = self
+            .world
+            .query_filtered::<Entity, With<DroppedItem>>()
+            .iter(&self.world)
+            .collect();
+        for entity in entities {
+            self.world.despawn(entity);
+        }
+        self.world.resource_mut::<Registry>().0.clear();
+        self.world.resource_mut::<Pool>().0 = saved;
+        for (order, state) in items.into_iter().enumerate() {
+            let entity = self.world.spawn(DroppedItem { state, order }).id();
+            self.world
+                .resource_mut::<Registry>()
+                .0
+                .insert(order, entity);
+        }
+        Ok(())
+    }
+    pub fn add_pickable(
+        &mut self,
+        value: u32,
+        count: u32,
+        position: [f32; 3],
+        velocity: Option<[f32; 3]>,
+        stuck: Option<[f32; 16]>,
+        time: f64,
+    ) -> u64 {
+        let state = self
+            .world
+            .resource_mut::<Pool>()
+            .0
+            .create(value, count, position, velocity, stuck, time);
+        let id = state.id;
+        let order = self
+            .world
+            .resource::<Registry>()
+            .0
+            .last_key_value()
+            .map_or(0, |(&order, _)| order + 1);
+        let entity = self.world.spawn(DroppedItem { state, order }).id();
+        self.world
+            .resource_mut::<Registry>()
+            .0
+            .insert(order, entity);
+        id
+    }
+    pub(crate) fn take_pickable_events(&mut self) -> Vec<crate::pickables::Event> {
+        std::mem::take(&mut self.world.resource_mut::<Pool>().0.events)
+    }
+    pub fn take_pickable_effects(&mut self) -> Vec<crate::pickables::Effect> {
+        std::mem::take(&mut self.world.resource_mut::<Pool>().0.effects)
+    }
+    pub fn apply_pickable_dynamics(&mut self, dynamics: &[crate::explosions::BlastPickable]) {
+        self.world.resource_scope(|world, registry: Mut<Registry>| {
+            for (&entity, after) in registry.0.values().zip(dynamics) {
+                if let Some(mut item) = world.get_mut::<DroppedItem>(entity) {
+                    item.state.velocity = after.velocity;
+                    item.state.removed = after.to_remove;
+                }
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub fn clear_pickable_items(&mut self) {
+        let entities: Vec<_> = self
+            .world
+            .query_filtered::<Entity, With<DroppedItem>>()
+            .iter(&self.world)
+            .collect();
+        for entity in entities {
+            self.world.despawn(entity);
+        }
+        self.world.resource_mut::<Registry>().0.clear();
+        self.world.resource_mut::<Pool>().0.items.clear();
+    }
+}
+
+#[cfg(test)]
+impl AuthorityWorld {
+    pub fn pickable_entity(&self, id: u64) -> Option<Entity> {
+        self.world
+            .resource::<Registry>()
+            .0
+            .values()
+            .copied()
+            .find(|&entity| {
+                self.world
+                    .get::<DroppedItem>(entity)
+                    .is_some_and(|p| p.state.id == id)
+            })
+    }
+}
+
+#[cfg(test)]
+#[path = "items_tests.rs"]
+mod tests;
