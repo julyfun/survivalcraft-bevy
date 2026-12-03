@@ -330,6 +330,74 @@ pub fn take_player(
     world.resource_mut::<Identities>().players.remove(&id);
     bundle.into_legacy()
 }
+
+/// Synchronous native callbacks may run other authority schedules. Remove the
+/// borrowed player's components and lookup while retaining its real entity, so
+/// those schedules observe the same detached audience as the native boundary.
+pub(super) struct PlayerLoan {
+    entity: Entity,
+    id: PlayerId,
+    control: super::MotorControl,
+    result: super::IntegrationResult,
+}
+pub(super) fn lend_player(world: &mut World, id: PlayerId) -> Result<(Actor, PlayerLoan), String> {
+    let entity = *world
+        .resource::<Identities>()
+        .players
+        .get(&id)
+        .ok_or("Unknown loaned player")?;
+    let pending = world.get::<BodyPending>(entity).is_some();
+    let mut bundle = world
+        .get_entity_mut(entity)
+        .map_err(|_| "Loaned player entity is missing")?
+        .take::<PlayerBundle>()
+        .ok_or("Loaned player components are incomplete")?;
+    let result = std::mem::take(&mut bundle.result);
+    let (mut actor, control) = bundle.into_legacy()?;
+    if pending {
+        actor.body = None;
+    }
+    world.resource_mut::<Identities>().players.remove(&id);
+    Ok((
+        actor,
+        PlayerLoan {
+            entity,
+            id,
+            control,
+            result,
+        },
+    ))
+}
+impl PlayerLoan {
+    pub(super) fn restore(self, world: &mut World, actor: Actor) -> Result<(), String> {
+        if actor.view.id != self.id
+            || world
+                .resource::<Identities>()
+                .players
+                .contains_key(&self.id)
+        {
+            return Err("Loaned player identity does not match its entity".into());
+        }
+        let pending = actor.body.is_none();
+        let mut bundle = PlayerBundle::from(actor);
+        bundle.control = self.control;
+        bundle.result = self.result;
+        let mut entity = world
+            .get_entity_mut(self.entity)
+            .map_err(|_| "Loaned player entity was removed")?;
+        entity.insert(bundle);
+        if pending {
+            entity.insert(BodyPending);
+        } else {
+            entity.remove::<BodyPending>();
+        }
+        world
+            .resource_mut::<Identities>()
+            .players
+            .insert(self.id, self.entity);
+        Ok(())
+    }
+}
 pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
     let identity = world
         .get::<Identity>(entity)

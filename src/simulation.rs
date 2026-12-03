@@ -22,6 +22,7 @@ pub mod motion;
 pub mod moving;
 pub mod munitions;
 pub mod physiology;
+pub mod player_actions;
 pub mod population;
 pub mod reactions;
 pub mod rest;
@@ -306,6 +307,7 @@ impl Plugin for AuthorityPlugin {
         reactions::configure(app);
         brains::configure(app);
         weapons::configure(app);
+        player_actions::configure(app);
     }
 }
 
@@ -852,16 +854,19 @@ fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) 
 
 fn consume_edges(rules: Res<Rules>, mut players: Query<&mut Controller, With<Simulated>>) {
     for mut controller in &mut players {
-        let input = &mut controller.input;
-        input.aim_started = false;
-        input.cancel_aim = false;
-        input.jump = false;
-        input.use_item = false;
-        input.toggle_flight = false;
-        input.toggle_crouch = false;
-        if !rules.survival {
-            input.dig = false;
-        }
+        clear_input_edges(&mut controller.input, rules.survival);
+    }
+}
+
+fn clear_input_edges(input: &mut Input, survival: bool) {
+    input.aim_started = false;
+    input.cancel_aim = false;
+    input.jump = false;
+    input.use_item = false;
+    input.toggle_flight = false;
+    input.toggle_crouch = false;
+    if !survival {
+        input.dig = false;
     }
 }
 
@@ -902,9 +907,6 @@ impl AuthorityWorld {
     }
     pub fn combat_profiles(&self) -> &crate::combat::Profiles {
         self.world.resource::<crate::combat::Profiles>()
-    }
-    pub fn throwable_profiles(&self) -> &crate::throwable::Profiles {
-        self.world.resource::<crate::throwable::Profiles>()
     }
 }
 impl AuthorityWorld {

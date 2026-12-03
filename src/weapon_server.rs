@@ -95,7 +95,7 @@ impl Core {
         }
         Ok((actor, consumed))
     }
-    fn weapon_effect(&mut self, actor: &Actor, effect: Effect) {
+    pub(crate) fn weapon_effect(&mut self, actor: &Actor, effect: Effect) {
         match effect {
             Effect::Sound { player, cue, eye } => {
                 let position = cue.position.unwrap_or(eye);

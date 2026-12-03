@@ -20,6 +20,8 @@ use std::{
 };
 #[path = "world_edit.rs"]
 pub mod edit;
+#[path = "player_action_server.rs"]
+mod player_action_adapter;
 #[path = "tick_server.rs"]
 mod tick_driver;
 
