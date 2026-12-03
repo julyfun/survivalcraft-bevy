@@ -358,6 +358,7 @@ mod thermometer;
 mod thermometer_view;
 mod throwable;
 mod time_controls;
+mod time_server;
 mod torch;
 mod ui;
 mod ui_layout;

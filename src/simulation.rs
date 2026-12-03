@@ -19,6 +19,7 @@ pub mod rest;
 pub mod strikes;
 pub mod temperature;
 pub mod terrain_changes;
+pub mod timeflow;
 pub mod weapons;
 
 use crate::{
@@ -254,6 +255,7 @@ impl Plugin for AuthorityPlugin {
         fires::configure(app);
         ignition::configure(app);
         moving::configure(app);
+        timeflow::configure(app);
         weapons::configure(app);
     }
 }

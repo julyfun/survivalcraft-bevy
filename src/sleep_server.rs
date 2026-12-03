@@ -4,7 +4,7 @@ use crate::{
     locomotion::EYE,
     simulation::{
         physiology::Pass,
-        rest::{Command, REFERENCE_HZ as SLEEP_REFERENCE_HZ, Request},
+        rest::{Command, Request},
     },
 };
 use bevy::math::Vec3;
@@ -24,18 +24,6 @@ impl Core {
     }
     pub(crate) fn request_wake(&mut self, id: u64) -> Result<(), String> {
         self.rest_command(id, Command::Wake)
-    }
-    /// The source runs 20 fixed 0.05s updates per PRESENTED frame while asleep.
-    /// Use a stable 60Hz reference on the authority, independent of network and
-    /// client rendering rates. Recheck the source policy after every substep so
-    /// a waking player immediately stops the extra work.
-    pub(crate) fn sleep_update_budget(&self) -> u32 {
-        if self.clock.updates > 1 {
-            (f64::from(self.clock.updates) * SLEEP_REFERENCE_HZ / crate::protocol::HZ).round()
-                as u32
-        } else {
-            self.clock.updates
-        }
     }
     pub(crate) fn respawn_position(&mut self, id: u64) -> [f32; 3] {
         let initial = (Vec3::from_array(self.spawn) - Vec3::Y * EYE).to_array();

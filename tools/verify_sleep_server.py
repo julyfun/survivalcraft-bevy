@@ -14,17 +14,18 @@ from protocol_version import VERSION
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--binary', type=Path, required=True)
-p.add_argument('--old-binary', type=Path, required=True)
+p.add_argument('--old-binary', type=Path, help='Optional compatible prior reader for the separate save-version rejection gate')
 p.add_argument('--save-dir', type=Path, required=True)
 a = p.parse_args()
-binary, old_binary, directory = a.binary.resolve(), a.old_binary.resolve(), a.save_dir.resolve()
+binary, directory = a.binary.resolve(), a.save_dir.resolve()
+old_binary = a.old_binary.resolve() if a.old_binary else None
 assert not directory.exists() and ROOT/'target' in directory.parents
 directory.mkdir(parents=True)
 env = os.environ.copy()
 rustc = Path(subprocess.check_output(['rustup', 'which', 'rustc'], text=True).strip())
 env['PATH'] = os.pathsep.join([str(binary.parent/'deps'), str(rustc.parent), env.get('PATH', '')])
 sha = hashlib.sha256(binary.read_bytes()).hexdigest()
-old_sha = hashlib.sha256(old_binary.read_bytes()).hexdigest()
+old_sha = hashlib.sha256(old_binary.read_bytes()).hexdigest() if old_binary else None
 processes, streams, peers, active = [], [], [], set()
 last_input = 0.
 
@@ -85,7 +86,8 @@ def pause_save(owner, path):
     command(owner, 'Save')
     pump(lambda: len(owner.saved_ticks)>before)
     saved = json.loads(path.read_bytes())
-    assert saved['version'] == 7
+    # Version 7 introduced sleep data; newer world systems can raise the header.
+    assert saved['version'] >= 7
     return saved
 
 
@@ -140,13 +142,14 @@ try:
     finish(process)
     # Execute a real prior-version reader against a private copy. It must fail
     # before any save write, rather than silently discarding fatigue/spawn data.
-    old_copy = directory/'old-reader.server.json'; shutil.copyfile(asleep,old_copy)
-    before_sha = hashlib.sha256(old_copy.read_bytes()).hexdigest()
-    refused = subprocess.run([str(old_binary),'--server','127.0.0.1:0','--load-save',str(old_copy)],cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=10,
-                             creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
-    assert refused.returncode != 0 and b'Unsupported server save version' in refused.stdout, refused.stdout
-    assert hashlib.sha256(old_copy.read_bytes()).hexdigest()==before_sha
-    (directory/'old-reader.log').write_bytes(refused.stdout)
+    if old_binary:
+        old_copy = directory/'old-reader.server.json'; shutil.copyfile(asleep,old_copy)
+        before_sha = hashlib.sha256(old_copy.read_bytes()).hexdigest()
+        refused = subprocess.run([str(old_binary),'--server','127.0.0.1:0','--load-save',str(old_copy)],cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=10,
+                                 creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+        assert refused.returncode != 0 and b'Unsupported server save version' in refused.stdout, refused.stdout
+        assert hashlib.sha256(old_copy.read_bytes()).hexdigest()==before_sha
+        (directory/'old-reader.log').write_bytes(refused.stdout)
     process,address = start(['--load-save',str(save)],'manual-restart',210)
     owner,other = connect(address,[owner_token,other_token])
     assert owner.welcome['player']==owner_id and owner.you['sleep']['factor']==1.
@@ -172,9 +175,12 @@ try:
     assert actor['personal_spawn'] is not None and not actor['sleep']['manual']
     assert next(v for cell,v in forced_saved['furnaces'] if cell==[3,65,0])['slots'][3]['count']>=20
     finish(process)
-    assert hashlib.sha256(binary.read_bytes()).hexdigest()==sha and hashlib.sha256(old_binary.read_bytes()).hexdigest()==old_sha
+    assert hashlib.sha256(binary.read_bytes()).hexdigest()==sha
+    if old_binary:
+        assert hashlib.sha256(old_binary.read_bytes()).hexdigest()==old_sha
     report=dict(protocol=VERSION,binary_sha256=sha,old_binary_sha256=old_sha,successful_processes=3,duplicate_server_rejected=True,
-                old_reader_rejected_without_writing=True,two_tcp_clients=True,awake_observer_blocks_acceleration=True,
+                old_reader_rejected_without_writing=True if old_binary else None,
+                legacy_reader_check='passed' if old_binary else 'not requested',two_tcp_clients=True,awake_observer_blocks_acceleration=True,
                 normal_delta=normal_delta,normal_ticks=normal_ticks,accelerated_delta=fast_delta,accelerated_ticks=fast_ticks,
                 asleep_save_and_reconnect=True,logical_early_wake=True,inventory_and_movement_locked=True,
                 furnace_advanced_in_sleep=True,forced_sleep_and_automatic_wake=True,personal_spawn_persisted=True,

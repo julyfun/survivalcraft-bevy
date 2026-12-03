@@ -38,7 +38,7 @@ fn curve(year: f32) -> i32 {
     let v = if i == 0 {
         points[0][1]
     } else if i == points.len() {
-        points.last().unwrap()[1]
+        points[8][1]
     } else {
         let a = points[i - 1];
         let b = points[i];
@@ -179,8 +179,14 @@ impl State {
             midpoint(night, dawn),
         ];
         let distances = targets.map(|target| interval(time, target));
-        let minimum = distances.into_iter().fold(f32::INFINITY, f32::min);
-        let index = distances.iter().position(|d| *d == minimum).unwrap();
+        let mut index = 0;
+        let mut minimum = f32::INFINITY;
+        for (i, distance) in distances.iter().enumerate() {
+            if *distance < minimum {
+                minimum = *distance;
+                index = i;
+            }
+        }
         self.offset += f64::from(distances[index]);
         [Period::Dawn, Period::Noon, Period::Dusk, Period::Midnight][index]
     }

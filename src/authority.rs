@@ -1091,7 +1091,7 @@ impl Core {
             if self.mode() != crate::world_rules::Mode::Creative {
                 return Err("Time changes require Creative mode".into());
             }
-            let period = self.calendar.next_period(self.elapsed);
+            let period = self.cycle_period()?;
             self.save_requested = true;
             self.events.push((id, ServerMessage::TimeNotice(period)));
             return Ok(());
@@ -1311,16 +1311,13 @@ impl Core {
             return;
         }
         self.process_block_updates();
-        self.tick += 1;
-        let expired: Vec<_> = self
-            .connected
-            .iter()
-            .copied()
-            .filter(|id| {
-                self.players[id].weapon.binding.is_some()
-                    && self.tick.saturating_sub(self.players[id].last_input) > 15
-            })
-            .collect();
+        let expired = match self.advance_tick() {
+            Ok(expired) => expired,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return;
+            }
+        };
         for id in expired {
             self.cancel_weapon(id);
         }
@@ -1333,30 +1330,27 @@ impl Core {
         if self.simulation_error.is_some() {
             return;
         }
-        let active = self.connected.iter().any(|id| {
-            self.players[id].input.active && self.tick - self.players[id].last_input <= 15
-        });
+        let active = match self.world_active() {
+            Ok(active) => active,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return;
+            }
+        };
         if !active {
             self.update_lighting();
             return;
         }
         let mut update = 0;
-        while update < self.sleep_update_budget() {
-            let players: Vec<_> = self
-                .connected
-                .iter()
-                .map(|id| {
-                    let actor = &self.players[id];
-                    (
-                        actor.view.health,
-                        actor.sleep.as_ref().map_or(0., |s| s.factor),
-                        false,
-                    )
-                })
-                .collect();
-            self.clock.time = self.calendar.game_time;
-            self.clock.next(DT, &players);
-            self.sim_dt = self.clock.delta;
+        loop {
+            match self.next_clock_step(update) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    self.simulation_error = Some(error);
+                    return;
+                }
+            }
             self.simulate();
             if self.simulation_error.is_some() {
                 return;
@@ -1372,14 +1366,18 @@ impl Core {
     fn simulate(&mut self) {
         self.dispatch_animal_food_events();
         self.body_contacts.clear();
-        self.elapsed += f64::from(self.sim_dt);
-        self.calendar.advance(self.sim_dt);
-        let environment = self.calendar.view(self.elapsed);
-        self.weather
-            .update_precipitation(self.elapsed, self.sim_dt, environment.season);
+        let environment = match self.prepare_environment() {
+            Ok(environment) => environment,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return;
+            }
+        };
         self.update_lightning();
-        self.weather
-            .update_fog(self.elapsed, self.sim_dt, environment.season);
+        if let Err(error) = self.finish_environment(environment.season) {
+            self.simulation_error = Some(error);
+            return;
+        }
         self.world.weather = self.weather.view();
         self.world.set_environment(environment);
         for &id in &self.connected {
