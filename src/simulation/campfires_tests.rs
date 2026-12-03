@@ -251,7 +251,7 @@ fn ecs_campfire_support_reactions_destroy_the_chain_and_discard_extinguishes_onl
 }
 
 #[test]
-fn ecs_campfire_adapter_moves_state_and_listeners_and_releases_its_scope() {
+fn ecs_campfire_adapter_retains_state_and_releases_temporary_listeners() {
     let mut app = fixture(3);
     let (_, mut actor) = crate::simulation::tests::fixture();
     actor.body = None;
@@ -260,6 +260,7 @@ fn ecs_campfire_adapter_moves_state_and_listeners_and_releases_its_scope() {
     let address = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
     let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.restore_campfires(Some(State::new(42)));
     let output = authority
         .campfires(
             Context {
@@ -273,8 +274,6 @@ fn ecs_campfire_adapter_moves_state_and_listeners_and_releases_its_scope() {
                 },
             },
             Batch {
-                state: Some(State::new(42)),
-                chunks: Default::default(),
                 operation: Operation::Update,
                 players: BTreeMap::from([(1, actor)]),
             },
@@ -289,11 +288,17 @@ fn ecs_campfire_adapter_moves_state_and_listeners_and_releases_its_scope() {
         address
     );
     assert_eq!(
-        output.state.cells().copied().collect::<Vec<_>>(),
+        authority
+            .campfire_state()
+            .as_ref()
+            .unwrap()
+            .cells()
+            .copied()
+            .collect::<Vec<_>>(),
         vec![CELL.to_array()]
     );
-    assert_eq!(output.chunks.len(), terrain.chunks.len());
-    assert!(authority.world.resource::<items::Campfire>().0.is_none());
+    assert_eq!(authority.campfire_chunks().len(), terrain.chunks.len());
+    assert!(authority.world.resource::<items::Campfire>().0.is_some());
     assert!(authority.world.resource::<Identities>().players.is_empty());
 }
 
@@ -320,7 +325,7 @@ fn native_campfire_publication_does_not_echo_its_own_changed_callbacks() {
     let mut initial = State::new(42);
     initial.index = 5;
     initial.generated(CELL, 209 | (3 << 14));
-    core.blast.campfire = Some(initial.clone());
+    core.simulation.restore_campfires(Some(initial.clone()));
     core.simulation.time_mut().elapsed = 30.;
     core.tick = 18;
     core.sim_dt = DT;
@@ -344,12 +349,12 @@ fn native_campfire_publication_does_not_echo_its_own_changed_callbacks() {
     core.update_campfires().unwrap();
     assert!(core.simulation_error.is_none());
     assert_eq!(
-        serde_json::to_value(core.blast.campfire.as_ref().unwrap()).unwrap(),
+        serde_json::to_value(core.simulation.campfire_state().as_ref().unwrap()).unwrap(),
         serde_json::to_value(&initial).unwrap()
     );
     core.campfires_modified();
     assert_eq!(
-        serde_json::to_value(core.blast.campfire.as_ref().unwrap()).unwrap(),
+        serde_json::to_value(core.simulation.campfire_state().as_ref().unwrap()).unwrap(),
         serde_json::to_value(initial).unwrap()
     );
     assert!(!core.simulation.spread_state().has_emissions());
@@ -398,4 +403,156 @@ fn invalid_campfire_clock_preserves_the_owned_state_without_consuming_randomness
         209 | (3 << 14)
     );
     assert!(app.world().resource::<Events>().effects.is_empty());
+}
+
+#[test]
+fn resident_fire_and_campfires_share_real_pickup_fuel_native_ticks_and_save_state() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = crate::authority::Config {
+        save: directory.path().join("resident-fire.server.json"),
+        seed: 42,
+        flat: true,
+        survival: true,
+        natural_spawning: false,
+        legacy: None,
+        source: None,
+    };
+    let catalog = || Catalog::load(std::path::Path::new("assets")).unwrap();
+    let mut core = crate::authority::Core::open(config.clone(), catalog()).unwrap();
+    core.simulation.time_mut().weather.enabled = false;
+    core.simulation.time_mut().elapsed = 4.99;
+    core.spawn = [2.5, 90. + crate::locomotion::EYE, 2.5];
+    for x in -2..=8 {
+        for z in -2..=8 {
+            core.edit(IVec3::new(x, 89, z), 3);
+        }
+    }
+    let fire = IVec3::new(4, 90, 4);
+    let camp = IVec3::new(0, 90, 0);
+    core.edit(camp, 209 | (3 << 14));
+    core.edit(fire, 9);
+    core.ignite_terrain(fire, 0.425);
+    core.simulation
+        .terrain_fire_mut()
+        .state
+        .as_mut()
+        .unwrap()
+        .burn
+        .push((fire.to_array(), 0.));
+    let (player, _) = core.join("Fire observer".into(), None).unwrap();
+    // The source supplies four shared pitches first. A second, distant listener
+    // needs its own RNG only after those pitches have been exhausted.
+    core.spawn = [36.5, 90. + crate::locomotion::EYE, 2.5];
+    core.edit(IVec3::new(36, 89, 2), 3);
+    let (observer, _) = core.join("Distant fire observer".into(), None).unwrap();
+    for z in 4..10 {
+        let point = IVec3::new(36, 90, z);
+        core.edit(point - IVec3::Y, 3);
+        core.edit(point, 9);
+        core.simulation
+            .terrain_fire_mut()
+            .state
+            .as_mut()
+            .unwrap()
+            .burn
+            .push((point.to_array(), 0.));
+    }
+    let item =
+        core.simulation
+            .add_pickable(22, 1, [0.5, 91.2, 0.5], Some([0., -2., 0.]), None, 4.99);
+    let fire_address = std::ptr::from_ref(core.simulation.terrain_fire());
+    let camp_address = std::ptr::from_ref(core.simulation.world.resource::<items::Campfire>());
+    for _ in 0..180 {
+        for player in [player, observer] {
+            let sequence = core.players[&player].view.acknowledged + 1;
+            core.command(
+                player,
+                sequence,
+                core.tick,
+                crate::protocol::Intent::Input(Input {
+                    active: true,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        }
+        core.step();
+        assert!(
+            core.simulation_error.is_none(),
+            "{:?}",
+            core.simulation_error
+        );
+        assert_eq!(
+            std::ptr::from_ref(core.simulation.terrain_fire()),
+            fire_address
+        );
+        assert_eq!(
+            std::ptr::from_ref(core.simulation.world.resource::<items::Campfire>()),
+            camp_address
+        );
+        assert!(core.simulation.terrain_fire().state.is_some());
+        assert!(core.simulation.campfire_state().is_some());
+        assert!(!core.simulation.fire_publishing());
+        assert!(!core.simulation.campfire_publishing());
+        assert!(core.blast.imported_fire.is_none());
+        assert!(core.blast.imported_campfire.is_none());
+        assert!(core.blast.imported_fires.is_empty());
+        assert!(core.blast.imported_fire_audio_random.is_empty());
+    }
+    assert!(
+        core.simulation.pickable_entity(item).is_none(),
+        "Fuel must be consumed through actual falling-item integration"
+    );
+    assert_eq!(core.world.value(camp) >> 14, 7);
+    assert_ne!(
+        core.world.get(fire),
+        9,
+        "The queued real fire must burn the wood"
+    );
+    assert!(
+        !core.simulation.terrain_fire().audio_random.is_empty(),
+        "Actual burn sound must advance the resident listener RNG"
+    );
+    assert_eq!(
+        core.simulation
+            .campfire_state()
+            .as_ref()
+            .unwrap()
+            .cells()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![camp.to_array()]
+    );
+    let camp_state = serde_json::to_value(core.simulation.campfire_state()).unwrap();
+    let fire_state = serde_json::to_value(&core.simulation.terrain_fire().state).unwrap();
+    let audio = serde_json::to_value(&core.simulation.terrain_fire().audio_random).unwrap();
+    core.save().unwrap();
+    let restored = crate::authority::Core::open(config, catalog()).unwrap();
+    assert_eq!(
+        serde_json::to_value(restored.simulation.campfire_state()).unwrap(),
+        camp_state
+    );
+    assert_eq!(
+        serde_json::to_value(&restored.simulation.terrain_fire().state).unwrap(),
+        fire_state
+    );
+    assert_eq!(
+        serde_json::to_value(&restored.simulation.terrain_fire().audio_random).unwrap(),
+        audio
+    );
+    let before = serde_json::to_value(core.simulation.campfire_state()).unwrap();
+    core.sim_dt = f32::NAN;
+    assert!(core.update_campfires().is_err());
+    assert!(!core.simulation.campfire_publishing());
+    assert_eq!(
+        serde_json::to_value(core.simulation.campfire_state()).unwrap(),
+        before
+    );
+    let before = serde_json::to_value(&core.simulation.terrain_fire().state).unwrap();
+    assert!(core.update_fire().is_err());
+    assert!(!core.simulation.fire_publishing());
+    assert_eq!(
+        serde_json::to_value(&core.simulation.terrain_fire().state).unwrap(),
+        before
+    );
 }

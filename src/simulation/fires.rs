@@ -23,6 +23,8 @@ pub struct Store {
     pub audio_counts: BTreeMap<PlayerId, (u64, usize)>,
 }
 #[derive(Resource, Default)]
+struct Publishing(bool);
+#[derive(Resource, Default)]
 pub struct Requests(pub Vec<Operation>);
 #[derive(Resource, Default)]
 pub struct Events {
@@ -37,17 +39,16 @@ pub struct Context<'a> {
     pub rules: Rules,
 }
 pub struct Batch {
-    pub store: Store,
     pub operation: Operation,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
 }
 pub struct Output {
-    pub store: Store,
     pub events: Events,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
 }
 pub fn configure(app: &mut App) {
     app.init_resource::<Store>()
+        .init_resource::<Publishing>()
         .init_resource::<Requests>()
         .init_resource::<Events>()
         .init_schedule(FireStep)
@@ -255,6 +256,23 @@ fn process(resources: Resources, listeners: Query<&PlayerProjection, With<Simula
     events.results = results;
 }
 impl AuthorityWorld {
+    pub fn terrain_fire(&self) -> &Store {
+        self.world.resource::<Store>()
+    }
+    pub fn terrain_fire_mut(&mut self) -> Mut<'_, Store> {
+        self.world.resource_mut::<Store>()
+    }
+    pub fn fire_publishing(&self) -> bool {
+        self.world.resource::<Publishing>().0
+    }
+    pub fn replace_fire_publication(&mut self, publishing: bool) -> bool {
+        std::mem::replace(&mut self.world.resource_mut::<Publishing>().0, publishing)
+    }
+    pub fn has_terrain_fire(&self) -> bool {
+        let store = self.terrain_fire();
+        !store.legacy.is_empty() || store.state.as_ref().is_some_and(State::has_work)
+    }
+
     pub fn fires(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
         let mut owners = Vec::with_capacity(batch.players.len());
         for actor in batch.players.into_values() {
@@ -263,7 +281,6 @@ impl AuthorityWorld {
         }
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
-        self.world.insert_resource(batch.store);
         self.world.resource_mut::<Requests>().0 = vec![batch.operation];
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         self.world.run_schedule(FireStep);
@@ -277,7 +294,6 @@ impl AuthorityWorld {
             players.insert(id, actor);
         }
         Ok(Output {
-            store: std::mem::take(&mut *self.world.resource_mut::<Store>()),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
             players,
         })

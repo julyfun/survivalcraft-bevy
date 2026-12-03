@@ -801,6 +801,7 @@ impl Core {
                 || core.simulation.spread_state().has_work()
                 || core.simulation.pickable_count() > 0
                 || core.blast.has_work()
+                || core.simulation.has_terrain_fire()
                 || core.simulation.has_fuses()
                 || core.simulation.has_projectiles()
                 || core.simulation.has_explosions()
@@ -1372,7 +1373,6 @@ impl Core {
             crate::simulation::items::Context {
                 terrain: &mut self.world,
                 catalog: &mut self.catalog,
-                campfire: &mut self.blast.campfire,
                 rules,
                 frame,
                 revision: self.revision,
@@ -1813,7 +1813,10 @@ impl Core {
                 self.simulation.remove_fuse(p.to_array());
             }
             if self.world.get(p) != 104 {
-                self.blast.fires.retain(|(q, _)| *q != p.to_array());
+                self.simulation
+                    .terrain_fire_mut()
+                    .legacy
+                    .retain(|(q, _)| *q != p.to_array());
             }
             if let Err(error) = self.reconcile_world_container(p) {
                 self.simulation_error = Some(error);

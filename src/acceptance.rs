@@ -3981,8 +3981,9 @@ pub fn fires() -> Result<serde_json::Value, String> {
         require(
             h.runtime
                 .core
-                .blast
-                .fire
+                .simulation
+                .terrain_fire()
+                .state
                 .as_ref()
                 .is_some_and(|f| f.cells().count() >= 4),
             "Match did not create authoritative face fires",
@@ -4006,7 +4007,16 @@ pub fn fires() -> Result<serde_json::Value, String> {
             "Observer missed initial fire mask",
         )?;
         h.runtime.core.save()?;
-        let original = serde_json::to_value(h.runtime.core.blast.fire.as_ref().unwrap()).unwrap();
+        let original = serde_json::to_value(
+            h.runtime
+                .core
+                .simulation
+                .terrain_fire()
+                .state
+                .as_ref()
+                .unwrap(),
+        )
+        .unwrap();
         let mut legacy: serde_json::Value = serde_json::from_slice(
             &std::fs::read(&h.runtime.core.config.save).map_err(|e| e.to_string())?,
         )
@@ -4027,8 +4037,9 @@ pub fn fires() -> Result<serde_json::Value, String> {
         migrated.update_fire()?;
         require(
             migrated
-                .blast
-                .fire
+                .simulation
+                .terrain_fire()
+                .state
                 .as_ref()
                 .unwrap()
                 .cells()
@@ -4044,7 +4055,8 @@ pub fn fires() -> Result<serde_json::Value, String> {
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            serde_json::to_value(a.blast.fire.as_ref().unwrap()).unwrap() == original,
+            serde_json::to_value(a.simulation.terrain_fire().state.as_ref().unwrap()).unwrap()
+                == original,
             "Fire timers/scan/RNG reset on authority reload",
         )?;
         a.connected = h.runtime.core.connected.clone();
@@ -4063,8 +4075,9 @@ pub fn fires() -> Result<serde_json::Value, String> {
                 c.step();
             }
             require(
-                serde_json::to_value(a.blast.fire.as_ref().unwrap()).unwrap()
-                    == serde_json::to_value(b.blast.fire.as_ref().unwrap()).unwrap()
+                serde_json::to_value(a.simulation.terrain_fire().state.as_ref().unwrap()).unwrap()
+                    == serde_json::to_value(b.simulation.terrain_fire().state.as_ref().unwrap())
+                        .unwrap()
                     && a.world.edits == b.world.edits,
                 "Restored fire worlds diverged",
             )?;
@@ -4092,8 +4105,9 @@ pub fn fires() -> Result<serde_json::Value, String> {
                 && contents_dropped
                 && h.runtime
                     .core
-                    .blast
-                    .fire
+                    .simulation
+                    .terrain_fire()
+                    .state
                     .as_ref()
                     .unwrap()
                     .cells()
@@ -4627,7 +4641,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
             ..Default::default()
         };
         keep.last_input = h.runtime.core.tick;
-        h.runtime.core.blast.campfire.as_mut().unwrap().index = 5;
+        h.runtime.core.simulation.campfire_mut().unwrap().index = 5;
         h.runtime.core.step();
         require(
             h.runtime.core.world.value(p) >> 14 == 10,
@@ -4639,8 +4653,11 @@ pub fn campfires() -> Result<serde_json::Value, String> {
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            serde_json::to_value(restored.blast.campfire.as_ref().unwrap()).unwrap()
-                == serde_json::to_value(h.runtime.core.blast.campfire.as_ref().unwrap()).unwrap(),
+            serde_json::to_value(restored.simulation.campfire_state().as_ref().unwrap()).unwrap()
+                == serde_json::to_value(
+                    h.runtime.core.simulation.campfire_state().as_ref().unwrap(),
+                )
+                .unwrap(),
             "Campfire RNG/index changed across server save",
         )?;
         restored.update_campfires()?;
@@ -4749,8 +4766,14 @@ pub fn world_fire_effects() -> Result<serde_json::Value, String> {
         for &p in &points {
             h.runtime.core.edit(p, 9);
         }
-        h.runtime.core.blast.fire.as_mut().unwrap().burn =
-            points.iter().map(|p| (p.to_array(), 0.)).collect();
+        h.runtime
+            .core
+            .simulation
+            .terrain_fire_mut()
+            .state
+            .as_mut()
+            .unwrap()
+            .burn = points.iter().map(|p| (p.to_array(), 0.)).collect();
         h.runtime.core.simulation.time_mut().elapsed = 4.99;
         {
             let tick = h.runtime.core.tick;
@@ -4806,8 +4829,9 @@ pub fn world_fire_effects() -> Result<serde_json::Value, String> {
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            serde_json::to_value(restored.blast.fire_audio_random).unwrap()
-                == serde_json::to_value(&h.runtime.core.blast.fire_audio_random).unwrap(),
+            serde_json::to_value(&restored.simulation.terrain_fire().audio_random).unwrap()
+                == serde_json::to_value(&h.runtime.core.simulation.terrain_fire().audio_random)
+                    .unwrap(),
             "Per-player fire audio RNG lost on server save",
         )?;
         require(

@@ -165,14 +165,12 @@ fn falling_items_discover_one_resident_chest_and_share_its_storage_in_the_same_s
     for count in [2, 3] {
         authority.add_pickable(9, count, [0.5, 66.2, 0.5], Some([0., -2., 0.]), None, 0.);
     }
-    let mut campfire = None;
     for tick in 0..60 {
         let output = authority
             .pickup(
                 items::Context {
                     terrain: &mut terrain,
                     catalog: &mut catalog,
-                    campfire: &mut campfire,
                     revision: 7,
                     rules: Rules {
                         seed: 42,

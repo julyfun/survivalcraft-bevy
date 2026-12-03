@@ -96,19 +96,17 @@ pub struct State {
     pub creature_fire: BTreeMap<u64, f32>,
     #[serde(default)]
     pub on_fire: BTreeMap<u64, crate::on_fire::State>,
-    pub fires: Vec<([i32; 3], f32)>,
+    #[serde(rename = "fires")]
+    pub(crate) imported_fires: Vec<([i32; 3], f32)>,
     #[serde(default)]
-    pub fire: Option<crate::fire::State>,
-    #[serde(skip)]
-    pub fire_chunks: BTreeSet<[i32; 2]>,
+    #[serde(rename = "fire")]
+    pub(crate) imported_fire: Option<crate::fire::State>,
     #[serde(default)]
-    pub campfire: Option<crate::campfire::State>,
-    #[serde(skip)]
-    pub campfire_chunks: BTreeSet<[i32; 2]>,
+    #[serde(rename = "campfire")]
+    pub(crate) imported_campfire: Option<crate::campfire::State>,
     #[serde(default)]
-    pub fire_audio_random: BTreeMap<u64, Random>,
-    #[serde(skip)]
-    pub fire_audio_counts: BTreeMap<u64, (u64, usize)>,
+    #[serde(rename = "fire_audio_random")]
+    pub(crate) imported_fire_audio_random: BTreeMap<u64, Random>,
     pub fuse_random: Random,
     pub grass_random: Random,
     pub arrow_random: Random,
@@ -155,6 +153,14 @@ impl Saved {
         self.state.imported_next_projectile = simulation.projectile_next();
         self
     }
+    fn with_terrain_fire(mut self, simulation: &crate::simulation::AuthorityWorld) -> Self {
+        let fire = simulation.terrain_fire();
+        self.state.imported_fire = fire.state.clone();
+        self.state.imported_fires = fire.legacy.clone();
+        self.state.imported_fire_audio_random = fire.audio_random.clone();
+        self.state.imported_campfire = simulation.campfire_state().clone();
+        self
+    }
     fn with_explosions(mut self, simulation: &crate::simulation::AuthorityWorld) -> Self {
         self.state.imported_explosions = simulation.explosion_state().clone();
         self
@@ -181,13 +187,10 @@ impl State {
             player_fire: BTreeMap::new(),
             creature_fire: BTreeMap::new(),
             on_fire: BTreeMap::new(),
-            fires: Vec::new(),
-            fire: Some(crate::fire::State::new(seed ^ 0x464952)),
-            fire_chunks: BTreeSet::new(),
-            campfire: Some(crate::campfire::State::new(seed ^ 0x43414d)),
-            campfire_chunks: BTreeSet::new(),
-            fire_audio_random: BTreeMap::new(),
-            fire_audio_counts: BTreeMap::new(),
+            imported_fires: Vec::new(),
+            imported_fire: Some(crate::fire::State::new(seed ^ 0x464952)),
+            imported_campfire: Some(crate::campfire::State::new(seed ^ 0x43414d)),
+            imported_fire_audio_random: BTreeMap::new(),
             fuse_random: Random::new(seed ^ 0x465553),
             grass_random: Random::new(seed ^ 0x475241),
             arrow_random: Random::new(seed ^ 0x415252),
@@ -228,8 +231,8 @@ impl State {
         if state.material_audio.as_ref().is_some_and(|s| s.next == 0)
             || state.next_debris == 0
             || state.on_fire.values().any(|f| !f.valid())
-            || state.campfire.as_ref().is_some_and(|f| !f.valid())
-            || state.fire.as_ref().is_some_and(|f| !f.valid())
+            || state.imported_campfire.as_ref().is_some_and(|f| !f.valid())
+            || state.imported_fire.as_ref().is_some_and(|f| !f.valid())
             || saved.entities.iter().any(|p| {
                 p.id == 0
                     || p.id >= state.imported_next_projectile
@@ -278,8 +281,11 @@ impl State {
             || !self.imported_explosions.queued.is_empty()
             || !self.imported_projectiles.items.is_empty()
             || !self.imported_fuses.is_empty()
-            || !self.fires.is_empty()
-            || self.fire.as_ref().is_some_and(super::fire::State::has_work)
+            || !self.imported_fires.is_empty()
+            || self
+                .imported_fire
+                .as_ref()
+                .is_some_and(super::fire::State::has_work)
     }
 }
 fn encoded(id: BodyId) -> u64 {
@@ -484,12 +490,21 @@ impl Core {
             .collect()
     }
     pub(crate) fn campfire_changed(&mut self, p: IVec3) {
-        if let Some(mut state) = self.blast.campfire.take() {
+        if !self.simulation.campfire_publishing()
+            && let Some(mut state) = self.simulation.campfire_mut()
+        {
             state.changed(p, self.world.value(p));
-            self.blast.campfire = Some(state);
         }
     }
     pub(crate) fn import_blast_runtime(&mut self) -> Result<(), String> {
+        *self.simulation.terrain_fire_mut() = crate::simulation::fires::Store {
+            state: self.blast.imported_fire.take(),
+            legacy: std::mem::take(&mut self.blast.imported_fires),
+            audio_random: std::mem::take(&mut self.blast.imported_fire_audio_random),
+            ..Default::default()
+        };
+        self.simulation
+            .restore_campfires(self.blast.imported_campfire.take());
         let state = std::mem::replace(
             &mut self.blast.imported_projectiles,
             projectiles::State::new(0),
@@ -509,6 +524,7 @@ impl Core {
             .with_fuses(self.simulation.fuses())
             .with_projectiles(&self.simulation)
             .with_explosions(&self.simulation)
+            .with_terrain_fire(&self.simulation)
     }
     pub(crate) fn initialize_blast_bodies(&mut self) {
         for id in ids(self) {
@@ -637,6 +653,7 @@ impl Core {
         let dt = self.sim_dt;
         if self.pending_explosions.is_empty()
             && !self.blast.has_work()
+            && !self.simulation.has_terrain_fire()
             && !self.simulation.has_fuses()
             && !self.simulation.has_projectiles()
             && !self.simulation.has_explosions()
@@ -863,7 +880,11 @@ impl explosions::World for Environment<'_> {
         if old & 1023 != value & 1023 {
             self.core.simulation.remove_fuse(p.to_array());
             if old & 1023 == 104 {
-                self.core.blast.fires.retain(|(q, _)| *q != p.to_array());
+                self.core
+                    .simulation
+                    .terrain_fire_mut()
+                    .legacy
+                    .retain(|(q, _)| *q != p.to_array());
             }
         }
         self.core

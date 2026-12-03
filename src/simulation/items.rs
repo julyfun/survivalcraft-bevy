@@ -34,7 +34,6 @@ pub struct PickupStep;
 pub struct Context<'a> {
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
-    pub campfire: &'a mut Option<crate::campfire::State>,
     pub frame: Frame,
     pub rules: Rules,
     pub revision: u64,
@@ -307,20 +306,12 @@ impl AuthorityWorld {
         }
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.campfire,
-            &mut self.world.resource_mut::<Campfire>().0,
-        );
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
         self.world.insert_resource(Revision(context.revision));
         self.world.run_schedule(PickupStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.campfire,
-            &mut self.world.resource_mut::<Campfire>().0,
-        );
         let mut players = BTreeMap::new();
         for id in ids {
             let (mut actor, _) = take_player(&mut self.world, id)?;

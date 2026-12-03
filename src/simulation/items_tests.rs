@@ -9,7 +9,6 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
     authority.restore_pickables(Pickables::new(17)).unwrap();
     let id = authority.add_pickable(2, 3, [5., 68., 5.], Some([0.; 3]), None, 0.);
     let entity = authority.pickable_entity(id).unwrap();
-    let mut campfire = None;
     let mut light = crate::lighting::State::default();
     let mut spatial = crate::body_space::BodySpace::default();
     let mut reference_paths = crate::pathfinding::Scheduler::default();
@@ -42,7 +41,6 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                 Context {
                     terrain: &mut terrain,
                     catalog: &mut catalog,
-                    campfire: &mut campfire,
                     frame: frame(),
                     rules: Rules::default(),
                     revision: 0,
@@ -98,7 +96,6 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
             Context {
                 terrain: &mut terrain,
                 catalog: &mut catalog,
-                campfire: &mut campfire,
                 frame: Frame::default(),
                 rules: Rules::default(),
                 revision: 0,

@@ -21,15 +21,15 @@ impl Core {
         };
         let need_listeners = matches!(operation, Operation::Update)
             && (self
-                .blast
-                .campfire
+                .simulation
+                .campfire_state()
                 .as_ref()
                 .is_some_and(|s| s.cells().next().is_some())
                 || self
                     .world
                     .chunks
                     .keys()
-                    .any(|k| !self.blast.campfire_chunks.contains(&k.to_array())));
+                    .any(|k| !self.simulation.campfire_chunks().contains(&k.to_array())));
         let mut players = BTreeMap::new();
         if need_listeners {
             for id in &self.connected {
@@ -50,53 +50,49 @@ impl Core {
                     dt: self.sim_dt,
                 },
             },
-            campfires::Batch {
-                state: self.blast.campfire.take(),
-                chunks: std::mem::take(&mut self.blast.campfire_chunks),
-                operation,
-                players,
-            },
+            campfires::Batch { operation, players },
         )?;
         self.players.extend(output.players);
-        self.blast.campfire_chunks = output.chunks;
         if let Some(error) = output.events.error {
-            self.blast.campfire = Some(output.state);
             return Err(error);
         }
-        // Keep the state detached while publishing its own terrain changes:
-        // CampfireBlockBehavior has already applied its synchronous callbacks.
-        if output.events.flush {
-            self.flush_spread_writes();
-        }
-        if let Some(error) = &self.simulation_error {
-            let error = error.clone();
-            self.blast.campfire = Some(output.state);
-            return Err(error);
-        }
-        for effect in output.events.effects {
-            match effect {
-                Effect::Sound { cell, increase } => {
-                    self.emit_blast(crate::blast::campfire_sound(cell, increase))
-                }
-                Effect::Explosion(request) => {
-                    if self
-                        .connected
-                        .iter()
-                        .any(|id| !self.players.contains_key(id))
-                    {
-                        self.pending_explosions
-                            .push(crate::furnace::ExplosionRequest {
-                                cell: request.cell,
-                                pressure: request.pressure,
-                                incendiary: request.incendiary,
-                            });
-                    } else {
-                        self.queue_explosion(request);
+        let previous = self.simulation.replace_campfire_publication(true);
+        let publication = (|| -> Result<(), String> {
+            // The campfire system already applied these synchronous callbacks.
+            if output.events.flush {
+                self.flush_spread_writes();
+            }
+            if let Some(error) = &self.simulation_error {
+                let error = error.clone();
+                return Err(error);
+            }
+            for effect in output.events.effects {
+                match effect {
+                    Effect::Sound { cell, increase } => {
+                        self.emit_blast(crate::blast::campfire_sound(cell, increase))
+                    }
+                    Effect::Explosion(request) => {
+                        if self
+                            .connected
+                            .iter()
+                            .any(|id| !self.players.contains_key(id))
+                        {
+                            self.pending_explosions
+                                .push(crate::furnace::ExplosionRequest {
+                                    cell: request.cell,
+                                    pressure: request.pressure,
+                                    incendiary: request.incendiary,
+                                });
+                        } else {
+                            self.queue_explosion(request);
+                        }
                     }
                 }
             }
-        }
-        self.blast.campfire = Some(output.state);
+            Ok(())
+        })();
+        self.simulation.replace_campfire_publication(previous);
+        publication?;
         output
             .events
             .results

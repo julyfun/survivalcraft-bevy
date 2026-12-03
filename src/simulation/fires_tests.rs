@@ -335,24 +335,34 @@ fn ecs_fire_native_publication_preserves_self_notifications_and_scope_ownership(
     core.world = terrain;
     core.players = BTreeMap::from([(1, actor)]);
     core.connected.insert(1);
-    core.blast.fire = Some(State::new(42));
+    core.simulation.terrain_fire_mut().state = Some(State::new(42));
     core.ignite_terrain(CELL, 0.425);
     assert!(core.simulation_error.is_none());
     assert!(core.players[&1].body.is_none());
     assert_eq!(core.players[&1].view.inventory.slots.as_ptr(), inventory);
-    assert_eq!(core.blast.fire.as_ref().unwrap().cells().count(), 5);
+    assert_eq!(
+        core.simulation
+            .terrain_fire()
+            .state
+            .as_ref()
+            .unwrap()
+            .cells()
+            .count(),
+        5
+    );
     core.fire_modified();
-    let before = serde_json::to_value(core.blast.fire.as_ref().unwrap()).unwrap();
+    let before =
+        serde_json::to_value(core.simulation.terrain_fire().state.as_ref().unwrap()).unwrap();
     core.fire_modified();
     assert_eq!(
-        serde_json::to_value(core.blast.fire.as_ref().unwrap()).unwrap(),
+        serde_json::to_value(core.simulation.terrain_fire().state.as_ref().unwrap()).unwrap(),
         before
     );
     core.update_fire().unwrap();
     assert!(core.simulation_error.is_none());
     assert!(core.players[&1].body.is_none());
     assert_eq!(core.players[&1].view.inventory.slots.as_ptr(), inventory);
-    assert!(core.simulation.world.resource::<Store>().state.is_none());
+    assert!(core.simulation.world.resource::<Store>().state.is_some());
     assert!(
         core.simulation
             .world

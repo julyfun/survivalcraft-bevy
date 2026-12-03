@@ -375,7 +375,6 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
     authority.restore_pickables(drops.clone()).unwrap();
     let queue_address = std::ptr::from_ref(authority.spread_state());
     let cache_address = std::ptr::from_ref(authority.fluid_samples());
-    let mut campfire = None;
     let mut lighting = crate::lighting::State::default();
     let mut spatial = BodySpace::default();
     let mut furnace_chunks = BTreeSet::new();
@@ -419,7 +418,6 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
                 items::Context {
                     terrain: &mut terrain,
                     catalog: &mut catalog,
-                    campfire: &mut campfire,
                     frame: frame(),
                     rules: Rules::default(),
                     revision: 0,

@@ -111,10 +111,11 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.edit(wood + IVec3::Y, 104);
     // Isolated nearly-burnt fixture: its already queued burn-away executes through
     // the normal five-second fire phase; no client-only terrain writes or effects.
-    core.blast
-        .fire
+    core.simulation
+        .terrain_fire_mut()
+        .state
         .as_mut()
-        .unwrap()
+        .ok_or("World-fire course state is missing")?
         .burn
         .push((wood.to_array(), 0.));
     core.simulation.time_mut().elapsed = 4.;

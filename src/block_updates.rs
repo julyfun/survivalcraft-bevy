@@ -123,7 +123,17 @@ mod tests {
         c.save().unwrap();
         let loaded = core(dir.path());
         assert_eq!(loaded.world.get(p - IVec3::X + IVec3::Y), 104);
-        assert!(loaded.blast.fire.as_ref().unwrap().cells().count() > 0);
+        assert!(
+            loaded
+                .simulation
+                .terrain_fire()
+                .state
+                .as_ref()
+                .unwrap()
+                .cells()
+                .count()
+                > 0
+        );
     }
     #[test]
     fn explosion_support_loss_reaches_plants_far_beyond_the_blast() {

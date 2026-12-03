@@ -15,6 +15,8 @@ pub enum Operation {
 #[path = "campfires_tests.rs"]
 mod tests;
 #[derive(Resource, Default)]
+struct Publishing(bool);
+#[derive(Resource, Default)]
 pub struct Requests(pub Vec<Operation>);
 #[derive(Resource, Default)]
 pub struct Chunks(pub BTreeSet<[i32; 2]>);
@@ -36,19 +38,16 @@ pub struct Context<'a> {
     pub frame: Frame,
 }
 pub struct Batch {
-    pub state: Option<State>,
-    pub chunks: BTreeSet<[i32; 2]>,
     pub operation: Operation,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
 }
 pub struct Output {
-    pub state: State,
-    pub chunks: BTreeSet<[i32; 2]>,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub events: Events,
 }
 pub fn configure(app: &mut App) {
     app.init_resource::<Requests>()
+        .init_resource::<Publishing>()
         .init_resource::<Chunks>()
         .init_resource::<Events>()
         .init_schedule(CampfireStep)
@@ -229,6 +228,28 @@ fn process(resources: Resources, listeners: Query<&PlayerProjection, With<Simula
     };
 }
 impl AuthorityWorld {
+    pub fn campfire_state(&self) -> &Option<State> {
+        &self.world.resource::<items::Campfire>().0
+    }
+    pub fn campfire_mut(&mut self) -> Option<Mut<'_, State>> {
+        self.world
+            .resource_mut::<items::Campfire>()
+            .filter_map_unchanged(|state| state.0.as_mut())
+    }
+    pub fn campfire_chunks(&self) -> &BTreeSet<[i32; 2]> {
+        &self.world.resource::<Chunks>().0
+    }
+    pub fn campfire_publishing(&self) -> bool {
+        self.world.resource::<Publishing>().0
+    }
+    pub fn replace_campfire_publication(&mut self, publishing: bool) -> bool {
+        std::mem::replace(&mut self.world.resource_mut::<Publishing>().0, publishing)
+    }
+    pub fn restore_campfires(&mut self, state: Option<State>) {
+        self.world.resource_mut::<items::Campfire>().0 = state;
+        self.world.resource_mut::<Chunks>().0.clear();
+    }
+
     pub fn campfires(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
         let mut owners = Vec::with_capacity(batch.players.len());
         for actor in batch.players.into_values() {
@@ -237,8 +258,6 @@ impl AuthorityWorld {
         }
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
-        self.world.resource_mut::<items::Campfire>().0 = batch.state;
-        self.world.resource_mut::<Chunks>().0 = batch.chunks;
         self.world.resource_mut::<Requests>().0 = vec![batch.operation];
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
@@ -254,13 +273,6 @@ impl AuthorityWorld {
             players.insert(id, actor);
         }
         Ok(Output {
-            state: self
-                .world
-                .resource_mut::<items::Campfire>()
-                .0
-                .take()
-                .ok_or("Campfire state result is missing")?,
-            chunks: std::mem::take(&mut self.world.resource_mut::<Chunks>().0),
             players,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
