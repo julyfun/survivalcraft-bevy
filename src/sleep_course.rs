@@ -48,13 +48,14 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
         let (other, _) = core.join("Sleep companion".into(), None)?;
         core.disconnect(other);
     }
-    core.elapsed = 100.;
-    core.calendar = Default::default();
+    core.simulation.time_mut().elapsed = 100.;
+    core.simulation.time_mut().calendar = Default::default();
     if matches!(kind, Kind::Night) {
         // Source midnight -> its cached DayStart; never a fixed sleep duration.
-        core.calendar.offset = -core.elapsed / 1200. - f64::from(core.calendar.starts[1]);
+        core.simulation.time_mut().calendar.offset = -core.simulation.time().elapsed / 1200.
+            - f64::from(core.simulation.time().calendar.starts[1]);
     }
-    core.clock = crate::sleep::TimePolicy::new();
+    core.simulation.time_mut().policy = crate::sleep::TimePolicy::new();
     core.creatures.clear();
     core.body_space = Default::default();
     core.spawn = [0.5, 65. + EYE, 0.5];
@@ -109,7 +110,7 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
         actor.sleep_statistics = Default::default();
         actor.personal_spawn = None;
         actor.sleep_overlay = Default::default();
-        actor.view.sleep = actor.sleep_view(core.elapsed);
+        actor.view.sleep = actor.sleep_view(core.simulation.time().elapsed);
     }
     core.save()
 }

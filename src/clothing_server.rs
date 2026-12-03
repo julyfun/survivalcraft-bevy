@@ -108,7 +108,7 @@ impl Core {
                         position.to_array(),
                         None,
                         None,
-                        self.elapsed,
+                        self.simulation.time().elapsed,
                     );
                 }
                 Effect::Message(text) => self.events.push((id, ServerMessage::Notification(text))),

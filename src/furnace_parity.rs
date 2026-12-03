@@ -235,7 +235,7 @@ pub fn verify() -> Result<Report, String> {
 pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     use bevy::math::IVec3;
     crate::crafting_parity::prepare_course(core)?;
-    core.elapsed = 0.;
+    core.simulation.time_mut().elapsed = 0.;
     core.edit(IVec3::new(0, 65, 1), 64);
     core.simulation.clear_tables();
     for actor in core.players.values_mut() {

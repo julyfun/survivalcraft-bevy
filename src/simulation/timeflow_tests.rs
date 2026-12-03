@@ -217,7 +217,6 @@ fn time_adapter_moves_actual_players_without_initializing_bodies_or_replacing_in
     let mut authority = AuthorityWorld::new().unwrap();
     let output = authority
         .timeflow(Batch {
-            state: WorldTime::default(),
             frame: Frame::default(),
             operation: Operation::Activity,
             players: BTreeMap::from([(1, actor)]),
@@ -228,4 +227,122 @@ fn time_adapter_moves_actual_players_without_initializing_bodies_or_replacing_in
     assert!(output.players[&1].body.is_none());
     assert_eq!(output.players[&1].view.inventory.slots.as_ptr(), inventory);
     assert!(authority.world.resource::<Identities>().players.is_empty());
+}
+
+#[test]
+fn climate_and_storm_resources_survive_interleaved_authority_phases() {
+    let mut authority = AuthorityWorld::new().unwrap();
+    authority.time_mut().elapsed = 450.;
+    authority.time_mut().calendar.game_time = 2.;
+    authority.time_mut().policy.factor = 1.5;
+    authority.time_mut().weather = crate::weather::State::new(71);
+    authority.time_mut().weather.manual_precipitation_start(0.);
+    authority.time_mut().weather.manual_fog_start(0.);
+    authority.storm_mut().living = false;
+    authority
+        .storm_mut()
+        .make(crate::lightning::Context {
+            time: 2.,
+            target: [0., 65., 0.],
+            manual: false,
+            listener_distance: 1.,
+            bodies: &[],
+            leaves: true,
+            value: 0,
+        })
+        .unwrap();
+    let time_address = std::ptr::from_ref(authority.time());
+    let storm_address = std::ptr::from_ref(authority.storm());
+    let mut calendar = authority.time().calendar.clone();
+    let mut weather = authority.time().weather.clone();
+    let mut storm = authority.storm().clone();
+    let mut elapsed = authority.time().elapsed;
+    let mut terrain = Terrain::new(0, true);
+    let mut catalog = crate::simulation::tests::fixture()
+        .0
+        .world_mut()
+        .remove_resource::<Catalog>()
+        .unwrap();
+    let mut spatial = crate::body_space::BodySpace::default();
+    let mut frame = Frame {
+        dt: 0.2,
+        ..Default::default()
+    };
+    for tick in 1..=180 {
+        let output = authority
+            .timeflow(Batch {
+                frame,
+                operation: Operation::Tick,
+                players: BTreeMap::new(),
+            })
+            .unwrap();
+        assert!(output.events.error.is_none());
+        assert_eq!(output.frame.tick, tick);
+        frame = output.frame;
+        elapsed += f64::from(frame.dt);
+        calendar.advance(frame.dt);
+        let environment = calendar.view(elapsed);
+        weather.update_precipitation(elapsed, frame.dt, environment.season);
+        let output = authority
+            .timeflow(Batch {
+                frame,
+                operation: Operation::PrepareEnvironment,
+                players: BTreeMap::new(),
+            })
+            .unwrap();
+        assert_eq!(output.events.environment.as_ref(), Some(&environment));
+        frame = output.frame;
+
+        // The shared stream can be consumed between precipitation and fog.
+        assert_eq!(
+            authority.time_mut().weather.random.integer(),
+            weather.random.integer()
+        );
+        storm.finish_frame(frame.game_time, frame.dt);
+        let output = authority
+            .storms(
+                storms::Context {
+                    terrain: &mut terrain,
+                    catalog: &mut catalog,
+                    spatial: &mut spatial,
+                    rules: Rules::default(),
+                    frame: Frame { ..frame },
+                },
+                storms::Batch {
+                    operation: storms::Operation::Finish,
+                    saved: ignition::Saved::default(),
+                    players: BTreeMap::new(),
+                    creatures: Vec::new(),
+                },
+            )
+            .unwrap();
+        assert!(output.events.error.is_none());
+        weather.update_fog(elapsed, frame.dt, environment.season);
+        let output = authority
+            .timeflow(Batch {
+                frame,
+                operation: Operation::FinishEnvironment {
+                    season: environment.season,
+                },
+                players: BTreeMap::new(),
+            })
+            .unwrap();
+        assert!(output.events.error.is_none());
+        frame = output.frame;
+        assert_eq!(std::ptr::from_ref(authority.time()), time_address);
+        assert_eq!(std::ptr::from_ref(authority.storm()), storm_address);
+        assert_eq!(authority.time().elapsed, elapsed);
+        assert_eq!(authority.time().calendar.game_time, calendar.game_time);
+        assert_eq!(authority.time().policy.factor, 1.5);
+        assert_eq!(authority.time().weather.view(), weather.view());
+        assert_eq!(
+            authority.time().weather.random.state(),
+            weather.random.state()
+        );
+        assert_eq!(authority.storm().shown, storm.shown);
+        assert_eq!(authority.storm().active, storm.active);
+        assert_eq!(authority.storm().random.state(), storm.random.state());
+        assert_eq!(authority.storm().next, storm.next);
+        assert_eq!(authority.storm().last, storm.last);
+    }
 }

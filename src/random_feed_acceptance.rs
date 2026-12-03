@@ -223,9 +223,9 @@ fn random_feed_authority_cassowary_real_kick_damage_death_and_expired_target_cal
                 .target
                 .is_none()
         });
-        assert!(h.runtime.core.calendar.game_time < due);
+        assert!(h.runtime.core.simulation.time().calendar.game_time < due);
         drive(&mut h, who, "scheduler executes", |h| {
-            h.runtime.core.calendar.game_time >= due && feed(h).pending.is_empty()
+            h.runtime.core.simulation.time().calendar.game_time >= due && feed(h).pending.is_empty()
         });
         assert_eq!(feed(&h).position, None);
         assert!(h.runtime.core.creatures[0].model_state.is_some());

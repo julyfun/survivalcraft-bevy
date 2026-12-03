@@ -368,7 +368,7 @@ fn storms_adapter_moves_actual_entities_and_keeps_storage_and_offline_fire_recor
     let mut app = fixture();
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
-    let mut weather = app
+    let weather = app
         .world_mut()
         .resource_mut::<timeflow::WorldTime>()
         .weather
@@ -380,6 +380,8 @@ fn storms_adapter_moves_actual_entities_and_keeps_storage_and_offline_fire_recor
     let pointer = actor.view.inventory.slots.as_ptr();
     let chunk = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.time_mut().weather = weather;
+    *authority.storm_mut() = lightning::State::new(71);
     let mut saved = ignition::Saved::default();
     saved.players.insert(9, 7.);
     let output = authority
@@ -387,7 +389,6 @@ fn storms_adapter_moves_actual_entities_and_keeps_storage_and_offline_fire_recor
             Context {
                 terrain: &mut terrain,
                 catalog: &mut catalog,
-                weather: &mut weather,
                 spatial: &mut spatial,
                 frame: Frame {
                     game_time: 2.,
@@ -401,7 +402,6 @@ fn storms_adapter_moves_actual_entities_and_keeps_storage_and_offline_fire_recor
             },
             Batch {
                 operation: Operation::Sample,
-                storm: lightning::State::new(71),
                 saved,
                 players: BTreeMap::from([(1, actor)]),
                 creatures: Vec::new(),

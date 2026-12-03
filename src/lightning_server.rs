@@ -17,8 +17,8 @@ impl Core {
         }
         let frame = Frame {
             tick: self.tick,
-            age: self.elapsed,
-            game_time: self.calendar.game_time,
+            age: self.simulation.time().elapsed,
+            game_time: self.simulation.time().calendar.game_time,
             dt: self.sim_dt,
         };
         let rules = Rules {
@@ -27,8 +27,8 @@ impl Core {
             mode: self.mode() as u8,
             mechanics: self.mechanics(),
         };
-        let need_bodies =
-            matches!(operation, Operation::Sample) && storms::can_sample(&self.weather, &frame);
+        let need_bodies = matches!(operation, Operation::Sample)
+            && storms::can_sample(&self.simulation.time().weather, &frame);
         let mut players = BTreeMap::new();
         if need_bodies {
             for id in &self.connected {
@@ -50,7 +50,6 @@ impl Core {
                 terrain: &mut self.world,
                 catalog: &mut self.catalog,
                 spatial: &mut self.body_space,
-                weather: &mut self.weather,
                 rules,
                 frame,
             },
@@ -58,7 +57,6 @@ impl Core {
                 operation,
                 players,
                 creatures,
-                storm: std::mem::replace(&mut self.lightning, lightning::State::new(0)),
                 saved: ignition::Saved {
                     states: std::mem::take(&mut self.blast.on_fire),
                     players: std::mem::take(&mut self.blast.player_fire),
@@ -74,7 +72,6 @@ impl Core {
         if need_bodies {
             self.creatures = output.creatures;
         }
-        self.lightning = output.storm;
         self.blast.on_fire = output.saved.states;
         self.blast.player_fire = output.saved.players;
         self.blast.creature_fire = output.saved.creatures;
@@ -170,14 +167,14 @@ pub fn prepare_course(core: &mut Core, delay: f64, leaves: bool) -> Result<u32, 
             ) == Some(target.as_vec3().to_array())
         })
         .ok_or("No lightning course seed")?;
-    core.weather = crate::weather::State::new(seed);
-    core.weather.precipitation = if delay > 0. { 0. } else { 1. };
-    core.weather.lightning = 1.;
-    core.weather.precipitation_start = if delay > 0. { delay } else { -10. };
-    core.weather.precipitation_end = None;
-    core.weather.precipitation_ramp = 1.;
-    core.weather.fog_start = 1e6;
-    core.weather.fog_end = None;
-    core.calendar.mode = 2;
+    core.simulation.time_mut().weather = crate::weather::State::new(seed);
+    core.simulation.time_mut().weather.precipitation = if delay > 0. { 0. } else { 1. };
+    core.simulation.time_mut().weather.lightning = 1.;
+    core.simulation.time_mut().weather.precipitation_start = if delay > 0. { delay } else { -10. };
+    core.simulation.time_mut().weather.precipitation_end = None;
+    core.simulation.time_mut().weather.precipitation_ramp = 1.;
+    core.simulation.time_mut().weather.fog_start = 1e6;
+    core.simulation.time_mut().weather.fog_end = None;
+    core.simulation.time_mut().calendar.mode = 2;
     Ok(seed)
 }

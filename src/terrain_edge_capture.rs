@@ -47,7 +47,7 @@ pub fn prepare(c: &mut crate::authority::Core, id: u16) -> Result<(), String> {
             [x, 65.3, -1.5],
             Some([0.; 3]),
             None,
-            c.elapsed,
+            c.simulation.time().elapsed,
         );
     }
     let a = c.players.get_mut(&c.local_owner.unwrap()).unwrap();

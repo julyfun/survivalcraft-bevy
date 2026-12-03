@@ -35,7 +35,7 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
     c.local_owner = Some(id);
     c.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
     c.creatures.clear();
-    c.weather.enabled = false;
+    c.simulation.time_mut().weather.enabled = false;
     for x in -4..=4 {
         for z in -4..=4 {
             c.edit(IVec3::new(x, 64, z), 2);
@@ -130,7 +130,7 @@ fn death_inventory_authority_actual_mode_edits_local_tcp_save_reload_and_respawn
                 let (min, max) = h.runtime.core.players[&id].body.as_ref().unwrap().bounds();
                 ((min + max) / 2.).to_array()
             };
-            let age = h.runtime.core.elapsed;
+            let age = h.runtime.core.simulation.time().elapsed;
             let other_health = h.peers[other].you.as_ref().unwrap().health;
             inventory_command(&mut h, owner, Intent::Choke, true).unwrap();
             h.wait(|h| h.peers[owner].pickables.len() == 9 && h.peers[other].pickables.len() == 9)
@@ -168,7 +168,7 @@ fn death_inventory_authority_actual_mode_edits_local_tcp_save_reload_and_respawn
                     .collect::<Vec<_>>()
             );
             assert_eq!(h.peers[other].you.as_ref().unwrap().health, other_health);
-            assert_eq!(h.runtime.core.elapsed, age);
+            assert_eq!(h.runtime.core.simulation.time().elapsed, age);
             assert_eq!(h.runtime.core.players[&id].view.level, 5.);
             let actor = &h.runtime.core.players[&id];
             let (normal, creative) = if mode == Mode::Creative {

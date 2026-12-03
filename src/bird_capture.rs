@@ -41,7 +41,7 @@ pub fn prepare(core: &mut crate::authority::Core, template: &str) -> Result<(), 
     core.config.natural_spawning = false;
     core.creatures.clear();
     core.body_space = Default::default();
-    core.elapsed = 10.;
+    core.simulation.time_mut().elapsed = 10.;
     core.spawn = [0.5, 65. + crate::locomotion::EYE, -1.];
     for actor in core.players.values_mut() {
         actor.view.position = core.spawn;

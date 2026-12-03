@@ -323,7 +323,7 @@ fn native_campfire_publication_does_not_echo_its_own_changed_callbacks() {
     initial.index = 5;
     initial.generated(CELL, 209 | (3 << 14));
     core.blast.campfire = Some(initial.clone());
-    core.elapsed = 30.;
+    core.simulation.time_mut().elapsed = 30.;
     core.tick = 18;
     core.sim_dt = DT;
     let mut expected_app = fixture(3);

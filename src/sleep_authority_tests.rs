@@ -98,7 +98,7 @@ fn sleep_authority_checks_roof_locks_orders_and_advances_the_whole_world() {
             && (a.view.position[2] - before[2]).abs() < 0.01
     );
     assert_eq!(a.sleep_statistics.went, 1);
-    assert!(core.elapsed > 130. && core.tick < 140);
+    assert!(core.simulation.time().elapsed > 130. && core.tick < 140);
     assert!(a.view.health > 0.64 && a.fatigue.as_ref().unwrap().rest > 0.9);
     assert!(
         core.simulation.furnaces_snapshot()[&[3, 65, 0]]
@@ -112,9 +112,9 @@ fn sleep_authority_checks_roof_locks_orders_and_advances_the_whole_world() {
     advance(&mut core, &[id], 45);
     assert_eq!(core.players[&id].sleep.as_ref().unwrap().factor, 0.);
     assert!(core.players[&id].personal_spawn.is_some());
-    let elapsed = core.elapsed;
+    let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id], 3);
-    assert!((core.elapsed - elapsed - 0.1).abs() < 0.00001);
+    assert!((core.simulation.time().elapsed - elapsed - 0.1).abs() < 0.00001);
 }
 #[test]
 fn sleep_authority_requires_every_connected_living_player_to_be_fully_asleep() {
@@ -135,60 +135,71 @@ fn sleep_authority_requires_every_connected_living_player_to_be_fully_asleep() {
     input(&mut core, other);
     core.step();
     command(&mut core, id, Intent::Sleep).unwrap();
-    let elapsed = core.elapsed;
+    let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id, other], 120);
-    assert!((core.elapsed - elapsed - 4.).abs() < 0.00001);
+    assert!((core.simulation.time().elapsed - elapsed - 4.).abs() < 0.00001);
     assert_eq!(core.players[&id].sleep.as_ref().unwrap().factor, 1.);
     command(&mut core, other, Intent::Sleep).unwrap();
     advance(&mut core, &[id, other], 110);
-    let elapsed = core.elapsed;
+    let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id, other], 1);
-    assert!((core.elapsed - elapsed - 2.).abs() < 0.00001);
+    assert!((core.simulation.time().elapsed - elapsed - 2.).abs() < 0.00001);
     core.disconnect(other);
-    let elapsed = core.elapsed;
+    let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id], 1);
-    assert!((core.elapsed - elapsed - 2.).abs() < 0.00001);
+    assert!((core.simulation.time().elapsed - elapsed - 2.).abs() < 0.00001);
     // A real late join vetoes the next batch; leaving resumes the same policy.
     let (late, _) = core.join("Late awake player".into(), None).unwrap();
-    let elapsed = core.elapsed;
+    let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id, late], 1);
-    assert!(core.elapsed - elapsed <= 0.100001);
-    let elapsed = core.elapsed;
+    assert!(core.simulation.time().elapsed - elapsed <= 0.100001);
+    let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id, late], 30);
-    assert!((core.elapsed - elapsed - 1.).abs() < 0.00001);
+    assert!((core.simulation.time().elapsed - elapsed - 1.).abs() < 0.00001);
     core.disconnect(late);
     advance(&mut core, &[id], 1);
-    let elapsed = core.elapsed;
+    let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id], 1);
-    assert!((core.elapsed - elapsed - 2.).abs() < 0.00001);
+    assert!((core.simulation.time().elapsed - elapsed - 2.).abs() < 0.00001);
     command(&mut core, id, Intent::WakeUp).unwrap();
-    let elapsed = core.elapsed;
+    let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id], 1);
-    assert!(core.elapsed - elapsed <= 0.100001);
+    assert!(core.simulation.time().elapsed - elapsed <= 0.100001);
 }
 #[test]
 fn sleep_authority_midnight_wakes_at_original_day_start_without_fixed_duration() {
     let (_dir, mut core, id, _) = course(Kind::Night);
-    assert!(core.calendar.view(core.elapsed).time_of_day < 0.00001);
+    assert!(
+        core.simulation
+            .time()
+            .calendar
+            .view(core.simulation.time().elapsed)
+            .time_of_day
+            < 0.00001
+    );
     input(&mut core, id);
     core.step();
     command(&mut core, id, Intent::Sleep).unwrap();
     let mut frames = 0;
     while core.players[&id].sleep.as_ref().unwrap().sleeping() {
-        let elapsed = core.elapsed;
+        let elapsed = core.simulation.time().elapsed;
         advance(&mut core, &[id], 1);
-        assert!(core.elapsed - elapsed <= 2.00001);
+        assert!(core.simulation.time().elapsed - elapsed <= 2.00001);
         frames += 1;
         assert!(frames < 600);
     }
-    let day = core.calendar.view(core.elapsed);
+    let day = core
+        .simulation
+        .time()
+        .calendar
+        .view(core.simulation.time().elapsed);
     assert!((day.time_of_day - day.starts[1]).abs() < 0.0001);
     // Natural wake is observed inside a source fixed-step batch; its fade and
     // policy transition can consume two more 0.05s substeps before it stops.
     assert!(
-        (core.elapsed - 460.).abs() < 0.151,
+        (core.simulation.time().elapsed - 460.).abs() < 0.151,
         "elapsed={}, day={:?}, frames={frames}",
-        core.elapsed,
+        core.simulation.time().elapsed,
         day
     );
     assert!(core.players[&id].fatigue.as_ref().unwrap().rest > 0.9999);
@@ -217,7 +228,7 @@ fn sleep_authority_persists_sleep_resets_transients_and_rejects_corruption() {
     );
     core.join("Player".into(), Some(&token)).unwrap();
     advance(&mut core, &[id], 1);
-    assert!(core.elapsed > saved["elapsed"].as_f64().unwrap() + 0.9);
+    assert!(core.simulation.time().elapsed > saved["elapsed"].as_f64().unwrap() + 0.9);
     for (field, value) in [
         ("fatigue", serde_json::json!({"rest":2.})),
         ("sleep", serde_json::json!({"start":1e20,"manual":true})),

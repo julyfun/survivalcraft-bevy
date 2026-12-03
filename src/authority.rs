@@ -254,15 +254,11 @@ pub struct Core {
     pub lighting: crate::lighting::State,
     pub(crate) weapon_randoms: [crate::noise::Random; 3],
     pub(crate) sim_dt: f32,
-    pub(crate) clock: crate::sleep::TimePolicy,
     pub world_settings: Option<crate::world_browser::Settings>,
     pub(crate) restart_requested: bool,
     pub world_rules: Option<crate::world_rules::Rules>,
     pub(crate) paths: crate::pathfinding::Scheduler,
     pub combat: Option<crate::combat::Shared>,
-    pub lightning: crate::lightning::State,
-    pub weather: crate::weather::State,
-    pub calendar: crate::calendar::State,
     pub blast: crate::blast::State,
     pub config: Config,
     pub world: Terrain,
@@ -270,7 +266,6 @@ pub struct Core {
     pub players: BTreeMap<PlayerId, Actor>,
     pub connected: BTreeSet<PlayerId>,
     pub tick: u64,
-    pub elapsed: f64,
     pub revision: u64,
     pub spawn: [f32; 3],
     pub chunk_revisions: HashMap<IVec2, u64>,
@@ -337,16 +332,12 @@ impl Core {
                 crate::noise::Random::new(config.seed ^ (0x57455000 + i as u32))
             }),
             sim_dt: DT,
-            clock: crate::sleep::TimePolicy::new(),
             debug: None,
             world_settings: None,
             restart_requested: false,
             world_rules: None,
             paths: Default::default(),
             combat: None,
-            lightning: crate::lightning::State::new(config.seed ^ 0x4c4954),
-            calendar: crate::calendar::State::default(),
-            weather: crate::weather::State::new(config.seed),
             blast,
             config,
             world,
@@ -354,7 +345,6 @@ impl Core {
             players: BTreeMap::new(),
             connected: BTreeSet::new(),
             tick: 0,
-            elapsed: 0.,
             revision: 0,
             spawn: [0.; 3],
             chunk_revisions: HashMap::new(),
@@ -373,6 +363,8 @@ impl Core {
             meter_chunks: BTreeSet::new(),
             naked_spawn: false,
         };
+        *core.simulation.storm_mut() = crate::lightning::State::new(core.config.seed ^ 0x4c4954);
+        core.simulation.time_mut().weather = crate::weather::State::new(core.config.seed);
         core.simulation
             .restore_pickables(Pickables::new(core.config.seed))?;
         core.import_blast_runtime()?;
@@ -485,23 +477,23 @@ impl Core {
                 core.spawn[1] += EYE - 1.62;
             }
             core.tick = saved.tick;
-            core.elapsed = saved.elapsed;
-            core.calendar = saved.calendar.unwrap_or_default();
-            if !core.calendar.valid() {
+            core.simulation.time_mut().elapsed = saved.elapsed;
+            core.simulation.time_mut().calendar = saved.calendar.unwrap_or_default();
+            if !core.simulation.time().calendar.valid() {
                 return Err("Invalid saved calendar".into());
             }
-            core.calendar.reload();
-            core.weather = saved
+            core.simulation.time_mut().calendar.reload();
+            core.simulation.time_mut().weather = saved
                 .weather
                 .unwrap_or_else(|| crate::weather::State::new(core.config.seed));
-            if !core.weather.valid() {
+            if !core.simulation.time().weather.valid() {
                 return Err("Invalid saved weather".into());
             }
-            core.weather.reload();
-            core.lightning = saved
+            core.simulation.time_mut().weather.reload();
+            *core.simulation.storm_mut() = saved
                 .lightning
                 .unwrap_or_else(|| crate::lightning::State::new(core.config.seed ^ 0x4c4954));
-            if !core.lightning.valid() {
+            if !core.simulation.storm().valid() {
                 return Err("Invalid saved lightning".into());
             }
             core.revision = saved.revision;
@@ -575,7 +567,7 @@ impl Core {
                         return Err("Invalid saved model spawn time".into());
                     }
                     model.refresh_opacity(
-                        core.elapsed,
+                        core.simulation.time().elapsed,
                         a.life.as_ref().and_then(|life| life.despawn_time),
                     );
                     a.view.pose = Some(model.view.clone());
@@ -642,7 +634,7 @@ impl Core {
                     || actor
                         .sleep
                         .as_ref()
-                        .is_some_and(|state| !state.valid(core.elapsed))
+                        .is_some_and(|state| !state.valid(core.simulation.time().elapsed))
                     || actor.fatigue.as_ref().is_some_and(|state| !state.valid())
                     || !actor.sleep_statistics.slept.is_finite()
                     || actor.sleep_statistics.slept < 0.
@@ -665,7 +657,7 @@ impl Core {
                     state.restore();
                 }
                 actor.sleep_overlay = Default::default();
-                actor.view.sleep = actor.sleep_view(core.elapsed);
+                actor.view.sleep = actor.sleep_view(core.simulation.time().elapsed);
                 if let Some(state) = actor.metabolism.as_mut() {
                     if !state.valid()
                         || !actor.view.food.is_finite()
@@ -714,7 +706,7 @@ impl Core {
                         position.to_array(),
                         None,
                         None,
-                        core.elapsed,
+                        core.simulation.time().elapsed,
                     );
                 }
                 if !actor.view.personal_crafting.valid() || actor.view.personal_crafting.size != 2 {
@@ -815,7 +807,7 @@ impl Core {
             }
             // Notifications read terrain before locomotion can request nearby chunks.
             // A saved in-progress propagation must see the same loaded boundaries.
-            if (core.weather.enabled
+            if (core.simulation.time().weather.enabled
                 || core.spread.has_work()
                 || core.simulation.pickable_count() > 0
                 || core.blast.has_work()
@@ -849,8 +841,13 @@ impl Core {
                 }
             }
         }
-        core.world.set_environment(core.calendar.view(core.elapsed));
-        core.world.weather = core.weather.view();
+        core.world.set_environment(
+            core.simulation
+                .time()
+                .calendar
+                .view(core.simulation.time().elapsed),
+        );
+        core.world.weather = core.simulation.time().weather.view();
         core.world.moving = crate::moving_blocks::colliders(&core.moving.sets);
         Ok(core)
     }
@@ -964,7 +961,7 @@ impl Core {
         }
         actor.view.health = s["health"].as_f64().unwrap_or(1.) as f32;
         actor.view.food = s["food"].as_f64().unwrap_or(0.9) as f32;
-        self.elapsed = s["elapsed"].as_f64().unwrap_or(0.);
+        self.simulation.time_mut().elapsed = s["elapsed"].as_f64().unwrap_or(0.);
         for extra in std::mem::take(&mut actor.view.inventory.overflow) {
             let position = Vec3::from_array(actor.view.position) - Vec3::Y * (EYE - 0.5);
             self.simulation.add_pickable(
@@ -973,7 +970,7 @@ impl Core {
                 position.to_array(),
                 None,
                 None,
-                self.elapsed,
+                self.simulation.time().elapsed,
             );
         }
         self.players.insert(1, actor);
@@ -1377,8 +1374,8 @@ impl Core {
         };
         let frame = crate::simulation::Frame {
             tick: self.tick,
-            age: self.elapsed,
-            game_time: self.calendar.game_time,
+            age: self.simulation.time().elapsed,
+            game_time: self.simulation.time().calendar.game_time,
             dt: self.sim_dt,
         };
         let output = self.simulation.pickup(
@@ -1420,7 +1417,8 @@ impl Core {
         // The original player controller gates hit/dig/interact after a completed
         // dig or shot. A fresh network actor has no recorded action yet.
         if a.weapon.last_action > 0.
-            && self.calendar.game_time - a.weapon.last_action <= 0.33000001311302185
+            && self.simulation.time().calendar.game_time - a.weapon.last_action
+                <= 0.33000001311302185
         {
             a.miner.cell = None;
             a.view.mining = None;
@@ -1586,7 +1584,7 @@ impl Core {
             );
             match a.miner.dig(
                 block.to_array(),
-                self.calendar.game_time,
+                self.simulation.time().calendar.game_time,
                 self.tick,
                 duration,
                 sufficient,
@@ -1602,7 +1600,7 @@ impl Core {
                 }
                 crate::miner::Action::Break => {}
             }
-            a.weapon.last_action = self.calendar.game_time;
+            a.weapon.last_action = self.simulation.time().calendar.game_time;
             a.view.mining = None;
             let tool_level = self
                 .catalog
@@ -1880,8 +1878,8 @@ impl Core {
         let emissions = match self.simulation.terrain_emissions(
             crate::simulation::Frame {
                 tick: self.tick,
-                age: self.elapsed,
-                game_time: self.calendar.game_time,
+                age: self.simulation.time().elapsed,
+                game_time: self.simulation.time().calendar.game_time,
                 dt: self.sim_dt,
             },
             &mut self.spread,
@@ -1987,18 +1985,22 @@ impl Core {
                         flying: actor.view.flying,
                         allow_flight: !self.config.survival,
                         phase: (id % 1000) as f64,
-                        game_time: self.calendar.game_time,
-                        elapsed: self.elapsed,
+                        game_time: self.simulation.time().calendar.game_time,
+                        elapsed: self.simulation.time().elapsed,
                     }
                 }),
             stats: self.stats_view(id),
             rules: self.rules(),
-            lightning: self.lightning.shown.clone(),
-            game_time: self.calendar.game_time,
-            weather: self.weather.view(),
-            environment: self.calendar.view(self.elapsed),
+            lightning: self.simulation.storm().shown.clone(),
+            game_time: self.simulation.time().calendar.game_time,
+            weather: self.simulation.time().weather.view(),
+            environment: self
+                .simulation
+                .time()
+                .calendar
+                .view(self.simulation.time().elapsed),
             tick: self.tick,
-            elapsed: self.elapsed,
+            elapsed: self.simulation.time().elapsed,
             revision: self.revision,
             you: self.players[&id].network_view(self.tick),
             others: self
@@ -2078,9 +2080,9 @@ impl Core {
             world_rules: self.world_rules.clone(),
             source: self.config.source.clone(),
             combat: self.combat.clone(),
-            weather: Some(self.weather.clone()),
-            lightning: Some(self.lightning.clone()),
-            calendar: Some(self.calendar.clone()),
+            weather: Some(self.simulation.time().weather.clone()),
+            lightning: Some(self.simulation.storm().clone()),
+            calendar: Some(self.simulation.time().calendar.clone()),
             version: if self.moving.populated() {
                 15
             } else if self
@@ -2144,7 +2146,7 @@ impl Core {
             flat: self.config.flat,
             survival: self.config.survival,
             tick: self.tick,
-            elapsed: self.elapsed,
+            elapsed: self.simulation.time().elapsed,
             revision: self.revision,
             spawn: self.spawn,
             players: self.players.clone(),

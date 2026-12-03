@@ -50,7 +50,7 @@ pub(super) fn drive(h: &mut Harness, active: bool, label: &str, done: impl Fn(&H
             return;
         }
     }
-    std::fs::write("target/roaming-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"label":label,"time":h.runtime.core.calendar.game_time,"creatures":h.runtime.core.creatures,"views":h.peers.iter().map(|p|&p.creatures).collect::<Vec<_>>()})).unwrap()).unwrap();
+    std::fs::write("target/roaming-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"label":label,"time":h.runtime.core.simulation.time().calendar.game_time,"creatures":h.runtime.core.creatures,"views":h.peers.iter().map(|p|&p.creatures).collect::<Vec<_>>()})).unwrap()).unwrap();
     panic!("roaming runtime timeout {label}");
 }
 pub(super) fn save(h: &mut Harness) -> Value {
@@ -99,7 +99,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
             drive(&mut h, false, "warm", |h| {
                 h.runtime.core.lighting.settled() && h.runtime.core.world.light_dirty.is_empty()
             });
-            assert_eq!(h.runtime.core.calendar.game_time, 0.);
+            assert_eq!(h.runtime.core.simulation.time().calendar.game_time, 0.);
             drive(&mut h, true, "flight and swim", |h| {
                 h.runtime
                     .core
@@ -130,7 +130,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
                     assert_eq!(c.position, a.view.position);
                 }
             }
-            let time = h.runtime.core.elapsed;
+            let time = h.runtime.core.simulation.time().elapsed;
             let rng: Vec<_> = h
                 .runtime
                 .core
@@ -144,7 +144,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
             for _ in 0..80 {
                 h.pump().unwrap();
             }
-            assert_eq!(h.runtime.core.elapsed, time);
+            assert_eq!(h.runtime.core.simulation.time().elapsed, time);
             let paused: Vec<_> = h
                 .runtime
                 .core

@@ -21,8 +21,8 @@ fn setup(survival: bool, tcp: bool) -> (Harness, u64) {
         "Fresh worlds must not create synthetic resident animals"
     );
     c.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
-    c.calendar.mode = 1;
-    c.weather.enabled = false;
+    c.simulation.time_mut().calendar.mode = 1;
+    c.simulation.time_mut().weather.enabled = false;
     let id = c
         .spawn_creature("Cow_Brown", Vec3::new(70.5, 65., 0.5), 0., 2.)
         .unwrap();
@@ -68,10 +68,10 @@ fn drive(h: &mut Harness, request: Input, done: impl Fn(&Harness) -> bool) {
             return;
         }
     }
-    std::fs::write("target/natural-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"time":h.runtime.core.calendar.game_time,"creatures":h.runtime.core.creatures,"players":h.peers.iter().map(|p|&p.you).collect::<Vec<_>>(),"chunks":h.runtime.core.natural.as_ref().map(super::super::natural_population::State::save)})).unwrap()).unwrap();
+    std::fs::write("target/natural-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"time":h.runtime.core.simulation.time().calendar.game_time,"creatures":h.runtime.core.creatures,"players":h.peers.iter().map(|p|&p.you).collect::<Vec<_>>(),"chunks":h.runtime.core.natural.as_ref().map(super::super::natural_population::State::save)})).unwrap()).unwrap();
     panic!(
         "Natural runtime timeout at time {}",
-        h.runtime.core.calendar.game_time
+        h.runtime.core.simulation.time().calendar.game_time
     )
 }
 fn save(h: &mut Harness) -> Value {
@@ -120,7 +120,7 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
             drive(&mut h, Input::default(), |h| {
                 h.runtime.core.lighting.settled() && h.runtime.core.world.light_dirty.is_empty()
             });
-            assert_eq!(h.runtime.core.calendar.game_time, 0.);
+            assert_eq!(h.runtime.core.simulation.time().calendar.game_time, 0.);
             assert_eq!(h.runtime.core.natural.as_ref().unwrap().next, [1.; 4]);
             let active = Input {
                 active: true,
@@ -153,9 +153,11 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
                     .values()
                     .any(|c| c.stored.iter().any(|d| d.template == "Cow_Brown"))
             );
-            drive(&mut h, active.clone(), |h| h.runtime.core.elapsed > 6.1);
+            drive(&mut h, active.clone(), |h| {
+                h.runtime.core.simulation.time().elapsed > 6.1
+            });
             assert!(!h.runtime.core.creatures.iter().any(|c| c.view.id == old));
-            assert!(h.runtime.core.elapsed >= fade_start + 2.);
+            assert!(h.runtime.core.simulation.time().elapsed >= fade_start + 2.);
             let new_natural: Vec<_> = h.runtime.core.creatures.iter().map(|c| c.view.id).collect();
             assert!(
                 !new_natural.is_empty(),

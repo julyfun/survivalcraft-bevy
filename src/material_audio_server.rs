@@ -12,7 +12,12 @@ impl Core {
             .blast
             .material_audio
             .get_or_insert_with(|| State::new(seed ^ 0x534d5049, seed ^ 0x534d434c));
-        if let Some(sound) = audio.impact(value, position, 1., self.calendar.game_time) {
+        if let Some(sound) = audio.impact(
+            value,
+            position,
+            1.,
+            self.simulation.time().calendar.game_time,
+        ) {
             for &id in &self.connected {
                 if let Some(player) = self.players.get(&id) {
                     self.events.push((
@@ -37,7 +42,12 @@ impl Core {
             .blast
             .material_audio
             .get_or_insert_with(|| State::new(seed ^ 0x534d5049, seed ^ 0x534d434c));
-        let sound = audio.impact(value, position, loudness, self.calendar.game_time);
+        let sound = audio.impact(
+            value,
+            position,
+            loudness,
+            self.simulation.time().calendar.game_time,
+        );
         self.save_requested = true;
         let Some(sound) = sound else {
             return;

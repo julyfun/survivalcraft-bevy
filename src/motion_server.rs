@@ -8,8 +8,8 @@ impl Core {
         }
         let frame = crate::simulation::Frame {
             tick: self.tick,
-            age: self.elapsed,
-            game_time: self.calendar.game_time,
+            age: self.simulation.time().elapsed,
+            game_time: self.simulation.time().calendar.game_time,
             dt: self.sim_dt,
         };
         let rules = crate::simulation::Rules {
@@ -18,7 +18,12 @@ impl Core {
             mode: self.mode() as u8,
             mechanics: self.mechanics(),
         };
-        let sky = self.calendar.view(self.elapsed).sky;
+        let sky = self
+            .simulation
+            .time()
+            .calendar
+            .view(self.simulation.time().elapsed)
+            .sky;
         let output = self.simulation.actors(
             crate::simulation::actors::Context {
                 terrain: &mut self.world,

@@ -24,7 +24,7 @@ impl Core {
             id,
             value,
             position: position.to_array(),
-            at: self.calendar.game_time,
+            at: self.simulation.time().calendar.game_time,
             seed: crate::noise::hash(self.config.seed ^ id as u32 ^ (id >> 32) as u32 ^ 0x44454252),
             spec,
         };

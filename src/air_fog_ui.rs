@@ -30,11 +30,15 @@ impl Audit {
 }
 pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::calendar_ui::prepare_course(core, 0.125, 1)?;
-    core.weather = crate::weather::State::new(core.config.seed);
-    core.weather.manual_fog_start(0.);
-    core.weather
-        .update(core.elapsed, 25., core.calendar.view(core.elapsed).season);
-    core.world.weather = core.weather.view();
+    let elapsed = core.simulation.time().elapsed;
+    let season = core.simulation.time().calendar.view(elapsed).season;
+    core.simulation.time_mut().weather = crate::weather::State::new(core.config.seed);
+    core.simulation.time_mut().weather.manual_fog_start(0.);
+    core.simulation
+        .time_mut()
+        .weather
+        .update(elapsed, 25., season);
+    core.world.weather = core.simulation.time().weather.view();
     // Isolated course population is prepared before the same production server
     // takes ownership; the rendering client only receives creature snapshots.
     core.creatures.clear();

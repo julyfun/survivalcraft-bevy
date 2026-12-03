@@ -52,7 +52,7 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
         core.spawn_creature(name, Vec3::new(x, 65.2, z), std::f32::consts::FRAC_PI_2, 0.)?;
         let a = core.creatures.last_mut().unwrap();
         let model = a.model_state.as_mut().unwrap();
-        model.refresh_opacity(core.elapsed, None);
+        model.refresh_opacity(core.simulation.time().elapsed, None);
         a.view.pose = Some(model.view.clone());
     }
     core.save()

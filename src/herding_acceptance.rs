@@ -178,8 +178,10 @@ fn herding_authority_isolated_and_other_herd_do_not_activate_return_behavior() {
                 a.view.model = "Cow_Black".into();
             }
         });
-        let time = h.runtime.core.elapsed;
-        drive(&mut h, who, |h| h.runtime.core.elapsed >= time + 8.);
+        let time = h.runtime.core.simulation.time().elapsed;
+        drive(&mut h, who, |h| {
+            h.runtime.core.simulation.time().elapsed >= time + 8.
+        });
         let a = h
             .runtime
             .core

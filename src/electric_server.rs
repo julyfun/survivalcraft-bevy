@@ -69,7 +69,7 @@ impl Core {
                 0.,
                 cell.as_vec3(),
                 2.,
-                self.calendar.game_time,
+                self.simulation.time().calendar.game_time,
             );
         for &id in &self.connected {
             if let Some(listener) = self

@@ -219,7 +219,7 @@ pub fn verify() -> Result<Vec<Report>, String> {
 }
 pub fn prepare_course(core: &mut crate::authority::Core) {
     crate::movement_parity::prepare_course(core);
-    core.elapsed = 0.;
+    core.simulation.time_mut().elapsed = 0.;
     for x in -8..=26 {
         for z in -12..=12 {
             core.edit(IVec3::new(x, 64, z), 3);

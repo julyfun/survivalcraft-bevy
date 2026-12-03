@@ -175,9 +175,9 @@ fn verify_bytes(bytes: &[u8]) -> Result<Vec<Report>, String> {
 // Isolated, repeatable playable course. Main gives it a distinct save name.
 pub fn prepare_course(core: &mut crate::authority::Core) {
     // Existing reference courses specify dry weather; weather courses opt in.
-    core.weather = crate::weather::State::new(core.config.seed);
-    core.weather.enabled = false;
-    core.world.weather = core.weather.view();
+    core.simulation.time_mut().weather = crate::weather::State::new(core.config.seed);
+    core.simulation.time_mut().weather.enabled = false;
+    core.world.weather = core.simulation.time().weather.view();
     core.naked_spawn = true;
     core.world.chunks.clear();
     core.world.edits.clear();
@@ -199,7 +199,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
         .unwrap_or_else(|error| core.simulation_error = Some(error));
     core.body_contacts.clear();
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
-    core.elapsed = 300.;
+    core.simulation.time_mut().elapsed = 300.;
     for x in -4..=18 {
         for z in -4..=14 {
             core.edit(IVec3::new(x, 64, z), 3);

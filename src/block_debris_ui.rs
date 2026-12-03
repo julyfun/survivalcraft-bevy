@@ -14,8 +14,8 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     }
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
     core.creatures.clear();
-    core.weather.enabled = false;
-    core.calendar.mode = 1;
+    core.simulation.time_mut().weather.enabled = false;
+    core.simulation.time_mut().calendar.mode = 1;
     for x in -2..=2 {
         for z in -2..=2 {
             core.world.ensure(IVec2::new(x, z));

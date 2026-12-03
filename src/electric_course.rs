@@ -14,10 +14,10 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
     core.creatures.clear();
     core.simulation.clear_chests();
     core.simulation.clear_furnaces();
-    core.weather.enabled = false;
-    core.calendar.game_time = 50.;
-    core.elapsed = 50.;
-    core.calendar.mode = 1;
+    core.simulation.time_mut().weather.enabled = false;
+    core.simulation.time_mut().calendar.game_time = 50.;
+    core.simulation.time_mut().elapsed = 50.;
+    core.simulation.time_mut().calendar.mode = 1;
     for x in -2..=2 {
         for z in -2..=2 {
             core.world.ensure(IVec2::new(x, z));

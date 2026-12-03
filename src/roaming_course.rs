@@ -12,8 +12,8 @@ fn prepare_scene(c: &mut Core, escape: bool) -> Result<(), String> {
         return Err("Roaming course requires a fresh private world".into());
     }
     c.config.natural_spawning = false;
-    c.calendar.mode = 1;
-    c.weather.enabled = false;
+    c.simulation.time_mut().calendar.mode = 1;
+    c.simulation.time_mut().weather.enabled = false;
     c.spawn = [0.5, 65. + EYE, if escape { 0.5 } else { 30.5 }];
     for x in -1..=1 {
         for z in -1..=1 {

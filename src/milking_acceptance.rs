@@ -247,26 +247,26 @@ fn milking_authority_regenerates_only_with_simulation_and_after_actual_restart()
     let mut cases = Vec::new();
     for tcp in [false, true] {
         let (mut h, who, _) = setup(true, tcp, |c| {
-            c.elapsed = 1000.;
-            c.calendar.game_time = 1000.;
+            c.simulation.time_mut().elapsed = 1000.;
+            c.simulation.time_mut().calendar.game_time = 1000.;
             c.creatures[0].udder = Some(milking::State { last: 100.9 });
         });
-        let elapsed = h.runtime.core.elapsed;
+        let elapsed = h.runtime.core.simulation.time().elapsed;
         for _ in 0..40 {
             h.pump().unwrap();
         }
-        assert_eq!(h.runtime.core.elapsed, elapsed);
+        assert_eq!(h.runtime.core.simulation.time().elapsed, elapsed);
         let before = save(&mut h);
         h = restart(h, tcp);
-        assert_eq!(h.runtime.core.elapsed, elapsed);
+        assert_eq!(h.runtime.core.simulation.time().elapsed, elapsed);
         milk(&mut h, who, 0, 90);
         for _ in 0..100 {
-            if h.runtime.core.elapsed >= 1000.95 {
+            if h.runtime.core.simulation.time().elapsed >= 1000.95 {
                 break;
             }
             command(&mut h, who, 0, false, true);
         }
-        assert!(h.runtime.core.elapsed >= 1000.95);
+        assert!(h.runtime.core.simulation.time().elapsed >= 1000.95);
         milk(&mut h, who, 0, 110);
         let after = save(&mut h);
         assert!(
@@ -317,7 +317,9 @@ fn milking_authority_full_and_dry_attempts_recruit_only_same_herd_without_retarg
                 rules.mode = crate::world_rules::Mode::Harmless;
                 c.world_rules = Some(rules);
                 if dry {
-                    c.creatures[0].udder = Some(milking::State { last: c.elapsed });
+                    c.creatures[0].udder = Some(milking::State {
+                        last: c.simulation.time().elapsed,
+                    });
                 }
                 for (id, model, pos) in [
                     (901, "Bull_Brown", [8.5, 65., 3.5]),

@@ -593,7 +593,7 @@ impl Core {
         self.flush_spread_writes();
         self.emit_blast(Effect::BurntDebris {
             cell: p.to_array(),
-            batch: (self.elapsed / 5.).floor() as u64,
+            batch: (self.simulation.time().elapsed / 5.).floor() as u64,
         });
     }
     pub(crate) fn blast_modified(&mut self) {
@@ -647,8 +647,8 @@ impl Core {
             match self
                 .simulation
                 .poll_projectile_bombs(Some(crate::simulation::munitions::Clock {
-                    elapsed: self.elapsed,
-                    time: self.calendar.game_time,
+                    elapsed: self.simulation.time().elapsed,
+                    time: self.simulation.time().calendar.game_time,
                     dt,
                 })) {
                 Ok(expired) => expired,
@@ -739,7 +739,7 @@ impl Core {
             });
             self.save_requested = true;
         }
-        let elapsed = self.elapsed;
+        let elapsed = self.simulation.time().elapsed;
         let result = (|| -> Result<(), String> {
             self.simulation.flight_begin(elapsed, dt)?;
             let mut resume = None;
@@ -759,10 +759,12 @@ impl Core {
         }
     }
     fn add_blast_projectile(&mut self, debris: Debris) {
-        if let Err(error) = self
-            .simulation
-            .add_projectile(&self.world, debris, self.elapsed, None)
-        {
+        if let Err(error) = self.simulation.add_projectile(
+            &self.world,
+            debris,
+            self.simulation.time().elapsed,
+            None,
+        ) {
             self.simulation_error = Some(error);
         }
     }
@@ -1122,7 +1124,7 @@ impl projectiles::World for Environment<'_> {
             position,
             Some([0.; 3]),
             stuck,
-            self.core.elapsed,
+            self.core.simulation.time().elapsed,
         );
     }
     fn effect(&mut self, effect: projectiles::Effect) {

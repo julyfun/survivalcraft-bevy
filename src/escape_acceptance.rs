@@ -50,7 +50,7 @@ fn drive(h: &mut Harness, active: bool, label: &str, done: impl Fn(&Harness) -> 
             return;
         }
     }
-    std::fs::write("target/escape-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"label":label,"time":h.runtime.core.calendar.game_time,"creatures":h.runtime.core.creatures,"views":h.peers.iter().map(|p|&p.creatures).collect::<Vec<_>>()})).unwrap()).unwrap();
+    std::fs::write("target/escape-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"label":label,"time":h.runtime.core.simulation.time().calendar.game_time,"creatures":h.runtime.core.creatures,"views":h.peers.iter().map(|p|&p.creatures).collect::<Vec<_>>()})).unwrap()).unwrap();
     panic!("roaming runtime timeout {label}");
 }
 fn save(h: &mut Harness) -> Value {
@@ -99,7 +99,7 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
             drive(&mut h, false, "warm", |h| {
                 h.runtime.core.lighting.settled() && h.runtime.core.world.light_dirty.is_empty()
             });
-            assert_eq!(h.runtime.core.elapsed, 0.);
+            assert_eq!(h.runtime.core.simulation.time().elapsed, 0.);
             let initial: Vec<_> = h
                 .runtime
                 .core
@@ -225,7 +225,7 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
                     vec!["random"]
                 );
             }
-            let elapsed = h.runtime.core.elapsed;
+            let elapsed = h.runtime.core.simulation.time().elapsed;
             let random: Vec<_> = h
                 .runtime
                 .core
@@ -244,7 +244,7 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
             for _ in 0..80 {
                 h.pump().unwrap();
             }
-            assert_eq!(h.runtime.core.elapsed, elapsed);
+            assert_eq!(h.runtime.core.simulation.time().elapsed, elapsed);
             let paused: Vec<_> = h
                 .runtime
                 .core

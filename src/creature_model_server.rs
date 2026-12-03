@@ -30,8 +30,8 @@ impl Core {
         };
         let frame = Frame {
             tick: self.tick,
-            age: self.elapsed,
-            game_time: self.calendar.game_time,
+            age: self.simulation.time().elapsed,
+            game_time: self.simulation.time().calendar.game_time,
             dt: self.sim_dt,
         };
         let single = match pass {
@@ -75,7 +75,7 @@ impl Core {
                 audio,
                 self.simulation.model_profiles(),
                 &footstep,
-                self.calendar.game_time,
+                self.simulation.time().calendar.game_time,
             );
             self.save_requested = true;
             for sound in sounds {

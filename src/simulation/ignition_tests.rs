@@ -507,7 +507,7 @@ fn native_ignition_preserves_offline_states_and_initializes_live_body_without_re
     assert!(core.simulation_error.is_none());
     let states = serde_json::to_value(&core.blast.on_fire).unwrap();
     core.players.get_mut(&1).unwrap().body = None;
-    core.elapsed = f64::NAN;
+    core.simulation.time_mut().elapsed = f64::NAN;
     assert!(core.update_on_fire().is_err());
     assert!(core.players[&1].body.is_none());
     assert_eq!(serde_json::to_value(&core.blast.on_fire).unwrap(), states);

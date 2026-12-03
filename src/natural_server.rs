@@ -9,14 +9,15 @@ impl Core {
         if let Some(error) = &self.simulation_error {
             return Err(error.clone());
         }
-        if !self.config.natural_spawning || (self.natural.is_none() && self.calendar.game_time < 1.)
+        if !self.config.natural_spawning
+            || (self.natural.is_none() && self.simulation.time().calendar.game_time < 1.)
         {
             return Ok(());
         }
         let frame = Frame {
             tick: self.tick,
-            age: self.elapsed,
-            game_time: self.calendar.game_time,
+            age: self.simulation.time().elapsed,
+            game_time: self.simulation.time().calendar.game_time,
             dt: self.sim_dt,
         };
         let rules = Rules {
@@ -25,7 +26,11 @@ impl Core {
             mode: self.mode() as u8,
             mechanics: self.mechanics(),
         };
-        let view = self.calendar.view(self.elapsed);
+        let view = self
+            .simulation
+            .time()
+            .calendar
+            .view(self.simulation.time().elapsed);
         let policy = population::Policy {
             enabled: self.config.natural_spawning,
             season: view.season,

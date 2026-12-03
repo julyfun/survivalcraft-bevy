@@ -355,14 +355,14 @@ fn lighting_core_paused_bounded_jobs_sky_epochs_climate_eviction_and_reload() {
         crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap(),
     )
     .unwrap();
-    c.calendar.mode = 1;
+    c.simulation.time_mut().calendar.mode = 1;
     for x in -1..=1 {
         for z in -1..=1 {
             c.world.ensure(IVec2::new(x, z));
         }
     }
     c.edit(IVec3::new(-1, 66, -1), 31);
-    let elapsed = c.elapsed;
+    let elapsed = c.simulation.time().elapsed;
     let physical = c.revision;
     for _ in 0..1000 {
         let work = c.lighting.work.clone();
@@ -376,7 +376,7 @@ fn lighting_core_paused_bounded_jobs_sky_epochs_climate_eviction_and_reload() {
         }
     }
     assert!(c.lighting.settled());
-    assert_eq!(c.elapsed, elapsed);
+    assert_eq!(c.simulation.time().elapsed, elapsed);
     assert_eq!(c.revision, physical);
     assert!(c.lighting_ready([0, 0]));
     assert_eq!(c.lighting.level([8, 80, 8]), 15);
@@ -386,7 +386,7 @@ fn lighting_core_paused_bounded_jobs_sky_epochs_climate_eviction_and_reload() {
         (u32::from(t) << 8) | (u32::from(h) << 12)
     );
     // Component-level sky epoch injection is separate from ordinary Runtime proofs.
-    c.calendar.mode = 2;
+    c.simulation.time_mut().calendar.mode = 2;
     assert!(!c.lighting_ready([0, 0]));
     for _ in 0..1000 {
         c.step();

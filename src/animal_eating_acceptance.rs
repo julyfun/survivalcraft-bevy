@@ -164,7 +164,7 @@ fn animal_eating_authority_real_drop_consume_two_replicas_actual_restart_modes_l
             let before = count(&h, who);
             let id = drop_one(&mut h, who);
             drive(&mut h, who, "approach and feed", eating);
-            let feeding = json!({"time":h.runtime.core.elapsed,"position":h.runtime.core.creatures[0].view.position,"eat_time":eater(&h).eat_time,"food":h.runtime.core.simulation.pickable_snapshot().items});
+            let feeding = json!({"time":h.runtime.core.simulation.time().elapsed,"position":h.runtime.core.creatures[0].view.position,"eat_time":eater(&h).eat_time,"food":h.runtime.core.simulation.pickable_snapshot().items});
             drive(&mut h, who, "consume", |h| {
                 gone(h, id) && eater(h).satiation > 0.
             });
@@ -228,9 +228,9 @@ fn animal_eating_authority_mid_meal_reload_and_static_diet_mismatch_and_horse_br
                     gone(h, id) && eater(h).satiation > 0.
                 });
             } else {
-                let time = h.runtime.core.elapsed;
+                let time = h.runtime.core.simulation.time().elapsed;
                 drive(&mut h, who, "wrong diet wait", |h| {
-                    h.runtime.core.elapsed > time + 8.
+                    h.runtime.core.simulation.time().elapsed > time + 8.
                 });
                 assert_eq!(eater(&h).importance, 0.);
                 assert_eq!(eater(&h).satiation, 0.);

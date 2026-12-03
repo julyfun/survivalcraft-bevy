@@ -10,8 +10,8 @@ use bevy::{
 };
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.creatures.clear();
-    core.weather.enabled = false;
-    core.calendar.mode = 1;
+    core.simulation.time_mut().weather.enabled = false;
+    core.simulation.time_mut().calendar.mode = 1;
     for x in -30..=32 {
         for z in -30..=32 {
             core.edit(IVec3::new(x, 64, z), 3);

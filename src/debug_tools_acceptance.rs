@@ -16,7 +16,7 @@ fn debug_operator_permissions_local_tcp_supply_loading_and_persistence() {
         };
         let mut core = Core::open(config.clone(), cat.clone()).unwrap();
         core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
-        core.weather.enabled = false;
+        core.simulation.time_mut().weather.enabled = false;
         let (owner, token) = core.join("Operator".into(), None).unwrap();
         let (guest, other_token) = core.join("Guest".into(), None).unwrap();
         core.disconnect(owner);

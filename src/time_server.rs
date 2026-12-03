@@ -28,24 +28,14 @@ impl Core {
             players,
             frame: Frame {
                 tick: self.tick,
-                age: self.elapsed,
-                game_time: self.calendar.game_time,
+                age: self.simulation.time().elapsed,
+                game_time: self.simulation.time().calendar.game_time,
                 dt: self.sim_dt,
-            },
-            state: timeflow::WorldTime {
-                elapsed: self.elapsed,
-                calendar: std::mem::take(&mut self.calendar),
-                weather: std::mem::replace(&mut self.weather, crate::weather::State::new(0)),
-                policy: std::mem::take(&mut self.clock),
             },
         })?;
         self.players.extend(output.players);
         self.tick = output.frame.tick;
-        self.elapsed = output.state.elapsed;
         self.sim_dt = output.frame.dt;
-        self.calendar = output.state.calendar;
-        self.weather = output.state.weather;
-        self.clock = output.state.policy;
         if let Some(error) = output.events.error {
             return Err(error);
         }

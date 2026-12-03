@@ -61,8 +61,8 @@ fn original_bucket_on_use_all_132_normal_creative_body_fluid_occlusion_and_full_
             row["creative"] != true,
         );
         c.creatures.clear();
-        c.elapsed = 100.;
-        c.calendar.game_time = 100.;
+        c.simulation.time_mut().elapsed = 100.;
+        c.simulation.time_mut().calendar.game_time = 100.;
         let (id, _) = c.join("Milker".into(), None).unwrap();
         let mut a = c.players.remove(&id).unwrap();
         a.view.position = serde_json::from_value(row["eye"].clone()).unwrap();

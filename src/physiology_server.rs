@@ -39,14 +39,18 @@ impl Core {
         };
         let frame = Frame {
             tick: self.tick,
-            age: self.elapsed,
-            game_time: self.calendar.game_time,
+            age: self.simulation.time().elapsed,
+            game_time: self.simulation.time().calendar.game_time,
             dt: self.sim_dt,
         };
         let sleep_clock = matches!(&pass, Pass::Conditions).then(|| {
-            let day = self.calendar.view(self.elapsed);
+            let day = self
+                .simulation
+                .time()
+                .calendar
+                .view(self.simulation.time().elapsed);
             crate::simulation::rest::Clock {
-                fade_dt: if self.clock.updates > 1 {
+                fade_dt: if self.simulation.time().policy.updates > 1 {
                     (1. / crate::simulation::rest::REFERENCE_HZ) as f32
                 } else {
                     crate::protocol::DT

@@ -338,7 +338,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
             }
         }
     }
-    core.elapsed = 0.;
+    core.simulation.time_mut().elapsed = 0.;
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
     for x in [0, 6] {
         for dx in -2i32..=2 {

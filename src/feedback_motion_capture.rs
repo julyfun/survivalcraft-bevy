@@ -11,10 +11,17 @@ use bevy::{
 
 pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
     core.config.natural_spawning = false;
-    core.weather.enabled = true;
-    core.weather.manual_precipitation_start(core.elapsed - 20.);
-    core.weather
-        .update(core.elapsed, 1., core.calendar.view(core.elapsed).season);
+    let elapsed = core.simulation.time().elapsed;
+    let season = core.simulation.time().calendar.view(elapsed).season;
+    core.simulation.time_mut().weather.enabled = true;
+    core.simulation
+        .time_mut()
+        .weather
+        .manual_precipitation_start(elapsed - 20.);
+    core.simulation
+        .time_mut()
+        .weather
+        .update(elapsed, 1., season);
     let cell = IVec3::new(2, 65, 2);
     core.edit(cell, 45);
     core.add_chest(cell)?.add(0, 9, 32);

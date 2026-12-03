@@ -33,7 +33,7 @@ impl Core {
             pitch,
             Vec3::from_array(position),
             minimum,
-            self.calendar.game_time,
+            self.simulation.time().calendar.game_time,
         ) {
             for &id in &self.connected {
                 if let Some(actor) = self.players.get(&id) {

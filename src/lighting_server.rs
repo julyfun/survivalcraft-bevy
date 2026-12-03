@@ -8,7 +8,11 @@ impl World for crate::terrain::Terrain {
 impl crate::authority::Core {
     /// Consumers may only use light from the current sky and terrain epoch.
     pub fn lighting_ready(&self, k: [i32; 2]) -> bool {
-        let view = self.calendar.view(self.elapsed);
+        let view = self
+            .simulation
+            .time()
+            .calendar
+            .view(self.simulation.time().elapsed);
         self.lighting.last_sky == Some(sky(view.sky, view.moon))
             && self.lighting.ready(k)
             && !self
@@ -20,7 +24,11 @@ impl crate::authority::Core {
     /// Like TerrainUpdater, derived chunk jobs continue while game time is paused.
     /// No RNG, game clock, terrain values or physical revisions are changed here.
     pub(crate) fn update_lighting(&mut self) {
-        let view = self.calendar.view(self.elapsed);
+        let view = self
+            .simulation
+            .time()
+            .calendar
+            .view(self.simulation.time().elapsed);
         let sky = sky(view.sky, view.moon);
         let state = &mut self.lighting;
         if state.last_sky == Some(sky)

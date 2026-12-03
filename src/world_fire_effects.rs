@@ -117,6 +117,6 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         .unwrap()
         .burn
         .push((wood.to_array(), 0.));
-    core.elapsed = 4.;
+    core.simulation.time_mut().elapsed = 4.;
     core.save()
 }

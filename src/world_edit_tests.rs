@@ -257,7 +257,7 @@ fn world_edit_adventure_baseline_survives_renaming_and_restarts_original_state()
         .view
         .inventory
         .remove_slot(10, 12);
-    core.elapsed += 100.;
+    core.simulation.time_mut().elapsed += 100.;
     core.restart_adventure().unwrap();
     assert_eq!(core.rules().name, "Baseline");
     assert!(core.rules().adventure_respawn);

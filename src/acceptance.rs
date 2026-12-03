@@ -150,7 +150,7 @@ fn core(dir: &std::path::Path, survival: bool) -> Result<Core, String> {
         catalog(),
     )?;
     c.spawn = [0.5, 65.0 + crate::locomotion::EYE, 0.5];
-    c.weather.enabled = false;
+    c.simulation.time_mut().weather.enabled = false;
     Ok(c)
 }
 struct Peer {
@@ -609,7 +609,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     .map_err(|e| {
         format!(
             "Pickup {e}: time {}, actors {:?}, items {:?}",
-            h.runtime.core.elapsed,
+            h.runtime.core.simulation.time().elapsed,
             h.runtime
                 .core
                 .players
@@ -1006,7 +1006,8 @@ fn deterministic() -> Result<serde_json::Value, String> {
         local.step();
         remote.step();
         require(
-            local.players[&1].view == remote.players[&1].view && local.elapsed == remote.elapsed,
+            local.players[&1].view == remote.players[&1].view
+                && local.simulation.time().elapsed == remote.simulation.time().elapsed,
             "Local/serialized command divergence",
         )?;
     }
@@ -1285,7 +1286,7 @@ pub fn spreading() -> Result<serde_json::Value, String> {
             h.runtime.core.world.friction[id as usize] = b.friction;
         }
         crate::movement_parity::prepare_course(&mut h.runtime.core);
-        h.runtime.core.elapsed = 0.;
+        h.runtime.core.simulation.time_mut().elapsed = 0.;
         for x in -10..=15 {
             for z in -12..=12 {
                 h.runtime.core.edit(IVec3::new(x, 64, z), 3);
@@ -1362,7 +1363,8 @@ pub fn spreading() -> Result<serde_json::Value, String> {
                 c.step();
             }
             require(
-                h.runtime.core.elapsed.to_bits() == restored.elapsed.to_bits(),
+                h.runtime.core.simulation.time().elapsed.to_bits()
+                    == restored.simulation.time().elapsed.to_bits(),
                 "Save changed exact propagation clock",
             )?;
             require(
@@ -1370,7 +1372,7 @@ pub fn spreading() -> Result<serde_json::Value, String> {
                     == serde_json::to_value(&restored.spread).unwrap(),
                 &format!(
                     "Save changed pending propagation order at time {}: original {} loaded {}",
-                    h.runtime.core.elapsed,
+                    h.runtime.core.simulation.time().elapsed,
                     serde_json::to_string(&h.runtime.core.spread).unwrap(),
                     serde_json::to_string(&restored.spread).unwrap()
                 ),
@@ -2330,7 +2332,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
         }
         crate::movement_parity::prepare_course(&mut h.runtime.core);
-        h.runtime.core.elapsed = 0.;
+        h.runtime.core.simulation.time_mut().elapsed = 0.;
         for x in -8..=12 {
             for z in -8..=8 {
                 h.runtime.core.edit(IVec3::new(x, 64, z), 3);
@@ -2428,7 +2430,8 @@ pub fn pickables() -> Result<serde_json::Value, String> {
                 core.step();
             }
             require(
-                h.runtime.core.elapsed.to_bits() == restored.elapsed.to_bits()
+                h.runtime.core.simulation.time().elapsed.to_bits()
+                    == restored.simulation.time().elapsed.to_bits()
                     && serde_json::to_value(h.runtime.core.simulation.pickable_snapshot()).unwrap()
                         == serde_json::to_value(restored.simulation.pickable_snapshot()).unwrap(),
                 "Pickable state/RNG diverged after reload",
@@ -2496,7 +2499,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             [pos[0], 65.75, pos[2]],
             Some([0.; 3]),
             None,
-            h.runtime.core.elapsed,
+            h.runtime.core.simulation.time().elapsed,
         );
         let initial = h.runtime.core.players[&id].view.level;
         for _ in 0..20 {
@@ -3624,7 +3627,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
         }
         crate::movement_parity::prepare_course(&mut h.runtime.core);
-        h.runtime.core.elapsed = 0.;
+        h.runtime.core.simulation.time_mut().elapsed = 0.;
         for x in -6..=12 {
             for z in -7..=7 {
                 h.runtime.core.edit(IVec3::new(x, 64, z), 1);
@@ -3903,7 +3906,7 @@ pub fn fires() -> Result<serde_json::Value, String> {
             h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
         }
         crate::movement_parity::prepare_course(&mut h.runtime.core);
-        h.runtime.core.elapsed = 0.;
+        h.runtime.core.simulation.time_mut().elapsed = 0.;
         for x in -6..=10 {
             for z in -6..=6 {
                 h.runtime.core.edit(IVec3::new(x, 64, z), 1);
@@ -4133,7 +4136,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
         }
         crate::movement_parity::prepare_course(&mut h.runtime.core);
-        h.runtime.core.elapsed = 0.;
+        h.runtime.core.simulation.time_mut().elapsed = 0.;
         for x in -8..=12 {
             for z in -8..=8 {
                 h.runtime.core.edit(IVec3::new(x, 64, z), 1);
@@ -4574,7 +4577,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
 
         // Pickables invoke the original callback in the collision phase, passing the whole stack.
         h.runtime.core.edit(p, 209 | (3 << 14));
-        let now = h.runtime.core.elapsed;
+        let now = h.runtime.core.simulation.time().elapsed;
         h.runtime.core.simulation.add_pickable(
             9,
             2,
@@ -4606,7 +4609,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
         )?;
 
         // Source periodic decay is global, not a fresh 30-second timer for each placement.
-        h.runtime.core.elapsed = 29.99;
+        h.runtime.core.simulation.time_mut().elapsed = 29.99;
         let keep = h.runtime.core.players.get_mut(&id).unwrap();
         keep.input = Input {
             active: true,
@@ -4641,7 +4644,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
                 value: 62,
                 position: [0.5, 66., 0.5],
                 velocity: [0., -5., 0.],
-                creation_time: h.runtime.core.elapsed,
+                creation_time: h.runtime.core.simulation.time().elapsed,
             }],
         );
         h.runtime
@@ -4737,7 +4740,7 @@ pub fn world_fire_effects() -> Result<serde_json::Value, String> {
         }
         h.runtime.core.blast.fire.as_mut().unwrap().burn =
             points.iter().map(|p| (p.to_array(), 0.)).collect();
-        h.runtime.core.elapsed = 4.99;
+        h.runtime.core.simulation.time_mut().elapsed = 4.99;
         {
             let tick = h.runtime.core.tick;
             let a = h.runtime.core.players.get_mut(&ids[0]).unwrap();
@@ -4844,7 +4847,7 @@ pub fn thermal() -> Result<serde_json::Value, String> {
         let cold = meters.reading(IVec3::new(-2, 65, 0));
         require(warm > cold, "Campfire did not warm the nearer gauge")?;
         let revision = h.runtime.core.revision;
-        h.runtime.core.elapsed += 4.;
+        h.runtime.core.simulation.time_mut().elapsed += 4.;
         h.runtime.core.update_meters();
         require(
             h.runtime.core.revision == revision,
@@ -4852,7 +4855,7 @@ pub fn thermal() -> Result<serde_json::Value, String> {
         )?;
         h.runtime.core.edit(IVec3::new(3, 65, 0), 209);
         for _ in 0..180 {
-            h.runtime.core.elapsed += f64::from(DT);
+            h.runtime.core.simulation.time_mut().elapsed += f64::from(DT);
             h.runtime.core.update_meters();
         }
         let cooled = h
@@ -4875,7 +4878,7 @@ pub fn thermal() -> Result<serde_json::Value, String> {
         )?;
         for _ in 0..180 {
             for c in [&mut h.runtime.core, &mut restored] {
-                c.elapsed += f64::from(DT);
+                c.simulation.time_mut().elapsed += f64::from(DT);
                 c.update_meters();
             }
             require(
@@ -5210,7 +5213,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
             wet.random.state() != dry.random.state(),
             "Wear scenario did not distinguish wet/dry intervals",
         )?;
-        c.elapsed = 750.;
+        c.simulation.time_mut().elapsed = 750.;
         c.update_clothing();
         require(
             serde_json::to_value(c.players[&id].clothing.as_ref().unwrap()).unwrap()
@@ -5222,7 +5225,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
         a.view.health = 1.;
         a.vitals.temperature = 2.;
         let armor_random = a.clothing.as_ref().unwrap().random.state();
-        c.elapsed = 10.;
+        c.simulation.time_mut().elapsed = 10.;
         c.update_vitals();
         require(
             c.players[&id].view.health == 0.95 && c.players[&id].vitals.ice > 0.,
@@ -5261,7 +5264,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
             temperature: 24.,
             ..Default::default()
         };
-        c.elapsed = 300.02;
+        c.simulation.time_mut().elapsed = 300.02;
         c.update_vitals();
         require(
             c.players[&id].view.health == 0.95 && c.players[&id].vitals.bar == 6,
@@ -5270,7 +5273,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
                 c.players[&id].view.vitals, c.players[&id].view.health
             ),
         )?;
-        c.elapsed = 304.02;
+        c.simulation.time_mut().elapsed = 304.02;
         c.update_vitals();
         require(
             c.players[&id].vitals.blackout > 0. && c.players[&id].vital_sounds.is_some(),
@@ -5301,8 +5304,8 @@ pub fn weather() -> Result<serde_json::Value, String> {
             .position = [7.5, 65. + crate::locomotion::EYE, 6.5];
         let ready = h.peers[observer].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[observer].accepted(ready) == Some(true))?;
-        let until = h.runtime.core.elapsed + 6.3;
-        while h.runtime.core.elapsed < until {
+        let until = h.runtime.core.simulation.time().elapsed + 6.3;
+        while h.runtime.core.simulation.time().elapsed < until {
             h.peers[owner].send(Intent::Input(Input {
                 active: true,
                 ..Default::default()
@@ -5319,15 +5322,15 @@ pub fn weather() -> Result<serde_json::Value, String> {
             "Rain exposure or roof shelter does not affect wetness",
         )?;
         require(
-            h.peers[owner].weather == Some(h.runtime.core.weather.view()),
+            h.peers[owner].weather == Some(h.runtime.core.simulation.time().weather.view()),
             "Weather snapshot differs from authority",
         )?;
-        let paused = serde_json::to_value(&h.runtime.core.weather).unwrap();
+        let paused = serde_json::to_value(&h.runtime.core.simulation.time().weather).unwrap();
         for _ in 0..20 {
             h.pump()?;
         }
         require(
-            serde_json::to_value(&h.runtime.core.weather).unwrap() == paused,
+            serde_json::to_value(&h.runtime.core.simulation.time().weather).unwrap() == paused,
             "Paused weather advanced",
         )?;
         let open = IVec3::new(-2, 65, 1);
@@ -5363,8 +5366,8 @@ pub fn weather() -> Result<serde_json::Value, String> {
             "Ordinary input could not enter shelter",
         )?;
         let roof_wet = h.runtime.core.players[&id].vitals.wetness;
-        let until = h.runtime.core.elapsed + 2.;
-        while h.runtime.core.elapsed < until {
+        let until = h.runtime.core.simulation.time().elapsed + 2.;
+        while h.runtime.core.simulation.time().elapsed < until {
             h.peers[owner].send(Intent::Input(Input {
                 active: true,
                 ..Default::default()
@@ -5375,8 +5378,8 @@ pub fn weather() -> Result<serde_json::Value, String> {
             h.runtime.core.players[&id].vitals.wetness < roof_wet,
             "Shelter did not stop wetting",
         )?;
-        h.runtime.core.calendar.year = 0.625;
-        h.runtime.core.calendar.reload();
+        h.runtime.core.simulation.time_mut().calendar.year = 0.625;
+        h.runtime.core.simulation.time_mut().calendar.reload();
         for _ in 0..180 {
             if h.runtime.core.players[&id].view.position[0] < 1. {
                 break;
@@ -5393,8 +5396,8 @@ pub fn weather() -> Result<serde_json::Value, String> {
             "Ordinary input could not leave shelter",
         )?;
         let before_snow = h.runtime.core.players[&id].vitals.wetness;
-        let until = h.runtime.core.elapsed + 2.;
-        while h.runtime.core.elapsed < until {
+        let until = h.runtime.core.simulation.time().elapsed + 2.;
+        while h.runtime.core.simulation.time().elapsed < until {
             h.peers[owner].send(Intent::Input(Input {
                 active: true,
                 ..Default::default()
@@ -5416,9 +5419,10 @@ pub fn weather() -> Result<serde_json::Value, String> {
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            a.weather.precipitation == 0.
-                && a.weather.precipitation_end.is_none()
-                && a.weather.random.state() == h.runtime.core.weather.random.state(),
+            a.simulation.time().weather.precipitation == 0.
+                && a.simulation.time().weather.precipitation_end.is_none()
+                && a.simulation.time().weather.random.state()
+                    == h.runtime.core.simulation.time().weather.random.state(),
             "Original load fade reset / manual infinity / server RNG save differ",
         )?;
         a.connected = h.runtime.core.connected.clone();
@@ -5437,7 +5441,7 @@ pub fn weather() -> Result<serde_json::Value, String> {
                 c.step();
             }
             require(
-                a.weather.view() == b.weather.view(),
+                a.simulation.time().weather.view() == b.simulation.time().weather.view(),
                 "Weather forks diverged after reload",
             )?;
         }
@@ -5462,8 +5466,8 @@ pub fn calendar() -> Result<serde_json::Value, String> {
         // handshake the runtime deliberately withholds snapshots and chunks.
         let observer_ready = h.peers[observer].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[observer].accepted(observer_ready) == Some(true))?;
-        let initial = h.runtime.core.calendar.year;
-        while h.runtime.core.calendar.game_time < 5.05 {
+        let initial = h.runtime.core.simulation.time().calendar.year;
+        while h.runtime.core.simulation.time().calendar.game_time < 5.05 {
             h.peers[owner].send(Intent::Input(Input {
                 active: true,
                 ..Default::default()
@@ -5473,7 +5477,7 @@ pub fn calendar() -> Result<serde_json::Value, String> {
         let seq = h.peers[owner].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
         require(
-            h.runtime.core.calendar.year == initial + 10. / (24. * 1200.),
+            h.runtime.core.simulation.time().calendar.year == initial + 10. / (24. * 1200.),
             "Year did not advance once at the original five-second phase",
         )?;
         h.wait(|h| h.peers[owner].environment == h.peers[observer].environment)
@@ -5492,13 +5496,20 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             })?;
         require(
             h.peers[owner].environment.as_ref()
-                == Some(&h.runtime.core.calendar.view(h.runtime.core.elapsed)),
+                == Some(
+                    &h.runtime
+                        .core
+                        .simulation
+                        .time()
+                        .calendar
+                        .view(h.runtime.core.simulation.time().elapsed),
+                ),
             "Calendar snapshot differs from authority",
         )?;
         let paused = (
-            h.runtime.core.elapsed,
-            h.runtime.core.calendar.game_time,
-            h.runtime.core.calendar.year,
+            h.runtime.core.simulation.time().elapsed,
+            h.runtime.core.simulation.time().calendar.game_time,
+            h.runtime.core.simulation.time().calendar.year,
         );
         for _ in 0..20 {
             h.pump()?;
@@ -5506,9 +5517,9 @@ pub fn calendar() -> Result<serde_json::Value, String> {
         require(
             paused
                 == (
-                    h.runtime.core.elapsed,
-                    h.runtime.core.calendar.game_time,
-                    h.runtime.core.calendar.year,
+                    h.runtime.core.simulation.time().elapsed,
+                    h.runtime.core.simulation.time().calendar.game_time,
+                    h.runtime.core.simulation.time().calendar.year,
                 ),
             "Paused simulation advances the calendar",
         )?;
@@ -5526,20 +5537,27 @@ pub fn calendar() -> Result<serde_json::Value, String> {
         replica.dirty.clear();
         let point = IVec3::new(0, 65, 0);
         let warm_tint = replica.tint_at(point, 8, true);
-        h.runtime.core.calendar = crate::calendar::State {
+        h.runtime.core.simulation.time_mut().calendar = crate::calendar::State {
             year: 0.625,
             changing: false,
             mode: 1,
             ..Default::default()
         };
-        h.runtime.core.calendar.reload();
-        let winter = h.runtime.core.calendar.view(h.runtime.core.elapsed);
+        h.runtime.core.simulation.time_mut().calendar.reload();
+        let winter = h
+            .runtime
+            .core
+            .simulation
+            .time()
+            .calendar
+            .view(h.runtime.core.simulation.time().elapsed);
         h.runtime.core.world.set_environment(winter.clone());
         h.wait(|h| h.peers[observer].environment.as_ref() == Some(&winter))
             .map_err(|e| {
                 format!(
                     "{e}: winter expected {winter:?}, received {:?}, clock {}",
-                    h.peers[observer].environment, h.runtime.core.elapsed
+                    h.peers[observer].environment,
+                    h.runtime.core.simulation.time().elapsed
                 )
             })?;
         replica.set_environment(winter.clone());
@@ -5552,7 +5570,7 @@ pub fn calendar() -> Result<serde_json::Value, String> {
         )?;
         let world = crate::meters_server::LiveWorld {
             world: &h.runtime.core.world,
-            time: h.runtime.core.elapsed,
+            time: h.runtime.core.simulation.time().elapsed,
         };
         require(
             crate::thermal::World::season(&world) == -24.
@@ -5578,21 +5596,31 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             "Season color changes mutate logical terrain",
         )?;
         // Original cached starts survive a live year change, then rebuild on Load.
-        h.runtime.core.calendar = crate::calendar::State {
+        h.runtime.core.simulation.time_mut().calendar = crate::calendar::State {
             changing: false,
             ..Default::default()
         };
-        h.runtime.core.calendar.year = 0.625;
-        h.runtime.core.elapsed = 479.9;
-        let cached = h.runtime.core.calendar.view(h.runtime.core.elapsed);
-        h.runtime.core.calendar.game_time = 23.;
+        h.runtime.core.simulation.time_mut().calendar.year = 0.625;
+        h.runtime.core.simulation.time_mut().elapsed = 479.9;
+        let cached = h
+            .runtime
+            .core
+            .simulation
+            .time()
+            .calendar
+            .view(h.runtime.core.simulation.time().elapsed);
+        h.runtime.core.simulation.time_mut().calendar.game_time = 23.;
         h.runtime.core.save()?;
         let mut a = Core::open(h.runtime.core.config.clone(), catalog())?;
         let mut b = Core::open(h.runtime.core.config.clone(), catalog())?;
-        let loaded = a.calendar.view(a.elapsed);
+        let loaded = a
+            .simulation
+            .time()
+            .calendar
+            .view(a.simulation.time().elapsed);
         require(
-            a.calendar.game_time == 0.
-                && a.calendar.year == 0.625
+            a.simulation.time().calendar.game_time == 0.
+                && a.simulation.time().calendar.year == 0.625
                 && loaded.starts != cached.starts
                 && cached.sky - loaded.sky > 0.5,
             "Original load-cached day boundaries or session clock reset differ",
@@ -5613,7 +5641,14 @@ pub fn calendar() -> Result<serde_json::Value, String> {
                 c.step();
             }
             require(
-                a.calendar.view(a.elapsed) == b.calendar.view(b.elapsed),
+                a.simulation
+                    .time()
+                    .calendar
+                    .view(a.simulation.time().elapsed)
+                    == b.simulation
+                        .time()
+                        .calendar
+                        .view(b.simulation.time().elapsed),
                 "Restored calendar forks diverge",
             )?;
         }
@@ -5640,7 +5675,7 @@ pub fn sky_clock() -> Result<serde_json::Value, String> {
     }
     let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
     h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
-    let clock = h.runtime.core.calendar.game_time;
+    let clock = h.runtime.core.simulation.time().calendar.game_time;
     require(clock > 0., "Session clock did not advance")?;
     let late = h.add(true, None)?;
     require(
@@ -5658,7 +5693,8 @@ pub fn sky_clock() -> Result<serde_json::Value, String> {
         h.pump()?;
     }
     require(
-        h.runtime.core.tick > before_tick && h.runtime.core.calendar.game_time == clock,
+        h.runtime.core.tick > before_tick
+            && h.runtime.core.simulation.time().calendar.game_time == clock,
         "Paused sky clock follows transport tick",
     )?;
     for _ in 0..35 {
@@ -5671,11 +5707,11 @@ pub fn sky_clock() -> Result<serde_json::Value, String> {
     let stop = h.peers[late].send(Intent::Input(Input::default()))?;
     h.wait(|h| h.peers[late].accepted(stop) == Some(true))?;
     h.wait(|h| {
-        h.peers[owner].game_time == h.runtime.core.calendar.game_time
-            && h.peers[late].game_time == h.runtime.core.calendar.game_time
+        h.peers[owner].game_time == h.runtime.core.simulation.time().calendar.game_time
+            && h.peers[late].game_time == h.runtime.core.simulation.time().calendar.game_time
     })?;
     require(
-        h.runtime.core.calendar.game_time > clock,
+        h.runtime.core.simulation.time().calendar.game_time > clock,
         "Active late peer does not advance shared sky clock",
     )?;
     let mut forged =
@@ -5690,10 +5726,11 @@ pub fn sky_clock() -> Result<serde_json::Value, String> {
         "Client can forge sky clock",
     )?;
     h.runtime.core.save()?;
-    let elapsed = h.runtime.core.elapsed;
+    let elapsed = h.runtime.core.simulation.time().elapsed;
     let loaded = Core::open(h.runtime.core.config.clone(), catalog())?;
     require(
-        loaded.elapsed == elapsed && loaded.calendar.game_time == 0.,
+        loaded.simulation.time().elapsed == elapsed
+            && loaded.simulation.time().calendar.game_time == 0.,
         "Load does not preserve age/reset session clock",
     )?;
     let id = h.peers[owner].id;
@@ -5803,8 +5840,8 @@ pub fn lightning() -> Result<serde_json::Value, String> {
             let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
             h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
             h.wait(|h| {
-                h.peers[owner].lightning == h.runtime.core.lightning.shown
-                    && h.peers[observer].lightning == h.runtime.core.lightning.shown
+                h.peers[owner].lightning == h.runtime.core.simulation.storm().shown
+                    && h.peers[observer].lightning == h.runtime.core.simulation.storm().shown
             })?;
             let id = h.peers[owner].id;
             let other = h.peers[observer].id;
@@ -5836,16 +5873,16 @@ pub fn lightning() -> Result<serde_json::Value, String> {
                 h.runtime.core.world.value(target) == if leaves { 15 } else { 0 },
                 "Natural leaves suppression/explosion not applied",
             )?;
-            let paused = serde_json::to_value(&h.runtime.core.lightning).unwrap();
-            let flash = h.runtime.core.lightning.shown.clone();
-            let clock = h.runtime.core.calendar.game_time;
+            let paused = serde_json::to_value(h.runtime.core.simulation.storm()).unwrap();
+            let flash = h.runtime.core.simulation.storm().shown.clone();
+            let clock = h.runtime.core.simulation.time().calendar.game_time;
             for _ in 0..40 {
                 h.pump()?;
             }
             require(
-                h.runtime.core.lightning.shown == flash
-                    && h.runtime.core.calendar.game_time == clock
-                    && serde_json::to_value(&h.runtime.core.lightning).unwrap() == paused,
+                h.runtime.core.simulation.storm().shown == flash
+                    && h.runtime.core.simulation.time().calendar.game_time == clock
+                    && serde_json::to_value(h.runtime.core.simulation.storm()).unwrap() == paused,
                 "Paused lightning advanced",
             )?;
             let late = h.add(true, None)?;
@@ -5861,11 +5898,12 @@ pub fn lightning() -> Result<serde_json::Value, String> {
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
             require(
-                loaded.lightning.random.state() == h.runtime.core.lightning.random.state()
-                    && loaded.lightning.next == h.runtime.core.lightning.next
-                    && loaded.lightning.active.is_none()
-                    && loaded.lightning.shown.is_none()
-                    && loaded.lightning.last == 0.,
+                loaded.simulation.storm().random.state()
+                    == h.runtime.core.simulation.storm().random.state()
+                    && loaded.simulation.storm().next == h.runtime.core.simulation.storm().next
+                    && loaded.simulation.storm().active.is_none()
+                    && loaded.simulation.storm().shown.is_none()
+                    && loaded.simulation.storm().last == 0.,
                 "Lightning save RNG/ID or transient reload mismatch",
             )?;
             require(
@@ -5883,12 +5921,12 @@ pub fn lightning() -> Result<serde_json::Value, String> {
             let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
             h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
             h.wait(|h| {
-                h.peers[owner].lightning == h.runtime.core.lightning.shown
-                    && h.peers[observer].lightning == h.runtime.core.lightning.shown
-                    && h.peers[late].lightning == h.runtime.core.lightning.shown
+                h.peers[owner].lightning == h.runtime.core.simulation.storm().shown
+                    && h.peers[observer].lightning == h.runtime.core.simulation.storm().shown
+                    && h.peers[late].lightning == h.runtime.core.simulation.storm().shown
             })?;
             require(
-                h.runtime.core.lightning.active.is_none(),
+                h.runtime.core.simulation.storm().active.is_none(),
                 "Server flash never decayed",
             )?;
             let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
@@ -6107,11 +6145,12 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
             h.pump()?;
             let core = &h.runtime.core;
             let view = &core.players[&h.peers[owner].id].view;
-            if core.calendar.game_time <= 0. {
+            if core.simulation.time().calendar.game_time <= 0. {
                 continue;
             }
-            let start = *first.get_or_insert(core.calendar.game_time);
-            let relative = ((core.calendar.game_time - start) / f64::from(DT)).round() as usize;
+            let start = *first.get_or_insert(core.simulation.time().calendar.game_time);
+            let relative = ((core.simulation.time().calendar.game_time - start) / f64::from(DT))
+                .round() as usize;
             let f = &frames[relative];
             let expected_phase = f["phase"].as_f64().unwrap() as f32;
             require(
@@ -6188,12 +6227,12 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
             "Source hit/break particle counts changed",
         )?;
         let flash = h.runtime.core.players[&h.peers[owner].id].view.poking;
-        let clock = h.runtime.core.calendar.game_time;
+        let clock = h.runtime.core.simulation.time().calendar.game_time;
         for _ in 0..30 {
             h.pump()?;
         }
         require(
-            h.runtime.core.calendar.game_time == clock
+            h.runtime.core.simulation.time().calendar.game_time == clock
                 && h.runtime.core.players[&h.peers[owner].id].view.poking == flash,
             "Paused mining phase advanced",
         )?;
@@ -6430,7 +6469,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
         let mut phase = crate::footsteps::Phase::default();
         let mut random = crate::material_audio::State::new(42 ^ 0x534d5049, 42 ^ 0x534d434c);
         let mut wanted = [Vec::new(), Vec::new()];
-        let mut clock = h.runtime.core.calendar.game_time;
+        let mut clock = h.runtime.core.simulation.time().calendar.game_time;
         let mut crossed = false;
         let mut coast = 0;
         let mut frames = 0;
@@ -6444,7 +6483,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
             }))?;
             h.pump()?;
             let a = &h.runtime.core.players[&id];
-            let now = h.runtime.core.calendar.game_time;
+            let now = h.runtime.core.simulation.time().calendar.game_time;
             if now > clock {
                 clock = now;
                 frames += 1;
@@ -6545,7 +6584,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
         require(
             frozen
                 == (
-                    h.runtime.core.calendar.game_time,
+                    h.runtime.core.simulation.time().calendar.game_time,
                     h.runtime.core.players[&id].footsteps.phase,
                     h.runtime.core.blast.material_audio.as_ref().unwrap().next,
                 ),
@@ -6682,7 +6721,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                     "Low-water fatigue did not drive server-only jump/density mechanics",
                 )?;
             } else if starving {
-                while h.runtime.core.calendar.game_time < 50.2 {
+                while h.runtime.core.simulation.time().calendar.game_time < 50.2 {
                     let seq = h.peers[owner].send(Intent::Input(Input {
                         active: true,
                         ..Default::default()
@@ -6693,7 +6732,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                             .as_ref()
                             .is_some_and(|v| v.acknowledged >= seq)
                     })?;
-                    if h.runtime.core.calendar.game_time < 49.9 {
+                    if h.runtime.core.simulation.time().calendar.game_time < 49.9 {
                         require(
                             h.peers[owner].you.as_ref().unwrap().health == 1.,
                             "Starvation injured before the source 50-second event",
@@ -7275,7 +7314,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
                     ..Default::default()
                 }))?;
                 h.pump()?;
-                let now = h.runtime.core.calendar.game_time;
+                let now = h.runtime.core.simulation.time().calendar.game_time;
                 if now == clock {
                     continue;
                 }
@@ -7942,7 +7981,7 @@ pub fn hotbars() -> Result<serde_json::Value, String> {
                 position: [0.5, 65., 0.5],
                 ..Default::default()
             });
-            c.elapsed = 123.5;
+            c.simulation.time_mut().elapsed = 123.5;
             c.disconnect(id);
             c.save()?;
             let c = Core::open(c.config.clone(), catalog())?;

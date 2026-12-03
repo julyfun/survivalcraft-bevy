@@ -108,7 +108,7 @@ impl Core {
                     report.position,
                     Some(velocity.to_array()),
                     None,
-                    self.elapsed,
+                    self.simulation.time().elapsed,
                 );
             }
         }

@@ -46,7 +46,7 @@ impl Core {
             .udder
             .clone()
             .unwrap_or(milking::State { last: udder.last });
-        let success = state.milk(udder, self.elapsed);
+        let success = state.milk(udder, self.simulation.time().elapsed);
         if success {
             a.udder = Some(state);
             self.save_requested = true;
@@ -85,7 +85,7 @@ impl Core {
                     0.,
                     position,
                     2.,
-                    self.calendar.game_time,
+                    self.simulation.time().calendar.game_time,
                 );
             for &id in &self.connected {
                 let at = self

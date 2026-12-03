@@ -176,25 +176,28 @@ fn process(
     }
 }
 pub struct Batch {
-    pub state: WorldTime,
     pub frame: Frame,
     pub operation: Operation,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
 }
 pub struct Output {
-    pub state: WorldTime,
     pub frame: Frame,
     pub events: Events,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
 }
 impl AuthorityWorld {
+    pub fn time(&self) -> &WorldTime {
+        self.world.resource::<WorldTime>()
+    }
+    pub fn time_mut(&mut self) -> bevy::ecs::change_detection::Mut<'_, WorldTime> {
+        self.world.resource_mut::<WorldTime>()
+    }
     pub fn timeflow(&mut self, batch: Batch) -> Result<Output, String> {
         let mut owners = Vec::with_capacity(batch.players.len());
         for actor in batch.players.into_values() {
             owners.push((actor.view.id, actor.body.is_none()));
             spawn_player(&mut self.world, actor, true)?;
         }
-        self.world.insert_resource(batch.state);
         self.world.insert_resource(batch.frame);
         self.world.resource_mut::<Requests>().0 = vec![batch.operation];
         self.world.run_schedule(TimeStep);
@@ -207,7 +210,6 @@ impl AuthorityWorld {
             players.insert(id, actor);
         }
         Ok(Output {
-            state: std::mem::take(&mut *self.world.resource_mut::<WorldTime>()),
             frame: std::mem::take(&mut *self.world.resource_mut::<Frame>()),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
             players,

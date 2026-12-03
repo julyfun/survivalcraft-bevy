@@ -30,7 +30,7 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
             [x, 40.1, z],
             Some([0.; 3]),
             None,
-            core.calendar.game_time,
+            core.simulation.time().calendar.game_time,
         );
     }
     core.save()

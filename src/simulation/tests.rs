@@ -812,7 +812,7 @@ fn ecs_authority_fault_stops_runtime_and_preserves_the_previous_save() {
     .unwrap();
     core.save().unwrap();
     let before = std::fs::read(&core.config.save).unwrap();
-    core.elapsed += 120.;
+    core.simulation.time_mut().elapsed += 120.;
     core.simulation_error = Some("Player components are incomplete".into());
     assert!(core.save().is_err());
     let stop = Arc::new(AtomicBool::new(false));

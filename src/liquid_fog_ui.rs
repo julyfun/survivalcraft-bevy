@@ -93,14 +93,19 @@ pub fn prepare_course(
     // Explicit course settings are established before the production server
     // takes ownership. The route itself still sends ordinary movement input.
     if let Some(year) = year {
-        core.calendar.year = year;
+        core.simulation.time_mut().calendar.year = year;
     }
     if let Some(mode) = mode {
-        core.calendar.mode = mode;
+        core.simulation.time_mut().calendar.mode = mode;
     }
     if year.is_some() || mode.is_some() {
-        core.calendar.reload();
-        core.world.set_environment(core.calendar.view(core.elapsed));
+        core.simulation.time_mut().calendar.reload();
+        core.world.set_environment(
+            core.simulation
+                .time()
+                .calendar
+                .view(core.simulation.time().elapsed),
+        );
     }
     core.save()
 }

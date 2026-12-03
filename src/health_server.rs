@@ -21,8 +21,8 @@ impl Core {
         };
         let frame = Frame {
             tick: self.tick,
-            age: self.elapsed,
-            game_time: self.calendar.game_time,
+            age: self.simulation.time().elapsed,
+            game_time: self.simulation.time().calendar.game_time,
             dt: self.sim_dt,
         };
         let output =
@@ -48,7 +48,7 @@ impl Core {
                         position,
                         Some(velocity),
                         None,
-                        self.elapsed,
+                        self.simulation.time().elapsed,
                     );
                 }
                 PlayerEffect::Death(id) => self.emit_death_particles(id),
@@ -70,8 +70,14 @@ impl Core {
             self.creature_pain(id);
         }
         for drop in events.loot {
-            self.simulation
-                .add_pickable(drop.value, 1, drop.position, None, None, self.elapsed);
+            self.simulation.add_pickable(
+                drop.value,
+                1,
+                drop.position,
+                None,
+                None,
+                self.simulation.time().elapsed,
+            );
         }
         for &id in &events.remove {
             self.remove_creature_attacker(BodyId::Creature(id));
@@ -127,7 +133,7 @@ impl Core {
                             position,
                             Some(velocity),
                             None,
-                            self.elapsed,
+                            self.simulation.time().elapsed,
                         );
                     }
                     PlayerEffect::Death(id) => self.emit_death_particles(id),

@@ -23,7 +23,7 @@ fn setup(survival: bool, tcp: bool) -> (Harness, usize, usize) {
         tokens.push(t);
     }
     crate::electric_course::prepare(&mut c).unwrap();
-    c.calendar.mode = 2;
+    c.simulation.time_mut().calendar.mode = 2;
     for a in c.players.values_mut() {
         assert!(a.view.inventory.add_slot(6, 31, 16));
     }
@@ -54,9 +54,27 @@ fn setup(survival: bool, tcp: bool) -> (Harness, usize, usize) {
                 && h.peers.iter().all(|p| p.lights.contains_key(&IVec2::ZERO))
         },
     );
-    assert_eq!(h.runtime.core.calendar.view(h.runtime.core.elapsed).moon, 4);
     assert_eq!(
-        crate::lighting::sky(h.runtime.core.calendar.view(h.runtime.core.elapsed).sky, 4),
+        h.runtime
+            .core
+            .simulation
+            .time()
+            .calendar
+            .view(h.runtime.core.simulation.time().elapsed)
+            .moon,
+        4
+    );
+    assert_eq!(
+        crate::lighting::sky(
+            h.runtime
+                .core
+                .simulation
+                .time()
+                .calendar
+                .view(h.runtime.core.simulation.time().elapsed)
+                .sky,
+            4
+        ),
         0
     );
     (h, who, other)
@@ -116,7 +134,7 @@ fn drive(
         request.pitch.sin(),
         -request.yaw.cos() * request.pitch.cos(),
     );
-    std::fs::write("target/lighting-runtime-debug.json",serde_json::to_vec_pretty(&json!({"input":request,"you":h.peers[p].you,"actor":h.runtime.core.players.get(&h.peers[p].id),"core_cell":h.runtime.core.world.value(IVec3::new(0,65,2)),"ray":crate::raycast::cast(&h.runtime.core.world,eye,dir,crate::raycast::Mode::Digging,5.).map(|r|(r.cell.to_array(),r.face,r.distance)),"game_time":h.runtime.core.calendar.game_time,"physical_revision":h.runtime.core.revision,"lamp":h.runtime.core.world.value(IVec3::new(3,65,0)),"light_levels":h.peers.iter().map(|p|p.lights.get(&IVec2::ZERO).map(|l|l.revision)).collect::<Vec<_>>()})).unwrap()).unwrap();
+    std::fs::write("target/lighting-runtime-debug.json",serde_json::to_vec_pretty(&json!({"input":request,"you":h.peers[p].you,"actor":h.runtime.core.players.get(&h.peers[p].id),"core_cell":h.runtime.core.world.value(IVec3::new(0,65,2)),"ray":crate::raycast::cast(&h.runtime.core.world,eye,dir,crate::raycast::Mode::Digging,5.).map(|r|(r.cell.to_array(),r.face,r.distance)),"game_time":h.runtime.core.simulation.time().calendar.game_time,"physical_revision":h.runtime.core.revision,"lamp":h.runtime.core.world.value(IVec3::new(3,65,0)),"light_levels":h.peers.iter().map(|p|p.lights.get(&IVec2::ZERO).map(|l|l.revision)).collect::<Vec<_>>()})).unwrap()).unwrap();
     panic!(
         "Lighting runtime timeout tick={} work={:?} ready={} peer_lights={:?}",
         h.runtime.core.tick,
@@ -219,13 +237,13 @@ fn lighting_authority_ordinary_torch_place_remove_and_actual_restart_local_tcp_m
                 inventory_command(&mut h, p, Intent::Input(Input::default()), true).unwrap();
             }
             drive(&mut h, who, |_| Input::default(), settled);
-            let time = h.runtime.core.elapsed;
+            let time = h.runtime.core.simulation.time().elapsed;
             let work = h.runtime.core.lighting.work.clone();
             let serial = h.runtime.core.lighting.serial;
             for _ in 0..120 {
                 h.pump().unwrap();
             }
-            assert_eq!(h.runtime.core.elapsed, time);
+            assert_eq!(h.runtime.core.simulation.time().elapsed, time);
             assert_eq!(h.runtime.core.lighting.work, work);
             assert_eq!(h.runtime.core.lighting.serial, serial);
             assert_eq!(h.runtime.core.chunk_revisions[&IVec2::ZERO], after);

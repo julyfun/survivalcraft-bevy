@@ -60,7 +60,7 @@ fn drive(
     for i in 0..1600 {
         inventory_command(h, who, Intent::Input(request.clone()), true).unwrap();
         if i < 12 || i % 50 == 0 {
-            trace.push(json!({"tick":h.runtime.core.tick,"dt":h.runtime.core.sim_dt,"elapsed":h.runtime.core.elapsed,"creatures":h.runtime.core.creatures,"inventory":h.peers[who].you.as_ref().map(|p|&p.inventory),"projectiles":h.runtime.core.simulation.projectiles().collect::<Vec<_>>(),"transient":h.runtime.core.creatures.iter().map(|c|c.navigation.as_ref().map(|n|format!("lay={:?} behavior={:?} random_feed={:?}",n.laying,n.behavior,n.random_feed))).collect::<Vec<_>>()}));
+            trace.push(json!({"tick":h.runtime.core.tick,"dt":h.runtime.core.sim_dt,"elapsed":h.runtime.core.simulation.time().elapsed,"creatures":h.runtime.core.creatures,"inventory":h.peers[who].you.as_ref().map(|p|&p.inventory),"projectiles":h.runtime.core.simulation.projectiles().collect::<Vec<_>>(),"transient":h.runtime.core.creatures.iter().map(|c|c.navigation.as_ref().map(|n|format!("lay={:?} behavior={:?} random_feed={:?}",n.laying,n.behavior,n.random_feed))).collect::<Vec<_>>()}));
         }
         if done(h) {
             return;
@@ -494,7 +494,7 @@ fn eggs_runtime_bomb_throw_registration_original_creation_time_reload_and_real_e
             assert!(!p.incendiary);
             let until = p.creation_time + 2.;
             drive(&mut h, who, input(slot, false), "bomb before save", |h| {
-                h.runtime.core.elapsed >= until
+                h.runtime.core.simulation.time().elapsed >= until
             });
             assert!(
                 h.runtime
@@ -522,7 +522,7 @@ fn eggs_runtime_bomb_throw_registration_original_creation_time_reload_and_real_e
                 who,
                 input(slot, false),
                 "bomb strict preexpiry",
-                |h| h.runtime.core.elapsed >= until,
+                |h| h.runtime.core.simulation.time().elapsed >= until,
             );
             assert!(
                 h.runtime
@@ -544,8 +544,8 @@ fn eggs_runtime_bomb_throw_registration_original_creation_time_reload_and_real_e
                         .any(|e| matches!(e, crate::blast::Effect::Explosion { .. }))
                 })
             });
-            assert!(h.runtime.core.elapsed - p.creation_time > 5.);
-            assert!(h.runtime.core.elapsed - p.creation_time < 5.25);
+            assert!(h.runtime.core.simulation.time().elapsed - p.creation_time > 5.);
+            assert!(h.runtime.core.simulation.time().elapsed - p.creation_time < 5.25);
             assert!(
                 h.runtime
                     .core

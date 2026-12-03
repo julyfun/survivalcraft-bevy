@@ -11,8 +11,8 @@ use bevy::{
 };
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.creatures.clear();
-    core.weather.enabled = false;
-    core.calendar.mode = 1;
+    core.simulation.time_mut().weather.enabled = false;
+    core.simulation.time_mut().calendar.mode = 1;
     for x in -1..=1 {
         for z in -1..=1 {
             core.world.ensure(IVec2::new(x, z));

@@ -54,7 +54,7 @@ impl Core {
             Op::Lightning => self.update_lightning()?,
             Op::FinishEnvironment { season } => self.finish_environment(season)?,
             Op::PublishEnvironment(environment) => {
-                self.world.weather = self.weather.view();
+                self.world.weather = self.simulation.time().weather.view();
                 self.world.set_environment(environment);
                 for &id in &self.connected {
                     let center = key(Vec3::from_array(self.players[&id].view.position)
@@ -77,8 +77,8 @@ impl Core {
             Op::Fluids => self.simulation.spread(
                 crate::simulation::Frame {
                     tick: self.tick,
-                    age: self.elapsed,
-                    game_time: self.calendar.game_time,
+                    age: self.simulation.time().elapsed,
+                    game_time: self.simulation.time().calendar.game_time,
                     dt: self.sim_dt,
                 },
                 &mut self.world,

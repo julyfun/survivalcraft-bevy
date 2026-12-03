@@ -29,8 +29,8 @@ fn time_controls_authority_permissions_replication_and_persistence() {
         for who in [local, tcp] {
             inventory_command(&mut h, who, Intent::Input(Input::default()), true).unwrap();
         }
-        let before = h.runtime.core.calendar.offset;
-        let elapsed = h.runtime.core.elapsed;
+        let before = h.runtime.core.simulation.time().calendar.offset;
+        let elapsed = h.runtime.core.simulation.time().elapsed;
         for who in [local, tcp] {
             let sequence = h.peers[who].send(Intent::CycleTime).unwrap();
             h.wait(|h| h.peers[who].accepted(sequence).is_some())
@@ -43,11 +43,12 @@ fn time_controls_authority_permissions_replication_and_persistence() {
             );
         }
         assert_eq!(
-            h.runtime.core.elapsed, elapsed,
+            h.runtime.core.simulation.time().elapsed,
+            elapsed,
             "changing time must not fast-forward simulation"
         );
         if mode == Mode::Creative {
-            let paused_offset = h.runtime.core.calendar.offset;
+            let paused_offset = h.runtime.core.simulation.time().calendar.offset;
             assert!(paused_offset > before);
             inventory_command(
                 &mut h,
@@ -60,13 +61,13 @@ fn time_controls_authority_permissions_replication_and_persistence() {
             )
             .unwrap();
             inventory_command(&mut h, tcp, Intent::CycleTime, true).unwrap();
-            let offset = h.runtime.core.calendar.offset;
+            let offset = h.runtime.core.simulation.time().calendar.offset;
             assert!(
                 offset > paused_offset,
                 "an active clock passes the previous midpoint"
             );
             assert!(
-                h.runtime.core.elapsed - elapsed < 1.,
+                h.runtime.core.simulation.time().elapsed - elapsed < 1.,
                 "simulation advances normally instead of skipping to dusk"
             );
             h.wait(|h| {
@@ -93,14 +94,14 @@ fn time_controls_authority_permissions_replication_and_persistence() {
             })
             .unwrap();
             let restored = core(h._dir.path(), false).unwrap();
-            assert_eq!(restored.calendar.offset, offset);
+            assert_eq!(restored.simulation.time().calendar.offset, offset);
             assert!(
                 restored.players[&h.peers[tcp].id].view.acknowledged >= sequence,
                 "the acknowledged save must contain this command, not a prior autosave"
             );
             assert_eq!(restored.mode(), Mode::Creative);
         } else {
-            assert_eq!(h.runtime.core.calendar.offset, before);
+            assert_eq!(h.runtime.core.simulation.time().calendar.offset, before);
         }
     }
 }

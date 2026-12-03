@@ -35,7 +35,7 @@ impl Core {
             position,
             velocity,
             text,
-            self.calendar.game_time,
+            self.simulation.time().calendar.game_time,
             &mut state.particles,
         );
         for &id in &self.connected {
@@ -49,9 +49,14 @@ impl Core {
         let audio = self.blast.material_audio.get_or_insert_with(|| {
             material_audio::State::new(seed ^ 0x534d5049, seed ^ 0x534d434c)
         });
-        if let Some(sound) =
-            audio.select_paths(paths, 1., pitch, position, 4., self.calendar.game_time)
-        {
+        if let Some(sound) = audio.select_paths(
+            paths,
+            1.,
+            pitch,
+            position,
+            4.,
+            self.simulation.time().calendar.game_time,
+        ) {
             self.combat_sound(sound, detached);
         }
     }
@@ -77,8 +82,8 @@ impl Core {
         };
         let frame = Frame {
             tick: self.tick,
-            age: self.elapsed,
-            game_time: self.calendar.game_time,
+            age: self.simulation.time().elapsed,
+            game_time: self.simulation.time().calendar.game_time,
             dt: self.sim_dt,
         };
         let mut players = BTreeMap::from([(id, actor)]);
@@ -165,7 +170,7 @@ impl Core {
                 pitch,
                 attempt.target_position,
                 3.,
-                self.calendar.game_time,
+                self.simulation.time().calendar.game_time,
             );
             self.combat_sound(sound, Some(&actor));
         }
@@ -222,7 +227,7 @@ impl Core {
                         attempt.target_position.to_array(),
                         Some(velocity.to_array()),
                         None,
-                        self.elapsed,
+                        self.simulation.time().elapsed,
                     );
                 }
             }

@@ -49,8 +49,8 @@ impl Core {
                 enabled,
                 frame: crate::simulation::Frame {
                     tick: self.tick,
-                    age: self.elapsed,
-                    game_time: self.calendar.game_time,
+                    age: self.simulation.time().elapsed,
+                    game_time: self.simulation.time().calendar.game_time,
                     dt: self.sim_dt,
                 },
             },

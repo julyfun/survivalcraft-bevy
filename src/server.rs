@@ -107,10 +107,14 @@ impl Peer {
         self.io.send(&ServerMessage::Welcome {
             stats: core.stats_view(id),
             rules: core.rules(),
-            lightning: core.lightning.shown.clone(),
-            game_time: core.calendar.game_time,
-            weather: core.weather.view(),
-            environment: core.calendar.view(core.elapsed),
+            lightning: core.simulation.storm().shown.clone(),
+            game_time: core.simulation.time().calendar.game_time,
+            weather: core.simulation.time().weather.view(),
+            environment: core
+                .simulation
+                .time()
+                .calendar
+                .view(core.simulation.time().elapsed),
             version: VERSION,
             player: id,
             token,
@@ -118,7 +122,7 @@ impl Peer {
             flat: core.config.flat,
             survival: core.config.survival,
             tick: core.tick,
-            elapsed: core.elapsed,
+            elapsed: core.simulation.time().elapsed,
             you: core.players[&id].network_view(core.tick),
         })
     }

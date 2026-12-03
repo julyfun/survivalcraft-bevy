@@ -46,9 +46,9 @@ impl Core {
                 spread: &mut self.spread,
                 frame: Frame {
                     tick: self.tick,
-                    age: self.elapsed,
+                    age: self.simulation.time().elapsed,
                     dt: self.sim_dt,
-                    game_time: self.calendar.game_time,
+                    game_time: self.simulation.time().calendar.game_time,
                 },
                 rules,
             },

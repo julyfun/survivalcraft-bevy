@@ -39,7 +39,7 @@ impl Core {
             yaw,
             duration,
             seed: self.config.seed,
-            age: self.elapsed,
+            age: self.simulation.time().elapsed,
             profile,
         })
         .into_legacy()?;

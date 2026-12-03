@@ -9,10 +9,10 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
     let (id, _) = core.join("Owner".into(), None)?;
     core.disconnect(id);
     core.local_owner = Some(id);
-    core.elapsed = 100.;
+    core.simulation.time_mut().elapsed = 100.;
     core.creatures.clear();
     core.body_space = Default::default();
-    core.weather.enabled = false;
+    core.simulation.time_mut().weather.enabled = false;
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
     for x in -5..=5 {
         for z in -5..=5 {

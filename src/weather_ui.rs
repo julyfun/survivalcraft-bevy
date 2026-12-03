@@ -38,11 +38,18 @@ pub fn prepare_course(
         a.view.pitch = -0.12;
         a.body = None;
     }
-    core.weather = crate::weather::State::new(core.config.seed);
-    core.weather.manual_precipitation_start(core.elapsed - 1.);
-    core.weather
-        .update(core.elapsed, 1., core.calendar.view(core.elapsed).season);
-    core.world.weather = core.weather.view();
+    let elapsed = core.simulation.time().elapsed;
+    let season = core.simulation.time().calendar.view(elapsed).season;
+    core.simulation.time_mut().weather = crate::weather::State::new(core.config.seed);
+    core.simulation
+        .time_mut()
+        .weather
+        .manual_precipitation_start(elapsed - 1.);
+    core.simulation
+        .time_mut()
+        .weather
+        .update(elapsed, 1., season);
+    core.world.weather = core.simulation.time().weather.view();
     core.save()
 }
 #[derive(Resource, Default)]

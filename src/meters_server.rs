@@ -58,7 +58,7 @@ impl World for Environment<'_> {
     fn column(&self, x: i32, z: i32) -> Option<Column> {
         LiveWorld {
             world: &self.core.world,
-            time: self.core.elapsed,
+            time: self.core.simulation.time().elapsed,
         }
         .column(x, z)
     }
@@ -66,7 +66,10 @@ impl World for Environment<'_> {
         self.core.world.environment.season_temperature as f32
     }
     fn sky(&self) -> f32 {
-        self.core.world.environment.sky_at(self.core.elapsed)
+        self.core
+            .world
+            .environment
+            .sky_at(self.core.simulation.time().elapsed)
     }
     fn rain(&self) -> f32 {
         self.core.world.weather.precipitation
@@ -74,7 +77,7 @@ impl World for Environment<'_> {
     fn ray_blocked(&self, a: Vec3, b: Vec3) -> bool {
         LiveWorld {
             world: &self.core.world,
-            time: self.core.elapsed,
+            time: self.core.simulation.time().elapsed,
         }
         .ray_blocked(a, b)
     }
@@ -142,7 +145,7 @@ impl Core {
             }
         }
         self.meter_chunks = loaded;
-        let time = self.elapsed;
+        let time = self.simulation.time().elapsed;
         state.update(&mut Environment { core: self }, time, dt);
         state.process_modified(&mut Environment { core: self });
         self.meters = Some(state);

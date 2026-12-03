@@ -155,11 +155,11 @@ fn vital_stats_sleep_locks_and_inspection_does_not_pause_world() {
     let (mut h, owner, _) = scene(crate::world_rules::Mode::Survival, true);
     active(&mut h, owner);
     inventory_command(&mut h, owner, Intent::InspectStats, true).unwrap();
-    let before = h.runtime.core.elapsed;
+    let before = h.runtime.core.simulation.time().elapsed;
     for _ in 0..5 {
         active(&mut h, owner);
     }
-    assert!(h.runtime.core.elapsed > before);
+    assert!(h.runtime.core.simulation.time().elapsed > before);
     inventory_command(&mut h, owner, Intent::Sleep, true).unwrap();
     inventory_command(&mut h, owner, Intent::Choke, false).unwrap();
     inventory_command(&mut h, owner, Intent::InspectStats, false).unwrap();

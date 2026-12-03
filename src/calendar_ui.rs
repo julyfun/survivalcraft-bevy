@@ -53,13 +53,18 @@ pub fn prepare_course(core: &mut Core, year: f32, mode: u8) -> Result<(), String
         actor.view.inventory.add_slot(0, 9, 8);
         actor.view.selected = 0;
     }
-    core.calendar = calendar::State {
+    core.simulation.time_mut().calendar = calendar::State {
         year,
         mode,
         ..Default::default()
     };
-    core.calendar.reload();
-    core.world.set_environment(core.calendar.view(core.elapsed));
+    core.simulation.time_mut().calendar.reload();
+    core.world.set_environment(
+        core.simulation
+            .time()
+            .calendar
+            .view(core.simulation.time().elapsed),
+    );
     core.update_meters();
     core.save()
 }

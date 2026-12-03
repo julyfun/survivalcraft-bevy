@@ -11,8 +11,8 @@ use bevy::{
 use std::collections::BTreeSet;
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.creatures.clear();
-    core.weather.enabled = false;
-    core.calendar.mode = 1;
+    core.simulation.time_mut().weather.enabled = false;
+    core.simulation.time_mut().calendar.mode = 1;
     for x in -8..=14 {
         for z in -10..=8 {
             core.edit(IVec3::new(x, 64, z), 3);

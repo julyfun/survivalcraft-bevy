@@ -51,12 +51,12 @@ fn bird_model_authority_real_flight_wings_two_replicas_pause_and_actual_restart_
             let before = course::save(&mut h);
             h.wait(replicated).unwrap();
             let frozen = pose(&h).clone();
-            let elapsed = h.runtime.core.elapsed;
+            let elapsed = h.runtime.core.simulation.time().elapsed;
             for _ in 0..40 {
                 h.pump().unwrap();
             }
             assert_eq!(pose(&h), &frozen);
-            assert_eq!(h.runtime.core.elapsed, elapsed);
+            assert_eq!(h.runtime.core.simulation.time().elapsed, elapsed);
             let index = before["creatures"]
                 .as_array()
                 .unwrap()

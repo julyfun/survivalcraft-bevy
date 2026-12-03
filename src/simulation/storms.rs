@@ -225,25 +225,30 @@ pub struct Context<'a> {
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
     pub spatial: &'a mut crate::body_space::BodySpace,
-    pub weather: &'a mut crate::weather::State,
     pub rules: Rules,
     pub frame: Frame,
 }
 pub struct Batch {
     pub operation: Operation,
-    pub storm: lightning::State,
     pub saved: ignition::Saved,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub creatures: Vec<crate::authority::Creature>,
 }
 pub struct Output {
-    pub storm: lightning::State,
     pub saved: ignition::Saved,
     pub events: Events,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub creatures: Vec<crate::authority::Creature>,
 }
 impl AuthorityWorld {
+    pub fn storm(&self) -> &lightning::State {
+        &self.world.resource::<Storm>().0
+    }
+    pub fn storm_mut(&mut self) -> bevy::ecs::change_detection::Mut<'_, lightning::State> {
+        self.world
+            .resource_mut::<Storm>()
+            .map_unchanged(|storm| &mut storm.0)
+    }
     pub fn storms(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
         let mut players = Vec::new();
         let mut creatures = Vec::new();
@@ -259,7 +264,6 @@ impl AuthorityWorld {
                 .insert(CreatureOrder(order as u64));
         }
         self.world.insert_resource(batch.operation);
-        self.world.insert_resource(Storm(batch.storm));
         self.world.insert_resource(batch.saved);
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
@@ -269,20 +273,12 @@ impl AuthorityWorld {
             context.spatial,
             &mut self.world.resource_mut::<SpatialIndex>().0,
         );
-        std::mem::swap(
-            context.weather,
-            &mut self.world.resource_mut::<timeflow::WorldTime>().weather,
-        );
         self.world.run_schedule(StormStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
         std::mem::swap(
             context.spatial,
             &mut self.world.resource_mut::<SpatialIndex>().0,
-        );
-        std::mem::swap(
-            context.weather,
-            &mut self.world.resource_mut::<timeflow::WorldTime>().weather,
         );
         let initialized = self.world.resource::<Events>().prepared;
         let mut output_players = BTreeMap::new();
@@ -306,10 +302,6 @@ impl AuthorityWorld {
             output_creatures.push(creature);
         }
         Ok(Output {
-            storm: std::mem::replace(
-                &mut self.world.resource_mut::<Storm>().0,
-                lightning::State::new(0),
-            ),
             saved: std::mem::take(&mut *self.world.resource_mut::<ignition::Saved>()),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
             players: output_players,
