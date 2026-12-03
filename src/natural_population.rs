@@ -379,6 +379,10 @@ pub fn decode(data: &str) -> Result<Vec<Descriptor>, String> {
         .collect()
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip_serializing_if requires a reference to the field"
+)]
 pub fn is_false(value: &bool) -> bool {
     !*value
 }

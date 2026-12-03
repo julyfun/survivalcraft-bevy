@@ -124,7 +124,7 @@ pub fn navigation(
         && game.playing
         && game.health > 0.
         && game.intro.is_none()
-        && !game.sleep.as_ref().is_some_and(|s| s.blocked())
+        && !game.sleep.as_ref().is_some_and(super::sleep::View::blocked)
     {
         game.playing = false;
         game.page = Page::Debug;

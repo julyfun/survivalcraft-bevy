@@ -239,7 +239,7 @@ pub fn navigation(
         || game.health <= 0.
         || !(game.playing || matches!(game.page, crate::Page::Craft | crate::Page::Stats))
         || game.intro.is_some()
-        || game.sleep.as_ref().is_some_and(|s| s.blocked())
+        || game.sleep.as_ref().is_some_and(super::sleep::View::blocked)
     {
         if state.open() {
             state.close();

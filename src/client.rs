@@ -790,7 +790,7 @@ pub fn receive(
                 game.metabolism = you.metabolism;
                 game.sickness = you.sickness;
                 game.sleep = you.sleep;
-                if game.sleep.as_ref().is_some_and(|s| s.blocked()) {
+                if game.sleep.as_ref().is_some_and(super::sleep::View::blocked) {
                     camera.1.yaw = you.yaw;
                     camera.1.pitch = you.pitch;
                     camera.0.rotation = Quat::from_euler(EulerRot::YXZ, you.yaw, you.pitch, 0.);
@@ -1025,7 +1025,7 @@ pub fn send_input(
         let enabled = game.playing
             && game.health > 0.
             && game.intro.is_none()
-            && !game.sleep.as_ref().is_some_and(|s| s.blocked());
+            && !game.sleep.as_ref().is_some_and(super::sleep::View::blocked);
         let input = client.input.clone();
         if let Some(position) =
             client

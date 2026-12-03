@@ -134,7 +134,7 @@ pub fn observe(
     });
     let mut args = fluent_bundle::FluentArgs::new();
     args.set("cause", game.life.as_ref().unwrap().cause.as_str());
-    args.set("action", action.clone());
+    args.set("action", action);
     assert_eq!(message.0.0, locale.format("ui-death-message", Some(&args)));
     assert_eq!(cursor.grab_mode, CursorGrabMode::None);
     let unicode = crate::i18n::needs_unicode(&message.0.0);

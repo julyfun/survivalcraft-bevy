@@ -61,7 +61,7 @@ fn activate(
     if buttons.contains(event.entity)
         && game.page == Page::Craft
         && game.clothing_open
-        && !game.sleep.as_ref().is_some_and(|s| s.blocked())
+        && !game.sleep.as_ref().is_some_and(super::sleep::View::blocked)
     {
         client.queue(crate::protocol::Intent::Sleep);
     }
@@ -103,7 +103,7 @@ pub fn close_panels(
     mut gesture: ResMut<crate::inventory_ui::Gesture>,
     mut dialog: ResMut<crate::creative_ui::CategoryDialog>,
 ) {
-    if game.sleep.as_ref().is_some_and(|s| s.blocked()) {
+    if game.sleep.as_ref().is_some_and(super::sleep::View::blocked) {
         if matches!(game.page, Page::Craft | Page::Stats) {
             game.resume();
         }

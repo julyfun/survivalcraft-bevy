@@ -2416,7 +2416,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let save_path = save_directory
         .as_deref()
         .unwrap_or_else(|| dirs.data_local_dir())
-        .join(format!("{}-{save_name}.json", save_prefix));
+        .join(format!("{save_prefix}-{save_name}.json"));
     if [
         server_address.is_some(),
         host_address.is_some(),
@@ -2760,7 +2760,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let service = server_setup::Service::open(
                 save,
                 address,
-                catalog.clone(),
+                catalog,
                 debug,
                 !disable_natural_spawning,
                 std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -2825,9 +2825,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         game.clothing_open = true;
     }
     let mut browser = world_menu::Browser::new(
-        save_directory
-            .clone()
-            .unwrap_or_else(|| dirs.data_local_dir().to_path_buf()),
+        save_directory.unwrap_or_else(|| dirs.data_local_dir().to_path_buf()),
         host_address,
     );
     browser.configure_server(connect_address, &player_name);
@@ -3958,7 +3956,7 @@ fn input(
     }
     if game.playing
         && game.health > 0.
-        && !game.sleep.as_ref().is_some_and(|s| s.blocked())
+        && !game.sleep.as_ref().is_some_and(sleep::View::blocked)
         && game.intro.is_none()
         && keys.just_pressed(KeyCode::KeyE)
     {
@@ -3968,7 +3966,7 @@ fn input(
     }
     if game.playing
         && game.health > 0.
-        && !game.sleep.as_ref().is_some_and(|s| s.blocked())
+        && !game.sleep.as_ref().is_some_and(sleep::View::blocked)
         && game.intro.is_none()
         && keys.just_pressed(KeyCode::KeyC)
     {

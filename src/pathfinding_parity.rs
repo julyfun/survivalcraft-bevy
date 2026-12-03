@@ -25,7 +25,7 @@ struct Case {
     search: Search,
 }
 fn result(r: &pathfinding::Result) -> Value {
-    json!({"completed":r.completed,"progress":r.progress,"cost":r.cost,"checked":r.checked,"path":r.path.iter().map(|v|v.to_array()).collect::<Vec<_>>()})
+    json!({"completed":r.completed,"progress":r.progress,"cost":r.cost,"checked":r.checked,"path":r.path.iter().map(bevy::math::Vec3::to_array).collect::<Vec<_>>()})
 }
 pub(crate) fn world() -> crate::terrain::Terrain {
     let mut world = crate::navigation_parity::world();

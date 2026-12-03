@@ -553,7 +553,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
         ..Default::default()
     };
     let a = h.peers[0].send(Intent::Input(request.clone()))?;
-    let b = h.peers[1].send(Intent::Input(request.clone()))?;
+    let b = h.peers[1].send(Intent::Input(request))?;
     h.wait(|h| h.peers[0].accepted(a).is_some() && h.peers[1].accepted(b).is_some())?;
     // Even this deliberately soft fixture completes only on a source poke hit.
     h.wait(|h| h.runtime.core.world.get(target) == 0)?;
@@ -2092,7 +2092,7 @@ fn legacy_migration() -> Result<serde_json::Value, String> {
         "Old v2 feet moved during eye-height upgrade",
     )?;
     upgraded.save()?;
-    let twice = Core::open(upgraded.config.clone(), catalog())?;
+    let twice = Core::open(upgraded.config, catalog())?;
     require(
         twice.players[&1].view.position == eye,
         "Eye-height upgrade was applied twice",
@@ -2109,7 +2109,7 @@ fn legacy_migration() -> Result<serde_json::Value, String> {
         serde_json::json!({"position":[1.5,65.01,2.5],"velocity":[0.,0.,0.],"standing":3});
     std::fs::write(&twice.config.save, serde_json::to_vec(&old).unwrap())
         .map_err(|e| e.to_string())?;
-    let restored = Core::open(twice.config.clone(), catalog())?;
+    let restored = Core::open(twice.config, catalog())?;
     let body = restored.players[&1].body.as_ref().unwrap();
     require(
         body.position == [1.5, 65.01, 2.5]
@@ -6116,9 +6116,9 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
             "Source hit events differ across local/TCP",
         )?;
         let taps: Vec<_> = events.iter().filter(|e| e.spec.strength == 0.35).collect();
-        let finish: Vec<_> = events.iter().filter(|e| e.spec.strength == 1.).collect();
+        let finish = events.iter().filter(|e| e.spec.strength == 1.).count();
         require(
-            taps.len() == 12 && finish.len() == 1,
+            taps.len() == 12 && finish == 1,
             "Original 12 partial hits plus final break missing",
         )?;
         let expected_times: Vec<_> = frames

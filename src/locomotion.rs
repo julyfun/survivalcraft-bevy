@@ -54,6 +54,10 @@ pub struct Body {
     #[serde(default)]
     pub immersion_fluid: Option<u16>,
 }
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip_serializing_if requires a reference to the field"
+)]
 fn ice_counter_zero(value: &i32) -> bool {
     *value == 0
 }

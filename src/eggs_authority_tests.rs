@@ -130,7 +130,7 @@ fn eggs_authoritative_retired_projectile_receipts_reject_missing_and_duplicate_i
 fn natural_legacy_population_reserves_identity_before_any_successful_spawn_or_removal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("legacy-residents.json");
-    let mut c = open(path.clone());
+    let mut c = open(path);
     c.spawn_creature("Cow_Brown", Vec3::new(0.5, 65., 0.5), 0., 2.)
         .unwrap();
     // Declared legacy input, before any Runtime: old resident formats had no allocator.

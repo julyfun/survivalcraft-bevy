@@ -595,7 +595,7 @@ pub fn navigation(
         dialog.close();
         return;
     }
-    if game.health <= 0. || game.sleep.as_ref().is_some_and(|s| s.blocked()) {
+    if game.health <= 0. || game.sleep.as_ref().is_some_and(super::sleep::View::blocked) {
         dialog.close();
         game.resume();
         client.queue(Intent::CloseCrafting);

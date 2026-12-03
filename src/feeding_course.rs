@@ -97,6 +97,6 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
     } else {
         None
     };
-    a.view.sickness = a.sickness.as_ref().map(|s| s.view());
+    a.view.sickness = a.sickness.as_ref().map(super::sickness::State::view);
     core.save()
 }

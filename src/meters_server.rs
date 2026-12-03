@@ -115,7 +115,12 @@ impl Core {
     }
     pub(crate) fn update_meters(&mut self) {
         let dt = self.sim_dt;
-        let loaded: BTreeSet<_> = self.world.chunks.keys().map(|k| k.to_array()).collect();
+        let loaded: BTreeSet<_> = self
+            .world
+            .chunks
+            .keys()
+            .map(bevy::math::IVec2::to_array)
+            .collect();
         let mut state = self.take_meters();
         let stale: BTreeSet<_> = state
             .cells()
@@ -151,7 +156,7 @@ impl Core {
         self.meters
             .as_ref()
             .into_iter()
-            .flat_map(|s| s.cells())
+            .flat_map(super::meters::State::cells)
             .filter(|m| {
                 IVec3::from_array(m.point)
                     .as_vec3()

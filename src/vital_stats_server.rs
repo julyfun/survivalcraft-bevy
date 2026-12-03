@@ -13,8 +13,14 @@ impl Core {
         let input = crate::level::Inputs {
             level: a.view.level,
             stamina: a.metabolism.as_ref().map_or(1., |s| s.stamina),
-            clothing: a.clothing.as_ref().map_or(1., |s| s.movement_factor()),
-            sick: a.sickness.as_ref().is_some_and(|s| s.sick()),
+            clothing: a
+                .clothing
+                .as_ref()
+                .map_or(1., super::clothing::State::movement_factor),
+            sick: a
+                .sickness
+                .as_ref()
+                .is_some_and(super::sickness::State::sick),
             puking: a.sickness.as_ref().is_some_and(|s| s.puke.is_some()),
             mode: self.mode() as u8,
             ..Default::default()

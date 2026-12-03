@@ -256,7 +256,7 @@ impl State {
             || !self.projectiles.items.is_empty()
             || !self.fuses.is_empty()
             || !self.fires.is_empty()
-            || self.fire.as_ref().is_some_and(|f| f.has_work())
+            || self.fire.as_ref().is_some_and(super::fire::State::has_work)
     }
 }
 struct Health {
@@ -580,7 +580,12 @@ impl Core {
         }
     }
     pub(crate) fn sync_fire_chunks(&mut self) {
-        let loaded: BTreeSet<_> = self.world.chunks.keys().map(|k| k.to_array()).collect();
+        let loaded: BTreeSet<_> = self
+            .world
+            .chunks
+            .keys()
+            .map(bevy::math::IVec2::to_array)
+            .collect();
         let mut fire = self.take_fire();
         for k in self.blast.fire_chunks.difference(&loaded) {
             fire.discard(*k);
@@ -637,7 +642,12 @@ impl Core {
     }
     pub(crate) fn update_campfires(&mut self) {
         let dt = self.sim_dt;
-        let loaded: BTreeSet<_> = self.world.chunks.keys().map(|k| k.to_array()).collect();
+        let loaded: BTreeSet<_> = self
+            .world
+            .chunks
+            .keys()
+            .map(bevy::math::IVec2::to_array)
+            .collect();
         let mut state = self.take_campfire();
         for k in loaded.difference(&self.blast.campfire_chunks) {
             let origin = IVec3::new(16 * k[0], 0, 16 * k[1]);

@@ -186,7 +186,7 @@ pub fn import_world(path: &std::path::Path) -> Result<Vec<([i32; 3], Chest)>, St
             .children()
             .find(|n| n.attribute("Name") == Some("Slots"))
         {
-            for slot in slots.children().filter(|n| n.is_element()) {
+            for slot in slots.children().filter(roxmltree::Node::is_element) {
                 let index = slot
                     .attribute("Name")
                     .and_then(|n| n.strip_prefix("Slot"))

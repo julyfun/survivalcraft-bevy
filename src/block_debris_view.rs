@@ -291,7 +291,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         }
         for (a, b) in v.iter().zip(&expected.vertices) {
             if a.p != b.p || a.uv != b.uv || a.color != b.color {
-                differences.push(format!("draw {i}: {:?} versus {:?}", a, b));
+                differences.push(format!("draw {i}: {a:?} versus {b:?}"));
                 break;
             }
         }

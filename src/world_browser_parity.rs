@@ -116,7 +116,7 @@ fn original_world_forms_options_and_live_save_contract() {
     assert_eq!(browser::NEW_MODES.as_slice(), source.new_modes);
     assert_eq!(browser::EDIT_MODES.as_slice(), source.edit_modes);
     assert_eq!(
-        crate::world_rules::Mode::ALL.map(|mode| mode.name()),
+        crate::world_rules::Mode::ALL.map(super::world_rules::Mode::name),
         source.mode_names.as_slice()
     );
     assert_eq!(["Easy", "Medium", "Hard"], source.starting_modes.as_slice());

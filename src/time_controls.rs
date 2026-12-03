@@ -15,7 +15,7 @@ pub fn visible(game: &Session) -> bool {
         && game.health > 0.
         && game.intro.is_none()
         && !game.just_entered
-        && !game.sleep.as_ref().is_some_and(|s| s.blocked())
+        && !game.sleep.as_ref().is_some_and(super::sleep::View::blocked)
         && (game.playing || matches!(game.page, Page::Craft | Page::Stats))
 }
 pub fn pointer_requested(game: &Session, keys: &ButtonInput<KeyCode>) -> bool {
@@ -103,8 +103,8 @@ fn blocked(
     stats: Option<&crate::vital_stats_ui::DialogState>,
     category: Option<&crate::creative_ui::CategoryDialog>,
 ) -> bool {
-    voltage.is_some_and(|v| v.blocks())
-        || stats.is_some_and(|s| s.open())
+    voltage.is_some_and(super::voltage_ui::State::blocks)
+        || stats.is_some_and(super::vital_stats_ui::DialogState::open)
         || category.is_some_and(|d| d.open)
 }
 pub(crate) fn activate(

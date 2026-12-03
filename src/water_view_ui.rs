@@ -118,7 +118,7 @@ pub fn update(
         camera.up().to_array(),
     );
     let injected = if audit.render {
-        audit.case().and_then(|c| c.frame())
+        audit.case().and_then(Case::frame)
     } else {
         None
     };

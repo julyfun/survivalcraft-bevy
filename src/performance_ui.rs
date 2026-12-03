@@ -119,7 +119,7 @@ pub fn update(
         timing.next = time.elapsed_secs_f64() + 0.25;
         let fps = diagnostics
             .get(&FrameTimeDiagnosticsPlugin::FPS)
-            .and_then(|d| d.smoothed());
+            .and_then(bevy::diagnostic::Diagnostic::smoothed);
         let gpu = gpu_time(&diagnostics);
         let number = |n: Option<f64>, digits: usize| {
             n.map_or_else(|| "-".to_owned(), |v| format!("{v:.digits$}"))

@@ -33,7 +33,7 @@ pub fn apply(
     if !client.connected
         || game.health <= 0.
         || game.intro.is_some()
-        || game.sleep.as_ref().is_some_and(|s| s.blocked())
+        || game.sleep.as_ref().is_some_and(super::sleep::View::blocked)
     {
         camera.1.bob = State::default();
         return;

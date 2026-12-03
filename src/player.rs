@@ -28,7 +28,7 @@ pub fn smooth_camera(
 ) {
     if client.prediction.ready()
         && game.playing
-        && !game.sleep.as_ref().is_some_and(|s| s.blocked())
+        && !game.sleep.as_ref().is_some_and(super::sleep::View::blocked)
     {
         return;
     }
@@ -66,7 +66,7 @@ pub fn move_player(
         .min(game.inventory.visible.saturating_sub(1) as usize);
     let stats_modal = stats_dialog.as_ref().is_some_and(|d| d.open())
         || voltage.as_ref().is_some_and(|v| v.blocks());
-    let sleep_blocked = game.sleep.as_ref().is_some_and(|s| s.blocked());
+    let sleep_blocked = game.sleep.as_ref().is_some_and(super::sleep::View::blocked);
     let wake_input =
         keys.get_just_pressed().next().is_some() || mouse.get_just_pressed().next().is_some();
     if game.playing

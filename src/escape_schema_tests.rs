@@ -74,7 +74,7 @@ fn escape_save13_legacy12_random_counter_template_and_world_headers() {
     let state = n.remove("fly_escape").unwrap();
     n.insert("swim_escape".into(), state);
     bad.push(b);
-    let mut b = saved.clone();
+    let mut b = saved;
     for n in b["creatures"].as_array_mut().unwrap() {
         let n = n["navigation"].as_object_mut().unwrap();
         n.remove("fly_escape");

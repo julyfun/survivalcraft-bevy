@@ -188,7 +188,7 @@ pub fn navigation(
         && (!client.connected
             || game.page != Page::Craft
             || game.health <= 0.
-            || game.sleep.as_ref().is_some_and(|s| s.blocked())
+            || game.sleep.as_ref().is_some_and(super::sleep::View::blocked)
             || game.weapon_edit.is_some_and(|b| {
                 let s = game.inventory.slot(b.slot);
                 s.count == 0 || s.value & 1023 != b.contents
@@ -211,7 +211,7 @@ pub fn navigation(
         || !game.started
         || game.health <= 0.
         || game.intro.is_some()
-        || game.sleep.as_ref().is_some_and(|s| s.blocked())
+        || game.sleep.as_ref().is_some_and(super::sleep::View::blocked)
     {
         return;
     }

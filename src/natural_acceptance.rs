@@ -68,7 +68,7 @@ fn drive(h: &mut Harness, request: Input, done: impl Fn(&Harness) -> bool) {
             return;
         }
     }
-    std::fs::write("target/natural-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"time":h.runtime.core.calendar.game_time,"creatures":h.runtime.core.creatures,"players":h.peers.iter().map(|p|&p.you).collect::<Vec<_>>(),"chunks":h.runtime.core.natural.as_ref().map(|s|s.save())})).unwrap()).unwrap();
+    std::fs::write("target/natural-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"time":h.runtime.core.calendar.game_time,"creatures":h.runtime.core.creatures,"players":h.peers.iter().map(|p|&p.you).collect::<Vec<_>>(),"chunks":h.runtime.core.natural.as_ref().map(super::super::natural_population::State::save)})).unwrap()).unwrap();
     panic!(
         "Natural runtime timeout at time {}",
         h.runtime.core.calendar.game_time

@@ -74,7 +74,7 @@ impl SourceWorld {
             })
             .transpose()?;
         let original_age = setting("TotalElapsedGameTime")
-            .map(|s| s.parse::<f64>())
+            .map(str::parse::<f64>)
             .transpose()?
             .unwrap_or(0.);
         let spawn_chunks = crate::natural_import::chunks(&doc, original_age)?;

@@ -245,7 +245,7 @@ pub fn drive(
             let (text, node) = display.single().unwrap();
             let fps = diagnostics
                 .get(&FrameTimeDiagnosticsPlugin::FPS)
-                .and_then(|d| d.smoothed());
+                .and_then(bevy::diagnostic::Diagnostic::smoothed);
             let gpu = crate::performance_ui::gpu_time(&diagnostics);
             if options.performance
                 && (!text.value.starts_with("FPS ") || fps.is_none() || timing.cpu_ms.is_none())

@@ -41,7 +41,7 @@ fn uv(u: f32, v: f32) -> [f32; 2] {
 }
 fn jitter(position: Vec3, normal: Vec3) -> Vec3 {
     // Engine.Vector3.GetHashCode sums Single hashes of rounded coordinates.
-    let p = (position * 2.).to_array().map(|v| v.round_ties_even());
+    let p = (position * 2.).to_array().map(f32::round_ties_even);
     let hash = p.into_iter().fold(0u32, |h, v| {
         h.wrapping_add(if v == 0. { 0 } else { v.to_bits() })
     });
