@@ -85,7 +85,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     for x in -1..=1 {
         core.edit(IVec3::new(x, 65, 1), 0);
     }
-    core.tables.clear();
+    core.simulation.clear_tables();
     core.spawn = [-0.5, 65. + crate::locomotion::EYE, 4.5];
     for a in core.players.values_mut() {
         a.view.position = core.spawn;
@@ -97,9 +97,13 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         let p = IVec3::new(x, 65, 0);
         core.edit(p, 64 | (rotation << 14));
         if hot {
-            let f = core.furnaces.get_mut(&p.to_array()).unwrap();
+            let mut f = core
+                .simulation
+                .furnace_mut(&p.to_array())
+                .ok_or("Fire course furnace is missing")?;
             assert!(f.add(0, 249, 16));
-            assert!(f.add(f.fuel_index(), 22, 3));
+            let fuel = f.fuel_index();
+            assert!(f.add(fuel, 22, 3));
         }
     }
     let wood = IVec3::new(-1, 65, 2);

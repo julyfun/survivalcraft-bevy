@@ -281,9 +281,6 @@ pub struct Core {
     pub body_contacts: Vec<(BodyId, BodyId)>,
     pub fluids: Fluids,
     pub spread: Spread,
-    pub tables: BTreeMap<[i32; 3], crate::crafting_table::Table>,
-    pub chests: BTreeMap<[i32; 3], crate::chest::Chest>,
-    pub furnaces: BTreeMap<[i32; 3], crate::furnace::Furnace>,
     pub pending_explosions: Vec<crate::furnace::ExplosionRequest>,
     pub(crate) furnace_chunks: BTreeSet<[i32; 2]>,
     pub meters: Option<crate::meters::State>,
@@ -368,9 +365,6 @@ impl Core {
             body_contacts: Vec::new(),
             fluids: Fluids::default(),
             spread: Spread::default(),
-            tables: BTreeMap::new(),
-            furnaces: BTreeMap::new(),
-            chests: BTreeMap::new(),
             pending_explosions: Vec::new(),
             furnace_chunks: BTreeSet::new(),
             meters: Some(crate::meters::State::default()),
@@ -756,7 +750,7 @@ impl Core {
                 if !table.valid()
                     || table.size != 3
                     || !(1..255).contains(&position[1])
-                    || core.tables.contains_key(&position)
+                    || core.simulation.table(&position).is_some()
                 {
                     return Err("Invalid saved workbench".into());
                 }
@@ -765,7 +759,7 @@ impl Core {
                     return Err("Workbench block missing".into());
                 }
                 table.refresh(&core.catalog, table.level);
-                core.tables.insert(position, table);
+                core.simulation.set_table(position, table)?;
             }
             for (position, chest) in saved.chests {
                 let p = IVec3::from_array(position);
@@ -773,7 +767,7 @@ impl Core {
                     || !(0..256).contains(&p.y)
                     || p.x.unsigned_abs() > 1_000_000
                     || p.z.unsigned_abs() > 1_000_000
-                    || core.chests.contains_key(&position)
+                    || core.simulation.chest(&position).is_some()
                 {
                     return Err("Invalid saved chest".into());
                 }
@@ -781,7 +775,7 @@ impl Core {
                 if core.world.get(p) != 45 {
                     return Err("Chest block missing".into());
                 }
-                core.chests.insert(position, chest);
+                core.simulation.set_chest(position, chest)?;
             }
             for (position, saved_furnace) in saved.furnaces {
                 let furnace = crate::furnace::Furnace::load(saved_furnace);
@@ -790,7 +784,7 @@ impl Core {
                     || !(0..256).contains(&position[1])
                     || position[0].unsigned_abs() > 1_000_000
                     || position[2].unsigned_abs() > 1_000_000
-                    || core.furnaces.contains_key(&position)
+                    || core.simulation.furnace(&position).is_some()
                 {
                     return Err("Invalid saved furnace".into());
                 }
@@ -798,7 +792,7 @@ impl Core {
                 if !matches!(core.world.get(IVec3::from_array(position)), 64 | 65) {
                     return Err("Furnace block missing".into());
                 }
-                core.furnaces.insert(position, furnace);
+                core.simulation.set_furnace(position, furnace)?;
             }
             for request in saved.pending_explosions {
                 if !(0..256).contains(&request.cell[1])
@@ -849,7 +843,7 @@ impl Core {
                     if core.world.get(p) != 45 {
                         return Err("Original chest block missing".into());
                     }
-                    core.chests.insert(cell, chest);
+                    core.simulation.set_chest(cell, chest)?;
                 }
             }
         }
@@ -1261,18 +1255,18 @@ impl Core {
             || Vec3::from_array(actor.view.position).distance(p.as_vec3() + Vec3::splat(0.5)) > 6.
             || !(self.world.get(p) == 27
                 && self
-                    .tables
-                    .get(&bench.cell)
+                    .simulation
+                    .table(&bench.cell)
                     .is_some_and(|t| t.identity == bench.identity)
                 || matches!(self.world.get(p), 64 | 65)
                     && self
-                        .furnaces
-                        .get(&bench.cell)
+                        .simulation
+                        .furnace(&bench.cell)
                         .is_some_and(|t| t.identity == bench.identity)
                 || self.world.get(p) == 45
                     && self
-                        .chests
-                        .get(&bench.cell)
+                        .simulation
+                        .chest(&bench.cell)
                         .is_some_and(|c| c.identity == bench.identity))
         {
             return Err("Container closed, removed or out of reach".into());
@@ -1298,22 +1292,37 @@ impl Core {
             })
             .map_or(1., |a| a.view.level)
     }
-    pub(crate) fn add_chest(&mut self, p: IVec3) -> &mut crate::chest::Chest {
-        self.chests.entry(p.to_array()).or_insert_with(|| {
-            crate::chest::Chest::new(
-                self.revision,
-                self.config.seed ^ (p.x as u32).wrapping_mul(397) ^ p.z as u32,
-            )
-        })
+    pub(crate) fn add_chest(
+        &mut self,
+        p: IVec3,
+    ) -> Result<bevy::prelude::Mut<'_, crate::chest::Chest>, String> {
+        let cell = p.to_array();
+        if self.simulation.chest(&cell).is_none() {
+            self.simulation.set_chest(
+                cell,
+                crate::chest::Chest::new(
+                    self.revision,
+                    self.config.seed ^ (p.x as u32).wrapping_mul(397) ^ p.z as u32,
+                ),
+            )?;
+        }
+        self.simulation
+            .chest_mut(&cell)
+            .ok_or_else(|| "Chest component is missing".into())
     }
     fn add_furnace(&mut self, p: IVec3) {
-        self.furnaces.entry(p.to_array()).or_insert_with(|| {
-            crate::furnace::Furnace::new(
-                2,
-                self.revision,
-                self.config.seed ^ (p.x as u32).wrapping_mul(397) ^ p.z as u32,
+        if self.simulation.furnace(&p.to_array()).is_none()
+            && let Err(error) = self.simulation.set_furnace(
+                p.to_array(),
+                crate::furnace::Furnace::new(
+                    2,
+                    self.revision,
+                    self.config.seed ^ (p.x as u32).wrapping_mul(397) ^ p.z as u32,
+                ),
             )
-        });
+        {
+            self.simulation_error = Some(error);
+        }
     }
     fn discard_distant_chunks(&mut self) {
         // Keep only terrain near connected players; immutable generation can be rerun.
@@ -1376,7 +1385,6 @@ impl Core {
                 catalog: &mut self.catalog,
                 fluids: &mut self.fluids,
                 spread: &mut self.spread,
-                chests: &mut self.chests,
                 campfire: &mut self.blast.campfire,
                 rules,
                 frame,
@@ -1385,7 +1393,11 @@ impl Core {
             players,
         )?;
         self.players.extend(output.players);
-        Ok(output.events)
+        let mut events = output.events;
+        if let Some(error) = events.error.take() {
+            return Err(error);
+        }
+        Ok(events)
     }
     fn held(&self, a: &Actor) -> Option<u32> {
         a.view.inventory.item(a.view.selected as usize)
@@ -1638,7 +1650,10 @@ impl Core {
                 return true;
             }
             if id == 45 {
-                self.add_chest(block);
+                if let Err(error) = self.add_chest(block) {
+                    self.simulation_error = Some(error);
+                    return false;
+                }
                 a.open_bench = Some(block.to_array());
                 self.events
                     .push((a.view.id, ServerMessage::OpenChest(block.to_array())));
@@ -1653,13 +1668,19 @@ impl Core {
             }
             if id == 27 {
                 let cell = block.to_array();
-                self.tables.entry(cell).or_insert_with(|| {
-                    crate::crafting_table::Table::new(
-                        3,
-                        self.revision,
-                        self.config.seed ^ (block.x as u32).wrapping_mul(397) ^ block.z as u32,
+                if self.simulation.table(&cell).is_none()
+                    && let Err(error) = self.simulation.set_table(
+                        cell,
+                        crate::crafting_table::Table::new(
+                            3,
+                            self.revision,
+                            self.config.seed ^ (block.x as u32).wrapping_mul(397) ^ block.z as u32,
+                        ),
                     )
-                });
+                {
+                    self.simulation_error = Some(error);
+                    return false;
+                }
                 a.open_bench = Some(cell);
                 self.events
                     .push((a.view.id, ServerMessage::OpenBench(block.to_array())));
@@ -1993,7 +2014,7 @@ impl Core {
                 })
                 .collect(),
             workbench: self.players[&id].open_bench.and_then(|cell| {
-                self.tables.get(&cell).map(|table| BenchView {
+                self.simulation.table(&cell).map(|table| BenchView {
                     target: BenchTarget {
                         cell,
                         identity: table.identity,
@@ -2002,7 +2023,7 @@ impl Core {
                 })
             }),
             furnace: self.players[&id].open_bench.and_then(|cell| {
-                self.furnaces.get(&cell).map(|furnace| FurnaceView {
+                self.simulation.furnace(&cell).map(|furnace| FurnaceView {
                     target: BenchTarget {
                         cell,
                         identity: furnace.identity,
@@ -2011,7 +2032,7 @@ impl Core {
                 })
             }),
             chest: self.players[&id].open_bench.and_then(|cell| {
-                self.chests.get(&cell).map(|chest| ChestView {
+                self.simulation.chest(&cell).map(|chest| ChestView {
                     target: BenchTarget {
                         cell,
                         identity: chest.identity,
@@ -2111,7 +2132,7 @@ impl Core {
                 5
             } else if self.world_rules.is_some() || self.config.source.is_some() {
                 4
-            } else if self.chests.is_empty() {
+            } else if self.simulation.chests().next().is_none() {
                 2
             } else {
                 3
@@ -2173,9 +2194,21 @@ impl Core {
             pickables: Some(self.simulation.pickable_snapshot()),
             blast: Some(self.saved_blast()),
             meters: self.meters.clone(),
-            chests: self.chests.iter().map(|(&p, c)| (p, c.saved())).collect(),
-            tables: self.tables.iter().map(|(&p, t)| (p, t.clone())).collect(),
-            furnaces: self.furnaces.iter().map(|(&p, f)| (p, f.save())).collect(),
+            chests: self
+                .simulation
+                .chests()
+                .map(|(&p, c)| (p, c.saved()))
+                .collect(),
+            tables: self
+                .simulation
+                .tables()
+                .map(|(&p, t)| (p, t.clone()))
+                .collect(),
+            furnaces: self
+                .simulation
+                .furnaces()
+                .map(|(&p, f)| (p, f.save()))
+                .collect(),
             pending_explosions: self.pending_explosions.clone(),
             loaded_chunks: Some({
                 let mut chunks: Vec<_> = self.world.chunks.keys().map(IVec2::to_array).collect();
@@ -2259,15 +2292,7 @@ impl Core {
         for id in connected {
             fresh.adopt_hotbar(id)?;
         }
-        for table in fresh.tables.values_mut() {
-            table.identity = fresh.revision;
-        }
-        for furnace in fresh.furnaces.values_mut() {
-            furnace.identity = fresh.revision;
-        }
-        for chest in fresh.chests.values_mut() {
-            chest.identity = fresh.revision;
-        }
+        fresh.simulation.reidentify_stores(fresh.revision);
         fresh.chunk_revisions = fresh
             .world
             .chunks

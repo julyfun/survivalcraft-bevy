@@ -373,9 +373,17 @@ fn eggs_runtime_natural_laying_pickup_furnace_cooking_modes_transports() {
             inventory_command(&mut h, who, fuel, true).unwrap();
             let cooked = (value & !(2 << 14)) | (1 << 14);
             drive(&mut h, who, furnace_look, "cooking collected egg", |h| {
-                h.runtime.core.furnaces[&cell.to_array()].slot(3).value == cooked
+                h.runtime.core.simulation.furnaces_snapshot()[&cell.to_array()]
+                    .slot(3)
+                    .value
+                    == cooked
             });
-            assert_eq!(h.runtime.core.furnaces[&cell.to_array()].slot(4).value, 91);
+            assert_eq!(
+                h.runtime.core.simulation.furnaces_snapshot()[&cell.to_array()]
+                    .slot(4)
+                    .value,
+                91
+            );
             let bag = &h.peers[who].you.as_ref().unwrap().inventory;
             let target_slot = (0..26)
                 .find(|&i| bag.slot(i).count == 0 && bag.capacity(i, cooked) > 0)

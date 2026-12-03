@@ -236,7 +236,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
             }
         }
     }
-    core.tables.clear();
+    core.simulation.clear_tables();
     core.edit(IVec3::new(0, 65, 1), 27);
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
     if core.players.is_empty() {

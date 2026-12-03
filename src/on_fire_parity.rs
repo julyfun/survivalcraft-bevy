@@ -258,7 +258,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     for x in -1..=1 {
         core.edit(IVec3::new(x, 65, 1), 0);
     }
-    core.tables.clear();
+    core.simulation.clear_tables();
     core.creatures.push(crate::authority::Creature {
         constant_spawn: false,
         udder: None,

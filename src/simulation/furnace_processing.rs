@@ -8,8 +8,6 @@ pub struct FurnaceStep;
 #[derive(Resource, Default)]
 pub struct Chunks(pub BTreeSet<[i32; 2]>);
 #[derive(Resource, Default)]
-struct Spawned(Vec<Entity>);
-#[derive(Resource, Default)]
 pub struct Events {
     pub explosions: Vec<crate::furnace::ExplosionRequest>,
     pub save_requested: bool,
@@ -24,7 +22,6 @@ pub struct Context<'a> {
     pub catalog: &'a mut Catalog,
     pub spread: &'a mut crate::spread::Spread,
     pub chunks: &'a mut BTreeSet<[i32; 2]>,
-    pub furnaces: &'a mut BTreeMap<[i32; 3], crate::furnace::Furnace>,
     pub rules: Rules,
     pub frame: Frame,
     pub revision: u64,
@@ -35,7 +32,6 @@ pub struct Output {
 }
 pub(super) fn configure(app: &mut App) {
     app.init_resource::<Chunks>()
-        .init_resource::<Spawned>()
         .init_resource::<Events>()
         .init_schedule(FurnaceStep)
         .add_systems(FurnaceStep, (begin, discover, update).chain())
@@ -44,9 +40,8 @@ pub(super) fn configure(app: &mut App) {
             (begin, discover, update).chain().in_set(Phase::Processing),
         );
 }
-fn begin(mut events: ResMut<Events>, mut spawned: ResMut<Spawned>) {
+fn begin(mut events: ResMut<Events>) {
     *events = Events::default();
-    spawned.0.clear();
 }
 #[derive(bevy::ecs::system::SystemParam)]
 struct Discovery<'w> {
@@ -55,7 +50,6 @@ struct Discovery<'w> {
     revision: Res<'w, items::Revision>,
     chunks: ResMut<'w, Chunks>,
     identities: ResMut<'w, Stores>,
-    spawned: ResMut<'w, Spawned>,
     events: ResMut<'w, Events>,
 }
 fn discover(mut context: Discovery, stores: Query<&Store>, mut commands: Commands) {
@@ -94,7 +88,7 @@ fn discover(mut context: Discovery, stores: Query<&Store>, mut commands: Command
                 ))
                 .id();
             context.identities.0.insert(cell.to_array(), entity);
-            context.spawned.0.push(entity);
+            context.identities.1.insert(cell.to_array());
         }
         context.chunks.0.insert(key.to_array());
     }
@@ -195,25 +189,10 @@ impl AuthorityWorld {
         context: Context<'_>,
         players: BTreeMap<PlayerId, crate::authority::Actor>,
     ) -> Result<Output, String> {
-        let mut query = self.world.query_filtered::<Entity, With<FurnaceNode>>();
-        if query.iter(&self.world).next().is_some() {
-            return Err("Furnace adapter already has resident nodes".into());
-        }
         let mut owners = Vec::with_capacity(players.len());
         for actor in players.into_values() {
             owners.push((actor.view.id, actor.body.is_none()));
             spawn_player(&mut self.world, actor, true)?;
-        }
-        let mut nodes = Vec::with_capacity(context.furnaces.len());
-        for (cell, furnace) in std::mem::take(context.furnaces) {
-            nodes.push(spawn_store(
-                &mut self.world,
-                Store {
-                    cell,
-                    level: 1.,
-                    contents: Contents::Furnace(furnace),
-                },
-            )?);
         }
         self.world.insert_resource(context.rules);
         self.world.insert_resource(context.frame);
@@ -233,21 +212,6 @@ impl AuthorityWorld {
             &mut self.world.resource_mut::<items::SpreadState>().0,
         );
         std::mem::swap(context.chunks, &mut self.world.resource_mut::<Chunks>().0);
-        nodes.append(&mut self.world.resource_mut::<Spawned>().0);
-        for entity in nodes {
-            let store = self
-                .world
-                .get_entity_mut(entity)
-                .map_err(|_| "Furnace result entity is missing")?
-                .take::<Store>()
-                .ok_or("Furnace result component is missing")?;
-            let Contents::Furnace(furnace) = store.contents else {
-                return Err("Furnace result has another kind".into());
-            };
-            self.world.resource_mut::<Stores>().0.remove(&store.cell);
-            context.furnaces.insert(store.cell, furnace);
-            self.world.despawn(entity);
-        }
         let mut output_players = BTreeMap::new();
         for (id, cold) in owners {
             let (mut actor, _) = take_player(&mut self.world, id)?;

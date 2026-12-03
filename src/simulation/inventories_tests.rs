@@ -544,21 +544,21 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
             std::ptr::from_ref(&catalog.bodies["Player"]),
             catalog_storage
         );
-        let restored = match &output.stores[0].contents {
+        let restored = match &world.store(&cell).unwrap().contents {
             Contents::Chest(c) => serde_json::to_value(c).unwrap(),
             Contents::Table(c) => serde_json::to_value(c).unwrap(),
             Contents::Furnace(c) => serde_json::to_value(c).unwrap(),
         };
         assert_eq!(restored, original);
         assert!(world.world.resource::<Identities>().players.is_empty());
-        assert!(world.world.resource::<Stores>().0.is_empty());
+        assert_eq!(world.world.resource::<Stores>().0.len(), 1);
         let output = world
             .inventory_changes(
                 Rules::default(),
                 Frame::default(),
                 Batch {
                     players: output.players,
-                    stores: output.stores,
+                    stores: Vec::new(),
                     requests: vec![Request {
                         player: 1,
                         operation: Operation::Transfer {
@@ -572,7 +572,7 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
             .unwrap();
         assert_eq!(output.events.0, [Ok(true)]);
         assert_eq!(output.players[&1].view.inventory.slot(0), Slot::default());
-        let received = match &output.stores[0].contents {
+        let received = match &world.store(&cell).unwrap().contents {
             Contents::Chest(c) => c.slot(0),
             Contents::Table(c) => c.slot(0),
             Contents::Furnace(c) => c.slot(0),

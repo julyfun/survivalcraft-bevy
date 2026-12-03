@@ -179,8 +179,8 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.simulation.clear_fuses();
     core.pending_explosions.clear();
     core.creatures.clear();
-    core.furnaces.clear();
-    core.tables.clear();
+    core.simulation.clear_furnaces();
+    core.simulation.clear_tables();
     for x in -6..=6 {
         for z in -6..=8 {
             core.edit(IVec3::new(x, 64, z), 1);
@@ -191,7 +191,9 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.edit(IVec3::new(1, 65, 1), 27);
     let mut slots = crate::crafting_table::Table::new(3, core.revision, 42);
     crate::crafting_table::Container::add(&mut slots, 0, 249, 3, &core.catalog, 1.);
-    core.tables.insert([1, 65, 1], slots);
+    core.simulation
+        .set_table([1, 65, 1], slots)
+        .unwrap_or_else(|error| core.simulation_error = Some(error));
     for a in core.players.values_mut() {
         a.view.inventory = crate::inventory::Inventory::default();
         for (i, v, n) in [(0, 108, 8), (1, 9, 8), (2, 91, 1), (3, 21, 8)] {

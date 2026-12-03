@@ -12,8 +12,8 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
         core.local_owner = Some(id)
     }
     core.creatures.clear();
-    core.chests.clear();
-    core.furnaces.clear();
+    core.simulation.clear_chests();
+    core.simulation.clear_furnaces();
     core.weather.enabled = false;
     core.calendar.game_time = 50.;
     core.elapsed = 50.;

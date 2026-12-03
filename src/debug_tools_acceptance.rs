@@ -37,7 +37,7 @@ fn debug_operator_permissions_local_tcp_supply_loading_and_persistence() {
         h.add(owner_tcp, Some(token)).unwrap();
         h.add(!owner_tcp, Some(other_token)).unwrap();
         inventory_command(&mut h, 0, Intent::Debug(Action::Supplies), false).unwrap();
-        assert!(h.runtime.core.chests.is_empty());
+        assert!(h.runtime.core.simulation.chests_snapshot().is_empty());
         h.runtime.core.debug = Some(Authority::new(
             crate::starter_supplies::Manifest::load(std::path::Path::new(
                 "assets/config/debug-starter-chests.json",
@@ -45,7 +45,7 @@ fn debug_operator_permissions_local_tcp_supply_loading_and_persistence() {
             .unwrap(),
         ));
         assert!(
-            h.runtime.core.chests.is_empty(),
+            h.runtime.core.simulation.chests_snapshot().is_empty(),
             "Enabling debug never provisions a world"
         );
         inventory_command(&mut h, 1, Intent::Debug(Action::Supplies), false).unwrap();
@@ -64,11 +64,12 @@ fn debug_operator_permissions_local_tcp_supply_loading_and_persistence() {
             h.runtime.core.players[&owner].body.is_some()
         });
         inventory_command(&mut h, 0, Intent::Debug(Action::Supplies), true).unwrap();
-        assert_eq!(h.runtime.core.chests.len(), 5);
+        assert_eq!(h.runtime.core.simulation.chests_snapshot().len(), 5);
         assert!(
             h.runtime
                 .core
-                .chests
+                .simulation
+                .chests_snapshot()
                 .values()
                 .flat_map(|c| &c.slots)
                 .any(|s| s.value & 1023 == 205 && s.count > 0),
@@ -86,7 +87,7 @@ fn debug_operator_permissions_local_tcp_supply_loading_and_persistence() {
         inventory_command(&mut h, 0, Intent::Save, true).unwrap();
         h.wait(|h| h.peers[0].saved).unwrap();
         let restored = Core::open(config, cat).unwrap();
-        assert_eq!(restored.chests.len(), 5);
+        assert_eq!(restored.simulation.chests_snapshot().len(), 5);
         assert_eq!(restored.players[&owner].view.level, 2.);
         assert!(
             restored.debug.is_none(),

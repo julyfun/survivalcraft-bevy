@@ -57,15 +57,21 @@ fn setup(survival: bool, tcp: bool, cocked: bool) -> (Harness, Vec<usize>) {
             27 => {
                 let mut t = Table::new(3, c.revision, 42);
                 t.slots[0] = slot;
-                c.tables.insert(p.to_array(), t);
+                c.simulation
+                    .set_table(p.to_array(), t)
+                    .unwrap_or_else(|error| c.simulation_error = Some(error));
             }
             45 => {
-                c.add_chest(p).slots[0] = slot;
+                c.add_chest(p)
+                    .map(|mut chest| chest.slots[0] = slot)
+                    .unwrap_or_else(|error| c.simulation_error = Some(error));
             }
             _ => {
                 let mut f = crate::furnace::Furnace::new(2, c.revision, 42);
                 assert!(f.add(0, slot.value, 1));
-                c.furnaces.insert(p.to_array(), f);
+                c.simulation
+                    .set_furnace(p.to_array(), f)
+                    .unwrap_or_else(|error| c.simulation_error = Some(error));
             }
         }
     }
@@ -375,9 +381,9 @@ fn item_processing_authority_local_tcp_races_stale_intents_and_save_reload() {
                     u32::from(survival)
                 );
                 let actual = match block {
-                    27 => h.runtime.core.tables[&cell.to_array()].slot(0),
-                    45 => h.runtime.core.chests[&cell.to_array()].slot(0),
-                    _ => h.runtime.core.furnaces[&cell.to_array()].slot(0),
+                    27 => h.runtime.core.simulation.tables_snapshot()[&cell.to_array()].slot(0),
+                    45 => h.runtime.core.simulation.chests_snapshot()[&cell.to_array()].slot(0),
+                    _ => h.runtime.core.simulation.furnaces_snapshot()[&cell.to_array()].slot(0),
                 };
                 assert_eq!(actual.value, crate::item_damage::set(191 | (1 << 18), 11));
                 assert_eq!(actual.count, 1);
@@ -406,9 +412,9 @@ fn item_processing_authority_local_tcp_races_stale_intents_and_save_reload() {
             h.wait(|h| h.peers[owner].tick > snapshot_tick).unwrap();
             let config = h.runtime.core.config.clone();
             let expected = h.runtime.core.players[&id].view.inventory.clone();
-            let tables = h.runtime.core.tables.clone();
-            let chests = h.runtime.core.chests.clone();
-            let furnaces = h.runtime.core.furnaces.clone();
+            let tables = h.runtime.core.simulation.tables_snapshot().clone();
+            let chests = h.runtime.core.simulation.chests_snapshot().clone();
+            let furnaces = h.runtime.core.simulation.furnaces_snapshot().clone();
             let reopened = Core::open(
                 config,
                 Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -422,12 +428,12 @@ fn item_processing_authority_local_tcp_races_stale_intents_and_save_reload() {
                     h.runtime.core.players[&player].view.inventory
                 );
             }
-            assert_eq!(reopened.tables, tables);
+            assert_eq!(reopened.simulation.tables_snapshot(), tables);
             for (p, c) in chests {
-                assert_eq!(reopened.chests[&p].slots, c.slots);
+                assert_eq!(reopened.simulation.chests_snapshot()[&p].slots, c.slots);
             }
             for (p, f) in furnaces {
-                assert_eq!(reopened.furnaces[&p].slots, f.slots);
+                assert_eq!(reopened.simulation.furnaces_snapshot()[&p].slots, f.slots);
             }
             reports.push(serde_json::json!({"mode":if survival{"Survival"}else{"Creative"},"primary_transport":if tcp{"TCP"}else{"LocalQueue"},"other_transport":"TCP","owned_load_steps":5,"stale_rejections":5,"shared_container_races":3,"each_race_successes":1,"save_reload":true,"post_runtime_core_writes":false}));
         }

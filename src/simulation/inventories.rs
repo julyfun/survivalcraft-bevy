@@ -95,7 +95,7 @@ impl Store {
     }
 }
 #[derive(Resource, Default)]
-struct Stores(BTreeMap<[i32; 3], Entity>);
+pub(super) struct Stores(pub BTreeMap<[i32; 3], Entity>, pub BTreeSet<[i32; 3]>);
 
 pub struct Batch {
     pub requests: Vec<Request>,
@@ -104,7 +104,6 @@ pub struct Batch {
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub stores: Vec<Store>,
     pub events: Events,
 }
 pub fn configure(app: &mut App) {
@@ -139,28 +138,17 @@ pub fn spawn_store(world: &mut World, store: Store) -> Result<Entity, String> {
 }
 pub(super) fn spawn_unindexed(world: &mut World, store: Store) -> Entity {
     let furnace = matches!(store.contents, Contents::Furnace(_));
+    let cell = store.cell;
     let mut entity = world.spawn(store);
     if furnace {
         entity.insert(processing::FurnaceNode);
     }
-    entity.id()
+    let id = entity.id();
+    if furnace {
+        world.resource_mut::<Stores>().1.insert(cell);
+    }
+    id
 }
-fn take_store(world: &mut World, cell: [i32; 3]) -> Result<Store, String> {
-    let entity = *world
-        .resource::<Stores>()
-        .0
-        .get(&cell)
-        .ok_or("Missing container")?;
-    let store = world
-        .get_entity_mut(entity)
-        .map_err(|_| "Container entity is missing")?
-        .take::<Store>()
-        .ok_or("Container component is missing")?;
-    world.despawn(entity);
-    world.resource_mut::<Stores>().0.remove(&cell);
-    Ok(store)
-}
-
 #[derive(bevy::ecs::system::SystemParam)]
 struct Context<'w> {
     identities: Res<'w, Identities>,
@@ -478,12 +466,10 @@ impl AuthorityWorld {
             .iter()
             .filter_map(|(&id, a)| a.body.is_none().then_some(id))
             .collect();
-        let mut cells = Vec::with_capacity(batch.stores.len());
         for actor in batch.players.into_values() {
             spawn_player(&mut self.world, actor, true)?;
         }
         for store in batch.stores {
-            cells.push(store.cell);
             spawn_store(&mut self.world, store)?;
         }
         self.world.insert_resource(rules);
@@ -500,13 +486,8 @@ impl AuthorityWorld {
             }
             players.insert(id, actor);
         }
-        let stores = cells
-            .into_iter()
-            .map(|cell| take_store(&mut self.world, cell))
-            .collect::<Result<_, _>>()?;
         Ok(Output {
             players,
-            stores,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }

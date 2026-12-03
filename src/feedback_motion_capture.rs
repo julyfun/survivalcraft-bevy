@@ -17,7 +17,7 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
         .update(core.elapsed, 1., core.calendar.view(core.elapsed).season);
     let cell = IVec3::new(2, 65, 2);
     core.edit(cell, 45);
-    core.add_chest(cell).add(0, 9, 32);
+    core.add_chest(cell)?.add(0, 9, 32);
     core.save()
 }
 #[derive(Resource, Default)]

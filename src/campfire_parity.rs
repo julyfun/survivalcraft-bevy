@@ -324,7 +324,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     for x in -1..=1 {
         core.edit(IVec3::new(x, 65, 1), 0);
     }
-    core.tables.clear();
+    core.simulation.clear_tables();
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
     for (x, data) in [(-2, 1), (0, 3), (2, 15), (4, 0)] {
         core.edit(IVec3::new(x, 65, 0), 209 | (data << 14));

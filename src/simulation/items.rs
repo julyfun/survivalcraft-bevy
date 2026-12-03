@@ -15,13 +15,12 @@ pub(super) struct Registry(pub BTreeMap<usize, Entity>);
 #[derive(Resource, Default)]
 pub struct SpreadState(pub crate::spread::Spread);
 #[derive(Resource, Default)]
-pub struct Chests(pub BTreeMap<[i32; 3], crate::chest::Chest>);
-#[derive(Resource, Default)]
 pub struct Campfire(pub Option<crate::campfire::State>);
 #[derive(Resource, Default)]
 pub struct Revision(pub u64);
 #[derive(Resource, Default)]
 pub struct Events {
+    pub error: Option<String>,
     pub campfire_requests: Vec<crate::explosions::Request>,
     pub campfire_effects: Vec<crate::blast::Effect>,
     pub chest_sounds: Vec<[f32; 3]>,
@@ -37,7 +36,6 @@ pub struct Context<'a> {
     pub catalog: &'a mut Catalog,
     pub fluids: &'a mut Fluids,
     pub spread: &'a mut crate::spread::Spread,
-    pub chests: &'a mut BTreeMap<[i32; 3], crate::chest::Chest>,
     pub campfire: &'a mut Option<crate::campfire::State>,
     pub frame: Frame,
     pub rules: Rules,
@@ -52,7 +50,6 @@ pub fn configure(app: &mut App) {
     app.init_resource::<Pool>()
         .init_resource::<Registry>()
         .init_resource::<SpreadState>()
-        .init_resource::<Chests>()
         .init_resource::<Campfire>()
         .init_resource::<Revision>()
         .init_resource::<Events>()
@@ -124,7 +121,6 @@ struct Environment<'w> {
     fluids: ResMut<'w, FluidState>,
     pool: ResMut<'w, Pool>,
     spread: ResMut<'w, SpreadState>,
-    chests: ResMut<'w, Chests>,
     campfire: ResMut<'w, Campfire>,
     campfire_profiles: Res<'w, crate::campfire::Profiles>,
     revision: Res<'w, Revision>,
@@ -132,6 +128,12 @@ struct Environment<'w> {
     rules: Res<'w, Rules>,
     catalog: Res<'w, Catalog>,
 }
+#[derive(bevy::ecs::system::SystemParam)]
+struct Containers<'w, 's> {
+    identities: ResMut<'w, inventories::Stores>,
+    stores: Query<'w, 's, &'static mut inventories::Store>,
+}
+
 type Collectors = (
     &'static Identity,
     &'static PhysicalBody,
@@ -145,6 +147,7 @@ fn update_pickables(
     mut players: Query<Collectors, With<Simulated>>,
     mut items: Query<(Entity, &mut DroppedItem)>,
     mut registry: ResMut<Registry>,
+    mut containers: Containers,
     mut events: ResMut<Events>,
     mut commands: Commands,
 ) {
@@ -153,7 +156,6 @@ fn update_pickables(
         mut fluids,
         mut pool,
         mut spread,
-        mut chests,
         mut campfire,
         campfire_profiles,
         revision,
@@ -189,6 +191,7 @@ fn update_pickables(
     registry.0 = ordered.iter().copied().collect();
     let population = ordered.len();
     let mut removed = Vec::new();
+    let mut born_chests = BTreeMap::new();
     let mut step = Step::new(
         &mut terrain,
         &mut fluids.0,
@@ -212,13 +215,30 @@ fn update_pickables(
                 events.buttons.push(hit.cell);
             }
             if world.get(hit.cell) == 45 && !item.removed {
-                let chest = chests.0.entry(hit.cell.to_array()).or_insert_with(|| {
-                    crate::chest::Chest::new(
-                        revision.0,
-                        rules.seed ^ (hit.cell.x as u32).wrapping_mul(397) ^ hit.cell.z as u32,
-                    )
-                });
-                let left = chest.acquire(item.value, item.count);
+                let cell = hit.cell.to_array();
+                let left = if let Some(&entity) = containers.identities.0.get(&cell) {
+                    let Ok(mut store) = containers.stores.get_mut(entity) else {
+                        events.error = Some("Collecting chest component is missing".into());
+                        return;
+                    };
+                    let inventories::Contents::Chest(chest) = &mut store.contents else {
+                        events.error = Some("Collecting chest has another container kind".into());
+                        return;
+                    };
+                    chest.acquire(item.value, item.count)
+                } else {
+                    born_chests
+                        .entry(cell)
+                        .or_insert_with(|| {
+                            crate::chest::Chest::new(
+                                revision.0,
+                                rules.seed
+                                    ^ (hit.cell.x as u32).wrapping_mul(397)
+                                    ^ hit.cell.z as u32,
+                            )
+                        })
+                        .acquire(item.value, item.count)
+                };
                 if left < item.count {
                     events.chest_sounds.push(item.position);
                     events.save_requested = true;
@@ -249,6 +269,21 @@ fn update_pickables(
                 );
             }
         });
+        if events.error.is_some() {
+            break;
+        }
+    }
+    // Several falling items can discover the same source-world chest during
+    // one system call. Its scratch state becomes one resident component here.
+    for (cell, chest) in born_chests {
+        let entity = commands
+            .spawn(inventories::Store {
+                cell,
+                level: 1.,
+                contents: inventories::Contents::Chest(chest),
+            })
+            .id();
+        containers.identities.0.insert(cell, entity);
     }
     // Newly removed objects survive this step, including their final pose.
     for (entity, id, order) in removed {
@@ -282,7 +317,6 @@ impl AuthorityWorld {
             context.spread,
             &mut self.world.resource_mut::<SpreadState>().0,
         );
-        std::mem::swap(context.chests, &mut self.world.resource_mut::<Chests>().0);
         std::mem::swap(
             context.campfire,
             &mut self.world.resource_mut::<Campfire>().0,
@@ -301,7 +335,6 @@ impl AuthorityWorld {
             context.spread,
             &mut self.world.resource_mut::<SpreadState>().0,
         );
-        std::mem::swap(context.chests, &mut self.world.resource_mut::<Chests>().0);
         std::mem::swap(
             context.campfire,
             &mut self.world.resource_mut::<Campfire>().0,

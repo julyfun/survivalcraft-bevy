@@ -40,10 +40,12 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
     });
     let cell = IVec3::new(2, 65, -2);
     core.edit(cell, 64);
-    core.furnaces.insert(
-        cell.to_array(),
-        crate::furnace::Furnace::new(2, core.revision, 42),
-    );
+    core.simulation
+        .set_furnace(
+            cell.to_array(),
+            crate::furnace::Furnace::new(2, core.revision, 42),
+        )
+        .unwrap_or_else(|error| core.simulation_error = Some(error));
     for (i, a) in core.players.values_mut().enumerate() {
         let mut bag = if core.config.survival {
             Inventory::default()

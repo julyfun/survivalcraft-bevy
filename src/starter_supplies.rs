@@ -69,7 +69,10 @@ impl Manifest {
     }
     #[cfg(test)]
     pub fn place(&self, core: &mut Core) -> Result<Vec<[i32; 3]>, String> {
-        if !core.players.is_empty() || !core.chests.is_empty() || core.config.source.is_some() {
+        if !core.players.is_empty()
+            || !core.simulation.chests_snapshot().is_empty()
+            || core.config.source.is_some()
+        {
             return Err("Starter supplies require an unoccupied new world".into());
         }
         let spawn = IVec3::new(
@@ -132,7 +135,7 @@ impl Manifest {
         }
         for (cell, items) in cells.iter().copied().zip(loadouts) {
             core.edit(cell, 45);
-            let chest = core.add_chest(cell);
+            let mut chest = core.add_chest(cell)?;
             for (slot, (value, count)) in items.into_iter().enumerate() {
                 if !chest.add(slot, value, count) {
                     return Err("Starter chest slot capacity mismatch".into());

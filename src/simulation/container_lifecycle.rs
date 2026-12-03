@@ -32,7 +32,6 @@ pub struct Context<'a> {
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub stores: Vec<Store>,
     pub events: Events,
 }
 pub(super) fn configure(app: &mut App) {
@@ -105,6 +104,9 @@ pub(super) fn reconcile(
                     survivor = Some(entity);
                     continue;
                 }
+                if matches!(store.contents, Contents::Furnace(_)) {
+                    resources.identities.1.remove(&change.cell);
+                }
                 let drops = match &mut store.contents {
                     Contents::Chest(c) => c.drop_all(),
                     Contents::Table(c) => c.drop_all(&resources.catalog),
@@ -156,6 +158,7 @@ pub(super) fn reconcile(
                     });
                     if furnace {
                         entity.insert(processing::FurnaceNode);
+                        resources.identities.1.insert(change.cell);
                     }
                     survivor = Some(entity.id());
                 }
@@ -183,8 +186,13 @@ impl AuthorityWorld {
         if batch.stores.iter().any(|store| store.cell != cell) {
             return Err("Container lifecycle batch contains an unrelated cell".into());
         }
-        if self.world.resource::<Stores>().0.contains_key(&cell) {
-            return Err("Container lifecycle adapter cell is already resident".into());
+        if let Some(&entity) = self.world.resource::<Stores>().0.get(&cell) {
+            self.world
+                .resource_mut::<Candidates>()
+                .0
+                .entry(cell)
+                .or_default()
+                .push(entity);
         }
         let mut players = Vec::with_capacity(batch.players.len());
         for actor in batch.players.into_values() {
@@ -217,26 +225,8 @@ impl AuthorityWorld {
             }
             output_players.insert(id, actor);
         }
-        let mut query = self.world.query::<(Entity, &Store)>();
-        let entities: Vec<_> = query
-            .iter(&self.world)
-            .filter_map(|(entity, store)| (store.cell == cell).then_some(entity))
-            .collect();
-        let mut output_stores = Vec::with_capacity(entities.len());
-        for entity in entities {
-            let store = self
-                .world
-                .get_entity_mut(entity)
-                .map_err(|_| "Container result entity is missing")?
-                .take::<Store>()
-                .ok_or("Container result component is missing")?;
-            self.world.resource_mut::<Stores>().0.remove(&store.cell);
-            self.world.despawn(entity);
-            output_stores.push(store);
-        }
         Ok(Output {
             players: output_players,
-            stores: output_stores,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }

@@ -4,7 +4,7 @@ use crate::{
     protocol::{Intent, PlayerId},
     simulation::{
         Frame, Rules,
-        inventories::{self, Contents, Operation, Store, Transfer},
+        inventories::{self, Operation, Transfer},
     },
 };
 use std::collections::BTreeMap;
@@ -123,7 +123,6 @@ impl Core {
         if !self.players.contains_key(&id) {
             return Err("Unknown player".into());
         }
-        let mut stores = Vec::new();
         let bench = match &operation {
             Operation::Transfer { bench, .. } => bench.as_ref(),
             Operation::WorldDrop(request) => request.bench(),
@@ -131,22 +130,7 @@ impl Core {
         };
         if let Some(bench) = bench {
             let level = self.validate_bench(id, bench)?;
-            let contents = if let Some(chest) = self.chests.remove(&bench.cell) {
-                Contents::Chest(chest)
-            } else if let Some(furnace) = self.furnaces.remove(&bench.cell) {
-                Contents::Furnace(furnace)
-            } else {
-                Contents::Table(
-                    self.tables
-                        .remove(&bench.cell)
-                        .ok_or("Crafting table is missing")?,
-                )
-            };
-            stores.push(Store {
-                cell: bench.cell,
-                level,
-                contents,
-            });
+            self.simulation.set_store_level(&bench.cell, level)?;
         }
         let actor = self.players.remove(&id).ok_or("Unknown player")?;
         let rules = Rules {
@@ -169,7 +153,7 @@ impl Core {
                     operation,
                 }],
                 players: BTreeMap::from([(id, actor)]),
-                stores,
+                stores: Vec::new(),
             },
             &mut self.catalog,
         );
@@ -181,19 +165,6 @@ impl Core {
             }
         };
         self.players.extend(output.players);
-        for store in output.stores {
-            match store.contents {
-                Contents::Chest(c) => {
-                    self.chests.insert(store.cell, c);
-                }
-                Contents::Table(c) => {
-                    self.tables.insert(store.cell, c);
-                }
-                Contents::Furnace(c) => {
-                    self.furnaces.insert(store.cell, c);
-                }
-            }
-        }
         let changed = output
             .events
             .0

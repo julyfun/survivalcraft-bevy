@@ -259,7 +259,7 @@ fn ecs_lifecycle_adapter_preserves_legacy_drop_rng_order_and_unrelated_residents
             },
         )
         .unwrap();
-    assert!(output.stores.is_empty());
+    assert!(authority.store(&CELL).is_none());
     assert!(output.events.save_requested);
     assert!(output.players[&1].body.is_none());
     assert!(output.players[&1].open_bench.is_none());

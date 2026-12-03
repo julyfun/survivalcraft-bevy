@@ -25,6 +25,7 @@ pub mod physiology;
 pub mod population;
 pub mod reactions;
 pub mod rest;
+pub mod stores;
 pub mod storms;
 pub mod strikes;
 pub mod support;

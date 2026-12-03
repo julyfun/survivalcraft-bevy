@@ -101,8 +101,8 @@ fn sleep_authority_checks_roof_locks_orders_and_advances_the_whole_world() {
     assert!(core.elapsed > 130. && core.tick < 140);
     assert!(a.view.health > 0.64 && a.fatigue.as_ref().unwrap().rest > 0.9);
     assert!(
-        core.furnaces[&[3, 65, 0]]
-            .slot(core.furnaces[&[3, 65, 0]].result_index())
+        core.simulation.furnaces_snapshot()[&[3, 65, 0]]
+            .slot(core.simulation.furnaces_snapshot()[&[3, 65, 0]].result_index())
             .count
             >= 4
     );

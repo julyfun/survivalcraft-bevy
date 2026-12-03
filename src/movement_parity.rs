@@ -185,8 +185,8 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
     core.chunk_revisions.clear();
     core.revision = 0;
     core.creatures.clear();
-    core.tables.clear();
-    core.furnaces.clear();
+    core.simulation.clear_tables();
+    core.simulation.clear_furnaces();
     core.furnace_chunks.clear();
     core.meters = Some(crate::meters::State::default());
     core.meter_chunks.clear();

@@ -3,7 +3,7 @@ use crate::{
     authority::Core,
     simulation::{
         Frame, Rules,
-        inventories::{Contents, Store, lifecycle, processing},
+        inventories::{lifecycle, processing},
     },
 };
 use bevy::math::IVec3;
@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 impl Core {
     pub(crate) fn update_furnaces(&mut self) -> Result<(), String> {
-        if self.furnaces.is_empty()
+        if !self.simulation.has_furnaces()
             && self
                 .world
                 .chunks
@@ -38,7 +38,6 @@ impl Core {
                 catalog: &mut self.catalog,
                 spread: &mut self.spread,
                 chunks: &mut self.furnace_chunks,
-                furnaces: &mut self.furnaces,
                 rules,
                 frame: Frame {
                     tick: self.tick,
@@ -61,9 +60,9 @@ impl Core {
     pub(crate) fn reconcile_world_container(&mut self, cell: IVec3) -> Result<(), String> {
         let point = cell.to_array();
         let content = self.world.get(cell);
-        let chest = self.chests.contains_key(&point);
-        let table = self.tables.contains_key(&point);
-        let furnace = self.furnaces.contains_key(&point);
+        let chest = self.simulation.chest(&point).is_some();
+        let table = self.simulation.table(&point).is_some();
+        let furnace = self.simulation.furnace(&point).is_some();
         let removes = (chest && content != 45)
             || (table && content != 27)
             || (furnace && !matches!(content, 64 | 65));
@@ -81,28 +80,6 @@ impl Core {
             mode: self.mode() as u8,
             mechanics: self.mechanics(),
         };
-        let mut stores = Vec::with_capacity(3);
-        if let Some(c) = self.chests.remove(&point) {
-            stores.push(Store {
-                cell: point,
-                level: 1.,
-                contents: Contents::Chest(c),
-            });
-        }
-        if let Some(c) = self.tables.remove(&point) {
-            stores.push(Store {
-                cell: point,
-                level: 1.,
-                contents: Contents::Table(c),
-            });
-        }
-        if let Some(c) = self.furnaces.remove(&point) {
-            stores.push(Store {
-                cell: point,
-                level: 1.,
-                contents: Contents::Furnace(c),
-            });
-        }
         let viewers: Vec<_> = self
             .players
             .iter()
@@ -132,23 +109,10 @@ impl Core {
                     identity,
                 },
                 players,
-                stores,
+                stores: Vec::new(),
             },
         )?;
         self.players.extend(output.players);
-        for store in output.stores {
-            match store.contents {
-                Contents::Chest(c) => {
-                    self.chests.insert(point, c);
-                }
-                Contents::Table(c) => {
-                    self.tables.insert(point, c);
-                }
-                Contents::Furnace(c) => {
-                    self.furnaces.insert(point, c);
-                }
-            }
-        }
         self.save_requested |= output.events.save_requested;
         for result in output.events.results {
             result?;

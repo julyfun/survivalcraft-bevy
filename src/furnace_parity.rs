@@ -237,7 +237,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::crafting_parity::prepare_course(core)?;
     core.elapsed = 0.;
     core.edit(IVec3::new(0, 65, 1), 64);
-    core.tables.clear();
+    core.simulation.clear_tables();
     for actor in core.players.values_mut() {
         actor.view.inventory = crate::inventory::Inventory::default();
         for (i, value, count) in [

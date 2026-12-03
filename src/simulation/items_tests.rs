@@ -11,7 +11,6 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
     let entity = authority.pickable_entity(id).unwrap();
     let mut fluids = Fluids::default();
     let mut spread = crate::spread::Spread::default();
-    let mut chests = BTreeMap::new();
     let mut campfire = None;
     let mut light = crate::lighting::State::default();
     let mut spatial = crate::body_space::BodySpace::default();
@@ -30,7 +29,6 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                     catalog: &mut catalog,
                     fluids: &mut fluids,
                     spread: &mut spread,
-                    chests: &mut chests,
                     campfire: &mut campfire,
                     frame: frame(),
                     rules: Rules::default(),
@@ -82,7 +80,6 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                 catalog: &mut catalog,
                 fluids: &mut fluids,
                 spread: &mut spread,
-                chests: &mut chests,
                 campfire: &mut campfire,
                 frame: Frame::default(),
                 rules: Rules::default(),

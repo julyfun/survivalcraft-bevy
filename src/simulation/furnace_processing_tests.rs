@@ -272,10 +272,10 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
     let slots = furnace.slots.as_ptr();
     let mut expected = furnace.clone();
     expected.tick(&catalog, 20., 0.1);
-    let mut furnaces = BTreeMap::from([(CELL, furnace)]);
     let mut chunks = BTreeSet::new();
     let mut spread = crate::spread::Spread::default();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_furnace(CELL, furnace).unwrap();
     let output = authority
         .process_furnaces(
             Context {
@@ -283,7 +283,6 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
                 catalog: &mut catalog,
                 spread: &mut spread,
                 chunks: &mut chunks,
-                furnaces: &mut furnaces,
                 rules: Rules {
                     seed: 42,
                     ..Default::default()
@@ -298,10 +297,10 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
         )
         .unwrap();
     assert!(output.events.error.is_none());
-    assert_eq!(furnaces.len(), 3);
-    assert_eq!(furnaces[&CELL].slots.as_ptr(), slots);
+    assert_eq!(authority.furnaces().count(), 3);
+    assert_eq!(authority.furnace(&CELL).unwrap().slots.as_ptr(), slots);
     assert_eq!(
-        serde_json::to_value(&furnaces[&CELL]).unwrap(),
+        serde_json::to_value(authority.furnace(&CELL).unwrap()).unwrap(),
         serde_json::to_value(expected).unwrap()
     );
     for cell in [[-4, 65, 4], [-3, 65, 4]] {
@@ -309,7 +308,7 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
         let mut expected = Furnace::new(2, 55, seed);
         expected.tick(&catalog, 20., 0.1);
         assert_eq!(
-            serde_json::to_value(&furnaces[&cell]).unwrap(),
+            serde_json::to_value(authority.furnace(&cell).unwrap()).unwrap(),
             serde_json::to_value(expected).unwrap()
         );
     }
@@ -320,7 +319,7 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
     );
     assert_eq!(output.players[&1].view.inventory.slots.as_ptr(), inventory);
     assert!(output.players[&1].body.is_none());
-    assert!(authority.world.resource::<Stores>().0.is_empty());
+    assert_eq!(authority.world.resource::<Stores>().0.len(), 3);
     assert!(authority.world.resource::<Identities>().players.is_empty());
     assert_eq!(
         authority
@@ -328,7 +327,7 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
             .query_filtered::<Entity, With<FurnaceNode>>()
             .iter(&authority.world)
             .count(),
-        0
+        3
     );
 }
 

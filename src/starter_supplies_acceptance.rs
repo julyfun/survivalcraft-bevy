@@ -31,9 +31,9 @@ fn starter_chests_take_bow_load_arrows_shared_storage_and_actual_restart() {
         );
         for cell in &cells {
             assert_eq!(core.world.value(IVec3::from_array(*cell)), 45);
-            assert!(core.chests[cell].valid());
+            assert!(core.simulation.chests_snapshot()[cell].valid());
             assert!(
-                core.chests[cell]
+                core.simulation.chests_snapshot()[cell]
                     .slots
                     .iter()
                     .filter(|s| s.count > 0)

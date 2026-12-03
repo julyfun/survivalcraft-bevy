@@ -495,13 +495,13 @@ fn container_intent(
 ) -> Intent {
     let a = &core.players[&id];
     let table: &dyn crate::crafting_table::Container =
-        if let Some(c) = bench.and_then(|p| core.chests.get(&p)) {
+        if let Some(c) = bench.and_then(|p| core.simulation.chest(&p)) {
             c
-        } else if let Some(f) = bench.and_then(|p| core.furnaces.get(&p)) {
+        } else if let Some(f) = bench.and_then(|p| core.simulation.furnace(&p)) {
             f
         } else {
             bench
-                .and_then(|p| core.tables.get(&p))
+                .and_then(|p| core.simulation.table(&p))
                 .unwrap_or(&a.view.personal_crafting)
         };
     let slot = |index: u8| {
@@ -517,12 +517,12 @@ fn container_intent(
         bench: bench.map(|cell| BenchTarget {
             cell,
             identity: core
-                .chests
-                .get(&cell)
+                .simulation
+                .chest(&cell)
                 .map(|c| c.identity)
                 .unwrap_or_else(|| {
-                    core.furnaces.get(&cell).map_or_else(
-                        || core.tables.get(&cell).map_or(0, |t| t.identity),
+                    core.simulation.furnace(&cell).map_or_else(
+                        || core.simulation.table(&cell).map_or(0, |t| t.identity),
                         |f| f.identity,
                     )
                 }),
@@ -1117,10 +1117,12 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
     c.players.get_mut(&id).unwrap().view.inventory.add(9, 2);
     let bench = IVec3::new(0, 66, -3);
     c.edit(bench, 27);
-    c.tables.insert(
-        bench.to_array(),
-        crate::crafting_table::Table::new(3, 1, 42),
-    );
+    c.simulation
+        .set_table(
+            bench.to_array(),
+            crate::crafting_table::Table::new(3, 1, 42),
+        )
+        .unwrap_or_else(|error| c.simulation_error = Some(error));
     c.players.get_mut(&id).unwrap().open_bench = Some(bench.to_array());
     let request = container_intent(&c, id, None, 0, 34, true, false);
     require(
@@ -3238,7 +3240,7 @@ pub fn crafting() -> Result<serde_json::Value, String> {
             )?;
         }
         h.wait(|h| h.peers[owner].workbench.is_some() && h.peers[other].workbench.is_some())?;
-        let identity = h.runtime.core.tables[&p].identity;
+        let identity = h.runtime.core.simulation.tables_snapshot()[&p].identity;
         let request = container_intent(&h.runtime.core, id, Some(p), 0, 26, false, false);
         inventory_command(&mut h, owner, request, true)?;
         h.wait(|h| {
@@ -3283,14 +3285,15 @@ pub fn crafting() -> Result<serde_json::Value, String> {
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            restored.tables[&p] == h.runtime.core.tables[&p]
-                && restored.tables[&p].slot(0).count == 3,
+            restored.simulation.tables_snapshot()[&p]
+                == h.runtime.core.simulation.tables_snapshot()[&p]
+                && restored.simulation.tables_snapshot()[&p].slot(0).count == 3,
             "Shared materials, result or RNG changed on reload",
         )?;
         let stale = container_intent(&h.runtime.core, id, Some(p), 35, 2, false, false);
         h.runtime.core.destroy(cell, 0);
         require(
-            !h.runtime.core.tables.contains_key(&p)
+            !h.runtime.core.simulation.tables_snapshot().contains_key(&p)
                 && h.runtime
                     .core
                     .simulation
@@ -3320,7 +3323,7 @@ pub fn crafting() -> Result<serde_json::Value, String> {
         )?;
         h.wait(|h| h.runtime.core.players[&id].open_bench == Some(p))?;
         require(
-            h.runtime.core.tables[&p].identity != identity,
+            h.runtime.core.simulation.tables_snapshot()[&p].identity != identity,
             "Replacement workbench reused the destroyed identity",
         )?;
         inventory_command(&mut h, owner, stale, false)?;
@@ -3359,7 +3362,7 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
         let cell = IVec3::new(0, 66, -3);
         let p = cell.to_array();
         h.runtime.core.edit(cell, 64 | (3 << 14));
-        let identity = h.runtime.core.furnaces[&p].identity;
+        let identity = h.runtime.core.simulation.furnaces_snapshot()[&p].identity;
         for (peer, yaw) in [(owner, 0.), (other, (2f32 / 3.).atan())] {
             let target = h.target(cell);
             inventory_command(
@@ -3396,14 +3399,14 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
                 ..Default::default()
             }))?;
             h.wait(|h| h.peers[owner].accepted(seq).is_some())?;
-            if h.runtime.core.furnaces[&p].progress > 0.2 {
+            if h.runtime.core.simulation.furnaces_snapshot()[&p].progress > 0.2 {
                 break;
             }
             for _ in 0..8 {
                 h.pump()?;
             }
         }
-        let furnace = &h.runtime.core.furnaces[&p];
+        let furnace = &h.runtime.core.simulation.furnaces_snapshot()[&p];
         require(
             furnace.progress > 0. && furnace.heat == 2. && furnace.slot(2).count == 1,
             "Furnace failed to start once with one coal",
@@ -3419,7 +3422,7 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
             config.clone(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        let saved = &restored.furnaces[&p];
+        let saved = &restored.simulation.furnaces_snapshot()[&p];
         require(
             saved.progress == 0.
                 && saved.fire == furnace.fire
@@ -3430,7 +3433,11 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
         )?;
         // Keep normal active inputs flowing while the UI is open; both see the same output.
         for _ in 0..250 {
-            if h.runtime.core.furnaces[&p].slot(3).count > 0 {
+            if h.runtime.core.simulation.furnaces_snapshot()[&p]
+                .slot(3)
+                .count
+                > 0
+            {
                 break;
             }
             let seq = h.peers[owner].send(Intent::Input(Input {
@@ -3469,18 +3476,29 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
             "Two peers duplicated or lost smelted output",
         )?;
         require(
-            h.runtime.core.furnaces[&p].slot(2).count == 1,
+            h.runtime.core.simulation.furnaces_snapshot()[&p]
+                .slot(2)
+                .count
+                == 1,
             "Smelting consumed extra fuel",
         )?;
         // The ordinary result/remains slots accept storage; unlike a crafting table's output.
         let store = container_intent(&h.runtime.core, id, Some(p), 2, 36, false, false);
         inventory_command(&mut h, owner, store, true)?;
         let stale = container_intent(&h.runtime.core, id, Some(p), 26, 1, false, false);
-        let material_before = h.runtime.core.furnaces[&p].slot(0).count;
-        let fuel_before = h.runtime.core.furnaces[&p].slot(2).count;
+        let material_before = h.runtime.core.simulation.furnaces_snapshot()[&p]
+            .slot(0)
+            .count;
+        let fuel_before = h.runtime.core.simulation.furnaces_snapshot()[&p]
+            .slot(2)
+            .count;
         h.runtime.core.destroy(cell, 0);
         require(
-            !h.runtime.core.furnaces.contains_key(&p)
+            !h.runtime
+                .core
+                .simulation
+                .furnaces_snapshot()
+                .contains_key(&p)
                 && [id, other_id]
                     .iter()
                     .all(|id| h.runtime.core.players[id].open_bench.is_none()),
@@ -3503,7 +3521,7 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
         h.wait(|h| h.peers[owner].furnace.is_none() && h.peers[other].furnace.is_none())?;
         h.runtime.core.edit(cell, 64);
         require(
-            h.runtime.core.furnaces[&p].identity != identity,
+            h.runtime.core.simulation.furnaces_snapshot()[&p].identity != identity,
             "Replacement furnace reused stale identity",
         )?;
         for (peer, yaw) in [(owner, 0.), (other, yaw_other)] {
@@ -3551,8 +3569,11 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
             h.pump()?;
         }
         require(
-            h.runtime.core.furnaces[&p].heat == 0.
-                && h.runtime.core.furnaces[&p].slot(2).count == 1,
+            h.runtime.core.simulation.furnaces_snapshot()[&p].heat == 0.
+                && h.runtime.core.simulation.furnaces_snapshot()[&p]
+                    .slot(2)
+                    .count
+                    == 1,
             "Distant high-level player incorrectly bypassed nearest player's gate",
         )?;
         let a = h.runtime.core.players.get_mut(&other_id).unwrap();
@@ -3568,10 +3589,11 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
             ..Default::default()
         }))?;
         h.wait(|h| {
-            h.peers[owner].accepted(active).is_some() && h.runtime.core.furnaces[&p].heat == 2.
+            h.peers[owner].accepted(active).is_some()
+                && h.runtime.core.simulation.furnaces_snapshot()[&p].heat == 2.
         })?;
         require(
-            h.runtime.core.furnaces[&p].progress > 0.,
+            h.runtime.core.simulation.furnaces_snapshot()[&p].progress > 0.,
             "Nearby high-level player's furnace gate was ignored",
         )?;
         // A valid context is insufficient when the player's current view points away.
@@ -3918,7 +3940,11 @@ pub fn fires() -> Result<serde_json::Value, String> {
         h.runtime.core.edit(table, 27);
         let mut slots = crate::crafting_table::Table::new(3, h.runtime.core.revision, 42);
         crate::crafting_table::Container::add(&mut slots, 0, 249, 3, &h.runtime.core.catalog, 1.);
-        h.runtime.core.tables.insert(table.to_array(), slots);
+        h.runtime
+            .core
+            .simulation
+            .set_table(table.to_array(), slots)
+            .unwrap_or_else(|error| h.runtime.core.simulation_error = Some(error));
         let ready = h.peers[observer].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[observer].accepted(ready) == Some(true))?;
         let target = h.target(wood);
@@ -4068,7 +4094,13 @@ pub fn fires() -> Result<serde_json::Value, String> {
             "Fire did not burn source and spread to adjacent workbench",
         )?;
         require(
-            contents_dropped && !h.runtime.core.tables.contains_key(&table.to_array()),
+            contents_dropped
+                && !h
+                    .runtime
+                    .core
+                    .simulation
+                    .tables_snapshot()
+                    .contains_key(&table.to_array()),
             "Burnt container did not drop real slots",
         )?;
         h.wait(|h| {
@@ -4176,7 +4208,11 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             ),
             "Could not prepare nested explosive in workbench",
         )?;
-        h.runtime.core.tables.insert(table.to_array(), storage);
+        h.runtime
+            .core
+            .simulation
+            .set_table(table.to_array(), storage)
+            .unwrap_or_else(|error| h.runtime.core.simulation_error = Some(error));
         let inv = &mut h.runtime.core.players.get_mut(&id).unwrap().view.inventory;
         inv.add_slot(0, 249, 3);
         inv.add_slot(1, 105, 1);
@@ -4202,10 +4238,19 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         inventory_command(&mut h, owner, fuel, true)?;
         h.wait(|h| {
             h.runtime.core.world.get(furnace) == 0
-                && !h.runtime.core.furnaces.contains_key(&furnace.to_array())
+                && !h
+                    .runtime
+                    .core
+                    .simulation
+                    .furnaces_snapshot()
+                    .contains_key(&furnace.to_array())
         })?;
         require(
-            !h.runtime.core.tables.contains_key(&table.to_array()),
+            !h.runtime
+                .core
+                .simulation
+                .tables_snapshot()
+                .contains_key(&table.to_array()),
             "Adjacent workbench survived destructive pressure",
         )?;
         h.wait(|h|h.peers[observer].blasts.iter().any(|e|matches!(e,crate::blast::Effect::Explosion{center,..}if *center==table.to_array())))?;
@@ -7508,11 +7553,17 @@ pub fn chests() -> Result<serde_json::Value, String> {
         let split = container_intent(&h.runtime.core, winner_id, Some(p), 26, 27, true, true);
         inventory_command(&mut h, winner, split, true)?;
         require(
-            h.runtime.core.chests[&p].slot(0).count == 4
-                && h.runtime.core.chests[&p].slot(1).count == 1,
+            h.runtime.core.simulation.chests_snapshot()[&p]
+                .slot(0)
+                .count
+                == 4
+                && h.runtime.core.simulation.chests_snapshot()[&p]
+                    .slot(1)
+                    .count
+                    == 1,
             "Chest split failed",
         )?;
-        let saved = h.runtime.core.chests[&p].saved();
+        let saved = h.runtime.core.simulation.chests_snapshot()[&p].saved();
         h.runtime.core.save()?;
         let config = h.runtime.core.config.clone();
         let bytes = std::fs::read(&config.save).map_err(|e| e.to_string())?;
@@ -7523,10 +7574,10 @@ pub fn chests() -> Result<serde_json::Value, String> {
         )?;
         let mut reloaded = Core::open(config.clone(), catalog())?;
         require(
-            reloaded.chests[&p] == saved,
+            reloaded.simulation.chests_snapshot()[&p] == saved,
             "Chest reload changed slots/RNG/identity",
         )?;
-        let old_identity = reloaded.chests[&p].identity;
+        let old_identity = reloaded.simulation.chests_snapshot()[&p].identity;
         reloaded.edit(cell, 0);
         let drops: u32 = reloaded
             .simulation
@@ -7540,7 +7591,8 @@ pub fn chests() -> Result<serde_json::Value, String> {
         )?;
         reloaded.edit(cell, 45);
         require(
-            reloaded.chests[&p].identity != old_identity && reloaded.chests[&p].slot(0).count == 0,
+            reloaded.simulation.chests_snapshot()[&p].identity != old_identity
+                && reloaded.simulation.chests_snapshot()[&p].slot(0).count == 0,
             "Replacement chest retained old identity/items",
         )?;
         let mut invalid = value.clone();
@@ -7597,19 +7649,23 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
                 );
                 match kind {
                     "table" => {
-                        let t = c.tables.entry(p).or_insert_with(|| {
-                            crate::crafting_table::Table::new(3, c.revision, 42)
-                        });
-                        t.add(0, 9, 5, &c.catalog, 1.);
+                        if c.simulation.table(&p).is_none() {
+                            c.simulation
+                                .set_table(p, crate::crafting_table::Table::new(3, c.revision, 42))
+                                .unwrap_or_else(|error| c.simulation_error = Some(error));
+                        }
+                        if let Some(mut t) = c.simulation.table_mut(&p) {
+                            t.add(0, 9, 5, &c.catalog, 1.);
+                        }
                     }
                     "furnace" => {
-                        c.furnaces.get_mut(&p).unwrap().slots[3] = Slot {
+                        c.simulation.furnace_mut(&p).unwrap().slots[3] = Slot {
                             value: 40,
                             count: 7,
                         };
                     }
                     _ => {
-                        c.chests.get_mut(&p).unwrap().add(0, 9, 5);
+                        c.simulation.chest_mut(&p).unwrap().add(0, 9, 5);
                     }
                 }
             }
@@ -8020,7 +8076,10 @@ pub fn modes() -> Result<serde_json::Value, String> {
             c.apply_initial_rules(rules.clone())?;
             let cell = IVec3::new(4, 65, -2);
             c.edit(cell, 45);
-            c.chests.get_mut(&cell.to_array()).unwrap().add(0, 9, 2);
+            c.simulation
+                .chest_mut(&cell.to_array())
+                .unwrap()
+                .add(0, 9, 2);
             let (owner_id, owner_token) = c.join("Falling owner".into(), None)?;
             let expected_fish = if mode == Mode::Creative {
                 crate::creative::COUNT
@@ -8095,7 +8154,9 @@ pub fn modes() -> Result<serde_json::Value, String> {
             );
             inventory_command(&mut h, observer, transfer, true)?;
             require(
-                h.runtime.core.chests[&cell.to_array()].slot(0).count
+                h.runtime.core.simulation.chests_snapshot()[&cell.to_array()]
+                    .slot(0)
+                    .count
                     == if mode == Mode::Creative { 3 } else { 5 },
                 "Normal chest deposit in mode",
             )?;
@@ -8148,7 +8209,10 @@ pub fn modes() -> Result<serde_json::Value, String> {
                             && h.peers[owner].you.as_ref().unwrap().health == 1.
                     })?;
                     require(
-                        h.runtime.core.chests[&cell.to_array()].slot(0).count == 2
+                        h.runtime.core.simulation.chests_snapshot()[&cell.to_array()]
+                            .slot(0)
+                            .count
+                            == 2
                             && h.peers[observer]
                                 .you
                                 .as_ref()
@@ -8404,7 +8468,7 @@ mod tests {
         h.wait(|h| h.peers[owner].accepted(seq) == Some(true))
             .unwrap();
         h.wait(|h| {
-            h.runtime.core.chests[&cell.to_array()]
+            h.runtime.core.simulation.chests_snapshot()[&cell.to_array()]
                 .slots
                 .iter()
                 .map(|s| s.count)
@@ -8414,7 +8478,7 @@ mod tests {
         .unwrap();
         h.wait(|h|h.peers[owner].blasts.iter().filter(|e|matches!(e,crate::blast::Effect::Sound{directory,..} if directory=="Audio/PickableCollected")).count()==2 && h.runtime.core.simulation.projectiles().next().is_none() && h.runtime.core.simulation.pickables().all(|s|s.value!=9 && s.value!=21)).unwrap();
         let c = &h.runtime.core;
-        let chest = &c.chests[&cell.to_array()];
+        let chest = &c.simulation.chests_snapshot()[&cell.to_array()];
         assert!(chest.slots.iter().any(|s| s.value == 9 && s.count == 3));
         assert!(chest.slots.iter().any(|s| s.value == 21 && s.count == 1));
         assert!(

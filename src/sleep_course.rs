@@ -79,7 +79,9 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
     let mut furnace = crate::furnace::Furnace::new(2, core.revision, 42);
     assert!(furnace.add(0, 249, 40));
     assert!(furnace.add(furnace.fuel_index(), 22, 2));
-    core.furnaces.insert([3, 65, 0], furnace);
+    core.simulation
+        .set_furnace([3, 65, 0], furnace)
+        .unwrap_or_else(|error| core.simulation_error = Some(error));
     for (index, actor) in core.players.values_mut().enumerate() {
         actor.view.inventory = crate::inventory::Inventory::default();
         assert!(actor.view.inventory.add_slot(1, 162, 3));

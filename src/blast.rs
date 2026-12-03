@@ -805,7 +805,9 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.edit(table, 27);
     let mut slots = crate::crafting_table::Table::new(3, core.revision, 42);
     crate::crafting_table::Container::add(&mut slots, 0, 105, 1, &core.catalog, 1.);
-    core.tables.insert(table.to_array(), slots);
+    core.simulation
+        .set_table(table.to_array(), slots)
+        .unwrap_or_else(|error| core.simulation_error = Some(error));
     core.edit(IVec3::new(4, 65, 1), 105);
     core.creatures.clear();
     core.creatures.push(crate::authority::Creature {
@@ -1014,10 +1016,22 @@ impl projectiles::World for Environment<'_> {
             self.core.electric_projectile_hit(hit.cell);
         }
         // Chest registers through SubsystemBlockBehavior.HandledBlocks, not Block.Behaviors.
-        if self.value(hit.cell) & 1023 == 45
-            && !p.removed
-            && self.core.add_chest(hit.cell).acquire(p.value, 1) == 0
-        {
+        let collected = if self.value(hit.cell) & 1023 == 45 && !p.removed {
+            match self
+                .core
+                .add_chest(hit.cell)
+                .map(|mut chest| chest.acquire(p.value, 1))
+            {
+                Ok(left) => left == 0,
+                Err(error) => {
+                    self.core.simulation_error = Some(error);
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if collected {
             p.removed = true;
             self.core.save_requested = true;
             self.core.emit_blast(Effect::Sound {

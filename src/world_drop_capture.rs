@@ -59,22 +59,33 @@ pub fn prepare(core: &mut crate::authority::Core, kind: Kind) -> Result<(), Stri
     match kind {
         Kind::Table => {
             core.edit(cell, 27);
-            let t = core
-                .tables
-                .entry(cell.to_array())
-                .or_insert_with(|| crate::crafting_table::Table::new(3, core.revision, 42));
-            t.add(0, 9, 5, &core.catalog, 1.);
+            if core.simulation.table(&cell.to_array()).is_none() {
+                core.simulation.set_table(
+                    cell.to_array(),
+                    crate::crafting_table::Table::new(3, core.revision, 42),
+                )?;
+            }
+            core.simulation
+                .table_mut(&cell.to_array())
+                .ok_or("Throw course table is missing")?
+                .add(0, 9, 5, &core.catalog, 1.);
         }
         Kind::Furnace => {
             core.edit(cell, 64);
-            core.furnaces.get_mut(&cell.to_array()).unwrap().slots[3] = Slot {
+            core.simulation
+                .furnace_mut(&cell.to_array())
+                .ok_or("Throw course furnace is missing")?
+                .slots[3] = Slot {
                 value: 40,
                 count: 7,
             };
         }
         Kind::Chest => {
             core.edit(cell, 45);
-            core.chests.get_mut(&cell.to_array()).unwrap().add(0, 9, 5);
+            core.simulation
+                .chest_mut(&cell.to_array())
+                .ok_or("Throw course chest is missing")?
+                .add(0, 9, 5);
         }
         _ => {}
     }

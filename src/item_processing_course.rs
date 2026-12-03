@@ -17,8 +17,8 @@ pub fn prepare_editor(core: &mut Core) -> Result<(), String> {
 }
 pub fn prepare(core: &mut Core) -> Result<(), String> {
     crate::sleep_course::prepare(core, crate::sleep_course::Kind::Manual)?;
-    core.furnaces.clear();
-    core.chests.clear();
+    core.simulation.clear_furnaces();
+    core.simulation.clear_chests();
     core.edit(bevy::math::IVec3::new(3, 65, 0), 0);
     core.edit(bevy::math::IVec3::new(4, 65, 0), 0);
     for actor in core.players.values_mut() {
