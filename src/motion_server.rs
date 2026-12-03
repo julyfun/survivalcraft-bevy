@@ -7,6 +7,9 @@ use crate::{
 };
 impl Core {
     pub(crate) fn update_motion(&mut self) -> Result<(), String> {
+        if let Some(error) = &self.simulation_error {
+            return Err(error.clone());
+        }
         let rules = Rules {
             seed: self.config.seed,
             survival: self.config.survival,

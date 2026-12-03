@@ -49,6 +49,7 @@ fn fixture() -> (App, Actor) {
         .insert_resource(crate::loot::Profiles::load().unwrap())
         .insert_resource(rest::Beds::load().unwrap())
         .insert_resource(models::Profiles::load().unwrap())
+        .insert_resource(contacts::Profiles::load().unwrap())
         .insert_resource(terrain)
         .insert_resource(catalog);
     (app, actor)
@@ -574,6 +575,142 @@ fn ecs_motion_retains_the_same_entities_across_locomotion_and_collision() {
         assert!(physical.body.valid());
         assert!(app.world().get::<IntegrationResult>(entity).is_some());
     }
+}
+
+#[test]
+fn ecs_contacts_use_canonical_bird_health_heading_and_species() {
+    let (mut app, actor) = fixture();
+    entities::spawn_player(app.world_mut(), actor, true).unwrap();
+    let bird = entities::spawn_creature(
+        app.world_mut(),
+        model_creature(7, "Seagull", [3., 65., 0.5]),
+    )
+    .unwrap();
+    let wolf = entities::spawn_creature(
+        app.world_mut(),
+        model_creature(8, "Wolf_Gray", [4., 65., 0.5]),
+    )
+    .unwrap();
+    app.world_mut().get_mut::<Life>(bird).unwrap().health = 0.2;
+    app.world_mut()
+        .get_mut::<entities::CreatureFacing>(bird)
+        .unwrap()
+        .0 = 0.7;
+    let mut projection = app
+        .world_mut()
+        .get_mut::<entities::CreatureProjection>(bird)
+        .unwrap();
+    projection.0.health = 1.;
+    projection.0.yaw = 2.;
+    projection.0.model = "Wolf_Gray".into();
+    projection.0.id = 999;
+    app.world_mut().resource_mut::<motion::Events>().contacts = vec![
+        (BodyId::Player(1), BodyId::Creature(7)),
+        (BodyId::Creature(8), BodyId::Player(1)),
+    ];
+    app.world_mut().run_system_cached(contacts::react).unwrap();
+    let navigation = app
+        .world()
+        .get::<entities::CreatureBehavior>(bird)
+        .unwrap()
+        .navigation
+        .as_ref()
+        .unwrap();
+    let escape = navigation.fly_escape.as_ref().unwrap();
+    assert_eq!(escape.phase, crate::creature_escape::FlyPhase::Danger);
+    assert_eq!(escape.importance, 300.);
+    assert_eq!(
+        navigation.rotation.0,
+        crate::creature_motion::Rotation::yaw(0.7).0
+    );
+    assert_eq!(app.world().get::<Life>(bird).unwrap().health, 0.2);
+    assert!(
+        app.world()
+            .get::<entities::CreatureBehavior>(wolf)
+            .unwrap()
+            .navigation
+            .is_none(),
+        "A non-flying contact must not initialize an absent brain"
+    );
+}
+
+#[test]
+fn ecs_contacts_preserve_target_order_jump_and_random_consumption_in_peaceful_mode() {
+    for (mode, first) in [(2, 2), (2, 1), (0, 2)] {
+        let (mut app, actor) = fixture();
+        let mut second = actor.clone();
+        second.view.id = 2;
+        second.body.as_mut().unwrap().standing_body = Some(BodyId::Creature(7));
+        entities::spawn_player(app.world_mut(), actor, true).unwrap();
+        entities::spawn_player(app.world_mut(), second, true).unwrap();
+        let mut creature = model_creature(7, "Wolf_Gray", [3., 65., 0.5]);
+        let mut navigation = crate::creature_navigation::State::new(12, 34, 0.);
+        navigation.chase = Some(crate::creature_chase::State::new(1234));
+        creature.navigation = Some(navigation);
+        let entity = entities::spawn_creature(app.world_mut(), creature).unwrap();
+        app.world_mut().resource_mut::<Rules>().mode = mode;
+        let other = if first == 1 { 2 } else { 1 };
+        app.world_mut().resource_mut::<motion::Events>().contacts = vec![
+            (BodyId::Player(first), BodyId::Creature(7)),
+            (BodyId::Creature(7), BodyId::Player(other)),
+            (BodyId::Player(first), BodyId::Creature(7)),
+            // Delayed contacts can refer to entities that have since departed.
+            (BodyId::Creature(99), BodyId::Player(1)),
+            (BodyId::Creature(7), BodyId::Player(99)),
+        ];
+        app.world_mut().run_system_cached(contacts::react).unwrap();
+        let navigation = app
+            .world()
+            .get::<entities::CreatureBehavior>(entity)
+            .unwrap()
+            .navigation
+            .as_ref()
+            .unwrap();
+        let chase = navigation.chase.as_ref().unwrap();
+        assert_eq!(chase.target, (mode > 1).then_some(BodyId::Player(first)));
+        assert_eq!(
+            navigation.collision_jump,
+            if mode > 1 && first == 2 { 1. } else { 0. }
+        );
+        let mut expected_random = crate::noise::Random::new(1234);
+        for _ in 0..if mode > 1 { 1 } else { 3 } {
+            expected_random.unit();
+        }
+        assert_eq!(chase.random.state(), expected_random.state());
+        if mode > 1 {
+            assert_eq!(
+                (chase.range, chase.remaining, chase.importance),
+                (7., 7., 200.)
+            );
+        }
+    }
+}
+
+#[test]
+fn ecs_contact_catalog_reports_bad_data_without_poisoning_the_shared_defaults() {
+    let chase = include_str!("../data/chase24.json");
+    let escape = include_str!("../data/escape24.json");
+    let combat = include_str!("../data/combat24.json");
+    assert!(contacts::Profiles::from_sources("{", escape, combat).is_err());
+    assert!(contacts::Profiles::from_sources(chase, "{", combat).is_err());
+    let mut bad_chase: serde_json::Value = serde_json::from_str(chase).unwrap();
+    bad_chase["Wolf_Gray"]["touch"] = (-1.).into();
+    assert!(
+        contacts::Profiles::from_sources(&bad_chase.to_string(), escape, combat)
+            .err()
+            .unwrap()
+            .contains("Wolf_Gray.touch")
+    );
+    let mut bad_escape: serde_json::Value = serde_json::from_str(escape).unwrap();
+    bad_escape["profiles"]["Seagull"]["category"] = 3.into();
+    assert!(contacts::Profiles::from_sources(chase, &bad_escape.to_string(), combat).is_err());
+    let mut bad_combat: serde_json::Value = serde_json::from_str(combat).unwrap();
+    bad_combat["profiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("Player");
+    assert!(contacts::Profiles::from_sources(chase, escape, &bad_combat.to_string()).is_err());
+    assert!(contacts::Profiles::load().is_ok());
 }
 
 #[test]

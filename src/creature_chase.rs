@@ -10,6 +10,13 @@ use crate::{
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::OnceLock};
+pub fn body_hash(id: BodyId) -> i32 {
+    let encoded = match id {
+        BodyId::Player(id) => id << 1,
+        BodyId::Creature(id) => (id << 1) | 1,
+    };
+    (crate::noise::hash(encoded as u32 ^ 0x48415348) & 0x7fff_ffff) as i32
+}
 #[derive(Deserialize)]
 pub struct Profile {
     pub chase: bool,

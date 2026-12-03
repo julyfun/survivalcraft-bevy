@@ -1,5 +1,6 @@
 //! Shared, headless authority schedules. Rendering and transport are consumers,
 //! not dependencies of the simulation. Dense terrain remains a resource.
+pub mod contacts;
 pub mod disease;
 pub mod entities;
 pub mod items;
@@ -42,6 +43,7 @@ pub enum Phase {
     Integrate,
     Act,
     Project,
+    Contacts,
     Models,
     Finish,
 }
@@ -154,6 +156,7 @@ impl Plugin for AuthorityPlugin {
                     Phase::Integrate,
                     Phase::Act,
                     Phase::Project,
+                    Phase::Contacts,
                     Phase::Models,
                     Phase::Finish,
                 )
@@ -200,6 +203,7 @@ impl Plugin for AuthorityPlugin {
         items::configure(app);
         models::configure(app);
         motion::configure(app);
+        contacts::configure(app);
     }
 }
 
@@ -828,6 +832,7 @@ impl AuthorityWorld {
             .insert_resource(crate::loot::Profiles::load()?)
             .insert_resource(rest::Beds::load()?)
             .insert_resource(models::Profiles::load()?)
+            .insert_resource(contacts::Profiles::load()?)
             .insert_resource(Terrain::new(0, true))
             .insert_resource(Catalog {
                 blocks: Default::default(),

@@ -1839,7 +1839,6 @@ impl Core {
             self.simulation_error = Some(error);
             return;
         }
-        self.update_creature_contacts();
         // Original CreatureModels (10) follows every Body (2), including collision
         // responses that later bodies apply to earlier players.
         for &id in &ids {

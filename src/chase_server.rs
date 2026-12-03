@@ -6,13 +6,6 @@ use crate::{
     locomotion::BodyId,
 };
 use bevy::math::Vec3;
-fn hash(id: BodyId) -> i32 {
-    let encoded = match id {
-        BodyId::Player(id) => id << 1,
-        BodyId::Creature(id) => (id << 1) | 1,
-    };
-    (crate::noise::hash(encoded as u32 ^ 0x48415348) & 0x7fff_ffff) as i32
-}
 impl Core {
     pub(crate) fn actor_chase_frame(&self, a: &Actor) -> Option<Body> {
         let body = a.body.as_ref()?;
@@ -33,7 +26,7 @@ impl Core {
             immersion: body.immersion_depth,
             parent: None,
             standing: body.standing_body,
-            hash: hash(id),
+            hash: creature_chase::body_hash(id),
         })
     }
     pub(crate) fn creature_chase_frame(&self, a: &Creature) -> Option<Body> {
@@ -76,7 +69,7 @@ impl Core {
             immersion: body.immersion_depth,
             parent: None,
             standing: body.standing_body,
-            hash: hash(id),
+            hash: creature_chase::body_hash(id),
         })
     }
     pub(crate) fn chase_frame(&self, id: BodyId) -> Option<Body> {
@@ -711,64 +704,6 @@ impl Core {
                     }
                     crate::animal_eating::Sound::Footstep => self.creature_footfall(id, 2.),
                 }
-            }
-        }
-    }
-    pub(crate) fn update_creature_contacts(&mut self) {
-        let dt = self.sim_dt;
-        let mode = self.mode() as u8;
-        // Original Body collision invokes both components on every contact.
-        let contacts = self.body_contacts.clone();
-        for (one, two) in contacts {
-            for (me, target) in [(one, two), (two, one)] {
-                let BodyId::Creature(id) = me else { continue };
-                let Some(me) = self.chase_frame(me) else {
-                    continue;
-                };
-                let Some(target) = self.chase_frame(target) else {
-                    continue;
-                };
-                let a = self.creatures.iter_mut().find(|a| a.view.id == id).unwrap();
-                if crate::creature_escape::data()
-                    .profiles
-                    .get(&a.view.model)
-                    .is_some_and(|p| p.fly)
-                {
-                    let seed = self.config.seed ^ id as u32;
-                    let state = a.navigation.get_or_insert_with(|| {
-                        crate::creature_navigation::State::new(
-                            seed ^ 0x50494c54,
-                            seed ^ 0x4c4f434f,
-                            a.view.yaw,
-                        )
-                    });
-                    state
-                        .fly_escape
-                        .get_or_insert_with(|| crate::creature_escape::Fly::new(seed ^ 0x464c5941))
-                        .collided(me.health);
-                }
-                let Some(p) = chase_profile(&a.view.model) else {
-                    continue;
-                };
-                let Some(n) = a.navigation.as_mut() else {
-                    continue;
-                };
-                let Some(chase) = n.chase.as_mut() else {
-                    continue;
-                };
-                let c = creature_chase::Context {
-                    me: &me,
-                    bodies: &[],
-                    time: self.calendar.game_time,
-                    dt,
-                    light: self.calendar.view(self.elapsed).sky,
-                    mode,
-                    fixed: true,
-                    hit_moment: false,
-                    feed_available: n.random_feed.is_some(),
-                    reach: if self.config.survival { 5. } else { 7.5 },
-                };
-                n.collision_jump = n.collision_jump.max(chase.collided(p, &c, &target));
             }
         }
     }

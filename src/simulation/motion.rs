@@ -54,6 +54,7 @@ pub fn configure(app: &mut App) {
                 collect_outcomes,
                 project_motion_players,
                 project_creatures,
+                contacts::react,
             )
                 .chain(),
         );
