@@ -20,7 +20,6 @@ mod tests;
 pub struct Context<'a> {
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
-    pub spread: &'a mut crate::spread::Spread,
     pub chunks: &'a mut BTreeSet<[i32; 2]>,
     pub rules: Rules,
     pub frame: Frame,
@@ -199,18 +198,10 @@ impl AuthorityWorld {
         self.world.resource_mut::<items::Revision>().0 = context.revision;
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.spread,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         std::mem::swap(context.chunks, &mut self.world.resource_mut::<Chunks>().0);
         self.world.run_schedule(FurnaceStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.spread,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         std::mem::swap(context.chunks, &mut self.world.resource_mut::<Chunks>().0);
         let mut output_players = BTreeMap::new();
         for (id, cold) in owners {

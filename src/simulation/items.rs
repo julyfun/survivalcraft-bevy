@@ -34,8 +34,6 @@ pub struct PickupStep;
 pub struct Context<'a> {
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
-    pub fluids: &'a mut Fluids,
-    pub spread: &'a mut crate::spread::Spread,
     pub campfire: &'a mut Option<crate::campfire::State>,
     pub frame: Frame,
     pub rules: Rules,
@@ -310,14 +308,6 @@ impl AuthorityWorld {
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
         std::mem::swap(
-            context.fluids,
-            &mut self.world.resource_mut::<FluidState>().0,
-        );
-        std::mem::swap(
-            context.spread,
-            &mut self.world.resource_mut::<SpreadState>().0,
-        );
-        std::mem::swap(
             context.campfire,
             &mut self.world.resource_mut::<Campfire>().0,
         );
@@ -327,14 +317,6 @@ impl AuthorityWorld {
         self.world.run_schedule(PickupStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.fluids,
-            &mut self.world.resource_mut::<FluidState>().0,
-        );
-        std::mem::swap(
-            context.spread,
-            &mut self.world.resource_mut::<SpreadState>().0,
-        );
         std::mem::swap(
             context.campfire,
             &mut self.world.resource_mut::<Campfire>().0,

@@ -273,7 +273,6 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
     let mut expected = furnace.clone();
     expected.tick(&catalog, 20., 0.1);
     let mut chunks = BTreeSet::new();
-    let mut spread = crate::spread::Spread::default();
     let mut authority = AuthorityWorld::new().unwrap();
     authority.set_furnace(CELL, furnace).unwrap();
     let output = authority
@@ -281,7 +280,6 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
             Context {
                 terrain: &mut terrain,
                 catalog: &mut catalog,
-                spread: &mut spread,
                 chunks: &mut chunks,
                 rules: Rules {
                     seed: 42,

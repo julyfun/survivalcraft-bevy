@@ -121,7 +121,7 @@ impl Core {
                 replacement,
                 tool_level,
             } => {
-                self.spread.destroy_with_tool(
+                self.simulation.spread_state_mut().destroy_with_tool(
                     &mut self.world,
                     &self.catalog,
                     cell,

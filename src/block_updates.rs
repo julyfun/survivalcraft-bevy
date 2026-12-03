@@ -72,7 +72,7 @@ mod tests {
             if destroy {
                 c.destroy(p, 0);
             } else {
-                c.spread.change(&mut c.world, p, 0);
+                c.simulation.spread_state_mut().change(&mut c.world, p, 0);
                 c.flush_spread_writes();
                 c.process_block_updates();
             }

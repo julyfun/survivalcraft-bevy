@@ -53,7 +53,6 @@ pub struct Context<'a> {
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
     pub lighting: &'a mut crate::lighting::State,
-    pub fluids: &'a mut Fluids,
     pub spatial: &'a mut crate::body_space::BodySpace,
     pub frame: Frame,
     pub rules: Rules,
@@ -115,15 +114,7 @@ impl AuthorityWorld {
             context.spatial,
             &mut self.world.resource_mut::<SpatialIndex>().0,
         );
-        std::mem::swap(
-            context.fluids,
-            &mut self.world.resource_mut::<FluidState>().0,
-        );
         self.world.run_schedule(ActorsStep);
-        std::mem::swap(
-            context.fluids,
-            &mut self.world.resource_mut::<FluidState>().0,
-        );
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
         std::mem::swap(

@@ -89,54 +89,50 @@ fn materialize(
 }
 
 impl AuthorityWorld {
+    pub fn spread_state(&self) -> &crate::spread::Spread {
+        &self.world.resource::<items::SpreadState>().0
+    }
+    pub fn spread_state_mut(&mut self) -> Mut<'_, crate::spread::Spread> {
+        self.world
+            .resource_mut::<items::SpreadState>()
+            .map_unchanged(|state| &mut state.0)
+    }
+    pub fn fluid_samples(&self) -> &Fluids {
+        &self.world.resource::<FluidState>().0
+    }
+    pub fn fluid_samples_mut(&mut self) -> Mut<'_, Fluids> {
+        self.world
+            .resource_mut::<FluidState>()
+            .map_unchanged(|state| &mut state.0)
+    }
+
     pub fn spread(
         &mut self,
         frame: Frame,
         terrain: &mut Terrain,
         catalog: &mut Catalog,
-        state: &mut crate::spread::Spread,
     ) -> Result<(), String> {
         validate(&frame)?;
-        if !state.has_work() {
+        if !self.spread_state().has_work() {
             return Ok(());
         }
         self.world.insert_resource(frame);
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            state,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         self.world.run_schedule(FluidStep);
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            state,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         if let Some(error) = self.world.resource_mut::<Status>().error.take() {
             return Err(error);
         }
         Ok(())
     }
-    pub fn terrain_emissions(
-        &mut self,
-        frame: Frame,
-        state: &mut crate::spread::Spread,
-    ) -> Result<Emissions, String> {
+    pub fn terrain_emissions(&mut self, frame: Frame) -> Result<Emissions, String> {
         if !frame.age.is_finite() {
             return Err("Terrain emission time must be finite".into());
         }
         self.world.insert_resource(frame);
-        std::mem::swap(
-            state,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         self.world.run_schedule(EmissionStep);
-        std::mem::swap(
-            state,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         Ok(std::mem::take(&mut *self.world.resource_mut::<Emissions>()))
     }
 }

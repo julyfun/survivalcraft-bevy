@@ -243,7 +243,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
     for x in (-8..=24).step_by(4) {
         core.edit(IVec3::new(x, 64, -10), 73);
     }
-    core.spread = Default::default();
+    *core.simulation.spread_state_mut() = Default::default();
     core.edit(IVec3::new(1, 68, -4), 18);
     core.edit(IVec3::new(1, 65, -6), 18);
     core.edit(IVec3::new(11, 68, -4), 92);

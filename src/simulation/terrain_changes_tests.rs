@@ -211,15 +211,13 @@ fn ecs_terrain_emissions_share_pickable_ids_and_rng_and_are_drained_once() {
     }
     let mut authority = AuthorityWorld::new().unwrap();
     authority.restore_pickables(pool).unwrap();
+    *authority.spread_state_mut() = state;
     let retained = authority.pickable_entity(1);
     let result = authority
-        .terrain_emissions(
-            Frame {
-                age: 10.,
-                ..Default::default()
-            },
-            &mut state,
-        )
+        .terrain_emissions(Frame {
+            age: 10.,
+            ..Default::default()
+        })
         .unwrap();
     assert_eq!(result.writes, writes);
     assert_eq!(result.magma, magma);
@@ -230,15 +228,12 @@ fn ecs_terrain_emissions_share_pickable_ids_and_rng_and_are_drained_once() {
         serde_json::to_value(authority.pickable_snapshot()).unwrap(),
         serde_json::to_value(&expected).unwrap()
     );
-    assert!(!state.has_emissions());
+    assert!(!authority.spread_state().has_emissions());
     let result = authority
-        .terrain_emissions(
-            Frame {
-                age: 11.,
-                ..Default::default()
-            },
-            &mut state,
-        )
+        .terrain_emissions(Frame {
+            age: 11.,
+            ..Default::default()
+        })
         .unwrap();
     assert!(result.writes.is_empty() && result.debris.is_empty() && result.magma.is_empty());
     assert_eq!(
@@ -289,13 +284,14 @@ fn ecs_fluid_adapter_moves_dense_terrain_without_cloning_and_preserves_idle_stat
     set(&mut app, IVec3::new(1, 65, 1), 18);
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
-    let mut state = app
+    let state = app
         .world_mut()
         .remove_resource::<items::SpreadState>()
         .unwrap()
         .0;
     let address = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
     let mut authority = AuthorityWorld::new().unwrap();
+    *authority.spread_state_mut() = state;
     authority
         .spread(
             Frame {
@@ -304,7 +300,6 @@ fn ecs_fluid_adapter_moves_dense_terrain_without_cloning_and_preserves_idle_stat
             },
             &mut terrain,
             &mut catalog,
-            &mut state,
         )
         .unwrap();
     assert_eq!(
@@ -312,7 +307,7 @@ fn ecs_fluid_adapter_moves_dense_terrain_without_cloning_and_preserves_idle_stat
         address
     );
     assert_eq!(terrain.get(IVec3::new(2, 65, 1)), 18);
-    let mut idle = Spread::default();
+    *authority.spread_state_mut() = Spread::default();
     let before = edits(&terrain);
     authority
         .spread(
@@ -322,11 +317,10 @@ fn ecs_fluid_adapter_moves_dense_terrain_without_cloning_and_preserves_idle_stat
             },
             &mut terrain,
             &mut catalog,
-            &mut idle,
         )
         .unwrap();
     assert_eq!(edits(&terrain), before);
-    assert!(!idle.has_work());
+    assert!(!authority.spread_state().has_work());
 }
 
 #[test]
@@ -362,4 +356,271 @@ fn ecs_invalid_fluid_or_emission_clock_leaves_queued_work_and_pool_intact() {
             .count(),
         0
     );
+}
+
+#[test]
+fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domains() {
+    let mut app = fixture();
+    let mut expected_app = fixture();
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let mut reference = expected_app
+        .world_mut()
+        .remove_resource::<Terrain>()
+        .unwrap();
+    let mut authority = AuthorityWorld::new().unwrap();
+    let mut expected = Spread::default();
+    let mut samples = Fluids::default();
+    let mut drops = crate::pickables::Pickables::new(17);
+    authority.restore_pickables(drops.clone()).unwrap();
+    let queue_address = std::ptr::from_ref(authority.spread_state());
+    let cache_address = std::ptr::from_ref(authority.fluid_samples());
+    let mut campfire = None;
+    let mut lighting = crate::lighting::State::default();
+    let mut spatial = BodySpace::default();
+    let mut furnace_chunks = BTreeSet::new();
+    let mut emitted = 0;
+    for (cell, value) in [
+        (IVec3::new(1, 66, 1), 18),
+        (IVec3::new(-4, 65, -4), 92),
+        (IVec3::new(2, 65, 1), 4),
+    ] {
+        authority
+            .spread_state_mut()
+            .change(&mut terrain, cell, value);
+        expected.change(&mut reference, cell, value);
+    }
+    for tick in 0..180 {
+        let age = (tick + 1) as f64 * f64::from(DT);
+        let frame = || Frame {
+            tick: tick as u64,
+            age,
+            dt: DT,
+            ..Default::default()
+        };
+        if tick == 45 || tick == 80 {
+            let cell = if tick == 45 {
+                IVec3::new(1, 66, 1)
+            } else {
+                IVec3::new(-3, 64, -4)
+            };
+            authority.spread_state_mut().change(&mut terrain, cell, 0);
+            expected.change(&mut reference, cell, 0);
+        }
+        let point = IVec3::new(1, 65, 1);
+        assert_eq!(
+            authority.fluid_samples_mut().flow(&terrain, point, age),
+            samples.flow(&reference, point, age),
+        );
+        // These are the real production entry points, interleaved on one World.
+        // None can replace the canonical queues or the shared water-flow cache.
+        authority
+            .pickup(
+                items::Context {
+                    terrain: &mut terrain,
+                    catalog: &mut catalog,
+                    campfire: &mut campfire,
+                    frame: frame(),
+                    rules: Rules::default(),
+                    revision: 0,
+                },
+                BTreeMap::new(),
+            )
+            .unwrap();
+        drops.update(&mut reference, &mut samples, &mut [], age, DT);
+        let result = authority
+            .process_furnaces(
+                inventories::processing::Context {
+                    terrain: &mut terrain,
+                    catalog: &mut catalog,
+                    chunks: &mut furnace_chunks,
+                    rules: Rules::default(),
+                    frame: frame(),
+                    revision: 0,
+                },
+                BTreeMap::new(),
+            )
+            .unwrap();
+        assert!(result.events.error.is_none());
+        let handle = authority.begin_support(IVec3::new(12, 90, 12));
+        assert_eq!(
+            authority
+                .support(
+                    support::Context {
+                        terrain: &mut terrain,
+                        catalog: &mut catalog,
+                    },
+                    handle,
+                    None
+                )
+                .unwrap(),
+            support::Signal::Complete
+        );
+        authority
+            .actors(
+                actors::Context {
+                    terrain: &mut terrain,
+                    catalog: &mut catalog,
+                    lighting: &mut lighting,
+                    spatial: &mut spatial,
+                    frame: frame(),
+                    rules: Rules::default(),
+                    sky: 1.,
+                },
+                actors::Batch {
+                    players: BTreeMap::new(),
+                    connected: BTreeSet::new(),
+                    creatures: vec![],
+                    shared: None,
+                    audio: None,
+                    friendly_fire: true,
+                },
+            )
+            .unwrap();
+        authority
+            .spread(frame(), &mut terrain, &mut catalog)
+            .unwrap();
+        expected.update(&mut reference, &catalog, age, DT);
+        assert_eq!(edits(&terrain), edits(&reference), "grid at {tick}");
+        assert_eq!(
+            serde_json::to_value(authority.spread_state()).unwrap(),
+            serde_json::to_value(&expected).unwrap(),
+            "queues at {tick}"
+        );
+        let writes = expected.take_writes();
+        let magma = expected.take_added_magma();
+        let expected_debris = std::mem::take(&mut expected.debris);
+        for drop in std::mem::take(&mut expected.drops) {
+            emitted += 1;
+            drops.add(drop.value, drop.count, drop.position, None, None, age);
+        }
+        let effects = authority.terrain_emissions(frame()).unwrap();
+        assert_eq!(effects.writes, writes);
+        assert_eq!(effects.magma, magma);
+        assert_eq!(debris(&effects.debris), debris(&expected_debris));
+        assert_eq!(
+            serde_json::to_value(authority.pickable_snapshot()).unwrap(),
+            serde_json::to_value(&drops).unwrap(),
+            "drop state and RNG at {tick}"
+        );
+        assert_eq!(
+            serde_json::to_value(authority.fluid_samples()).unwrap(),
+            serde_json::to_value(&samples).unwrap(),
+            "sampling cache at {tick}"
+        );
+        assert_eq!(std::ptr::from_ref(authority.spread_state()), queue_address);
+        assert_eq!(std::ptr::from_ref(authority.fluid_samples()), cache_address);
+    }
+    assert!(
+        emitted > 0,
+        "Actual washed blocks must exercise drop materialization"
+    );
+    assert_ne!(
+        serde_json::to_string(&samples).unwrap(),
+        serde_json::to_string(&Fluids::default()).unwrap()
+    );
+    let before = serde_json::to_value(authority.spread_state()).unwrap();
+    assert!(
+        authority
+            .spread(
+                Frame {
+                    age: f64::NAN,
+                    ..Default::default()
+                },
+                &mut terrain,
+                &mut catalog
+            )
+            .is_err()
+    );
+    assert!(
+        authority
+            .terrain_emissions(Frame {
+                age: f64::NAN,
+                ..Default::default()
+            })
+            .is_err()
+    );
+    assert_eq!(
+        serde_json::to_value(authority.spread_state()).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn resident_fluid_queues_and_nonempty_flow_cache_round_trip_through_the_actual_save() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = crate::authority::Config {
+        natural_spawning: false,
+        seed: 42,
+        flat: true,
+        survival: true,
+        save: directory.path().join("resident-fluids.server.json"),
+        legacy: None,
+        source: None,
+    };
+    let catalog = || Catalog::load(std::path::Path::new("assets")).unwrap();
+    let mut core = crate::authority::Core::open(config.clone(), catalog()).unwrap();
+    core.simulation.time_mut().weather.enabled = false;
+    let cell = IVec3::new(0, 90, 0);
+    for x in -3..=3 {
+        for z in -3..=3 {
+            core.edit(cell + IVec3::new(x, -1, z), 3);
+        }
+    }
+    core.edit(cell, 18);
+    assert!(
+        core.simulation
+            .fluid_samples_mut()
+            .flow(&core.world, cell, 0.)
+            .is_some()
+    );
+    assert!(core.simulation.spread_state().has_work());
+    let queue = serde_json::to_value(core.simulation.spread_state()).unwrap();
+    let samples = serde_json::to_value(core.simulation.fluid_samples()).unwrap();
+    assert_ne!(samples, serde_json::to_value(Fluids::default()).unwrap());
+    core.save().unwrap();
+    let mut restored = crate::authority::Core::open(config, catalog()).unwrap();
+    assert_eq!(
+        serde_json::to_value(restored.simulation.spread_state()).unwrap(),
+        queue
+    );
+    assert_eq!(
+        serde_json::to_value(restored.simulation.fluid_samples()).unwrap(),
+        samples
+    );
+    for tick in 1..=60 {
+        let age = tick as f64 * f64::from(DT);
+        assert_eq!(
+            core.simulation
+                .fluid_samples_mut()
+                .flow(&core.world, cell, age),
+            restored
+                .simulation
+                .fluid_samples_mut()
+                .flow(&restored.world, cell, age),
+        );
+        for world in [&mut core, &mut restored] {
+            world
+                .simulation
+                .spread(
+                    Frame {
+                        age,
+                        ..Default::default()
+                    },
+                    &mut world.world,
+                    &mut world.catalog,
+                )
+                .unwrap();
+            world.flush_spread_writes();
+        }
+        assert_eq!(edits(&core.world), edits(&restored.world));
+        assert_eq!(
+            serde_json::to_value(core.simulation.spread_state()).unwrap(),
+            serde_json::to_value(restored.simulation.spread_state()).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(core.simulation.fluid_samples()).unwrap(),
+            serde_json::to_value(restored.simulation.fluid_samples()).unwrap()
+        );
+    }
 }

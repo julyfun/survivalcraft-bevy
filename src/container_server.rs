@@ -36,7 +36,6 @@ impl Core {
             processing::Context {
                 terrain: &mut self.world,
                 catalog: &mut self.catalog,
-                spread: &mut self.spread,
                 chunks: &mut self.furnace_chunks,
                 rules,
                 frame: Frame {

@@ -148,24 +148,15 @@ fn run(
     ecs: &mut AuthorityWorld,
     terrain: &mut Terrain,
     catalog: &mut Catalog,
-    spread: &mut Spread,
     handle: Handle,
     trace: &mut Vec<serde_json::Value>,
 ) {
     let mut completed = None;
     while let Signal::Flush = ecs
-        .support(
-            Context {
-                terrain,
-                catalog,
-                spread,
-            },
-            handle,
-            completed.take(),
-        )
+        .support(Context { terrain, catalog }, handle, completed.take())
         .unwrap()
     {
-        completed = Some(drain(spread, trace));
+        completed = Some(drain(&mut ecs.spread_state_mut(), trace));
     }
 }
 fn setup(world: &mut Terrain, case: u32) -> IVec3 {
@@ -215,24 +206,16 @@ fn ecs_support_matches_native_flush_order_drops_rng_and_cross_chunk_cascades() {
         let p = setup(&mut terrain, case);
         let (mut reference, _) = scene();
         assert_eq!(setup(&mut reference, case), p);
-        let mut spread = Spread::default();
         let mut old_spread = Spread::default();
         let mut trace = Vec::new();
         let mut old_trace = Vec::new();
         source_support(&mut reference, &catalog, &mut old_spread, p, &mut old_trace);
         let mut ecs = AuthorityWorld::new().unwrap();
         let handle = ecs.begin_support(p);
-        run(
-            &mut ecs,
-            &mut terrain,
-            &mut catalog,
-            &mut spread,
-            handle,
-            &mut trace,
-        );
+        run(&mut ecs, &mut terrain, &mut catalog, handle, &mut trace);
         assert_eq!(trace, old_trace, "case {case}");
         assert_eq!(
-            serde_json::to_value(&spread).unwrap(),
+            serde_json::to_value(ecs.spread_state()).unwrap(),
             serde_json::to_value(&old_spread).unwrap()
         );
         for x in -3..=4 {
@@ -264,7 +247,6 @@ fn support_jobs_observe_synchronous_observers_and_keep_nested_traversals_separat
             terrain.edit(point + IVec3::Y * y, 127);
         }
     }
-    let mut spread = Spread::default();
     let mut ecs = AuthorityWorld::new().unwrap();
     let outer = ecs.begin_support(p);
     assert_eq!(
@@ -272,7 +254,6 @@ fn support_jobs_observe_synchronous_observers_and_keep_nested_traversals_separat
             Context {
                 terrain: &mut terrain,
                 catalog: &mut catalog,
-                spread: &mut spread
             },
             outer,
             None
@@ -280,40 +261,31 @@ fn support_jobs_observe_synchronous_observers_and_keep_nested_traversals_separat
         .unwrap(),
         Signal::Flush
     );
-    let before = serde_json::to_value(&spread).unwrap();
+    let before = serde_json::to_value(ecs.spread_state()).unwrap();
     assert!(
         ecs.support(
             Context {
                 terrain: &mut terrain,
                 catalog: &mut catalog,
-                spread: &mut spread
             },
             outer,
             None
         )
         .is_err()
     );
-    assert_eq!(serde_json::to_value(&spread).unwrap(), before);
+    assert_eq!(serde_json::to_value(ecs.spread_state()).unwrap(), before);
     let mut trace = Vec::new();
-    let completed = drain(&mut spread, &mut trace);
+    let completed = drain(&mut ecs.spread_state_mut(), &mut trace);
     // A synchronous observer changes the next block before traversal resumes.
     terrain.edit(p + IVec3::Y * 2, 7);
     let inner = ecs.begin_support(q);
-    run(
-        &mut ecs,
-        &mut terrain,
-        &mut catalog,
-        &mut spread,
-        inner,
-        &mut trace,
-    );
+    run(&mut ecs, &mut terrain, &mut catalog, inner, &mut trace);
     assert!(ecs.world.get::<Job>(outer.0).is_some());
     let next = ecs
         .support(
             Context {
                 terrain: &mut terrain,
                 catalog: &mut catalog,
-                spread: &mut spread,
             },
             outer,
             Some(completed),

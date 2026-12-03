@@ -586,8 +586,15 @@ impl Core {
         }
         Environment { core: self }.ignite(p, 1.);
         match self.world.get(p) {
-            61 | 62 => self.spread.destroy(&mut self.world, &self.catalog, p, 0),
-            8 => self.spread.change(&mut self.world, p, 2),
+            61 | 62 => {
+                self.simulation
+                    .spread_state_mut()
+                    .destroy(&mut self.world, &self.catalog, p, 0)
+            }
+            8 => self
+                .simulation
+                .spread_state_mut()
+                .change(&mut self.world, p, 2),
             _ => return,
         }
         self.flush_spread_writes();
@@ -859,13 +866,20 @@ impl explosions::World for Environment<'_> {
                 self.core.blast.fires.retain(|(q, _)| *q != p.to_array());
             }
         }
-        self.core.spread.change(&mut self.core.world, p, value);
+        self.core
+            .simulation
+            .spread_state_mut()
+            .change(&mut self.core.world, p, value);
         self.core.flush_spread_writes();
     }
     fn drops(&mut self, value: u32, next: u32, tool: u32) -> Vec<Slot> {
-        self.core
-            .spread
-            .drop_values(&self.core.world, &self.core.catalog, value, next, tool)
+        self.core.simulation.spread_state_mut().drop_values(
+            &self.core.world,
+            &self.core.catalog,
+            value,
+            next,
+            tool,
+        )
     }
     fn on_explosion(&mut self, p: IVec3, pressure: f32) {
         let value = self.value(p);

@@ -43,7 +43,7 @@ impl Core {
         let output = self.simulation.fires(
             fires::Context {
                 terrain: &mut self.world,
-                spread: &mut self.spread,
+
                 frame: Frame {
                     tick: self.tick,
                     age: self.simulation.time().elapsed,

@@ -45,7 +45,6 @@ impl Core {
             crate::simulation::moving::Context {
                 terrain: &mut self.world,
                 catalog: &mut self.catalog,
-                spread: &mut self.spread,
                 enabled,
                 frame: crate::simulation::Frame {
                     tick: self.tick,

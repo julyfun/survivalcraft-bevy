@@ -224,7 +224,6 @@ fn moving_adapter_preserves_storage_and_returns_original_sets_on_invalid_clock()
     let mut app = fixture();
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
-    let mut spread = crate::spread::Spread::default();
     let chunk = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
     let set = column(1, CELL);
     let blocks = set.blocks.as_ptr();
@@ -240,7 +239,6 @@ fn moving_adapter_preserves_storage_and_returns_original_sets_on_invalid_clock()
             Context {
                 terrain: &mut terrain,
                 catalog: &mut catalog,
-                spread: &mut spread,
                 frame: Frame {
                     dt: f32::NAN,
                     ..Default::default()

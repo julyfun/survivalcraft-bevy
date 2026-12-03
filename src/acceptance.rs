@@ -1297,7 +1297,7 @@ pub fn spreading() -> Result<serde_json::Value, String> {
         }
         let target = IVec3::new(0, 66, -3);
         h.runtime.core.edit(target, 3);
-        h.runtime.core.spread = Default::default();
+        *h.runtime.core.simulation.spread_state_mut() = Default::default();
         let owner = h.add(tcp, None)?;
         let observer = h.add(!tcp, None)?;
         let ids = [h.peers[owner].id, h.peers[observer].id];
@@ -1368,13 +1368,13 @@ pub fn spreading() -> Result<serde_json::Value, String> {
                 "Save changed exact propagation clock",
             )?;
             require(
-                serde_json::to_value(&h.runtime.core.spread).unwrap()
-                    == serde_json::to_value(&restored.spread).unwrap(),
+                serde_json::to_value(h.runtime.core.simulation.spread_state()).unwrap()
+                    == serde_json::to_value(restored.simulation.spread_state()).unwrap(),
                 &format!(
                     "Save changed pending propagation order at time {}: original {} loaded {}",
                     h.runtime.core.simulation.time().elapsed,
-                    serde_json::to_string(&h.runtime.core.spread).unwrap(),
-                    serde_json::to_string(&restored.spread).unwrap()
+                    serde_json::to_string(h.runtime.core.simulation.spread_state()).unwrap(),
+                    serde_json::to_string(restored.simulation.spread_state()).unwrap()
                 ),
             )?;
             for x in -8..=8 {
@@ -1521,8 +1521,8 @@ pub fn fluids() -> Result<serde_json::Value, String> {
         )?;
         loaded_twin.connected = restored.connected.clone();
         require(
-            serde_json::to_value(&restored.fluids).unwrap()
-                == serde_json::to_value(&h.runtime.core.fluids).unwrap(),
+            serde_json::to_value(restored.simulation.fluid_samples()).unwrap()
+                == serde_json::to_value(h.runtime.core.simulation.fluid_samples()).unwrap(),
             "Save lost shared water-flow cache",
         )?;
         for _ in 0..90 {
@@ -1546,8 +1546,8 @@ pub fn fluids() -> Result<serde_json::Value, String> {
                 "Two loaded survival water bodies diverged",
             )?;
             require(
-                serde_json::to_value(&restored.fluids).unwrap()
-                    == serde_json::to_value(&loaded_twin.fluids).unwrap(),
+                serde_json::to_value(restored.simulation.fluid_samples()).unwrap()
+                    == serde_json::to_value(loaded_twin.simulation.fluid_samples()).unwrap(),
                 "Two loaded water-flow caches diverged",
             )?;
         }
@@ -2629,32 +2629,43 @@ pub fn drop_overrides() -> Result<serde_json::Value, String> {
         for _ in 0..16 {
             for value in [204 | (2 << 14), 13, 258 | (3 << 14), 133 | (2047 << 14)] {
                 let current = &mut h.runtime.core;
-                let a = current
-                    .spread
-                    .drop_values(&current.world, &current.catalog, value, 0, 0);
-                let b =
-                    restored
-                        .spread
-                        .drop_values(&restored.world, &restored.catalog, value, 0, 0);
+                let a = current.simulation.spread_state_mut().drop_values(
+                    &current.world,
+                    &current.catalog,
+                    value,
+                    0,
+                    0,
+                );
+                let b = restored.simulation.spread_state_mut().drop_values(
+                    &restored.world,
+                    &restored.catalog,
+                    value,
+                    0,
+                    0,
+                );
                 require(
                     a == b
-                        && serde_json::to_value(&current.spread).unwrap()
-                            == serde_json::to_value(&restored.spread).unwrap(),
+                        && serde_json::to_value(current.simulation.spread_state()).unwrap()
+                            == serde_json::to_value(restored.simulation.spread_state()).unwrap(),
                     "Shared block/leaf RNG or drops diverged after save",
                 )?;
             }
         }
         // Pre-overrides saves have only the old per-block Random map.
-        let mut old = serde_json::to_value(&h.runtime.core.spread).unwrap();
+        let mut old = serde_json::to_value(h.runtime.core.simulation.spread_state()).unwrap();
         let old_base = old["block_drops"]["base"].clone();
         old["random"] = old_base;
         old.as_object_mut().unwrap().remove("block_drops");
         let mut migrated: crate::spread::Spread =
             serde_json::from_value(old).map_err(|e| e.to_string())?;
         let c = &mut h.runtime.core;
-        let a = c
-            .spread
-            .drop_values(&c.world, &c.catalog, 204 | (2 << 14), 0, 0);
+        let a = c.simulation.spread_state_mut().drop_values(
+            &c.world,
+            &c.catalog,
+            204 | (2 << 14),
+            0,
+            0,
+        );
         let b = migrated.drop_values(&c.world, &c.catalog, 204 | (2 << 14), 0, 0);
         require(
             a == b,

@@ -83,7 +83,6 @@ impl Core {
                 },
                 &mut self.world,
                 &mut self.catalog,
-                &mut self.spread,
             )?,
             Op::FluidWrites => {
                 for p in self.flush_spread_writes() {

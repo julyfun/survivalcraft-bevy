@@ -31,7 +31,6 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
     actor.view.inventory.add_slot(0, 9, 5);
     actor.open_bench = Some(chest);
     let mut players = BTreeMap::from([(1, actor)]);
-    let mut spread = crate::spread::Spread::default();
     let mut chunks = BTreeSet::new();
     for tick in 0..90 {
         let frame = || Frame {
@@ -80,7 +79,6 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
                 processing::Context {
                     terrain: &mut terrain,
                     catalog: &mut catalog,
-                    spread: &mut spread,
                     chunks: &mut chunks,
                     rules: Rules::default(),
                     frame: frame(),
@@ -167,8 +165,6 @@ fn falling_items_discover_one_resident_chest_and_share_its_storage_in_the_same_s
     for count in [2, 3] {
         authority.add_pickable(9, count, [0.5, 66.2, 0.5], Some([0., -2., 0.]), None, 0.);
     }
-    let mut fluids = Fluids::default();
-    let mut spread = crate::spread::Spread::default();
     let mut campfire = None;
     for tick in 0..60 {
         let output = authority
@@ -176,8 +172,6 @@ fn falling_items_discover_one_resident_chest_and_share_its_storage_in_the_same_s
                 items::Context {
                     terrain: &mut terrain,
                     catalog: &mut catalog,
-                    fluids: &mut fluids,
-                    spread: &mut spread,
                     campfire: &mut campfire,
                     revision: 7,
                     rules: Rules {

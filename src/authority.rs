@@ -273,8 +273,6 @@ pub struct Core {
     pub local_owner: Option<PlayerId>,
     pub body_space: BodySpace,
     pub body_contacts: Vec<(BodyId, BodyId)>,
-    pub fluids: Fluids,
-    pub spread: Spread,
     pub pending_explosions: Vec<crate::furnace::ExplosionRequest>,
     pub(crate) furnace_chunks: BTreeSet<[i32; 2]>,
     pub meters: Option<crate::meters::State>,
@@ -349,8 +347,6 @@ impl Core {
             local_owner: None,
             body_space: BodySpace::default(),
             body_contacts: Vec::new(),
-            fluids: Fluids::default(),
-            spread: Spread::default(),
             pending_explosions: Vec::new(),
             furnace_chunks: BTreeSet::new(),
             meters: Some(crate::meters::State::default()),
@@ -515,8 +511,8 @@ impl Core {
             core.simulation.set_next_creature(saved.next_creature);
             core.creatures = saved.creatures;
             core.body_space = saved.body_space;
-            core.fluids = saved.fluids;
-            core.spread = saved.spread;
+            *core.simulation.fluid_samples_mut() = saved.fluids;
+            *core.simulation.spread_state_mut() = saved.spread;
             if let Some(blast) = saved.blast {
                 core.blast = crate::blast::State::load(blast)?;
                 core.import_blast_runtime()?;
@@ -528,10 +524,10 @@ impl Core {
                     .pickables
                     .unwrap_or_else(|| Pickables::new(core.config.seed)),
             )?;
-            if !core.spread.valid() {
+            if !core.simulation.spread_state().valid() {
                 return Err("Invalid saved liquid updates".into());
             }
-            if !core.fluids.valid() {
+            if !core.simulation.fluid_samples().valid() {
                 return Err("Invalid saved fluid flow".into());
             }
             if !core.body_space.valid() {
@@ -802,7 +798,7 @@ impl Core {
             // Notifications read terrain before locomotion can request nearby chunks.
             // A saved in-progress propagation must see the same loaded boundaries.
             if (core.simulation.time().weather.enabled
-                || core.spread.has_work()
+                || core.simulation.spread_state().has_work()
                 || core.simulation.pickable_count() > 0
                 || core.blast.has_work()
                 || core.simulation.has_fuses()
@@ -1376,8 +1372,6 @@ impl Core {
             crate::simulation::items::Context {
                 terrain: &mut self.world,
                 catalog: &mut self.catalog,
-                fluids: &mut self.fluids,
-                spread: &mut self.spread,
                 campfire: &mut self.blast.campfire,
                 rules,
                 frame,
@@ -1513,7 +1507,7 @@ impl Core {
             let result = crate::bucket::apply(
                 &mut self.world,
                 &self.catalog,
-                &mut self.spread,
+                &mut self.simulation.spread_state_mut(),
                 &mut a.view.inventory,
                 crate::bucket::Request {
                     slot: a.view.selected as usize,
@@ -1716,7 +1710,8 @@ impl Core {
     }
     pub fn destroy(&mut self, p: IVec3, value: u32) {
         self.world.ensure(key(p));
-        self.spread
+        self.simulation
+            .spread_state_mut()
             .destroy(&mut self.world, &self.catalog, p, value);
         for cell in self.flush_spread_writes() {
             self.update_shapes(cell);
@@ -1740,7 +1735,6 @@ impl Core {
                 Context {
                     terrain: &mut self.world,
                     catalog: &mut self.catalog,
-                    spread: &mut self.spread,
                 },
                 job,
                 completed.take(),
@@ -1757,22 +1751,21 @@ impl Core {
     }
     fn write_edit(&mut self, p: IVec3, value: u32) {
         self.world.ensure(key(p));
-        self.spread.change(&mut self.world, p, value);
+        self.simulation
+            .spread_state_mut()
+            .change(&mut self.world, p, value);
         self.flush_spread_writes();
     }
     pub(crate) fn flush_spread_writes(&mut self) -> Vec<IVec3> {
-        if !self.spread.has_emissions() {
+        if !self.simulation.spread_state().has_emissions() {
             return Vec::new();
         }
-        let emissions = match self.simulation.terrain_emissions(
-            crate::simulation::Frame {
-                tick: self.tick,
-                age: self.simulation.time().elapsed,
-                game_time: self.simulation.time().calendar.game_time,
-                dt: self.sim_dt,
-            },
-            &mut self.spread,
-        ) {
+        let emissions = match self.simulation.terrain_emissions(crate::simulation::Frame {
+            tick: self.tick,
+            age: self.simulation.time().elapsed,
+            game_time: self.simulation.time().calendar.game_time,
+            dt: self.sim_dt,
+        }) {
             Ok(emissions) => emissions,
             Err(error) => {
                 self.simulation_error = Some(error);
@@ -2085,8 +2078,8 @@ impl Core {
             }),
             local_owner: self.local_owner,
             body_space: self.body_space.clone(),
-            fluids: self.fluids.clone(),
-            spread: self.spread.clone(),
+            fluids: self.simulation.fluid_samples().clone(),
+            spread: self.simulation.spread_state().clone(),
             pickables: Some(self.simulation.pickable_snapshot()),
             blast: Some(self.saved_blast()),
             meters: self.meters.clone(),

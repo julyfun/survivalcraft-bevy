@@ -352,7 +352,6 @@ fn finish(
 pub struct Context<'a> {
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
-    pub spread: &'a mut crate::spread::Spread,
     pub frame: Frame,
     pub enabled: bool,
 }
@@ -393,17 +392,9 @@ impl AuthorityWorld {
         });
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.spread,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         self.world.run_schedule(MovingStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.spread,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         let mut query = self
             .world
             .query_filtered::<(Entity, &Order, Option<&Retired>), With<MovingSet>>();

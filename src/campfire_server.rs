@@ -42,7 +42,6 @@ impl Core {
             campfires::Context {
                 terrain: &mut self.world,
                 catalog: &mut self.catalog,
-                spread: &mut self.spread,
                 rules,
                 frame: Frame {
                     tick: self.tick,

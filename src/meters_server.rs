@@ -84,9 +84,12 @@ impl World for Environment<'_> {
 }
 impl meters::World for Environment<'_> {
     fn destroy(&mut self, p: IVec3) {
-        self.core
-            .spread
-            .destroy(&mut self.core.world, &self.core.catalog, p, 0);
+        self.core.simulation.spread_state_mut().destroy(
+            &mut self.core.world,
+            &self.core.catalog,
+            p,
+            0,
+        );
         self.core.flush_spread_writes();
     }
     fn invalidate(&mut self, _p: IVec3) {

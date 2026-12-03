@@ -287,7 +287,6 @@ fn electric_replacement(terrain: &Terrain, cell: IVec3, value: u32) -> Option<u3
 pub struct Context<'a> {
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
-    pub spread: &'a mut crate::spread::Spread,
 }
 impl AuthorityWorld {
     pub fn begin_support(&mut self, cell: IVec3) -> Handle {
@@ -316,17 +315,9 @@ impl AuthorityWorld {
         self.world.resource_mut::<Request>().0 = Some((handle, completed));
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.spread,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         self.world.run_schedule(SupportStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.spread,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         self.world
             .resource_mut::<Reply>()
             .0

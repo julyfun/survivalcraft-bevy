@@ -33,7 +33,6 @@ pub struct Events {
 }
 pub struct Context<'a> {
     pub terrain: &'a mut Terrain,
-    pub spread: &'a mut crate::spread::Spread,
     pub frame: Frame,
     pub rules: Rules,
 }
@@ -267,16 +266,8 @@ impl AuthorityWorld {
         self.world.insert_resource(batch.store);
         self.world.resource_mut::<Requests>().0 = vec![batch.operation];
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(
-            context.spread,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         self.world.run_schedule(FireStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(
-            context.spread,
-            &mut self.world.resource_mut::<items::SpreadState>().0,
-        );
         let mut players = BTreeMap::new();
         for (id, cold) in owners {
             let (mut actor, _) = take_player(&mut self.world, id)?;

@@ -192,8 +192,8 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
     core.meter_chunks.clear();
     core.pending_explosions.clear();
     core.body_space = Default::default();
-    core.fluids = Default::default();
-    core.spread = Default::default();
+    *core.simulation.fluid_samples_mut() = Default::default();
+    *core.simulation.spread_state_mut() = Default::default();
     core.simulation
         .restore_pickables(crate::pickables::Pickables::new(core.config.seed))
         .unwrap_or_else(|error| core.simulation_error = Some(error));

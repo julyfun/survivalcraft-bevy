@@ -349,7 +349,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
             }
         }
     }
-    core.spread = Default::default();
+    *core.simulation.spread_state_mut() = Default::default();
     for x in -1..=1 {
         for z in -5..=-3 {
             core.edit(IVec3::new(x, 65, z), 18);

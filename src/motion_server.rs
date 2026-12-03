@@ -30,7 +30,7 @@ impl Core {
                 catalog: &mut self.catalog,
                 lighting: &mut self.lighting,
                 spatial: &mut self.body_space,
-                fluids: &mut self.fluids,
+
                 frame,
                 rules,
                 sky,

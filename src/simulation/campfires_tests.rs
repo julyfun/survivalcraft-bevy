@@ -259,14 +259,12 @@ fn ecs_campfire_adapter_moves_state_and_listeners_and_releases_its_scope() {
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let address = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
     let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
-    let mut spread = crate::spread::Spread::default();
     let mut authority = AuthorityWorld::new().unwrap();
     let output = authority
         .campfires(
             Context {
                 terrain: &mut terrain,
                 catalog: &mut catalog,
-                spread: &mut spread,
                 rules: Rules::default(),
                 frame: Frame {
                     age: 1.,
@@ -354,7 +352,7 @@ fn native_campfire_publication_does_not_echo_its_own_changed_callbacks() {
         serde_json::to_value(core.blast.campfire.as_ref().unwrap()).unwrap(),
         serde_json::to_value(initial).unwrap()
     );
-    assert!(!core.spread.has_emissions());
+    assert!(!core.simulation.spread_state().has_emissions());
 }
 
 #[test]

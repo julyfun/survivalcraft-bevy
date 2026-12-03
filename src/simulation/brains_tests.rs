@@ -473,7 +473,7 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
                 catalog: &mut catalog,
                 lighting: &mut lighting,
                 spatial: &mut spatial,
-                fluids: &mut Fluids::default(),
+
                 frame: Frame {
                     game_time: 2.,
                     age: 2.,

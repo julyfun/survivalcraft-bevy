@@ -316,7 +316,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
             }
         }
     }
-    core.spread = Default::default();
+    *core.simulation.spread_state_mut() = Default::default();
     core.simulation.time_mut().elapsed = 0.;
     core.edit(IVec3::new(0, 65, -3), 18);
     core.edit(IVec3::new(10, 65, -3), 92);
