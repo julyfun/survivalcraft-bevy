@@ -17,18 +17,6 @@ pub struct Runtime {
 struct Environment<'a> {
     core: &'a mut Core,
 }
-pub(crate) fn supported_by(value: u32, support: u32, face: usize, valid_cell: bool) -> bool {
-    let p = crate::thermal::properties(support);
-    if matches!(value & 1023, 133 | 138) {
-        // Wire domains and batteries use the block-wide IsTransparent field.
-        p.collidable && !p.transparent
-    } else {
-        // Mounted elements query a face and allow the top of fences.
-        !valid_cell
-            || (p.collidable && !crate::ladders::face_transparent(support, face).unwrap_or(true))
-            || (face == 4 && crate::electric_shapes::fence(support))
-    }
-}
 impl World for Environment<'_> {
     fn value(&self, point: [i32; 3]) -> u32 {
         let p = IVec3::from_array(point);
@@ -48,56 +36,6 @@ impl World for Environment<'_> {
     }
 }
 impl Core {
-    pub(crate) fn electric_support_changed(&mut self, cell: IVec3, value: u32) -> bool {
-        const NORMALS: [IVec3; 6] = [
-            IVec3::Z,
-            IVec3::X,
-            IVec3::NEG_Z,
-            IVec3::NEG_X,
-            IVec3::Y,
-            IVec3::NEG_Y,
-        ];
-        let valid = |face: usize| {
-            let p = cell - NORMALS[face];
-            let support = self.world.value(p);
-            supported_by(value, support, face, (0..256).contains(&p.y))
-        };
-        let next = match value & 1023 {
-            133 => {
-                let old = value >> 14 & 63;
-                let mut mask = old;
-                for face in 0..6 {
-                    if mask & (1 << face) != 0 && !valid(face) {
-                        mask &= !(1 << face)
-                    }
-                }
-                if old == mask {
-                    return false;
-                }
-                if mask == 0 {
-                    0
-                } else {
-                    electricity::set_data(value, ((value >> 14) & !63) | mask)
-                }
-            }
-            id if matches!(id, 138 | 139 | 141 | 142)
-                || crate::logic_gates::supported(value)
-                || crate::delay_gates::supported(value)
-                || crate::stateful_electric::supported(value)
-                || crate::signal_converter::supported(value) =>
-            {
-                let face = electricity::mounted_face(value) as usize;
-                if face > 5 || valid(face) {
-                    return false;
-                }
-                0
-            }
-            _ => return false,
-        };
-        self.spread
-            .destroy(&mut self.world, &self.catalog, cell, next);
-        true
-    }
     pub(crate) fn update_electricity(&mut self) {
         // Scan each loaded chunk once. Subsequent edits arrive through normal
         // terrain notifications; settled circuits never poll every element.

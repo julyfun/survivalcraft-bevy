@@ -31,7 +31,8 @@ proc = log = None
 def start(restart=False):
     path = directory.parent / f'{directory.name}-{"restart" if restart else "initial"}.log'
     stream = path.open('w', encoding='utf8')
-    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '900', '--save-dir', str(directory)]
+    # Reload with the same isolated population policy as the initial course.
+    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '900', '--no-natural-spawns', '--save-dir', str(directory)]
     args += ['--load-save', str(save)] if restart else ['--delay-gates-course', '--mode', a.mode]
     process = subprocess.Popen(args, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -109,7 +110,9 @@ def pause_save():
     owner.saved = False
     sequence = owner.command('Save')
     wait(peers, lambda: owner.saved and owner.results.get(sequence) is True)
-    return json.loads(save.read_bytes())
+    stored = json.loads(save.read_bytes())
+    assert stored.get('natural') is None
+    return stored
 
 
 def stop():
@@ -165,7 +168,7 @@ try:
     use();drive(lambda:all(level(peer)==0 for peer in peers))
     restored=pause_save();assert restored['version']==7 and owner.you['inventory']==before_inventory
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=7,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,source_item_stack=True,stale_item_and_world_rejected=True,zero_and_255_delay_shared_lamp=True,saved_parameter_and_inventory=True,actual_restart_rebuilds_graph=True,post_restart_program_and_switch=True,no_click_replay=True,post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=7,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,source_item_stack=True,stale_item_and_world_rejected=True,zero_and_255_delay_shared_lamp=True,saved_parameter_and_inventory=True,actual_restart_rebuilds_graph=True,post_restart_program_and_switch=True,no_click_replay=True,isolated_scene_natural_population_disabled=True, post_runtime_state_injection=False)
     (ROOT/'validation'/f'delay-gates-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8')
     print(json.dumps(report))
 

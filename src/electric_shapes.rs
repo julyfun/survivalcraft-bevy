@@ -114,14 +114,14 @@ mod tests {
             for value in [133, 138] {
                 for face in 0..6 {
                     assert_eq!(
-                        crate::electric_server::supported_by(value, support, face, true),
+                        crate::simulation::support::supported_by(value, support, face, true),
                         collidable && !transparent
                     );
                 }
             }
             if super::fence(support) {
                 for value in [139, 141, 142] {
-                    assert!(crate::electric_server::supported_by(
+                    assert!(crate::simulation::support::supported_by(
                         value, support, 4, true
                     ));
                 }

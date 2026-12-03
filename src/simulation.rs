@@ -23,6 +23,7 @@ pub mod reactions;
 pub mod rest;
 pub mod storms;
 pub mod strikes;
+pub mod support;
 pub mod temperature;
 pub mod terrain_changes;
 pub mod timeflow;
@@ -283,6 +284,7 @@ impl Plugin for AuthorityPlugin {
         melee::configure(app);
         inventories::configure(app);
         terrain_changes::configure(app);
+        support::configure(app);
         campfires::configure(app);
         fires::configure(app);
         ignition::configure(app);

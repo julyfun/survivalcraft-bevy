@@ -31,7 +31,8 @@ proc = log = None
 def start(restart=False):
     path = directory.parent / f'{directory.name}-{"restart" if restart else "initial"}.log'
     stream = path.open('w', encoding='utf8')
-    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '900', '--save-dir', str(directory)]
+    # Reload with the same isolated population policy as the initial course.
+    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '900', '--no-natural-spawns', '--save-dir', str(directory)]
     args += ['--load-save', str(save)] if restart else ['--stateful-electric-course', '--mode', a.mode]
     process = subprocess.Popen(args, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -107,7 +108,9 @@ def pause_save():
     wait(peers,lambda:owner.results.get(sequence) is True and owner.you['acknowledged']>=sequence)
     owner.saved=False;sequence=owner.command('Save')
     wait(peers,lambda:owner.saved and owner.results.get(sequence) is True)
-    return json.loads(save.read_bytes())
+    stored = json.loads(save.read_bytes())
+    assert stored.get('natural') is None
+    return stored
 
 
 def memory(saved,point):
@@ -154,7 +157,7 @@ try:
     restored=pause_save();assert restored['version']==8 and owner.you['inventory']==inventory
     assert abs(memory(restored,[0,65,0])-14/15)<1e-7 and memory(restored,[6,65,0])==1
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=8,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,states=states,signed_zero_original_reload_loses_overflow=True,underflow_and_recovery=True,latch_clock_presence_and_toggle=True,actual_restart_rebuilds_graph=True,post_restart_normal_input=True,saved_memory_and_inventory=True,no_click_replay=True,observer_moved_by_normal_input=True,post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=8,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,states=states,signed_zero_original_reload_loses_overflow=True,underflow_and_recovery=True,latch_clock_presence_and_toggle=True,actual_restart_rebuilds_graph=True,post_restart_normal_input=True,saved_memory_and_inventory=True,no_click_replay=True,observer_moved_by_normal_input=True,isolated_scene_natural_population_disabled=True, post_runtime_state_injection=False)
     (ROOT/'validation'/f'stateful-electric-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
     for peer in peers:

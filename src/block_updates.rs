@@ -1,21 +1,6 @@
 //! Changed-cell reactions, independent of rendering and input. Work is queued
 //! only by actual writes, so quiet terrain never needs a support/heat scan.
 use bevy::math::IVec3;
-use std::collections::{BTreeSet, VecDeque};
-#[derive(Default)]
-pub struct Pending {
-    cells: VecDeque<[i32; 3]>,
-    known: BTreeSet<[i32; 3]>,
-    pub magma: VecDeque<[i32; 3]>,
-    running: bool,
-}
-impl Pending {
-    pub fn changed(&mut self, p: [i32; 3]) {
-        if self.known.insert(p) {
-            self.cells.push_back(p);
-        }
-    }
-}
 pub fn unsupported(world: &crate::terrain::Terrain, p: IVec3, value: u32) -> Option<bool> {
     match value & 1023 {
         127 if !matches!(world.get(p - IVec3::Y), 7 | 127) => Some(false),
@@ -33,45 +18,26 @@ pub fn unsupported(world: &crate::terrain::Terrain, p: IVec3, value: u32) -> Opt
 }
 impl crate::authority::Core {
     pub(crate) fn process_block_updates(&mut self) {
-        if self.block_updates.running {
+        use crate::simulation::support::Reaction;
+        if !self.simulation.begin_block_updates() {
             return;
         }
-        self.block_updates.running = true;
         loop {
-            while let Some(p) = self.block_updates.magma.pop_front() {
-                let p = IVec3::from_array(p);
-                if self.world.get(p) != 92 {
-                    continue;
-                }
-                for x in -1..=1 {
-                    for y in -1..=1 {
-                        for z in -1..=1 {
-                            self.magma_effect(p + IVec3::new(x, y, z));
-                        }
+            match self.simulation.next_block_reaction(&mut self.world) {
+                Ok(Reaction::Support(cell)) => self.update_shapes(cell),
+                Ok(Reaction::Magma(cells)) => {
+                    for cell in cells {
+                        self.magma_effect(cell);
                     }
                 }
-            }
-            let Some(p) = self.block_updates.cells.pop_front() else {
-                break;
-            };
-            self.block_updates.known.remove(&p);
-            let p = IVec3::from_array(p);
-            self.update_shapes(p);
-            for d in [
-                IVec3::ZERO,
-                IVec3::NEG_X,
-                IVec3::X,
-                IVec3::NEG_Y,
-                IVec3::Y,
-                IVec3::NEG_Z,
-                IVec3::Z,
-            ] {
-                if self.world.get(p + d) == 92 {
-                    self.magma_effect(p);
+                Ok(Reaction::Complete) => return,
+                Err(error) => {
+                    self.simulation.abort_block_updates();
+                    self.simulation_error = Some(error);
+                    return;
                 }
             }
         }
-        self.block_updates.running = false;
     }
 }
 
@@ -139,8 +105,7 @@ mod tests {
                     .skip(drops)
                     .all(|d| d.value & 1023 != 197)
             );
-            assert!(c.block_updates.cells.is_empty());
-            assert!(c.block_updates.magma.is_empty());
+            assert!(c.simulation.block_updates().is_empty());
         }
     }
     #[test]

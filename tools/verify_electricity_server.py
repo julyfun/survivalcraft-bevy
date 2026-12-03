@@ -31,7 +31,8 @@ proc = log = None
 def start(restart=False):
     path = directory.parent / f'{directory.name}-{"restart" if restart else "initial"}.log'
     stream = path.open('w', encoding='utf8')
-    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '900', '--save-dir', str(directory)]
+    # Reload with the same isolated population policy as the initial course.
+    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '900', '--no-natural-spawns', '--save-dir', str(directory)]
     args += ['--load-save', str(save)] if restart else ['--electricity-course', '--mode', a.mode]
     process = subprocess.Popen(args, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -102,7 +103,9 @@ def pause_save():
     owner.saved = False
     sequence = owner.command('Save')
     wait(peers, lambda: owner.saved and owner.results.get(sequence) is True)
-    return json.loads(save.read_bytes())
+    stored = json.loads(save.read_bytes())
+    assert stored.get('natural') is None
+    return stored
 
 
 def stop():
@@ -159,7 +162,7 @@ try:
         normal_switch_on_off_on=True, shared_lamp_and_click=True,
         actual_restart_rebuilds_graph=True, preserved_inventory=True,
         post_restart_switch_off_on=True,
-        no_click_replay=True, post_runtime_state_injection=False)
+        no_click_replay=True, isolated_scene_natural_population_disabled=True, post_runtime_state_injection=False)
     (ROOT/'validation'/f'electricity-server-{a.mode}.json').write_text(json.dumps(report, indent=2)+'\n', encoding='utf8')
     print(json.dumps(report))
 finally:

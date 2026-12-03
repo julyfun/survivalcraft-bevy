@@ -280,7 +280,6 @@ pub struct Core {
     pub body_contacts: Vec<(BodyId, BodyId)>,
     pub fluids: Fluids,
     pub spread: Spread,
-    pub(crate) block_updates: crate::block_updates::Pending,
     pub pickables: Pickables,
     pub tables: BTreeMap<[i32; 3], crate::crafting_table::Table>,
     pub chests: BTreeMap<[i32; 3], crate::chest::Chest>,
@@ -370,7 +369,6 @@ impl Core {
             body_space: BodySpace::default(),
             body_contacts: Vec::new(),
             fluids: Fluids::default(),
-            block_updates: Default::default(),
             spread: Spread::default(),
             pickables,
             tables: BTreeMap::new(),
@@ -2113,61 +2111,25 @@ impl Core {
         self.process_block_updates();
     }
     pub(crate) fn update_shapes(&mut self, p: IVec3) {
-        use std::collections::VecDeque;
-        const NEIGHBORS: [IVec3; 6] = [
-            IVec3::Z,
-            IVec3::X,
-            IVec3::NEG_Z,
-            IVec3::NEG_X,
-            IVec3::Y,
-            IVec3::NEG_Y,
-        ];
-        let mut pending: VecDeque<_> = std::iter::once((p, false))
-            .chain(NEIGHBORS.map(|d| (p + d, true)))
-            .collect();
-        while let Some((cell, neighbor_changed)) = pending.pop_front() {
-            let value = self.world.value(cell);
-            if let Some(direction) = crate::shapes::stair_direction(value) {
-                let next = crate::shapes::corner(
-                    value,
-                    self.world.value(cell + direction),
-                    self.world.value(cell - direction),
-                );
-                if next != value {
-                    self.write_edit(cell, next);
-                    pending.extend(NEIGHBORS.map(|d| (cell + d, true)));
-                }
-            } else if neighbor_changed && self.electric_support_changed(cell, value) {
-                for changed in self.flush_spread_writes() {
-                    pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
-                }
-            } else if neighbor_changed && let Some(face) = crate::torch::support_face(value) {
-                let support = self.world.value(cell - NEIGHBORS[face]);
-                if !self.world.collidable[(support & 1023) as usize] {
-                    self.spread.destroy(&mut self.world, &self.catalog, cell, 0);
-                    for changed in self.flush_spread_writes() {
-                        pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
-                    }
-                }
-            } else if let Some(no_drop) =
-                crate::block_updates::unsupported(&self.world, cell, value)
-            {
-                if no_drop {
-                    self.spread.destroy_no_drop(&mut self.world, cell);
-                } else {
-                    self.spread.destroy(&mut self.world, &self.catalog, cell, 0);
-                }
-                for changed in self.flush_spread_writes() {
-                    pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
-                }
-            } else if neighbor_changed && crate::locomotion_state::is_ladder(value) {
-                let face = (value >> 14 & 3) as usize;
-                let support = self.world.value(cell - NEIGHBORS[face]);
-                if crate::ladders::face_transparent(support, face).unwrap_or(true) {
-                    self.spread.destroy(&mut self.world, &self.catalog, cell, 0);
-                    for changed in self.flush_spread_writes() {
-                        pending.extend(NEIGHBORS.map(|d| (changed + d, true)));
-                    }
+        use crate::simulation::support::{Context, Signal};
+        let job = self.simulation.begin_support(p);
+        let mut completed = None;
+        loop {
+            match self.simulation.support(
+                Context {
+                    terrain: &mut self.world,
+                    catalog: &mut self.catalog,
+                    spread: &mut self.spread,
+                },
+                job,
+                completed.take(),
+            ) {
+                Ok(Signal::Flush) => completed = Some(self.flush_spread_writes()),
+                Ok(Signal::Complete) => return,
+                Err(error) => {
+                    self.simulation.cancel_support(job);
+                    self.simulation_error = Some(error);
+                    return;
                 }
             }
         }
@@ -2208,10 +2170,10 @@ impl Core {
         }
 
         let writes = emissions.writes;
-        self.block_updates.magma.extend(emissions.magma);
+        self.simulation.added_magma(emissions.magma);
         let mut cells = Vec::with_capacity(writes.len());
         for p in writes {
-            self.block_updates.changed(p);
+            self.simulation.changed_block(p);
             let p = IVec3::from_array(p);
             self.notify_loose(p);
             if self.electricity.detached
