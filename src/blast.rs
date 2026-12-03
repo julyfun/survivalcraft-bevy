@@ -628,71 +628,11 @@ impl Core {
         fire.process_modified(&mut Environment { core: self });
         self.blast.fire = Some(fire);
     }
-    pub(crate) fn take_campfire(&mut self) -> crate::campfire::State {
-        self.blast
-            .campfire
-            .take()
-            .unwrap_or_else(|| crate::campfire::State::new(self.config.seed ^ 0x43414d))
-    }
     pub(crate) fn campfire_changed(&mut self, p: IVec3) {
         if let Some(mut state) = self.blast.campfire.take() {
             state.changed(p, self.world.value(p));
             self.blast.campfire = Some(state);
         }
-    }
-    pub(crate) fn update_campfires(&mut self) {
-        let dt = self.sim_dt;
-        let loaded: BTreeSet<_> = self
-            .world
-            .chunks
-            .keys()
-            .map(bevy::math::IVec2::to_array)
-            .collect();
-        let mut state = self.take_campfire();
-        for k in loaded.difference(&self.blast.campfire_chunks) {
-            let origin = IVec3::new(16 * k[0], 0, 16 * k[1]);
-            for p in self.world.chunks[&bevy::math::IVec2::from_array(*k)].positions_of(209) {
-                state.generated(origin + p, self.world.value(origin + p));
-            }
-        }
-        self.blast.campfire_chunks = loaded;
-        let time = self.elapsed;
-        let clock = self.tick as f64 / crate::protocol::HZ;
-        state.update(
-            &mut Environment { core: self },
-            time,
-            dt,
-            clock,
-            crate::protocol::DT,
-        );
-        state.process_modified(&mut Environment { core: self });
-        self.blast.campfire = Some(state);
-    }
-    pub(crate) fn campfires_modified(&mut self) {
-        let mut state = self.take_campfire();
-        state.process_modified(&mut Environment { core: self });
-        self.blast.campfire = Some(state);
-    }
-    pub(crate) fn discard_campfires(&mut self, retained: &BTreeSet<[i32; 2]>) {
-        let chunks: Vec<_> = self
-            .blast
-            .campfire_chunks
-            .difference(retained)
-            .copied()
-            .collect();
-        let mut state = self.take_campfire();
-        for chunk in chunks {
-            state.discard(&mut Environment { core: self }, chunk);
-        }
-        self.blast.campfire_chunks.retain(|k| retained.contains(k));
-        self.blast.campfire = Some(state);
-    }
-    pub(crate) fn campfire_fuel(&mut self, p: IVec3, value: u32, count: i32) -> bool {
-        let mut state = self.take_campfire();
-        let result = state.fuel(&mut Environment { core: self }, p, value, count);
-        self.blast.campfire = Some(state);
-        self.save_requested |= result;
-        result
     }
     pub(crate) fn initialize_blast_bodies(&mut self) {
         for id in ids(self) {
@@ -1120,57 +1060,6 @@ impl crate::fire::World for Environment<'_> {
                 }),
             ));
         }
-    }
-}
-impl crate::campfire::World for Environment<'_> {
-    fn value(&self, p: IVec3) -> u32 {
-        self.core.world.value(p)
-    }
-    fn change(&mut self, p: IVec3, value: u32) {
-        <Self as explosions::World>::change(self, p, value);
-    }
-    fn destroy(&mut self, p: IVec3) {
-        self.core
-            .spread
-            .destroy(&mut self.core.world, &self.core.catalog, p, 0);
-        self.core.flush_spread_writes();
-    }
-    fn explode(&mut self, p: IVec3, value: u32) -> bool {
-        if self
-            .core
-            .connected
-            .iter()
-            .any(|id| !self.core.players.contains_key(id))
-        {
-            // Interact temporarily owns the actor. Queue shakes after it is reinserted,
-            // before the following tick's physics and explosion processing.
-            let b = explosions::properties(value);
-            let pressure = b.pressure[((value >> 14) & 15) as usize];
-            if pressure > 0. {
-                self.core
-                    .pending_explosions
-                    .push(crate::furnace::ExplosionRequest {
-                        cell: p.to_array(),
-                        pressure,
-                        incendiary: b.incendiary,
-                    });
-                true
-            } else {
-                false
-            }
-        } else {
-            self.core.try_explode_block(p, value)
-        }
-    }
-    fn precipitation(&self, p: IVec3) -> (f32, i32) {
-        let shaft = crate::weather::column(&self.core.world, p.x, p.z);
-        (shaft.intensity, shaft.y_limit)
-    }
-    fn listener_squared(&self, p: IVec3) -> f32 {
-        crate::fire::World::listener_distance_squared(self, p)
-    }
-    fn sound(&mut self, p: IVec3, increase: bool) {
-        self.core.emit_blast(campfire_sound(p, increase));
     }
 }
 pub(crate) fn campfire_sound(p: IVec3, increase: bool) -> Effect {

@@ -40,6 +40,7 @@ mod camera_motion;
 mod campfire;
 mod campfire_parity;
 mod campfire_particles;
+mod campfire_server;
 mod campfire_view;
 mod catalog;
 mod chase_server;

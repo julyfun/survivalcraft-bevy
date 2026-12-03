@@ -50,6 +50,7 @@ pub(super) fn fixture() -> (App, Actor) {
         .insert_resource(crate::miner::Profiles::load().unwrap())
         .insert_resource(crate::throwable::Profiles::load().unwrap())
         .insert_resource(crate::projectiles::Profiles::load().unwrap())
+        .insert_resource(crate::campfire::Profiles::load().unwrap())
         .insert_resource(crate::loot::Profiles::load().unwrap())
         .insert_resource(rest::Beds::load().unwrap())
         .insert_resource(models::Profiles::load().unwrap())

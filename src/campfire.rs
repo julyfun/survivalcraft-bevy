@@ -2,7 +2,7 @@
 use crate::noise::Random;
 use bevy::math::IVec3;
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 pub trait World {
     fn value(&self, p: IVec3) -> u32;
     fn change(&mut self, p: IVec3, value: u32);
@@ -17,12 +17,27 @@ pub struct Property {
     pub transparent: bool,
     pub coolant: bool,
 }
-pub fn properties(value: u32) -> &'static Property {
-    static DATA: OnceLock<Vec<Property>> = OnceLock::new();
-    &DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("data/campfire24.json"))
-            .expect("original campfire properties")
-    })[(value & 1023) as usize]
+#[derive(bevy::prelude::Resource, Clone)]
+pub struct Profiles(Arc<Vec<Property>>);
+impl Profiles {
+    pub fn load() -> Result<Self, String> {
+        static DATA: OnceLock<Result<Profiles, String>> = OnceLock::new();
+        DATA.get_or_init(|| Self::from_json(include_str!("data/campfire24.json")))
+            .as_ref()
+            .cloned()
+            .map_err(Clone::clone)
+    }
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        let data: Vec<Property> =
+            serde_json::from_str(json).map_err(|e| format!("Invalid campfire catalog: {e}"))?;
+        if data.len() != 1024 {
+            return Err("Campfire catalog must contain 1024 block profiles".into());
+        }
+        Ok(Self(Arc::new(data)))
+    }
+    pub fn get(&self, value: u32) -> &Property {
+        &self.0[(value & 1023) as usize]
+    }
 }
 /// Pickable callbacks execute inside its terrain integration, before its bounce and fluid tests.
 pub struct PickableWorld<'a> {
@@ -133,7 +148,7 @@ impl State {
             self.modified.push(p.to_array());
         }
     }
-    pub fn process_modified(&mut self, world: &mut impl World) {
+    pub fn process_modified(&mut self, profiles: &Profiles, world: &mut impl World) {
         while !self.modified.is_empty() {
             for p in std::mem::take(&mut self.modified) {
                 for d in [
@@ -146,7 +161,7 @@ impl State {
                 ] {
                     let q = IVec3::from_array(p) + d;
                     if world.value(q) & 1023 == 209
-                        && properties(world.value(q - IVec3::Y)).transparent
+                        && profiles.get(world.value(q - IVec3::Y)).transparent
                     {
                         world.destroy(q);
                         self.changed(q, world.value(q));
@@ -172,12 +187,19 @@ impl State {
         }
         false
     }
-    pub fn fuel(&mut self, world: &mut impl World, p: IVec3, value: u32, count: i32) -> bool {
+    pub fn fuel(
+        &mut self,
+        profiles: &Profiles,
+        world: &mut impl World,
+        p: IVec3,
+        value: u32,
+        count: i32,
+    ) -> bool {
         if world.value(p) >> 14 > 0 {
             if world.explode(p, value) {
                 return true;
             }
-            if properties(value).coolant {
+            if profiles.get(value).coolant {
                 return self.resize(world, p, -1, true);
             }
             let fuel = crate::furnace::fuel(value);

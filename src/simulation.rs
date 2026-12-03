@@ -1,5 +1,6 @@
 //! Shared, headless authority schedules. Rendering and transport are consumers,
 //! not dependencies of the simulation. Dense terrain remains a resource.
+pub mod campfires;
 pub mod contacts;
 pub mod controls;
 pub mod disease;
@@ -37,6 +38,7 @@ pub enum Phase {
     Input,
     Inventory,
     Processing,
+    Campfires,
     Sickness,
     Life,
     Terrain,
@@ -176,6 +178,12 @@ impl Plugin for AuthorityPlugin {
                 AuthorityStep,
                 Phase::Terrain.after(Phase::Life).before(Phase::Metabolism),
             )
+            .configure_sets(
+                AuthorityStep,
+                Phase::Campfires
+                    .after(Phase::Processing)
+                    .before(Phase::Sickness),
+            )
             .add_systems(AuthorityStep, clear_body_events.in_set(Phase::Input))
             .add_systems(
                 AuthorityStep,
@@ -218,6 +226,7 @@ impl Plugin for AuthorityPlugin {
         melee::configure(app);
         inventories::configure(app);
         terrain_changes::configure(app);
+        campfires::configure(app);
         weapons::configure(app);
     }
 }
@@ -792,6 +801,7 @@ impl AuthorityWorld {
             .insert_resource(crate::miner::Profiles::load()?)
             .insert_resource(crate::throwable::Profiles::load()?)
             .insert_resource(crate::projectiles::Profiles::load()?)
+            .insert_resource(crate::campfire::Profiles::load()?)
             .insert_resource(crate::loot::Profiles::load()?)
             .insert_resource(rest::Beds::load()?)
             .insert_resource(models::Profiles::load()?)

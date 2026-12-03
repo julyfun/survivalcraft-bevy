@@ -1,0 +1,277 @@
+//! Campfire clocks, discovery, fuel and support reactions on shared world resources.
+use super::{entities::*, *};
+use crate::campfire::{State, World as CampfireWorld};
+
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CampfireStep;
+pub enum Operation {
+    Update,
+    Modified,
+    Fuel { cell: IVec3, value: u32, count: i32 },
+    Discard { retained: BTreeSet<[i32; 2]> },
+}
+
+#[cfg(test)]
+#[path = "campfires_tests.rs"]
+mod tests;
+#[derive(Resource, Default)]
+pub struct Requests(pub Vec<Operation>);
+#[derive(Resource, Default)]
+pub struct Chunks(pub BTreeSet<[i32; 2]>);
+pub enum Effect {
+    Sound { cell: IVec3, increase: bool },
+    Explosion(crate::explosions::Request),
+}
+#[derive(Resource, Default)]
+pub struct Events {
+    pub results: Vec<bool>,
+    pub effects: Vec<Effect>,
+    pub flush: bool,
+    pub error: Option<String>,
+}
+pub struct Context<'a> {
+    pub terrain: &'a mut Terrain,
+    pub catalog: &'a mut Catalog,
+    pub spread: &'a mut crate::spread::Spread,
+    pub rules: Rules,
+    pub frame: Frame,
+}
+pub struct Batch {
+    pub state: Option<State>,
+    pub chunks: BTreeSet<[i32; 2]>,
+    pub operation: Operation,
+    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+}
+pub struct Output {
+    pub state: State,
+    pub chunks: BTreeSet<[i32; 2]>,
+    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub events: Events,
+}
+pub fn configure(app: &mut App) {
+    app.init_resource::<Requests>()
+        .init_resource::<Chunks>()
+        .init_resource::<Events>()
+        .init_schedule(CampfireStep)
+        .add_systems(CampfireStep, process)
+        .add_systems(
+            AuthorityStep,
+            (queue_tick, process).chain().in_set(Phase::Campfires),
+        );
+}
+fn queue_tick(mut requests: ResMut<Requests>) {
+    if !requests.0.iter().any(|op| matches!(op, Operation::Update)) {
+        requests.0.push(Operation::Update);
+    }
+}
+#[derive(bevy::ecs::system::SystemParam)]
+struct Resources<'w> {
+    frame: Res<'w, Frame>,
+    rules: Res<'w, Rules>,
+    profiles: Res<'w, crate::campfire::Profiles>,
+    state: ResMut<'w, items::Campfire>,
+    chunks: ResMut<'w, Chunks>,
+    terrain: ResMut<'w, Terrain>,
+    spread: ResMut<'w, items::SpreadState>,
+    catalog: Res<'w, Catalog>,
+    requests: ResMut<'w, Requests>,
+    events: ResMut<'w, Events>,
+}
+struct Environment<'a> {
+    terrain: &'a mut Terrain,
+    spread: &'a mut crate::spread::Spread,
+    catalog: &'a Catalog,
+    listeners: &'a [Vec3],
+    effects: &'a mut Vec<Effect>,
+    flush: &'a mut bool,
+}
+impl CampfireWorld for Environment<'_> {
+    fn value(&self, p: IVec3) -> u32 {
+        self.terrain.value(p)
+    }
+    fn change(&mut self, p: IVec3, value: u32) {
+        if !(0..256).contains(&p.y)
+            || !self.terrain.chunks.contains_key(&crate::terrain::key(p))
+            || self.value(p) == value
+        {
+            return;
+        }
+        self.spread.change(self.terrain, p, value);
+        *self.flush = true;
+    }
+    fn destroy(&mut self, p: IVec3) {
+        self.spread.destroy(self.terrain, self.catalog, p, 0);
+        *self.flush = true;
+    }
+    fn explode(&mut self, p: IVec3, value: u32) -> bool {
+        let props = crate::explosions::properties(value);
+        let pressure = props.pressure[((value >> 14) & 15) as usize];
+        if pressure <= 0. {
+            return false;
+        }
+        self.effects
+            .push(Effect::Explosion(crate::explosions::Request {
+                cell: p.to_array(),
+                pressure,
+                incendiary: props.incendiary,
+                silent: false,
+            }));
+        true
+    }
+    fn precipitation(&self, p: IVec3) -> (f32, i32) {
+        let shaft = crate::weather::column(self.terrain, p.x, p.z);
+        (shaft.intensity, shaft.y_limit)
+    }
+    fn listener_squared(&self, p: IVec3) -> f32 {
+        self.listeners
+            .iter()
+            .map(|eye| {
+                let d = *eye - p.as_vec3();
+                d.x * d.x + d.y * d.y + d.z * d.z
+            })
+            .fold(f32::MAX, f32::min)
+    }
+    fn sound(&mut self, cell: IVec3, increase: bool) {
+        self.effects.push(Effect::Sound { cell, increase });
+    }
+}
+fn process(resources: Resources, listeners: Query<&PlayerProjection, With<Simulated>>) {
+    let Resources {
+        frame,
+        rules,
+        profiles,
+        mut state,
+        mut chunks,
+        mut terrain,
+        mut spread,
+        catalog,
+        mut requests,
+        mut events,
+    } = resources;
+    *events = Events::default();
+    let mut current = state
+        .0
+        .take()
+        .unwrap_or_else(|| State::new(rules.seed ^ 0x43414d));
+    if !frame.age.is_finite() || !frame.dt.is_finite() || frame.dt < 0. {
+        state.0 = Some(current);
+        events.error = Some("Campfire clock must be finite and delta nonnegative".into());
+        return;
+    }
+    // Listener positions are a presentation read model, not a physics input.
+    let listeners: Vec<_> = listeners
+        .iter()
+        .map(|p| Vec3::from_array(p.0.position))
+        .collect();
+    let mut effects = Vec::new();
+    let mut flush = false;
+    let mut results = Vec::new();
+    {
+        let mut environment = Environment {
+            terrain: &mut terrain,
+            spread: &mut spread.0,
+            catalog: &catalog,
+            listeners: &listeners,
+            effects: &mut effects,
+            flush: &mut flush,
+        };
+        for operation in std::mem::take(&mut requests.0) {
+            let consumed = match operation {
+                Operation::Update => {
+                    let loaded: BTreeSet<_> = environment
+                        .terrain
+                        .chunks
+                        .keys()
+                        .map(IVec2::to_array)
+                        .collect();
+                    for key in loaded.difference(&chunks.0) {
+                        let origin = IVec3::new(16 * key[0], 0, 16 * key[1]);
+                        for p in
+                            environment.terrain.chunks[&IVec2::from_array(*key)].positions_of(209)
+                        {
+                            current.generated(origin + p, environment.value(origin + p));
+                        }
+                    }
+                    chunks.0 = loaded;
+                    current.update(
+                        &mut environment,
+                        frame.age,
+                        frame.dt,
+                        frame.tick as f64 / crate::protocol::HZ,
+                        DT,
+                    );
+                    current.process_modified(&profiles, &mut environment);
+                    false
+                }
+                Operation::Modified => {
+                    current.process_modified(&profiles, &mut environment);
+                    false
+                }
+                Operation::Fuel { cell, value, count } => {
+                    current.fuel(&profiles, &mut environment, cell, value, count)
+                }
+                Operation::Discard { retained } => {
+                    for key in chunks.0.difference(&retained) {
+                        current.discard(&mut environment, *key);
+                    }
+                    chunks.0.retain(|key| retained.contains(key));
+                    false
+                }
+            };
+            results.push(consumed);
+        }
+    }
+    state.0 = Some(current);
+    *events = Events {
+        results,
+        effects,
+        flush,
+        error: None,
+    };
+}
+impl AuthorityWorld {
+    pub fn campfires(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
+        let mut owners = Vec::with_capacity(batch.players.len());
+        for actor in batch.players.into_values() {
+            owners.push((actor.view.id, actor.body.is_none()));
+            spawn_player(&mut self.world, actor, true)?;
+        }
+        self.world.insert_resource(context.frame);
+        self.world.insert_resource(context.rules);
+        self.world.resource_mut::<items::Campfire>().0 = batch.state;
+        self.world.resource_mut::<Chunks>().0 = batch.chunks;
+        self.world.resource_mut::<Requests>().0 = vec![batch.operation];
+        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
+        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
+        std::mem::swap(
+            context.spread,
+            &mut self.world.resource_mut::<items::SpreadState>().0,
+        );
+        self.world.run_schedule(CampfireStep);
+        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
+        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
+        std::mem::swap(
+            context.spread,
+            &mut self.world.resource_mut::<items::SpreadState>().0,
+        );
+        let mut players = BTreeMap::new();
+        for (id, cold) in owners {
+            let (mut actor, _) = take_player(&mut self.world, id)?;
+            if cold {
+                actor.body = None;
+            }
+            players.insert(id, actor);
+        }
+        Ok(Output {
+            state: self
+                .world
+                .resource_mut::<items::Campfire>()
+                .0
+                .take()
+                .ok_or("Campfire state result is missing")?,
+            chunks: std::mem::take(&mut self.world.resource_mut::<Chunks>().0),
+            players,
+            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
+        })
+    }
+}

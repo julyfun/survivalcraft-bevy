@@ -154,6 +154,7 @@ pub struct Report {
 }
 #[cfg(test)]
 pub fn verify() -> Result<Report, String> {
+    let profiles = crate::campfire::Profiles::load()?;
     let r: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
         include_bytes!("../tests/fixtures/campfire24/reference.json.gz").as_slice(),
     ))
@@ -173,13 +174,16 @@ pub fn verify() -> Result<Report, String> {
         }
         g.change(p, 209 | (c.data << 14));
         s.changed(p, g.value(p));
-        s.process_modified(&mut g);
+        s.process_modified(&profiles, &mut g);
         let mut frames = c.frames.into_iter().peekable();
         for tick in 0..=c.ticks {
             let mut result = None;
             for a in c.actions.iter().filter(|a| a.tick == tick) {
                 match a.kind.as_str() {
-                    "fuel" => result = Some(s.fuel(&mut g, p, a.value.unwrap(), a.count.unwrap())),
+                    "fuel" => {
+                        result =
+                            Some(s.fuel(&profiles, &mut g, p, a.value.unwrap(), a.count.unwrap()))
+                    }
                     "support" => {
                         let q = p - IVec3::Y;
                         g.change(q, a.value.unwrap());
@@ -204,7 +208,7 @@ pub fn verify() -> Result<Report, String> {
                     c.dt,
                 );
             }
-            s.process_modified(&mut g);
+            s.process_modified(&profiles, &mut g);
             if frames.peek().is_some_and(|f| f.tick == tick) {
                 let f = frames.next().unwrap();
                 report.snapshots += 1;
@@ -259,7 +263,7 @@ pub fn verify() -> Result<Report, String> {
         let mut g = Grid::default();
         g.change(p, 209 | (3 << 14));
         s.changed(p, g.value(p));
-        let result = s.fuel(&mut g, p, f.value, 1);
+        let result = s.fuel(&profiles, &mut g, p, f.value, 1);
         if (result != f.result
             || g.value(p) != f.next
             || s.random.state() != f.random
@@ -296,6 +300,7 @@ pub fn verify() -> Result<Report, String> {
         s.generated(p, g.value(p));
         let removed = f.removed_before
             || s.fuel(
+                &profiles,
                 &mut g,
                 p,
                 f.value,

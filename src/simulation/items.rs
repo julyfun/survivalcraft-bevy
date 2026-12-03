@@ -121,6 +121,7 @@ struct Environment<'w> {
     spread: ResMut<'w, SpreadState>,
     chests: ResMut<'w, Chests>,
     campfire: ResMut<'w, Campfire>,
+    campfire_profiles: Res<'w, crate::campfire::Profiles>,
     revision: Res<'w, Revision>,
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
@@ -148,6 +149,7 @@ fn update_pickables(
         mut spread,
         mut chests,
         mut campfire,
+        campfire_profiles,
         revision,
         frame,
         rules,
@@ -226,6 +228,7 @@ fn update_pickables(
                     .get_or_insert_with(|| crate::campfire::State::new(rules.seed ^ 0x43414d));
                 let events = &mut *events;
                 item.removed = state.fuel(
+                    &campfire_profiles,
                     &mut crate::campfire::PickableWorld {
                         terrain: world,
                         spread: &mut spread.0,

@@ -4588,7 +4588,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
                 == serde_json::to_value(h.runtime.core.blast.campfire.as_ref().unwrap()).unwrap(),
             "Campfire RNG/index changed across server save",
         )?;
-        restored.update_campfires();
+        restored.update_campfires()?;
         require(
             restored.world.value(p) >> 14 == 10,
             "Campfire changed when loading saved chunks",
