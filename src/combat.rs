@@ -2,7 +2,10 @@
 use crate::{navigation, noise::Random};
 use bevy::math::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, OnceLock},
+};
 #[derive(Deserialize)]
 pub struct Property {
     pub id: u16,
@@ -24,32 +27,67 @@ pub struct Data {
     pub body_sounds: Vec<String>,
     pub swoosh: String,
 }
-pub fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        let data: Data = serde_json::from_str(include_str!("data/combat24.json")).unwrap();
-        for profile in data.profiles.values() {
-            assert!(
-                profile.power.is_finite()
-                    && profile.power >= 0.
-                    && profile.resilience.is_finite()
-                    && profile.resilience > 0.
-            );
-            assert!(
-                profile.category.count_ones() == 1
-                    && !profile.verbs.is_empty()
-                    && profile.name.len() <= 512
-            );
+#[derive(bevy::prelude::Resource, Clone)]
+pub struct Profiles(Arc<Data>);
+impl Profiles {
+    fn cached() -> std::result::Result<&'static Self, String> {
+        static DATA: OnceLock<std::result::Result<Profiles, String>> = OnceLock::new();
+        DATA.get_or_init(|| Self::from_json(include_str!("data/combat24.json")))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+    pub fn load() -> std::result::Result<Self, String> {
+        Self::cached().cloned()
+    }
+    pub fn from_json(json: &str) -> std::result::Result<Self, String> {
+        let data: Data = serde_json::from_str(json)
+            .map_err(|error| format!("Invalid combat catalog: {error}"))?;
+        if data.blocks.first().is_none_or(|block| block.id != 0) {
+            return Err("Combat catalog must start with the unarmed fallback".into());
         }
-        data
-    })
+        let mut ids = BTreeSet::new();
+        for block in &data.blocks {
+            if block.id >= 1024 || !ids.insert(block.id) {
+                return Err(format!("Invalid or duplicate combat block {}", block.id));
+            }
+            for (name, values) in [("power", &block.power), ("probability", &block.probability)] {
+                if values.is_empty() || values.iter().any(|v| !v.is_finite() || *v < 0.) {
+                    return Err(format!("Invalid combat block {} {name}", block.id));
+                }
+            }
+        }
+        if !data.profiles.contains_key("Player") {
+            return Err("Combat catalog has no Player profile".into());
+        }
+        for (name, profile) in &data.profiles {
+            if !profile.power.is_finite()
+                || profile.power < 0.
+                || !profile.resilience.is_finite()
+                || profile.resilience <= 0.
+                || profile.category.count_ones() != 1
+                || profile.verbs.is_empty()
+                || profile.name.len() > 512
+            {
+                return Err(format!("Invalid combat profile {name}"));
+            }
+        }
+        Ok(Self(Arc::new(data)))
+    }
+    pub fn data(&self) -> &Data {
+        &self.0
+    }
 }
-pub fn property(value: u32) -> &'static Property {
-    data()
-        .blocks
-        .iter()
-        .find(|p| u32::from(p.id) == value & 1023)
-        .unwrap_or(&data().blocks[0])
+impl Data {
+    fn property(&self, value: u32) -> &Property {
+        self.blocks
+            .iter()
+            .find(|p| u32::from(p.id) == value & 1023)
+            .unwrap_or(&self.blocks[0])
+    }
+}
+#[cfg(test)]
+pub fn data() -> &'static Data {
+    Profiles::cached().unwrap().data()
 }
 pub fn float(r: &mut Random, min: f32, max: f32) -> f32 {
     min + r.unit() * (max - min)
@@ -106,7 +144,7 @@ impl Miner {
             dig_blocked: false,
         }
     }
-    pub fn hit(&mut self, c: &Hit) -> Option<Swing> {
+    pub fn hit_with(&mut self, data: &Data, c: &Hit) -> Option<Swing> {
         if c.time - self.last <= 0.6600000262260437 {
             return None;
         }
@@ -119,7 +157,7 @@ impl Miner {
                 swoosh: None,
             });
         }
-        let p = property(c.item);
+        let p = data.property(c.item);
         let mut power = if c.item != 0 {
             p.power[((c.item >> 14) as usize) % p.power.len()]
                 * c.power
@@ -209,6 +247,7 @@ pub struct Strike<'a> {
     pub attacker: Option<Attacker<'a>>,
     pub friendly_disabled: bool,
 }
+#[derive(Default)]
 pub struct Result {
     pub damage: f32,
     pub killed: bool,

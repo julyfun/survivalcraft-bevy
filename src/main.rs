@@ -339,6 +339,7 @@ mod stateful_electric;
 mod stateful_shapes;
 mod stats_inventory_capture;
 mod stats_inventory_course;
+mod strike_server;
 mod surface_feedback_capture;
 #[cfg(test)]
 mod surface_feedback_tests;

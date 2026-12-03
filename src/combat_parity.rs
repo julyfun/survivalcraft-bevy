@@ -64,6 +64,7 @@ pub fn verify() -> Result<Value, String> {
     let source: Source =
         serde_json::from_str(include_str!("../tests/fixtures/combat24/reference.json"))
             .map_err(|e| e.to_string())?;
+    let combat_profiles = combat::Profiles::load()?;
     let bodies = crate::body_profile::load(include_str!("../assets/imported/Database.xml"))?;
     let mut differences = Vec::new();
     let mut maximum = 0_f32;
@@ -94,22 +95,25 @@ pub fn verify() -> Result<Value, String> {
             phase.update(crate::protocol::DT, f.tick as u64, t.case.creative, 0.2);
             let mut sounds = Vec::new();
             let mut texts = Vec::new();
-            if let Some(swing) = miner.hit(&Hit {
-                time: f.time,
-                item: tool,
-                power: t.case.power.unwrap_or(1.),
-                strength: t.case.strength.unwrap_or(1.),
-                target_velocity: Vec3::from_array(t.case.velocity),
-                player: !t.case.npc,
-                sufficient: crate::miner::level_sufficient(
-                    (tool & 1023) as u16,
-                    t.case.level.unwrap_or(100.),
-                    t.case.creative,
-                    true,
-                ),
-            }) {
+            if let Some(swing) = miner.hit_with(
+                combat_profiles.data(),
+                &Hit {
+                    time: f.time,
+                    item: tool,
+                    power: t.case.power.unwrap_or(1.),
+                    strength: t.case.strength.unwrap_or(1.),
+                    target_velocity: Vec3::from_array(t.case.velocity),
+                    player: !t.case.npc,
+                    sufficient: crate::miner::level_sufficient(
+                        (tool & 1023) as u16,
+                        t.case.level.unwrap_or(100.),
+                        t.case.creative,
+                        true,
+                    ),
+                },
+            ) {
                 if let Some(pitch) = swing.swoosh {
-                    sounds.push(json!({"name":combat::data().swoosh,"volume":1.,"pitch":pitch,"pan":0.,"at":f.time}));
+                    sounds.push(json!({"name":combat_profiles.data().swoosh,"volume":1.,"pitch":pitch,"pan":0.,"at":f.time}));
                 }
                 if swing.insufficient || (swing.hit && t.case.friendly_disabled) {
                     sounds.push(json!({"name":"Audio/UI/Message","volume":1.,"pitch":0.,"pan":0.,"at":f.time}));
@@ -160,7 +164,7 @@ pub fn verify() -> Result<Value, String> {
                     if let Some(pitch) = result.body_pitch {
                         let s = audio
                             .select_paths(
-                                &combat::data().body_sounds,
+                                &combat_profiles.data().body_sounds,
                                 1.,
                                 pitch,
                                 Vec3::new(0.5, 65., 0.5),

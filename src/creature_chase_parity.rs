@@ -91,6 +91,7 @@ fn sound(sound: material_audio::Sound) -> Value {
     json!({"name":sound.name,"volume":sound.volume,"pitch":sound.pitch,"pan":sound.pan,"at":sound.at})
 }
 pub fn verify() -> Result<Value, String> {
+    let combat_profiles = combat::Profiles::load()?;
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(
         &include_bytes!("../tests/fixtures/chase24/reference.json.gz")[..],
@@ -107,7 +108,7 @@ pub fn verify() -> Result<Value, String> {
     let mut deaths = 0;
     for t in &source.traces {
         let profile = &chase::profiles()[&t.case.template];
-        let combat_profile = &combat::data().profiles[&t.case.template];
+        let combat_profile = &combat_profiles.data().profiles[&t.case.template];
         let mut state = State::new(t.case.seed);
         let mut path = DirectPath::default();
         let mut pilot = Pilot::default();
@@ -176,15 +177,18 @@ pub fn verify() -> Result<Value, String> {
                 &mut pilot,
                 &world,
                 |_, _, direction| {
-                    if let Some(swing) = miner.hit(&Hit {
-                        time: f.time,
-                        item: 0,
-                        power: combat_profile.power,
-                        strength: 1.,
-                        target_velocity: Vec3::ZERO,
-                        player: false,
-                        sufficient: true,
-                    }) {
+                    if let Some(swing) = miner.hit_with(
+                        combat_profiles.data(),
+                        &Hit {
+                            time: f.time,
+                            item: 0,
+                            power: combat_profile.power,
+                            strength: 1.,
+                            target_velocity: Vec3::ZERO,
+                            player: false,
+                            sufficient: true,
+                        },
+                    ) {
                         let result = combat::attack(
                             &mut global,
                             &mut health,
@@ -206,7 +210,7 @@ pub fn verify() -> Result<Value, String> {
                             queued.push(sound(
                                 audio
                                     .select_paths(
-                                        &combat::data().body_sounds,
+                                        &combat_profiles.data().body_sounds,
                                         1.,
                                         pitch,
                                         Vec3::from_array(f.target_position),

@@ -1,20 +1,20 @@
-//! Production melee selection and effects are owned by the shared Core.
+//! Server-owned melee selection and presentation; ECS owns damage transactions.
 use crate::{
     authority::{Actor, Core},
-    combat::{self, Attacker, Hit, Strike, Target},
+    combat::{self, Hit},
     locomotion::BodyId,
     material_audio,
-    noise::Random,
     protocol::ServerMessage,
+    simulation::strikes,
 };
 use bevy::math::Vec3;
 impl Core {
-    pub(crate) fn combat_sound(&mut self, sound: material_audio::Sound, detached: &Actor) {
+    pub(crate) fn combat_sound(&mut self, sound: material_audio::Sound, detached: Option<&Actor>) {
         for &id in &self.connected {
             if let Some(a) = self
                 .players
                 .get(&id)
-                .or_else(|| (id == detached.view.id).then_some(detached))
+                .or_else(|| detached.filter(|actor| actor.view.id == id))
             {
                 self.events.push((
                     id,
@@ -42,6 +42,18 @@ impl Core {
                 .push((id, ServerMessage::HitValue(value.clone())));
         }
     }
+    pub(crate) fn body_hit_sound(&mut self, pitch: f32, position: Vec3, detached: Option<&Actor>) {
+        let paths = &self.simulation.combat_profiles().data().body_sounds;
+        let seed = self.config.seed;
+        let audio = self.blast.material_audio.get_or_insert_with(|| {
+            material_audio::State::new(seed ^ 0x534d5049, seed ^ 0x534d434c)
+        });
+        if let Some(sound) =
+            audio.select_paths(paths, 1., pitch, position, 4., self.calendar.game_time)
+        {
+            self.combat_sound(sound, detached);
+        }
+    }
     pub(crate) fn player_melee(
         &mut self,
         a: &mut Actor,
@@ -54,8 +66,17 @@ impl Core {
         };
         let target_velocity = Vec3::from_array(body.velocity);
         let target_position = Vec3::from_array(body.position);
+        let Some(attacker) = a.body.as_ref() else {
+            return;
+        };
+        let attacker_velocity = Vec3::from_array(attacker.velocity);
+        let attacker_position = Vec3::from_array(attacker.position);
+        let attacker_mass = attacker.profile.mass;
+        let (min, max) = attacker.bounds();
+        let attacker_center = (min + max) / 2.;
         let item = a.view.inventory.item(a.view.selected as usize).unwrap_or(0);
-        let profile = &combat::data().profiles["Player"];
+        let profiles = self.simulation.combat_profiles().clone();
+        let profile = &profiles.data().profiles["Player"];
         let strength = a.level_factors(self.mode() as u8).strength;
         let sufficient = crate::miner::level_sufficient(
             (item & 1023) as u16,
@@ -68,15 +89,18 @@ impl Core {
             .get_or_insert_with(|| {
                 combat::Miner::new(self.config.seed ^ a.view.id as u32 ^ 0x4d454c45)
             })
-            .hit(&Hit {
-                time: self.calendar.game_time,
-                item,
-                power: profile.power,
-                strength,
-                target_velocity,
-                player: true,
-                sufficient,
-            })
+            .hit_with(
+                profiles.data(),
+                &Hit {
+                    time: self.calendar.game_time,
+                    item,
+                    power: profile.power,
+                    strength,
+                    target_velocity,
+                    player: true,
+                    sufficient,
+                },
+            )
         else {
             return;
         };
@@ -101,23 +125,20 @@ impl Core {
             return;
         }
         if let Some(pitch) = swing.swoosh {
+            let seed = self.config.seed;
             let audio = self.blast.material_audio.get_or_insert_with(|| {
-                material_audio::State::new(
-                    self.config.seed ^ 0x534d5049,
-                    self.config.seed ^ 0x534d434c,
-                )
+                material_audio::State::new(seed ^ 0x534d5049, seed ^ 0x534d434c)
             });
             let sound = audio.fixed(
-                combat::data().swoosh.clone(),
+                profiles.data().swoosh.clone(),
                 1.,
                 pitch,
                 target_position,
                 3.,
                 self.calendar.game_time,
             );
-            self.combat_sound(sound, a);
+            self.combat_sound(sound, Some(a));
         }
-        let attacker_velocity = Vec3::from_array(a.body.as_ref().unwrap().velocity);
         if !swing.hit {
             self.hit_value(
                 hit_point + 0.75 * direction,
@@ -126,13 +147,23 @@ impl Core {
             );
             return;
         }
-        let state = self
-            .combat
-            .get_or_insert_with(|| combat::Shared::new(self.config.seed));
-        let friendly_disabled = matches!(target_id, BodyId::Player(_))
-            && (!state.friendly_fire
-                || self.world_rules.as_ref().is_some_and(|r| !r.friendly_fire));
-        if friendly_disabled {
+        let Some(report) = self.attack_target(strikes::Request {
+            target: target_id,
+            source: Some(strikes::Source {
+                id: BodyId::Player(a.view.id),
+                mass: attacker_mass,
+                name: a.view.name.clone(),
+                verbs: profile.verbs.clone(),
+            }),
+            power: swing.power,
+            direction,
+            melee: true,
+            experience: true,
+        }) else {
+            return;
+        };
+        let result = report.outcome;
+        if report.blocked {
             self.events.push((
                 a.view.id,
                 ServerMessage::VitalNotice {
@@ -142,66 +173,7 @@ impl Core {
                 },
             ));
         } else {
-            let mut power = swing.power;
-            if power > 0.
-                && let BodyId::Player(id) = target_id
-            {
-                power = self.armor_power(id, power);
-                power /= self.players[&id]
-                    .level_factors(self.mode() as u8)
-                    .resilience;
-            }
-            let (health, resilience, invulnerable) = match target_id {
-                BodyId::Player(id) => (
-                    self.players[&id].view.health,
-                    self.simulation.health_profile("Player").attack,
-                    !self.config.survival,
-                ),
-                BodyId::Creature(id) => {
-                    let c = self.creatures.iter().find(|c| c.view.id == id).unwrap();
-                    (
-                        c.view.health,
-                        self.simulation.health_profile(&c.view.model).attack,
-                        false,
-                    )
-                }
-            };
-            let body = self.body(target_id).unwrap();
-            let mut target = Target {
-                health,
-                invulnerable,
-                resilience,
-                mass: body.profile.mass,
-                impulse: Vec3::from_array(body.total_impulse),
-                stun: body.stun_time,
-                cause: None,
-            };
-            let state = self.combat.as_mut().unwrap();
-            let result = combat::attack(
-                &mut state.random,
-                &mut target,
-                &Strike {
-                    power,
-                    melee: true,
-                    direction,
-                    attacker: Some(Attacker {
-                        mass: a.body.as_ref().unwrap().profile.mass,
-                        name: &a.view.name,
-                        verbs: &profile.verbs,
-                    }),
-                    friendly_disabled: false,
-                },
-            );
             debug_assert!(!result.killed || result.attacked);
-            self.injure_body(
-                target_id,
-                power / resilience,
-                false,
-                target.cause.as_deref().unwrap_or(""),
-            );
-            if result.attacked {
-                self.sleep_attacked(target_id);
-            }
             if result.attacked
                 && let BodyId::Creature(id) = target_id
             {
@@ -209,40 +181,12 @@ impl Core {
                 self.creature_attacked_by(
                     id,
                     BodyId::Player(a.view.id),
-                    Vec3::from_array(a.body.as_ref().unwrap().position),
+                    attacker_position,
                     frame.as_ref(),
                 );
             }
-            let body = match target_id {
-                BodyId::Player(id) => self.players.get_mut(&id).unwrap().body.as_mut().unwrap(),
-                BodyId::Creature(id) => self
-                    .creatures
-                    .iter_mut()
-                    .find(|c| c.view.id == id)
-                    .unwrap()
-                    .body
-                    .as_mut()
-                    .unwrap(),
-            };
-            body.total_impulse = target.impulse.to_array();
-            body.stun_time = target.stun;
             if let Some(pitch) = result.body_pitch {
-                let audio = self.blast.material_audio.get_or_insert_with(|| {
-                    material_audio::State::new(
-                        self.config.seed ^ 0x534d5049,
-                        self.config.seed ^ 0x534d434c,
-                    )
-                });
-                if let Some(sound) = audio.select_paths(
-                    &combat::data().body_sounds,
-                    1.,
-                    pitch,
-                    target_position,
-                    4.,
-                    self.calendar.game_time,
-                ) {
-                    self.combat_sound(sound, a);
-                }
+                self.body_hit_sound(pitch, target_position, Some(a));
             }
             if result.damage > 0. {
                 self.hit_value(
@@ -252,28 +196,13 @@ impl Core {
                 );
             }
             if result.killed {
-                a.combat.as_mut().unwrap().kills += 1;
-                let (min, max) = a.body.as_ref().unwrap().bounds();
-                self.set_death_side(target_id, (min + max) / 2.);
-                let encoded = match target_id {
-                    BodyId::Player(id) => id << 1,
-                    BodyId::Creature(id) => (id << 1) | 1,
+                let Some(miner) = a.combat.as_mut() else {
+                    self.simulation_error = Some("Melee attacker statistics are missing".into());
+                    return;
                 };
-                let life = match target_id {
-                    BodyId::Player(id) => self.players.get_mut(&id).unwrap().life.as_mut().unwrap(),
-                    BodyId::Creature(id) => self
-                        .creatures
-                        .iter_mut()
-                        .find(|c| c.view.id == id)
-                        .unwrap()
-                        .life
-                        .as_mut()
-                        .unwrap(),
-                };
-                let random = life.drop_random.get_or_insert_with(|| {
-                    Random::new(self.config.seed ^ encoded as u32 ^ self.tick as u32 ^ 0x44454144)
-                });
-                for velocity in combat::experience(random, resilience) {
+                miner.kills += 1;
+                self.set_death_side(target_id, attacker_center);
+                for velocity in report.experience {
                     self.pickables.add(
                         248,
                         1,

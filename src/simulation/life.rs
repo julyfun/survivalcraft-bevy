@@ -127,19 +127,22 @@ fn apply_injuries(
         let Ok(mut life) = lives.get_mut(entity) else {
             continue;
         };
-        let life = &mut *life;
-        let state = life.state.get_or_insert_with(|| crate::health::State {
-            last: life.health,
-            ..Default::default()
-        });
-        state.injure(
-            &mut life.health,
+        injure(
+            &mut life,
             request.amount,
             matches!(request.target, BodyId::Player(_)) && !rules.survival,
             request.ignore,
             &request.cause,
         );
     }
+}
+
+pub(super) fn injure(life: &mut Life, amount: f32, invulnerable: bool, ignore: bool, cause: &str) {
+    let state = life.state.get_or_insert_with(|| crate::health::State {
+        last: life.health,
+        ..Default::default()
+    });
+    state.injure(&mut life.health, amount, invulnerable, ignore, cause);
 }
 
 fn context(

@@ -19,7 +19,7 @@ impl Core {
             max,
             eye: body.eye_with_yaw(a.view.yaw),
             rotation: Rotation::yaw(a.view.yaw),
-            category: crate::combat::data().profiles["Player"].category,
+            category: self.simulation.combat_profiles().data().profiles["Player"].category,
             player: true,
             added: self.connected.contains(&a.view.id),
             health: a.view.health,

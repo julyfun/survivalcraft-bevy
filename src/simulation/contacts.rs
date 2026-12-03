@@ -51,9 +51,9 @@ impl Profiles {
                 return Err(format!("Invalid collision category for {name}"));
             }
         }
-        let combat: crate::combat::Data = serde_json::from_str(combat)
-            .map_err(|error| format!("Invalid combat profiles: {error}"))?;
+        let combat = crate::combat::Profiles::from_json(combat)?;
         let player_category = combat
+            .data()
             .profiles
             .get("Player")
             .ok_or("Player combat profile is missing")?

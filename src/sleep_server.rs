@@ -1,7 +1,7 @@
 //! Protocol and world-boundary adapters for shared ECS sleep systems.
 use crate::{
     authority::Core,
-    locomotion::{BodyId, EYE},
+    locomotion::EYE,
     simulation::{
         physiology::Pass,
         rest::{Command, REFERENCE_HZ as SLEEP_REFERENCE_HZ, Request},
@@ -24,12 +24,6 @@ impl Core {
     }
     pub(crate) fn request_wake(&mut self, id: u64) -> Result<(), String> {
         self.rest_command(id, Command::Wake)
-    }
-    pub(crate) fn sleep_attacked(&mut self, target: BodyId) {
-        let BodyId::Player(id) = target else { return };
-        if let Err(error) = self.rest_command(id, Command::Attacked) {
-            self.simulation_error = Some(error);
-        }
     }
     /// The source runs 20 fixed 0.05s updates per PRESENTED frame while asleep.
     /// Use a stable 60Hz reference on the authority, independent of network and

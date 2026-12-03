@@ -36,7 +36,6 @@ impl Beds {
 pub enum Command {
     Sleep,
     Wake,
-    Attacked,
 }
 pub struct Request {
     pub player: PlayerId,
@@ -150,26 +149,28 @@ pub(super) fn process_requests(
                     conditions.personal_spawn = Some(spawn);
                     events.save_requested = true;
                 }
-                Command::Attacked => {
-                    let fatigue = conditions
-                        .fatigue
-                        .get_or_insert_with(|| sleep::Fatigue::new(1.));
-                    fatigue.last_attack = Some(frame.game_time);
-                    let state = conditions.sleep.get_or_insert_with(Default::default);
-                    let previous = state.sleeping();
-                    let mut spawn = conditions.personal_spawn.unwrap_or([0.; 3]);
-                    state.attacked(fatigue.rest, feet, &mut spawn);
-                    if previous && !state.sleeping() {
-                        conditions.personal_spawn = Some(spawn);
-                        events.save_requested = true;
-                    }
-                }
             }
             projection.0.sleep = conditions.sleep_view(frame.age);
             Ok(0.)
         })();
         events.results.push(result);
     }
+}
+
+pub(super) fn attacked(conditions: &mut Conditions, feet: [f32; 3], time: f64) -> bool {
+    let fatigue = conditions
+        .fatigue
+        .get_or_insert_with(|| sleep::Fatigue::new(1.));
+    fatigue.last_attack = Some(time);
+    let state = conditions.sleep.get_or_insert_with(Default::default);
+    let previous = state.sleeping();
+    let mut spawn = conditions.personal_spawn.unwrap_or([0.; 3]);
+    state.attacked(fatigue.rest, feet, &mut spawn);
+    let woke = previous && !state.sleeping();
+    if woke {
+        conditions.personal_spawn = Some(spawn);
+    }
+    woke
 }
 
 pub const REFERENCE_HZ: f64 = 60.;

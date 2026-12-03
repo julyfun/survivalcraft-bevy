@@ -9,6 +9,7 @@ pub mod models;
 pub mod motion;
 pub mod physiology;
 pub mod rest;
+pub mod strikes;
 pub mod temperature;
 
 use crate::{
@@ -45,6 +46,8 @@ pub enum Phase {
     Project,
     Contacts,
     Models,
+    /// Player actions follow model updates; AI uses StrikeStep earlier in its phase.
+    Combat,
     Finish,
 }
 
@@ -158,6 +161,7 @@ impl Plugin for AuthorityPlugin {
                     Phase::Project,
                     Phase::Contacts,
                     Phase::Models,
+                    Phase::Combat,
                     Phase::Finish,
                 )
                     .chain(),
@@ -204,6 +208,7 @@ impl Plugin for AuthorityPlugin {
         models::configure(app);
         motion::configure(app);
         contacts::configure(app);
+        strikes::configure(app);
     }
 }
 
@@ -829,6 +834,7 @@ impl AuthorityWorld {
         let mut app = App::new();
         app.add_plugins(AuthorityPlugin)
             .insert_resource(crate::health::Profiles::load()?)
+            .insert_resource(crate::combat::Profiles::load()?)
             .insert_resource(crate::loot::Profiles::load()?)
             .insert_resource(rest::Beds::load()?)
             .insert_resource(models::Profiles::load()?)
@@ -843,8 +849,8 @@ impl AuthorityWorld {
             world: std::mem::take(app.world_mut()),
         })
     }
-    pub fn health_profile(&self, name: &str) -> &crate::health::Profile {
-        self.world.resource::<crate::health::Profiles>().get(name)
+    pub fn combat_profiles(&self) -> &crate::combat::Profiles {
+        self.world.resource::<crate::combat::Profiles>()
     }
 }
 impl AuthorityWorld {

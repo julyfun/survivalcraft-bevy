@@ -5,7 +5,7 @@ use crate::{
     protocol::CreatureView,
 };
 
-fn fixture() -> (App, Actor) {
+pub(super) fn fixture() -> (App, Actor) {
     let directory = tempfile::tempdir().unwrap();
     let catalog = Catalog {
         blocks: Default::default(),
@@ -46,6 +46,7 @@ fn fixture() -> (App, Actor) {
     let mut app = App::new();
     app.add_plugins(AuthorityPlugin)
         .insert_resource(crate::health::Profiles::load().unwrap())
+        .insert_resource(crate::combat::Profiles::load().unwrap())
         .insert_resource(crate::loot::Profiles::load().unwrap())
         .insert_resource(rest::Beds::load().unwrap())
         .insert_resource(models::Profiles::load().unwrap())
@@ -1791,14 +1792,34 @@ fn ecs_sleep_request_checks_shelter_and_strict_wake_delay_then_handles_attacks()
         .push(request(rest::Command::Sleep));
     app.world_mut().run_schedule(physiology::RestRequestStep);
     app.world_mut()
-        .resource_mut::<rest::Requests>()
+        .resource_mut::<strikes::Requests>()
         .0
-        .push(request(rest::Command::Attacked));
-    app.world_mut().run_schedule(physiology::RestRequestStep);
+        .push(strikes::Request {
+            target: BodyId::Player(1),
+            source: Some(strikes::Source {
+                id: BodyId::Creature(7),
+                mass: 75.,
+                name: "Wolf".into(),
+                verbs: vec!["killed".into()],
+            }),
+            power: 0.1,
+            direction: Vec3::X,
+            melee: true,
+            experience: false,
+        });
+    app.world_mut().run_schedule(strikes::StrikeStep);
     let conditions = app.world().get::<Conditions>(entity).unwrap();
     assert!(!conditions.sleep.as_ref().unwrap().sleeping());
     assert_eq!(conditions.fatigue.as_ref().unwrap().last_attack, Some(300.));
-    assert!(app.world().resource::<physiology::Events>().save_requested);
+    assert!(
+        app.world().resource::<strikes::Events>().results[0]
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .save_requested
+    );
+    assert!(app.world().get::<Life>(entity).unwrap().health < 1.);
 }
 
 #[test]
@@ -2048,7 +2069,7 @@ fn ecs_conditions_stop_after_a_fault_and_restore_owned_state_before_reporting_it
     );
 }
 
-fn model_creature(id: u64, template: &str, position: [f32; 3]) -> Creature {
+pub(super) fn model_creature(id: u64, template: &str, position: [f32; 3]) -> Creature {
     Creature {
         constant_spawn: false,
         udder: None,
