@@ -23,6 +23,7 @@ pub mod motion;
 pub mod moving;
 pub mod munitions;
 pub mod physiology;
+pub mod placement;
 pub mod player_actions;
 pub mod population;
 pub mod reactions;
@@ -291,6 +292,7 @@ impl Plugin for AuthorityPlugin {
         strikes::configure(app);
         melee::configure(app);
         mining::configure(app);
+        placement::configure(app);
         inventories::configure(app);
         terrain_changes::configure(app);
         support::configure(app);

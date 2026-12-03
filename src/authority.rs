@@ -1401,14 +1401,18 @@ impl Core {
     ) -> Result<(Actor, crate::simulation::player_actions::Feedback), String> {
         let mut melee = None;
         let mut mining = None;
-        let used = self.interact(&mut actor, &mut melee, &mut mining);
+        let mut placement = None;
+        let used = self.interact(&mut actor, &mut melee, &mut mining, &mut placement);
         if let Some(request) = melee {
             actor = self.player_melee(actor, request)?;
         }
-        let feedback = mining.map_or(
-            crate::simulation::player_actions::Feedback::Interacted(used),
-            crate::simulation::player_actions::Feedback::Mine,
-        );
+        let feedback = if let Some(hit) = mining {
+            crate::simulation::player_actions::Feedback::Mine(hit)
+        } else if let Some(request) = placement {
+            crate::simulation::player_actions::Feedback::Place(request)
+        } else {
+            crate::simulation::player_actions::Feedback::Interacted(used)
+        };
         Ok((actor, feedback))
     }
     fn interact(
@@ -1416,6 +1420,7 @@ impl Core {
         a: &mut Actor,
         melee: &mut Option<crate::simulation::melee::Request>,
         mining: &mut Option<crate::terrain::RayHit>,
+        placement: &mut Option<crate::simulation::placement::Request>,
     ) -> bool {
         // The original player controller gates hit/dig/interact after a completed
         // dig or shot. A fresh network actor has no recorded action yet.
@@ -1551,7 +1556,7 @@ impl Core {
             a.view.mining = None;
             return false;
         };
-        let (block, adjacent) = (hit.cell, hit.adjacent);
+        let block = hit.cell;
         let id = self.world.get(block);
         // Validate the client's observed target as well as recasting on the server.
         // A concurrent edit invalidates the old action instead of retargeting behind it.
@@ -1562,145 +1567,88 @@ impl Core {
         if a.input.dig {
             *mining = Some(hit);
             return false;
-        } else {
-            if id == 209 {
-                let previous = self.world.value(block);
-                if let Some(item) = held
-                    && self.campfire_fuel(block, item, 1)
-                {
-                    a.view.inventory.remove_slot(a.view.selected as usize, 1);
-                    let value = self.world.value(block);
-                    if value != previous {
-                        self.events.push((
-                            a.view.id,
-                            ServerMessage::BlastEffect(crate::blast::campfire_sound(
-                                block,
-                                value > previous,
-                            )),
-                        ));
-                    }
-                    return true;
-                }
-                return false;
-            }
-            if held.is_some_and(|v| v & 1023 == 108) && self.light_match(block) {
-                self.finish_match(a, None);
-                return true;
-            }
-            if self.electric_interact(a, block) {
-                return true;
-            }
-            if id == 45 {
-                if let Err(error) = self.add_chest(block) {
-                    self.simulation_error = Some(error);
-                    return false;
-                }
-                a.open_bench = Some(block.to_array());
-                self.events
-                    .push((a.view.id, ServerMessage::OpenChest(block.to_array())));
-                return true;
-            }
-            if matches!(id, 64 | 65) {
-                self.add_furnace(block);
-                a.open_bench = Some(block.to_array());
-                self.events
-                    .push((a.view.id, ServerMessage::OpenFurnace(block.to_array())));
-                return true;
-            }
-            if id == 27 {
-                let cell = block.to_array();
-                if self.simulation.table(&cell).is_none()
-                    && let Err(error) = self.simulation.set_table(
-                        cell,
-                        crate::crafting_table::Table::new(
-                            3,
-                            self.revision,
-                            self.config.seed ^ (block.x as u32).wrapping_mul(397) ^ block.z as u32,
-                        ),
-                    )
-                {
-                    self.simulation_error = Some(error);
-                    return false;
-                }
-                a.open_bench = Some(cell);
-                self.events
-                    .push((a.view.id, ServerMessage::OpenBench(block.to_array())));
-                return true;
-            }
-            let Some(item) = held else { return false };
-            if self.placing_requires_support()
-                && !a.body.as_ref().is_some_and(|b| {
-                    b.standing.is_some()
-                        || b.standing_body.is_some()
-                        || b.immersion_factor > 0.01
-                        || b.motion.ladder.is_some()
-                })
-            {
-                return false;
-            }
-            let (placed, merge) = if let Some(value) =
-                crate::logic_gates::placement(item, hit.face, dir.to_array())
-                    .or_else(|| {
-                        (crate::delay_gates::supported(item)
-                            || crate::stateful_electric::supported(item)
-                            || crate::signal_converter::supported(item))
-                        .then(|| {
-                            crate::logic_gates::mounted_placement(item, hit.face, dir.to_array())
-                        })
-                    })
-                    .or_else(|| crate::wire_through::placement(item, dir.to_array()))
-                    .or_else(|| {
-                        crate::electricity::placement(item, self.world.value(adjacent), hit.face)
-                    }) {
-                (value, false)
-            } else {
-                crate::shapes::placement(
-                    item,
-                    self.world.value(block),
-                    hit.face,
-                    hit.point.y - block.y as f32,
-                    dir,
-                )
-            };
-            if placed & 1023 == 0 {
-                return false;
-            }
-            let destination = if merge { block } else { adjacent };
-            let overlaps_placed = |actor: &Actor| {
-                if !self.world.collidable[(placed & 1023) as usize] {
-                    return false;
-                }
-                let (min, max) = actor_bounds(actor, 0.2);
-                crate::shapes::intersects(placed, destination, min, max)
-            };
-            if !(1..255).contains(&destination.y)
-                || overlaps_placed(a)
-                || self
-                    .connected
-                    .iter()
-                    .filter_map(|id| self.players.get(id))
-                    .any(overlaps_placed)
-            {
-                return false;
-            }
-            if !self
-                .catalog
-                .blocks
-                .get(&((item & 1023) as u16))
-                .is_some_and(|b| b.placeable)
-            {
-                return false;
-            }
-            if self.config.survival
-                && a.view.inventory.remove_slot(a.view.selected as usize, 1) != 1
-            {
-                return false;
-            }
-            self.destroy(destination, placed);
-            self.events
-                .push((a.view.id, ServerMessage::Effect("place".into())));
         }
-        true
+        if id == 209 {
+            let previous = self.world.value(block);
+            if let Some(item) = held
+                && self.campfire_fuel(block, item, 1)
+            {
+                a.view.inventory.remove_slot(a.view.selected as usize, 1);
+                let value = self.world.value(block);
+                if value != previous {
+                    self.events.push((
+                        a.view.id,
+                        ServerMessage::BlastEffect(crate::blast::campfire_sound(
+                            block,
+                            value > previous,
+                        )),
+                    ));
+                }
+                return true;
+            }
+            return false;
+        }
+        if held.is_some_and(|v| v & 1023 == 108) && self.light_match(block) {
+            self.finish_match(a, None);
+            return true;
+        }
+        if self.electric_interact(a, block) {
+            return true;
+        }
+        if id == 45 {
+            if let Err(error) = self.add_chest(block) {
+                self.simulation_error = Some(error);
+                return false;
+            }
+            a.open_bench = Some(block.to_array());
+            self.events
+                .push((a.view.id, ServerMessage::OpenChest(block.to_array())));
+            return true;
+        }
+        if matches!(id, 64 | 65) {
+            self.add_furnace(block);
+            a.open_bench = Some(block.to_array());
+            self.events
+                .push((a.view.id, ServerMessage::OpenFurnace(block.to_array())));
+            return true;
+        }
+        if id == 27 {
+            let cell = block.to_array();
+            if self.simulation.table(&cell).is_none()
+                && let Err(error) = self.simulation.set_table(
+                    cell,
+                    crate::crafting_table::Table::new(
+                        3,
+                        self.revision,
+                        self.config.seed ^ (block.x as u32).wrapping_mul(397) ^ block.z as u32,
+                    ),
+                )
+            {
+                self.simulation_error = Some(error);
+                return false;
+            }
+            a.open_bench = Some(cell);
+            self.events
+                .push((a.view.id, ServerMessage::OpenBench(block.to_array())));
+            return true;
+        }
+        let Some(item) = held else { return false };
+        let peers = self
+            .connected
+            .iter()
+            .filter_map(|id| self.players.get(id))
+            .map(|actor| {
+                let (min, max) = actor_bounds(actor, 0.2);
+                crate::simulation::placement::Bounds { min, max }
+            })
+            .collect();
+        *placement = Some(crate::simulation::placement::Request {
+            hit,
+            direction: dir,
+            item,
+            peers,
+        });
+        false
     }
     fn observed_target(&self, a: &Actor, hit: &crate::terrain::RayHit) -> bool {
         a.input.target.as_ref().is_some_and(|t| {
@@ -2270,10 +2218,8 @@ fn actor_bounds(actor: &Actor, inset: f32) -> (Vec3, Vec3) {
         |b| Vec3::from_array(b.position),
     );
     let height = actor.body.as_ref().map_or(HEIGHT, Body::height);
-    (
-        feet - Vec3::new(WIDTH / 2., 0., WIDTH / 2.) + Vec3::splat(inset),
-        feet + Vec3::new(WIDTH / 2., height, WIDTH / 2.) - Vec3::splat(inset),
-    )
+    let bounds = crate::simulation::placement::player_bounds(feet, height, inset);
+    (bounds.min, bounds.max)
 }
 fn blocked(eye: Vec3, world: &Terrain) -> bool {
     let lo = (eye - Vec3::new(WIDTH / 2., EYE, WIDTH / 2.))

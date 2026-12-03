@@ -394,3 +394,95 @@ fn mining_runs_between_native_validation_and_publication_on_the_action_entity() 
     assert_eq!(actor.view.inventory.slots.as_ptr(), inventory);
     assert!(!actor.input.dig);
 }
+
+#[test]
+fn priority_placement_finishes_before_weapon_selection_and_rejected_placement_can_still_aim() {
+    for allowed in [false, true] {
+        let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
+        catalog.blocks.get_mut(&191).unwrap().placeable = allowed;
+        let (mut world, mut terrain, mut actor) = fixture(BOW);
+        actor.input.use_item = true;
+        actor.input.dig = true;
+        actor.input.aim = true;
+        actor.input.aim_started = true;
+        let inventory = actor.view.inventory.slots.as_ptr();
+        world
+            .begin_player_action(
+                Frame {
+                    game_time: 3.,
+                    age: 3.,
+                    ..Default::default()
+                },
+                Rules::default(),
+                actor,
+                randoms(),
+            )
+            .unwrap();
+        let entity = world.world.resource::<Runtime>().entity.unwrap();
+        let call = world
+            .player_action_step(&mut terrain, &mut catalog, None)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(call.operation, Operation::Interact));
+        assert!(!call.actor.input.dig);
+        let cell = IVec3::new(5, 65, 5);
+        let request = placement::Request {
+            hit: crate::terrain::RayHit {
+                cell,
+                adjacent: cell + IVec3::Z,
+                face: 0,
+                box_index: 0,
+                point: cell.as_vec3() + Vec3::splat(0.5),
+                distance: 1.,
+            },
+            direction: Vec3::NEG_Z,
+            item: BOW,
+            peers: Vec::new(),
+        };
+        let mut resume = Some(
+            call.reply
+                .respond(Ok((call.actor, Feedback::Place(request))), call.randoms),
+        );
+        let mut placed = 0;
+        while let Some(call) = world
+            .player_action_step(&mut terrain, &mut catalog, resume.take())
+            .unwrap()
+        {
+            let feedback = match call.operation {
+                Operation::PlacementEffect(effect) => {
+                    assert!(allowed);
+                    assert_eq!(effect.value, BOW);
+                    assert!(!call.actor.input.dig);
+                    assert_eq!(call.actor.view.inventory.slots[0].count, 0);
+                    assert!(
+                        world
+                            .player_action_step(
+                                &mut terrain,
+                                &mut catalog,
+                                Some(Resume {
+                                    ticket: call.reply.0,
+                                    outcome: Ok((call.actor.clone(), Feedback::MiningPublished)),
+                                    randoms: randoms(),
+                                })
+                            )
+                            .is_err()
+                    );
+                    placed += 1;
+                    Feedback::PlacementPublished
+                }
+                Operation::Effects(_) => Feedback::EffectsPublished,
+                _ => panic!("placement repeated interaction or entered mining"),
+            };
+            resume = Some(call.reply.respond(Ok((call.actor, feedback)), call.randoms));
+        }
+        assert_eq!(placed, usize::from(allowed));
+        assert_eq!(world.world.resource::<Identities>().players[&1], entity);
+        let output = world.finish_player_action().unwrap();
+        assert!(output.error.is_none());
+        let actor = output.actor.unwrap();
+        assert_eq!(actor.view.inventory.slots.as_ptr(), inventory);
+        assert_eq!(actor.view.inventory.slots[0].count, u32::from(!allowed));
+        assert_eq!(actor.weapon.binding.is_some(), !allowed);
+        assert!(actor.input.dig);
+    }
+}

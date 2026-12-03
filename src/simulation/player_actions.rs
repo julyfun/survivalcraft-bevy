@@ -8,13 +8,16 @@ pub enum Operation {
     Interact,
     Effects(Vec<weapons::Effect>),
     MiningEffect(mining::Effect),
+    PlacementEffect(placement::Effect),
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Feedback {
     Interacted(bool),
     EffectsPublished,
     Mine(crate::terrain::RayHit),
     MiningPublished,
+    Place(placement::Request),
+    PlacementPublished,
 }
 pub struct Token(u64);
 pub struct Call {
@@ -56,6 +59,8 @@ enum Phase {
     AfterWeapon,
     Interact,
     Mining,
+    Placement,
+    AfterPlacement,
     Finish,
     Waiting,
     Done,
@@ -66,6 +71,7 @@ enum Boundary {
     Effects,
     Interaction,
     Mining,
+    Placement,
 }
 #[derive(Resource, Default)]
 struct Runtime {
@@ -83,6 +89,7 @@ struct Runtime {
     ticket: u64,
     waiting: Option<(u64, Boundary)>,
     loan: Option<PlayerLoan>,
+    placement_boundary: Option<Boundary>,
     save_requested: bool,
     error: Option<String>,
 }
@@ -223,17 +230,7 @@ fn resume_callback(world: &mut World, resume: Resume) -> Result<(), String> {
     loan.restore(world, actor)?;
     match (boundary, feedback) {
         (Boundary::Priority, Feedback::Interacted(used)) => {
-            let runtime = world.resource::<Runtime>();
-            let entity = runtime.entity.ok_or("Action player entity is missing")?;
-            let dig = runtime.dig;
-            world
-                .get_mut::<Controller>(entity)
-                .ok_or("Restored action input is missing")?
-                .input
-                .dig = dig;
-            let mut runtime = world.resource_mut::<Runtime>();
-            runtime.used = used;
-            runtime.phase = Phase::Weapon;
+            complete_interaction(world, Boundary::Priority, used)?
         }
         (Boundary::Effects, Feedback::EffectsPublished) => {
             world.resource_mut::<Runtime>().phase = Phase::AfterWeapon
@@ -249,7 +246,37 @@ fn resume_callback(world: &mut World, resume: Resume) -> Result<(), String> {
         (Boundary::Mining, Feedback::MiningPublished) => {
             world.resource_mut::<Runtime>().phase = Phase::Finish
         }
+        (boundary @ (Boundary::Priority | Boundary::Interaction), Feedback::Place(request)) => {
+            let id = world.resource::<Runtime>().id;
+            world.resource_mut::<placement::Target>().0 = Some((id, request));
+            let mut runtime = world.resource_mut::<Runtime>();
+            runtime.placement_boundary = Some(boundary);
+            runtime.phase = Phase::Placement;
+        }
+        (Boundary::Placement, Feedback::PlacementPublished) => {
+            world.resource_mut::<Runtime>().phase = Phase::AfterPlacement
+        }
         _ => return Err("Action callback has the wrong result".into()),
+    }
+    Ok(())
+}
+fn complete_interaction(world: &mut World, boundary: Boundary, used: bool) -> Result<(), String> {
+    match boundary {
+        Boundary::Priority => {
+            let runtime = world.resource::<Runtime>();
+            let entity = runtime.entity.ok_or("Action player entity is missing")?;
+            let dig = runtime.dig;
+            world
+                .get_mut::<Controller>(entity)
+                .ok_or("Restored action input is missing")?
+                .input
+                .dig = dig;
+            let mut runtime = world.resource_mut::<Runtime>();
+            runtime.used = used;
+            runtime.phase = Phase::Weapon;
+        }
+        Boundary::Interaction => world.resource_mut::<Runtime>().phase = Phase::Finish,
+        _ => return Err("Placement completion has the wrong interaction boundary".into()),
     }
     Ok(())
 }
@@ -318,6 +345,34 @@ fn run(world: &mut World) -> Result<Option<Call>, String> {
                     return callback(world, Operation::MiningEffect(effect), Boundary::Mining)
                         .map(Some);
                 }
+            }
+            Phase::Placement => {
+                world.run_schedule(placement::PlacementStep);
+                let effect = world
+                    .resource_mut::<placement::Events>()
+                    .0
+                    .take()
+                    .ok_or("Placement result is missing")??;
+                let mut runtime = world.resource_mut::<Runtime>();
+                runtime.used = effect.is_some();
+                runtime.phase = Phase::AfterPlacement;
+                if let Some(effect) = effect {
+                    return callback(
+                        world,
+                        Operation::PlacementEffect(effect),
+                        Boundary::Placement,
+                    )
+                    .map(Some);
+                }
+            }
+            Phase::AfterPlacement => {
+                let mut runtime = world.resource_mut::<Runtime>();
+                let boundary = runtime
+                    .placement_boundary
+                    .take()
+                    .ok_or("Placement interaction boundary is missing")?;
+                let used = runtime.used;
+                complete_interaction(world, boundary, used)?;
             }
             Phase::Finish => {
                 world
@@ -392,6 +447,11 @@ impl AuthorityWorld {
                         ) | (Boundary::Effects, Feedback::EffectsPublished)
                             | (Boundary::Interaction, Feedback::Mine(_))
                             | (Boundary::Mining, Feedback::MiningPublished)
+                            | (
+                                Boundary::Priority | Boundary::Interaction,
+                                Feedback::Place(_)
+                            )
+                            | (Boundary::Placement, Feedback::PlacementPublished)
                     ) {
                         return Err("Action callback has the wrong result".into());
                     }

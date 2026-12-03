@@ -100,9 +100,6 @@ pub fn valid_name(name: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b' ')
 }
 impl crate::authority::Core {
-    pub fn placing_requires_support(&self) -> bool {
-        self.mode() > Mode::Survival
-    }
     pub fn rules(&self) -> Rules {
         self.world_rules
             .clone()

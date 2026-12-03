@@ -1,0 +1,154 @@
+//! Placement geometry, support and inventory consumption on player components.
+//! Peer bounds are derived geometry until the remaining actors become resident.
+use super::{entities::*, *};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Bounds {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+pub fn player_bounds(feet: Vec3, height: f32, inset: f32) -> Bounds {
+    let half = crate::locomotion::WIDTH / 2.;
+    Bounds {
+        min: feet - Vec3::new(half, 0., half) + Vec3::splat(inset),
+        max: feet + Vec3::new(half, height, half) - Vec3::splat(inset),
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub hit: crate::terrain::RayHit,
+    pub direction: Vec3,
+    pub item: u32,
+    pub peers: Vec<Bounds>,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Effect {
+    pub destination: IVec3,
+    pub value: u32,
+}
+#[derive(Resource, Default)]
+pub(super) struct Target(pub Option<(PlayerId, Request)>);
+#[derive(Resource, Default)]
+pub(super) struct Events(pub Option<Result<Option<Effect>, String>>);
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PlacementStep;
+pub fn configure(app: &mut App) {
+    app.init_resource::<Target>()
+        .init_resource::<Events>()
+        .init_schedule(PlacementStep)
+        .add_systems(PlacementStep, place);
+}
+type PlayerData = (
+    &'static mut Equipment,
+    &'static CharacterValues,
+    &'static PhysicalBody,
+    Option<&'static BodyPending>,
+);
+#[derive(bevy::ecs::system::SystemParam)]
+struct Context<'w> {
+    target: ResMut<'w, Target>,
+    events: ResMut<'w, Events>,
+    identities: Res<'w, Identities>,
+    terrain: Res<'w, Terrain>,
+    catalog: Res<'w, Catalog>,
+    rules: Res<'w, Rules>,
+}
+fn place(context: Context, mut players: Query<PlayerData>) {
+    let Context {
+        mut target,
+        mut events,
+        identities,
+        terrain,
+        catalog,
+        rules,
+    } = context;
+    events.0 = Some((|| {
+        let (player, request) = target.0.take().ok_or("Placement target is missing")?;
+        let entity = identities
+            .players
+            .get(&player)
+            .ok_or("Placement player is missing")?;
+        let (mut equipment, values, body, pending) = players
+            .get_mut(*entity)
+            .map_err(|_| "Placement player components are missing")?;
+        if rules.mode > crate::world_rules::Mode::Survival as u8
+            && !(pending.is_none()
+                && (body.body.standing.is_some()
+                    || body.body.standing_body.is_some()
+                    || body.body.immersion_factor > 0.01
+                    || body.body.motion.ladder.is_some()))
+        {
+            return Ok(None);
+        }
+        let Request {
+            hit,
+            direction,
+            item,
+            peers,
+        } = request;
+        let (placed, merge) = if let Some(value) =
+            crate::logic_gates::placement(item, hit.face, direction.to_array())
+                .or_else(|| {
+                    (crate::delay_gates::supported(item)
+                        || crate::stateful_electric::supported(item)
+                        || crate::signal_converter::supported(item))
+                    .then(|| {
+                        crate::logic_gates::mounted_placement(item, hit.face, direction.to_array())
+                    })
+                })
+                .or_else(|| crate::wire_through::placement(item, direction.to_array()))
+                .or_else(|| {
+                    crate::electricity::placement(item, terrain.value(hit.adjacent), hit.face)
+                }) {
+            (value, false)
+        } else {
+            crate::shapes::placement(
+                item,
+                terrain.value(hit.cell),
+                hit.face,
+                hit.point.y - hit.cell.y as f32,
+                direction,
+            )
+        };
+        if placed & 1023 == 0 {
+            return Ok(None);
+        }
+        let destination = if merge { hit.cell } else { hit.adjacent };
+        let height = if pending.is_some() {
+            crate::locomotion::HEIGHT
+        } else {
+            body.body.height()
+        };
+        let own = player_bounds(Vec3::from_array(body.body.position), height, 0.2);
+        let overlaps = |bounds: &Bounds| {
+            terrain.collidable[(placed & 1023) as usize]
+                && crate::shapes::intersects(placed, destination, bounds.min, bounds.max)
+        };
+        if !(1..255).contains(&destination.y) || overlaps(&own) || peers.iter().any(overlaps) {
+            return Ok(None);
+        }
+        if !catalog
+            .blocks
+            .get(&((item & 1023) as u16))
+            .is_some_and(|block| block.placeable)
+        {
+            return Ok(None);
+        }
+        if rules.survival
+            && equipment
+                .inventory
+                .remove_slot(usize::from(values.selected), 1)
+                != 1
+        {
+            return Ok(None);
+        }
+        Ok(Some(Effect {
+            destination,
+            value: placed,
+        }))
+    })());
+}
+
+#[cfg(test)]
+#[path = "placement_tests.rs"]
+mod tests;

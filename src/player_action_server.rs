@@ -95,6 +95,12 @@ impl Core {
                 self.mining_effect(&mut actor, effect);
                 (actor, player_actions::Feedback::MiningPublished)
             }
+            player_actions::Operation::PlacementEffect(effect) => {
+                self.destroy(effect.destination, effect.value);
+                self.events
+                    .push((actor.view.id, ServerMessage::Effect("place".into())));
+                (actor, player_actions::Feedback::PlacementPublished)
+            }
         };
         if let Some(error) = &self.simulation_error {
             let error = error.clone();
