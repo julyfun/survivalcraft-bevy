@@ -1397,7 +1397,10 @@ impl Core {
             return;
         }
         self.update_blasts();
-        self.update_fire();
+        if let Err(error) = self.update_fire() {
+            self.simulation_error = Some(error);
+            return;
+        }
         if let Err(error) = self.update_campfires() {
             self.simulation_error = Some(error);
             return;

@@ -3989,7 +3989,7 @@ pub fn fires() -> Result<serde_json::Value, String> {
             legacy_config,
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        migrated.update_fire();
+        migrated.update_fire()?;
         require(
             migrated
                 .blast

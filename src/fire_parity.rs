@@ -114,6 +114,7 @@ pub fn verify() -> Result<Report, String> {
                 }
             }
         }
+        let profiles = crate::fire::Profiles::load()?;
         let mut state = State::new(42);
         let mut time = 0.;
         let mut next = case.frames.iter().peekable();
@@ -121,16 +122,16 @@ pub fn verify() -> Result<Report, String> {
             for a in case.actions.iter().filter(|a| a.tick == tick) {
                 let p = IVec3::from_array(a.point);
                 if a.kind == "ignite" {
-                    state.ignite(&mut world, p, a.expand.unwrap());
+                    state.ignite(&profiles, &mut world, p, a.expand.unwrap());
                 } else if world.change(p, a.value.unwrap()) {
-                    state.changed(&world, p);
+                    state.changed(&profiles, &world, p);
                 }
             }
             if tick > 0 {
                 time += f64::from(case.dt);
-                state.update(&mut world, time, case.dt);
+                state.update(&profiles, &mut world, time, case.dt);
             }
-            state.process_modified(&mut world);
+            state.process_modified(&profiles, &mut world);
             if next.peek().is_some_and(|f| f.tick == tick) {
                 let f = next.next().unwrap();
                 report.snapshots += 1;

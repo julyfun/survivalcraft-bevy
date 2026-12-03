@@ -133,6 +133,7 @@ mod fire;
 mod fire_atlas;
 mod fire_geometry;
 mod fire_parity;
+mod fire_server;
 mod fire_sound;
 mod first_person;
 mod fish_capture;

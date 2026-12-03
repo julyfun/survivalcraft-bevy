@@ -1,8 +1,45 @@
 //! Original FireBlockBehavior's scanning, face timers and deferred burn/expansion.
-use crate::{explosions::properties, noise::Random};
+use crate::noise::Random;
 use bevy::math::IVec3;
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+#[derive(bevy::prelude::Resource, Clone)]
+pub struct Profiles(Arc<Vec<f32>>);
+impl Profiles {
+    pub fn load() -> Result<Self, String> {
+        static DATA: OnceLock<Result<Profiles, String>> = OnceLock::new();
+        DATA.get_or_init(|| Self::from_json(include_str!("data/explosion-properties24.json")))
+            .as_ref()
+            .cloned()
+            .map_err(Clone::clone)
+    }
+    pub fn from_json(json: &str) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Block {
+            fire_duration: f32,
+        }
+        #[derive(Deserialize)]
+        struct Catalog {
+            blocks: Vec<Block>,
+        }
+        let data: Catalog =
+            serde_json::from_str(json).map_err(|e| format!("Invalid fire catalog: {e}"))?;
+        if data.blocks.len() != 1024
+            || data
+                .blocks
+                .iter()
+                .any(|b| !b.fire_duration.is_finite() || b.fire_duration < 0.)
+        {
+            return Err("Fire catalog requires 1024 finite nonnegative durations".into());
+        }
+        Ok(Self(Arc::new(
+            data.blocks.into_iter().map(|b| b.fire_duration).collect(),
+        )))
+    }
+    pub fn duration(&self, value: u32) -> f32 {
+        self.0[(value & 1023) as usize]
+    }
+}
 pub const FACES: [IVec3; 5] = [IVec3::Z, IVec3::X, IVec3::NEG_Z, IVec3::NEG_X, IVec3::NEG_Y];
 const NOTIFY: [IVec3; 7] = [
     IVec3::ZERO,
@@ -138,30 +175,32 @@ impl State {
             .iter()
             .position(|f| f.as_ref().is_some_and(|f| f.point == p))
     }
-    fn initialize(&mut self, world: &impl World, i: usize, face: usize) {
-        let f = self.slots[i].as_mut().unwrap();
+    fn initialize(
+        profiles: &Profiles,
+        world: &impl World,
+        random: &mut Random,
+        f: &mut Data,
+        face: usize,
+    ) {
         let p = IVec3::from_array(f.point) + FACES[face];
-        f.times[face] =
-            properties(world.value(p)).fire_duration * (0.75 + 0.5 * self.random.unit());
+        f.times[face] = profiles.duration(world.value(p)) * (0.75 + 0.5 * random.unit());
     }
-    pub fn add(&mut self, world: &impl World, p: IVec3, expand: f32) {
+    pub fn add(&mut self, profiles: &Profiles, world: &impl World, p: IVec3, expand: f32) {
         if self.find(p.to_array()).is_some() {
             return;
         }
-        let f = Some(Data {
+        let mut data = Data {
             point: p.to_array(),
             times: [0.; 5],
             expand,
-        });
-        let i = if let Some(i) = self.free.pop() {
-            self.slots[i] = f;
-            i
-        } else {
-            self.slots.push(f);
-            self.slots.len() - 1
         };
         for face in 0..5 {
-            self.initialize(world, i, face);
+            Self::initialize(profiles, world, &mut self.random, &mut data, face);
+        }
+        if let Some(i) = self.free.pop() {
+            self.slots[i] = Some(data);
+        } else {
+            self.slots.push(Some(data));
         }
     }
     pub fn remove(&mut self, p: IVec3) {
@@ -183,9 +222,9 @@ impl State {
         }
     }
     /// Called after an external terrain change; old fire removals and new fire additions are synchronous.
-    pub fn changed(&mut self, world: &impl World, p: IVec3) {
+    pub fn changed(&mut self, profiles: &Profiles, world: &impl World, p: IVec3) {
         if world.value(p) & 1023 == 104 {
-            self.add(world, p, 1.);
+            self.add(profiles, world, p, 1.);
         } else {
             self.remove(p);
         }
@@ -193,13 +232,19 @@ impl State {
             self.modified.push(p.to_array());
         }
     }
-    fn change(&mut self, world: &mut impl World, p: IVec3, value: u32) {
+    fn change(&mut self, profiles: &Profiles, world: &mut impl World, p: IVec3, value: u32) {
         if world.change(p, value) {
-            self.changed(world, p);
+            self.changed(profiles, world, p);
         }
     }
-    pub fn ignite(&mut self, world: &mut impl World, p: IVec3, expand: f32) -> bool {
-        if properties(world.value(p)).fire_duration == 0. {
+    pub fn ignite(
+        &mut self,
+        profiles: &Profiles,
+        world: &mut impl World,
+        p: IVec3,
+        expand: f32,
+    ) -> bool {
+        if profiles.duration(world.value(p)) == 0. {
             return false;
         }
         let mut result = false;
@@ -212,21 +257,32 @@ impl State {
             if matches!(v & 1023, 0 | 104 | 61) {
                 let data = (if v & 1023 == 104 { v >> 14 } else { 0 })
                     | ((1 << ((i + 2) % 4)) & if i < 4 { 15 } else { 0 });
-                self.add(world, q, expand);
-                self.change(world, q, 104 | (data << 14));
+                self.add(profiles, world, q, expand);
+                self.change(profiles, world, q, 104 | (data << 14));
                 result = true;
             }
         }
         result
     }
-    pub fn neighbor(&mut self, world: &mut impl World, p: IVec3, changed: IVec3) {
+    pub fn neighbor(
+        &mut self,
+        profiles: &Profiles,
+        world: &mut impl World,
+        p: IVec3,
+        changed: IVec3,
+    ) {
         let mut data = world.value(p) >> 14;
         for (face, d) in FACES[..4].iter().enumerate() {
-            if data & (1 << face) != 0 && properties(world.value(p + *d)).fire_duration == 0. {
+            if data & (1 << face) != 0 && profiles.duration(world.value(p + *d)) == 0. {
                 data &= !(1 << face);
             }
         }
-        if let Some(i) = self.find(p.to_array()) {
+        if let Some(f) = self
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|f| f.point == p.to_array())
+        {
             for (face, d) in FACES.iter().enumerate() {
                 if (if face == 4 {
                     data == 0
@@ -234,29 +290,29 @@ impl State {
                     data & (1 << face) != 0
                 }) && changed == p + *d
                 {
-                    self.initialize(world, i, face);
+                    Self::initialize(profiles, world, &mut self.random, f, face);
                 }
             }
         }
-        let id = if data == 0 && properties(world.value(p - IVec3::Y)).fire_duration == 0. {
+        let id = if data == 0 && profiles.duration(world.value(p - IVec3::Y)) == 0. {
             0
         } else {
             104
         };
-        self.change(world, p, id | (data << 14));
+        self.change(profiles, world, p, id | (data << 14));
     }
-    pub fn process_modified(&mut self, world: &mut impl World) {
+    pub fn process_modified(&mut self, profiles: &Profiles, world: &mut impl World) {
         for p in std::mem::take(&mut self.modified) {
             let p = IVec3::from_array(p);
             for d in NOTIFY {
                 let q = p + d;
                 if world.value(q) & 1023 == 104 {
-                    self.neighbor(world, q, p);
+                    self.neighbor(profiles, world, q, p);
                 }
             }
         }
     }
-    pub fn update(&mut self, world: &mut impl World, time: f64, dt: f32) {
+    pub fn update(&mut self, profiles: &Profiles, world: &mut impl World, time: f64, dt: f32) {
         if self.copy.is_empty() {
             self.copy = self.cells().map(|f| f.point).collect();
             self.index = 0;
@@ -272,8 +328,12 @@ impl State {
             self.remainder = scan - count as f32;
             let end = (self.index + count).min(self.copy.len());
             while self.index < end {
-                if let Some(i) = self.find(self.copy[self.index]) {
-                    let f = self.slots[i].as_mut().unwrap();
+                if let Some(f) = self
+                    .slots
+                    .iter_mut()
+                    .flatten()
+                    .find(|f| f.point == self.copy[self.index])
+                {
                     let p = IVec3::from_array(f.point);
                     let data = world.value(p) >> 14;
                     self.sound_intensity += 1. / (world.listener_distance_squared(p) + 0.01);
@@ -321,10 +381,10 @@ impl State {
             let (mut particles, mut sounds) = (0, 0);
             for (p, expand) in std::mem::take(&mut self.burn) {
                 let p = IVec3::from_array(p);
-                self.change(world, p, 0);
+                self.change(profiles, world, p, 0);
                 if expand > 0.25 {
                     for d in [IVec3::Z, IVec3::X, IVec3::NEG_Z, IVec3::NEG_X, IVec3::Y] {
-                        self.ignite(world, p + d, expand);
+                        self.ignite(profiles, world, p + d, expand);
                     }
                 }
                 let distance = world.view_distance(p);
@@ -341,7 +401,7 @@ impl State {
                 world.burnt(p, debris, pitch);
             }
             for (p, expand) in std::mem::take(&mut self.expand) {
-                self.ignite(world, IVec3::from_array(p), expand);
+                self.ignite(profiles, world, IVec3::from_array(p), expand);
             }
         }
     }

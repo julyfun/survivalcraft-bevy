@@ -5,6 +5,7 @@ pub mod contacts;
 pub mod controls;
 pub mod disease;
 pub mod entities;
+pub mod fires;
 pub mod inventories;
 pub mod items;
 pub mod life;
@@ -38,6 +39,7 @@ pub enum Phase {
     Input,
     Inventory,
     Processing,
+    Fire,
     Campfires,
     Sickness,
     Life,
@@ -184,6 +186,12 @@ impl Plugin for AuthorityPlugin {
                     .after(Phase::Processing)
                     .before(Phase::Sickness),
             )
+            .configure_sets(
+                AuthorityStep,
+                Phase::Fire
+                    .after(Phase::Processing)
+                    .before(Phase::Campfires),
+            )
             .add_systems(AuthorityStep, clear_body_events.in_set(Phase::Input))
             .add_systems(
                 AuthorityStep,
@@ -227,6 +235,7 @@ impl Plugin for AuthorityPlugin {
         inventories::configure(app);
         terrain_changes::configure(app);
         campfires::configure(app);
+        fires::configure(app);
         weapons::configure(app);
     }
 }
@@ -802,6 +811,7 @@ impl AuthorityWorld {
             .insert_resource(crate::throwable::Profiles::load()?)
             .insert_resource(crate::projectiles::Profiles::load()?)
             .insert_resource(crate::campfire::Profiles::load()?)
+            .insert_resource(crate::fire::Profiles::load()?)
             .insert_resource(crate::loot::Profiles::load()?)
             .insert_resource(rest::Beds::load()?)
             .insert_resource(models::Profiles::load()?)

@@ -566,68 +566,6 @@ impl Core {
             })
             .collect()
     }
-    fn take_fire(&mut self) -> crate::fire::State {
-        self.blast
-            .fire
-            .take()
-            .unwrap_or_else(|| crate::fire::State::new(self.config.seed ^ 0x464952))
-    }
-    pub(crate) fn fire_changed(&mut self, p: IVec3) {
-        // None also means a fire operation currently owns the state and runs its own callback.
-        if let Some(mut fire) = self.blast.fire.take() {
-            fire.changed(&Environment { core: self }, p);
-            self.blast.fire = Some(fire);
-        }
-    }
-    pub(crate) fn sync_fire_chunks(&mut self) {
-        let loaded: BTreeSet<_> = self
-            .world
-            .chunks
-            .keys()
-            .map(bevy::math::IVec2::to_array)
-            .collect();
-        let mut fire = self.take_fire();
-        for k in self.blast.fire_chunks.difference(&loaded) {
-            fire.discard(*k);
-        }
-        let added: Vec<_> = loaded
-            .difference(&self.blast.fire_chunks)
-            .copied()
-            .collect();
-        for k in added {
-            let origin = IVec3::new(16 * k[0], 0, 16 * k[1]);
-            let points = self.world.chunks[&bevy::math::IVec2::from_array(k)].positions_of(104);
-            for p in points {
-                fire.add(&Environment { core: self }, origin + p, 1.);
-            }
-        }
-        self.blast.fire_chunks = loaded;
-        self.blast.fire = Some(fire);
-    }
-    pub(crate) fn update_fire(&mut self) {
-        let dt = self.sim_dt;
-        // Migrate first: generated-chunk registration must not overwrite legacy expandability.
-        if !self.blast.fires.is_empty() {
-            let mut fire = self.take_fire();
-            for (p, expand) in std::mem::take(&mut self.blast.fires) {
-                let p = IVec3::from_array(p);
-                if self.world.get(p) == 104 {
-                    fire.add(&Environment { core: self }, p, expand);
-                }
-            }
-            self.blast.fire = Some(fire);
-        }
-        self.sync_fire_chunks();
-        let mut fire = self.take_fire();
-        let time = self.elapsed;
-        fire.update(&mut Environment { core: self }, time, dt);
-        self.blast.fire = Some(fire);
-    }
-    pub(crate) fn fire_modified(&mut self) {
-        let mut fire = self.take_fire();
-        fire.process_modified(&mut Environment { core: self });
-        self.blast.fire = Some(fire);
-    }
     pub(crate) fn campfire_changed(&mut self, p: IVec3) {
         if let Some(mut state) = self.blast.campfire.take() {
             state.changed(p, self.world.value(p));
@@ -979,87 +917,10 @@ impl explosions::World for Environment<'_> {
         }
     }
     fn ignite(&mut self, p: IVec3, expand: f32) {
-        let mut fire = self.core.take_fire();
-        fire.ignite(self, p, expand);
-        self.core.blast.fire = Some(fire);
+        self.core.ignite_terrain(p, expand);
     }
     fn refresh_dynamics(&mut self, d: &mut Dynamics) {
         d.pickables = dynamic_pickables(self.core);
-    }
-}
-impl crate::fire::World for Environment<'_> {
-    fn value(&self, p: IVec3) -> u32 {
-        self.core.world.value(p)
-    }
-    fn change(&mut self, p: IVec3, value: u32) -> bool {
-        let before = self.core.world.value(p);
-        <Self as explosions::World>::change(self, p, value);
-        self.core.world.value(p) != before
-    }
-    fn listener_distance_squared(&self, p: IVec3) -> f32 {
-        self.core
-            .connected
-            .iter()
-            .filter_map(|id| self.core.players.get(id))
-            .map(|a| {
-                let d = Vec3::from_array(a.view.position) - p.as_vec3();
-                d.x * d.x + d.y * d.y + d.z * d.z
-            })
-            .fold(f32::MAX, f32::min)
-    }
-    fn view_distance(&self, p: IVec3) -> f32 {
-        crate::fire::World::listener_distance_squared(self, p).sqrt()
-    }
-    fn burnt(&mut self, p: IVec3, _debris: bool, pitch: Option<f32>) {
-        // Each client applies the original view-local 15-system/24m cap. A shared
-        // nearest-player cap would incorrectly starve another player's burn-away batch.
-        self.core.emit_blast(Effect::BurntDebris {
-            cell: p.to_array(),
-            batch: (self.core.elapsed / 5.).floor() as u64,
-        });
-        let batch = (self.core.elapsed / 5.).floor() as u64;
-        for id in self.core.connected.iter().copied() {
-            if self.core.players.get(&id).is_none_or(|a| {
-                crate::explosions::length(Vec3::from_array(a.view.position) - p.as_vec3()) >= 16.
-            }) {
-                continue;
-            }
-            let entry = self
-                .core
-                .blast
-                .fire_audio_counts
-                .entry(id)
-                .or_insert((batch, 0));
-            if entry.0 != batch {
-                *entry = (batch, 0);
-            }
-            if entry.1 >= 4 {
-                continue;
-            }
-            entry.1 += 1;
-            let pitch = pitch.unwrap_or_else(|| {
-                -0.25
-                    + 0.5
-                        * self
-                            .core
-                            .blast
-                            .fire_audio_random
-                            .entry(id)
-                            .or_insert_with(|| {
-                                Random::new(self.core.config.seed ^ 0x53495a ^ id as u32)
-                            })
-                            .unit()
-            });
-            self.core.events.push((
-                id,
-                ServerMessage::BlastEffect(Effect::Sound {
-                    directory: "Audio/Sizzles".into(),
-                    pitch,
-                    position: p.as_vec3().to_array(),
-                    minimum: 3.,
-                }),
-            ));
-        }
     }
 }
 pub(crate) fn campfire_sound(p: IVec3, increase: bool) -> Effect {
