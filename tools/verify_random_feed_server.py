@@ -31,7 +31,8 @@ proc = log = None
 def start(restart=False):
     path = directory.parent / f'{directory.name}-{"restart" if restart else "initial"}.log'
     stream = path.open('w', encoding='utf8')
-    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '3600', '--save-dir', str(directory)]
+    # Match the course's isolated population policy after ordinary reloads too.
+    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '3600', '--no-natural-spawns', '--save-dir', str(directory)]
     args += ['--load-save', str(save)] if restart else ['--random-feed-course', '--mode', a.mode]
     process = subprocess.Popen(args, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -52,6 +53,11 @@ def cow(peer):return next(c for c in peer.view['creatures'] if c['id']==900)['po
 def head(peer):
     c=next(c for c in peer.view['creatures'] if c['id']==900)
     return c['pose']['head'][1]+c['pose']['neck'][1] if c['pose'] else 0
+
+def without_external_food(items):
+    # The ostrich may naturally lay eggs while this long-running scene waits for pecking.
+    # Those drops must remain visible; random feeding needs no supplied food item.
+    assert all(item['value'] & 1023 == 118 and item['count'] > 0 for item in items),items
 
 def drive(condition):
     deadline=time.monotonic()+110
@@ -82,18 +88,23 @@ try:
     keys=sorted(initial['players'],key=int);tokens=[initial['players'][k]['token'] for k in keys]
     attach(address,tokens);start_position=list(cow(owner));inventory=json.loads(json.dumps(owner.you['inventory']))
     tick=owner.tick;drive(lambda:owner.tick>tick+15 and head(owner)<-.95)
-    pecking=list(cow(owner));saved=save_world();assert saved['version']==7 and 'electric_memory' not in saved
+    pecking=list(cow(owner));saved=save_world();assert saved['version']==7 and 'electric_memory' not in saved and saved.get('natural') is None
     random_state=saved['creatures'][0]['navigation']['random_feed'];assert set(random_state)=={'random'}
-    assert not saved['pickables']['items'] and all(not p.view['pickables'] for p in peers)
+    without_external_food(saved['pickables']['items'])
+    for peer in peers:without_external_food(peer.view['pickables'])
+    eggs={item['id']:(item['value'],item['count']) for item in saved['pickables']['items']}
     stop();proc,log,address=start(True);attach(address,tokens)
-    after=save_world();assert after['creatures'][0]['navigation']['random_feed']==random_state
+    after=save_world();assert after['creatures'][0]['navigation']['random_feed']==random_state and after.get('natural') is None
     assert not any(p.material_sounds for p in peers)
     tick=owner.tick;drive(lambda:owner.tick>tick+15 and head(owner)<-.95)
     assert owner.you['inventory']==inventory
     assert math.dist(cow(owner),cow(observer))<1
-    assert not any(p.view['pickables'] for p in peers)
+    final=save_world();without_external_food(final['pickables']['items'])
+    final_eggs={item['id']:(item['value'],item['count']) for item in final['pickables']['items']}
+    assert all(final_eggs.get(id)==item for id,item in eggs.items())
+    for peer in peers:without_external_food(peer.view['pickables'])
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=7,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,initial=start_position,pecking=pecking,actual_restart_reacquires=True,only_random_state_saved=True,inventory_unchanged=True,no_world_food_consumed=True,pose_replicated=True,no_sound_replay=True,post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=7,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,initial=start_position,pecking=pecking,actual_restart_reacquires=True,only_random_state_saved=True,inventory_unchanged=True,no_external_food_required=True,incidental_laid_eggs_preserved=True,laid_eggs_before_restart=len(eggs),pose_replicated=True,no_sound_replay=True,post_runtime_state_injection=False)
     (ROOT/'validation'/f'random-feed-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
     for peer in peers:

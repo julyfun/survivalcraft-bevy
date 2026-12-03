@@ -116,7 +116,6 @@ mod electric_parameter;
 mod electric_server;
 mod electric_shapes;
 mod electricity;
-mod escape_server;
 #[cfg(test)]
 mod explosion_parity;
 mod explosion_particles;
@@ -287,7 +286,6 @@ mod projectiles;
 mod protocol;
 mod quadruped;
 mod quadruped_parity;
-mod quadruped_server;
 mod quadruped_ui;
 mod rain_sound;
 mod random_feed;

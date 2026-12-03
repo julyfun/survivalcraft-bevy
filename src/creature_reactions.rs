@@ -134,15 +134,6 @@ impl Core {
         }
         Ok(())
     }
-    pub(crate) fn emit_creature_tone(
-        &mut self,
-        tone: Option<(&'static str, f32, f32)>,
-        position: Vec3,
-    ) {
-        if tone.is_some() {
-            self.reaction_request(Operation::Tone { tone, position }, None);
-        }
-    }
     pub(crate) fn creature_voice(&mut self, id: u64, call: VoiceCall) {
         self.creature_voice_with_listener(id, call, None);
     }

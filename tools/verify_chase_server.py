@@ -68,7 +68,10 @@ try:
  for old,new in zip(injured['creatures'],restored['creatures']):
   assert old['navigation']==new['navigation'] and old['body']==new['body'] and old['model_state']==new['model_state']
   assert {k:v for k,v in old['view'].items() if k not in ('pose','phase')}=={k:v for k,v in new['view'].items() if k not in ('pose','phase')}
-  assert new['view']['phase']==0 and new['view']['pose']['death']==0
+  # Bone poses are transient wire projections, deliberately excluded from saves.
+  assert new['view']['phase']==0 and new['view'].get('pose') is None
+  projected=next(c for c in owner.view['creatures'] if c['id']==new['view']['id'])
+  assert projected['phase']==0 and projected['pose']['death']==0
 
  drive(follow,lambda:owner.you['health']<=0)
  age=owner.view['elapsed'];drive(follow,lambda:owner.view['elapsed']>age+.2)

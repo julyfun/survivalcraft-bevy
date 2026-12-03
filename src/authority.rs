@@ -1513,8 +1513,10 @@ impl Core {
             self.simulation_error = Some(error);
             return;
         }
-        self.prepare_creature_bodies();
-        self.update_creature_brains();
+        if let Err(error) = self.update_creature_brains() {
+            self.simulation_error = Some(error);
+            return;
+        }
         // Locomotion (1) and Body (2) run on the same ECS entities.
         if let Err(error) = self.update_motion() {
             self.simulation_error = Some(error);
@@ -2625,43 +2627,6 @@ impl Core {
         Ok(())
     }
 
-    pub(crate) fn prepare_creature_bodies(&mut self) {
-        self.creatures.sort_by_key(|a| a.view.id);
-        // All bodies exist before Pilot queries. Locomotion changes velocities,
-        // not positions; real Body integration still follows for every entity.
-        for a in &mut self.creatures {
-            let name = crate::chase_server::template(&a.view.model);
-            if name != a.view.model {
-                a.view.model = name.to_owned();
-                self.save_requested = true;
-            }
-            let mut body = a.body.take().unwrap_or_else(|| Body {
-                position: a.view.position,
-                ..Default::default()
-            });
-            body.profile = self
-                .catalog
-                .bodies
-                .get(&a.view.model)
-                .copied()
-                .unwrap_or(body.profile);
-            let center = key(Vec3::from_array(body.position).floor().as_ivec3());
-            for x in -1..=1 {
-                for z in -1..=1 {
-                    self.world.ensure(center + IVec2::new(x, z));
-                }
-            }
-            self.body_space
-                .update(BodyId::Creature(a.view.id), Vec3::from_array(body.position));
-            a.body = Some(body);
-        }
-        for &id in &self.connected {
-            if let Some(b) = self.players[&id].body.as_ref() {
-                self.body_space
-                    .update(BodyId::Player(id), Vec3::from_array(b.position));
-            }
-        }
-    }
     pub(crate) fn body(&self, id: BodyId) -> Option<&Body> {
         match id {
             BodyId::Player(id) => self.players.get(&id)?.body.as_ref(),

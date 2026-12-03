@@ -99,6 +99,24 @@ pub fn configure(app: &mut App) {
 fn healthy(events: Res<Events>) -> bool {
     events.error.is_none()
 }
+
+pub(super) fn apply_death_side(
+    world: &mut World,
+    creature: u64,
+    attacker: Vec3,
+) -> Result<(), String> {
+    let pending = std::mem::take(&mut world.resource_mut::<DeathSides>().0);
+    let previous = std::mem::take(&mut *world.resource_mut::<Events>());
+    world
+        .resource_mut::<DeathSides>()
+        .0
+        .push((creature, attacker));
+    world.run_schedule(DeathSideStep);
+    let events = std::mem::take(&mut *world.resource_mut::<Events>());
+    world.resource_mut::<DeathSides>().0 = pending;
+    *world.resource_mut::<Events>() = previous;
+    events.error.map_or(Ok(()), Err)
+}
 fn clear_events(mut events: ResMut<Events>) {
     *events = Events::default();
 }

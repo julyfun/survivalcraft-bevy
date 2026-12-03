@@ -70,6 +70,18 @@ pub fn configure(app: &mut App) {
             (collect_food, process).chain().in_set(Phase::Reactions),
         );
 }
+
+/// Original callbacks run immediately while unrelated queued reactions stay queued.
+pub(super) fn apply(world: &mut World, operation: Operation) -> Events {
+    let pending = std::mem::take(&mut world.resource_mut::<Requests>().0);
+    let previous = std::mem::take(&mut *world.resource_mut::<Events>());
+    world.resource_mut::<Requests>().0.push(operation);
+    world.run_schedule(ReactionStep);
+    let events = std::mem::take(&mut *world.resource_mut::<Events>());
+    world.resource_mut::<Requests>().0 = pending;
+    *world.resource_mut::<Events>() = previous;
+    events
+}
 fn collect_food(mut pool: ResMut<items::Pool>, mut requests: ResMut<Requests>) {
     if !pool.0.events.is_empty() {
         requests

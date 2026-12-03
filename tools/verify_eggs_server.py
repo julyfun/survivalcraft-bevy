@@ -31,7 +31,8 @@ proc = log = None
 def start(restart=False):
     path = directory.parent / f'{directory.name}-{"restart" if restart else "initial"}.log'
     stream = path.open('w', encoding='utf8')
-    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '600', '--save-dir', str(directory)]
+    # The initial course disables natural spawning; keep that policy on reload.
+    args = [str(binary), '--server', '127.0.0.1:0', '--server-ticks', '600', '--no-natural-spawns', '--save-dir', str(directory)]
     args += ['--load-save', str(save)] if restart else ['--eggs-course', '--mode', a.mode]
     process = subprocess.Popen(args, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -90,10 +91,10 @@ try:
     assert any(p['id']==drop['id'] for p in observer.view['pickables'])
     throw(0);drive(lambda:all(len(p.view['creatures'])==2 and not p.view['projectiles'] for p in peers))
     first=next(c['id'] for c in owner.view['creatures'] if c['id']!=1793469)
-    saved=save_world();assert saved['version']==10 and saved['next_creature']==first+1
+    saved=save_world();assert saved['version']==10 and saved['next_creature']==first+1 and saved.get('natural') is None
     egg_random=saved['blast']['state']['egg_random'];throw_random=saved['blast']['state']['throw_random']
     stop();proc,log,address=start(True);attach(address,tokens)
-    after=save_world();assert after['blast']['state']['egg_random']==egg_random and after['blast']['state']['throw_random']==throw_random and after['next_creature']==first+1
+    after=save_world();assert after['blast']['state']['egg_random']==egg_random and after['blast']['state']['throw_random']==throw_random and after['next_creature']==first+1 and after.get('natural') is None
     throw(1);drive(lambda:not owner.view['projectiles'],1)
     assert len(owner.view['creatures'])==2
     assert save_world()['blast']['state']['egg_random']==egg_random

@@ -50,7 +50,9 @@ try:
  proc,log,addr=start('initial');attach(addr);assert peers[0].view['game_time']==0
  fish0=next(c['view']['position']for c in initial['creatures']if c['view']['model']=='Shark_Bull')
  drive(lambda:view('Seagull')['position'][1]>66.5 and math.dist(view('Shark_Bull')['position'],fish0)>3.)
- before=save_world();assert before['version']==12
+ # These species also own escape components, which require save format 13.
+ before=save_world();assert before['version']==13
+ assert all(c['navigation'].get('fly_escape'if c['view']['model']=='Seagull'else'swim_escape')is not None for c in before['creatures'])
  assert [c['id']for c in peers[0].view['creatures']]==[c['id']for c in peers[1].view['creatures']]
  for c in before['creatures']:
   state=c['navigation']['fly'if c['view']['model']=='Seagull'else'swim'];assert set(state)=={'random'}
@@ -61,7 +63,7 @@ try:
  positions={c['view']['model']:c['view']['position']for c in after['creatures']}
  drive(lambda:all(math.dist(view(name)['position'],pos)>1. for name,pos in positions.items()))
  final=save_world();assert all(c['view']['health']>0 for c in final['creatures']);stop()
- report=dict(mode=a.mode,protocol=VERSION,save_version=12,binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),declared_scene_sha256=declared,bootstrap_processes=1,gameplay_server_processes=2,independent_tcp_clients=2,normal_idle_input_drives_flight_and_swimming=True,two_replica_ids_identical=True,actual_restart_retains_component_random_ids_and_body_positions=True,only_random_serialized_for_roaming_components=True,both_resume_autonomously=True,post_runtime_injection=False,maximum_observed_ack_seconds=max(ack))
+ report=dict(mode=a.mode,protocol=VERSION,save_version=before['version'],binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),declared_scene_sha256=declared,bootstrap_processes=1,gameplay_server_processes=2,independent_tcp_clients=2,normal_idle_input_drives_flight_and_swimming=True,two_replica_ids_identical=True,actual_restart_retains_component_random_ids_and_body_positions=True,only_random_serialized_for_roaming_components=True,both_resume_autonomously=True,post_runtime_injection=False,maximum_observed_ack_seconds=max(ack))
  (ROOT/'validation'/('roaming-server-'+a.mode+'.json')).write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
  for p in peers:

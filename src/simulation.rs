@@ -1,5 +1,6 @@
 //! Shared, headless authority schedules. Rendering and transport are consumers,
 //! not dependencies of the simulation. Dense terrain remains a resource.
+pub mod brains;
 pub mod campfires;
 pub mod contacts;
 pub mod controls;
@@ -61,6 +62,7 @@ pub enum Phase {
     Reactions,
     Population,
     Prepare,
+    Brains,
     Drive,
     Spatial,
     Integrate,
@@ -192,6 +194,10 @@ impl Plugin for AuthorityPlugin {
             )
             .configure_sets(
                 AuthorityStep,
+                Phase::Brains.after(Phase::Prepare).before(Phase::Drive),
+            )
+            .configure_sets(
+                AuthorityStep,
                 Phase::Processing
                     .after(Phase::Inventory)
                     .before(Phase::Sickness),
@@ -274,6 +280,7 @@ impl Plugin for AuthorityPlugin {
         storms::configure(app);
         population::configure(app);
         reactions::configure(app);
+        brains::configure(app);
         weapons::configure(app);
     }
 }

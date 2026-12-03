@@ -78,6 +78,21 @@ pub fn configure(app: &mut App) {
         );
 }
 
+/// Synchronous NPC hits do not consume actions queued for the combat phase.
+pub(super) fn apply(world: &mut World, request: Request) -> Result<Option<Report>, String> {
+    let pending = std::mem::take(&mut world.resource_mut::<Requests>().0);
+    let previous = std::mem::take(&mut *world.resource_mut::<Events>());
+    world.resource_mut::<Requests>().0.push(request);
+    world.run_schedule(StrikeStep);
+    let results = std::mem::take(&mut world.resource_mut::<Events>().results);
+    world.resource_mut::<Requests>().0 = pending;
+    *world.resource_mut::<Events>() = previous;
+    results
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Immediate strike result is missing".to_owned())?
+}
+
 type TargetData = (
     &'static mut PhysicalBody,
     &'static mut Life,

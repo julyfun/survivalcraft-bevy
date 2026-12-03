@@ -84,40 +84,4 @@ impl Core {
             _ => {}
         }
     }
-    pub(crate) fn egg_laid(&mut self, egg: crate::lay_egg::Laid) {
-        self.pickables.add(
-            egg.value,
-            1,
-            egg.position.to_array(),
-            Some(egg.velocity.to_array()),
-            None,
-            self.elapsed,
-        );
-        let audio = self.blast.material_audio.get_or_insert_with(|| {
-            crate::material_audio::State::new(
-                self.config.seed ^ 0x534d5049,
-                self.config.seed ^ 0x534d434c,
-            )
-        });
-        let sound = audio.fixed(
-            "Audio/EggLaid".into(),
-            1.,
-            egg.pitch,
-            egg.position,
-            2.,
-            self.calendar.game_time,
-        );
-        for &id in &self.connected {
-            if let Some(a) = self.players.get(&id) {
-                self.events.push((
-                    id,
-                    ServerMessage::MaterialSound(sound.clone().for_listeners_with_delay(
-                        std::iter::once(Vec3::from_array(a.view.position)),
-                        true,
-                    )),
-                ));
-            }
-        }
-        self.save_requested = true;
-    }
 }

@@ -7,10 +7,7 @@ use crate::{
 };
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::OnceLock,
-};
+use std::{collections::BTreeMap, sync::OnceLock};
 #[derive(Deserialize)]
 pub struct Data {
     pub profiles: BTreeMap<String, [f32; 6]>,
@@ -61,11 +58,23 @@ impl Cache {
         self.free.clear();
     }
 }
+// Slice storage is retained only as an adapter for the original scalar oracle.
+#[cfg(test)]
 pub struct Items<'a> {
     pub all: &'a mut [Pickable],
-    pub index: &'a HashMap<u64, usize>,
+    pub index: &'a std::collections::HashMap<u64, usize>,
 }
-impl Items<'_> {
+/// Stable point-item access; storage may be a legacy slice or ECS components.
+pub trait Food {
+    fn visit(&self, visitor: impl FnMut(&Pickable));
+    fn get(&self, id: u64) -> Option<&Pickable>;
+    fn get_mut(&mut self, id: u64) -> Option<&mut Pickable>;
+}
+#[cfg(test)]
+impl Food for Items<'_> {
+    fn visit(&self, visitor: impl FnMut(&Pickable)) {
+        self.all.iter().for_each(visitor);
+    }
     fn get(&self, id: u64) -> Option<&Pickable> {
         self.all.get(*self.index.get(&id)?)
     }
@@ -181,7 +190,7 @@ impl State {
     }
     pub fn find(
         &mut self,
-        items: &Items<'_>,
+        items: &impl Food,
         profile: &[f32; 6],
         position: Vec3,
         time: f64,
@@ -189,13 +198,13 @@ impl State {
         if time > self.next_refresh {
             self.next_refresh = time + f64::from(float(&mut self.random, 2., 4.));
             self.cache.clear();
-            for p in items.all.iter() {
+            items.visit(|p| {
                 if accepts(profile, p.value)
                     && squared(Vec3::from_array(p.position), position) < 256.
                 {
                     self.cache.add(p.id);
                 }
-            }
+            });
             if self.current.is_some_and(|id| !self.cache.contains(id)) {
                 self.current = None;
             }
@@ -213,7 +222,7 @@ impl State {
         &mut self,
         phase: Phase,
         path: &mut DirectPath,
-        items: &Items<'_>,
+        items: &impl Food,
         c: &Context,
         a: &mut Actions,
     ) {
@@ -259,7 +268,7 @@ impl State {
     pub fn update(
         &mut self,
         path: &mut DirectPath,
-        items: &mut Items<'_>,
+        items: &mut impl Food,
         profile: &[f32; 6],
         c: &Context,
     ) -> Actions {
@@ -295,9 +304,12 @@ impl State {
                     self.satiation += 0.75;
                 } else if path.target.point.is_none() {
                     self.transition(Phase::Eat, path, items, c, &mut a);
-                } else if self.current.and_then(|id| items.get(id)).is_some_and(|p| {
-                    squared(path.target.point.unwrap(), Vec3::from_array(p.position)) > 0.0625
-                }) {
+                } else if path
+                    .target
+                    .point
+                    .zip(self.current.and_then(|id| items.get(id)))
+                    .is_some_and(|(point, p)| squared(point, Vec3::from_array(p.position)) > 0.0625)
+                {
                     self.transition(Phase::Moved, path, items, c, &mut a);
                 }
                 if self.random.unit() < 0.1 * c.dt {
