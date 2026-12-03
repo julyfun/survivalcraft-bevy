@@ -7,6 +7,8 @@ use crate::{crafting_table, inventory::Slot, protocol::BenchTarget};
 pub mod drops;
 #[path = "container_lifecycle.rs"]
 pub mod lifecycle;
+#[path = "furnace_processing.rs"]
+pub mod processing;
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct InventoryStep;
@@ -107,6 +109,7 @@ pub struct Output {
 }
 pub fn configure(app: &mut App) {
     lifecycle::configure(app);
+    processing::configure(app);
     app.init_resource::<Requests>()
         .init_resource::<Events>()
         .init_resource::<Stores>()
@@ -131,9 +134,17 @@ pub fn spawn_store(world: &mut World, store: Store) -> Result<Entity, String> {
         return Err("Container cell already exists".into());
     }
     let cell = store.cell;
-    let entity = world.spawn(store).id();
+    let entity = spawn_unindexed(world, store);
     world.resource_mut::<Stores>().0.insert(cell, entity);
     Ok(entity)
+}
+pub(super) fn spawn_unindexed(world: &mut World, store: Store) -> Entity {
+    let furnace = matches!(store.contents, Contents::Furnace(_));
+    let mut entity = world.spawn(store);
+    if furnace {
+        entity.insert(processing::FurnaceNode);
+    }
+    entity.id()
 }
 fn take_store(world: &mut World, cell: [i32; 3]) -> Result<Store, String> {
     let entity = *world

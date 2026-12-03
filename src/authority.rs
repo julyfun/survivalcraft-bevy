@@ -1289,21 +1289,6 @@ impl Core {
             })
             .map_or(1., |a| a.view.level)
     }
-    fn discover_furnaces(&mut self) {
-        let keys: Vec<_> = self
-            .world
-            .chunks
-            .keys()
-            .copied()
-            .filter(|k| !self.furnace_chunks.contains(&k.to_array()))
-            .collect();
-        for k in keys {
-            for p in self.world.furnace_cells(k) {
-                self.add_furnace(p);
-            }
-            self.furnace_chunks.insert(k.to_array());
-        }
-    }
     pub(crate) fn add_chest(&mut self, p: IVec3) -> &mut crate::chest::Chest {
         self.chests.entry(p.to_array()).or_insert_with(|| {
             crate::chest::Chest::new(
@@ -1320,35 +1305,6 @@ impl Core {
                 self.config.seed ^ (p.x as u32).wrapping_mul(397) ^ p.z as u32,
             )
         });
-    }
-    fn update_furnaces(&mut self) {
-        let levels: Vec<_> = self
-            .furnaces
-            .keys()
-            .map(|&cell| self.interacting_level(cell))
-            .collect();
-        for ((&cell, furnace), level) in self.furnaces.iter_mut().zip(levels) {
-            let before = furnace.slots.clone();
-            let previous_heat = furnace.heat;
-            let explosion = furnace.tick(&self.catalog, level, self.sim_dt);
-            if before != furnace.slots || previous_heat != furnace.heat {
-                self.save_requested = true;
-            }
-            if let Some(fuel) = explosion {
-                self.pending_explosions
-                    .push(crate::furnace::ExplosionRequest {
-                        cell,
-                        pressure: fuel.pressure,
-                        incendiary: fuel.incendiary,
-                    });
-            }
-            let p = IVec3::from_array(cell);
-            let value = (self.world.value(p) & !1023) | if furnace.heat > 0. { 65 } else { 64 };
-            // Both contents share one entity, including during these terrain notifications.
-            if self.world.chunks.contains_key(&key(p)) {
-                self.spread.change(&mut self.world, p, value);
-            }
-        }
     }
     pub fn step(&mut self) {
         if self.simulation_error.is_some() {
@@ -1436,8 +1392,10 @@ impl Core {
                 }
             }
         }
-        self.discover_furnaces();
-        self.update_furnaces();
+        if let Err(error) = self.update_furnaces() {
+            self.simulation_error = Some(error);
+            return;
+        }
         self.update_blasts();
         self.update_fire();
         self.update_campfires();

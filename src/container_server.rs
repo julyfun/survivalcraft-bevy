@@ -3,13 +3,61 @@ use crate::{
     authority::Core,
     simulation::{
         Frame, Rules,
-        inventories::{Contents, Store, lifecycle},
+        inventories::{Contents, Store, lifecycle, processing},
     },
 };
 use bevy::math::IVec3;
 use std::collections::BTreeMap;
 
 impl Core {
+    pub(crate) fn update_furnaces(&mut self) -> Result<(), String> {
+        if self.furnaces.is_empty()
+            && self
+                .world
+                .chunks
+                .keys()
+                .all(|key| self.furnace_chunks.contains(&key.to_array()))
+        {
+            return Ok(());
+        }
+        let rules = Rules {
+            seed: self.config.seed,
+            survival: self.config.survival,
+            mode: self.mode() as u8,
+            mechanics: self.mechanics(),
+        };
+        let mut players = BTreeMap::new();
+        for id in &self.connected {
+            if let Some(actor) = self.players.remove(id) {
+                players.insert(*id, actor);
+            }
+        }
+        let output = self.simulation.process_furnaces(
+            processing::Context {
+                terrain: &mut self.world,
+                catalog: &mut self.catalog,
+                spread: &mut self.spread,
+                chunks: &mut self.furnace_chunks,
+                furnaces: &mut self.furnaces,
+                rules,
+                frame: Frame {
+                    tick: self.tick,
+                    age: self.elapsed,
+                    game_time: self.calendar.game_time,
+                    dt: self.sim_dt,
+                },
+                revision: self.revision,
+            },
+            players,
+        )?;
+        self.players.extend(output.players);
+        self.pending_explosions.extend(output.events.explosions);
+        self.save_requested |= output.events.save_requested;
+        if let Some(error) = output.events.error {
+            return Err(error);
+        }
+        Ok(())
+    }
     pub(crate) fn reconcile_world_container(&mut self, cell: IVec3) -> Result<(), String> {
         let point = cell.to_array();
         let content = self.world.get(cell);

@@ -16,6 +16,11 @@ pub struct Fuel {
     pub pressure: f32,
     pub incendiary: bool,
 }
+pub struct Tick {
+    pub explosion: Option<Fuel>,
+    /// Matches the original slot/heat save trigger without cloning the inventory.
+    pub changed: bool,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExplosionRequest {
     pub cell: [i32; 3],
@@ -312,7 +317,9 @@ impl Furnace {
         Some(r)
     }
     /// Returns an explosion request, to be processed by SubsystemExplosions after this update.
-    pub fn tick(&mut self, cat: &Catalog, level: f32, dt: f32) -> Option<Fuel> {
+    pub fn tick(&mut self, cat: &Catalog, level: f32, dt: f32) -> Tick {
+        let previous_heat = self.heat;
+        let mut slots_changed = false;
         if self.heat > 0. {
             self.fire = (self.fire - dt).max(0.);
             if self.fire == 0. {
@@ -353,9 +360,11 @@ impl Furnace {
                 let f = fuel(s.value);
                 if f.pressure > 0. {
                     self.slots[i].count = 0;
+                    slots_changed = true;
                     explosion = Some(f);
                 } else if f.heat > 0. {
                     self.slots[i].count -= 1;
+                    slots_changed = true;
                     self.fire = f.duration;
                     self.heat = f.heat;
                 }
@@ -371,24 +380,32 @@ impl Furnace {
                 for s in &mut self.slots[..self.size as usize] {
                     if s.count > 0 {
                         s.count -= 1;
+                        slots_changed = true;
                     }
                 }
                 let i = self.result_index();
+                let previous = self.slots[i];
                 self.slots[i].value = r.result;
                 self.slots[i].count += r.count;
+                slots_changed |= self.slots[i] != previous;
                 if let Some((value, count)) = r.remains
                     && count > 0
                 {
                     let i = self.remains_index();
+                    let previous = self.slots[i];
                     self.slots[i].value = value;
                     self.slots[i].count += count;
+                    slots_changed |= self.slots[i] != previous;
                 }
                 self.matched = None;
                 self.progress = 0.;
                 self.update_recipe = true;
             }
         }
-        explosion
+        Tick {
+            explosion,
+            changed: slots_changed || previous_heat != self.heat,
+        }
     }
     pub fn drop_all(&mut self) -> Vec<(Slot, [f32; 3])> {
         use bevy::math::Vec3;

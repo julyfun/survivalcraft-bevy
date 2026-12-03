@@ -149,15 +149,16 @@ pub(super) fn reconcile(
                     _ => None,
                 };
                 if let Some(contents) = contents {
-                    survivor = Some(
-                        commands
-                            .spawn(Store {
-                                cell: change.cell,
-                                level: 1.,
-                                contents,
-                            })
-                            .id(),
-                    );
+                    let furnace = matches!(contents, Contents::Furnace(_));
+                    let mut entity = commands.spawn(Store {
+                        cell: change.cell,
+                        level: 1.,
+                        contents,
+                    });
+                    if furnace {
+                        entity.insert(processing::FurnaceNode);
+                    }
+                    survivor = Some(entity.id());
                 }
             }
             if let Some(entity) = survivor {
@@ -193,7 +194,7 @@ impl AuthorityWorld {
         }
         for store in batch.stores {
             let cell = store.cell;
-            let entity = self.world.spawn(store).id();
+            let entity = spawn_unindexed(&mut self.world, store);
             self.world
                 .resource_mut::<Candidates>()
                 .0

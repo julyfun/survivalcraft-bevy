@@ -172,7 +172,9 @@ pub fn verify() -> Result<Report, String> {
                         pressure,
                         incendiary,
                         ..
-                    }) = furnace.tick(&cat, 1., f.op[1].as_f64().unwrap() as f32)
+                    }) = furnace
+                        .tick(&cat, 1., f.op[1].as_f64().unwrap() as f32)
+                        .explosion
                     {
                         explosions.push(Explosion {
                             pressure,

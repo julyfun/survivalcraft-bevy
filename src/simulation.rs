@@ -35,6 +35,7 @@ pub struct AuthorityStep;
 pub enum Phase {
     Input,
     Inventory,
+    Processing,
     Sickness,
     Life,
     Metabolism,
@@ -162,6 +163,12 @@ impl Plugin for AuthorityPlugin {
             .configure_sets(
                 AuthorityStep,
                 Phase::Ranged.after(Phase::Models).before(Phase::Combat),
+            )
+            .configure_sets(
+                AuthorityStep,
+                Phase::Processing
+                    .after(Phase::Inventory)
+                    .before(Phase::Sickness),
             )
             .add_systems(AuthorityStep, clear_body_events.in_set(Phase::Input))
             .add_systems(
