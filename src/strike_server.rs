@@ -61,7 +61,6 @@ impl Core {
                 policy: strikes::Policy {
                     friendly_fire: self.world_rules.as_ref().is_none_or(|r| r.friendly_fire),
                 },
-                shared: self.combat.take(),
                 players,
                 creatures,
             },
@@ -69,7 +68,6 @@ impl Core {
         self.players.extend(output.players);
         self.creatures.extend(output.creatures);
         self.creatures.sort_by_key(|c| c.view.id);
-        self.combat = output.shared;
         let Some(mut report) = output
             .events
             .results

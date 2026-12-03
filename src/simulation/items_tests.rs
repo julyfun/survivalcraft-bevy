@@ -61,7 +61,6 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                     players: BTreeMap::new(),
                     connected: BTreeSet::new(),
                     creatures: vec![],
-                    shared: None,
                     audio: None,
                     friendly_fire: true,
                 },

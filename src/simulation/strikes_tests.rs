@@ -392,7 +392,6 @@ fn ecs_strike_adapter_preserves_inventory_ownership_and_uninitialized_targets() 
     actor.personal_spawn = Some([7., 80., 9.]);
     let token = actor.token.clone();
     let mut world = AuthorityWorld::new().unwrap();
-    let mut shared = None;
     for tick in 1..=3 {
         let output = world
             .strike(
@@ -404,7 +403,6 @@ fn ecs_strike_adapter_preserves_inventory_ownership_and_uninitialized_targets() 
                 Batch {
                     requests: vec![request(BodyId::Player(1), BodyId::Creature(7), 0.1)],
                     policy: Policy::default(),
-                    shared,
                     players: BTreeMap::from([(1, actor)]),
                     creatures: Vec::new(),
                 },
@@ -412,7 +410,7 @@ fn ecs_strike_adapter_preserves_inventory_ownership_and_uninitialized_targets() 
             .unwrap();
         assert!(output.events.results[0].as_ref().unwrap().is_some());
         actor = output.players.into_values().next().unwrap();
-        shared = output.shared;
+        assert!(world.combat_state().is_some());
         assert_eq!(actor.view.inventory.slots.as_ptr(), inventory);
         assert_eq!(actor.view.personal_crafting.slots.as_ptr(), crafting);
         assert_eq!(actor.view.inventory.slot(3).count, 17);
@@ -420,6 +418,7 @@ fn ecs_strike_adapter_preserves_inventory_ownership_and_uninitialized_targets() 
         assert_eq!(actor.token, token);
         assert!(world.world.resource::<Identities>().players.is_empty());
     }
+    let shared_before = serde_json::to_value(world.combat_state()).unwrap();
     actor.body = None;
     let mut creature = model_creature(7, "Cow_Brown", [3., 65., 0.5]);
     creature.body = None;
@@ -433,7 +432,6 @@ fn ecs_strike_adapter_preserves_inventory_ownership_and_uninitialized_targets() 
                     request(BodyId::Creature(7), BodyId::Player(1), 100.),
                 ],
                 policy: Policy::default(),
-                shared: None,
                 players: BTreeMap::from([(1, actor)]),
                 creatures: vec![creature],
             },
@@ -441,7 +439,10 @@ fn ecs_strike_adapter_preserves_inventory_ownership_and_uninitialized_targets() 
         .unwrap();
     assert!(output.players[&1].body.is_none());
     assert!(output.creatures[0].body.is_none());
-    assert!(output.shared.is_none());
+    assert_eq!(
+        serde_json::to_value(world.combat_state()).unwrap(),
+        shared_before
+    );
     assert!(
         output
             .events
@@ -474,4 +475,170 @@ fn combat_catalog_reports_invalid_metadata_and_shares_validated_data() {
         assert!(kernel::Profiles::from_json(&bad.to_string()).is_err());
     }
     assert!(kernel::Profiles::load().is_ok());
+}
+
+#[test]
+fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_and_actual_reload() {
+    let (mut app, _) = fixture();
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = crate::authority::Core::open(
+        crate::authority::Config {
+            natural_spawning: false,
+            seed: 42,
+            flat: true,
+            survival: true,
+            save: directory.path().join("resident-combat.server.json"),
+            legacy: None,
+            source: None,
+        },
+        Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap();
+    core.world = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let (player, _) = core.join("Observer".into(), None).unwrap();
+    let actor = core.players.get_mut(&player).unwrap();
+    let body = crate::locomotion::Body {
+        position: [0.5, 65., 0.5],
+        ..Default::default()
+    };
+    actor.view.position = body.eye_with_yaw(0.).to_array();
+    actor.body = Some(body);
+    let cow = core
+        .spawn_creature("Cow_Brown", Vec3::new(4.5, 65., 4.5), 0., 2.)
+        .unwrap();
+    let mut expected = kernel::Shared::new(42);
+    expected.random = crate::noise::Random::new(100);
+    expected.particles = crate::noise::Random::new(123);
+    expected.friendly_fire = false;
+    *core.simulation.combat_state_mut() = Some(expected.clone());
+    let mut address = std::ptr::from_ref(core.simulation.combat_state().as_ref().unwrap());
+    let verbs = vec!["killed".to_owned()];
+    let resilience = core
+        .simulation
+        .world
+        .resource::<crate::health::Profiles>()
+        .get("Cow_Brown")
+        .attack;
+    for tick in 1..=180 {
+        core.tick = tick;
+        core.simulation.time_mut().elapsed = tick as f64 * f64::from(DT);
+        core.simulation.time_mut().calendar.game_time = tick as f64 * f64::from(DT);
+        core.initialize_blast_bodies();
+        let creature = core.creatures.iter().find(|c| c.view.id == cow).unwrap();
+        let body = creature.body.as_ref().unwrap();
+        let mut target = kernel::Target {
+            health: creature.view.health,
+            invulnerable: false,
+            resilience,
+            mass: body.profile.mass,
+            impulse: Vec3::from_array(body.total_impulse),
+            stun: body.stun_time,
+            cause: None,
+        };
+        let source = (tick % 2 == 0).then_some(kernel::Attacker {
+            mass: 70.,
+            name: "Player",
+            verbs: &verbs,
+        });
+        let expected_hit = kernel::attack(
+            &mut expected.random,
+            &mut target,
+            &kernel::Strike {
+                power: 0.03,
+                melee: tick % 3 == 0,
+                direction: Vec3::NEG_Z,
+                attacker: source,
+                friendly_disabled: false,
+            },
+        );
+        let report = core
+            .attack_target(Request {
+                target: BodyId::Creature(cow),
+                source: (tick % 2 == 0).then(|| Source {
+                    id: BodyId::Player(player),
+                    mass: 70.,
+                    name: "Player".into(),
+                    verbs: verbs.clone(),
+                }),
+                power: 0.03,
+                direction: Vec3::NEG_Z,
+                melee: tick % 3 == 0,
+                experience: false,
+            })
+            .unwrap();
+        assert_eq!(report.outcome.damage, expected_hit.damage);
+        assert_eq!(report.outcome.knockback, expected_hit.knockback);
+        assert_eq!(report.health, target.health);
+        assert!(!report.blocked);
+        let position = Vec3::from_array(report.position);
+        let time = core.simulation.time().calendar.game_time;
+        let text = format!("hit {tick}");
+        let emission = crate::hit_values::Emission::new(
+            position,
+            Vec3::Y,
+            text.clone(),
+            time,
+            &mut expected.particles,
+        );
+        core.events.clear();
+        core.hit_value(position, Vec3::Y, text);
+        let [(_, crate::protocol::ServerMessage::HitValue(actual))] = core.events.as_slice() else {
+            panic!("Expected one owner-visible hit value");
+        };
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(emission).unwrap()
+        );
+        // A command phase with no accepted swing must retain both streams.
+        let output = core
+            .simulation
+            .melee(
+                Rules {
+                    seed: 42,
+                    ..Default::default()
+                },
+                Frame {
+                    tick,
+                    game_time: time,
+                    ..Default::default()
+                },
+                melee::Batch {
+                    requests: Vec::new(),
+                    players: BTreeMap::new(),
+                    creatures: Vec::new(),
+                    policy: Policy::default(),
+                },
+            )
+            .unwrap();
+        assert!(output.events.results.is_empty());
+        core.update_actors().unwrap();
+        assert_eq!(
+            serde_json::to_value(core.simulation.combat_state()).unwrap(),
+            serde_json::to_value(&expected).unwrap()
+        );
+        assert_eq!(
+            std::ptr::from_ref(core.simulation.combat_state().as_ref().unwrap()),
+            address
+        );
+        assert!(
+            core.simulation_error.is_none(),
+            "{:?}",
+            core.simulation_error
+        );
+        if tick == 90 {
+            core.save().unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&core.config.save).unwrap()).unwrap();
+            assert_eq!(saved["combat"], serde_json::to_value(&expected).unwrap());
+            let mut loaded =
+                crate::authority::Core::open(core.config.clone(), core.catalog.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(loaded.simulation.combat_state()).unwrap(),
+                saved["combat"]
+            );
+            loaded.connected = core.connected.clone();
+            core = loaded;
+            address = std::ptr::from_ref(core.simulation.combat_state().as_ref().unwrap());
+        }
+    }
 }

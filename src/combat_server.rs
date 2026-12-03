@@ -1,7 +1,6 @@
 //! Server-owned melee selection and presentation; ECS owns damage transactions.
 use crate::{
     authority::{Actor, Core},
-    combat,
     locomotion::BodyId,
     material_audio,
     protocol::ServerMessage,
@@ -28,16 +27,16 @@ impl Core {
         }
     }
     pub(crate) fn hit_value(&mut self, position: Vec3, velocity: Vec3, text: String) {
-        let state = self
-            .combat
-            .get_or_insert_with(|| combat::Shared::new(self.config.seed));
-        let value = crate::hit_values::Emission::new(
-            position,
-            velocity,
-            text,
-            self.simulation.time().calendar.game_time,
-            &mut state.particles,
-        );
+        let value = match self
+            .simulation
+            .hit_value(self.config.seed, position, velocity, text)
+        {
+            Ok(value) => value,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return;
+            }
+        };
         for &id in &self.connected {
             self.events
                 .push((id, ServerMessage::HitValue(value.clone())));
@@ -111,7 +110,6 @@ impl Core {
                 requests: vec![request],
                 players,
                 creatures,
-                shared: self.combat.take(),
                 policy: strikes::Policy {
                     friendly_fire: self.world_rules.as_ref().is_none_or(|r| r.friendly_fire),
                 },
@@ -124,7 +122,6 @@ impl Core {
         self.players.extend(output.players);
         self.creatures.extend(output.creatures);
         self.creatures.sort_by_key(|c| c.view.id);
-        self.combat = output.shared;
         let report = output
             .events
             .results

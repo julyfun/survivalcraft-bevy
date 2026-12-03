@@ -467,7 +467,6 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
                     players: BTreeMap::new(),
                     connected: BTreeSet::new(),
                     creatures: vec![],
-                    shared: None,
                     audio: None,
                     friendly_fire: true,
                 },

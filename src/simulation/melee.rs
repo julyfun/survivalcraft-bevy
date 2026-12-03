@@ -50,13 +50,11 @@ pub struct Batch {
     pub requests: Vec<Request>,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub creatures: Vec<crate::authority::Creature>,
-    pub shared: Option<combat::Shared>,
     pub policy: strikes::Policy,
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub creatures: Vec<crate::authority::Creature>,
-    pub shared: Option<combat::Shared>,
     pub events: Events,
 }
 
@@ -333,7 +331,6 @@ impl AuthorityWorld {
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
         self.world.insert_resource(batch.policy);
-        self.world.insert_resource(strikes::State(batch.shared));
         self.world.resource_mut::<Requests>().0 = batch.requests;
         self.world.run_schedule(MeleeStep);
         let mut players = BTreeMap::new();
@@ -355,7 +352,6 @@ impl AuthorityWorld {
         Ok(Output {
             players,
             creatures,
-            shared: std::mem::take(&mut self.world.resource_mut::<strikes::State>().0),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }

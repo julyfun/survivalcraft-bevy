@@ -1,7 +1,7 @@
 //! Continuous character simulation: decisions, bodies, animation and footsteps.
 //! Native ownership crosses this boundary once; entities survive every phase inside it.
 use super::{entities::*, *};
-use crate::{combat, material_audio};
+use crate::material_audio;
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ActorsStep;
@@ -61,14 +61,12 @@ pub struct Batch {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub connected: BTreeSet<PlayerId>,
     pub creatures: Vec<crate::authority::Creature>,
-    pub shared: Option<combat::Shared>,
     pub audio: Option<material_audio::State>,
     pub friendly_fire: bool,
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub creatures: Vec<crate::authority::Creature>,
-    pub shared: Option<combat::Shared>,
     pub audio: Option<material_audio::State>,
     pub events: brains::Events,
     pub motion: motion::Events,
@@ -97,7 +95,6 @@ impl AuthorityWorld {
             enabled: true,
             sky: context.sky,
         });
-        self.world.insert_resource(strikes::State(batch.shared));
         self.world.insert_resource(strikes::Policy {
             friendly_fire: batch.friendly_fire,
         });
@@ -138,7 +135,6 @@ impl AuthorityWorld {
         Ok(Output {
             players: output_players,
             creatures,
-            shared: self.world.resource_mut::<strikes::State>().0.take(),
             audio: self.world.resource_mut::<reactions::Audio>().0.take(),
             events: std::mem::take(&mut *self.world.resource_mut::<brains::Events>()),
             motion: std::mem::take(&mut *self.world.resource_mut::<motion::Events>()),

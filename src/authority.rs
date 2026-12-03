@@ -255,7 +255,6 @@ pub struct Core {
     pub world_settings: Option<crate::world_browser::Settings>,
     pub(crate) restart_requested: bool,
     pub world_rules: Option<crate::world_rules::Rules>,
-    pub combat: Option<crate::combat::Shared>,
     pub blast: crate::blast::State,
     pub config: Config,
     pub world: Terrain,
@@ -325,7 +324,6 @@ impl Core {
             world_settings: None,
             restart_requested: false,
             world_rules: None,
-            combat: None,
             blast,
             config,
             world,
@@ -454,7 +452,7 @@ impl Core {
             }
             let mode = core.mode() as u8;
             core.spawn = saved.spawn;
-            core.combat = saved.combat;
+            *core.simulation.combat_state_mut() = saved.combat;
             if saved.physics_version == 0 {
                 core.spawn[1] += EYE - 1.62;
             }
@@ -1954,7 +1952,7 @@ impl Core {
             world_settings: self.world_settings.clone(),
             world_rules: self.world_rules.clone(),
             source: self.config.source.clone(),
-            combat: self.combat.clone(),
+            combat: self.simulation.combat_state().clone(),
             weather: Some(self.simulation.time().weather.clone()),
             lightning: Some(self.simulation.storm().clone()),
             calendar: Some(self.simulation.time().calendar.clone()),

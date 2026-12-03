@@ -54,14 +54,12 @@ pub struct Report {
 pub struct Batch {
     pub requests: Vec<Request>,
     pub policy: Policy,
-    pub shared: Option<kernel::Shared>,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub creatures: Vec<crate::authority::Creature>,
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub creatures: Vec<crate::authority::Creature>,
-    pub shared: Option<kernel::Shared>,
     pub events: Events,
 }
 
@@ -307,7 +305,59 @@ fn process(
     }
 }
 
+struct HitValue {
+    seed: u32,
+    position: Vec3,
+    velocity: Vec3,
+    text: String,
+}
+fn emit_hit_value(
+    In(input): In<HitValue>,
+    clock: Res<timeflow::WorldTime>,
+    mut state: ResMut<State>,
+) -> crate::hit_values::Emission {
+    let shared = state
+        .0
+        .get_or_insert_with(|| kernel::Shared::new(input.seed));
+    crate::hit_values::Emission::new(
+        input.position,
+        input.velocity,
+        input.text,
+        clock.calendar.game_time,
+        &mut shared.particles,
+    )
+}
 impl AuthorityWorld {
+    pub fn hit_value(
+        &mut self,
+        seed: u32,
+        position: Vec3,
+        velocity: Vec3,
+        text: String,
+    ) -> Result<crate::hit_values::Emission, String> {
+        self.world
+            .run_system_cached_with(
+                emit_hit_value,
+                HitValue {
+                    seed,
+                    position,
+                    velocity,
+                    text,
+                },
+            )
+            .map_err(|error| format!("Hit-value system failed: {error}"))
+    }
+    pub fn combat_state(&self) -> &Option<kernel::Shared> {
+        &self.world.resource::<State>().0
+    }
+    pub fn combat_state_mut(
+        &mut self,
+    ) -> bevy::ecs::change_detection::Mut<'_, Option<kernel::Shared>> {
+        self.world
+            .resource_mut::<State>()
+            .map_unchanged(|state| &mut state.0)
+    }
+
     pub fn strike(&mut self, rules: Rules, frame: Frame, batch: Batch) -> Result<Output, String> {
         let players: Vec<_> = batch.players.keys().copied().collect();
         let creatures: Vec<_> = batch.creatures.iter().map(|c| c.view.id).collect();
@@ -330,7 +380,6 @@ impl AuthorityWorld {
         self.world.insert_resource(frame);
         self.world.insert_resource(rules);
         self.world.insert_resource(batch.policy);
-        self.world.insert_resource(State(batch.shared));
         self.world.resource_mut::<Requests>().0 = batch.requests;
         self.world.run_schedule(StrikeStep);
         let mut actors = BTreeMap::new();
@@ -352,7 +401,6 @@ impl AuthorityWorld {
         Ok(Output {
             players: actors,
             creatures: residents,
-            shared: std::mem::take(&mut self.world.resource_mut::<State>().0),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }
