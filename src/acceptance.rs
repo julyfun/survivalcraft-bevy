@@ -4294,8 +4294,8 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         let first = h
             .runtime
             .core
-            .blast
-            .fuses
+            .simulation
+            .fuses()
             .iter()
             .find(|f| f.cell == furnace.to_array())
             .ok_or("Normal match input did not light fuse")?
@@ -4321,8 +4321,8 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         let remaining = h
             .runtime
             .core
-            .blast
-            .fuses
+            .simulation
+            .fuses()
             .iter()
             .find(|f| f.cell == furnace.to_array())
             .ok_or("Repeated match removed fuse")?
@@ -4395,8 +4395,10 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             require(
                 serde_json::to_value(a.snapshot(id)).unwrap()
                     == serde_json::to_value(b.snapshot(id)).unwrap()
-                    && serde_json::to_value(a.blast.save()).unwrap()
-                        == serde_json::to_value(b.blast.save()).unwrap(),
+                    && serde_json::to_value(a.blast.save().with_fuses(a.simulation.fuses()))
+                        .unwrap()
+                        == serde_json::to_value(b.blast.save().with_fuses(b.simulation.fuses()))
+                            .unwrap(),
                 "Two restored authoritative blast worlds diverged",
             )?;
         }

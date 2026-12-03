@@ -18,6 +18,7 @@ pub mod melee;
 pub mod models;
 pub mod motion;
 pub mod moving;
+pub mod munitions;
 pub mod physiology;
 pub mod population;
 pub mod reactions;
@@ -287,6 +288,7 @@ impl Plugin for AuthorityPlugin {
         terrain_changes::configure(app);
         support::configure(app);
         circuits::configure(app);
+        munitions::configure(app);
         campfires::configure(app);
         fires::configure(app);
         ignition::configure(app);

@@ -70,7 +70,7 @@ impl Effect {
         }
     }
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fuse {
     pub cell: [i32; 3],
     pub remaining: f32,
@@ -86,7 +86,9 @@ pub struct State {
     pub explosions: explosions::State,
     pub projectiles: projectiles::State,
     pub next_projectile: u64,
-    pub fuses: Vec<Fuse>,
+    /// Save/import projection; live fuses reside in AuthorityWorld.
+    #[serde(rename = "fuses")]
+    pub(crate) imported_fuses: Vec<Fuse>,
     pub player_fire: BTreeMap<u64, f32>,
     pub creature_fire: BTreeMap<u64, f32>,
     #[serde(default)]
@@ -129,6 +131,10 @@ pub struct Saved {
     retired: Vec<u64>,
 }
 impl Saved {
+    pub(crate) fn with_fuses(mut self, fuses: Vec<Fuse>) -> Self {
+        self.state.imported_fuses = fuses;
+        self
+    }
     pub(crate) fn dynamic_entities(&self) -> bool {
         self.state.egg_random.is_some()
             || self.state.throw_random.is_some()
@@ -147,7 +153,7 @@ impl State {
             explosions: explosions::State::new(seed ^ 0x455850),
             projectiles: projectiles::State::new(seed ^ 0x50524a),
             next_projectile: 1,
-            fuses: Vec::new(),
+            imported_fuses: Vec::new(),
             player_fire: BTreeMap::new(),
             creature_fire: BTreeMap::new(),
             on_fire: BTreeMap::new(),
@@ -210,7 +216,7 @@ impl State {
                     || !p.creation_time.is_finite()
             })
             || state
-                .fuses
+                .imported_fuses
                 .iter()
                 .any(|f| !f.remaining.is_finite() || !(0..256).contains(&f.cell[1]))
             || state.explosions.queued.iter().any(|r| {
@@ -235,15 +241,11 @@ impl State {
             .collect();
         state.projectiles = projectiles::State::load_entities(0, entities);
         state.projectiles.random = random;
-        state.scan_bombs();
+        crate::simulation::munitions::register_loaded_bombs(
+            &mut state.projectiles.items,
+            &mut state.bomb_registered,
+        )?;
         Ok(state)
-    }
-    fn scan_bombs(&mut self) {
-        for p in &mut self.projectiles.items {
-            if crate::bomb::supported(p.value) && self.bomb_registered.insert(p.id) {
-                crate::bomb::register(p);
-            }
-        }
     }
     pub fn has_work(&self) -> bool {
         self.on_fire
@@ -251,7 +253,7 @@ impl State {
             .any(|s| s.duration > 0. || s.touches || s.particles)
             || !self.explosions.queued.is_empty()
             || !self.projectiles.items.is_empty()
-            || !self.fuses.is_empty()
+            || !self.imported_fuses.is_empty()
             || !self.fires.is_empty()
             || self.fire.as_ref().is_some_and(super::fire::State::has_work)
     }
@@ -508,21 +510,17 @@ impl Core {
         }
     }
     pub fn ignite_fuse(&mut self, p: IVec3) -> bool {
-        let v = explosions::properties(self.world.value(p));
-        let time = if v.keg {
-            6. + self.blast.fuse_random.unit()
-        } else if v.detonator {
-            0.8 + 0.4 * self.blast.fuse_random.unit()
-        } else {
-            return false;
-        };
-        if !self.blast.fuses.iter().any(|f| f.cell == p.to_array()) {
-            self.blast.fuses.push(Fuse {
-                cell: p.to_array(),
-                remaining: time,
-            });
+        match self.simulation.ignite_fuse(
+            p.to_array(),
+            self.world.value(p),
+            &mut self.blast.fuse_random,
+        ) {
+            Ok(ignited) => ignited,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                false
+            }
         }
-        true
     }
     pub fn light_match(&mut self, p: IVec3) -> bool {
         if self.ignite_fuse(p) {
@@ -587,6 +585,7 @@ impl Core {
         let dt = self.sim_dt;
         if self.pending_explosions.is_empty()
             && !self.blast.has_work()
+            && !self.simulation.has_fuses()
             && !self
                 .blast
                 .player_fire
@@ -597,34 +596,35 @@ impl Core {
             return;
         }
         self.initialize_blast_bodies();
-        self.blast.scan_bombs();
-        if crate::spread::periodic(self.calendar.game_time, dt, 0.1) {
-            let expired: Vec<_> = self
-                .blast
-                .projectiles
-                .items
-                .iter_mut()
-                .filter_map(|p| {
-                    if crate::bomb::expired(p, self.elapsed) {
-                        p.removed = true;
-                        Some((p.position, p.value))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for (position, value) in expired {
-                self.try_explode_block(Vec3::from_array(position).floor().as_ivec3(), value);
+        let expired = match self.simulation.munition_bombs(
+            &mut self.blast.projectiles.items,
+            &mut self.blast.bomb_registered,
+            Some(crate::simulation::munitions::Clock {
+                elapsed: self.elapsed,
+                time: self.calendar.game_time,
+                dt,
+            }),
+        ) {
+            Ok(expired) => expired,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return;
             }
+        };
+        for bomb in expired {
+            self.try_explode_block(
+                Vec3::from_array(bomb.position).floor().as_ivec3(),
+                bomb.value,
+            );
         }
         self.queue_pending_blasts();
-        let mut expired = Vec::new();
-        for f in &mut self.blast.fuses {
-            f.remaining -= dt;
-            if f.remaining <= 0. {
-                expired.push(f.cell);
+        let expired = match self.simulation.tick_fuses(dt) {
+            Ok(expired) => expired,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return;
             }
-        }
+        };
         for cell in expired {
             self.try_explode_block(
                 IVec3::from_array(cell),
@@ -694,7 +694,13 @@ impl Core {
         let elapsed = self.elapsed;
         state.add(&Environment { core: self }, id, debris, elapsed, None);
         self.blast.projectiles = state;
-        self.blast.scan_bombs();
+        if let Err(error) = self.simulation.munition_bombs(
+            &mut self.blast.projectiles.items,
+            &mut self.blast.bomb_registered,
+            None,
+        ) {
+            self.simulation_error = Some(error);
+        }
     }
     fn try_explode_block(&mut self, p: IVec3, value: u32) -> bool {
         let props = explosions::properties(value);
@@ -718,6 +724,7 @@ struct Environment<'a> {
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     crate::furnace_parity::prepare_course(core)?;
     core.blast = State::new(core.config.seed);
+    core.simulation.clear_fuses();
     core.pending_explosions.clear();
     for x in -8..=8 {
         for z in -8..=8 {
@@ -778,7 +785,7 @@ impl explosions::World for Environment<'_> {
         }
         let old = self.value(p);
         if old & 1023 != value & 1023 {
-            self.core.blast.fuses.retain(|f| f.cell != p.to_array());
+            self.core.simulation.remove_fuse(p.to_array());
             if old & 1023 == 104 {
                 self.core.blast.fires.retain(|(q, _)| *q != p.to_array());
             }

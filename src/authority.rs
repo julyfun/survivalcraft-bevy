@@ -535,6 +535,8 @@ impl Core {
             core.spread = saved.spread;
             if let Some(blast) = saved.blast {
                 core.blast = crate::blast::State::load(blast)?;
+                core.simulation
+                    .restore_fuses(std::mem::take(&mut core.blast.imported_fuses))?;
             }
             core.pickables = saved
                 .pickables
@@ -819,6 +821,7 @@ impl Core {
                 || core.spread.has_work()
                 || !core.pickables.items.is_empty()
                 || core.blast.has_work()
+                || core.simulation.has_fuses()
                 || core
                     .meters
                     .as_ref()
@@ -2201,7 +2204,7 @@ impl Core {
             }
             let props = crate::explosions::properties(self.world.value(p));
             if !props.keg && !props.detonator {
-                self.blast.fuses.retain(|f| f.cell != p.to_array());
+                self.simulation.remove_fuse(p.to_array());
             }
             if self.world.get(p) != 104 {
                 self.blast.fires.retain(|(q, _)| *q != p.to_array());
@@ -2468,7 +2471,7 @@ impl Core {
             fluids: self.fluids.clone(),
             spread: self.spread.clone(),
             pickables: Some(self.pickables.clone()),
-            blast: Some(self.blast.save()),
+            blast: Some(self.blast.save().with_fuses(self.simulation.fuses())),
             meters: self.meters.clone(),
             chests: self.chests.iter().map(|(&p, c)| (p, c.saved())).collect(),
             tables: self.tables.iter().map(|(&p, t)| (p, t.clone())).collect(),
