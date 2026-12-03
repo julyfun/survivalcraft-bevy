@@ -11,10 +11,7 @@ use crate::{
 };
 use bevy::math::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    sync::OnceLock,
-};
+use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Effect {
     GunSmoke {
@@ -259,43 +256,6 @@ impl State {
             || self.fire.as_ref().is_some_and(super::fire::State::has_work)
     }
 }
-struct Health {
-    attack: f32,
-    has_fire: bool,
-}
-fn health(name: &str) -> &'static Health {
-    static DATA: OnceLock<BTreeMap<String, Health>> = OnceLock::new();
-    let all = DATA.get_or_init(|| {
-        let xml = std::fs::read_to_string("assets/imported/Database.xml")
-            .expect("original entity database");
-        let doc = roxmltree::Document::parse(&xml).expect("original entity XML");
-        let by: HashMap<_, _> = doc
-            .descendants()
-            .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
-            .collect();
-        doc.descendants()
-            .filter(|n| n.has_tag_name("EntityTemplate"))
-            .filter_map(|e| {
-                let h = crate::body_profile::component(e, "Health", &by, 0).ok()?;
-                let fire = crate::body_profile::component(e, "OnFire", &by, 0).ok()?;
-                Some((
-                    e.attribute("Name")?.into(),
-                    Health {
-                        attack: h
-                            .get("AttackResilience")
-                            .and_then(|v| v.parse().ok())
-                            .unwrap_or(1.),
-                        has_fire: fire
-                            .get("Class")
-                            .is_some_and(|v| v == "Game.ComponentOnFire"),
-                    },
-                ))
-            })
-            .collect()
-    });
-    all.get(name)
-        .unwrap_or_else(|| all.get("Player").expect("original player health"))
-}
 fn encoded(id: BodyId) -> u64 {
     match id {
         BodyId::Player(i) => i << 1,
@@ -344,7 +304,7 @@ fn fire(core: &Core, id: BodyId) -> f32 {
     .unwrap_or(0.)
 }
 fn set_fire(core: &mut Core, id: BodyId, duration: f32) {
-    core.body_fire_state(id).set(None, duration);
+    core.ignite_body(id, None, duration);
 }
 fn template(core: &Core, id: BodyId) -> &str {
     match id {
@@ -386,7 +346,7 @@ fn dynamic_bodies(core: &Core) -> Vec<BlastBody> {
                 }),
                 invulnerable: matches!(id, BodyId::Player(_)) && !core.config.survival,
                 hitpoints: None,
-                fire: health(template(core, id)).has_fire.then(|| fire(core, id)),
+                fire: core.body_fire_supported(id).then(|| fire(core, id)),
             })
         })
         .collect()
@@ -463,75 +423,6 @@ pub fn on_fire(core: &Core, p: IVec3) -> bool {
     above & 1023 == 104 && above >> 14 == 0
 }
 impl Core {
-    pub(crate) fn lightning_can_burn(&self, id: BodyId) -> bool {
-        health(template(self, id)).has_fire
-    }
-    pub(crate) fn lightning_burn(&mut self, id: BodyId, duration: f32) {
-        self.body_fire_state(id).set(None, duration);
-    }
-    fn body_fire_state(&mut self, id: BodyId) -> &mut crate::on_fire::State {
-        let old = match id {
-            BodyId::Player(id) => self.blast.player_fire.remove(&id),
-            BodyId::Creature(id) => self.blast.creature_fire.remove(&id),
-        }
-        .unwrap_or(0.);
-        let id = encoded(id);
-        let seed = self.config.seed ^ 0x4f4e46 ^ (id as u32) ^ ((id >> 32) as u32);
-        self.blast
-            .on_fire
-            .entry(id)
-            .or_insert_with(|| crate::on_fire::State::load_duration(seed, old))
-    }
-    pub(crate) fn match_body(&mut self, id: BodyId, attacker: u64) -> Option<f32> {
-        if !health(template(self, id)).has_fire {
-            return None;
-        }
-        self.body_fire_state(id);
-        let mut state = self.blast.on_fire.remove(&encoded(id)).unwrap();
-        let pitch = crate::on_fire::use_match(
-            &mut self.blast.match_random,
-            &mut state,
-            Some(attacker << 1),
-            false,
-        );
-        self.blast.on_fire.insert(encoded(id), state);
-        self.save_requested = true;
-        Some(pitch)
-    }
-    pub(crate) fn update_on_fire(&mut self) {
-        let dt = self.sim_dt;
-        use crate::on_fire::Body;
-        self.initialize_blast_bodies();
-        for id in ids(self) {
-            if !health(template(self, id)).has_fire {
-                continue;
-            }
-            self.body_fire_state(id);
-            let body = self.body(id).unwrap();
-            let (min, max) = body.bounds();
-            let data = Body {
-                min,
-                max,
-                feet: Vec3::from_array(body.position),
-                immersion: body.immersion_factor,
-                water: body.immersion_fluid.is_some_and(crate::fluids::is_water),
-                magma: body.immersion_fluid == Some(92),
-                added: true,
-            };
-            let mut state = self.blast.on_fire.remove(&encoded(id)).unwrap();
-            let time = self.elapsed;
-            let clock = self.tick as f64 / crate::protocol::HZ;
-            state.update_clocks(
-                &mut Environment { core: self },
-                data,
-                time,
-                clock,
-                dt,
-                crate::protocol::DT,
-            );
-            self.blast.on_fire.insert(encoded(id), state);
-        }
-    }
     pub(crate) fn burning_views(&self, center: Vec3) -> Vec<crate::on_fire::View> {
         ids(self)
             .into_iter()
@@ -936,27 +827,6 @@ pub(crate) fn campfire_sound(p: IVec3, increase: bool) -> Effect {
         minimum: 3.,
     }
 }
-impl crate::on_fire::World for Environment<'_> {
-    fn value(&self, p: IVec3) -> u32 {
-        self.core.world.value(p)
-    }
-    fn listener(&self, p: Vec3) -> f32 {
-        self.core
-            .connected
-            .iter()
-            .filter_map(|id| self.core.players.get(id))
-            .map(|a| crate::explosions::length(Vec3::from_array(a.view.position) - p))
-            .fold(f32::MAX.sqrt(), f32::min)
-    }
-    fn sizzle(&mut self, p: Vec3) {
-        self.core.emit_blast(Effect::Sound {
-            directory: "Audio/SizzleLong".into(),
-            pitch: 0.,
-            position: p.to_array(),
-            minimum: 4.,
-        });
-    }
-}
 impl projectiles::World for Environment<'_> {
     fn ready(&self, p: IVec3) -> bool {
         self.core.world.chunks.contains_key(&key(p))
@@ -1114,7 +984,11 @@ impl projectiles::World for Environment<'_> {
             }
         }
         let id = decoded(id);
-        let profile = health(template(self.core, id));
+        let attack = self
+            .core
+            .simulation
+            .on_fire_profiles()
+            .attack(template(self.core, id));
         if power > 0. {
             if let BodyId::Player(player) = id {
                 power = self.core.armor_power(player, power);
@@ -1123,7 +997,7 @@ impl projectiles::World for Environment<'_> {
                     .resilience;
             }
             self.core.blast.attack_random.range(0, 5);
-            let damage = power / profile.attack;
+            let damage = power / attack;
             self.core.injure_body(id, damage, false, "Attacked");
             if damage > 0. {
                 self.core.blast.attack_random.unit();
@@ -1138,10 +1012,10 @@ impl projectiles::World for Environment<'_> {
         }
     }
     fn can_burn_body(&self, id: u64) -> bool {
-        health(template(self.core, decoded(id))).has_fire
+        self.core.body_fire_supported(decoded(id))
     }
     fn burn_body(&mut self, id: u64, duration: f32, owner: Option<u64>) {
-        self.core.body_fire_state(decoded(id)).set(owner, duration);
+        self.core.ignite_body(decoded(id), owner, duration);
     }
     fn destroy(&mut self, p: IVec3) {
         self.change(p, 0);

@@ -1405,7 +1405,10 @@ impl Core {
             self.simulation_error = Some(error);
             return;
         }
-        self.update_on_fire();
+        if let Err(error) = self.update_on_fire() {
+            self.simulation_error = Some(error);
+            return;
+        }
         self.update_sickness();
         if self.simulation_error.is_some() {
             return;

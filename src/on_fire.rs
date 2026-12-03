@@ -2,6 +2,74 @@
 use crate::{locomotion::BodyId, noise::Random};
 use bevy::math::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
+#[derive(bevy::prelude::Resource, Clone)]
+pub struct Profiles(Arc<HashMap<String, Profile>>);
+struct Profile {
+    fire: bool,
+    attack: f32,
+}
+impl Profiles {
+    pub fn load() -> Result<Self, String> {
+        static DATA: OnceLock<Result<Profiles, String>> = OnceLock::new();
+        DATA.get_or_init(|| Self::from_xml(include_str!("../assets/imported/Database.xml")))
+            .clone()
+    }
+    pub fn from_xml(xml: &str) -> Result<Self, String> {
+        let doc = roxmltree::Document::parse(xml).map_err(|e| format!("OnFire database: {e}"))?;
+        let by = doc
+            .descendants()
+            .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
+            .collect();
+        let mut entries = HashMap::new();
+        for node in doc
+            .descendants()
+            .filter(|n| n.has_tag_name("EntityTemplate"))
+        {
+            let name = node
+                .attribute("Name")
+                .ok_or("OnFire template name is missing")?;
+            let values = crate::body_profile::component(node, "OnFire", &by, 0)?;
+            let health = crate::body_profile::component(node, "Health", &by, 0)?;
+            // Bodies without Health used the original adapter's unit attack resilience.
+            let attack: f32 = health
+                .get("AttackResilience")
+                .map_or(Ok(1.), |v| v.parse())
+                .map_err(|e| format!("Body profile {name}/AttackResilience: {e}"))?;
+            if !attack.is_finite() || attack <= 0. {
+                return Err(format!("Invalid body attack resilience for {name}"));
+            }
+            entries.insert(
+                name.to_owned(),
+                Profile {
+                    attack,
+                    fire: values
+                        .get("Class")
+                        .is_some_and(|v| v == "Game.ComponentOnFire"),
+                },
+            );
+        }
+        if !entries.contains_key("Player") {
+            return Err("OnFire database has no Player profile".into());
+        }
+        Ok(Self(Arc::new(entries)))
+    }
+    pub fn supports(&self, name: &str) -> bool {
+        self.0
+            .get(name)
+            .or_else(|| self.0.get("Player"))
+            .is_some_and(|p| p.fire)
+    }
+    pub fn attack(&self, name: &str) -> f32 {
+        self.0
+            .get(name)
+            .or_else(|| self.0.get("Player"))
+            .map_or(1., |p| p.attack)
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {
     pub random: Random,

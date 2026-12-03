@@ -266,6 +266,7 @@ mod npc_combat;
 mod on_fire;
 mod on_fire_parity;
 mod on_fire_particles;
+mod on_fire_server;
 mod on_fire_view;
 mod parity;
 mod pathfinding;
