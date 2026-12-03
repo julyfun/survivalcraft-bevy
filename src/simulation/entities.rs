@@ -419,15 +419,26 @@ pub struct CreatureIdentity {
 pub struct CreatureBehavior {
     pub udder: Option<crate::milking::State>,
     pub navigation: Option<crate::creature_navigation::State>,
-    pub model_state: Option<crate::creature_model::State>,
     pub loot: Option<crate::loot::State>,
-    pub view: CreatureView,
 }
+#[derive(Component, Clone)]
+pub struct CreatureModel(pub Option<crate::creature_model::State>);
+#[derive(Component, Clone)]
+pub struct CreatureFacing(pub f32);
+#[derive(Component, Clone)]
+pub struct CreatureProjection(pub(crate) CreatureView);
+/// Preserve saved resident/sound order without relying on archetype iteration.
+#[derive(Component, Clone)]
+pub struct CreatureOrder(pub u64);
 #[derive(Bundle)]
 pub struct CreatureBundle {
     pub identity: Identity,
     pub creature: CreatureIdentity,
     pub behavior: CreatureBehavior,
+    pub model: CreatureModel,
+    pub facing: CreatureFacing,
+    pub projection: CreatureProjection,
+    pub order: CreatureOrder,
     pub body: PhysicalBody,
     pub life: Life,
     pub control: super::MotorControl,
@@ -458,10 +469,12 @@ impl From<Creature> for CreatureBundle {
             behavior: CreatureBehavior {
                 udder: c.udder,
                 navigation: c.navigation,
-                model_state: c.model_state,
                 loot: c.loot,
-                view: c.view,
             },
+            model: CreatureModel(c.model_state),
+            facing: CreatureFacing(c.view.yaw),
+            order: CreatureOrder(c.view.id),
+            projection: CreatureProjection(c.view),
             life,
             body: PhysicalBody {
                 body,
@@ -475,20 +488,21 @@ impl From<Creature> for CreatureBundle {
 
 impl CreatureBundle {
     pub fn into_legacy(self) -> Result<(Creature, super::MotorControl), String> {
-        let mut view = self.behavior.view;
+        let mut view = self.projection.0;
         view.id = match self.identity.id {
             BodyId::Creature(id) => id,
             BodyId::Player(_) => return Err("Player used as creature".into()),
         };
         view.model = self.creature.model;
         view.health = self.life.health;
+        view.yaw = self.facing.0;
         Ok((
             Creature {
                 constant_spawn: self.creature.constant_spawn,
                 home: self.creature.home,
                 udder: self.behavior.udder,
                 navigation: self.behavior.navigation,
-                model_state: self.behavior.model_state,
+                model_state: self.model.0,
                 loot: self.behavior.loot,
                 life: self.life.state,
                 view,
@@ -519,6 +533,9 @@ pub fn take_creature(
 }
 
 pub fn creature_snapshot(world: &World, entity: Entity) -> Result<Creature, String> {
+    let stable = world
+        .get::<Identity>(entity)
+        .ok_or("Creature stable identity is missing")?;
     let identity = world
         .get::<CreatureIdentity>(entity)
         .ok_or("Creature identity is missing")?;
@@ -531,16 +548,31 @@ pub fn creature_snapshot(world: &World, entity: Entity) -> Result<Creature, Stri
     let life = world
         .get::<Life>(entity)
         .ok_or("Creature life is missing")?;
-    let mut view = behavior.view.clone();
+    let model = world
+        .get::<CreatureModel>(entity)
+        .ok_or("Creature model is missing")?;
+    let facing = world
+        .get::<CreatureFacing>(entity)
+        .ok_or("Creature facing is missing")?;
+    let mut view = world
+        .get::<CreatureProjection>(entity)
+        .ok_or("Creature projection is missing")?
+        .0
+        .clone();
+    view.id = match stable.id {
+        BodyId::Creature(id) => id,
+        BodyId::Player(_) => return Err("Player used as creature".into()),
+    };
     view.position = body.body.position;
     view.health = life.health;
     view.model.clone_from(&identity.model);
+    view.yaw = facing.0;
     Ok(Creature {
         constant_spawn: identity.constant_spawn,
         home: identity.home,
         udder: behavior.udder.clone(),
         navigation: behavior.navigation.clone(),
-        model_state: behavior.model_state.clone(),
+        model_state: model.0.clone(),
         loot: behavior.loot.clone(),
         life: life.state.clone(),
         view,
@@ -571,12 +603,15 @@ pub fn spawn_player(world: &mut World, actor: Actor, simulated: bool) -> Result<
 
 pub fn spawn_creature(world: &mut World, creature: Creature) -> Result<Entity, String> {
     let id = creature.view.id;
+    let pending = creature.body.is_none();
     if world.resource::<Identities>().creatures.contains_key(&id) {
         return Err(format!("Duplicate creature identity {id}"));
     }
-    let entity = world
-        .spawn((CreatureBundle::from(creature), super::Simulated))
-        .id();
+    let mut entity = world.spawn((CreatureBundle::from(creature), super::Simulated));
+    if pending {
+        entity.insert(BodyPending);
+    }
+    let entity = entity.id();
     world
         .resource_mut::<Identities>()
         .creatures

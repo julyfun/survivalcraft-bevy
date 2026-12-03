@@ -3,7 +3,7 @@
 use crate::quadruped::{Context, State, radians};
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::OnceLock};
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Profile {
     pub model: String,
     pub height: f32,
@@ -13,7 +13,7 @@ pub struct Profile {
     pub bob: f32,
     pub custom: BTreeMap<String, String>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Data {
     pub profiles: BTreeMap<String, Profile>,
 }

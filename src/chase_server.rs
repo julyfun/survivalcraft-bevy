@@ -46,7 +46,12 @@ impl Core {
             .as_ref()
             .map_or_else(|| Rotation::yaw(a.view.yaw), |n| n.rotation);
         let axes = rotation.axes();
-        let eye = if crate::fish_profile::profiles().contains_key(&a.view.model) {
+        let eye = if self
+            .simulation
+            .model_profiles()
+            .fish
+            .contains_key(&a.view.model)
+        {
             crate::fish_model::eye(position, axes[1], rotation.forward(), body.profile.size)
         } else {
             position

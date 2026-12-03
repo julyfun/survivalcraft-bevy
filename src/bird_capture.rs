@@ -29,7 +29,12 @@ impl Capture {
 struct Shot(usize);
 
 pub fn prepare(core: &mut crate::authority::Core, template: &str) -> Result<(), String> {
-    if !crate::bird_profile::profiles().contains_key(template) {
+    if !core
+        .simulation
+        .model_profiles()
+        .birds
+        .contains_key(template)
+    {
         return Err("Unknown bird template".into());
     }
     crate::hotbar_capture::prepare(core)?;
@@ -61,6 +66,7 @@ pub fn prepare(core: &mut crate::authority::Core, template: &str) -> Result<(), 
 /// Ordinary device-event adapter; the production player controller owns the camera.
 pub fn track(
     state: Res<Capture>,
+    profiles: Res<crate::simulation::models::Profiles>,
     game: Res<Session>,
     client: Res<Client>,
     camera: Single<(&Transform, &crate::player::Player), With<crate::Player>>,
@@ -72,7 +78,10 @@ pub fn track(
     let Some(bird) = client.creatures.first() else {
         return;
     };
-    let height = crate::bird_profile::profiles()[&bird.model].size[1];
+    let Some(profile) = profiles.birds.get(&bird.model) else {
+        return;
+    };
+    let height = profile.size[1];
     let delta = Vec3::from_array(bird.position) + Vec3::Y * (height * 0.5) - camera.0.translation;
     if delta.length_squared() < 0.01 {
         return;
@@ -97,6 +106,7 @@ pub fn drive(state: Res<Capture>, mut client: ResMut<Client>) {
     reason = "read-only native rig/material observer"
 )]
 pub fn observe(
+    profiles: Res<crate::simulation::models::Profiles>,
     mut commands: Commands,
     mut state: ResMut<Capture>,
     game: Res<Session>,
@@ -180,7 +190,10 @@ pub fn observe(
     if mesh_count == 0 || visible == 0 || pose.opacity < 0.99 {
         return;
     }
-    let height = crate::bird_profile::profiles()[&template].size[1];
+    let Some(profile) = profiles.birds.get(&template) else {
+        return;
+    };
+    let height = profile.size[1];
     let mut records = Vec::new();
     let mut wing_count = 0;
     let mut error = 0_f32;

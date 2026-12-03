@@ -4,6 +4,7 @@ pub mod disease;
 pub mod entities;
 pub mod items;
 pub mod life;
+pub mod models;
 pub mod physiology;
 pub mod rest;
 pub mod temperature;
@@ -49,6 +50,7 @@ pub enum Phase {
     Integrate,
     Act,
     Project,
+    Models,
     Finish,
 }
 
@@ -163,6 +165,7 @@ impl Plugin for AuthorityPlugin {
                     Phase::Integrate,
                     Phase::Act,
                     Phase::Project,
+                    Phase::Models,
                     Phase::Finish,
                 )
                     .chain(),
@@ -196,6 +199,7 @@ impl Plugin for AuthorityPlugin {
         life::configure(app);
         physiology::configure(app);
         items::configure(app);
+        models::configure(app);
         app.add_systems(IntegrationStep, (register_bodies, integrate_bodies).chain())
             .add_systems(PlayerDriveStep, (clear_body_events, drive_players).chain())
             .add_systems(
@@ -427,6 +431,7 @@ type CreatureDriveData = (
     &'static entities::CreatureIdentity,
     &'static mut PhysicalBody,
     &'static mut entities::CreatureBehavior,
+    &'static mut entities::CreatureFacing,
     &'static Life,
     &'static mut MotorControl,
 );
@@ -440,13 +445,15 @@ fn drive_creatures(
     mut creatures: Query<CreatureDriveData, With<Simulated>>,
 ) {
     use crate::navigation::{BodyInfo, Context, JumpContext, Orders};
-    for (identity, creature, mut physical, mut behavior, life, mut motor) in &mut creatures {
+    for (identity, creature, mut physical, mut behavior, mut facing, life, mut motor) in
+        &mut creatures
+    {
         let BodyId::Creature(id) = identity.id else {
             continue;
         };
         let body = &mut physical.body;
         let behavior = &mut *behavior;
-        let yaw = behavior.view.yaw;
+        let yaw = facing.0;
         let health = life.health;
         let position = Vec3::from_array(body.position);
         let control = Control {
@@ -519,7 +526,7 @@ fn drive_creatures(
                 },
             );
             state.rotation = state.motion.rotation;
-            behavior.view.yaw = state.rotation.angle();
+            facing.0 = state.rotation.angle();
         } else if health > 0. {
             body.drive(&terrain, &control, frame.dt);
         } else {
@@ -606,20 +613,33 @@ fn collect_navigation_bodies(
         .collect();
 }
 
+type CreatureProjectionData = (
+    &'static Identity,
+    &'static entities::CreatureIdentity,
+    &'static PhysicalBody,
+    &'static MotorControl,
+    &'static IntegrationResult,
+    &'static Life,
+    &'static mut entities::CreatureBehavior,
+    &'static mut entities::CreatureFacing,
+    &'static mut entities::CreatureProjection,
+);
 fn project_creatures(
     frame: Res<Frame>,
-    mut creatures: Query<
-        (
-            &PhysicalBody,
-            &MotorControl,
-            &IntegrationResult,
-            &Life,
-            &mut entities::CreatureBehavior,
-        ),
-        With<Simulated>,
-    >,
+    mut creatures: Query<CreatureProjectionData, With<Simulated>>,
 ) {
-    for (physical, motor, result, life, mut behavior) in &mut creatures {
+    for (
+        identity,
+        creature,
+        physical,
+        motor,
+        result,
+        life,
+        mut behavior,
+        mut facing,
+        mut projection,
+    ) in &mut creatures
+    {
         let outcome = &result.outcome;
         if let Some(state) = behavior.navigation.as_mut() {
             state.rotation = state.rotation.water(
@@ -630,12 +650,17 @@ fn project_creatures(
                 ],
             );
             state.motion.rotation = state.rotation;
-            behavior.view.yaw = state.rotation.angle();
+            facing.0 = state.rotation.angle();
         }
-        behavior.view.position = physical.body.position;
-        behavior.view.health = life.health;
+        if let BodyId::Creature(id) = identity.id {
+            projection.0.id = id;
+        }
+        projection.0.model.clone_from(&creature.model);
+        projection.0.yaw = facing.0;
+        projection.0.position = physical.body.position;
+        projection.0.health = life.health;
         let delta = Vec3::from_array(physical.body.position) - Vec3::from_array(result.initial);
-        behavior.view.speed = Vec2::new(delta.x, delta.z).length() / frame.dt;
+        projection.0.speed = Vec2::new(delta.x, delta.z).length() / frame.dt;
     }
 }
 
@@ -828,6 +853,7 @@ impl AuthorityWorld {
             .insert_resource(crate::health::Profiles::load()?)
             .insert_resource(crate::loot::Profiles::load()?)
             .insert_resource(rest::Beds::load()?)
+            .insert_resource(models::Profiles::load()?)
             .insert_resource(Terrain::new(0, true))
             .insert_resource(Catalog {
                 blocks: Default::default(),

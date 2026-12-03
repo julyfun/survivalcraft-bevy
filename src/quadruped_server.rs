@@ -1,11 +1,6 @@
 //! CreatureModels phase, after all bodies: shared pose, footsteps and corpse fade.
-use crate::{
-    authority::Core,
-    material_audio,
-    protocol::ServerMessage,
-    quadruped::{self, Context, State},
-};
-use bevy::math::{Quat, Vec3};
+use crate::{authority::Core, material_audio, protocol::ServerMessage};
+use bevy::math::Vec3;
 impl Core {
     pub(crate) fn creature_idle(&mut self, id: u64) {
         self.creature_voice(id, crate::creature_reactions::VoiceCall::Idle);
@@ -27,7 +22,10 @@ impl Core {
         if name.is_empty() {
             return;
         }
-        let custom = quadruped::data()
+        let custom = self
+            .simulation
+            .model_profiles()
+            .quadrupeds
             .profiles
             .get(&a.view.model)
             .and_then(|p| p.custom.get(name))
@@ -56,134 +54,6 @@ impl Core {
                             Vec3::from_array(player.view.position),
                         ))),
                     ));
-                }
-            }
-        }
-    }
-    pub(crate) fn update_quadrupeds(&mut self) {
-        let dt = self.sim_dt;
-        for a in &mut self.creatures {
-            let profile = quadruped::data().profiles.get(&a.view.model);
-            let bird = crate::flightless::data().profiles.get(&a.view.model);
-            let Some(neck) = profile
-                .and_then(|p| p.neck)
-                .or_else(|| bird.and_then(|p| p.neck))
-            else {
-                continue;
-            };
-            let custom = profile
-                .map(|p| &p.custom)
-                .or_else(|| bird.map(|p| &p.custom))
-                .unwrap();
-            let Some(body) = a.body.as_ref() else {
-                continue;
-            };
-            let position = Vec3::from_array(body.position);
-            if let Some(navigation) = a.navigation.as_mut()
-                && let Some(behavior) = navigation.behavior.as_mut()
-            {
-                behavior.update_look_at(
-                    position,
-                    Vec3::from_array(body.profile.size),
-                    &mut navigation.motion,
-                    dt,
-                    navigation.look_at.take(),
-                );
-            }
-            let forward = Quat::from_rotation_y(a.view.yaw) * Vec3::NEG_Z;
-            let v = body.velocity;
-            let speed = v[0] * forward.x + v[1] * forward.y + v[2] * forward.z;
-            // Legacy residents have already spawned. A real future spawn caller
-            // can initialize State with its actual authoritative spawn time.
-            let state = a.model_state.get_or_insert_with(|| {
-                State::new(
-                    self.config.seed ^ a.view.id as u32 ^ 0x51475044,
-                    self.elapsed - 2.,
-                )
-            });
-            let context = Context {
-                dt,
-                time: self.calendar.game_time,
-                speed,
-                walk_speed: body.profile.walk,
-                slip: body.motion.slip,
-                standing: body.standing.is_some(),
-                immersion: body.immersion_factor,
-                feed: a
-                    .navigation
-                    .as_ref()
-                    .and_then(|n| n.eating.as_ref())
-                    .is_some_and(|e| e.feed)
-                    || a.navigation
-                        .as_ref()
-                        .and_then(|n| n.random_feed.as_ref())
-                        .is_some_and(|f| f.feed),
-                attack: a.navigation.as_ref().is_some_and(|n| n.attack_order),
-                health: a.view.health,
-                change: a.life.as_ref().map_or(0., |s| s.change),
-                despawn: a.life.as_ref().and_then(|s| s.despawn_time),
-                look: a
-                    .navigation
-                    .as_ref()
-                    .map_or([0.; 2], |n| n.motion.look.to_array()),
-            };
-            let crossing = if let Some(bird) = bird {
-                crate::flightless::update(state, bird, &context, self.elapsed, dt)
-            } else {
-                state.update(profile.unwrap(), &context, neck, self.elapsed)
-            };
-            a.view.phase = state.view.phase;
-            a.view.pose = Some(state.view.clone());
-            if !crossing {
-                continue;
-            }
-            let name = crate::footsteps::material(
-                self.world
-                    .value((position + Vec3::Y * 0.1).floor().as_ivec3()),
-                body.standing,
-                body.immersion_depth,
-                body.immersion_fluid == Some(18),
-                body.motion.ladder,
-            );
-            if name.is_empty() {
-                continue;
-            }
-            let seed = self.config.seed;
-            let audio = self.blast.material_audio.get_or_insert_with(|| {
-                material_audio::State::new(seed ^ 0x534d5049, seed ^ 0x534d434c)
-            });
-            let sounds = if state.view.gait == 2 && profile.is_some_and(|p| p.canter_sound) {
-                if name == "Water" {
-                    continue;
-                }
-                let pitch = -0.25 + 0.25 * state.random.unit();
-                audio
-                    .canter(pitch, position, self.calendar.game_time)
-                    .into_iter()
-                    .collect()
-            } else {
-                audio
-                    .footstep(material_audio::Footstep {
-                        material: name,
-                        custom: custom.get(name).map(String::as_str),
-                        wetness: None,
-                        position,
-                        loudness: 1.,
-                        clock: self.calendar.game_time,
-                    })
-                    .1
-            };
-            self.save_requested = true;
-            for sound in sounds {
-                for &id in &self.connected {
-                    if let Some(player) = self.players.get(&id) {
-                        self.events.push((
-                            id,
-                            ServerMessage::MaterialSound(sound.for_listeners(std::iter::once(
-                                Vec3::from_array(player.view.position),
-                            ))),
-                        ));
-                    }
                 }
             }
         }

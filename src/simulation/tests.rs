@@ -48,6 +48,7 @@ fn fixture() -> (App, Actor) {
         .insert_resource(crate::health::Profiles::load().unwrap())
         .insert_resource(crate::loot::Profiles::load().unwrap())
         .insert_resource(rest::Beds::load().unwrap())
+        .insert_resource(models::Profiles::load().unwrap())
         .insert_resource(terrain)
         .insert_resource(catalog);
     (app, actor)
@@ -489,11 +490,11 @@ fn ecs_player_and_creature_drive_keep_both_footfall_streams() {
             .any(|(id, footfall)| *id == BodyId::Creature(71) && footfall.loudness == 2.)
     );
     let physical = app.world().get::<PhysicalBody>(entity).unwrap();
-    let behavior = app
+    let projection = app
         .world()
-        .get::<entities::CreatureBehavior>(entity)
+        .get::<entities::CreatureProjection>(entity)
         .unwrap();
-    assert_eq!(physical.body.position, behavior.view.position);
+    assert_eq!(physical.body.position, projection.0.position);
 }
 
 #[test]
@@ -1760,4 +1761,289 @@ fn ecs_conditions_stop_after_a_fault_and_restore_owned_state_before_reporting_it
             .players
             .is_empty()
     );
+}
+
+fn model_creature(id: u64, template: &str, position: [f32; 3]) -> Creature {
+    Creature {
+        constant_spawn: false,
+        udder: None,
+        navigation: None,
+        model_state: None,
+        loot: None,
+        life: None,
+        home: [position[0], position[2]],
+        body: Some(Body {
+            position,
+            standing: Some(2),
+            velocity: [0., 0., -2.],
+            ..Default::default()
+        }),
+        view: CreatureView {
+            id,
+            model: template.into(),
+            position,
+            yaw: 0.,
+            phase: 0.,
+            speed: 0.,
+            health: 1.,
+            pose: None,
+        },
+    }
+}
+
+#[test]
+fn ecs_rig_update_matches_scalar_pose_and_preserves_saved_footstep_order() {
+    let (mut app, _) = fixture();
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut authority = AuthorityWorld::new().unwrap();
+    let profile = &authority.model_profiles().quadrupeds.profiles["Cow"];
+    let mut state = crate::creature_model::State::new(42, 8.);
+    state.footsteps = 0.99;
+    let mut expected = state.clone();
+    let first = model_creature(99, "Cow", [0.5, 65., 0.5]);
+    let walk_speed = first.body.as_ref().unwrap().profile.walk;
+    assert!(expected.update(
+        profile,
+        &crate::quadruped::Context {
+            dt: 0.1,
+            time: 10.,
+            speed: 2.,
+            walk_speed,
+            slip: None,
+            standing: true,
+            immersion: 0.,
+            feed: false,
+            attack: false,
+            health: 1.,
+            change: 0.,
+            despawn: None,
+            look: [0.; 2],
+        },
+        profile.neck.unwrap(),
+        10.
+    ));
+    let mut creatures = vec![first, model_creature(1, "Cow", [2.5, 65., 0.5])];
+    for creature in &mut creatures {
+        creature.model_state = Some(state.clone());
+    }
+    let output = authority
+        .creature_models(
+            &mut terrain,
+            Rules::default(),
+            Frame {
+                age: 10.,
+                game_time: 10.,
+                dt: 0.1,
+                ..Default::default()
+            },
+            models::Pass::All,
+            creatures,
+        )
+        .unwrap();
+    assert!(output.events.error.is_none());
+    assert_eq!(
+        output
+            .creatures
+            .iter()
+            .map(|creature| creature.view.id)
+            .collect::<Vec<_>>(),
+        vec![99, 1]
+    );
+    assert_eq!(output.events.footsteps.len(), 2);
+    for (index, footstep) in output.events.footsteps.iter().enumerate() {
+        let models::Footstep::Step { position, .. } = footstep else {
+            panic!("Unexpected canter")
+        };
+        assert_eq!(*position, [0.5 + 2. * index as f32, 65., 0.5]);
+        let model = output.creatures[index].model_state.as_ref().unwrap();
+        assert_eq!(model.view, expected.view);
+        assert_eq!(model.random.state(), expected.random.state());
+    }
+}
+
+#[test]
+fn ecs_model_components_ignore_forged_creature_health_heading_and_template_projection() {
+    let (mut app, _) = fixture();
+    let mut creature = model_creature(3, "Cow", [0.5, 65., 0.5]);
+    creature.view.health = 0.;
+    creature.body.as_mut().unwrap().velocity = [0.; 3];
+    let entity = entities::spawn_creature(app.world_mut(), creature).unwrap();
+    {
+        let mut projection = app
+            .world_mut()
+            .get_mut::<entities::CreatureProjection>(entity)
+            .unwrap();
+        projection.0.id = 99;
+        projection.0.model = "Not the authoritative template".into();
+        projection.0.health = 1.;
+        projection.0.yaw = 2.;
+    }
+    step(&mut app);
+    let projection = &app
+        .world()
+        .get::<entities::CreatureProjection>(entity)
+        .unwrap()
+        .0;
+    assert_eq!(projection.id, 3);
+    assert_eq!(projection.model, "Cow");
+    assert_eq!(projection.health, 0.);
+    assert_eq!(
+        projection.yaw,
+        app.world()
+            .get::<entities::CreatureFacing>(entity)
+            .unwrap()
+            .0
+    );
+    assert!(projection.pose.as_ref().unwrap().death > 0.);
+    assert_eq!(app.world().get::<Life>(entity).unwrap().health, 0.);
+}
+
+#[test]
+fn ecs_models_keep_cold_creatures_uninitialized_but_fade_unanimated_spawns() {
+    let (mut app, _) = fixture();
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut authority = AuthorityWorld::new().unwrap();
+    let mut cow = model_creature(2, "Cow", [0.5, 65., 0.5]);
+    cow.body = None;
+    let mut unanimated = model_creature(1, "Unanimated test resident", [2.5, 65., 0.5]);
+    unanimated.body = None;
+    let mut state = crate::creature_model::State::new(42, 0.);
+    state.spawn_duration = 0.25;
+    unanimated.model_state = Some(state);
+    let output = authority
+        .creature_models(
+            &mut terrain,
+            Rules::default(),
+            Frame {
+                age: 0.125,
+                ..Default::default()
+            },
+            models::Pass::All,
+            vec![cow, unanimated],
+        )
+        .unwrap();
+    assert!(output.creatures[0].model_state.is_none());
+    assert!(
+        output
+            .creatures
+            .iter()
+            .all(|creature| creature.body.is_none())
+    );
+    assert_eq!(output.creatures[1].view.pose.as_ref().unwrap().opacity, 0.5);
+    assert!(output.events.footsteps.is_empty());
+}
+
+#[test]
+fn ecs_death_side_request_preserves_its_choice_once_the_body_is_falling() {
+    let (mut app, _) = fixture();
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut authority = AuthorityWorld::new().unwrap();
+    let creature = model_creature(3, "Cow", [0.5, 65., 0.5]);
+    let output = authority
+        .creature_models(
+            &mut terrain,
+            Rules::default(),
+            Frame::default(),
+            models::Pass::DeathSide {
+                creature: 3,
+                attacker: Vec3::new(5., 65., 0.5),
+            },
+            vec![creature],
+        )
+        .unwrap();
+    let mut creature = output.creatures.into_iter().next().unwrap();
+    assert_eq!(creature.model_state.as_ref().unwrap().view.death_side, 1.);
+    creature.model_state.as_mut().unwrap().view.death = 0.1;
+    let output = authority
+        .creature_models(
+            &mut terrain,
+            Rules::default(),
+            Frame::default(),
+            models::Pass::DeathSide {
+                creature: 3,
+                attacker: Vec3::new(-5., 65., 0.5),
+            },
+            vec![creature],
+        )
+        .unwrap();
+    assert_eq!(
+        output.creatures[0]
+            .model_state
+            .as_ref()
+            .unwrap()
+            .view
+            .death_side,
+        1.
+    );
+    assert!(output.events.footsteps.is_empty());
+}
+
+#[test]
+fn ecs_missing_death_side_target_reports_an_error_without_running_a_model_update() {
+    let (mut app, _) = fixture();
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut authority = AuthorityWorld::new().unwrap();
+    let creature = model_creature(3, "Cow", [0.5, 65., 0.5]);
+    let output = authority
+        .creature_models(
+            &mut terrain,
+            Rules::default(),
+            Frame::default(),
+            models::Pass::DeathSide {
+                creature: 99,
+                attacker: Vec3::ZERO,
+            },
+            vec![creature],
+        )
+        .unwrap();
+    assert!(output.events.error.is_some());
+    assert!(output.creatures[0].model_state.is_none());
+    assert!(output.events.footsteps.is_empty());
+    app.world_mut().insert_resource(terrain);
+    let entity = entities::spawn_creature(
+        app.world_mut(),
+        output.creatures.into_iter().next().unwrap(),
+    )
+    .unwrap();
+    app.world_mut()
+        .resource_mut::<models::DeathSides>()
+        .0
+        .push((99, Vec3::ZERO));
+    app.world_mut().run_schedule(models::ModelsStep);
+    assert!(app.world().resource::<models::Events>().error.is_some());
+    assert!(
+        app.world()
+            .get::<entities::CreatureModel>(entity)
+            .unwrap()
+            .0
+            .is_none()
+    );
+}
+
+#[test]
+fn model_catalog_errors_are_reported_and_cached_profiles_are_shared() {
+    assert!(crate::bird_profile::from_xml("<Database>", "{}").is_err());
+    assert!(crate::fish_profile::from_xml("<Database>").is_err());
+    let xml = include_str!("../../assets/imported/Database.xml");
+    assert!(crate::bird_profile::from_xml(xml, "{}").is_err());
+    assert!(
+        crate::fish_profile::from_xml(
+            &xml.replace("SwimAnimationSpeed", "MissingSwimAnimationSpeed")
+        )
+        .is_err()
+    );
+    let sizes = BTreeMap::from([("BoxSize".into(), "1,NaN,2".into())]);
+    assert!(crate::bird_profile::size(&sizes).is_err());
+    assert!(std::sync::Arc::ptr_eq(
+        &crate::bird_profile::profiles().unwrap(),
+        &crate::bird_profile::profiles().unwrap()
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        &crate::fish_profile::profiles().unwrap(),
+        &crate::fish_profile::profiles().unwrap()
+    ));
+    let pose = crate::creature_model::View::default();
+    for name in ["Leg0", "Leg5", "LegUnknown"] {
+        assert_eq!(pose.delta(name, 1.), bevy::math::Mat4::IDENTITY);
+    }
 }

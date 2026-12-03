@@ -28,37 +28,13 @@ impl Core {
         }
     }
     pub(crate) fn set_death_side(&mut self, id: BodyId, attacker_center: Vec3) {
-        let BodyId::Creature(id) = id else { return };
-        let c = self.creatures.iter_mut().find(|c| c.view.id == id).unwrap();
-        let Some(body) = c.body.as_ref() else { return };
-        if !crate::quadruped::data()
-            .profiles
-            .contains_key(&c.view.model)
-            && !crate::flightless::data()
-                .profiles
-                .contains_key(&c.view.model)
-        {
+        let BodyId::Creature(creature) = id else {
             return;
-        }
-        let model = c.model_state.get_or_insert_with(|| {
-            crate::quadruped::State::new(
-                self.config.seed ^ id as u32 ^ 0x51475044,
-                self.elapsed - 2.,
-            )
+        };
+        self.update_models(crate::simulation::models::Pass::DeathSide {
+            creature,
+            attacker: attacker_center,
         });
-        if model.view.death == 0. {
-            let (min, max) = body.bounds();
-            let offset = attacker_center - (min + max) / 2.;
-            let right = c.navigation.as_ref().map_or_else(
-                || crate::creature_motion::Rotation::yaw(c.view.yaw).right(),
-                |n| n.rotation.right(),
-            );
-            model.view.death_side = if crate::navigation::dot(right, offset) > 0. {
-                1.
-            } else {
-                -1.
-            };
-        }
     }
     pub(crate) fn npc_melee(
         &mut self,

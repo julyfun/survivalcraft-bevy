@@ -15,7 +15,6 @@ mod bird_capture;
 mod bird_model;
 mod bird_model_parity;
 mod bird_profile;
-mod bird_server;
 mod bitmap_ui;
 mod blast;
 mod blast_view;
@@ -81,6 +80,7 @@ mod creature_escape;
 mod creature_fear;
 mod creature_fear_parity;
 mod creature_model;
+mod creature_model_server;
 mod creature_motion;
 mod creature_motion_parity;
 mod creature_navigation;
@@ -136,7 +136,6 @@ mod fish_capture;
 mod fish_model;
 mod fish_model_parity;
 mod fish_profile;
-mod fish_server;
 mod flightless;
 mod fluid_parity;
 mod fluids;
@@ -900,7 +899,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("--verify-bird-model requires an original reference path")?;
                 let report = bird_model_parity::verify(
                     std::path::Path::new(&path),
-                    bird_profile::profiles(),
+                    bird_profile::profiles()?.as_ref(),
                 )?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["differences"] != serde_json::json!([]) {
@@ -914,7 +913,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .ok_or("--verify-fish-model requires the original reference path")?;
                 let report = fish_model_parity::verify(
                     std::path::Path::new(&path),
-                    fish_profile::profiles(),
+                    fish_profile::profiles()?.as_ref(),
                 )?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["differences"] != serde_json::json!([]) {
@@ -1709,7 +1708,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--capture-bird-model" => {
                 let template = args.next().ok_or("Missing bird template")?;
-                if !bird_profile::profiles().contains_key(&template) {
+                if !bird_profile::profiles()?.contains_key(&template) {
                     return Err("Unknown bird template".into());
                 }
                 capture_bird = Some(template);
@@ -1720,7 +1719,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--capture-fish-model" => {
                 let template = args.next().ok_or("Missing fish template")?;
-                if !fish_profile::profiles().contains_key(&template) {
+                if !fish_profile::profiles()?.contains_key(&template) {
                     return Err("Unknown fish template".into());
                 }
                 capture_fish = Some(template);
@@ -2876,6 +2875,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         resolution.set_scale_factor_override(Some(feeding_dpi));
     }
     App::new()
+        .insert_resource(simulation::models::Profiles::load()?)
         .insert_resource(voltage_capture::Capture::new(capture_voltage))
         .insert_resource(delay_capture::Capture::new(capture_delay))
         .insert_resource(stateful_capture::Capture::new(capture_stateful))

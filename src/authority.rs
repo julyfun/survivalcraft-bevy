@@ -1873,10 +1873,10 @@ impl Core {
             self.footstep_sound(&mut a);
             self.players.insert(id, a);
         }
-        self.update_quadrupeds();
-        self.update_fish_models();
-        self.update_bird_models();
-        self.update_unanimated_spawn_fades();
+        self.update_creature_models();
+        if self.simulation_error.is_some() {
+            return;
+        }
         for id in ids {
             let Some(mut a) = self.players.remove(&id) else {
                 self.simulation_error = Some(format!("Connected player {id} is missing"));

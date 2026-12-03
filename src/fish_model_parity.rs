@@ -156,7 +156,7 @@ pub fn verify(
 fn original_fish_checkpoint_windows_include_both_tail_rigs_ice_death_and_strict_bite_crossings() {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fish-model24/reference.json");
-    let report = verify(&path, crate::fish_profile::profiles()).unwrap();
+    let report = verify(&path, crate::fish_profile::profiles().unwrap().as_ref()).unwrap();
     assert_eq!(report["profiles"], 12);
     assert_eq!(report["frames"], 64);
     assert_eq!(report["differences"], serde_json::json!([]), "{report}");

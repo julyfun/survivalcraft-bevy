@@ -76,9 +76,10 @@ impl View {
             "Body" => Mat4::from_translation(Vec3::Y * self.bob),
             "Head" => Mat4::from_rotation_z(-self.head[0]) * Mat4::from_rotation_x(self.head[1]),
             "Neck" => Mat4::from_rotation_z(-self.neck[0]) * Mat4::from_rotation_x(self.neck[1]),
-            name if name.starts_with("Leg") => {
-                Mat4::from_rotation_x(self.legs[name[3..].parse::<usize>().unwrap() - 1])
-            }
+            "Leg1" => Mat4::from_rotation_x(self.legs[0]),
+            "Leg2" => Mat4::from_rotation_x(self.legs[1]),
+            "Leg3" => Mat4::from_rotation_x(self.legs[2]),
+            "Leg4" => Mat4::from_rotation_x(self.legs[3]),
             _ => Mat4::IDENTITY,
         }
     }

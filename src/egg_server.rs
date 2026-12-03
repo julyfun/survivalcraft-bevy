@@ -139,25 +139,4 @@ impl Core {
         }
         self.save_requested = true;
     }
-    pub(crate) fn update_unanimated_spawn_fades(&mut self) {
-        for a in &mut self.creatures {
-            if crate::quadruped::data()
-                .profiles
-                .get(&a.view.model)
-                .is_some_and(|p| p.neck.is_some())
-                || crate::flightless::data()
-                    .profiles
-                    .get(&a.view.model)
-                    .is_some_and(|p| p.neck.is_some())
-                || crate::fish_profile::profiles().contains_key(&a.view.model)
-                || crate::bird_profile::profiles().contains_key(&a.view.model)
-            {
-                continue;
-            }
-            if let Some(s) = a.model_state.as_mut() {
-                s.refresh_opacity(self.elapsed, a.life.as_ref().and_then(|l| l.despawn_time));
-                a.view.pose = Some(s.view.clone());
-            }
-        }
-    }
 }

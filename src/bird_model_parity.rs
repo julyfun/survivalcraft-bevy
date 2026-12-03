@@ -46,7 +46,7 @@ struct Expected {
 fn original_bird_bones_fold_dive_walk_stop_feed_death_and_rotation_checkpoints() {
     let report = verify(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bird-model24/reference.json"),
-        crate::bird_profile::profiles(),
+        crate::bird_profile::profiles().unwrap().as_ref(),
     )
     .unwrap();
     assert_eq!(report["frames"], 160);

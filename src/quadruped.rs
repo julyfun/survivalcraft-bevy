@@ -17,7 +17,7 @@ pub struct Profile {
     pub canter_sound: bool,
     pub custom: BTreeMap<String, String>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Data {
     pub profiles: BTreeMap<String, Profile>,
     pub canter: Vec<String>,
