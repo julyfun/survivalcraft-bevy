@@ -10,7 +10,6 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
     let id = authority.add_pickable(2, 3, [5., 68., 5.], Some([0.; 3]), None, 0.);
     let entity = authority.pickable_entity(id).unwrap();
     let mut light = crate::lighting::State::default();
-    let mut spatial = crate::body_space::BodySpace::default();
     let mut reference_paths = crate::pathfinding::Scheduler::default();
     for id in 1..=11 {
         let request = crate::pathfinding::Search {
@@ -54,7 +53,6 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                     terrain: &mut terrain,
                     catalog: &mut catalog,
                     lighting: &mut light,
-                    spatial: &mut spatial,
                     frame: frame(),
                     rules: Rules::default(),
                     sky: 1.,

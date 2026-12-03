@@ -376,7 +376,6 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
     let queue_address = std::ptr::from_ref(authority.spread_state());
     let cache_address = std::ptr::from_ref(authority.fluid_samples());
     let mut lighting = crate::lighting::State::default();
-    let mut spatial = BodySpace::default();
     let mut furnace_chunks = BTreeSet::new();
     let mut emitted = 0;
     for (cell, value) in [
@@ -460,7 +459,6 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
                     terrain: &mut terrain,
                     catalog: &mut catalog,
                     lighting: &mut lighting,
-                    spatial: &mut spatial,
                     frame: frame(),
                     rules: Rules::default(),
                     sky: 1.,

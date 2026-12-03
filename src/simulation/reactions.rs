@@ -544,7 +544,6 @@ impl AuthorityWorld {
         &mut self,
         frame: Frame,
         rules: Rules,
-        spatial: &mut crate::body_space::BodySpace,
         batch: Batch,
     ) -> Result<Output, String> {
         let mut ids = Vec::new();
@@ -557,9 +556,7 @@ impl AuthorityWorld {
         self.world.insert_resource(Requests(batch.operations));
         self.world.insert_resource(Audio(batch.audio));
         self.world.insert_resource(Audience(Some(batch.audience)));
-        std::mem::swap(spatial, &mut self.world.resource_mut::<SpatialIndex>().0);
         self.world.run_schedule(ReactionStep);
-        std::mem::swap(spatial, &mut self.world.resource_mut::<SpatialIndex>().0);
         let mut creatures = Vec::new();
         for (id, cold) in ids {
             let (mut creature, _) = take_creature(&mut self.world, id)?;

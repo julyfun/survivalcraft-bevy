@@ -11,7 +11,7 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
     core.local_owner = Some(id);
     core.simulation.time_mut().elapsed = 100.;
     core.creatures.clear();
-    core.body_space = Default::default();
+    *core.simulation.body_space_mut() = Default::default();
     core.simulation.time_mut().weather.enabled = false;
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
     for x in -5..=5 {

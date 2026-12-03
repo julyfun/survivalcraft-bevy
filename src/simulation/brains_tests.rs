@@ -460,7 +460,6 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
     let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let chunk = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
     let mut lighting = crate::lighting::State::default();
-    let mut spatial = crate::body_space::BodySpace::default();
     let mut pickables = crate::pickables::Pickables::new(42);
     pickables.add(2, 3, [5., 65., 5.], Some([0.; 3]), None, 0.);
     let mut authority = AuthorityWorld::new().unwrap();
@@ -472,7 +471,6 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
                 terrain: &mut terrain,
                 catalog: &mut catalog,
                 lighting: &mut lighting,
-                spatial: &mut spatial,
 
                 frame: Frame {
                     game_time: 2.,

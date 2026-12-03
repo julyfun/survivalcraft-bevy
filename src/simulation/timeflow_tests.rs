@@ -263,7 +263,6 @@ fn climate_and_storm_resources_survive_interleaved_authority_phases() {
         .world_mut()
         .remove_resource::<Catalog>()
         .unwrap();
-    let mut spatial = crate::body_space::BodySpace::default();
     let mut frame = Frame {
         dt: 0.2,
         ..Default::default()
@@ -304,7 +303,6 @@ fn climate_and_storm_resources_survive_interleaved_authority_phases() {
                 storms::Context {
                     terrain: &mut terrain,
                     catalog: &mut catalog,
-                    spatial: &mut spatial,
                     rules: Rules::default(),
                     frame: Frame { ..frame },
                 },

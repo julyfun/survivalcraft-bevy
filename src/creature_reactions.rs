@@ -102,7 +102,6 @@ impl Core {
         let mut output = self.simulation.reactions(
             frame,
             rules,
-            &mut self.body_space,
             reactions::Batch {
                 operations: vec![operation],
                 creatures,

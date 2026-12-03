@@ -29,6 +29,7 @@ pub mod player_actions;
 pub mod population;
 pub mod reactions;
 pub mod rest;
+pub mod spatial;
 pub mod stores;
 pub mod storms;
 pub mod strikes;
@@ -883,7 +884,7 @@ fn clear_input_edges(input: &mut Input, survival: bool) {
 
 /// Shared headless simulation world. Legacy domains temporarily move their
 /// state through adapters; each migrated phase uses the AuthorityStep systems.
-/// Terrain, catalog and fluids cross those boundaries by swap, never by clone.
+/// Unmigrated terrain and catalog cross those boundaries by swap, never by clone.
 pub struct AuthorityWorld {
     world: World,
 }

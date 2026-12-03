@@ -44,7 +44,9 @@ impl Core {
         })
         .into_legacy()?;
         self.creatures.push(creature);
-        self.body_space.update(BodyId::Creature(id), position);
+        self.simulation
+            .body_space_mut()
+            .update(BodyId::Creature(id), position);
         self.save_requested = true;
         Ok(id)
     }

@@ -449,7 +449,6 @@ pub struct Context<'a> {
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
     pub lighting: &'a mut crate::lighting::State,
-    pub spatial: &'a mut crate::body_space::BodySpace,
     pub frame: Frame,
     pub rules: Rules,
     pub policy: Policy,
@@ -505,20 +504,12 @@ impl AuthorityWorld {
             context.lighting,
             &mut self.world.resource_mut::<LogicalLight>().0,
         );
-        std::mem::swap(
-            context.spatial,
-            &mut self.world.resource_mut::<SpatialIndex>().0,
-        );
         self.world.run_schedule(PopulationStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
         std::mem::swap(
             context.lighting,
             &mut self.world.resource_mut::<LogicalLight>().0,
-        );
-        std::mem::swap(
-            context.spatial,
-            &mut self.world.resource_mut::<SpatialIndex>().0,
         );
         let mut output_players = BTreeMap::new();
         for (id, cold) in players {

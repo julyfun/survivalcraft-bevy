@@ -192,7 +192,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
         .restore_meters(Some(crate::meters::State::default()))
         .unwrap_or_else(|error| core.simulation_error = Some(error));
     core.pending_explosions.clear();
-    core.body_space = Default::default();
+    *core.simulation.body_space_mut() = Default::default();
     *core.simulation.fluid_samples_mut() = Default::default();
     *core.simulation.spread_state_mut() = Default::default();
     core.simulation

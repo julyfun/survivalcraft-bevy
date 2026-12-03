@@ -60,7 +60,6 @@ pub struct Events {
 pub struct Context<'a> {
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
-    pub spatial: &'a mut crate::body_space::BodySpace,
     pub frame: Frame,
     pub rules: Rules,
 }
@@ -333,18 +332,10 @@ impl AuthorityWorld {
         self.world.resource_mut::<Requests>().0 = vec![batch.operation];
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.spatial,
-            &mut self.world.resource_mut::<SpatialIndex>().0,
-        );
         self.world.run_schedule(IgnitionStep);
         let update = update && self.world.resource::<Events>().error.is_none();
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.spatial,
-            &mut self.world.resource_mut::<SpatialIndex>().0,
-        );
         let mut output_players = BTreeMap::new();
         let mut output_creatures = Vec::new();
         for (id, cold) in players {

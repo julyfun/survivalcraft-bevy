@@ -462,7 +462,6 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
     let chunk = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
     let light_chunk = light.chunks[&[0, 0]].light.as_ptr();
     let state = app.world_mut().resource_mut::<Population>().0.take();
-    let mut spatial = crate::body_space::BodySpace::default();
     let mut authority = AuthorityWorld::new().unwrap();
     *authority.population_state_mut() = state;
     let mut output = authority
@@ -471,7 +470,6 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
                 terrain: &mut terrain,
                 catalog: &mut catalog,
                 lighting: &mut light,
-                spatial: &mut spatial,
                 frame: Frame {
                     game_time: 1.,
                     age: 100.,
@@ -551,7 +549,6 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
                     terrain: &mut terrain,
                     catalog: &mut catalog,
                     lighting: &mut light,
-                    spatial: &mut spatial,
                     frame: Frame {
                         tick,
                         game_time: time,

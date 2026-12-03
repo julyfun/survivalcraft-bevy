@@ -270,7 +270,6 @@ pub struct Core {
     pub events: Vec<(PlayerId, ServerMessage)>,
     pub save_requested: bool,
     pub local_owner: Option<PlayerId>,
-    pub body_space: BodySpace,
     pub body_contacts: Vec<(BodyId, BodyId)>,
     pub pending_explosions: Vec<crate::furnace::ExplosionRequest>,
     pub(crate) furnace_chunks: BTreeSet<[i32; 2]>,
@@ -341,7 +340,6 @@ impl Core {
             events: Vec::new(),
             save_requested: false,
             local_owner: None,
-            body_space: BodySpace::default(),
             body_contacts: Vec::new(),
             pending_explosions: Vec::new(),
             furnace_chunks: BTreeSet::new(),
@@ -504,7 +502,7 @@ impl Core {
             }
             core.simulation.set_next_creature(saved.next_creature);
             core.creatures = saved.creatures;
-            core.body_space = saved.body_space;
+            core.simulation.restore_body_space(saved.body_space)?;
             *core.simulation.fluid_samples_mut() = saved.fluids;
             *core.simulation.spread_state_mut() = saved.spread;
             if let Some(blast) = saved.blast {
@@ -523,9 +521,6 @@ impl Core {
             }
             if !core.simulation.fluid_samples().valid() {
                 return Err("Invalid saved fluid flow".into());
-            }
-            if !core.body_space.valid() {
-                return Err("Invalid saved body areas".into());
             }
             let mut creature_ids = BTreeSet::new();
             for a in &mut core.creatures {
@@ -1046,7 +1041,7 @@ impl Core {
         self.cancel_weapon(id);
         self.remove_creature_attacker(BodyId::Player(id));
         self.connected.remove(&id);
-        self.body_space.remove(BodyId::Player(id));
+        self.simulation.body_space_mut().remove(BodyId::Player(id));
         if let Err(error) =
             self.control_connection(id, crate::simulation::controls::Connection::Left)
         {
@@ -2074,7 +2069,7 @@ impl Core {
                 })
             }),
             local_owner: self.local_owner,
-            body_space: self.body_space.clone(),
+            body_space: self.simulation.body_space().clone(),
             fluids: self.simulation.fluid_samples().clone(),
             spread: self.simulation.spread_state().clone(),
             pickables: Some(self.simulation.pickable_snapshot()),

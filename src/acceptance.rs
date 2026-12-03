@@ -1660,8 +1660,9 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
         let mut restored = Core::open(h.runtime.core.config.clone(), catalog())?;
         restored.connected = h.runtime.core.connected.clone();
         require(
-            serde_json::to_value(&restored.body_space).unwrap()
-                == serde_json::to_value(&h.runtime.core.body_space).unwrap(),
+            serde_json::to_value(restored.simulation.body_space()).map_err(|e| e.to_string())?
+                == serde_json::to_value(h.runtime.core.simulation.body_space())
+                    .map_err(|e| e.to_string())?,
             "Save lost body-area registration order",
         )?;
         // Same roster and inputs after load must continue the same physical state.

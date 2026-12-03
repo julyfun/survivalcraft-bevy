@@ -57,7 +57,7 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
     }
     core.simulation.time_mut().policy = crate::sleep::TimePolicy::new();
     core.creatures.clear();
-    core.body_space = Default::default();
+    *core.simulation.body_space_mut() = Default::default();
     core.spawn = [0.5, 65. + EYE, 0.5];
     for x in -9..=9 {
         for z in -9..=9 {

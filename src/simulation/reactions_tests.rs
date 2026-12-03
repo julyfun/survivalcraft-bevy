@@ -495,8 +495,9 @@ fn reaction_adapter_preserves_resident_order_uninitialized_bodies_and_shared_aud
     let (mut first, _) = take_creature(app.world_mut(), 8).unwrap();
     first.body = None;
     let (second, _) = take_creature(app.world_mut(), 2).unwrap();
-    let mut spatial = std::mem::take(&mut app.world_mut().resource_mut::<SpatialIndex>().0);
+    let spatial = std::mem::take(&mut app.world_mut().resource_mut::<SpatialIndex>().0);
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.restore_body_space(spatial).unwrap();
     let out = authority
         .reactions(
             Frame {
@@ -508,7 +509,6 @@ fn reaction_adapter_preserves_resident_order_uninitialized_bodies_and_shared_aud
                 seed: 42,
                 ..Default::default()
             },
-            &mut spatial,
             Batch {
                 operations: vec![Operation::Voice {
                     creature: 8,

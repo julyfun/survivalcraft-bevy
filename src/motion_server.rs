@@ -29,7 +29,6 @@ impl Core {
                 terrain: &mut self.world,
                 catalog: &mut self.catalog,
                 lighting: &mut self.lighting,
-                spatial: &mut self.body_space,
 
                 frame,
                 rules,

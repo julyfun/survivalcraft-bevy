@@ -396,7 +396,6 @@ fn ecs_motion_moves_containers_without_copying_and_reuses_the_world() {
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let mut fluids = Fluids::default();
-    let mut space = BodySpace::default();
     for tick in 1..=6 {
         let driven = authority
             .motion(
@@ -404,7 +403,6 @@ fn ecs_motion_moves_containers_without_copying_and_reuses_the_world() {
                     terrain: &mut terrain,
                     catalog: &mut catalog,
                     fluids: &mut fluids,
-                    space: &mut space,
                 },
                 Rules::default(),
                 Frame {
@@ -499,14 +497,12 @@ fn ecs_motion_matches_scalar_body_and_preserves_pre_integration_sounds() {
     );
     let mut simulation = AuthorityWorld::new().unwrap();
     let mut fluids = Fluids::default();
-    let mut space = BodySpace::default();
     let output = simulation
         .motion(
             motion::Environment {
                 terrain: &mut terrain,
                 catalog: &mut catalog,
                 fluids: &mut fluids,
-                space: &mut space,
             },
             Rules::default(),
             frame,

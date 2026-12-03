@@ -373,7 +373,6 @@ fn storms_adapter_moves_actual_entities_and_keeps_storage_and_offline_fire_recor
         .resource_mut::<timeflow::WorldTime>()
         .weather
         .clone();
-    let mut spatial = crate::body_space::BodySpace::default();
     let (_, mut actor) = crate::simulation::tests::fixture();
     actor.view.position = [4.5, 65. + crate::locomotion::EYE, 4.5];
     actor.body = None;
@@ -389,7 +388,6 @@ fn storms_adapter_moves_actual_entities_and_keeps_storage_and_offline_fire_recor
             Context {
                 terrain: &mut terrain,
                 catalog: &mut catalog,
-                spatial: &mut spatial,
                 frame: Frame {
                     game_time: 2.,
                     age: 2.,

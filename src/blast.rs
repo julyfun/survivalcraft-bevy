@@ -533,7 +533,7 @@ impl Core {
             let b = body_mut(self, id);
             b.profile = profile;
             let position = Vec3::from_array(b.position);
-            self.body_space.update(id, position);
+            self.simulation.body_space_mut().update(id, position);
         }
     }
     pub fn queue_explosion(&mut self, request: explosions::Request) {

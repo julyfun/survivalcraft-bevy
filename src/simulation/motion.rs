@@ -36,7 +36,6 @@ pub struct Environment<'a> {
     pub terrain: &'a mut Terrain,
     pub catalog: &'a mut Catalog,
     pub fluids: &'a mut Fluids,
-    pub space: &'a mut BodySpace,
 }
 
 pub fn configure(app: &mut App) {
@@ -217,19 +216,16 @@ impl AuthorityWorld {
             terrain,
             catalog,
             fluids,
-            space,
         } = environment;
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
         std::mem::swap(fluids, &mut self.world.resource_mut::<FluidState>().0);
-        std::mem::swap(space, &mut self.world.resource_mut::<SpatialIndex>().0);
         self.world.insert_resource(frame);
         self.world.insert_resource(rules);
         self.world.run_schedule(MotionStep);
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
         std::mem::swap(fluids, &mut self.world.resource_mut::<FluidState>().0);
-        std::mem::swap(space, &mut self.world.resource_mut::<SpatialIndex>().0);
         let mut players = BTreeMap::new();
         for id in player_ids {
             let (actor, _) = entities::take_player(&mut self.world, id)?;

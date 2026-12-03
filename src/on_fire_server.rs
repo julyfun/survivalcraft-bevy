@@ -54,7 +54,6 @@ impl Core {
             ignition::Context {
                 terrain: &mut self.world,
                 catalog: &mut self.catalog,
-                spatial: &mut self.body_space,
                 rules,
                 frame: Frame {
                     tick: self.tick,

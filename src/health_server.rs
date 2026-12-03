@@ -85,7 +85,9 @@ impl Core {
         self.creatures
             .retain(|c| !events.remove.contains(&c.view.id));
         for id in events.remove {
-            self.body_space.remove(BodyId::Creature(id));
+            self.simulation
+                .body_space_mut()
+                .remove(BodyId::Creature(id));
         }
     }
     pub(crate) fn finish_pending_player_deaths(&mut self) {
