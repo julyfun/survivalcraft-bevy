@@ -5,6 +5,8 @@ use super::{entities::*, *};
 use crate::{crafting_table, inventory::Slot, protocol::BenchTarget};
 #[path = "inventory_drops.rs"]
 pub mod drops;
+#[path = "container_lifecycle.rs"]
+pub mod lifecycle;
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct InventoryStep;
@@ -104,6 +106,7 @@ pub struct Output {
     pub events: Events,
 }
 pub fn configure(app: &mut App) {
+    lifecycle::configure(app);
     app.init_resource::<Requests>()
         .init_resource::<Events>()
         .init_resource::<Stores>()
@@ -113,7 +116,12 @@ pub fn configure(app: &mut App) {
         .add_systems(InventoryStep, (process, drops::materialize).chain())
         .add_systems(
             AuthorityStep,
-            (items::flush_pending, process, drops::materialize)
+            (
+                items::flush_pending,
+                lifecycle::reconcile,
+                process,
+                drops::materialize,
+            )
                 .chain()
                 .in_set(Phase::Inventory),
         );

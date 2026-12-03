@@ -38,10 +38,10 @@ pub(super) struct Player<'a> {
     pub pending: bool,
 }
 pub(super) struct Emission {
-    value: u32,
-    count: u32,
-    position: [f32; 3],
-    velocity: [f32; 3],
+    pub(super) value: u32,
+    pub(super) count: u32,
+    pub(super) position: [f32; 3],
+    pub(super) velocity: [f32; 3],
 }
 #[derive(Resource, Default)]
 pub(super) struct Pending(pub Vec<Emission>);

@@ -313,210 +313,11 @@ impl State {
     pub fn update(&mut self, profiles: &Profiles, world: &mut impl World, time: f64, dt: f32) {
         let mut remove = Vec::new();
         for (index, item) in self.items.iter_mut().enumerate() {
-            if item.removed {
+            if matches!(
+                item.step(profiles, &mut self.random, world, time, dt),
+                Lifecycle::Retire
+            ) {
                 remove.push(index);
-                continue;
-            }
-            let block = profiles.get(item.value);
-            if time - item.creation_time > 40. {
-                item.removed = true;
-            }
-            if !world.ready(Vec3::from_array(item.position).floor().as_ivec3()) {
-                item.no_chunk = true;
-                if let Some(trail) = &mut item.trail {
-                    trail.stopped = true;
-                }
-                continue;
-            }
-            item.no_chunk = false;
-            let position = Vec3::from_array(item.position);
-            let mut velocity = Vec3::from_array(item.velocity);
-            let mut angular = Vec3::from_array(item.angular);
-            let mut next = position + velocity * dt;
-            let tip = normalized(velocity) * block.tip;
-            let body = world.body_ray(position + tip, next + tip);
-            let terrain = world.ray(position + tip, next + tip, true);
-            let mut disintegrates = block.disintegrates;
-            if terrain.is_some() || body.is_some() {
-                disintegrates |= world.on_hit_as(terrain.as_ref(), body.as_ref(), item);
-                item.removed |= disintegrates;
-                velocity = Vec3::from_array(item.velocity);
-                angular = Vec3::from_array(item.angular);
-            }
-            let mut stuck = None;
-            if let Some(hit) = body
-                .as_ref()
-                .filter(|b| terrain.as_ref().is_none_or(|t| b.distance < t.distance))
-            {
-                if length(velocity) > 10. {
-                    world.attack(
-                        hit.id,
-                        hit.point,
-                        normalized(velocity),
-                        block.power[((item.value >> 14) & 15) as usize],
-                        item.owner,
-                    );
-                }
-                if item.incendiary && world.can_burn_body(hit.id) {
-                    world.burn_body(hit.id, 6. + 2. * self.random.unit(), item.owner);
-                }
-                next = position;
-                velocity *= -0.05;
-                velocity += random_direction(&mut self.random) * (0.33 * length(velocity));
-                angular *= -0.05;
-            } else if let Some(hit) = &terrain {
-                let value = world.value(hit.cell);
-                let target = profiles.get(value);
-                let speed = length(velocity);
-                world.on_hit_by(hit, item);
-                velocity = Vec3::from_array(item.velocity);
-                angular = Vec3::from_array(item.angular);
-                if speed > 10. && self.random.unit() > target.resilience {
-                    world.destroy(hit.cell);
-                    world.effect(Effect::Impact { value, position });
-                }
-                if item.incendiary {
-                    world.ignite(hit.cell, 1.);
-                    let start = position - normalized(velocity) * 0.75;
-                    for i in 0..8 {
-                        let direction = if i == 0 {
-                            normalized(velocity)
-                        } else {
-                            random_direction(&mut self.random) * 1.5
-                        };
-                        if let Some(h) = world.ray(start, start + direction, false) {
-                            world.ignite(h.cell, 1.);
-                        }
-                    }
-                }
-                if speed > 5. {
-                    world.effect(Effect::Impact { value, position });
-                }
-                if block.stickable && speed > 10. && self.random.unit() < target.stick_probability {
-                    let direction = normalized(velocity);
-                    let depth = 0.1 + 0.1 * ((speed - 15.) / 20.).clamp(0., 1.);
-                    stuck = Some(position + direction * hit.distance + direction * depth);
-                } else {
-                    next = position;
-                    velocity *= match hit.face {
-                        1 | 3 => Vec3::new(-0.3, 0.3, 0.3),
-                        4 | 5 => Vec3::new(0.3, -0.3, 0.3),
-                        _ => Vec3::new(0.3, 0.3, -0.3),
-                    };
-                    let speed = length(velocity);
-                    let direction = random_direction(&mut self.random);
-                    let size = speed / 6. + (speed / 3. - speed / 6.) * self.random.unit();
-                    velocity = normalized(velocity + direction * size) * speed;
-                    angular *= -0.3;
-                }
-                noise(world, item, time);
-            }
-            if terrain.is_some() || body.is_some() {
-                if disintegrates {
-                    world.effect(Effect::Debris {
-                        value: item.value,
-                        position: Vec3::from_array(item.position),
-                    });
-                } else if !item.removed && (stuck.is_some() || length(velocity) < 1.) {
-                    match item.stop {
-                        0 => {
-                            let value = crate::item_damage::damage(item.value, 1);
-                            if value != 0 {
-                                world.pickable(
-                                    value,
-                                    if stuck.is_some() {
-                                        item.position
-                                    } else {
-                                        position.to_array()
-                                    },
-                                    stuck.map(|p| align_matrix(p, velocity)),
-                                );
-                            }
-                            item.removed = true;
-                        }
-                        1 => item.removed = true,
-                        _ => {}
-                    }
-                }
-            }
-            let damping = pow(if item.water { 0.001 } else { block.damping }, dt);
-            velocity.y += -10. * dt;
-            velocity *= damping;
-            angular *= damping;
-            item.velocity = velocity.to_array();
-            item.angular = angular.to_array();
-            item.position = next.to_array();
-            item.rotation = (Vec3::from_array(item.rotation) + angular * dt).to_array();
-            if let Some(trail) = &mut item.trail {
-                world.effect(Effect::Trail {
-                    id: item.id,
-                    stopped: false,
-                });
-                let offset = Vec3::from_array(trail.offset);
-                trail.position = (next
-                    + if offset != Vec3::ZERO {
-                        rotate_offset(offset, Vec3::from_array(item.rotation))
-                    } else {
-                        Vec3::ZERO
-                    })
-                .to_array();
-                if item.water {
-                    trail.stopped = true;
-                }
-            }
-            let mut water = is_water(world, next);
-            if item.water != water {
-                if water {
-                    // Original Vector2(single) uses X+Z in both components, including cancellation.
-                    let x = velocity.x + velocity.z;
-                    let horizontal = (x * x + x * x).sqrt();
-                    if horizontal > 6. && horizontal > 4. * velocity.y.abs() {
-                        velocity *= 0.5;
-                        velocity.y *= -1.;
-                        water = false;
-                    } else {
-                        velocity *= 0.2;
-                    }
-                    item.velocity = velocity.to_array();
-                    if let Some(surface) = world.water_surface(next.floor().as_ivec3()) {
-                        world.effect(Effect::Splash {
-                            magma: false,
-                            position: Vec3::new(next.x, surface, next.z),
-                        });
-                        world.effect(Effect::Sound {
-                            kind: "splash",
-                            pitch: -0.2 + 0.4 * self.random.unit(),
-                            position: next,
-                        });
-                        noise(world, item, time);
-                    }
-                }
-                item.water = water;
-            }
-            if is_magma(world, next) {
-                world.effect(Effect::Splash {
-                    magma: true,
-                    position: next,
-                });
-                world.effect(Effect::Sound {
-                    kind: "sizzle",
-                    pitch: -0.2 + 0.4 * self.random.unit(),
-                    position: next,
-                });
-                item.removed = true;
-                try_explode(world, item);
-            }
-            let sample = Vec3::new(next.x, next.y + 0.1, next.z).floor().as_ivec3();
-            if periodic(time, dt, (item.id % 100) as f64 / 100.)
-                && (world.on_fire(sample) || world.on_fire(sample - IVec3::Y))
-            {
-                world.effect(Effect::Sound {
-                    kind: "sizzle",
-                    pitch: -0.2 + 0.4 * self.random.unit(),
-                    position: next,
-                });
-                item.removed = true;
-                try_explode(world, item);
             }
         }
         for &index in &remove {
@@ -539,5 +340,230 @@ impl State {
             index += 1;
             keep
         });
+    }
+}
+
+/// Removal remains deferred: newly removed objects retain their final frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lifecycle {
+    Keep,
+    Retire,
+}
+impl Projectile {
+    /// Updates one authoritative body without owning its collection or identity.
+    /// Callbacks remain synchronous and consume the shared random stream in source order.
+    pub fn step(
+        &mut self,
+        profiles: &Profiles,
+        random: &mut Random,
+        world: &mut impl World,
+        time: f64,
+        dt: f32,
+    ) -> Lifecycle {
+        if self.removed {
+            return Lifecycle::Retire;
+        }
+        let block = profiles.get(self.value);
+        if time - self.creation_time > 40. {
+            self.removed = true;
+        }
+        if !world.ready(Vec3::from_array(self.position).floor().as_ivec3()) {
+            self.no_chunk = true;
+            if let Some(trail) = &mut self.trail {
+                trail.stopped = true;
+            }
+            return Lifecycle::Keep;
+        }
+        self.no_chunk = false;
+        let position = Vec3::from_array(self.position);
+        let mut velocity = Vec3::from_array(self.velocity);
+        let mut angular = Vec3::from_array(self.angular);
+        let mut next = position + velocity * dt;
+        let tip = normalized(velocity) * block.tip;
+        let body = world.body_ray(position + tip, next + tip);
+        let terrain = world.ray(position + tip, next + tip, true);
+        let mut disintegrates = block.disintegrates;
+        if terrain.is_some() || body.is_some() {
+            disintegrates |= world.on_hit_as(terrain.as_ref(), body.as_ref(), self);
+            self.removed |= disintegrates;
+            velocity = Vec3::from_array(self.velocity);
+            angular = Vec3::from_array(self.angular);
+        }
+        let mut stuck = None;
+        if let Some(hit) = body
+            .as_ref()
+            .filter(|b| terrain.as_ref().is_none_or(|t| b.distance < t.distance))
+        {
+            if length(velocity) > 10. {
+                world.attack(
+                    hit.id,
+                    hit.point,
+                    normalized(velocity),
+                    block.power[((self.value >> 14) & 15) as usize],
+                    self.owner,
+                );
+            }
+            if self.incendiary && world.can_burn_body(hit.id) {
+                world.burn_body(hit.id, 6. + 2. * random.unit(), self.owner);
+            }
+            next = position;
+            velocity *= -0.05;
+            velocity += random_direction(random) * (0.33 * length(velocity));
+            angular *= -0.05;
+        } else if let Some(hit) = &terrain {
+            let value = world.value(hit.cell);
+            let target = profiles.get(value);
+            let speed = length(velocity);
+            world.on_hit_by(hit, self);
+            velocity = Vec3::from_array(self.velocity);
+            angular = Vec3::from_array(self.angular);
+            if speed > 10. && random.unit() > target.resilience {
+                world.destroy(hit.cell);
+                world.effect(Effect::Impact { value, position });
+            }
+            if self.incendiary {
+                world.ignite(hit.cell, 1.);
+                let start = position - normalized(velocity) * 0.75;
+                for i in 0..8 {
+                    let direction = if i == 0 {
+                        normalized(velocity)
+                    } else {
+                        random_direction(random) * 1.5
+                    };
+                    if let Some(h) = world.ray(start, start + direction, false) {
+                        world.ignite(h.cell, 1.);
+                    }
+                }
+            }
+            if speed > 5. {
+                world.effect(Effect::Impact { value, position });
+            }
+            if block.stickable && speed > 10. && random.unit() < target.stick_probability {
+                let direction = normalized(velocity);
+                let depth = 0.1 + 0.1 * ((speed - 15.) / 20.).clamp(0., 1.);
+                stuck = Some(position + direction * hit.distance + direction * depth);
+            } else {
+                next = position;
+                velocity *= match hit.face {
+                    1 | 3 => Vec3::new(-0.3, 0.3, 0.3),
+                    4 | 5 => Vec3::new(0.3, -0.3, 0.3),
+                    _ => Vec3::new(0.3, 0.3, -0.3),
+                };
+                let speed = length(velocity);
+                let direction = random_direction(random);
+                let size = speed / 6. + (speed / 3. - speed / 6.) * random.unit();
+                velocity = normalized(velocity + direction * size) * speed;
+                angular *= -0.3;
+            }
+            noise(world, self, time);
+        }
+        if terrain.is_some() || body.is_some() {
+            if disintegrates {
+                world.effect(Effect::Debris {
+                    value: self.value,
+                    position: Vec3::from_array(self.position),
+                });
+            } else if !self.removed && (stuck.is_some() || length(velocity) < 1.) {
+                match self.stop {
+                    0 => {
+                        let value = crate::item_damage::damage(self.value, 1);
+                        if value != 0 {
+                            world.pickable(
+                                value,
+                                if stuck.is_some() {
+                                    self.position
+                                } else {
+                                    position.to_array()
+                                },
+                                stuck.map(|p| align_matrix(p, velocity)),
+                            );
+                        }
+                        self.removed = true;
+                    }
+                    1 => self.removed = true,
+                    _ => {}
+                }
+            }
+        }
+        let damping = pow(if self.water { 0.001 } else { block.damping }, dt);
+        velocity.y += -10. * dt;
+        velocity *= damping;
+        angular *= damping;
+        self.velocity = velocity.to_array();
+        self.angular = angular.to_array();
+        self.position = next.to_array();
+        self.rotation = (Vec3::from_array(self.rotation) + angular * dt).to_array();
+        if let Some(trail) = &mut self.trail {
+            world.effect(Effect::Trail {
+                id: self.id,
+                stopped: false,
+            });
+            let offset = Vec3::from_array(trail.offset);
+            trail.position = (next
+                + if offset != Vec3::ZERO {
+                    rotate_offset(offset, Vec3::from_array(self.rotation))
+                } else {
+                    Vec3::ZERO
+                })
+            .to_array();
+            if self.water {
+                trail.stopped = true;
+            }
+        }
+        let mut water = is_water(world, next);
+        if self.water != water {
+            if water {
+                // Original Vector2(single) uses X+Z in both components, including cancellation.
+                let x = velocity.x + velocity.z;
+                let horizontal = (x * x + x * x).sqrt();
+                if horizontal > 6. && horizontal > 4. * velocity.y.abs() {
+                    velocity *= 0.5;
+                    velocity.y *= -1.;
+                    water = false;
+                } else {
+                    velocity *= 0.2;
+                }
+                self.velocity = velocity.to_array();
+                if let Some(surface) = world.water_surface(next.floor().as_ivec3()) {
+                    world.effect(Effect::Splash {
+                        magma: false,
+                        position: Vec3::new(next.x, surface, next.z),
+                    });
+                    world.effect(Effect::Sound {
+                        kind: "splash",
+                        pitch: -0.2 + 0.4 * random.unit(),
+                        position: next,
+                    });
+                    noise(world, self, time);
+                }
+            }
+            self.water = water;
+        }
+        if is_magma(world, next) {
+            world.effect(Effect::Splash {
+                magma: true,
+                position: next,
+            });
+            world.effect(Effect::Sound {
+                kind: "sizzle",
+                pitch: -0.2 + 0.4 * random.unit(),
+                position: next,
+            });
+            self.removed = true;
+            try_explode(world, self);
+        }
+        let sample = Vec3::new(next.x, next.y + 0.1, next.z).floor().as_ivec3();
+        if periodic(time, dt, (self.id % 100) as f64 / 100.)
+            && (world.on_fire(sample) || world.on_fire(sample - IVec3::Y))
+        {
+            world.effect(Effect::Sound {
+                kind: "sizzle",
+                pitch: -0.2 + 0.4 * random.unit(),
+                position: next,
+            });
+            self.removed = true;
+            try_explode(world, self);
+        }
+        Lifecycle::Keep
     }
 }

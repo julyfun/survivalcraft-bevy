@@ -2257,77 +2257,12 @@ impl Core {
             if self.world.get(p) != 104 {
                 self.blast.fires.retain(|(q, _)| *q != p.to_array());
             }
-            if self.world.get(p) != 45
-                && let Some(mut chest) = self.chests.remove(&p.to_array())
-            {
-                for (s, v) in chest.drop_all() {
-                    self.pickables.add(
-                        s.value,
-                        s.count,
-                        (p.as_vec3() + Vec3::splat(0.5)).to_array(),
-                        Some(v),
-                        None,
-                        self.elapsed,
-                    );
-                }
-                for actor in self.players.values_mut() {
-                    if actor.open_bench == Some(p.to_array()) {
-                        actor.open_bench = None;
-                        actor.crossbow_drag = None;
-                    }
-                }
-                self.save_requested = true;
-            }
-            if self.world.get(p) != 27
-                && let Some(mut table) = self.tables.remove(&p.to_array())
-            {
-                for (s, v) in table.drop_all(&self.catalog) {
-                    self.pickables.add(
-                        s.value,
-                        s.count,
-                        (p.as_vec3() + Vec3::splat(0.5)).to_array(),
-                        Some(v),
-                        None,
-                        self.elapsed,
-                    );
-                }
-                for actor in self.players.values_mut() {
-                    if actor.open_bench == Some(p.to_array()) {
-                        actor.open_bench = None;
-                        actor.crossbow_drag = None;
-                    }
-                }
-                self.save_requested = true;
-            }
-            if !matches!(self.world.get(p), 64 | 65)
-                && let Some(mut furnace) = self.furnaces.remove(&p.to_array())
-            {
-                for (s, v) in furnace.drop_all() {
-                    self.pickables.add(
-                        s.value,
-                        s.count,
-                        (p.as_vec3() + Vec3::splat(0.5)).to_array(),
-                        Some(v),
-                        None,
-                        self.elapsed,
-                    );
-                }
-                for actor in self.players.values_mut() {
-                    if actor.open_bench == Some(p.to_array()) {
-                        actor.open_bench = None;
-                        actor.crossbow_drag = None;
-                    }
-                }
-                self.save_requested = true;
+            if let Err(error) = self.reconcile_world_container(p) {
+                self.simulation_error = Some(error);
+                return cells;
             }
             self.revision += 1;
             self.chunk_revisions.insert(key(p), self.revision);
-            if self.world.get(p) == 45 {
-                self.add_chest(p);
-            }
-            if matches!(self.world.get(p), 64 | 65) {
-                self.add_furnace(p);
-            }
             cells.push(p);
         }
         cells

@@ -61,6 +61,7 @@ mod combat;
 mod combat_parity;
 mod combat_server;
 mod combat_ui;
+mod container_server;
 mod control_server;
 mod converter_capture;
 mod converter_shapes;
