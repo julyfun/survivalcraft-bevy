@@ -14,7 +14,6 @@ struct Fuses {
 }
 #[derive(Resource, Default)]
 struct Bombs {
-    registered: BTreeSet<u64>,
     order: Vec<Entity>,
 }
 #[derive(Resource)]
@@ -65,7 +64,8 @@ struct Events {
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MunitionStep;
 pub fn configure(app: &mut App) {
-    app.init_resource::<Fuses>()
+    app.init_resource::<super::weapons::Launcher>()
+        .init_resource::<Fuses>()
         .init_resource::<Bombs>()
         .init_resource::<FuseRandom>()
         .init_resource::<Request>()
@@ -131,7 +131,10 @@ fn execute(world: &mut World, operation: Operation) -> Result<Events, String> {
                     .ok_or("Bomb projectile component is missing")?;
                 let (id, value) = (projectile.state.id, projectile.state.value);
                 if crate::bomb::supported(value)
-                    && world.resource_mut::<Bombs>().registered.insert(id)
+                    && world
+                        .resource_mut::<super::weapons::Launcher>()
+                        .bombs
+                        .insert(id)
                 {
                     let mut projectile = world
                         .get_mut::<ProjectileBody>(entity)
@@ -229,6 +232,23 @@ impl AuthorityWorld {
     pub fn tick_fuses(&mut self, dt: f32) -> Result<Vec<[i32; 3]>, String> {
         self.munition_step(Operation::Tick(dt)).map(|e| e.fuses)
     }
+    pub fn poll_projectile_bombs(
+        &mut self,
+        clock: Option<Clock>,
+    ) -> Result<Vec<BombExpiry>, String> {
+        if let Some(clock) = clock {
+            clock.validate()?;
+        }
+        self.world.resource_mut::<Bombs>().order = self
+            .world
+            .resource::<super::flight::Registry>()
+            .order
+            .clone();
+        let result = self.munition_step(Operation::Bombs(clock));
+        self.world.resource_mut::<Bombs>().order.clear();
+        result.map(|events| events.bombs)
+    }
+    /// Save import/source-oracle adapter. Live simulation uses resident entities.
     /// Uses the same ProjectileBody component as weapons; the adapter moves bodies
     /// while the remaining legacy explosion/collision phases are being migrated.
     pub fn munition_bombs(
@@ -257,12 +277,12 @@ impl AuthorityWorld {
         self.world.resource_mut::<Bombs>().order = order.clone();
         std::mem::swap(
             registered,
-            &mut self.world.resource_mut::<Bombs>().registered,
+            &mut self.world.resource_mut::<super::weapons::Launcher>().bombs,
         );
         let result = self.munition_step(Operation::Bombs(clock));
         std::mem::swap(
             registered,
-            &mut self.world.resource_mut::<Bombs>().registered,
+            &mut self.world.resource_mut::<super::weapons::Launcher>().bombs,
         );
         self.world.resource_mut::<Bombs>().order.clear();
         for entity in order {

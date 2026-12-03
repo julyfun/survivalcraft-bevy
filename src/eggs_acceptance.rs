@@ -60,7 +60,7 @@ fn drive(
     for i in 0..1600 {
         inventory_command(h, who, Intent::Input(request.clone()), true).unwrap();
         if i < 12 || i % 50 == 0 {
-            trace.push(json!({"tick":h.runtime.core.tick,"dt":h.runtime.core.sim_dt,"elapsed":h.runtime.core.elapsed,"creatures":h.runtime.core.creatures,"inventory":h.peers[who].you.as_ref().map(|p|&p.inventory),"projectiles":h.runtime.core.blast.projectiles.items,"transient":h.runtime.core.creatures.iter().map(|c|c.navigation.as_ref().map(|n|format!("lay={:?} behavior={:?} random_feed={:?}",n.laying,n.behavior,n.random_feed))).collect::<Vec<_>>()}));
+            trace.push(json!({"tick":h.runtime.core.tick,"dt":h.runtime.core.sim_dt,"elapsed":h.runtime.core.elapsed,"creatures":h.runtime.core.creatures,"inventory":h.peers[who].you.as_ref().map(|p|&p.inventory),"projectiles":h.runtime.core.simulation.projectiles().collect::<Vec<_>>(),"transient":h.runtime.core.creatures.iter().map(|c|c.navigation.as_ref().map(|n|format!("lay={:?} behavior={:?} random_feed={:?}",n.laying,n.behavior,n.random_feed))).collect::<Vec<_>>()}));
         }
         if done(h) {
             return;
@@ -161,7 +161,7 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
             throw(&mut h, who, 0);
             drive(&mut h, who, input(0, false), "raw collision hatch", |h| {
                 h.peers.iter().all(|p| p.creatures.len() == 1)
-                    && h.runtime.core.blast.projectiles.items.is_empty()
+                    && h.runtime.core.simulation.projectiles().next().is_none()
             });
             let first = h.peers[who].creatures[0].id;
             assert_eq!(h.peers[who].creatures[0].model, "Ostrich");
@@ -200,7 +200,7 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
             );
             throw(&mut h, who, 1);
             drive(&mut h, who, input(1, false), "cooked disintegration", |h| {
-                h.runtime.core.blast.projectiles.items.is_empty()
+                h.runtime.core.simulation.projectiles().next().is_none()
             });
             assert_eq!(h.runtime.core.creatures.len(), 1);
             assert_eq!(
@@ -474,10 +474,8 @@ fn eggs_runtime_bomb_throw_registration_original_creation_time_reload_and_real_e
             let p = h
                 .runtime
                 .core
-                .blast
-                .projectiles
-                .items
-                .iter()
+                .simulation
+                .projectiles()
                 .find(|p| p.value & 1023 == id)
                 .unwrap()
                 .clone();
@@ -493,10 +491,8 @@ fn eggs_runtime_bomb_throw_registration_original_creation_time_reload_and_real_e
             assert!(
                 h.runtime
                     .core
-                    .blast
-                    .projectiles
-                    .items
-                    .iter()
+                    .simulation
+                    .projectiles()
                     .any(|q| q.id == p.id)
             );
             save(&mut h);
@@ -504,10 +500,8 @@ fn eggs_runtime_bomb_throw_registration_original_creation_time_reload_and_real_e
             let loaded = h
                 .runtime
                 .core
-                .blast
-                .projectiles
-                .items
-                .iter()
+                .simulation
+                .projectiles()
                 .find(|q| q.id == p.id)
                 .unwrap();
             assert_eq!(loaded.creation_time, p.creation_time);
@@ -525,10 +519,8 @@ fn eggs_runtime_bomb_throw_registration_original_creation_time_reload_and_real_e
             assert!(
                 h.runtime
                     .core
-                    .blast
-                    .projectiles
-                    .items
-                    .iter()
+                    .simulation
+                    .projectiles()
                     .any(|q| q.id == p.id && !q.removed)
             );
             assert!(
@@ -549,10 +541,8 @@ fn eggs_runtime_bomb_throw_registration_original_creation_time_reload_and_real_e
             assert!(
                 h.runtime
                     .core
-                    .blast
-                    .projectiles
-                    .items
-                    .iter()
+                    .simulation
+                    .projectiles()
                     .all(|q| q.id != p.id)
             );
             reports.push(json!({"survival":survival,"tcp_owner":true,"block":id,"actual_runtime_restart":true,"registration_stop_do_nothing":true,"loaded_trail_registered":true,"original_creation_time_preserved":true,"strict_five_second_fuse":true,"both_peers_receive_real_explosion":true,"post_runtime_state_injection":false}));
@@ -575,10 +565,8 @@ fn eggs_runtime_collision_frame_atomic_save_retires_projectile_without_replaying
         let removed: Vec<_> = h
             .runtime
             .core
-            .blast
-            .projectiles
-            .items
-            .iter()
+            .simulation
+            .projectiles()
             .filter(|p| p.removed)
             .map(|p| p.id)
             .collect();
@@ -589,7 +577,7 @@ fn eggs_runtime_collision_frame_atomic_save_retires_projectile_without_replaying
         assert_eq!(saved["blast"]["retired"], json!(removed));
         assert_eq!(saved["blast"]["entities"].as_array().unwrap().len(), 1);
         h = restart(h, tcp);
-        assert!(h.runtime.core.blast.projectiles.items.is_empty());
+        assert!(h.runtime.core.simulation.projectiles().next().is_none());
         let until = h.runtime.core.tick + 90;
         drive(
             &mut h,
@@ -648,7 +636,7 @@ fn eggs_runtime_normal_right_button_interacts_with_furnace_before_aim_for_all_he
                     "held mouse after interact",
                     |h| h.runtime.core.tick >= until,
                 );
-                assert!(h.runtime.core.blast.projectiles.items.is_empty());
+                assert!(h.runtime.core.simulation.projectiles().next().is_none());
                 assert!(h.peers[who].you.as_ref().unwrap().aim.is_none());
                 assert_eq!(h.peers[who].you.as_ref().unwrap().inventory, inventory);
                 inventory_command(&mut h, who, Intent::CloseCrafting, true).unwrap();

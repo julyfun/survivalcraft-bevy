@@ -162,7 +162,7 @@ fn ranged_authority_wall_water_blind_level_chest_lease_disconnect() {
                     _ => 24,
                 }
             );
-            assert!(h.runtime.core.blast.projectiles.items.is_empty());
+            assert!(h.runtime.core.simulation.projectiles().next().is_none());
             reports.push(serde_json::json!({"tcp_owner":tcp,"case":"muzzle_wall","slot":slot,"ammo_wear_and_no_projectile":true}));
         }
         for wet in [false, true] {
@@ -211,7 +211,7 @@ fn ranged_authority_wall_water_blind_level_chest_lease_disconnect() {
                 .value;
             assert_eq!(value >> 14 & 7, 0);
             assert_eq!(crate::item_damage::get(value), if wet { 24 } else { 1 });
-            assert!(h.runtime.core.blast.projectiles.items.is_empty());
+            assert!(h.runtime.core.simulation.projectiles().next().is_none());
             assert_eq!(
                 h.peers[who]
                     .blasts
@@ -450,14 +450,7 @@ fn ranged_authority_bow_crossbow_musket_shotgun_cancel_timeout_save_local_tcp() 
             assert_eq!(actor.view.inventory, inv);
             assert_eq!(actor.ranged, final_stats);
             assert!(actor.weapon.binding.is_none() && actor.weapon.view.is_none());
-            assert!(
-                reloaded
-                    .blast
-                    .projectiles
-                    .items
-                    .iter()
-                    .all(|p| p.owner.is_none())
-            );
+            assert!(reloaded.simulation.projectiles().all(|p| p.owner.is_none()));
             reports.push(serde_json::json!({"survival":survival,"tcp_owner":tcp,"attacks":11,"actual_reload":true,"normal_creative_wear":true,"observer_unchanged":true,"partial_cancel_retains_arrow":true,"timeout_blocks_until_release":true,"short_press_processed":true,"saved_inventory_stats":true,"saved_gesture_absent":true,"projectile_load_clears_owner":true,"post_runtime_core_writes":false}));
         }
     }

@@ -430,7 +430,6 @@ fn ecs_weapon_adapter_moves_inventory_and_terrain_and_releases_temporary_entitie
                     player: 1,
                     operation: Operation::Update,
                 }],
-                launcher: Launcher::default(),
                 randoms: Randoms::default(),
             },
             &mut terrain,
@@ -441,11 +440,11 @@ fn ecs_weapon_adapter_moves_inventory_and_terrain_and_releases_temporary_entitie
         std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
         terrain_address
     );
-    assert_eq!(out.launcher.pending.len(), 1);
+    assert_eq!(authority.projectile_count(), 1);
     assert_eq!(out.players[&1].ranged.as_ref().unwrap().attacks, 1);
     assert!(authority.world.resource::<Identities>().players.is_empty());
     let mut query = authority.world.query::<&ProjectileBody>();
-    assert_eq!(query.iter(&authority.world).count(), 0);
+    assert_eq!(query.iter(&authority.world).count(), 1);
 }
 
 #[test]
@@ -500,7 +499,6 @@ fn ecs_pending_body_does_not_launch_damage_or_advance_rng_during_release() {
                     player: 1,
                     operation: Operation::Update,
                 }],
-                launcher: Launcher::default(),
                 randoms: Randoms {
                     weapons: [Random::new(11), Random::new(12), Random::new(13)],
                     throwing: None,
@@ -511,8 +509,8 @@ fn ecs_pending_body_does_not_launch_damage_or_advance_rng_during_release() {
         .unwrap();
     assert!(out.players[&1].body.is_none());
     assert_eq!(out.players[&1].view.inventory.slot(0).value, BOW);
-    assert!(out.launcher.pending.is_empty());
-    assert_eq!(out.launcher.next, 1);
+    assert!(!authority.has_projectiles());
+    assert_eq!(authority.projectile_next(), 1);
     assert_eq!(out.randoms.weapons[0].state(), Random::new(11).state());
     assert!(out.players[&1].weapon.binding.is_none());
 }

@@ -4354,7 +4354,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             silent: true,
         });
         h.runtime.core.save()?;
-        let saved_entities = h.runtime.core.blast.projectiles.save_entities();
+        let saved_entities = h.runtime.core.simulation.saved_projectiles();
         let mut a = Core::open(
             h.runtime.core.config.clone(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
@@ -4364,8 +4364,8 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            a.blast.projectiles.save_entities() == saved_entities
-                && a.blast.projectiles.items.iter().all(|p| {
+            a.simulation.saved_projectiles() == saved_entities
+                && a.simulation.projectiles().all(|p| {
                     p.angular == [0.; 3]
                         && p.rotation == [0.; 3]
                         && p.trail.is_none()
@@ -4395,10 +4395,8 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             require(
                 serde_json::to_value(a.snapshot(id)).unwrap()
                     == serde_json::to_value(b.snapshot(id)).unwrap()
-                    && serde_json::to_value(a.blast.save().with_fuses(a.simulation.fuses()))
-                        .unwrap()
-                        == serde_json::to_value(b.blast.save().with_fuses(b.simulation.fuses()))
-                            .unwrap(),
+                    && serde_json::to_value(a.saved_blast()).unwrap()
+                        == serde_json::to_value(b.saved_blast()).unwrap(),
                 "Two restored authoritative blast worlds diverged",
             )?;
         }
@@ -4595,7 +4593,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
             restored.world.value(p) >> 14 == 10,
             "Campfire changed when loading saved chunks",
         )?;
-        h.runtime.core.blast.projectiles = crate::projectiles::State::load_entities(
+        let projectiles = crate::projectiles::State::load_entities(
             42,
             vec![crate::projectiles::SavedProjectile {
                 id: 1,
@@ -4605,13 +4603,16 @@ pub fn campfires() -> Result<serde_json::Value, String> {
                 creation_time: h.runtime.core.elapsed,
             }],
         );
-        h.runtime.core.blast.next_projectile = 2;
+        h.runtime
+            .core
+            .simulation
+            .restore_projectiles(projectiles, 2, Default::default())?;
         h.wait(|h| h.runtime.core.world.value(p) >> 14 == 9)
             .map_err(|e| {
                 format!(
                     "{e}: ice projectile fuel {}, items {:?}",
                     h.runtime.core.world.value(p) >> 14,
-                    h.runtime.core.blast.projectiles.items
+                    h.runtime.core.simulation.projectiles().collect::<Vec<_>>()
                 )
             })?;
 
@@ -8358,27 +8359,33 @@ mod tests {
         c.edit(cell, 45);
         c.pickables
             .add(9, 3, [0.5, 65.6, -1.5], Some([0., 0., -5.]), None, 0.);
-        c.blast
-            .projectiles
-            .items
-            .push(crate::projectiles::Projectile {
-                id: 1,
-                value: 21,
-                position: [0.8, 65.6, -1.5],
-                velocity: [0., 0., -5.],
-                rotation: [0.; 3],
-                angular: [0.; 3],
-                water: false,
-                last_noise: 0.,
-                creation_time: 0.,
-                removed: false,
-                no_chunk: false,
-                incendiary: false,
-                stop: 0,
-                trail: None,
-                owner: None,
-            });
-        c.blast.next_projectile = 2;
+        let projectile = crate::projectiles::Projectile {
+            id: 1,
+            value: 21,
+            position: [0.8, 65.6, -1.5],
+            velocity: [0., 0., -5.],
+            rotation: [0.; 3],
+            angular: [0.; 3],
+            water: false,
+            last_noise: 0.,
+            creation_time: 0.,
+            removed: false,
+            no_chunk: false,
+            incendiary: false,
+            stop: 0,
+            trail: None,
+            owner: None,
+        };
+        c.simulation
+            .restore_projectiles(
+                crate::projectiles::State {
+                    random: crate::noise::Random::new(42 ^ 0x50524a),
+                    items: vec![projectile],
+                },
+                2,
+                Default::default(),
+            )
+            .unwrap();
         let runtime = Runtime::new(
             c,
             Some("127.0.0.1:0".parse().unwrap()),
@@ -8409,7 +8416,7 @@ mod tests {
                 == 4
         })
         .unwrap();
-        h.wait(|h|h.peers[owner].blasts.iter().filter(|e|matches!(e,crate::blast::Effect::Sound{directory,..} if directory=="Audio/PickableCollected")).count()==2 && h.runtime.core.blast.projectiles.items.is_empty() && h.runtime.core.pickables.items.iter().all(|s|s.value!=9 && s.value!=21)).unwrap();
+        h.wait(|h|h.peers[owner].blasts.iter().filter(|e|matches!(e,crate::blast::Effect::Sound{directory,..} if directory=="Audio/PickableCollected")).count()==2 && h.runtime.core.simulation.projectiles().next().is_none() && h.runtime.core.pickables.items.iter().all(|s|s.value!=9 && s.value!=21)).unwrap();
         let c = &h.runtime.core;
         let chest = &c.chests[&cell.to_array()];
         assert!(chest.slots.iter().any(|s| s.value == 9 && s.count == 3));
@@ -8420,7 +8427,7 @@ mod tests {
                 .iter()
                 .all(|s| s.value != 9 && s.value != 21)
         );
-        assert!(c.blast.projectiles.items.is_empty());
+        assert!(c.simulation.projectiles().next().is_none());
         assert!(!c.blast.unsupported.contains("ChestBlockBehavior"));
         let sounds=h.peers[owner].blasts.iter().filter(|e|matches!(e,crate::blast::Effect::Sound{directory,..} if directory=="Audio/PickableCollected")).count();
         assert_eq!(sounds, 2);

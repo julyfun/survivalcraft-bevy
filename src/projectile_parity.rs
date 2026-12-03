@@ -357,6 +357,16 @@ pub fn verify() -> Result<Report, String> {
                 return Err(format!("{}: AddProjectile differs", case.name));
             }
         }
+        let next = state
+            .items
+            .iter()
+            .map(|p| p.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or("Reference projectile ids exhausted")?;
+        simulation.restore_projectiles(state, next, BTreeSet::new())?;
+        let mut state = simulation.projectile_snapshot();
         for (i, expected) in case.frames.into_iter().enumerate() {
             report.frames += 1;
             if let Some(reload) = &expected.reload {
@@ -376,13 +386,17 @@ pub fn verify() -> Result<Report, String> {
                     ));
                 }
             }
+            if expected.reload.is_some() {
+                simulation.restore_projectiles(state, next, BTreeSet::new())?;
+            }
             space.time = expected.time;
-            simulation.flight_begin(&mut state, expected.time, data.dt)?;
+            simulation.flight_begin(expected.time, data.dt)?;
             let mut resume = None;
             while let Some(call) = simulation.flight_step(&mut space.world, resume.take())? {
                 resume = Some(crate::simulation::flight::dispatch(call, &mut space)?);
             }
-            simulation.flight_finish(&mut state)?;
+            simulation.flight_finish()?;
+            state = simulation.projectile_snapshot();
             let mut differences = Vec::new();
             if state.items != expected.items {
                 differences.push(format!(
@@ -509,17 +523,23 @@ mod ecs_differential {
             actual.items = case.initial.clone();
             let mut expected = projectiles::State::new(42);
             expected.items = case.initial.clone();
+            let next = actual.items.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+            simulation
+                .restore_projectiles(actual, next, BTreeSet::new())
+                .unwrap();
+            let mut actual = simulation.projectile_snapshot();
             for (index, frame) in case.frames.iter().enumerate() {
                 if frame.reload.is_some() {
                     actual = projectiles::State::load_entities(42, actual.save_entities());
                     expected = projectiles::State::load_entities(42, expected.save_entities());
+                    simulation
+                        .restore_projectiles(actual, next, BTreeSet::new())
+                        .unwrap();
                 }
                 actual_space.time = frame.time;
                 expected_space.time = frame.time;
                 expected.update(&profiles, &mut expected_space, frame.time, data.dt);
-                simulation
-                    .flight_begin(&mut actual, frame.time, data.dt)
-                    .unwrap();
+                simulation.flight_begin(frame.time, data.dt).unwrap();
                 let mut resume = None;
                 while let Some(call) = simulation
                     .flight_step(&mut actual_space.world, resume.take())
@@ -528,7 +548,8 @@ mod ecs_differential {
                     resume =
                         Some(crate::simulation::flight::dispatch(call, &mut actual_space).unwrap())
                 }
-                simulation.flight_finish(&mut actual).unwrap();
+                simulation.flight_finish().unwrap();
+                actual = simulation.projectile_snapshot();
                 assert_eq!(
                     serde_json::to_vec(&actual.items).unwrap(),
                     serde_json::to_vec(&expected.items).unwrap(),

@@ -120,10 +120,10 @@ fn eggs_authoritative_retired_projectile_receipts_reject_missing_and_duplicate_i
         assert!(crate::blast::State::load(serde_json::from_value(bad).unwrap()).is_err());
     }
     let live = crate::blast::State::load(serde_json::from_value(value.clone()).unwrap()).unwrap();
-    assert_eq!(live.projectiles.items.len(), 1);
+    assert_eq!(live.imported_projectiles.items.len(), 1);
     value["retired"] = json!([1]);
     let retired = crate::blast::State::load(serde_json::from_value(value).unwrap()).unwrap();
-    assert!(retired.projectiles.items.is_empty());
+    assert!(retired.imported_projectiles.items.is_empty());
 }
 
 #[test]

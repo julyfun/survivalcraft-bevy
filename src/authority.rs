@@ -378,6 +378,7 @@ impl Core {
             meter_chunks: BTreeSet::new(),
             naked_spawn: false,
         };
+        core.import_blast_projectiles()?;
         if let Some(rows) = core
             .world
             .source
@@ -535,6 +536,7 @@ impl Core {
             core.spread = saved.spread;
             if let Some(blast) = saved.blast {
                 core.blast = crate::blast::State::load(blast)?;
+                core.import_blast_projectiles()?;
                 core.simulation
                     .restore_fuses(std::mem::take(&mut core.blast.imported_fuses))?;
             }
@@ -822,6 +824,7 @@ impl Core {
                 || !core.pickables.items.is_empty()
                 || core.blast.has_work()
                 || core.simulation.has_fuses()
+                || core.simulation.has_projectiles()
                 || core
                     .meters
                     .as_ref()
@@ -2327,10 +2330,8 @@ impl Core {
                 .cloned()
                 .collect(),
             projectiles: self
-                .blast
-                .projectiles
-                .items
-                .iter()
+                .simulation
+                .projectiles()
                 .filter(|p| center.distance_squared(Vec3::from_array(p.position)) <= 128f32.powi(2))
                 .cloned()
                 .collect(),
@@ -2471,7 +2472,7 @@ impl Core {
             fluids: self.fluids.clone(),
             spread: self.spread.clone(),
             pickables: Some(self.pickables.clone()),
-            blast: Some(self.blast.save().with_fuses(self.simulation.fuses())),
+            blast: Some(self.saved_blast()),
             meters: self.meters.clone(),
             chests: self.chests.iter().map(|(&p, c)| (p, c.saved())).collect(),
             tables: self.tables.iter().map(|(&p, t)| (p, t.clone())).collect(),

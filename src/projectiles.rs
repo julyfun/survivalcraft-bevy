@@ -196,6 +196,17 @@ pub struct SavedProjectile {
     pub velocity: [f32; 3],
     pub creation_time: f64,
 }
+impl From<&Projectile> for SavedProjectile {
+    fn from(p: &Projectile) -> Self {
+        Self {
+            id: p.id,
+            value: p.value,
+            position: p.position,
+            velocity: p.velocity,
+            creation_time: p.creation_time,
+        }
+    }
+}
 fn is_water(world: &impl World, p: Vec3) -> bool {
     crate::fluids::is_water((world.value(p.floor().as_ivec3()) & 1023) as u16)
 }
@@ -271,16 +282,7 @@ impl State {
         }
     }
     pub fn save_entities(&self) -> Vec<SavedProjectile> {
-        self.items
-            .iter()
-            .map(|p| SavedProjectile {
-                id: p.id,
-                value: p.value,
-                position: p.position,
-                velocity: p.velocity,
-                creation_time: p.creation_time,
-            })
-            .collect()
+        self.items.iter().map(SavedProjectile::from).collect()
     }
     /// Original Load creates new Projectile objects, rather than calling AddProjectile.
     pub fn load_entities(seed: u32, saved: Vec<SavedProjectile>) -> Self {

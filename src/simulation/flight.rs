@@ -669,6 +669,18 @@ impl Flight {
         }
     }
 }
+/// Canonical insertion order. Physics, weapons and bomb timers share these entities.
+#[derive(Resource, Default)]
+pub(crate) struct Registry {
+    pub(crate) order: Vec<Entity>,
+    pub(crate) next_order: usize,
+}
+impl Registry {
+    pub(crate) fn insert(&mut self, entity: Entity, order: usize) {
+        self.order.push(entity);
+        self.next_order = self.next_order.max(order + 1);
+    }
+}
 #[derive(Resource)]
 struct RandomStream(Random);
 impl Default for RandomStream {
@@ -705,7 +717,9 @@ struct Reply(Option<Result<Signal, String>>);
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProjectileStep;
 pub fn configure(app: &mut App) {
-    app.init_resource::<RandomStream>()
+    app.init_resource::<Registry>()
+        .init_resource::<super::weapons::Launcher>()
+        .init_resource::<RandomStream>()
         .init_resource::<Runtime>()
         .init_resource::<Request>()
         .init_resource::<Reply>()
@@ -813,6 +827,10 @@ fn advance_inner(
                     .ok_or("Retired projectile body is missing")?
                     .state
                     .id;
+                world
+                    .resource_mut::<super::weapons::Launcher>()
+                    .bombs
+                    .remove(&id);
                 runtime.retire_index += 1;
                 runtime.pass = Pass::RetireTrail;
                 Action::Effect(Effect::Removed { id })
@@ -864,28 +882,19 @@ fn advance(world: &mut World) {
     world.resource_mut::<Reply>().0 = Some(result);
 }
 impl AuthorityWorld {
-    pub fn flight_begin(
-        &mut self,
-        state: &mut kernel::State,
-        time: f64,
-        dt: f32,
-    ) -> Result<(), String> {
+    pub fn flight_begin(&mut self, time: f64, dt: f32) -> Result<(), String> {
         if !time.is_finite() || !dt.is_finite() || dt < 0. {
             return Err("Invalid projectile frame clock".into());
         }
         if self.world.resource::<Runtime>().active {
             return Err("Projectile frame is already active".into());
         }
-        let mut order = Vec::with_capacity(state.items.len());
-        for (index, state) in std::mem::take(&mut state.items).into_iter().enumerate() {
-            order.push(
-                self.world
-                    .spawn(ProjectileBody {
-                        state,
-                        order: index,
-                    })
-                    .id(),
-            );
+        let order = self.world.resource::<Registry>().order.clone();
+        if order
+            .iter()
+            .any(|&e| self.world.get::<ProjectileBody>(e).is_none())
+        {
+            return Err("Resident projectile component is missing".into());
         }
         let ticket = self.world.resource::<Runtime>().ticket;
         *self.world.resource_mut::<Runtime>() = Runtime {
@@ -896,10 +905,6 @@ impl AuthorityWorld {
             ticket,
             ..Default::default()
         };
-        std::mem::swap(
-            &mut state.random,
-            &mut self.world.resource_mut::<RandomStream>().0,
-        );
         Ok(())
     }
     pub fn flight_step(
@@ -917,32 +922,136 @@ impl AuthorityWorld {
             .take()
             .ok_or("Projectile step produced no result")?
     }
-    pub fn flight_finish(&mut self, state: &mut kernel::State) -> Result<(), String> {
+    pub fn flight_finish(&mut self) -> Result<(), String> {
         let runtime = self.world.resource::<Runtime>();
         if !runtime.active || !matches!(runtime.pass, Pass::Complete) || runtime.expected.is_some()
         {
             return Err("Projectile frame is not complete".into());
         }
         let retired: BTreeSet<_> = runtime.retired.iter().copied().collect();
-        let mut runtime = std::mem::take(&mut *self.world.resource_mut::<Runtime>());
-        let ticket = runtime.ticket;
-        for entity in runtime.order.drain(..) {
-            let body = self
-                .world
-                .get_entity_mut(entity)
-                .map_err(|_| "Projectile entity was removed")?
-                .take::<ProjectileBody>()
-                .ok_or("Projectile export component is missing")?;
-            if !retired.contains(&entity) {
-                state.items.push(body.state);
-            }
+        for &entity in &retired {
             self.world.despawn(entity);
         }
-        self.world.resource_mut::<Runtime>().ticket = ticket;
-        std::mem::swap(
-            &mut state.random,
-            &mut self.world.resource_mut::<RandomStream>().0,
+        self.world
+            .resource_mut::<Registry>()
+            .order
+            .retain(|e| !retired.contains(e));
+        let ticket = self.world.resource::<Runtime>().ticket;
+        *self.world.resource_mut::<Runtime>() = Runtime {
+            ticket,
+            ..Default::default()
+        };
+        Ok(())
+    }
+    pub fn has_projectiles(&self) -> bool {
+        !self.world.resource::<Registry>().order.is_empty()
+    }
+    pub fn projectile_count(&self) -> usize {
+        self.world.resource::<Registry>().order.len()
+    }
+    pub fn projectiles(&self) -> impl Iterator<Item = &kernel::Projectile> {
+        self.world
+            .resource::<Registry>()
+            .order
+            .iter()
+            .filter_map(|&e| self.world.get::<ProjectileBody>(e).map(|body| &body.state))
+    }
+    /// Immutable save/oracle projection; never used as live simulation ownership.
+    pub fn projectile_snapshot(&self) -> kernel::State {
+        kernel::State {
+            random: self.projectile_random().clone(),
+            items: self.projectiles().cloned().collect(),
+        }
+    }
+    pub fn saved_projectiles(&self) -> Vec<kernel::SavedProjectile> {
+        self.projectiles()
+            .map(kernel::SavedProjectile::from)
+            .collect()
+    }
+    pub fn projectile_random(&self) -> &Random {
+        &self.world.resource::<RandomStream>().0
+    }
+    pub fn projectile_next(&self) -> u64 {
+        self.world.resource::<super::weapons::Launcher>().next
+    }
+    pub fn restore_projectiles(
+        &mut self,
+        state: kernel::State,
+        next: u64,
+        bombs: BTreeSet<u64>,
+    ) -> Result<(), String> {
+        if self.world.resource::<Runtime>().active {
+            return Err("Cannot replace an active projectile frame".into());
+        }
+        let mut ids = BTreeSet::new();
+        if next == 0
+            || state.items.iter().any(|p| {
+                p.id == 0
+                    || p.id >= next
+                    || !ids.insert(p.id)
+                    || !Vec3::from_array(p.position).is_finite()
+                    || !Vec3::from_array(p.velocity).is_finite()
+                    || !p.creation_time.is_finite()
+            })
+        {
+            return Err("Invalid resident projectile import".into());
+        }
+        let old = std::mem::take(&mut *self.world.resource_mut::<Registry>());
+        for entity in old.order {
+            self.world.despawn(entity);
+        }
+        self.world.resource_mut::<RandomStream>().0 = state.random;
+        let mut launcher = self.world.resource_mut::<super::weapons::Launcher>();
+        launcher.next = next;
+        launcher.bombs = bombs;
+        launcher.pending.clear();
+        for state in state.items {
+            self.insert_projectile(state);
+        }
+        Ok(())
+    }
+    fn insert_projectile(&mut self, state: kernel::Projectile) -> Entity {
+        let order = self.world.resource::<Registry>().next_order;
+        let entity = self.world.spawn(ProjectileBody { state, order }).id();
+        self.world.resource_mut::<Registry>().insert(entity, order);
+        entity
+    }
+    pub fn add_projectile(
+        &mut self,
+        terrain: &Terrain,
+        debris: explosions::Debris,
+        time: f64,
+        owner: Option<u64>,
+    ) -> Result<u64, String> {
+        let id = self.projectile_next();
+        let next = id
+            .checked_add(1)
+            .filter(|_| id != 0)
+            .ok_or("Projectile identifiers exhausted")?;
+        let water = crate::fluids::is_water(
+            (terrain.value(Vec3::from_array(debris.position).floor().as_ivec3()) & 1023) as u16,
         );
+        let mut state = kernel::Projectile::create(id, debris, time, owner, water);
+        let mut launcher = self.world.resource_mut::<super::weapons::Launcher>();
+        launcher.next = next;
+        if crate::bomb::supported(state.value) && launcher.bombs.insert(id) {
+            crate::bomb::register(&mut state);
+        }
+        self.insert_projectile(state);
+        Ok(id)
+    }
+    pub fn apply_projectile_dynamics(
+        &mut self,
+        dynamics: &[explosions::Debris],
+    ) -> Result<(), String> {
+        let order = self.world.resource::<Registry>().order.clone();
+        for (entity, after) in order.into_iter().zip(dynamics) {
+            self.world
+                .get_mut::<ProjectileBody>(entity)
+                .ok_or("Explosion projectile is missing")?
+                .state
+                .velocity = after.velocity;
+        }
         Ok(())
     }
 }

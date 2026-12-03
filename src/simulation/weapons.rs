@@ -86,18 +86,14 @@ pub struct ProjectileBody {
     pub state: Projectile,
     pub order: usize,
 }
-#[derive(Resource, Default)]
-struct Spawned(Vec<Entity>);
 pub struct Batch {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub requests: Vec<Request>,
-    pub launcher: Launcher,
     pub randoms: Randoms,
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub events: Events,
-    pub launcher: Launcher,
     pub randoms: Randoms,
 }
 pub fn configure(app: &mut App) {
@@ -105,7 +101,6 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_resource::<Launcher>()
         .init_resource::<Randoms>()
-        .init_resource::<Spawned>()
         .init_schedule(WeaponStep)
         .add_systems(WeaponStep, process)
         .add_systems(
@@ -119,10 +114,12 @@ fn flush_pending(
     mut launcher: ResMut<Launcher>,
     existing: Query<&ProjectileBody>,
     mut commands: Commands,
+    mut registry: ResMut<super::flight::Registry>,
 ) {
     let start = existing.iter().map(|p| p.order).max().map_or(0, |i| i + 1);
     for (order, state) in (start..).zip(std::mem::take(&mut launcher.pending)) {
-        commands.spawn(ProjectileBody { state, order });
+        let entity = commands.spawn(ProjectileBody { state, order }).id();
+        registry.insert(entity, order);
     }
 }
 type PlayerData = (
@@ -147,6 +144,7 @@ struct Context<'w> {
     throwing: Res<'w, crate::throwable::Profiles>,
     projectiles: Res<'w, crate::projectiles::Profiles>,
     launcher: ResMut<'w, Launcher>,
+    registry: ResMut<'w, super::flight::Registry>,
     randoms: ResMut<'w, Randoms>,
     events: ResMut<'w, Events>,
 }
@@ -155,11 +153,9 @@ fn process(
     mut context: Context,
     mut players: Query<PlayerData>,
     mut projectiles: Query<&mut ProjectileBody>,
-    mut spawned: ResMut<Spawned>,
     mut commands: Commands,
 ) {
     *context.events = Events::default();
-    spawned.0.clear();
     let mut shots = Vec::new();
     for request in std::mem::take(&mut requests.0) {
         let result = (|| -> Result<bool, String> {
@@ -249,9 +245,8 @@ fn process(
         .max()
         .map_or(context.launcher.pending.len(), |i| i + 1);
     for (order, state) in (start..).zip(shots) {
-        spawned
-            .0
-            .push(commands.spawn(ProjectileBody { state, order }).id());
+        let entity = commands.spawn(ProjectileBody { state, order }).id();
+        context.registry.insert(entity, order);
     }
 }
 struct Pawn<'a> {
@@ -611,23 +606,11 @@ impl AuthorityWorld {
         }
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
-        self.world.insert_resource(batch.launcher);
         self.world.insert_resource(batch.randoms);
         self.world.resource_mut::<Requests>().0 = batch.requests;
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         self.world.run_schedule(WeaponStep);
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        let mut launcher = std::mem::take(&mut *self.world.resource_mut::<Launcher>());
-        for entity in std::mem::take(&mut self.world.resource_mut::<Spawned>().0) {
-            let p = self
-                .world
-                .get_entity_mut(entity)
-                .map_err(|_| "Weapon projectile entity is missing")?
-                .take::<ProjectileBody>()
-                .ok_or("Weapon projectile component is missing")?;
-            launcher.pending.push(p.state);
-            self.world.despawn(entity);
-        }
         let mut players = BTreeMap::new();
         for (id, cold) in ids {
             let (mut actor, _) = take_player(&mut self.world, id)?;
@@ -638,7 +621,6 @@ impl AuthorityWorld {
         }
         Ok(Output {
             players,
-            launcher,
             randoms: std::mem::take(&mut *self.world.resource_mut::<Randoms>()),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })

@@ -78,14 +78,16 @@ pub struct Fuse {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct State {
     #[serde(skip)]
-    pub(crate) bomb_registered: BTreeSet<u64>,
+    pub(crate) imported_bomb_registered: BTreeSet<u64>,
     #[serde(default)]
     pub material_audio: Option<crate::material_audio::State>,
     #[serde(default = "first_debris")]
     pub next_debris: u64,
     pub explosions: explosions::State,
-    pub projectiles: projectiles::State,
-    pub next_projectile: u64,
+    #[serde(rename = "projectiles")]
+    pub(crate) imported_projectiles: projectiles::State,
+    #[serde(rename = "next_projectile")]
+    pub(crate) imported_next_projectile: u64,
     /// Save/import projection; live fuses reside in AuthorityWorld.
     #[serde(rename = "fuses")]
     pub(crate) imported_fuses: Vec<Fuse>,
@@ -135,6 +137,23 @@ impl Saved {
         self.state.imported_fuses = fuses;
         self
     }
+    pub(crate) fn with_projectiles(
+        mut self,
+        simulation: &crate::simulation::AuthorityWorld,
+    ) -> Self {
+        self.entities = simulation.saved_projectiles();
+        self.retired.clear();
+        let receipts = self.state.egg_random.is_some() || self.state.throw_random.is_some();
+        for p in simulation.projectiles() {
+            if receipts && p.removed {
+                self.retired.push(p.id);
+            }
+        }
+        self.state.imported_projectiles.items.clear();
+        self.state.imported_projectiles.random = simulation.projectile_random().clone();
+        self.state.imported_next_projectile = simulation.projectile_next();
+        self
+    }
     pub(crate) fn dynamic_entities(&self) -> bool {
         self.state.egg_random.is_some()
             || self.state.throw_random.is_some()
@@ -147,12 +166,12 @@ fn first_debris() -> u64 {
 impl State {
     pub fn new(seed: u32) -> Self {
         Self {
-            bomb_registered: BTreeSet::new(),
+            imported_bomb_registered: BTreeSet::new(),
             material_audio: None,
             next_debris: 1,
             explosions: explosions::State::new(seed ^ 0x455850),
-            projectiles: projectiles::State::new(seed ^ 0x50524a),
-            next_projectile: 1,
+            imported_projectiles: projectiles::State::new(seed ^ 0x50524a),
+            imported_next_projectile: 1,
             imported_fuses: Vec::new(),
             player_fire: BTreeMap::new(),
             creature_fire: BTreeMap::new(),
@@ -179,10 +198,10 @@ impl State {
     }
     pub fn save(&self) -> Saved {
         let mut state = self.clone();
-        let entities = state.projectiles.save_entities();
-        state.projectiles.items.clear();
+        let entities = state.imported_projectiles.save_entities();
+        state.imported_projectiles.items.clear();
         let retired = if state.egg_random.is_some() || state.throw_random.is_some() {
-            self.projectiles
+            self.imported_projectiles
                 .items
                 .iter()
                 .filter(|p| p.removed)
@@ -199,7 +218,7 @@ impl State {
     }
     pub fn load(saved: Saved) -> Result<Self, String> {
         let mut state = saved.state;
-        let random = state.projectiles.random.clone();
+        let random = state.imported_projectiles.random.clone();
         let mut ids = BTreeSet::new();
         if state.material_audio.as_ref().is_some_and(|s| s.next == 0)
             || state.next_debris == 0
@@ -208,7 +227,7 @@ impl State {
             || state.fire.as_ref().is_some_and(|f| !f.valid())
             || saved.entities.iter().any(|p| {
                 p.id == 0
-                    || p.id >= state.next_projectile
+                    || p.id >= state.imported_next_projectile
                     || !ids.insert(p.id)
                     || p.value & 1023 == 0
                     || !Vec3::from_array(p.position).is_finite()
@@ -239,11 +258,11 @@ impl State {
             .into_iter()
             .filter(|p| !retired.contains(&p.id))
             .collect();
-        state.projectiles = projectiles::State::load_entities(0, entities);
-        state.projectiles.random = random;
+        state.imported_projectiles = projectiles::State::load_entities(0, entities);
+        state.imported_projectiles.random = random;
         crate::simulation::munitions::register_loaded_bombs(
-            &mut state.projectiles.items,
-            &mut state.bomb_registered,
+            &mut state.imported_projectiles.items,
+            &mut state.imported_bomb_registered,
         )?;
         Ok(state)
     }
@@ -252,7 +271,7 @@ impl State {
             .values()
             .any(|s| s.duration > 0. || s.touches || s.particles)
             || !self.explosions.queued.is_empty()
-            || !self.projectiles.items.is_empty()
+            || !self.imported_projectiles.items.is_empty()
             || !self.imported_fuses.is_empty()
             || !self.fires.is_empty()
             || self.fire.as_ref().is_some_and(super::fire::State::has_work)
@@ -367,10 +386,8 @@ fn dynamic_pickables(core: &Core) -> Vec<BlastPickable> {
         .collect()
 }
 fn dynamic_projectiles(core: &Core) -> Vec<Debris> {
-    core.blast
-        .projectiles
-        .items
-        .iter()
+    core.simulation
+        .projectiles()
         .map(|p| Debris {
             value: p.value,
             position: p.position,
@@ -467,6 +484,21 @@ impl Core {
             state.changed(p, self.world.value(p));
             self.blast.campfire = Some(state);
         }
+    }
+    pub(crate) fn import_blast_projectiles(&mut self) -> Result<(), String> {
+        let state = std::mem::replace(
+            &mut self.blast.imported_projectiles,
+            projectiles::State::new(0),
+        );
+        let next = std::mem::replace(&mut self.blast.imported_next_projectile, 1);
+        let bombs = std::mem::take(&mut self.blast.imported_bomb_registered);
+        self.simulation.restore_projectiles(state, next, bombs)
+    }
+    pub(crate) fn saved_blast(&self) -> Saved {
+        self.blast
+            .save()
+            .with_fuses(self.simulation.fuses())
+            .with_projectiles(&self.simulation)
     }
     pub(crate) fn initialize_blast_bodies(&mut self) {
         for id in ids(self) {
@@ -589,6 +621,7 @@ impl Core {
         if self.pending_explosions.is_empty()
             && !self.blast.has_work()
             && !self.simulation.has_fuses()
+            && !self.simulation.has_projectiles()
             && !self
                 .blast
                 .player_fire
@@ -599,21 +632,20 @@ impl Core {
             return;
         }
         self.initialize_blast_bodies();
-        let expired = match self.simulation.munition_bombs(
-            &mut self.blast.projectiles.items,
-            &mut self.blast.bomb_registered,
-            Some(crate::simulation::munitions::Clock {
-                elapsed: self.elapsed,
-                time: self.calendar.game_time,
-                dt,
-            }),
-        ) {
-            Ok(expired) => expired,
-            Err(error) => {
-                self.simulation_error = Some(error);
-                return;
-            }
-        };
+        let expired =
+            match self
+                .simulation
+                .poll_projectile_bombs(Some(crate::simulation::munitions::Clock {
+                    elapsed: self.elapsed,
+                    time: self.calendar.game_time,
+                    dt,
+                })) {
+                Ok(expired) => expired,
+                Err(error) => {
+                    self.simulation_error = Some(error);
+                    return;
+                }
+            };
         for bomb in expired {
             self.try_explode_block(
                 Vec3::from_array(bomb.position).floor().as_ivec3(),
@@ -643,7 +675,7 @@ impl Core {
         let listener = self.connected.first().map_or(Vec3::ZERO, |id| {
             Vec3::from_array(self.players[id].view.position)
         });
-        let old = self.blast.projectiles.items.len();
+        let old = self.simulation.projectile_count();
         let batch = state.update(&mut Environment { core: self }, &mut dynamics, listener);
         state.queued.append(&mut self.blast.explosions.queued);
         self.blast.explosions = state;
@@ -653,14 +685,12 @@ impl Core {
                 p.velocity = after.velocity;
                 p.removed = after.to_remove;
             }
-            for (p, after) in self
-                .blast
-                .projectiles
-                .items
-                .iter_mut()
-                .zip(&dynamics.projectiles)
+            if let Err(error) = self
+                .simulation
+                .apply_projectile_dynamics(&dynamics.projectiles)
             {
-                p.velocity = after.velocity;
+                self.simulation_error = Some(error);
+                return;
             }
             for debris in dynamics.projectiles.into_iter().skip(old) {
                 self.add_blast_projectile(debris);
@@ -683,12 +713,9 @@ impl Core {
             });
             self.save_requested = true;
         }
-        let mut projectiles =
-            std::mem::replace(&mut self.blast.projectiles, projectiles::State::new(0));
         let elapsed = self.elapsed;
         let result = (|| -> Result<(), String> {
-            self.simulation
-                .flight_begin(&mut projectiles, elapsed, dt)?;
+            self.simulation.flight_begin(elapsed, dt)?;
             let mut resume = None;
             while let Some(call) = self
                 .simulation
@@ -699,25 +726,17 @@ impl Core {
                     &mut Environment { core: self },
                 )?);
             }
-            self.simulation.flight_finish(&mut projectiles)
+            self.simulation.flight_finish()
         })();
-        self.blast.projectiles = projectiles;
         if let Err(error) = result {
             self.simulation_error = Some(error);
         }
     }
     fn add_blast_projectile(&mut self, debris: Debris) {
-        let id = self.blast.next_projectile;
-        self.blast.next_projectile += 1;
-        let mut state = std::mem::replace(&mut self.blast.projectiles, projectiles::State::new(0));
-        let elapsed = self.elapsed;
-        state.add(&Environment { core: self }, id, debris, elapsed, None);
-        self.blast.projectiles = state;
-        if let Err(error) = self.simulation.munition_bombs(
-            &mut self.blast.projectiles.items,
-            &mut self.blast.bomb_registered,
-            None,
-        ) {
+        if let Err(error) = self
+            .simulation
+            .add_projectile(&self.world, debris, self.elapsed, None)
+        {
             self.simulation_error = Some(error);
         }
     }
@@ -743,6 +762,7 @@ struct Environment<'a> {
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     crate::furnace_parity::prepare_course(core)?;
     core.blast = State::new(core.config.seed);
+    core.import_blast_projectiles()?;
     core.simulation.clear_fuses();
     core.pending_explosions.clear();
     for x in -8..=8 {
@@ -1091,7 +1111,8 @@ impl projectiles::World for Environment<'_> {
                 self.core.make_noise(None, position, 0.25, 6.)
             }
             projectiles::Effect::Removed { id } => {
-                self.core.blast.bomb_registered.remove(&id);
+                // ProjectileStep owns the registration receipt at this source boundary.
+                let _ = id;
             }
             projectiles::Effect::Impact { .. } | projectiles::Effect::Trail { .. } => {}
         }

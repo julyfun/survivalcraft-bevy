@@ -53,11 +53,6 @@ impl Core {
                     player: id,
                     operation,
                 }],
-                launcher: weapons::Launcher {
-                    next: self.blast.next_projectile,
-                    bombs: std::mem::take(&mut self.blast.bomb_registered),
-                    pending: std::mem::take(&mut self.blast.projectiles.items),
-                },
                 randoms: weapons::Randoms {
                     weapons: std::mem::replace(
                         &mut self.weapon_randoms,
@@ -68,9 +63,6 @@ impl Core {
             },
             &mut self.world,
         )?;
-        self.blast.next_projectile = output.launcher.next;
-        self.blast.bomb_registered = output.launcher.bombs;
-        self.blast.projectiles.items = output.launcher.pending;
         self.weapon_randoms = output.randoms.weapons;
         self.blast.throw_random = output.randoms.throwing;
         let mut players = output.players;
