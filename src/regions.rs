@@ -108,8 +108,9 @@ impl SourceWorld {
         ))?;
         let mut entry = [0u8; 8];
         file.read_exact(&mut entry)?;
-        let offset = u32::from_le_bytes(entry[..4].try_into().unwrap());
-        let size = u32::from_le_bytes(entry[4..].try_into().unwrap());
+        let [o0, o1, o2, o3, s0, s1, s2, s3] = entry;
+        let offset = u32::from_le_bytes([o0, o1, o2, o3]);
+        let size = u32::from_le_bytes([s0, s1, s2, s3]);
         if offset == 0 {
             return Ok(None);
         }
@@ -147,8 +148,12 @@ fn decode(bytes: &[u8]) -> io::Result<Chunk> {
     let mut pos = 256;
     let mut filled = 0usize;
     while pos < bytes.len() {
-        let packed =
-            u32::from_le_bytes(bytes.get(pos..pos + 4).ok_or_else(bad)?.try_into().unwrap());
+        let packed = u32::from_le_bytes(
+            *bytes
+                .get(pos..)
+                .and_then(|tail| tail.first_chunk::<4>())
+                .ok_or_else(bad)?,
+        );
         pos += 4;
         let short = (packed >> 10) & 15;
         let count = if short < 15 {
@@ -178,6 +183,17 @@ fn decode(bytes: &[u8]) -> io::Result<Chunk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_rle_headers_return_invalid_data() {
+        for length in 1..4 {
+            let mut bytes = vec![0; 256 + length];
+            bytes[256] = 15;
+            assert_eq!(
+                decode(&bytes).err().unwrap().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
     #[test]
     fn rle_shaft_order_and_extended_runs() {
         let mut raw = vec![0; 256];

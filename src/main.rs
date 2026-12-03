@@ -1120,11 +1120,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if report["impact"]["difference_count"] != 0
                     || !report["pitch"]["differences"]
                         .as_array()
-                        .unwrap()
+                        .ok_or("Verification differences must be an array")?
                         .is_empty()
                     || !report["queue"]["differences"]
                         .as_array()
-                        .unwrap()
+                        .ok_or("Verification differences must be an array")?
                         .is_empty()
                 {
                     return Err("Original material audio mismatch".into());
@@ -1156,11 +1156,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if !report["timing"]["differences"]
                     .as_array()
-                    .unwrap()
+                    .ok_or("Verification differences must be an array")?
                     .is_empty()
                     || !report["dig_times"]["differences"]
                         .as_array()
-                        .unwrap()
+                        .ok_or("Verification differences must be an array")?
                         .is_empty()
                 {
                     return Err("Original miner replay mismatch".into());
@@ -1244,7 +1244,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--verify-air-fog" => {
                 let report = air_fog::verify()?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
-                if !report["differences"].as_array().unwrap().is_empty() {
+                if !report["differences"]
+                    .as_array()
+                    .ok_or("Verification differences must be an array")?
+                    .is_empty()
+                {
                     return Err("Air fog differences".into());
                 }
                 return Ok(());
@@ -3895,8 +3899,12 @@ fn course_interaction(
     }
 }
 
-fn setup(mut commands: Commands, mut view: ResMut<InitialView>) {
-    let body = view.1.take().unwrap();
+fn setup(mut commands: Commands, mut view: ResMut<InitialView>, mut exit: MessageWriter<AppExit>) {
+    let Some(body) = view.1.take() else {
+        error!("Initial player view is missing");
+        exit.write(AppExit::error());
+        return;
+    };
     let rotation = Quat::from_euler(EulerRot::YXZ, body.yaw, body.pitch, 0.);
     commands.spawn((
         body,
@@ -4064,4 +4072,22 @@ fn sun(
     let sky = Color::srgb(rgb.x, rgb.y, rgb.z);
     clear.0 = sky;
     fog.color = sky;
+}
+
+#[cfg(test)]
+#[test]
+fn missing_initial_view_exits_before_spawning_a_partial_scene() {
+    let mut app = App::new();
+    app.insert_resource(InitialView(Vec3::ZERO, None))
+        .add_systems(Startup, setup);
+    app.update();
+    assert!(matches!(app.should_exit(), Some(AppExit::Error(_))));
+    assert_eq!(
+        app.world_mut()
+            .query::<&Camera3d>()
+            .iter(app.world())
+            .count(),
+        0
+    );
+    assert_eq!(app.world_mut().query::<&Sun>().iter(app.world()).count(), 0);
 }

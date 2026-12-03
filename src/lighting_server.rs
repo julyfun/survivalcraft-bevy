@@ -24,6 +24,10 @@ impl crate::authority::Core {
     /// Like TerrainUpdater, derived chunk jobs continue while game time is paused.
     /// No RNG, game clock, terrain values or physical revisions are changed here.
     pub(crate) fn update_lighting(&mut self) {
+        if let Some(error) = self.lighting.error() {
+            self.simulation_error.get_or_insert_with(|| error.into());
+            return;
+        }
         let view = self
             .simulation
             .time()
@@ -56,8 +60,7 @@ impl crate::authority::Core {
             }
             for (&k, terrain) in &self.world.chunks {
                 if !state.chunks.contains_key(&k.to_array()) {
-                    state.ensure(k.to_array());
-                    let c = state.chunks.get_mut(&k.to_array()).unwrap();
+                    let c = state.ensure(k.to_array());
                     for (s, &(t, h)) in c.shafts.iter_mut().zip(&terrain.climate) {
                         *s = (u32::from(t) << 8) | (u32::from(h) << 12);
                     }
@@ -72,5 +75,8 @@ impl crate::authority::Core {
             state.last_sky = Some(sky);
         }
         state.step(&self.world, sky, 2);
+        if let Some(error) = state.error() {
+            self.simulation_error.get_or_insert_with(|| error.into());
+        }
     }
 }

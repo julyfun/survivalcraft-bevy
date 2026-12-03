@@ -434,3 +434,50 @@ fn setup_invalid_protocol_and_expired_owner_do_not_block_the_next_visitor() {
     lobby.visitors[0].last = Instant::now() - Duration::from_secs(16);
     state(&mut server, &mut waiter, SetupState::Create);
 }
+
+#[test]
+fn setup_missing_handoff_resources_report_errors_without_creating_a_world() {
+    for missing_listener in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("dedicated.server.json");
+        let mut server = service(&save);
+        let address = server.address();
+        let Some(State::Lobby(lobby)) = &mut server.state else {
+            unreachable!()
+        };
+        if missing_listener {
+            lobby.listener.take();
+        } else {
+            lobby.lease.take();
+        }
+        let error = server.cycle().unwrap_err();
+        assert!(error.contains(if missing_listener {
+            "listener"
+        } else {
+            "lease"
+        }));
+        assert_eq!(server.address(), address);
+        assert!(!save.exists());
+    }
+}
+
+#[test]
+fn shutdown_result_channel_reports_poison_without_panicking_or_losing_the_written_result() {
+    let report = Finished(Arc::new(Mutex::new(None)));
+    report.record(Err("save failed".into()));
+    assert_eq!(report.take(), Err("save failed".into()));
+    assert!(report.take().unwrap_err().contains("before shutdown"));
+    assert!(
+        std::panic::catch_unwind(|| {
+            let _guard = report.0.lock().unwrap();
+            panic!("injected reporter failure");
+        })
+        .is_err()
+    );
+    report.record(Err("save failed after reporter panic".into()));
+    assert!(report.take().unwrap_err().contains("poisoned"));
+    assert_eq!(
+        report.0.lock().unwrap_err().into_inner().as_ref(),
+        Some(&Err("save failed after reporter panic".into()))
+    );
+}

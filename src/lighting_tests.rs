@@ -435,4 +435,71 @@ fn lighting_core_paused_bounded_jobs_sky_epochs_climate_eviction_and_reload() {
     }
     assert_eq!(reloaded.lighting.level([8, 80, 8]), 0);
     std::fs::write("validation/lighting-authority-lifecycle.json",serde_json::to_vec_pretty(&json!({"paused_without_players":true,"maximum_original_stages_per_cycle":2,"sky_epoch_gate":true,"edit_epoch_gate":true,"climate_preserved":true,"eviction_reallocation":true,"derived_reload":true,"idle_cycles":120,"idle_added_work":0,"component_level_declared_sky_change_not_gameplay_proof":true})).unwrap()).unwrap();
+    reloaded.lighting.serial = u64::MAX;
+    reloaded.lighting.invalidate_all();
+    reloaded.update_lighting();
+    assert_eq!(
+        reloaded.simulation_error.as_deref(),
+        Some("Logical light revision counter exhausted")
+    );
+    assert!(!reloaded.lighting_ready([0, 0]));
+}
+
+#[test]
+fn light_revision_exhaustion_rejects_the_whole_publication_batch() {
+    struct Air;
+    impl World for Air {
+        fn value(&self, _: [i32; 3]) -> u32 {
+            0
+        }
+    }
+    let mut state = State {
+        serial: u64::MAX - 1,
+        ..Default::default()
+    };
+    for key in [[0, 0], [1, 0]] {
+        let chunk = state.ensure(key);
+        chunk.phase = Phase::Ready;
+        chunk.revision = 7;
+        state.changed.insert(key);
+    }
+    state.pending.clear();
+    state.step(&Air, 15, 0);
+    assert_eq!(
+        state.error(),
+        Some("Logical light revision counter exhausted")
+    );
+    assert_eq!(state.serial, u64::MAX - 1);
+    assert_eq!(state.changed.len(), 2);
+    for key in [[0, 0], [1, 0]] {
+        assert_eq!(state.chunks[&key].revision, 7);
+        assert!(!state.ready(key));
+        assert!(state.packet(key, 1).is_none());
+    }
+    let work = state.work.clone();
+    state.step(&Air, 15, 2);
+    assert_eq!(state.work, work);
+    assert!(!state.settled());
+}
+
+#[test]
+fn evicted_light_jobs_do_not_generate_sources_or_recreate_missing_chunks() {
+    struct Air;
+    impl World for Air {
+        fn value(&self, _: [i32; 3]) -> u32 {
+            0
+        }
+    }
+    let mut state = State::default();
+    state.ensure([0, 0]);
+    state.chunks.clear();
+    state.set([0, 65, 0], 15);
+    assert_eq!(state.propagate_chunk(&Air, [0, 0]), (0, 0));
+    state.ensure([1, 0]);
+    state.chunks.clear();
+    state.step(&Air, 15, 2);
+    assert!(state.chunks.is_empty() && state.sources.is_empty());
+    assert!(state.changed.is_empty());
+    assert_eq!(state.serial, 0);
+    assert!(state.settled());
 }

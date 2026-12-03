@@ -401,10 +401,12 @@ impl Terrain {
         }
         let k = key(p);
         self.ensure(k);
-        self.chunks
-            .get_mut(&k)
-            .unwrap()
-            .set_value(p.x & 15, p.y, p.z & 15, id);
+        // Client replicas cannot create authoritative chunks. Reject an edit
+        // of an unloaded replica before recording any overlay or dirty state.
+        let Some(chunk) = self.chunks.get_mut(&k) else {
+            return;
+        };
+        chunk.set_value(p.x & 15, p.y, p.z & 15, id);
         self.edits.entry(k).or_default().insert(p, id);
         self.light_dirty.insert(k);
         for x in -1..=1 {
@@ -425,6 +427,19 @@ impl Terrain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unloaded_replica_edit_is_rejected_without_generating_or_recording_terrain() {
+        let mut world = Terrain::new(1, true);
+        world.replica = true;
+        let cell = IVec3::new(0, 65, 0);
+        world.edit(cell, 3);
+        assert!(world.chunks.is_empty());
+        assert!(world.edits.is_empty() && world.dirty.is_empty() && world.light_dirty.is_empty());
+        world.chunks.insert(IVec2::ZERO, Chunk::empty());
+        world.edit(cell, 3);
+        assert_eq!(world.value(cell), 3);
+        assert_eq!(world.edits[&IVec2::ZERO][&cell], 3);
+    }
     #[test]
     fn edited_boundary_survives_eviction_and_raycast_hits_face() {
         let mut world = Terrain::new(1, true);

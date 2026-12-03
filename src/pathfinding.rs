@@ -185,7 +185,9 @@ pub fn heuristic(a: Vec3, b: Vec3) -> f32 {
 #[derive(Clone)]
 struct Node {
     position: Vec3,
-    previous: Option<usize>,
+    // The root points to itself; every other node is linked when it is queued.
+    previous: usize,
+    heap_index: usize,
     f: f32,
     g: f32,
     h: f32,
@@ -193,25 +195,25 @@ struct Node {
 fn position_key(p: Vec3) -> [u32; 3] {
     p.to_array().map(|v| if v == 0. { 0 } else { v.to_bits() })
 }
-fn heap_up(heap: &mut [usize], nodes: &[Node], mut pos: usize) {
+fn heap_up(heap: &mut [usize], nodes: &mut [Node], mut pos: usize) {
     while pos > 0 {
         let parent = (pos - 1) / 2;
         if nodes[heap[parent]].f > nodes[heap[pos]].f {
             heap.swap(parent, pos);
+            nodes[heap[parent]].heap_index = parent;
+            nodes[heap[pos]].heap_index = pos;
             pos = parent;
         } else {
             break;
         }
     }
 }
-fn heap_pop(heap: &mut Vec<usize>, nodes: &[Node]) -> Option<usize> {
-    if heap.is_empty() {
-        return None;
-    }
-    let result = heap[0];
-    let end = heap.pop().unwrap();
+fn heap_pop(heap: &mut Vec<usize>, nodes: &mut [Node]) -> Option<usize> {
+    let result = *heap.first()?;
+    let end = heap.pop()?;
     if !heap.is_empty() {
         heap[0] = end;
+        nodes[end].heap_index = 0;
         let mut pos = 0;
         loop {
             let mut next = pos;
@@ -227,6 +229,8 @@ fn heap_pop(heap: &mut Vec<usize>, nodes: &[Node]) -> Option<usize> {
                 break;
             }
             heap.swap(next, pos);
+            nodes[heap[next]].heap_index = next;
+            nodes[heap[pos]].heap_index = pos;
             pos = next;
         }
     }
@@ -242,7 +246,7 @@ fn build(nodes: &[Node], end: Option<usize>, checked: usize) -> Result {
         result.cost = nodes[at].g;
         while at != 0 {
             result.path.push(nodes[at].position);
-            at = nodes[at].previous.unwrap();
+            at = nodes[at].previous;
         }
     }
     result
@@ -250,7 +254,8 @@ fn build(nodes: &[Node], end: Option<usize>, checked: usize) -> Result {
 pub fn raw_search(world: &Terrain, search: &Search) -> Result {
     let mut nodes = vec![Node {
         position: search.start,
-        previous: None,
+        previous: 0,
+        heap_index: 0,
         f: 0.,
         g: 0.,
         h: 0.,
@@ -261,11 +266,13 @@ pub fn raw_search(world: &Terrain, search: &Search) -> Result {
     open.insert(position_key(search.start), 0);
     let mut best: Option<usize> = None;
     loop {
-        let next = heap_pop(&mut heap, &nodes);
-        if next.is_none() || closed.len() >= search.budget {
+        let next = heap_pop(&mut heap, &mut nodes);
+        let Some(at) = next else {
+            return build(&nodes, best, closed.len());
+        };
+        if closed.len() >= search.budget {
             return build(&nodes, best, closed.len());
         }
-        let at = next.unwrap();
         let p = nodes[at].position;
         if squared(p - search.end) <= search.range * search.range {
             return build(&nodes, Some(at), closed.len());
@@ -292,15 +299,16 @@ pub fn raw_search(world: &Terrain, search: &Search) -> Result {
                 if g < nodes[id].g {
                     nodes[id].g = g;
                     nodes[id].f = g + nodes[id].h;
-                    nodes[id].previous = Some(at);
-                    let pos = heap.iter().position(|&i| i == id).unwrap();
-                    heap_up(&mut heap, &nodes, pos);
+                    nodes[id].previous = at;
+                    let pos = nodes[id].heap_index;
+                    heap_up(&mut heap, &mut nodes, pos);
                 }
             } else {
                 let id = nodes.len();
                 nodes.push(Node {
                     position,
-                    previous: Some(at),
+                    previous: at,
+                    heap_index: heap.len(),
                     f: g + h,
                     g,
                     h,
@@ -308,7 +316,7 @@ pub fn raw_search(world: &Terrain, search: &Search) -> Result {
                 open.insert(key, id);
                 heap.push(id);
                 let pos = heap.len() - 1;
-                heap_up(&mut heap, &nodes, pos);
+                heap_up(&mut heap, &mut nodes, pos);
             }
         }
     }
@@ -436,5 +444,58 @@ impl Scheduler {
         self.positions += result.checked as u64;
         self.next = time + 0.25;
         Some((id, result))
+    }
+}
+
+#[cfg(test)]
+mod heap_tests {
+    use super::*;
+
+    #[test]
+    fn indexed_heap_retains_source_ties_and_decrease_key_positions() {
+        let mut nodes = Vec::new();
+        let mut heap = Vec::new();
+        let check = |heap: &[usize], nodes: &[Node]| {
+            for (position, &id) in heap.iter().enumerate() {
+                assert_eq!(nodes[id].heap_index, position);
+            }
+        };
+        for priority in [8., 4., 6., 2., 7., 3., 5., 1., 9., 0.] {
+            let id = nodes.len();
+            nodes.push(Node {
+                position: Vec3::ZERO,
+                previous: 0,
+                heap_index: heap.len(),
+                f: priority,
+                g: 0.,
+                h: 0.,
+            });
+            heap.push(id);
+            let position = heap.len() - 1;
+            heap_up(&mut heap, &mut nodes, position);
+            check(&heap, &nodes);
+        }
+        nodes[8].f = -1.;
+        let position = nodes[8].heap_index;
+        heap_up(&mut heap, &mut nodes, position);
+        check(&heap, &nodes);
+        let mut order = Vec::new();
+        while let Some(id) = heap_pop(&mut heap, &mut nodes) {
+            order.push(id);
+            check(&heap, &nodes);
+        }
+        assert_eq!(order, [8, 9, 7, 3, 5, 1, 6, 2, 4, 0]);
+        assert!(heap_pop(&mut heap, &mut nodes).is_none());
+        for (id, node) in nodes.iter_mut().enumerate().take(4) {
+            node.f = 0.;
+            node.heap_index = id;
+            heap.push(id);
+        }
+        order.clear();
+        while let Some(id) = heap_pop(&mut heap, &mut nodes) {
+            order.push(id);
+            check(&heap, &nodes);
+        }
+        assert_eq!(order, [0, 3, 2, 1]);
     }
 }

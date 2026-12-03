@@ -46,6 +46,7 @@ enum State {
 }
 #[derive(Resource)]
 pub struct Service {
+    address: SocketAddr,
     state: Option<State>,
     stop: Arc<AtomicBool>,
     ticks: Option<u64>,
@@ -93,7 +94,19 @@ impl Service {
                 natural_spawning,
             }))
         };
+        let address = match &state {
+            State::Lobby(lobby) => lobby
+                .listener
+                .as_ref()
+                .ok_or("World setup listener is missing")?
+                .local_addr()
+                .map_err(|error| error.to_string())?,
+            State::Running(runtime) => runtime
+                .address()
+                .ok_or("Running server has no listening address")?,
+        };
         Ok(Self {
+            address,
             state: Some(state),
             stop,
             ticks,
@@ -101,22 +114,18 @@ impl Service {
         })
     }
     pub fn address(&self) -> SocketAddr {
-        match self.state.as_ref().unwrap() {
-            State::Lobby(l) => l.listener.as_ref().unwrap().local_addr().unwrap(),
-            State::Running(r) => r.address().unwrap(),
-        }
+        self.address
     }
     fn cycle(&mut self) -> Result<(), String> {
         if let Some(State::Lobby(lobby)) = &mut self.state {
             if let Some(core) = lobby.poll()? {
-                let mut runtime = Runtime::with_lock(
-                    core,
-                    None,
-                    self.stop.clone(),
-                    None,
-                    lobby.lease.take().unwrap(),
-                )?;
-                runtime.adopt_listener(lobby.listener.take().unwrap());
+                let listener = lobby
+                    .listener
+                    .take()
+                    .ok_or("World setup listener is missing")?;
+                let lease = lobby.lease.take().ok_or("World setup lease is missing")?;
+                let mut runtime = Runtime::with_lock(core, None, self.stop.clone(), None, lease)?;
+                runtime.adopt_listener(listener);
                 // The original TCP sockets and player identities survive the
                 // handoff. Creation grants no local_owner/admin privileges.
                 for visitor in lobby.visitors.drain(..) {
@@ -151,8 +160,16 @@ impl Service {
 }
 impl Lobby {
     fn poll(&mut self) -> Result<Option<Core>, String> {
+        if self.lease.is_none() {
+            return Err("World setup lease is missing".into());
+        }
         for _ in 0..16 {
-            match self.listener.as_ref().unwrap().accept() {
+            match self
+                .listener
+                .as_ref()
+                .ok_or("World setup listener is missing")?
+                .accept()
+            {
                 Ok((socket, _)) if self.visitors.len() < 16 => {
                     if let Ok(wire) = Wire::new(socket) {
                         self.visitors.push(Visitor {
@@ -361,6 +378,23 @@ impl Lobby {
 }
 #[derive(Resource)]
 struct Finished(Arc<Mutex<Option<Result<(), String>>>>);
+impl Finished {
+    fn record(&self, result: Result<(), String>) {
+        // Only the shutdown report is behind this mutex; saving still runs even
+        // if a previous reporter unwound while holding the result channel.
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+    }
+    fn take(&self) -> Result<(), String> {
+        self.0
+            .lock()
+            .map_err(|_| "Server shutdown report mutex was poisoned")?
+            .take()
+            .unwrap_or_else(|| Err("Server exited before shutdown".into()))
+    }
+}
 pub fn run(service: Service) -> Result<(), String> {
     let result = Arc::new(Mutex::new(None));
     let mut app = App::new();
@@ -390,16 +424,12 @@ pub fn run(service: Service) -> Result<(), String> {
         Last,
         |service: Res<Service>, mut exits: MessageReader<AppExit>, result: Res<Finished>| {
             if exits.read().next().is_some() {
-                *result.0.lock().unwrap() = Some(service.finish());
+                result.record(service.finish());
             }
         },
     );
     app.run();
-    result
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap_or_else(|| Err("Server exited before shutdown".into()))
+    Finished(result).take()
 }
 
 #[cfg(test)]

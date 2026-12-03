@@ -398,6 +398,7 @@ impl PlayerLoan {
         Ok(())
     }
 }
+#[cfg(test)]
 pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
     let identity = world
         .get::<Identity>(entity)
@@ -717,6 +718,7 @@ pub fn take_creature(
     bundle.into_legacy()
 }
 
+#[cfg(test)]
 pub fn creature_snapshot(world: &World, entity: Entity) -> Result<Creature, String> {
     let stable = world
         .get::<Identity>(entity)
@@ -804,6 +806,7 @@ pub fn spawn_creature(world: &mut World, creature: Creature) -> Result<Entity, S
     Ok(entity)
 }
 
+#[cfg(test)]
 pub fn remove_player(world: &mut World, id: PlayerId) -> Result<Actor, String> {
     let entity = *world
         .resource::<Identities>()

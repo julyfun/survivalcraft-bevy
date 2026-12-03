@@ -215,7 +215,7 @@ impl Prediction {
             self.flight = false;
             return None;
         }
-        self.body.as_ref()?;
+        let body = self.body.as_ref()?;
         // Do not invent motion indefinitely after a lost connection, or move
         // through terrain which has not arrived from the authority.
         if self
@@ -224,16 +224,15 @@ impl Prediction {
         {
             return Some(self.rendered());
         }
-        let center = crate::terrain::key(
-            Vec3::from_array(self.body.as_ref().unwrap().position)
-                .floor()
-                .as_ivec3(),
-        );
+        let center = crate::terrain::key(Vec3::from_array(body.position).floor().as_ivec3());
         if (-1..=1)
             .any(|x| (-1..=1).any(|z| !world.chunks.contains_key(&(center + IVec2::new(x, z)))))
         {
             return Some(self.rendered());
         }
+        let (Some(body), Some(seed)) = (&mut self.body, &self.seed) else {
+            return None;
+        };
         self.jump |= input.jump;
         self.crouch |= input.toggle_crouch;
         self.flight |= input.toggle_flight;
@@ -249,14 +248,13 @@ impl Prediction {
             self.flight = false;
             self.frame = self.frame.saturating_add(1);
             self.previous = self.current;
-            let body = self.body.as_mut().unwrap();
             simulate(
                 body,
                 &mut self.flying,
-                self.seed.as_ref().unwrap(),
+                seed,
                 &command,
                 world,
-                f64::from(self.frame.saturating_sub(self.seed.as_ref().unwrap().frame) as f32 * DT),
+                f64::from(self.frame.saturating_sub(seed.frame) as f32 * DT),
             );
             self.current = body.eye_with_yaw(input.yaw);
             self.steps.push_back(Step {
@@ -276,6 +274,36 @@ impl Prediction {
 mod tests {
     use super::*;
     use std::time::Duration;
+    #[test]
+    fn missing_seed_does_not_consume_input_edges_or_advance_a_partial_prediction() {
+        let (world, seed) = scene();
+        let now = Instant::now();
+        let mut prediction = Prediction::default();
+        prediction.reconcile(seed.clone(), &world, now, false, 0.);
+        prediction.seed = None;
+        let frame = prediction.frame;
+        let input = Input {
+            jump: true,
+            toggle_crouch: true,
+            active: true,
+            ..Default::default()
+        };
+        assert!(
+            prediction
+                .advance(&world, &input, now + Duration::from_millis(40), true)
+                .is_none()
+        );
+        assert_eq!(prediction.frame, frame);
+        assert!(prediction.steps.is_empty());
+        assert!(!prediction.jump && !prediction.crouch);
+        prediction.reconcile(seed, &world, now + Duration::from_millis(40), false, 0.);
+        assert!(
+            prediction
+                .advance(&world, &input, now + Duration::from_millis(80), true)
+                .is_some()
+        );
+        assert!(prediction.frame > frame);
+    }
     fn scene() -> (Terrain, Seed) {
         let mut world = Terrain::new(42, true);
         for x in -1..=1 {

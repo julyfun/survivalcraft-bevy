@@ -147,13 +147,20 @@ pub struct State {
     changed: BTreeSet<[i32; 2]>,
     pub serial: u64,
     pub(crate) last_sky: Option<u8>,
+    error: Option<&'static str>,
 }
 impl State {
-    pub fn ensure(&mut self, k: [i32; 2]) {
-        if let std::collections::btree_map::Entry::Vacant(e) = self.chunks.entry(k) {
-            e.insert(Chunk::default());
-            self.pending.insert(k);
+    pub fn ensure(&mut self, k: [i32; 2]) -> &mut Chunk {
+        match self.chunks.entry(k) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                self.pending.insert(k);
+                entry.insert(Chunk::default())
+            }
         }
+    }
+    pub fn error(&self) -> Option<&'static str> {
+        self.error
     }
     pub fn remove(&mut self, k: [i32; 2]) {
         self.chunks.remove(&k);
@@ -186,11 +193,13 @@ impl State {
             .map_or(0, |c| c.light[index(p[0] & 15, p[1], p[2] & 15)])
     }
     pub fn ready(&self, k: [i32; 2]) -> bool {
-        self.chunks.get(&k).is_some_and(|c| c.phase == Phase::Ready)
+        self.error.is_none() && self.chunks.get(&k).is_some_and(|c| c.phase == Phase::Ready)
     }
     fn set(&mut self, p: [i32; 3], level: u8) {
         let k = key(p);
-        let c = self.chunks.get_mut(&k).unwrap();
+        let Some(c) = self.chunks.get_mut(&k) else {
+            return;
+        };
         let i = index(p[0] & 15, p[1], p[2] & 15);
         if c.light[i] != level {
             c.light[i] = level;
@@ -306,8 +315,7 @@ impl State {
                 let min = neighbors
                     .iter()
                     .map(|p| self.shaft(p[0], p[1]) >> 24)
-                    .min()
-                    .unwrap() as i32;
+                    .fold(u32::MAX, u32::min) as i32;
                 for y in min..=top {
                     let p = [px, y, pz];
                     let value = w.value(p);
@@ -317,8 +325,7 @@ impl State {
                             neighbors
                                 .iter()
                                 .map(|n| self.level([n[0], y, n[1]]))
-                                .max()
-                                .unwrap(),
+                                .fold(0, u8::max),
                         ) - 1
                             - prop.attenuation;
                         if light > i32::from(self.level(p)) {
@@ -417,6 +424,10 @@ impl State {
         i
     }
     pub fn propagate_chunk(&mut self, w: &impl World, k: [i32; 2]) -> (usize, usize) {
+        if !self.chunks.contains_key(&k) {
+            self.pending.remove(&k);
+            return (0, 0);
+        }
         self.sources.clear();
         self.generate_sources(w, k);
         for face in 0..4 {
@@ -424,7 +435,9 @@ impl State {
         }
         let initial = self.sources.len();
         self.propagate(w);
-        self.chunks.get_mut(&k).unwrap().phase = Phase::Ready;
+        if let Some(chunk) = self.chunks.get_mut(&k) {
+            chunk.phase = Phase::Ready;
+        }
         self.changed.insert(k);
         self.pending.remove(&k);
         self.work.propagated += 1;
@@ -433,12 +446,19 @@ impl State {
     /// A fixed budget bounds authority work. Each leaf matches one original light
     /// stage; dependencies follow original X then Z neighborhood traversal.
     pub fn step(&mut self, w: &impl World, sky: u8, budget: usize) {
+        if self.error.is_some() {
+            return;
+        }
         for _ in 0..budget {
             let Some(&root) = self.pending.first() else {
                 break;
             };
             let mut k = root;
-            if self.chunks[&root].phase == Phase::Propagate {
+            let Some(root_phase) = self.chunks.get(&root).map(|chunk| chunk.phase) else {
+                self.pending.remove(&root);
+                continue;
+            };
+            if root_phase == Phase::Propagate {
                 let neighbor = (-1..=1)
                     .flat_map(|x| (-1..=1).map(move |z| [root[0] + x, root[1] + z]))
                     .find(|p| {
@@ -450,10 +470,16 @@ impl State {
                     k = n;
                 }
             }
-            match self.chunks[&k].phase {
+            let Some(phase) = self.chunks.get(&k).map(|chunk| chunk.phase) else {
+                self.pending.remove(&k);
+                continue;
+            };
+            match phase {
                 Phase::Sunlight => {
                     if self.sunlight(w, k, sky).is_err() {
-                        self.chunks.get_mut(&k).unwrap().phase = Phase::Invalid;
+                        if let Some(chunk) = self.chunks.get_mut(&k) {
+                            chunk.phase = Phase::Invalid;
+                        }
                         self.pending.remove(&k);
                     }
                 }
@@ -465,15 +491,25 @@ impl State {
                 }
             }
         }
+        // Reserve all revisions before publishing any of this batch. A wrapped
+        // or partially published batch could make clients accept stale colors.
+        if u64::try_from(self.changed.len())
+            .ok()
+            .and_then(|count| self.serial.checked_add(count))
+            .is_none()
+        {
+            self.error = Some("Logical light revision counter exhausted");
+            return;
+        }
         for k in std::mem::take(&mut self.changed) {
-            self.serial = self.serial.checked_add(1).expect("light revision space");
+            self.serial += 1;
             if let Some(c) = self.chunks.get_mut(&k) {
                 c.revision = self.serial;
             }
         }
     }
     pub fn settled(&self) -> bool {
-        self.pending.is_empty()
+        self.error.is_none() && self.pending.is_empty()
     }
 }
 

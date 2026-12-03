@@ -195,7 +195,12 @@ impl I18n {
         &self.fonts[self.current]
     }
     fn warn_once(&self, key: &str, error: &str) {
-        if self.warnings.lock().unwrap().insert(key.to_owned()) {
+        if self
+            .warnings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.to_owned())
+        {
             warn!("Localization {key}: {error}");
         }
     }
@@ -441,7 +446,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 .schema
                 .contains_key(&format!("item-v-{}", e.value))
         })
-        .unwrap();
+        .ok_or("Fallback verification requires an untranslated source item")?;
     if i.text("item-v-27") != "工作台"
         || i.item_name(untranslated.value, "WRONG FALLBACK") != untranslated.name
     {
@@ -456,12 +461,30 @@ pub fn verify() -> Result<serde_json::Value, String> {
     let r = serde_json::json!({"catalogs":2,"required_ui_keys":english.catalogs["en-US"].schema.keys().filter(|k|k.starts_with("ui-")).count(),"source_item_keys":english.catalogs["en-US"].schema.keys().filter(|k|k.starts_with("item-")).count(),"chinese_item_keys":i.catalogs["zh-CN"].schema.keys().filter(|k|k.starts_with("item-")).count(),"requested":i.requested,"resolved":i.current,"differences":differences});
     crate::save::write_bytes_atomic(
         std::path::Path::new("validation/i18n-catalog-report.json"),
-        serde_json::to_string_pretty(&r).unwrap().as_bytes(),
+        serde_json::to_string_pretty(&r)
+            .map_err(|error| error.to_string())?
+            .as_bytes(),
     )?;
     Ok(r)
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn localization_warning_deduplication_survives_a_poisoned_reporter() {
+        let locale = super::I18n::new(Some("en-US"), None).unwrap();
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _guard = locale.warnings.lock().unwrap();
+                panic!("injected diagnostic panic");
+            }))
+            .is_err()
+        );
+        locale.warn_once("probe-key", "diagnostic");
+        locale.warn_once("probe-key", "diagnostic");
+        let warnings = locale.warnings.lock().unwrap_err().into_inner();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings.contains("probe-key"));
+    }
     #[test]
     fn catalog_arguments_fallback_plural_and_source_identity() {
         let r = super::verify().unwrap();
