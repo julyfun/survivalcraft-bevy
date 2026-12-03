@@ -122,21 +122,17 @@ impl Core {
         }
         let current = a.view.inventory.slot(slot);
         a.weapon.binding = (current.count > 0).then_some((slot, current.value));
-        a.weapon.view = out
-            .sights
-            .zip(out.first)
-            .map(|(direction, (offset, rotation))| {
-                let pose = a.weapon.state.pose.unwrap();
-                View {
-                    slot: slot as u8,
-                    direction: direction.to_array(),
-                    offset: offset.to_array(),
-                    rotation: rotation.to_array(),
-                    hand: pose.hand,
-                    hand_offset: pose.offset.to_array(),
-                    hand_rotation: pose.rotation.to_array(),
-                }
-            });
+        a.weapon.view = out.sights.zip(out.first).zip(a.weapon.state.pose).map(
+            |((direction, (offset, rotation)), pose)| View {
+                slot: slot as u8,
+                direction: direction.to_array(),
+                offset: offset.to_array(),
+                rotation: rotation.to_array(),
+                hand: pose.hand,
+                hand_offset: pose.offset.to_array(),
+                hand_rotation: pose.rotation.to_array(),
+            },
+        );
         for cue in out.sounds {
             let position = cue.position.unwrap_or(context.eye);
             let mut sound = self

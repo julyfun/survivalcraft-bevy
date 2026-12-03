@@ -66,13 +66,15 @@ fn step(app: &mut App) {
 }
 
 fn send(app: &mut App, sequence: u64, input: Input) {
+    let tick = app.world().resource::<Frame>().tick;
     app.world_mut()
-        .resource_mut::<InputQueue>()
+        .resource_mut::<controls::Queue>()
         .0
-        .push(InputCommand {
+        .push(controls::Command {
             player: 1,
             sequence,
-            input,
+            tick,
+            intent: crate::protocol::Intent::Input(input),
         });
 }
 
@@ -156,10 +158,10 @@ fn ecs_input_rejects_invalid_values_and_preserves_edges_until_consumed() {
         },
     );
     step(&mut app);
-    assert!(app.world().resource::<InputResults>().0[0].2.is_err());
+    assert!(app.world().resource::<controls::Results>().0[0].2.is_err());
     assert_eq!(
         app.world().get::<Controller>(entity).unwrap().acknowledged,
-        0
+        1
     );
     send(
         &mut app,
@@ -171,7 +173,7 @@ fn ecs_input_rejects_invalid_values_and_preserves_edges_until_consumed() {
         },
     );
     step(&mut app);
-    assert!(app.world().resource::<InputResults>().0[0].2.is_err());
+    assert!(app.world().resource::<controls::Results>().0[0].2.is_err());
     send(
         &mut app,
         3,
@@ -207,7 +209,7 @@ fn ecs_input_rejects_invalid_values_and_preserves_edges_until_consumed() {
         },
     );
     step(&mut app);
-    assert!(app.world().resource::<InputResults>().0[0].2.is_err());
+    assert!(app.world().resource::<controls::Results>().0[0].2.is_err());
     assert!(!app.world().get::<MotorControl>(entity).unwrap().0.jump);
 }
 
@@ -351,7 +353,7 @@ fn ecs_offline_players_do_not_move_or_block_connected_players() {
         },
     );
     step(&mut app);
-    assert!(app.world().resource::<InputResults>().0[0].2.is_err());
+    assert!(app.world().resource::<controls::Results>().0[0].2.is_err());
     assert_eq!(
         before,
         app.world()

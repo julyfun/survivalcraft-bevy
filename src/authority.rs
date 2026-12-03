@@ -1053,9 +1053,8 @@ impl Core {
             return Err("Player is already connected".into());
         }
         self.adopt_hotbar(id)?;
-        let a = self.players.get_mut(&id).ok_or("Unknown player")?;
-        a.input = Input::default();
-        a.last_input = self.tick;
+        self.control_connection(id, crate::simulation::controls::Connection::Joined)?;
+        let a = self.players.get(&id).ok_or("Unknown player")?;
         self.save_requested = true;
         Ok((id, a.token.clone()))
     }
@@ -1064,11 +1063,10 @@ impl Core {
         self.remove_creature_attacker(BodyId::Player(id));
         self.connected.remove(&id);
         self.body_space.remove(BodyId::Player(id));
-        if let Some(a) = self.players.get_mut(&id) {
-            a.crossbow_drag = None;
-            a.input = Input::default();
-            a.inspecting_stats = false;
-            a.view.mining = None;
+        if let Err(error) =
+            self.control_connection(id, crate::simulation::controls::Connection::Left)
+        {
+            self.simulation_error = Some(error);
         }
         self.save_requested = true;
     }
@@ -1079,49 +1077,16 @@ impl Core {
         tick: u64,
         intent: Intent,
     ) -> Result<(), String> {
-        if let Some(error) = &self.simulation_error {
-            return Err(error.clone());
+        let accepted = self.admit_command(id, sequence, tick, intent)?;
+        if accepted.cancel_weapon {
+            self.cancel_weapon(id);
         }
-        if !self.connected.contains(&id) {
-            return Err("Disconnected player".into());
-        }
-        let a = self.players.get_mut(&id).ok_or("Unknown player")?;
-        if sequence != a.view.acknowledged + 1 {
-            return Err("Duplicate or out-of-order sequence".into());
-        }
-        a.view.acknowledged = sequence;
-        if tick > self.tick + 120 || tick.saturating_add(120) < self.tick {
-            return Err("Stale or future tick".into());
-        }
-        if a.view.health <= 0.
-            && !matches!(
-                intent,
-                Intent::Input(_) | Intent::Save | Intent::Respawn | Intent::CloseCrafting
-            )
-        {
-            return Err("Player is dead".into());
-        }
-        if a.sleep_blocked()
-            && !matches!(
-                intent,
-                Intent::Input(_)
-                    | Intent::Save
-                    | Intent::WakeUp
-                    | Intent::Respawn
-                    | Intent::CloseCrafting
-                    | Intent::HotbarSize { .. }
-            )
-        {
-            return Err("Player input is locked during sleep".into());
-        }
-        let cancel_input = matches!(&intent, Intent::Input(i) if i.cancel_aim || !i.active);
+        let crate::simulation::controls::Action::Dispatch(intent) = accepted.action else {
+            return Ok(());
+        };
         if let Intent::Debug(action) = intent {
             return self.debug_command(id, action);
         }
-        if !matches!(intent, Intent::Input(_) | Intent::Save) {
-            self.cancel_weapon(id);
-        }
-        let a = self.players.get_mut(&id).ok_or("Unknown player")?;
         if matches!(intent, Intent::CycleTime) {
             if self.mode() != crate::world_rules::Mode::Creative {
                 return Err("Time changes require Creative mode".into());
@@ -1171,41 +1136,7 @@ impl Core {
             return self.inventory_command(id, operation);
         }
         match intent {
-            Intent::Input(mut input) => {
-                crate::simulation::validate_input(&input, self.config.survival)?;
-                if a.view.health <= 0. || a.sleep_blocked() {
-                    input = Input {
-                        active: input.active,
-                        yaw: a.view.yaw,
-                        pitch: a.view.pitch,
-                        selected: a.view.selected,
-                        ..Default::default()
-                    };
-                }
-                input.yaw = input.yaw.rem_euclid(std::f32::consts::TAU);
-                input.selected =
-                    crate::hotbar::selected(i32::from(input.selected), a.view.inventory.visible)
-                        as u8;
-                input.pitch = input.pitch.clamp(-1.553, 1.553);
-                if !input.dig
-                    && let Some(combat) = a.combat.as_mut()
-                {
-                    combat.dig_blocked = false;
-                }
-                if input.axes != [0.; 3]
-                    || input.jump
-                    || input.dig
-                    || input.use_item
-                    || input.toggle_flight
-                    || input.toggle_crouch
-                {
-                    a.crossbow_drag = None;
-                }
-                // Keep rising edges if multiple inputs arrive before the same simulation tick.
-                crate::simulation::merge_edges(&mut input, &a.input);
-                a.input = input;
-                a.last_input = self.tick;
-            }
+            Intent::Input(_) => unreachable!("input is applied by ECS admission"),
             Intent::ContainerMove { .. } => unreachable!(),
             Intent::EditVoltage { .. } | Intent::EditDelay { .. } => unreachable!(),
             Intent::Equip { .. }
@@ -1225,9 +1156,6 @@ impl Core {
             | Intent::InspectStats
             | Intent::Choke => unreachable!(),
             Intent::HotbarSize { .. } | Intent::WorldDrop { .. } => unreachable!(),
-        }
-        if cancel_input {
-            self.cancel_weapon(id);
         }
         Ok(())
     }

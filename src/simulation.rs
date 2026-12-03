@@ -1,6 +1,7 @@
 //! Shared, headless authority schedules. Rendering and transport are consumers,
 //! not dependencies of the simulation. Dense terrain remains a resource.
 pub mod contacts;
+pub mod controls;
 pub mod disease;
 pub mod entities;
 pub mod inventories;
@@ -119,18 +120,6 @@ pub struct BodyEvents {
     pub footfalls: Vec<(BodyId, crate::locomotion_state::Footfall)>,
 }
 
-pub struct InputCommand {
-    pub player: PlayerId,
-    pub sequence: u64,
-    pub input: Input,
-}
-
-#[derive(Resource, Default)]
-pub struct InputQueue(pub Vec<InputCommand>);
-
-#[derive(Resource, Default)]
-pub struct InputResults(pub Vec<(PlayerId, u64, Result<(), String>)>);
-
 pub struct AuthorityPlugin;
 impl Plugin for AuthorityPlugin {
     fn build(&self, app: &mut App) {
@@ -140,8 +129,6 @@ impl Plugin for AuthorityPlugin {
             .init_resource::<SpatialIndex>()
             .init_resource::<BodyEvents>()
             .init_resource::<NavigationBodies>()
-            .init_resource::<InputQueue>()
-            .init_resource::<InputResults>()
             .init_resource::<entities::Identities>()
             .init_schedule(AuthorityStep)
             .configure_sets(
@@ -170,12 +157,7 @@ impl Plugin for AuthorityPlugin {
                 )
                     .chain(),
             )
-            .add_systems(
-                AuthorityStep,
-                (clear_body_events, ingest_inputs)
-                    .chain()
-                    .in_set(Phase::Input),
-            )
+            .add_systems(AuthorityStep, clear_body_events.in_set(Phase::Input))
             .add_systems(
                 AuthorityStep,
                 (prepare_body_profiles, register_bodies)
@@ -206,6 +188,7 @@ impl Plugin for AuthorityPlugin {
                 (project_players, project_creatures).in_set(Phase::Project),
             )
             .add_systems(AuthorityStep, consume_edges.in_set(Phase::Finish));
+        controls::configure(app);
         life::configure(app);
         physiology::configure(app);
         items::configure(app);
@@ -215,62 +198,6 @@ impl Plugin for AuthorityPlugin {
         strikes::configure(app);
         melee::configure(app);
         inventories::configure(app);
-    }
-}
-
-fn ingest_inputs(
-    mut queue: ResMut<InputQueue>,
-    mut results: ResMut<InputResults>,
-    identities: Res<entities::Identities>,
-    frame: Res<Frame>,
-    rules: Res<Rules>,
-    mut players: Query<
-        (
-            &mut Controller,
-            &CharacterValues,
-            &Life,
-            &Conditions,
-            &entities::Equipment,
-        ),
-        With<Simulated>,
-    >,
-) {
-    results.0.clear();
-    for command in queue.0.drain(..) {
-        let result = (|| {
-            let entity = identities
-                .players
-                .get(&command.player)
-                .ok_or("Unknown player")?;
-            let (mut controller, values, life, conditions, equipment) = players
-                .get_mut(*entity)
-                .map_err(|_| "Player is not connected")?;
-            if command.sequence <= controller.acknowledged {
-                return Err("Stale input sequence".into());
-            }
-            let mut input = command.input;
-            validate_input(&input, rules.survival)?;
-            if life.health <= 0. || conditions.sleep_blocked() {
-                input = Input {
-                    active: input.active,
-                    yaw: values.yaw,
-                    pitch: values.pitch,
-                    selected: values.selected,
-                    ..Default::default()
-                };
-            }
-            input.yaw = input.yaw.rem_euclid(std::f32::consts::TAU);
-            input.pitch = input.pitch.clamp(-1.553, 1.553);
-            input.selected =
-                crate::hotbar::selected(i32::from(input.selected), equipment.inventory.visible)
-                    as u8;
-            merge_edges(&mut input, &controller.input);
-            controller.input = input;
-            controller.last_input = frame.tick;
-            controller.acknowledged = command.sequence;
-            Ok(())
-        })();
-        results.0.push((command.player, command.sequence, result));
     }
 }
 

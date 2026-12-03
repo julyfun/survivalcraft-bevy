@@ -146,7 +146,8 @@ pub fn configure(app: &mut App) {
                 super::rest::process_requests,
             )
                 .chain()
-                .in_set(Phase::Input),
+                .in_set(Phase::Input)
+                .after(super::controls::Admission),
         )
         .add_systems(
             AuthorityStep,

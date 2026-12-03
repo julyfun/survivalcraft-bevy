@@ -61,6 +61,7 @@ mod combat;
 mod combat_parity;
 mod combat_server;
 mod combat_ui;
+mod control_server;
 mod converter_capture;
 mod converter_shapes;
 mod corpse_pose;
