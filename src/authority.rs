@@ -247,7 +247,6 @@ struct Stored {
 pub struct Core {
     pub(crate) simulation: crate::simulation::AuthorityWorld,
     pub(crate) simulation_error: Option<String>,
-    pub moving: crate::moving_blocks::State,
     /// Trusted host session policy; never enabled by a client intent or save.
     pub(crate) debug: Option<crate::debug_tools::Authority>,
     pub lighting: crate::lighting::State,
@@ -320,7 +319,6 @@ impl Core {
         let mut core = Self {
             simulation: crate::simulation::AuthorityWorld::new()?,
             simulation_error: None,
-            moving: Default::default(),
             lighting: Default::default(),
             weapon_randoms: std::array::from_fn(|i| {
                 crate::noise::Random::new(config.seed ^ (0x57455000 + i as u32))
@@ -415,7 +413,7 @@ impl Core {
                 if !moving.valid() {
                     return Err("Invalid saved moving blocks".into());
                 }
-                core.moving = moving;
+                core.simulation.restore_moving(moving)?;
             }
             *core.simulation.population_state_mut() = saved
                 .natural
@@ -839,7 +837,7 @@ impl Core {
                 .view(core.simulation.time().elapsed),
         );
         core.world.weather = core.simulation.time().weather.view();
-        core.world.moving = crate::moving_blocks::colliders(&core.moving.sets);
+        core.world.moving = crate::moving_blocks::colliders_from(core.simulation.moving_active());
         Ok(core)
     }
     pub(crate) fn new_actor(&self, id: PlayerId, name: String) -> Result<Actor, String> {
@@ -1955,7 +1953,10 @@ impl Core {
             .collect();
         edits.sort_unstable();
         Stored {
-            moving_blocks: self.moving.populated().then(|| self.moving.clone()),
+            moving_blocks: self
+                .simulation
+                .moving_populated()
+                .then(|| self.simulation.saved_moving()),
             natural: self
                 .simulation
                 .population_state()
@@ -1969,7 +1970,7 @@ impl Core {
             weather: Some(self.simulation.time().weather.clone()),
             lightning: Some(self.simulation.storm().clone()),
             calendar: Some(self.simulation.time().calendar.clone()),
-            version: if self.moving.populated() {
+            version: if self.simulation.moving_populated() {
                 15
             } else if self
                 .creatures
@@ -2051,7 +2052,7 @@ impl Core {
                 })
                 .collect(),
             next_creature: self.simulation.next_creature().or_else(|| {
-                (self.moving.populated()
+                (self.simulation.moving_populated()
                     || self
                         .creatures
                         .iter()

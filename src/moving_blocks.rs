@@ -186,9 +186,6 @@ pub struct State {
     pub retired: Vec<(u64, Set)>,
 }
 impl State {
-    pub fn populated(&self) -> bool {
-        self.next != 0 || !self.pending.is_empty()
-    }
     pub fn valid(&self) -> bool {
         let mut seen = std::collections::BTreeSet::new();
         self.next < u64::MAX

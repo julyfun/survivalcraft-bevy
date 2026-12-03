@@ -220,7 +220,7 @@ fn moving_chunk_index_matches_all_set_pairs_before_and_after_cross_chunk_updates
 }
 
 #[test]
-fn moving_adapter_preserves_storage_and_returns_original_sets_on_invalid_clock() {
+fn moving_adapter_preserves_resident_entities_and_storage_on_invalid_clock() {
     let mut app = fixture();
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
@@ -234,23 +234,27 @@ fn moving_adapter_preserves_storage_and_returns_original_sets_on_invalid_clock()
         ..Default::default()
     };
     let before = serde_json::to_value(&state).unwrap();
-    let (state, events) = authority
-        .moving(
-            Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
-                frame: Frame {
-                    dt: f32::NAN,
-                    ..Default::default()
-                },
-                enabled: true,
+    authority.restore_moving(state).unwrap();
+    let events = authority
+        .moving(Context {
+            terrain: &mut terrain,
+            catalog: &mut catalog,
+            frame: Frame {
+                dt: f32::NAN,
+                ..Default::default()
             },
-            state,
-        )
+            enabled: true,
+        })
         .unwrap();
     assert!(events.error.is_some());
-    assert_eq!(serde_json::to_value(&state).unwrap(), before);
-    assert_eq!(state.sets[0].blocks.as_ptr(), blocks);
+    assert_eq!(
+        serde_json::to_value(authority.saved_moving()).unwrap(),
+        before
+    );
+    assert_eq!(
+        authority.moving_active().next().unwrap().blocks.as_ptr(),
+        blocks
+    );
     assert_eq!(
         std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
         chunk
@@ -261,6 +265,193 @@ fn moving_adapter_preserves_storage_and_returns_original_sets_on_invalid_clock()
             .query::<&MovingSet>()
             .iter(&authority.world)
             .count(),
+        1
+    );
+}
+
+#[test]
+fn resident_moving_sets_keep_entities_and_block_buffers_through_native_phases_and_receipt_expiry() {
+    let mut app = fixture();
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = crate::authority::Core::open(
+        crate::authority::Config {
+            natural_spawning: false,
+            seed: 42,
+            flat: true,
+            survival: true,
+            save: directory.path().join("resident-moving.server.json"),
+            legacy: None,
+            source: None,
+        },
+        Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap();
+    core.world = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let prepare = |core: &mut crate::authority::Core, cell: IVec3| {
+        core.edit(cell - IVec3::Y, 3);
+        core.edit(cell, 7);
+        core.edit(cell + IVec3::Y, 6);
+        core.edit(cell - IVec3::Y, 0);
+    };
+    prepare(&mut core, CELL);
+    core.tick = 1;
+    core.update_moving_blocks().unwrap();
+    let entity = *core
+        .simulation
+        .world
+        .resource::<Registry>()
+        .active
+        .values()
+        .next()
+        .unwrap();
+    let blocks = core
+        .simulation
+        .world
+        .get::<MovingSet>(entity)
+        .unwrap()
+        .0
+        .blocks
+        .as_ptr();
+    let metadata = std::ptr::from_ref(core.simulation.moving_state());
+    let registry = std::ptr::from_ref(core.simulation.world.resource::<Registry>());
+    let mut landed = None;
+    for tick in 2..=180 {
+        core.tick = tick;
+        if tick == 3 {
+            prepare(&mut core, CELL + IVec3::X * 3);
+        }
+        core.update_moving_blocks().unwrap();
+        core.update_campfires().unwrap();
+        core.update_fire().unwrap();
+        core.update_actors().unwrap();
+        assert!(
+            core.simulation_error.is_none(),
+            "{:?}",
+            core.simulation_error
+        );
+        assert_eq!(std::ptr::from_ref(core.simulation.moving_state()), metadata);
+        assert_eq!(
+            std::ptr::from_ref(core.simulation.world.resource::<Registry>()),
+            registry
+        );
+        if let Some(set) = core.simulation.world.get::<MovingSet>(entity) {
+            assert_eq!(set.0.blocks.as_ptr(), blocks);
+            if let Some(retired) = core.simulation.world.get::<Retired>(entity) {
+                assert_eq!(*landed.get_or_insert(tick), retired.tick);
+                assert!(tick - retired.tick < 120);
+                assert!(core.simulation.moving_retired().any(|(_, set)| set.id == 1));
+            } else {
+                assert!(core.simulation.moving_active().any(|set| set.id == 1));
+                assert!(
+                    core.world
+                        .moving
+                        .in_box(Vec3::new(3., 63., 3.), Vec3::new(6., 75., 6.))
+                        .next()
+                        .is_some()
+                );
+            }
+        } else {
+            assert!(tick >= landed.unwrap() + 120);
+            assert!(core.simulation.moving_retired().all(|(_, set)| set.id != 1));
+        }
+    }
+    assert!(landed.is_some());
+    assert!(core.simulation.moving_active().next().is_none());
+    assert!(core.simulation.moving_retired().next().is_none());
+    assert_eq!(core.simulation.moving_state().next, 2);
+    assert_eq!(
+        core.simulation
+            .world
+            .query::<&MovingSet>()
+            .iter(&core.simulation.world)
+            .count(),
         0
     );
+    for x in [4, 7] {
+        assert_eq!(core.world.get(IVec3::new(x, 65, 4)), 7);
+        assert_eq!(core.world.get(IVec3::new(x, 66, 4)), 6);
+    }
+}
+
+#[test]
+fn moving_restore_is_atomic_and_preserves_saved_and_retired_order_without_sorting_by_id() {
+    let mut authority = AuthorityWorld::new().unwrap();
+    let state = moving_blocks::State {
+        next: 7,
+        revision: 42,
+        pending: BTreeSet::from([[4, 70, 4]]),
+        sets: vec![column(7, CELL), column(2, CELL + IVec3::X * 3)],
+        retired: vec![(9, column(1, CELL + IVec3::X * 6))],
+    };
+    let before = serde_json::to_value(&state).unwrap();
+    let first_buffer = state.sets[0].blocks.as_ptr();
+    authority.restore_moving(state).unwrap();
+    let entities: Vec<_> = authority
+        .world
+        .resource::<Registry>()
+        .active
+        .values()
+        .copied()
+        .collect();
+    let retired: Vec<_> = authority
+        .world
+        .resource::<Registry>()
+        .retired
+        .values()
+        .copied()
+        .collect();
+    assert_eq!(
+        authority
+            .moving_active()
+            .map(|set| set.id)
+            .collect::<Vec<_>>(),
+        [7, 2]
+    );
+    assert_eq!(
+        authority
+            .moving_retired()
+            .map(|(tick, set)| (tick, set.id))
+            .collect::<Vec<_>>(),
+        [(9, 1)]
+    );
+    assert_eq!(
+        authority.moving_active().next().unwrap().blocks.as_ptr(),
+        first_buffer
+    );
+    assert_eq!(authority.moving_state().revision, 42);
+    let mut bad = authority.saved_moving();
+    bad.retired.push((10, column(7, CELL)));
+    assert!(authority.restore_moving(bad).is_err());
+    let mut bad = authority.saved_moving();
+    bad.sets[0].id = 0;
+    assert!(authority.restore_moving(bad).is_err());
+    assert_eq!(
+        authority
+            .world
+            .resource::<Registry>()
+            .active
+            .values()
+            .copied()
+            .collect::<Vec<_>>(),
+        entities
+    );
+    assert_eq!(
+        authority
+            .world
+            .resource::<Registry>()
+            .retired
+            .values()
+            .copied()
+            .collect::<Vec<_>>(),
+        retired
+    );
+    assert_eq!(
+        authority.moving_active().next().unwrap().blocks.as_ptr(),
+        first_buffer
+    );
+    assert_eq!(
+        serde_json::to_value(authority.saved_moving()).unwrap(),
+        before
+    );
+    assert_eq!(authority.moving_state().revision, 42);
 }

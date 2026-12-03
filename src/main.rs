@@ -3150,6 +3150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 && !capture_modes
                                 && !capture_hotbar
                                 && !capture_world_drop
+                                && !capture_loose
                                 && !capture_feeding
                                 && !capture_world_menu
                                 && !capture_sleep
@@ -3175,6 +3176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 && !capture_modes
                                 && !capture_hotbar
                                 && !capture_world_drop
+                                && !capture_loose
                                 && !capture_feeding
                                 && !capture_world_menu
                                 && !capture_sleep

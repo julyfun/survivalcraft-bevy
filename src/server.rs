@@ -419,7 +419,7 @@ impl Runtime {
                         .map(|(_, m)| m),
                 )?;
                 peer.io.send(&self.core.snapshot(id))?;
-                if peer.known_moving != Some(self.core.moving.revision) {
+                if peer.known_moving != Some(self.core.simulation.moving_state().revision) {
                     let center = Vec3::from_array(self.core.players[&id].view.position);
                     let near = |set: &crate::moving_blocks::Set| {
                         center.distance_squared(Vec3::from_array(set.position)) <= 128. * 128.
@@ -428,23 +428,21 @@ impl Runtime {
                         tick: self.core.tick,
                         active: self
                             .core
-                            .moving
-                            .sets
-                            .iter()
+                            .simulation
+                            .moving_active()
                             .filter(|s| near(s))
                             .cloned()
                             .collect(),
                         settled: self
                             .core
-                            .moving
-                            .retired
-                            .iter()
+                            .simulation
+                            .moving_retired()
                             .map(|(_, s)| s)
                             .filter(|s| near(s))
                             .cloned()
                             .collect(),
                     })?;
-                    peer.known_moving = Some(self.core.moving.revision);
+                    peer.known_moving = Some(self.core.simulation.moving_state().revision);
                 }
                 let center = key(Vec3::from_array(self.core.players[&id].view.position)
                     .floor()

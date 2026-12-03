@@ -24,6 +24,11 @@ pub struct State {
     retired_order: u64,
     had_sets: bool,
 }
+#[derive(Resource, Default)]
+struct Registry {
+    active: BTreeMap<u64, Entity>,
+    retired: BTreeMap<u64, Entity>,
+}
 #[derive(Resource)]
 pub struct Policy {
     pub enabled: bool,
@@ -104,6 +109,7 @@ pub fn notify(terrain: &Terrain, pending: &mut BTreeSet<[i32; 3]>, p: IVec3, ena
 }
 pub fn configure(app: &mut App) {
     app.init_resource::<State>()
+        .init_resource::<Registry>()
         .init_resource::<Policy>()
         .init_resource::<Events>()
         .init_resource::<Index>()
@@ -126,11 +132,15 @@ fn begin(
     *events = Events::default();
     index.cells.clear();
     index.entries.clear();
+    let mut identities = BTreeSet::new();
     if !frame.dt.is_finite()
         || frame.dt < 0.
         || !frame.age.is_finite()
         || state.next == u64::MAX
-        || sets.iter().any(|(_, set)| !set.0.valid())
+        || state.pending.iter().any(|p| !(1..256).contains(&p[1]))
+        || sets
+            .iter()
+            .any(|(_, set)| !set.0.valid() || set.0.id > state.next || !identities.insert(set.0.id))
     {
         events.error =
             Some("Moving blocks require valid sets and finite nonnegative clocks".into());
@@ -150,6 +160,7 @@ struct Environment<'w> {
     events: ResMut<'w, Events>,
     policy: Res<'w, Policy>,
     index: ResMut<'w, Index>,
+    registry: ResMut<'w, Registry>,
 }
 impl Environment<'_> {
     fn change(&mut self, p: IVec3, value: u32) {
@@ -241,6 +252,7 @@ fn discover(mut environment: Environment, mut commands: Commands) {
         environment.state.next_order += 1;
         let entity = commands.spawn((MovingSet(set), Order(order))).id();
         environment.index.insert(entity, bounds);
+        environment.registry.active.insert(order, entity);
         environment.state.next = id;
         environment.state.revision += 1;
         environment.state.had_sets = true;
@@ -264,7 +276,7 @@ fn advance(
         .collect();
     ordered.sort_by_key(|(order, _)| *order);
     for (_, entity) in ordered {
-        let Ok((_, mut moving, _)) = sets.get_mut(entity) else {
+        let Ok((_, mut moving, source_order)) = sets.get_mut(entity) else {
             continue;
         };
         let set = &mut moving.0;
@@ -314,6 +326,8 @@ fn advance(
             }
             let order = environment.state.retired_order;
             environment.state.retired_order += 1;
+            environment.registry.active.remove(&source_order.0);
+            environment.registry.retired.insert(order, entity);
             commands.entity(entity).insert(Retired {
                 tick: frame.tick,
                 order,
@@ -322,15 +336,27 @@ fn advance(
         }
     }
 }
+#[derive(bevy::ecs::system::SystemParam)]
+struct Completion<'w> {
+    terrain: ResMut<'w, Terrain>,
+    frame: Res<'w, Frame>,
+    state: ResMut<'w, State>,
+    events: Res<'w, Events>,
+    registry: ResMut<'w, Registry>,
+}
 fn finish(
-    mut terrain: ResMut<Terrain>,
-    frame: Res<Frame>,
-    mut state: ResMut<State>,
-    events: Res<Events>,
+    completion: Completion,
     active: Query<(&MovingSet, &Order), Without<Retired>>,
     retired: Query<(Entity, &Retired)>,
     mut commands: Commands,
 ) {
+    let Completion {
+        mut terrain,
+        frame,
+        mut state,
+        events,
+        mut registry,
+    } = completion;
     if events.error.is_some() {
         return;
     }
@@ -339,6 +365,7 @@ fn finish(
     }
     for (entity, retired) in &retired {
         if frame.tick.saturating_sub(retired.tick) >= 120 {
+            registry.retired.remove(&retired.order);
             commands.entity(entity).despawn();
         }
     }
@@ -356,13 +383,59 @@ pub struct Context<'a> {
     pub enabled: bool,
 }
 impl AuthorityWorld {
-    pub fn moving(
-        &mut self,
-        context: Context<'_>,
-        state: moving_blocks::State,
-    ) -> Result<(moving_blocks::State, Events), String> {
-        if !state.valid() {
+    pub fn moving_state(&self) -> &State {
+        self.world.resource::<State>()
+    }
+    pub fn moving_state_mut(&mut self) -> Mut<'_, State> {
+        self.world.resource_mut::<State>()
+    }
+    pub fn moving_populated(&self) -> bool {
+        let state = self.moving_state();
+        state.next != 0 || !state.pending.is_empty()
+    }
+    pub fn moving_active(&self) -> impl Iterator<Item = &Set> {
+        self.world
+            .resource::<Registry>()
+            .active
+            .values()
+            .filter_map(|&entity| self.world.get::<MovingSet>(entity).map(|set| &set.0))
+    }
+    pub fn moving_retired(&self) -> impl Iterator<Item = (u64, &Set)> {
+        self.world
+            .resource::<Registry>()
+            .retired
+            .values()
+            .filter_map(|&entity| {
+                Some((
+                    self.world.get::<Retired>(entity)?.tick,
+                    &self.world.get::<MovingSet>(entity)?.0,
+                ))
+            })
+    }
+    /// Save projection only. Retired sets are short-lived wire receipts.
+    pub fn saved_moving(&self) -> moving_blocks::State {
+        let state = self.moving_state();
+        moving_blocks::State {
+            next: state.next,
+            revision: state.revision,
+            pending: state.pending.clone(),
+            sets: self.moving_active().cloned().collect(),
+            retired: Vec::new(),
+        }
+    }
+    pub fn restore_moving(&mut self, state: moving_blocks::State) -> Result<(), String> {
+        let mut identities: BTreeSet<_> = state.sets.iter().map(|set| set.id).collect();
+        if !state.valid()
+            || state
+                .retired
+                .iter()
+                .any(|(_, set)| !set.valid() || set.id > state.next || !identities.insert(set.id))
+        {
             return Err("Invalid moving block state".into());
+        }
+        let old = std::mem::take(&mut *self.world.resource_mut::<Registry>());
+        for entity in old.active.into_values().chain(old.retired.into_values()) {
+            self.world.despawn(entity);
         }
         let meta = State {
             next: state.next,
@@ -372,20 +445,25 @@ impl AuthorityWorld {
             retired_order: state.retired.len() as u64,
             had_sets: false,
         };
+        let mut registry = Registry::default();
         for (order, set) in state.sets.into_iter().enumerate() {
-            self.world.spawn((MovingSet(set), Order(order as u64)));
+            let order = order as u64;
+            let entity = self.world.spawn((MovingSet(set), Order(order))).id();
+            registry.active.insert(order, entity);
         }
         for (order, (tick, set)) in state.retired.into_iter().enumerate() {
-            self.world.spawn((
-                MovingSet(set),
-                Order(0),
-                Retired {
-                    tick,
-                    order: order as u64,
-                },
-            ));
+            let order = order as u64;
+            let entity = self
+                .world
+                .spawn((MovingSet(set), Order(0), Retired { tick, order }))
+                .id();
+            registry.retired.insert(order, entity);
         }
         self.world.insert_resource(meta);
+        self.world.insert_resource(registry);
+        Ok(())
+    }
+    pub fn moving(&mut self, context: Context<'_>) -> Result<Events, String> {
         self.world.insert_resource(context.frame);
         self.world.insert_resource(Policy {
             enabled: context.enabled,
@@ -395,48 +473,10 @@ impl AuthorityWorld {
         self.world.run_schedule(MovingStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        let mut query = self
-            .world
-            .query_filtered::<(Entity, &Order, Option<&Retired>), With<MovingSet>>();
-        let entities: Vec<_> = query
-            .iter(&self.world)
-            .map(|(entity, order, retired)| (entity, order.0, retired.copied()))
-            .collect();
-        let mut active = Vec::new();
-        let mut retired = Vec::new();
-        for (entity, order, tombstone) in entities {
-            let set = self
-                .world
-                .get_entity_mut(entity)
-                .map_err(|_| "Moving entity is missing")?
-                .take::<MovingSet>()
-                .ok_or("Moving set component is missing")?
-                .0;
-            self.world.despawn(entity);
-            if let Some(tombstone) = tombstone {
-                retired.push((tombstone.order, tombstone.tick, set));
-            } else {
-                active.push((order, set));
-            }
-        }
-        active.sort_by_key(|(order, _)| *order);
-        retired.sort_by_key(|(order, _, _)| *order);
-        let meta = std::mem::take(&mut *self.world.resource_mut::<State>());
-        Ok((
-            moving_blocks::State {
-                next: meta.next,
-                revision: meta.revision,
-                pending: meta.pending,
-                sets: active.into_iter().map(|(_, set)| set).collect(),
-                retired: retired
-                    .into_iter()
-                    .map(|(_, tick, set)| (tick, set))
-                    .collect(),
-            },
-            std::mem::take(&mut *self.world.resource_mut::<Events>()),
-        ))
+        Ok(std::mem::take(&mut *self.world.resource_mut::<Events>()))
     }
 }
+
 #[cfg(test)]
 #[path = "moving_tests.rs"]
 mod tests;

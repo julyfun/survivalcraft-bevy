@@ -34,28 +34,29 @@ impl Core {
     }
     pub(crate) fn notify_loose(&mut self, p: IVec3) {
         let enabled = self.loose_enabled();
-        crate::simulation::moving::notify(&self.world, &mut self.moving.pending, p, enabled);
+        crate::simulation::moving::notify(
+            &self.world,
+            &mut self.simulation.moving_state_mut().pending,
+            p,
+            enabled,
+        );
     }
     pub(crate) fn update_moving_blocks(&mut self) -> Result<(), String> {
         if let Some(error) = &self.simulation_error {
             return Err(error.clone());
         }
         let enabled = self.loose_enabled();
-        let (state, events) = self.simulation.moving(
-            crate::simulation::moving::Context {
-                terrain: &mut self.world,
-                catalog: &mut self.catalog,
-                enabled,
-                frame: crate::simulation::Frame {
-                    tick: self.tick,
-                    age: self.simulation.time().elapsed,
-                    game_time: self.simulation.time().calendar.game_time,
-                    dt: self.sim_dt,
-                },
+        let events = self.simulation.moving(crate::simulation::moving::Context {
+            terrain: &mut self.world,
+            catalog: &mut self.catalog,
+            enabled,
+            frame: crate::simulation::Frame {
+                tick: self.tick,
+                age: self.simulation.time().elapsed,
+                game_time: self.simulation.time().calendar.game_time,
+                dt: self.sim_dt,
             },
-            std::mem::take(&mut self.moving),
-        )?;
-        self.moving = state;
+        })?;
         if let Some(error) = events.error {
             return Err(error);
         }

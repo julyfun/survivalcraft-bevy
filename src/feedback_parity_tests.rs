@@ -183,12 +183,12 @@ fn original_loose_support_destructibility_neighbor_trigger_and_motion_traces() {
             {
                 let sets = frame["sets"].as_array().unwrap();
                 assert_eq!(
-                    core.moving.sets.len(),
+                    core.simulation.moving_active().count(),
                     sets.len(),
                     "{} tick{tick}",
                     c["name"]
                 );
-                for (actual, expected) in core.moving.sets.iter().zip(sets) {
+                for (actual, expected) in core.simulation.moving_active().zip(sets) {
                     assert!(
                         Vec3::from_array(actual.position).distance(vector(&expected["position"]))
                             < 0.00003,
@@ -300,8 +300,8 @@ fn falling_state_survives_save_reload_and_rejects_inconsistent_legacy_headers() 
     c.world.edit(IVec3::new(0, 71, 0), 6);
     c.edit(IVec3::new(1, 70, 0), 3);
     c.update_moving_blocks().unwrap();
-    assert_eq!(c.moving.sets.len(), 1);
-    let expected = c.moving.sets[0].position;
+    assert_eq!(c.simulation.moving_active().count(), 1);
+    let expected = c.simulation.moving_active().next().unwrap().position;
     c.save().unwrap();
     let p = dir.path().join("world.server.json");
     let d: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
@@ -318,7 +318,10 @@ fn falling_state_survives_save_reload_and_rejects_inconsistent_legacy_headers() 
     rules.mode = crate::world_rules::Mode::Adventure;
     library.apply_properties(&draft, rules, &catalog).unwrap();
     let mut reloaded = make_core(dir.path());
-    assert_eq!(reloaded.moving.sets[0].position, expected);
+    assert_eq!(
+        reloaded.simulation.moving_active().next().unwrap().position,
+        expected
+    );
     for tick in 1..=150 {
         c.tick = tick;
         reloaded.tick = tick;
@@ -329,7 +332,7 @@ fn falling_state_survives_save_reload_and_rejects_inconsistent_legacy_headers() 
         c.world.value(IVec3::new(0, 65, 0)),
         reloaded.world.value(IVec3::new(0, 65, 0))
     );
-    assert!(reloaded.moving.sets.is_empty());
+    assert!(reloaded.simulation.moving_active().next().is_none());
     let mut bad = d;
     bad["version"] = 14.into();
     std::fs::write(&p, serde_json::to_vec(&bad).unwrap()).unwrap();
@@ -488,7 +491,7 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
         }
         assert!(acknowledged.into_iter().all(|a| a));
         runtime.cycle();
-        began |= !runtime.core.moving.sets.is_empty();
+        began |= runtime.core.simulation.moving_active().next().is_some();
         for (io, frames) in [
             (&mut local, &mut local_frames),
             (&mut remote, &mut remote_frames),
@@ -505,7 +508,7 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(began, "ordinary mining must start a fall");
-    assert!(runtime.core.moving.sets.is_empty());
+    assert!(runtime.core.simulation.moving_active().next().is_none());
     assert_eq!(runtime.core.world.get(IVec3::new(0, 68, 0)), 7);
     assert!(local_frames.len() > 20);
     assert_eq!(local_frames, remote_frames);
