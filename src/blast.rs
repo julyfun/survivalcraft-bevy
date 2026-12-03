@@ -412,16 +412,19 @@ fn apply_bodies(core: &mut Core, bodies: &[BlastBody]) {
     }
 }
 pub fn on_fire(core: &Core, p: IVec3) -> bool {
+    terrain_on_fire(&core.world, p)
+}
+pub fn terrain_on_fire(terrain: &crate::terrain::Terrain, p: IVec3) -> bool {
     for (face, d) in [IVec3::Z, IVec3::X, IVec3::NEG_Z, IVec3::NEG_X]
         .into_iter()
         .enumerate()
     {
-        let v = core.world.value(p + d);
+        let v = terrain.value(p + d);
         if v & 1023 == 104 && (v >> 14) & (1 << ((face + 2) % 4)) != 0 {
             return true;
         }
     }
-    let above = core.world.value(p + IVec3::Y);
+    let above = terrain.value(p + IVec3::Y);
     above & 1023 == 104 && above >> 14 == 0
 }
 impl Core {
@@ -683,9 +686,25 @@ impl Core {
         let mut projectiles =
             std::mem::replace(&mut self.blast.projectiles, projectiles::State::new(0));
         let elapsed = self.elapsed;
-        let profiles = self.simulation.projectile_profiles().clone();
-        projectiles.update(&profiles, &mut Environment { core: self }, elapsed, dt);
+        let result = (|| -> Result<(), String> {
+            self.simulation
+                .flight_begin(&mut projectiles, elapsed, dt)?;
+            let mut resume = None;
+            while let Some(call) = self
+                .simulation
+                .flight_step(&mut self.world, resume.take())?
+            {
+                resume = Some(crate::simulation::flight::dispatch(
+                    call,
+                    &mut Environment { core: self },
+                )?);
+            }
+            self.simulation.flight_finish(&mut projectiles)
+        })();
         self.blast.projectiles = projectiles;
+        if let Err(error) = result {
+            self.simulation_error = Some(error);
+        }
     }
     fn add_blast_projectile(&mut self, debris: Debris) {
         let id = self.blast.next_projectile;
@@ -838,6 +857,7 @@ impl projectiles::World for Environment<'_> {
     fn ready(&self, p: IVec3) -> bool {
         self.core.world.chunks.contains_key(&key(p))
     }
+    #[cfg(test)]
     fn ray(&self, start: Vec3, end: Vec3, collidable: bool) -> Option<RayHit> {
         crate::raycast::segment_matching(&self.core.world, start, end, |v| {
             !collidable || self.core.world.collidable[(v & 1023) as usize]
@@ -1027,9 +1047,11 @@ impl projectiles::World for Environment<'_> {
     fn destroy(&mut self, p: IVec3) {
         self.change(p, 0);
     }
+    #[cfg(test)]
     fn water_surface(&self, p: IVec3) -> Option<f32> {
         crate::fluids::surface(&self.core.world, p).map(|v| v.0)
     }
+    #[cfg(test)]
     fn on_fire(&self, p: IVec3) -> bool {
         on_fire(self.core, p)
     }

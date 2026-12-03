@@ -1,6 +1,8 @@
 //! Original SubsystemProjectiles integration order, collision response and deferred removal.
+#[cfg(test)]
+use crate::explosions::{pow, random_direction};
 use crate::{
-    explosions::{self, length, normalized, pow, random_direction},
+    explosions::{self, length, normalized},
     noise::Random,
     terrain::RayHit,
 };
@@ -11,13 +13,13 @@ use std::sync::{Arc, OnceLock};
 #[derive(Deserialize)]
 pub struct Properties {
     pub align: bool,
-    damping: f32,
-    tip: f32,
-    disintegrates: bool,
-    stickable: bool,
-    resilience: f32,
-    stick_probability: f32,
-    power: Vec<f32>,
+    pub(crate) damping: f32,
+    pub(crate) tip: f32,
+    pub(crate) disintegrates: bool,
+    pub(crate) stickable: bool,
+    pub(crate) resilience: f32,
+    pub(crate) stick_probability: f32,
+    pub(crate) power: Vec<f32>,
 }
 #[derive(bevy::prelude::Resource, Clone)]
 pub struct Profiles(Arc<Vec<Properties>>);
@@ -121,6 +123,7 @@ impl Projectile {
         }
     }
 }
+#[derive(Clone, Copy, Debug)]
 pub struct BodyHit {
     pub id: u64,
     pub distance: f32,
@@ -159,6 +162,7 @@ pub enum Effect {
 /// Hooks execute at the original call sites, including both hits before selecting the nearest.
 pub trait World: explosions::World {
     fn ready(&self, p: IVec3) -> bool;
+    #[cfg(test)]
     fn ray(&self, start: Vec3, end: Vec3, collidable_only: bool) -> Option<RayHit>;
     fn body_ray(&self, start: Vec3, end: Vec3) -> Option<BodyHit>;
     fn on_hit_as(
@@ -172,7 +176,9 @@ pub trait World: explosions::World {
     fn can_burn_body(&self, id: u64) -> bool;
     fn burn_body(&mut self, id: u64, duration: f32, owner: Option<u64>);
     fn destroy(&mut self, p: IVec3);
+    #[cfg(test)]
     fn water_surface(&self, p: IVec3) -> Option<f32>;
+    #[cfg(test)]
     fn on_fire(&self, p: IVec3) -> bool;
     fn pickable(&mut self, value: u32, position: [f32; 3], stuck: Option<[f32; 16]>);
     fn effect(&mut self, effect: Effect);
@@ -193,14 +199,16 @@ pub struct SavedProjectile {
 fn is_water(world: &impl World, p: Vec3) -> bool {
     crate::fluids::is_water((world.value(p.floor().as_ivec3()) & 1023) as u16)
 }
+#[cfg(test)]
 fn is_magma(world: &impl World, p: Vec3) -> bool {
     world.value(p.floor().as_ivec3()) & 1023 == 92
 }
-fn periodic(time: f64, dt: f32, offset: f64) -> bool {
+pub(crate) fn periodic(time: f64, dt: f32, offset: f64) -> bool {
     let t = time - offset;
     let boundary = t.floor();
     t >= boundary && t - f64::from(dt) < boundary
 }
+#[cfg(test)]
 fn noise(world: &mut impl World, item: &mut Projectile, time: f64) {
     if time - item.last_noise > 0.5 {
         world.effect(Effect::Noise {
@@ -209,6 +217,7 @@ fn noise(world: &mut impl World, item: &mut Projectile, time: f64) {
         item.last_noise = time;
     }
 }
+#[cfg(test)]
 fn try_explode(world: &mut impl World, item: &Projectile) {
     let props = explosions::properties(item.value);
     let pressure = props.pressure[((item.value >> 14) & 15) as usize];
@@ -224,7 +233,7 @@ fn try_explode(world: &mut impl World, item: &Projectile) {
         }));
     }
 }
-fn align_matrix(position: Vec3, velocity: Vec3) -> [f32; 16] {
+pub(crate) fn align_matrix(position: Vec3, velocity: Vec3) -> [f32; 16] {
     let up = normalized(velocity);
     let right = normalized(up.cross(Vec3::Y));
     let backward = -normalized(up.cross(right));
@@ -233,7 +242,7 @@ fn align_matrix(position: Vec3, velocity: Vec3) -> [f32; 16] {
         0., position.x, position.y, position.z, 1.,
     ]
 }
-fn rotate_offset(v: Vec3, rotation: Vec3) -> Vec3 {
+pub(crate) fn rotate_offset(v: Vec3, rotation: Vec3) -> Vec3 {
     let axis = normalized(rotation);
     let angle = f64::from(length(rotation));
     let (s, c) = (angle.sin() as f32, angle.cos() as f32);
@@ -310,6 +319,8 @@ impl State {
         self.items
             .push(Projectile::create(id, debris, time, owner, water));
     }
+    // Independent scalar/source oracle; the production collection runs ProjectileStep.
+    #[cfg(test)]
     pub fn update(&mut self, profiles: &Profiles, world: &mut impl World, time: f64, dt: f32) {
         let mut remove = Vec::new();
         for (index, item) in self.items.iter_mut().enumerate() {
@@ -352,6 +363,7 @@ pub enum Lifecycle {
 impl Projectile {
     /// Updates one authoritative body without owning its collection or identity.
     /// Callbacks remain synchronous and consume the shared random stream in source order.
+    #[cfg(test)]
     pub fn step(
         &mut self,
         profiles: &Profiles,

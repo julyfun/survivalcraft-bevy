@@ -24,7 +24,7 @@ struct Case {
     frames: Vec<Frame>,
     body: Option<Body>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Body {
     bounds_min: [f32; 3],
     bounds_max: [f32; 3],
@@ -132,6 +132,7 @@ impl projectiles::World for Space {
     fn ready(&self, p: IVec3) -> bool {
         !self.invalid && self.world.chunks.contains_key(&key(p))
     }
+    #[cfg(test)]
     fn ray(&self, start: Vec3, end: Vec3, collidable: bool) -> Option<RayHit> {
         crate::raycast::segment_matching(&self.world, start, end, |v| {
             !collidable || self.world.collidable[(v & 1023) as usize]
@@ -177,9 +178,11 @@ impl projectiles::World for Space {
         use explosions::World;
         self.change(p, 0);
     }
+    #[cfg(test)]
     fn water_surface(&self, p: IVec3) -> Option<f32> {
         crate::fluids::surface(&self.world, p).map(|v| v.0)
     }
+    #[cfg(test)]
     fn on_fire(&self, p: IVec3) -> bool {
         for (face, d) in [IVec3::Z, IVec3::X, IVec3::NEG_Z, IVec3::NEG_X]
             .into_iter()
@@ -260,6 +263,51 @@ impl projectiles::World for Space {
         }
     }
 }
+fn space(
+    case: &Case,
+    audio_choices: &BTreeMap<String, Vec<String>>,
+    catalog: &crate::catalog::Catalog,
+) -> Space {
+    let mut world = Terrain::new(42, true);
+    if !case.unloaded {
+        for x in -2..=2 {
+            for z in -2..=2 {
+                world.chunks.insert(IVec2::new(x, z), Chunk::empty());
+            }
+        }
+    }
+    for (&id, b) in &catalog.blocks {
+        world.collidable[id as usize] = b.collidable;
+    }
+    for &[x0, y0, z0, x1, y1, z1, v] in &case.boxes {
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                for z in z0..=z1 {
+                    let p = IVec3::new(x, y, z);
+                    if world.chunks.contains_key(&key(p)) {
+                        world.edit(p, v as u32);
+                    }
+                }
+            }
+        }
+    }
+    Space {
+        world,
+        invalid: case.invalid,
+        changed: Vec::new(),
+        pickables: Vec::new(),
+        queued: Vec::new(),
+        particles: Vec::new(),
+        trails: BTreeSet::new(),
+        time: 0.,
+        body: case.body.clone(),
+        audio_choices: audio_choices.clone(),
+        audio_random: crate::noise::Random::new(31415),
+        audio: Vec::new(),
+        removed_ids: Vec::new(),
+    }
+}
+
 #[derive(Default, Serialize)]
 pub struct Report {
     pub cases: usize,
@@ -269,7 +317,7 @@ pub struct Report {
     pub differences: Vec<String>,
 }
 pub fn verify() -> Result<Report, String> {
-    let profiles = projectiles::Profiles::load()?;
+    let mut simulation = crate::simulation::AuthorityWorld::new()?;
     let data: Data = serde_json::from_reader(flate2::read::GzDecoder::new(
         &include_bytes!("../tests/fixtures/projectiles24/reference.json.gz")[..],
     ))
@@ -279,44 +327,7 @@ pub fn verify() -> Result<Report, String> {
     let mut report = Report::default();
     for case in data.cases {
         report.cases += 1;
-        let mut world = Terrain::new(42, true);
-        if !case.unloaded {
-            for x in -2..=2 {
-                for z in -2..=2 {
-                    world.chunks.insert(IVec2::new(x, z), Chunk::empty());
-                }
-            }
-        }
-        for (&id, b) in &catalog.blocks {
-            world.collidable[id as usize] = b.collidable;
-        }
-        for [x0, y0, z0, x1, y1, z1, v] in case.boxes {
-            for x in x0..=x1 {
-                for y in y0..=y1 {
-                    for z in z0..=z1 {
-                        let p = IVec3::new(x, y, z);
-                        if world.chunks.contains_key(&key(p)) {
-                            world.edit(p, v as u32);
-                        }
-                    }
-                }
-            }
-        }
-        let mut space = Space {
-            world,
-            invalid: case.invalid,
-            changed: Vec::new(),
-            pickables: Vec::new(),
-            queued: Vec::new(),
-            particles: Vec::new(),
-            trails: BTreeSet::new(),
-            time: 0.,
-            body: case.body,
-            audio_choices: data.audio_choices.clone(),
-            audio_random: crate::noise::Random::new(31415),
-            audio: Vec::new(),
-            removed_ids: Vec::new(),
-        };
+        let mut space = space(&case, &data.audio_choices, &catalog);
         let mut state = projectiles::State::new(42);
         for item in case.initial {
             state.add(
@@ -337,7 +348,11 @@ pub fn verify() -> Result<Report, String> {
                 item.creation_time,
                 item.owner,
             );
-            state.items.last_mut().unwrap().trail = item.trail.clone();
+            let last = state
+                .items
+                .last_mut()
+                .ok_or("Added projectile is missing")?;
+            last.trail = item.trail.clone();
             if state.items.last() != Some(&item) {
                 return Err(format!("{}: AddProjectile differs", case.name));
             }
@@ -362,7 +377,12 @@ pub fn verify() -> Result<Report, String> {
                 }
             }
             space.time = expected.time;
-            state.update(&profiles, &mut space, expected.time, data.dt);
+            simulation.flight_begin(&mut state, expected.time, data.dt)?;
+            let mut resume = None;
+            while let Some(call) = simulation.flight_step(&mut space.world, resume.take())? {
+                resume = Some(crate::simulation::flight::dispatch(call, &mut space)?);
+            }
+            simulation.flight_finish(&mut state)?;
             let mut differences = Vec::new();
             if state.items != expected.items {
                 differences.push(format!(
@@ -466,5 +486,96 @@ mod tests {
         )
         .unwrap();
         assert!(report.differences.is_empty(), "{:?}", report.differences);
+    }
+}
+
+#[cfg(test)]
+mod ecs_differential {
+    use super::*;
+    #[test]
+    fn ecs_flight_matches_scalar_source_runner_on_every_reference_frame_and_effect() {
+        let data: Data = serde_json::from_reader(flate2::read::GzDecoder::new(
+            &include_bytes!("../tests/fixtures/projectiles24/reference.json.gz")[..],
+        ))
+        .unwrap();
+        let catalog = crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap();
+        let profiles = projectiles::Profiles::load().unwrap();
+        let mut simulation = crate::simulation::AuthorityWorld::new().unwrap();
+        let mut frames = 0;
+        for case in &data.cases {
+            let mut actual_space = space(case, &data.audio_choices, &catalog);
+            let mut expected_space = space(case, &data.audio_choices, &catalog);
+            let mut actual = projectiles::State::new(42);
+            actual.items = case.initial.clone();
+            let mut expected = projectiles::State::new(42);
+            expected.items = case.initial.clone();
+            for (index, frame) in case.frames.iter().enumerate() {
+                if frame.reload.is_some() {
+                    actual = projectiles::State::load_entities(42, actual.save_entities());
+                    expected = projectiles::State::load_entities(42, expected.save_entities());
+                }
+                actual_space.time = frame.time;
+                expected_space.time = frame.time;
+                expected.update(&profiles, &mut expected_space, frame.time, data.dt);
+                simulation
+                    .flight_begin(&mut actual, frame.time, data.dt)
+                    .unwrap();
+                let mut resume = None;
+                while let Some(call) = simulation
+                    .flight_step(&mut actual_space.world, resume.take())
+                    .unwrap()
+                {
+                    resume =
+                        Some(crate::simulation::flight::dispatch(call, &mut actual_space).unwrap())
+                }
+                simulation.flight_finish(&mut actual).unwrap();
+                assert_eq!(
+                    serde_json::to_vec(&actual.items).unwrap(),
+                    serde_json::to_vec(&expected.items).unwrap(),
+                    "{} frame {index}",
+                    case.name
+                );
+                assert_eq!(
+                    actual.random.state(),
+                    expected.random.state(),
+                    "{} frame {index}",
+                    case.name
+                );
+                assert_eq!(actual_space.pickables, expected_space.pickables);
+                assert_eq!(actual_space.queued, expected_space.queued);
+                assert_eq!(actual_space.changed, expected_space.changed);
+                for &point in &actual_space.changed {
+                    assert_eq!(
+                        actual_space.world.value(point),
+                        expected_space.world.value(point)
+                    );
+                }
+                assert_eq!(actual_space.particles, expected_space.particles);
+                assert_eq!(actual_space.trails, expected_space.trails);
+                assert_eq!(actual_space.audio, expected_space.audio);
+                assert_eq!(
+                    actual_space.audio_random.state(),
+                    expected_space.audio_random.state()
+                );
+                assert_eq!(actual_space.removed_ids, expected_space.removed_ids);
+                assert_eq!(
+                    actual_space
+                        .body
+                        .as_ref()
+                        .and_then(|b| b.fire)
+                        .map(f32::to_bits),
+                    expected_space
+                        .body
+                        .as_ref()
+                        .and_then(|b| b.fire)
+                        .map(f32::to_bits)
+                );
+                frames += 1;
+            }
+        }
+        assert!(
+            frames > 100,
+            "Fixture must exercise trajectories across many frames"
+        );
     }
 }

@@ -9,6 +9,7 @@ pub mod controls;
 pub mod disease;
 pub mod entities;
 pub mod fires;
+pub mod flight;
 pub mod footfalls;
 pub mod ignition;
 pub mod inventories;
@@ -289,6 +290,7 @@ impl Plugin for AuthorityPlugin {
         support::configure(app);
         circuits::configure(app);
         munitions::configure(app);
+        flight::configure(app);
         campfires::configure(app);
         fires::configure(app);
         ignition::configure(app);
@@ -898,9 +900,6 @@ impl AuthorityWorld {
     }
     pub fn throwable_profiles(&self) -> &crate::throwable::Profiles {
         self.world.resource::<crate::throwable::Profiles>()
-    }
-    pub fn projectile_profiles(&self) -> &crate::projectiles::Profiles {
-        self.world.resource::<crate::projectiles::Profiles>()
     }
 }
 impl AuthorityWorld {

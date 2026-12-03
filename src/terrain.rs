@@ -6,6 +6,7 @@ pub const SEA: i32 = 64;
 pub fn solid(id: u16) -> bool {
     id != 0 && id != 18
 }
+#[derive(Clone, Copy, Debug)]
 pub struct RayHit {
     pub box_index: usize,
     pub cell: IVec3,
