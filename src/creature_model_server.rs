@@ -3,16 +3,10 @@ use crate::{
     authority::Core,
     material_audio,
     protocol::ServerMessage,
-    simulation::{
-        Frame, Rules,
-        models::{Footstep, Pass},
-    },
+    simulation::{Frame, Rules, models::Pass},
 };
 use bevy::math::Vec3;
 impl Core {
-    pub(crate) fn update_creature_models(&mut self) {
-        self.update_models(Pass::All);
-    }
     pub(crate) fn update_bird_models(&mut self) {
         self.update_models(Pass::Birds);
     }
@@ -77,35 +71,12 @@ impl Core {
             let audio = self.blast.material_audio.get_or_insert_with(|| {
                 material_audio::State::new(seed ^ 0x534d5049, seed ^ 0x534d434c)
             });
-            let sounds: Vec<_> = match footstep {
-                Footstep::Step {
-                    material,
-                    custom,
-                    position,
-                } => {
-                    audio
-                        .footstep(material_audio::Footstep {
-                            material: &material,
-                            custom: custom.as_deref(),
-                            wetness: None,
-                            position: Vec3::from_array(position),
-                            loudness: 1.,
-                            clock: self.calendar.game_time,
-                        })
-                        .1
-                }
-                Footstep::Canter { pitch, position } => audio
-                    .select_paths(
-                        &self.simulation.model_profiles().quadrupeds.canter,
-                        0.75,
-                        pitch,
-                        Vec3::from_array(position),
-                        3.,
-                        self.calendar.game_time,
-                    )
-                    .into_iter()
-                    .collect(),
-            };
+            let sounds = crate::simulation::footfalls::select_model(
+                audio,
+                self.simulation.model_profiles(),
+                &footstep,
+                self.calendar.game_time,
+            );
             self.save_requested = true;
             for sound in sounds {
                 for &id in &self.connected {

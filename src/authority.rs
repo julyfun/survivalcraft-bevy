@@ -1513,23 +1513,9 @@ impl Core {
             self.simulation_error = Some(error);
             return;
         }
-        // Brains (0), Locomotion (1) and Body (2) share one resident entity set.
+        // Brains (0), Locomotion (1), Body (2) and Models (10) share resident entities.
         if let Err(error) = self.update_actors() {
             self.simulation_error = Some(error);
-            return;
-        }
-        // Original CreatureModels (10) follows every Body (2), including collision
-        // responses that later bodies apply to earlier players.
-        for &id in &ids {
-            let Some(mut a) = self.players.remove(&id) else {
-                self.simulation_error = Some(format!("Connected player {id} is missing"));
-                return;
-            };
-            self.footstep_sound(&mut a);
-            self.players.insert(id, a);
-        }
-        self.update_creature_models();
-        if self.simulation_error.is_some() {
             return;
         }
         for id in ids {

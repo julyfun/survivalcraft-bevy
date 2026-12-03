@@ -1,4 +1,4 @@
-//! Continuous character simulation: decision, damage, locomotion and collisions.
+//! Continuous character simulation: decisions, bodies, animation and footsteps.
 //! Native ownership crosses this boundary once; entities survive every phase inside it.
 use super::{entities::*, *};
 use crate::{combat, material_audio};
@@ -17,6 +17,8 @@ pub fn configure(app: &mut App) {
                 Phase::Act,
                 Phase::Project,
                 Phase::Contacts,
+                Phase::Footsteps,
+                Phase::Models,
             )
                 .chain(),
         )
@@ -28,6 +30,8 @@ pub fn configure(app: &mut App) {
         Phase::Act,
         Phase::Project,
         Phase::Contacts,
+        Phase::Footsteps,
+        Phase::Models,
     ] {
         app.configure_sets(ActorsStep, phase.run_if(healthy));
     }
@@ -35,8 +39,14 @@ pub fn configure(app: &mut App) {
 fn healthy(events: Res<brains::Events>) -> bool {
     events.error.is_none()
 }
-fn begin(mut motion: ResMut<motion::Events>) {
+fn begin(
+    mut motion: ResMut<motion::Events>,
+    mut models: ResMut<models::Events>,
+    mut sounds: ResMut<footfalls::Events>,
+) {
     *motion = motion::Events::default();
+    *models = models::Events::default();
+    *sounds = footfalls::Events::default();
 }
 
 pub struct Context<'a> {
@@ -67,6 +77,8 @@ pub struct Output {
     pub audio: Option<material_audio::State>,
     pub events: brains::Events,
     pub motion: motion::Events,
+    pub sounds: footfalls::Events,
+    pub model_error: Option<String>,
 }
 impl AuthorityWorld {
     pub fn actors(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
@@ -178,6 +190,8 @@ impl AuthorityWorld {
             audio: self.world.resource_mut::<reactions::Audio>().0.take(),
             events: std::mem::take(&mut *self.world.resource_mut::<brains::Events>()),
             motion: std::mem::take(&mut *self.world.resource_mut::<motion::Events>()),
+            sounds: std::mem::take(&mut *self.world.resource_mut::<footfalls::Events>()),
+            model_error: self.world.resource_mut::<models::Events>().error.take(),
         })
     }
 }

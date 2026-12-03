@@ -33,13 +33,20 @@ struct BirdsStep;
 struct DeathSideStep;
 #[derive(Clone, Copy)]
 pub enum Pass {
+    // The full production update stays inside ActorsStep.
+    #[cfg(test)]
     All,
     Fish,
     Birds,
-    DeathSide { creature: u64, attacker: Vec3 },
+    DeathSide {
+        creature: u64,
+        attacker: Vec3,
+    },
 }
 #[derive(Resource, Default)]
 pub struct DeathSides(pub Vec<(u64, Vec3)>);
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Controllers;
 #[derive(Resource, Default)]
 pub struct Events {
     pub footsteps: Vec<Footstep>,
@@ -93,7 +100,22 @@ pub fn configure(app: &mut App) {
                 fading.run_if(healthy),
             )
                 .chain()
-                .in_set(Phase::Models),
+                .in_set(Phase::Models)
+                .in_set(Controllers),
+        )
+        .add_systems(
+            actors::ActorsStep,
+            (
+                clear_events,
+                death_sides,
+                quadrupeds.run_if(healthy),
+                fish.run_if(healthy),
+                birds.run_if(healthy),
+                fading.run_if(healthy),
+            )
+                .chain()
+                .in_set(Phase::Models)
+                .in_set(Controllers),
         );
 }
 fn healthy(events: Res<Events>) -> bool {
@@ -579,6 +601,7 @@ impl AuthorityWorld {
         self.world.insert_resource(rules);
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         match pass {
+            #[cfg(test)]
             Pass::All => self.world.run_schedule(ModelsStep),
             Pass::Fish => self.world.run_schedule(FishStep),
             Pass::Birds => self.world.run_schedule(BirdsStep),

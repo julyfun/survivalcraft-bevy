@@ -120,6 +120,23 @@ fn separated(world: &mut World) {
         spawn_creature(world, creature).unwrap();
     }
     world.run_schedule(motion::MotionStep);
+    footfalls::tests::legacy_before_models(world);
+    let mut creatures = Vec::new();
+    while let Some(id) = world
+        .resource::<Identities>()
+        .creatures
+        .keys()
+        .next()
+        .copied()
+    {
+        creatures.push(take_creature(world, id).unwrap().0);
+    }
+    for (index, creature) in creatures.into_iter().enumerate() {
+        let entity = spawn_creature(world, creature).unwrap();
+        world.entity_mut(entity).insert(CreatureOrder(index as u64));
+    }
+    world.run_schedule(models::ModelsStep);
+    footfalls::tests::legacy_after_models(world);
 }
 fn state(world: &mut World) -> serde_json::Value {
     let mut actors = BTreeMap::new();
@@ -131,7 +148,8 @@ fn state(world: &mut World) -> serde_json::Value {
         match id.id {
             BodyId::Player(id) => {
                 actors.insert(id, serde_json::json!({
-                "actor": actor_snapshot(world, entity).unwrap(), "body": format!("{:?}", body.body)
+                "actor": actor_snapshot(world, entity).unwrap(), "body": format!("{:?}", body.body),
+                "footsteps": world.get::<Actions>(entity).map(|a| (a.footsteps.phase, a.footsteps.movement))
             }));
             }
             BodyId::Creature(id) => {
@@ -170,6 +188,10 @@ fn state(world: &mut World) -> serde_json::Value {
         "messages": events.messages, "save": events.save, "error": events.error,
         "paths_completed": world.resource::<brains::Paths>().0.completed,
         "combat": world.resource::<strikes::State>().0,
+        "audio": world.resource::<reactions::Audio>().0,
+        "footstep_messages": world.resource::<footfalls::Events>().messages,
+        "footstep_save": world.resource::<footfalls::Events>().save,
+        "model_error": world.resource::<models::Events>().error,
     })
 }
 
@@ -195,7 +217,7 @@ fn continuous_actor_schedule_matches_the_old_boundary_for_health_body_rng_and_ef
         ActorsStep,
         (
             before_motion.after(Phase::Brains).before(Phase::Drive),
-            after_motion.after(Phase::Contacts),
+            after_motion.after(Phase::Models),
         ),
     );
     let initial: BTreeMap<_, _> = resident
@@ -204,6 +226,7 @@ fn continuous_actor_schedule_matches_the_old_boundary_for_health_body_rng_and_ef
         .iter(resident.world())
         .map(|(e, id)| (id.id, e))
         .collect();
+    let mut sounds = 0;
     for tick in 1..=180 {
         clock(&mut resident, tick);
         clock(&mut reference, tick);
@@ -214,10 +237,16 @@ fn continuous_actor_schedule_matches_the_old_boundary_for_health_body_rng_and_ef
             state(reference.world_mut()),
             "frame {tick}"
         );
+        sounds += resident
+            .world()
+            .resource::<footfalls::Events>()
+            .messages
+            .len();
         let trace = resident.world().resource::<Residency>();
         assert_eq!(trace.before, initial);
         assert_eq!(trace.after, initial);
     }
+    assert!(sounds > 0);
     let player = initial[&BodyId::Player(1)];
     assert!(resident.world().get::<Life>(player).unwrap().health < 1.);
     assert_ne!(

@@ -1,5 +1,5 @@
 //! Transport/audio boundary for continuous ECS character simulation.
-use crate::{authority::Core, material_audio, protocol::ServerMessage};
+use crate::authority::Core;
 
 impl Core {
     pub(crate) fn update_actors(&mut self) -> Result<(), String> {
@@ -52,38 +52,11 @@ impl Core {
         self.blast.unsupported.extend(output.events.unsupported);
         self.events.extend(output.events.messages);
         self.save_requested |= output.events.save;
-        if let Some(error) = output.events.error {
-            return Err(error);
-        }
+        self.events.extend(output.sounds.messages);
+        self.save_requested |= output.sounds.save;
         self.body_contacts = output.motion.contacts;
-        for footstep in output.motion.footsteps {
-            let seed = self.config.seed;
-            let audio = self.blast.material_audio.get_or_insert_with(|| {
-                material_audio::State::new(seed ^ 0x534d5049, seed ^ 0x534d434c)
-            });
-            let (_, sounds) = audio.footstep(material_audio::Footstep {
-                material: footstep.material,
-                custom: footstep.custom.as_deref(),
-                wetness: footstep.wetness,
-                position: footstep.position,
-                loudness: footstep.loudness,
-                clock: self.calendar.game_time,
-            });
-            self.save_requested = true;
-            for sound in sounds {
-                for &(id, position) in &output.motion.listeners {
-                    self.events.push((
-                        id,
-                        ServerMessage::MaterialSound(
-                            sound.for_listeners(std::iter::once(position)),
-                        ),
-                    ));
-                }
-            }
-        }
-        for id in output.motion.crushed {
-            self.events
-                .push((id, ServerMessage::Effect("crushed".into())));
+        if let Some(error) = output.events.error.or(output.model_error) {
+            return Err(error);
         }
         Ok(())
     }

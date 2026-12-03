@@ -8,6 +8,7 @@ pub mod controls;
 pub mod disease;
 pub mod entities;
 pub mod fires;
+pub mod footfalls;
 pub mod ignition;
 pub mod inventories;
 pub mod items;
@@ -70,6 +71,7 @@ pub enum Phase {
     Act,
     Project,
     Contacts,
+    Footsteps,
     Models,
     Ranged,
     /// Player actions follow model updates; AI uses StrikeStep earlier in its phase.
@@ -181,6 +183,12 @@ impl Plugin for AuthorityPlugin {
             )
             .configure_sets(
                 AuthorityStep,
+                Phase::Footsteps
+                    .after(Phase::Contacts)
+                    .before(Phase::Models),
+            )
+            .configure_sets(
+                AuthorityStep,
                 Phase::Ranged.after(Phase::Models).before(Phase::Combat),
             )
             .configure_sets(
@@ -268,6 +276,7 @@ impl Plugin for AuthorityPlugin {
         items::configure(app);
         models::configure(app);
         actors::configure(app);
+        footfalls::configure(app);
         motion::configure(app);
         contacts::configure(app);
         strikes::configure(app);
