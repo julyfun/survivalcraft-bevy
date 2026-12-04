@@ -16,7 +16,7 @@ cargo dev -- --server 0.0.0.0:40101 --save-dir "$env:LOCALAPPDATA\SurvivalcraftB
 
 客户端 Windows 用 `./tools/play.ps1`，macOS 用 `./tools/play.sh`，通过 Play → 加入服务器连接服务器 IP 的 `40101` 端口。`--connect IP:端口 --name 名字` 也进入同一异步连接流程，可以参与首次配置。
 
-新世界保存在服务端目录中的 `dedicated.server.json`；以后使用相同命令直接加载它。已有存档不会再开放创建界面。文件损坏时启动失败，不能自动覆写成新世界。升级前默认命名的生存存档若已存在则优先兼容加载；明确指定 `--load-save FILE` 可运行其他已有世界。继续支持原有显式 `--mode`、`--creative`、`--seed`、测试场景和原版导入等预配置启动方式。
+新世界保存在服务端目录中的 `dedicated.server.json`；以后使用相同命令直接加载它。已有存档不会再开放创建界面。文件损坏时启动失败，不能自动覆写成新世界。服务器只读写当前的版本 16 存档。可用 `--load-save FILE` 启动其他采用当前格式的存档。继续支持原有显式 `--mode`、`--creative`、`--seed`、测试场景和原版导入等预配置启动方式。
 
 换世界由服主停止进程后切换 `--save-dir` 或 `--load-save` 完成。客户端不枚举服务端存档，不在线切换世界。首次创建权目前按合法握手先后分配，未增加管理口令功能。
 
