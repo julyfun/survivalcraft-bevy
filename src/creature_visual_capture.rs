@@ -38,14 +38,15 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
     core.spawn = [0.5, 67. + crate::locomotion::EYE, 17.5];
     core.edit(IVec3::new(0, 66, 17), 3);
     let owner = core.local_owner.unwrap();
-    let a = core.players.get_mut(&owner).unwrap();
-    a.view.position = core.spawn;
-    a.view.yaw = 0.;
-    a.view.pitch = -0.2;
-    a.body = Some(crate::locomotion::Body {
-        position: [0.5, 67., 17.5],
-        ..default()
-    });
+    core.simulation.configure_player(owner, |a| {
+        a.view.position = core.spawn;
+        a.view.yaw = 0.;
+        a.view.pitch = -0.2;
+        a.body = Some(crate::locomotion::Body {
+            position: [0.5, 67., 17.5],
+            ..default()
+        });
+    })?;
     for (i, name) in SPECIES.iter().enumerate() {
         let x = (i % 4) as f32 * 4. - 5.5;
         let z = if i < 4 { 4. } else { -3. };

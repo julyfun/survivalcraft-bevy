@@ -413,10 +413,11 @@ fn ecs_control_adapter_moves_containers_and_keeps_rejected_acknowledgements_on_c
                 tick: 121,
                 intent: Intent::Save,
             }]),
-            vec![Participant {
+            (vec![Participant {
                 actor,
                 connected: true,
-            }],
+            }])
+            .into(),
         )
         .unwrap();
     assert!(output.commands.0[0].2.is_err());
@@ -461,29 +462,37 @@ fn native_command_admission_keeps_ack_cancel_disconnect_and_resume_behavior() {
         .unwrap_err(),
         "Invalid input"
     );
-    assert_eq!(core.players[&id].view.acknowledged, 1);
+    assert_eq!(core.player(id).unwrap().view.acknowledged, 1);
     assert!(core.command(id, 3, 0, Intent::Save).is_err());
     assert!(core.command(id, 2, 121, Intent::Save).is_err());
-    assert_eq!(core.players[&id].view.acknowledged, 2);
+    assert_eq!(core.player(id).unwrap().view.acknowledged, 2);
     core.command(id, 3, 0, Intent::Save).unwrap();
-    core.players.get_mut(&id).unwrap().weapon.blocked = false;
+    core.simulation
+        .configure_player(id, |actor| {
+            actor.weapon.blocked = false;
+        })
+        .unwrap();
     assert!(
         core.command(id, 4, 0, Intent::Equip { slot: 0, item: 999 })
             .is_err()
     );
-    assert!(core.players[&id].weapon.blocked);
-    core.players.get_mut(&id).unwrap().weapon.blocked = false;
+    assert!(core.player(id).unwrap().weapon.blocked);
+    core.simulation
+        .configure_player(id, |actor| {
+            actor.weapon.blocked = false;
+        })
+        .unwrap();
     assert!(
         core.command(id, 5, 0, Intent::Debug(crate::debug_tools::Action::LevelUp))
             .is_err()
     );
-    assert!(!core.players[&id].weapon.blocked);
+    assert!(!core.player(id).unwrap().weapon.blocked);
     core.disconnect(id);
     assert_eq!(
         core.command(id, 6, 0, Intent::Save).unwrap_err(),
         "Disconnected player"
     );
-    assert_eq!(core.players[&id].view.acknowledged, 5);
+    assert_eq!(core.player(id).unwrap().view.acknowledged, 5);
     assert_eq!(core.join("Player".into(), Some(&token)).unwrap().0, id);
     core.command(
         id,
@@ -495,6 +504,6 @@ fn native_command_admission_keeps_ack_cancel_disconnect_and_resume_behavior() {
         }),
     )
     .unwrap();
-    assert_eq!(core.players[&id].view.acknowledged, 6);
+    assert_eq!(core.player(id).unwrap().view.acknowledged, 6);
     assert!(core.simulation_error.is_none());
 }

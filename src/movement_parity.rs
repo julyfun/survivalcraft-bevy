@@ -223,24 +223,28 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
             core.edit(IVec3::new(x, 67, z), 3);
         }
     }
-    for actor in core.players.values_mut() {
-        actor.vitals = Default::default();
-        actor.view.vitals = (&actor.vitals).into();
-        actor.vital_sounds = None;
-        actor.clothing = Some(crate::clothing::State::new(actor.view.id as u32));
-        actor.view.clothes = actor.clothing.as_ref().unwrap().into();
-        actor.clothing_motion = false;
-        actor.open_bench = None;
-        actor.view.position = core.spawn;
-        actor.view.yaw = -std::f32::consts::FRAC_PI_2;
-        actor.view.pitch = -0.12;
-        actor.view.flying = false;
-        actor.view.crouch = 0.;
-        actor.view.health = 1.;
-        actor.view.food = 0.9;
-        actor.view.air = 1.;
-        actor.body = None;
-        actor.view.mining = None;
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.configure_player(player_id, |actor| {
+            actor.vitals = Default::default();
+            actor.view.vitals = (&actor.vitals).into();
+            actor.vital_sounds = None;
+            let clothing = crate::clothing::State::new(actor.view.id as u32);
+            actor.view.clothes = (&clothing).into();
+            actor.clothing = Some(clothing);
+            actor.clothing_motion = false;
+            actor.open_bench = None;
+            actor.view.position = course_spawn;
+            actor.view.yaw = -std::f32::consts::FRAC_PI_2;
+            actor.view.pitch = -0.12;
+            actor.view.flying = false;
+            actor.view.crouch = 0.;
+            actor.view.health = 1.;
+            actor.view.food = 0.9;
+            actor.view.air = 1.;
+            actor.body = None;
+            actor.view.mining = None;
+        });
     }
     core.save_requested = true;
 }

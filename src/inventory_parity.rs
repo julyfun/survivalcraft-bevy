@@ -143,33 +143,36 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         }
     }
     core.edit(IVec3::new(0, 66, 1), 9);
-    if core.players.is_empty() {
+    if core.simulation.player_count() == 0 {
         let (id, _) = core.join("Player".into(), None)?;
         core.disconnect(id);
         core.local_owner = Some(id);
     }
-    for a in core.players.values_mut() {
-        a.view.position = core.spawn;
-        a.view.yaw = 0.;
-        a.view.pitch = -0.3;
-        a.body = None;
-        a.view.inventory = Inventory::default();
-        a.view.selected = 0;
-        for (slot, value, count) in [
-            (0, 9, 5),
-            (1, 3, 12),
-            (2, 9, 39),
-            (9, crate::item_damage::set(29, 39), 1),
-            (10, 52, 12),
-            (11, 49, 8),
-            (12, 90, 1),
-            (13, 91, 1),
-            (14, 93, 1),
-            (15, 21, 24),
-            (16, 131, 2),
-        ] {
-            assert!(a.view.inventory.add_slot(slot, value, count));
-        }
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.position = course_spawn;
+            a.view.yaw = 0.;
+            a.view.pitch = -0.3;
+            a.body = None;
+            a.view.inventory = Inventory::default();
+            a.view.selected = 0;
+            for (slot, value, count) in [
+                (0, 9, 5),
+                (1, 3, 12),
+                (2, 9, 39),
+                (9, crate::item_damage::set(29, 39), 1),
+                (10, 52, 12),
+                (11, 49, 8),
+                (12, 90, 1),
+                (13, 91, 1),
+                (14, 93, 1),
+                (15, 21, 24),
+                (16, 131, 2),
+            ] {
+                assert!(a.view.inventory.add_slot(slot, value, count));
+            }
+        })?;
     }
     Ok(())
 }

@@ -459,10 +459,11 @@ pub struct Context<'a> {
     pub policy: Policy,
 }
 pub struct Batch {
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub players: players::Input,
     pub creatures: residents::CreatureInput,
 }
 pub struct Output {
+    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
@@ -486,12 +487,9 @@ impl AuthorityWorld {
         self.world.resource_mut::<Allocation>().next = next;
     }
     pub fn population(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
-        let mut players = Vec::new();
-        let residents = self.enter_creatures(batch.creatures, true)?;
-        for actor in batch.players.into_values() {
-            players.push((actor.view.id, actor.body.is_none()));
-            spawn_player(&mut self.world, actor, true)?;
-        }
+        let cohort = self.enter_players(batch.players)?;
+        let (cohort, residents) =
+            self.enter_creatures_with_players(cohort, batch.creatures, true)?;
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
         self.world.insert_resource(context.policy);
@@ -508,17 +506,11 @@ impl AuthorityWorld {
             context.lighting,
             &mut self.world.resource_mut::<LogicalLight>().0,
         );
-        let mut output_players = BTreeMap::new();
-        for (id, cold) in players {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold {
-                actor.body = None;
-            }
-            output_players.insert(id, actor);
-        }
+        let _players = self.finish_players(cohort, true, false)?;
         let _creatures = self.finish_creatures(residents, true, false)?;
         Ok(Output {
-            players: output_players,
+            #[cfg(test)]
+            players: _players,
             #[cfg(test)]
             creatures: _creatures,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),

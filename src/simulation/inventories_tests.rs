@@ -515,7 +515,7 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
                 Rules::default(),
                 Frame::default(),
                 Batch {
-                    players: BTreeMap::from([(1, actor)]),
+                    players: (BTreeMap::from([(1, actor)])).into(),
                     stores: vec![Store {
                         cell,
                         level: 1.,
@@ -557,7 +557,7 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
                 Rules::default(),
                 Frame::default(),
                 Batch {
-                    players: output.players,
+                    players: (output.players).into(),
                     stores: Vec::new(),
                     requests: vec![Request {
                         player: 1,

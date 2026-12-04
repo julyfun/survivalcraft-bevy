@@ -39,7 +39,6 @@ pub struct Context<'a> {
     pub revision: u64,
 }
 pub struct Output {
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub events: Events,
 }
 
@@ -296,16 +295,9 @@ impl AuthorityWorld {
     pub fn pickup(
         &mut self,
         context: Context<'_>,
-        players: BTreeMap<PlayerId, crate::authority::Actor>,
+        players: players::Input,
     ) -> Result<Output, String> {
-        let ids: Vec<_> = players.keys().copied().collect();
-        let cold: BTreeSet<_> = players
-            .iter()
-            .filter_map(|(id, a)| a.body.is_none().then_some(*id))
-            .collect();
-        for actor in players.into_values() {
-            spawn_player(&mut self.world, actor, true)?;
-        }
+        let cohort = self.enter_players(players)?;
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
         self.world.insert_resource(context.frame);
@@ -314,16 +306,9 @@ impl AuthorityWorld {
         self.world.run_schedule(PickupStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        let mut players = BTreeMap::new();
-        for id in ids {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold.contains(&id) {
-                actor.body = None;
-            }
-            players.insert(id, actor);
-        }
+        let _players = self.finish_players(cohort, true, false)?;
         let events = std::mem::take(&mut *self.world.resource_mut::<Events>());
-        Ok(Output { players, events })
+        Ok(Output { events })
     }
 }
 

@@ -26,6 +26,7 @@ pub struct Context<'a> {
     pub revision: u64,
 }
 pub struct Output {
+    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub events: Events,
 }
@@ -186,13 +187,9 @@ impl AuthorityWorld {
     pub fn process_furnaces(
         &mut self,
         context: Context<'_>,
-        players: BTreeMap<PlayerId, crate::authority::Actor>,
+        players: players::Input,
     ) -> Result<Output, String> {
-        let mut owners = Vec::with_capacity(players.len());
-        for actor in players.into_values() {
-            owners.push((actor.view.id, actor.body.is_none()));
-            spawn_player(&mut self.world, actor, true)?;
-        }
+        let cohort = self.enter_players(players)?;
         self.world.insert_resource(context.rules);
         self.world.insert_resource(context.frame);
         self.world.resource_mut::<items::Revision>().0 = context.revision;
@@ -203,16 +200,10 @@ impl AuthorityWorld {
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
         std::mem::swap(context.chunks, &mut self.world.resource_mut::<Chunks>().0);
-        let mut output_players = BTreeMap::new();
-        for (id, cold) in owners {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold {
-                actor.body = None;
-            }
-            output_players.insert(id, actor);
-        }
+        let _players = self.finish_players(cohort, true, false)?;
         Ok(Output {
-            players: output_players,
+            #[cfg(test)]
+            players: _players,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }

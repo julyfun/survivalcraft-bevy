@@ -44,7 +44,7 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
             }
         }
     }
-    let a = c.players.get_mut(&id).unwrap();
+    let mut a = c.detach_player(id).unwrap();
     a.view.position = c.spawn;
     a.view.level = 10.75;
     a.view.health = 0.05;
@@ -70,6 +70,7 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
     }
     a.view.clothes = (&clothes).into();
     a.clothing = Some(clothes);
+    c.put_player(a.view.id, a);
     let path = c.config.save.clone();
     c.save().unwrap();
     drop(c);
@@ -80,9 +81,10 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
         cat.clone(),
     )
     .unwrap();
-    assert!(c.players[&id].view.inventory.creative);
+    assert!(c.player(id).unwrap().view.inventory.creative);
     assert_eq!(
-        c.players[&id]
+        c.player(id)
+            .unwrap()
             .inactive_inventory
             .as_ref()
             .unwrap()
@@ -91,9 +93,10 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
             .count,
         4
     );
-    let a = c.players.get_mut(&id).unwrap();
+    let mut a = c.detach_player(id).unwrap();
     assert!(a.view.inventory.add_slot(0, 3, 1));
     assert!(a.view.inventory.add_slot(5, 89, 1));
+    c.put_player(a.view.id, a);
     c.save().unwrap();
     drop(c);
     if mode != Mode::Creative {
@@ -127,7 +130,15 @@ fn death_inventory_authority_actual_mode_edits_local_tcp_save_reload_and_respawn
             let (mut h, owner, other, id, token) = setup(mode, tcp);
             let other_token = h.peers[other].token.clone();
             let point = {
-                let (min, max) = h.runtime.core.players[&id].body.as_ref().unwrap().bounds();
+                let (min, max) = h
+                    .runtime
+                    .core
+                    .player(id)
+                    .unwrap()
+                    .body
+                    .as_ref()
+                    .unwrap()
+                    .bounds();
                 ((min + max) / 2.).to_array()
             };
             let age = h.runtime.core.simulation.time().elapsed;
@@ -169,16 +180,16 @@ fn death_inventory_authority_actual_mode_edits_local_tcp_save_reload_and_respawn
             );
             assert_eq!(h.peers[other].you.as_ref().unwrap().health, other_health);
             assert_eq!(h.runtime.core.simulation.time().elapsed, age);
-            assert_eq!(h.runtime.core.players[&id].view.level, 5.);
-            let actor = &h.runtime.core.players[&id];
+            assert_eq!(h.runtime.core.player(id).unwrap().view.level, 5.);
+            let actor = &h.runtime.core.player(id).unwrap();
             let (normal, creative) = if mode == Mode::Creative {
                 (
                     &actor.inactive_inventory.as_ref().unwrap().inventory,
-                    &actor.view.inventory,
+                    actor.view.inventory,
                 )
             } else {
                 (
-                    &actor.view.inventory,
+                    actor.view.inventory,
                     &actor.inactive_inventory.as_ref().unwrap().inventory,
                 )
             };
@@ -244,21 +255,31 @@ fn death_inventory_authority_actual_mode_edits_local_tcp_save_reload_and_respawn
                     .collect::<Vec<_>>(),
                 ids
             );
-            assert_eq!(h.runtime.core.players[&id].view.level, 5.);
+            assert_eq!(h.runtime.core.player(id).unwrap().view.level, 5.);
             inventory_command(&mut h, owner, Intent::Respawn, mode != Mode::Cruel).unwrap();
             if mode != Mode::Cruel {
                 h.wait(|h| h.peers[owner].you.as_ref().unwrap().health == 1.)
                     .unwrap();
-                assert!(h.runtime.core.players[&id].inactive_inventory.is_none());
                 assert!(
-                    h.runtime.core.players[&id]
+                    h.runtime
+                        .core
+                        .player(id)
+                        .unwrap()
+                        .inactive_inventory
+                        .is_none()
+                );
+                assert!(
+                    h.runtime
+                        .core
+                        .player(id)
+                        .unwrap()
                         .view
                         .inventory
                         .slots
                         .iter()
                         .all(|s| s.count == 0)
                 );
-                assert_eq!(h.runtime.core.players[&id].token, token);
+                assert_eq!(*h.runtime.core.player(id).unwrap().token, token);
             }
             cases.push(json!({"mode":mode,"owner_tcp":tcp,"observer_tcp":true,"actual_world_property_switches":true,"drops":9,"inactive_normal_dropped":true,"creative_not_dropped":true,"source_component_order":true,"paused_world_unchanged":true,"save_reload_and_respawn":true,"post_runtime_state_injection":false}));
         }

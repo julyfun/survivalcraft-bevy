@@ -96,7 +96,7 @@ fn time_controls_authority_permissions_replication_and_persistence() {
             let restored = core(h._dir.path(), false).unwrap();
             assert_eq!(restored.simulation.time().calendar.offset, offset);
             assert!(
-                restored.players[&h.peers[tcp].id].view.acknowledged >= sequence,
+                restored.player(h.peers[tcp].id).unwrap().view.acknowledged >= sequence,
                 "the acknowledged save must contain this command, not a prior autosave"
             );
             assert_eq!(restored.mode(), Mode::Creative);

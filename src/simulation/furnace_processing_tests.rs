@@ -291,7 +291,7 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
                 },
                 revision: 55,
             },
-            BTreeMap::from([(1, actor)]),
+            (BTreeMap::from([(1, actor)])).into(),
         )
         .unwrap();
     assert!(output.events.error.is_none());

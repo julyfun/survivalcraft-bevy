@@ -7,7 +7,6 @@ use crate::{
         physiology::{Pass, Request},
     },
 };
-use std::collections::BTreeMap;
 
 impl Core {
     pub(crate) fn run_player_update(
@@ -22,15 +21,7 @@ impl Core {
             Pass::Rest(request) => vec![request.player],
             _ => self.connected.iter().copied().collect(),
         };
-        let players: BTreeMap<_, _> = ids
-            .into_iter()
-            .map(|id| {
-                self.players
-                    .remove(&id)
-                    .map(|actor| (id, actor))
-                    .ok_or("Player update target is missing")
-            })
-            .collect::<Result<_, _>>()?;
+        let players = crate::simulation::players::Input::active(ids);
         let rules = Rules {
             seed: self.config.seed,
             survival: self.config.survival,
@@ -70,7 +61,6 @@ impl Core {
                 sleep_clock,
             },
         )?;
-        self.players.extend(output.players);
         let mut results = Vec::new();
         for events in output.events {
             if let Some(error) = events.error {

@@ -41,20 +41,22 @@ struct Shot(&'static str);
 
 pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::hotbar_capture::prepare(core)?;
-    let actor = core.players.get_mut(&core.local_owner.unwrap()).unwrap();
-    actor
-        .view
-        .inventory
-        .slots
-        .fill(crate::inventory::Slot::default());
-    actor.view.selected = 0;
-    actor.view.yaw = 0.;
-    actor.view.pitch = -0.15;
-    let durability = crate::item_damage::properties(29).durability;
-    actor
-        .view
-        .inventory
-        .add_slot(7, crate::item_damage::set(29, durability as u32 / 2), 1);
+    core.simulation
+        .configure_player(core.local_owner.ok_or("Missing course owner")?, |actor| {
+            actor
+                .view
+                .inventory
+                .slots
+                .fill(crate::inventory::Slot::default());
+            actor.view.selected = 0;
+            actor.view.yaw = 0.;
+            actor.view.pitch = -0.15;
+            let durability = crate::item_damage::properties(29).durability;
+            actor
+                .view
+                .inventory
+                .add_slot(7, crate::item_damage::set(29, durability as u32 / 2), 1);
+        })?;
     // The normal server must collect this original-valued drop; no replica slot injection.
     core.simulation
         .add_pickable(9, 3, [0.5, 65.75, 0.5], Some([0.; 3]), None, -1.);

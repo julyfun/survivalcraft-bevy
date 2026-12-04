@@ -279,8 +279,10 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         body: None,
         home: [0.5, 1.],
     });
-    for a in core.players.values_mut() {
-        a.view.pitch = -0.15;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.pitch = -0.15;
+        })?;
     }
     core.save()
 }

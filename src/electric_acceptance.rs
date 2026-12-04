@@ -174,11 +174,13 @@ fn voltage(h: &Harness, p: IVec3) -> f32 {
         .map_or(0., |n| n.voltage)
 }
 fn move_initial(core: &mut Core, x: f32) {
-    let actor = core.players.values_mut().next().unwrap();
+    let fixture_id = core.simulation.player_ids().next().unwrap();
+    let mut actor = core.detach_player(fixture_id).unwrap();
     actor.view.position[0] = x;
     actor.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
         actor.view.position,
     )));
+    core.put_player(actor.view.id, actor);
 }
 #[test]
 fn electric_authority_button_pulse_and_thrown_item_local_tcp() {
@@ -373,9 +375,12 @@ fn electric_authority_battery_four_bit_or_local_tcp() {
                 crate::electricity::set_voltage(138, 10),
             );
             // A battery's complete packed voltage is an ordinary held item.
-            let bag = &mut c.players.values_mut().next().unwrap().view.inventory;
+            let fixture_id = c.simulation.player_ids().next().unwrap();
+            let mut fixture_player = c.detach_player(fixture_id).unwrap();
+            let bag = &mut fixture_player.view.inventory;
             bag.remove_slot(4, 8);
             assert!(bag.add_slot(4, crate::electricity::set_voltage(138, 10), 8));
+            c.put_player(fixture_player.view.id, fixture_player);
         });
         let right = IVec3::new(3, 65, 0);
         let wire = IVec3::new(2, 65, 0);
@@ -605,7 +610,7 @@ fn electric_authority_switch_replication_quiet_save_reload_local_tcp_modes() {
             .unwrap();
             assert!(loaded.simulation.circuit().state.nodes.is_empty());
             assert_eq!(crate::electricity::intensity(loaded.world.value(lamp)), 15);
-            assert_eq!(loaded.players[&ids[0]].view.inventory, before);
+            assert_eq!(*loaded.player(ids[0]).unwrap().view.inventory, before);
             let runtime = Runtime::new(
                 loaded,
                 Some("127.0.0.1:0".parse().unwrap()),

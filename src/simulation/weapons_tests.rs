@@ -425,7 +425,7 @@ fn ecs_weapon_adapter_moves_inventory_and_terrain_and_releases_temporary_entitie
                 ..Default::default()
             },
             Batch {
-                players: BTreeMap::from([(1, actor)]),
+                players: (BTreeMap::from([(1, actor)])).into(),
                 requests: vec![Request {
                     player: 1,
                     operation: Operation::Update,
@@ -494,7 +494,7 @@ fn ecs_pending_body_does_not_launch_damage_or_advance_rng_during_release() {
                 ..Default::default()
             },
             Batch {
-                players: BTreeMap::from([(1, actor)]),
+                players: (BTreeMap::from([(1, actor)])).into(),
                 requests: vec![Request {
                     player: 1,
                     operation: Operation::Update,

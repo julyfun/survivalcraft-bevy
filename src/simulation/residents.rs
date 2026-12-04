@@ -21,10 +21,13 @@ impl From<Vec<Creature>> for CreatureInput {
 
 #[derive(serde::Serialize, Debug)]
 #[serde(transparent)]
-pub struct BodyRead<'w>(Option<&'w Body>);
+pub struct BodyRead<'w>(pub(super) Option<&'w Body>);
 impl<'w> BodyRead<'w> {
     pub fn as_ref(&self) -> Option<&'w Body> {
         self.0
+    }
+    pub fn is_some(&self) -> bool {
+        self.0.is_some()
     }
     pub fn is_none(&self) -> bool {
         self.0.is_none()

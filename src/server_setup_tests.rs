@@ -131,7 +131,7 @@ fn setup_first_hello_wins_spectator_cannot_create_and_disconnect_transfers_lease
     let Some(State::Running(runtime)) = &server.state else {
         panic!("No authoritative runtime")
     };
-    assert_eq!(runtime.core.players.len(), 1);
+    assert_eq!(runtime.core.simulation.player_count(), 1);
     assert_eq!(runtime.core.local_owner, None);
     assert_eq!(runtime.core.world_settings, Some(settings()));
     assert!(save.is_file());
@@ -231,7 +231,7 @@ fn setup_rejects_unsupported_configuration_then_hands_every_connection_to_one_wo
     let Some(State::Running(runtime)) = &reopened.state else {
         panic!("Existing save opened setup")
     };
-    assert_eq!(runtime.core.players.len(), 3);
+    assert_eq!(runtime.core.simulation.player_count(), 3);
     assert_eq!(runtime.core.rules().name, "Shared Realm");
     assert_eq!(runtime.core.world_settings, Some(settings()));
     let mut resume = ClientIo::connect(reopened.address()).unwrap();
@@ -404,8 +404,8 @@ fn setup_cancel_after_proposal_drains_welcome_and_retains_the_accepted_identity(
         runtime.admit(visitor.io, name, token);
         assert!(matches!(worker.join().unwrap(), Err(error) if error == "Connection canceled"));
         let token: String = serde_json::from_slice(&std::fs::read(credential).unwrap()).unwrap();
-        assert_eq!(runtime.core.players.len(), 1);
-        assert_eq!(runtime.core.players.values().next().unwrap().token, token);
+        assert_eq!(runtime.core.simulation.player_count(), 1);
+        assert_eq!(*runtime.core.players().next().unwrap().token, token);
     }
 }
 

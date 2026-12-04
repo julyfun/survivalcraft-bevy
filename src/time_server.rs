@@ -6,23 +6,17 @@ use crate::{
         timeflow::{self, Operation},
     },
 };
-use std::collections::BTreeMap;
 impl Core {
     fn time_action(&mut self, operation: Operation) -> Result<timeflow::Events, String> {
         if let Some(error) = &self.simulation_error {
             return Err(error.clone());
         }
-        let mut players = BTreeMap::new();
-        if operation.needs_players() {
-            for id in &self.connected {
-                players.insert(
-                    *id,
-                    self.players
-                        .remove(id)
-                        .ok_or("Connected time participant is missing")?,
-                );
-            }
-        }
+        let ids = if operation.needs_players() {
+            self.connected.iter().copied().collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let players = crate::simulation::players::Input::active(ids);
         let output = self.simulation.timeflow(timeflow::Batch {
             operation,
             players,
@@ -33,7 +27,6 @@ impl Core {
                 dt: self.sim_dt,
             },
         })?;
-        self.players.extend(output.players);
         self.tick = output.frame.tick;
         self.sim_dt = output.frame.dt;
         if let Some(error) = output.events.error {

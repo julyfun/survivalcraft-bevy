@@ -408,7 +408,7 @@ fn ecs_drop_adapter_preserves_untouched_objects_storage_events_and_saved_ids() {
                 ..Default::default()
             },
             Batch {
-                players: BTreeMap::from([(1, actor)]),
+                players: (BTreeMap::from([(1, actor)])).into(),
                 stores: vec![],
                 requests: vec![super::super::Request {
                     player: 1,

@@ -13,7 +13,7 @@ impl Core {
         let profiles = self.simulation.combat_profiles().clone();
         let (name, verbs, body) = match owner {
             BodyId::Player(id) => {
-                let Some(actor) = self.players.get(&id) else {
+                let Some(actor) = self.player(id) else {
                     return;
                 };
                 let Some(body) = actor.body.as_ref() else {
@@ -47,7 +47,7 @@ impl Core {
         let center = (min + max) / 2.;
         // A real fast collision counts even when PVP or invulnerability blocks damage.
         if let BodyId::Player(id) = owner
-            && let Some(actor) = self.players.get_mut(&id)
+            && let Some(mut actor) = self.simulation.player_actions_mut(id)
         {
             actor.ranged.get_or_insert_default().hits += 1;
         }
@@ -95,7 +95,7 @@ impl Core {
         if report.outcome.killed
             && let BodyId::Player(id) = owner
         {
-            let Some(actor) = self.players.get_mut(&id) else {
+            let Some(mut actor) = self.simulation.player_actions_mut(id) else {
                 self.simulation_error = Some("Ranged attacker statistics are missing".into());
                 return;
             };

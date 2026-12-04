@@ -17,10 +17,12 @@ impl Core {
             return Err(error.clone());
         }
         let connected = self.connected.contains(&id);
-        let participants = match self.players.remove(&id) {
-            Some(actor) => vec![controls::Participant { actor, connected }],
-            None if connected => return Err("Unknown player".into()),
-            None => Vec::new(),
+        let participants = if self.player(id).is_some() {
+            crate::simulation::players::Input::Residents(vec![(id, connected)])
+        } else if connected {
+            return Err("Unknown player".into());
+        } else {
+            crate::simulation::players::Input::active([])
         };
         let output = self.simulation.control(
             Rules {
@@ -45,7 +47,6 @@ impl Core {
                 return Err(error);
             }
         };
-        self.players.extend(output.players);
         Ok((output.commands, output.connections))
     }
     pub(crate) fn admit_command(
@@ -76,7 +77,7 @@ impl Core {
         id: PlayerId,
         connection: Connection,
     ) -> Result<(), String> {
-        if matches!(connection, Connection::Left) && !self.players.contains_key(&id) {
+        if matches!(connection, Connection::Left) && !self.player(id).is_some() {
             return Ok(());
         }
         let (_, connections) = self.run_control(

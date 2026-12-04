@@ -27,11 +27,13 @@ impl Core {
     }
     pub(crate) fn respawn_position(&mut self, id: u64) -> [f32; 3] {
         let initial = (Vec3::from_array(self.spawn) - Vec3::Y * EYE).to_array();
-        let desired = self.players[&id].personal_spawn.unwrap_or(initial);
+        let desired = self
+            .player(id)
+            .and_then(|a| a.personal_spawn)
+            .unwrap_or(initial);
         let other: Vec<_> = self
-            .players
-            .iter()
-            .filter(|(other, _)| **other != id)
+            .player_entries()
+            .filter(|(other, _)| *other != id)
             .map(|(_, a)| a.personal_spawn.unwrap_or(initial))
             .collect();
         let origin = Vec3::from_array(desired).floor().as_ivec3();

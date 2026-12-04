@@ -9,7 +9,6 @@ use crate::{
     },
 };
 use bevy::math::{IVec2, IVec3, Vec3};
-use std::collections::BTreeMap;
 impl Core {
     fn storm_action(&mut self, operation: Operation) -> Result<(), String> {
         if let Some(error) = &self.simulation_error {
@@ -29,17 +28,11 @@ impl Core {
         };
         let need_bodies = matches!(operation, Operation::Sample)
             && storms::can_sample(&self.simulation.time().weather, &frame);
-        let mut players = BTreeMap::new();
-        if need_bodies {
-            for id in &self.connected {
-                players.insert(
-                    *id,
-                    self.players
-                        .remove(id)
-                        .ok_or("Connected storm listener is missing")?,
-                );
-            }
-        }
+        let players = crate::simulation::players::Input::active(if need_bodies {
+            self.connected.iter().copied().collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        });
         let output = self.simulation.storms(
             storms::Context {
                 terrain: &mut self.world,
@@ -62,7 +55,6 @@ impl Core {
                 },
             },
         )?;
-        self.players.extend(output.players);
         self.blast.on_fire = output.saved.states;
         self.blast.player_fire = output.saved.players;
         self.blast.creature_fire = output.saved.creatures;

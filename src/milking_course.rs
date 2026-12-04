@@ -7,7 +7,7 @@ use crate::{
 };
 use bevy::math::{IVec3, Vec3};
 pub fn prepare(core: &mut Core) -> Result<(), String> {
-    if core.config.save.exists() || !core.players.is_empty() {
+    if core.config.save.exists() || !(core.simulation.player_count() == 0) {
         return Err("Milking course requires a fresh private world".into());
     }
     let (owner, _) = core.join("Player".into(), None)?;
@@ -51,23 +51,32 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
             health: 1.,
         },
     });
-    for (i, a) in core.players.values_mut().enumerate() {
-        a.view.inventory = if core.config.survival {
-            Inventory::default()
-        } else {
-            Inventory::creative()
-        };
-        for slot in [0, 1, 2] {
-            assert!(a.view.inventory.add_slot(slot, 90, 1));
-        }
-        a.sleep = Some(Default::default());
-        a.view.selected = 0;
-        a.view.food = 0.1;
-        a.metabolism = None;
-        a.view.position = [0.5 + 2. * i as f32, 65. + EYE, 3.5];
-        a.view.yaw = 0.;
-        a.view.pitch = ((0.9 - EYE) / 3.).atan();
-        a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
+    let course_survival = core.config.survival;
+    for (i, player_id) in core
+        .simulation
+        .player_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .enumerate()
+    {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.inventory = if course_survival {
+                Inventory::default()
+            } else {
+                Inventory::creative()
+            };
+            for slot in [0, 1, 2] {
+                assert!(a.view.inventory.add_slot(slot, 90, 1));
+            }
+            a.sleep = Some(Default::default());
+            a.view.selected = 0;
+            a.view.food = 0.1;
+            a.metabolism = None;
+            a.view.position = [0.5 + 2. * i as f32, 65. + EYE, 3.5];
+            a.view.yaw = 0.;
+            a.view.pitch = ((0.9 - EYE) / 3.).atan();
+            a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
+        })?;
     }
     core.spawn = [0.5, 65. + EYE, 3.5];
     core.disconnect(owner);

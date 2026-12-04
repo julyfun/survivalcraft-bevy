@@ -329,22 +329,25 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     for (x, data) in [(-2, 1), (0, 3), (2, 15), (4, 0)] {
         core.edit(IVec3::new(x, 65, 0), 209 | (data << 14));
     }
-    for a in core.players.values_mut() {
-        a.view.position = core.spawn;
-        a.view.yaw = 0.;
-        a.view.pitch = -0.35;
-        a.body = None;
-        a.view.inventory = crate::inventory::Inventory::default();
-        for (i, value, count) in [
-            (0, 9, 16),
-            (1, 85, 16),
-            (2, 209, 8),
-            (3, 21, 16),
-            (4, 105, 8),
-        ] {
-            a.view.inventory.add_slot(i, value, count);
-        }
-        a.view.selected = 0;
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.position = course_spawn;
+            a.view.yaw = 0.;
+            a.view.pitch = -0.35;
+            a.body = None;
+            a.view.inventory = crate::inventory::Inventory::default();
+            for (i, value, count) in [
+                (0, 9, 16),
+                (1, 85, 16),
+                (2, 209, 8),
+                (3, 21, 16),
+                (4, 105, 8),
+            ] {
+                a.view.inventory.add_slot(i, value, count);
+            }
+            a.view.selected = 0;
+        })?;
     }
     core.save()
 }

@@ -34,16 +34,27 @@ fn setup_scene(survival: bool, tcp: bool, template: &str, weak: bool, frozen: bo
             }
         }
     }
-    for (i, actor) in core.players.values_mut().enumerate() {
-        actor.view.position = if i == 0 {
-            core.spawn
-        } else {
-            [5.5, 65. + crate::locomotion::EYE, 30.5]
-        };
-        actor.body = None;
-        actor.view.inventory.slots[0] = Default::default();
-        assert!(actor.view.inventory.add_slot(0, 125, 1));
-        actor.view.selected = 0;
+    let course_spawn = core.spawn;
+    for (i, player_id) in core
+        .simulation
+        .player_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .enumerate()
+    {
+        core.simulation
+            .configure_player(player_id, |actor| {
+                actor.view.position = if i == 0 {
+                    course_spawn
+                } else {
+                    [5.5, 65. + crate::locomotion::EYE, 30.5]
+                };
+                actor.body = None;
+                actor.view.inventory.slots[0] = Default::default();
+                assert!(actor.view.inventory.add_slot(0, 125, 1));
+                actor.view.selected = 0;
+            })
+            .unwrap();
     }
     core.spawn_creature(
         template,
@@ -59,7 +70,7 @@ fn setup_scene(survival: bool, tcp: bool, template: &str, weak: bool, frozen: bo
         });
     }
     core.save().unwrap();
-    let tokens: Vec<_> = core.players.values().map(|p| p.token.clone()).collect();
+    let tokens: Vec<_> = core.players().map(|p| p.token.clone()).collect();
     let runtime = Runtime::new(
         core,
         Some("127.0.0.1:0".parse().unwrap()),
@@ -278,7 +289,7 @@ fn fish_model_authority_real_bite_two_transports_pause_save_and_restart() {
         let mut bitten = false;
         for _ in 0..1200 {
             input(&mut h, true, false);
-            let before = h.runtime.core.players[&owner].view.health;
+            let before = h.runtime.core.player(owner).unwrap().view.health;
             let hit = h
                 .runtime
                 .core
@@ -289,7 +300,7 @@ fn fish_model_authority_real_bite_two_transports_pause_save_and_restart() {
                 .as_ref()
                 .is_some_and(|s| s.hit);
             h.pump().unwrap();
-            if h.runtime.core.players[&owner].view.health < before {
+            if h.runtime.core.player(owner).unwrap().view.health < before {
                 assert!(
                     hit,
                     "Shark damage must consume the previous actual FishModel hit moment"
@@ -311,9 +322,9 @@ fn fish_model_authority_real_bite_two_transports_pause_save_and_restart() {
         }
         assert_eq!(pose(&h).phase, phase, "Paused fish animation advanced");
         assert!(before["creatures"][0]["model_state"].get("fish").is_none());
-        let health = h.runtime.core.players[&owner].view.health;
+        let health = h.runtime.core.player(owner).unwrap().view.health;
         h = restart(h, tcp);
-        assert_eq!(h.runtime.core.players[&owner].view.health, health);
+        assert_eq!(h.runtime.core.player(owner).unwrap().view.health, health);
         for _ in 0..3 {
             input(&mut h, true, false);
             h.pump().unwrap();
@@ -335,7 +346,10 @@ fn fish_model_authority_creative_ignores_player_without_phantom_hits() {
         for _ in 0..120 {
             input(&mut h, true, false);
             h.pump().unwrap();
-            assert_eq!(h.runtime.core.players[&h.peers[0].id].view.health, 1.);
+            assert_eq!(
+                h.runtime.core.player(h.peers[0].id).unwrap().view.health,
+                1.
+            );
             assert!(
                 !h.runtime
                     .core

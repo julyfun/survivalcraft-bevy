@@ -25,7 +25,7 @@ fn setup(survival: bool, tcp: bool, declare: impl FnOnce(&mut Core)) -> (Harness
     crate::milking_course::prepare(&mut c).unwrap();
     declare(&mut c);
     c.save().unwrap();
-    let tokens: Vec<_> = c.players.values().map(|a| a.token.clone()).collect();
+    let tokens: Vec<_> = c.players().map(|a| a.token.clone()).collect();
     let runtime = Runtime::new(
         c,
         Some("127.0.0.1:0".parse().unwrap()),
@@ -200,7 +200,10 @@ fn milking_authority_competing_clients_drink_return_bucket_dry_save_actual_resta
             synchronize(&mut h, winner, 0);
             assert!(h.peers[winner].chest.is_none());
             assert!(
-                h.runtime.core.players[&h.peers[winner].id]
+                h.runtime
+                    .core
+                    .player(h.peers[winner].id)
+                    .unwrap()
                     .open_bench
                     .is_none()
             );

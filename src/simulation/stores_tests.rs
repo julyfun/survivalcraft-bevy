@@ -64,7 +64,7 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
                 Rules::default(),
                 frame(),
                 Batch {
-                    players,
+                    players: players.into(),
                     stores: Vec::new(),
                     requests,
                 },
@@ -84,7 +84,7 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
                     frame: frame(),
                     revision: 100,
                 },
-                output.players,
+                (output.players).into(),
             )
             .unwrap();
         assert!(output.events.error.is_none());
@@ -102,7 +102,7 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
                         cell: chest,
                         identity: 200,
                     },
-                    players: BTreeMap::new(),
+                    players: (BTreeMap::new()).into(),
                     stores: Vec::new(),
                 },
             )
@@ -135,7 +135,7 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
                     cell: chest,
                     identity: 201,
                 },
-                players,
+                players: players.into(),
                 stores: Vec::new(),
             },
         )
@@ -182,7 +182,7 @@ fn falling_items_discover_one_resident_chest_and_share_its_storage_in_the_same_s
                         ..Default::default()
                     },
                 },
-                BTreeMap::new(),
+                (BTreeMap::new()).into(),
             )
             .unwrap();
         assert!(output.events.error.is_none());

@@ -75,7 +75,7 @@ impl Core {
     }
     pub(crate) fn chase_frame(&self, id: BodyId) -> Option<Body> {
         match id {
-            BodyId::Player(id) => self.actor_chase_frame(self.players.get(&id)?),
+            BodyId::Player(id) => self.simulation.player_frame(id),
             BodyId::Creature(id) => self.simulation.creature_frame(id),
         }
     }

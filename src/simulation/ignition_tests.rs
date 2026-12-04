@@ -485,30 +485,33 @@ fn native_ignition_preserves_offline_states_and_initializes_live_body_without_re
     let pointer = actor.view.inventory.slots.as_ptr();
     let mut offline = actor.clone();
     offline.view.id = 2;
-    core.players = BTreeMap::from([(1, actor), (2, offline)]);
+    core.simulation
+        .restore_players(BTreeMap::from([(1, actor), (2, offline)]))
+        .unwrap();
     core.connected.insert(1);
     core.blast.player_fire = BTreeMap::from([(1, 8.), (2, 11.)]);
     core.ignite_body(BodyId::Player(1), Some(9), 9.);
-    assert!(core.players[&1].body.is_none());
+    assert!(core.player(1).unwrap().body.is_none());
     assert_eq!(core.blast.on_fire[&2].attacker, None);
     core.update_on_fire().unwrap();
-    assert!(core.players[&1].body.is_some());
-    assert!(core.players[&2].body.is_none());
-    assert_eq!(core.players[&1].view.inventory.slots.as_ptr(), pointer);
-    assert_eq!(core.blast.player_fire[&2], 11.);
-    assert!(
-        core.simulation
-            .world
-            .resource::<Identities>()
-            .players
-            .is_empty()
+    assert!(core.player(1).unwrap().body.is_some());
+    assert!(core.player(2).unwrap().body.is_none());
+    assert_eq!(
+        core.player(1).unwrap().view.inventory.slots.as_ptr(),
+        pointer
     );
+    assert_eq!(core.blast.player_fire[&2], 11.);
+    assert_eq!(core.simulation.player_count(), 2);
     assert!(core.simulation.world.resource::<Saved>().states.is_empty());
     assert!(core.simulation_error.is_none());
     let states = serde_json::to_value(&core.blast.on_fire).unwrap();
-    core.players.get_mut(&1).unwrap().body = None;
+    core.simulation
+        .configure_player(1, |actor| {
+            actor.body = None;
+        })
+        .unwrap();
     core.simulation.time_mut().elapsed = f64::NAN;
     assert!(core.update_on_fire().is_err());
-    assert!(core.players[&1].body.is_none());
+    assert!(core.player(1).unwrap().body.is_none());
     assert_eq!(serde_json::to_value(&core.blast.on_fire).unwrap(), states);
 }

@@ -86,7 +86,7 @@ fn positions(core: &Core) -> Vec<(BodyId, Vec3)> {
         .map(|id| {
             (
                 BodyId::Player(*id),
-                Vec3::from_array(core.players[id].body.as_ref().unwrap().position),
+                Vec3::from_array(core.player(*id).unwrap().body.as_ref().unwrap().position),
             )
         })
         .chain(core.creatures().map(|c| {
@@ -154,13 +154,14 @@ fn resident_spatial_index_survives_interleaved_body_phases_disconnect_birth_and_
     let (first, _) = core.join("First".into(), None).unwrap();
     let (second, token) = core.join("Second".into(), None).unwrap();
     for (id, at) in [(first, [1.5, 65., 1.5]), (second, [6.5, 65., 1.5])] {
-        let actor = core.players.get_mut(&id).unwrap();
+        let mut actor = core.detach_player(id).unwrap();
         let body = Body {
             position: at,
             ..Default::default()
         };
         actor.view.position = body.eye_with_yaw(0.).to_array();
         actor.body = Some(body);
+        core.put_player(actor.view.id, actor);
     }
     let cow = core
         .spawn_creature("Cow_Brown", Vec3::new(4.5, 65., 5.5), 0., 2.)
@@ -205,8 +206,11 @@ fn resident_spatial_index_survives_interleaved_body_phases_disconnect_birth_and_
             expected.update(BodyId::Creature(id), Vec3::new(-0.5, 65., 5.5));
         }
         if tick == 90 {
-            let body = core.players.get_mut(&first).unwrap().body.as_mut().unwrap();
-            body.position[0] += 8.;
+            core.simulation
+                .configure_player(first, |actor| {
+                    actor.body.as_mut().unwrap().position[0] += 8.;
+                })
+                .unwrap();
         }
         phases(&mut core, &mut expected);
         assert_eq!(std::ptr::from_ref(core.simulation.body_space()), address);

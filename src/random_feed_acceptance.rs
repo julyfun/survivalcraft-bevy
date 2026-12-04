@@ -19,7 +19,7 @@ fn setup(survival: bool, tcp: bool, declare: impl FnOnce(&mut Core)) -> (Harness
     crate::random_feed_course::prepare(&mut c).unwrap();
     declare(&mut c);
     c.save().unwrap();
-    let tokens: Vec<_> = c.players.values().map(|a| a.token.clone()).collect();
+    let tokens: Vec<_> = c.players().map(|a| a.token.clone()).collect();
     let runtime = Runtime::new(
         c,
         Some("127.0.0.1:0".parse().unwrap()),
@@ -207,17 +207,18 @@ fn random_feed_authority_cassowary_real_kick_damage_death_and_expired_target_cal
                 creature.view.model = "Cassowary".into();
             });
             let owner = c.local_owner.unwrap();
-            let a = c.players.get_mut(&owner).unwrap();
+            let mut a = c.detach_player(owner).unwrap();
             a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.1];
             a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                 a.view.position,
             )));
             a.view.health = 0.01;
+            c.put_player(a.view.id, a);
         });
         inventory_command(&mut h, other, active(), true).unwrap();
         let id = h.peers[who].id;
         drive(&mut h, who, "actual kick death", |h| {
-            h.runtime.core.players[&id].view.health <= 0.
+            h.runtime.core.player(id).unwrap().view.health <= 0.
         });
         drive(&mut h, who, "chase queues corpse callback", |h| {
             !feed(h).pending.is_empty()

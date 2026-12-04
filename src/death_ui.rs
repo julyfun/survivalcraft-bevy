@@ -53,16 +53,18 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     let (owner, _) = core.join("Player".into(), None)?;
     core.disconnect(owner);
     core.local_owner = Some(owner);
-    let actor = core.players.get_mut(&owner).unwrap();
-    actor.view.position = core.spawn;
-    actor.view.yaw = std::f32::consts::PI;
-    actor.view.pitch = -0.04;
-    actor.body = None;
+    core.simulation.configure_player(owner, |actor| {
+        actor.view.position = core.spawn;
+        actor.view.yaw = std::f32::consts::PI;
+        actor.view.pitch = -0.04;
+        actor.body = None;
+    })?;
     let (observer, _) = core.join("Observer".into(), None)?;
     core.disconnect(observer);
-    let actor = core.players.get_mut(&observer).unwrap();
-    actor.view.position = [2.5, 65. + EYE, -5.5];
-    actor.body = None;
+    core.simulation.configure_player(observer, |actor| {
+        actor.view.position = [2.5, 65. + EYE, -5.5];
+        actor.body = None;
+    })?;
     core.save()
 }
 #[derive(Resource, Default)]

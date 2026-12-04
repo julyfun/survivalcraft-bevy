@@ -40,7 +40,9 @@ impl Core {
                     );
                 }
                 let manifest = debug.manifest.clone();
-                let body = self.players[&id]
+                let body = self
+                    .player(id)
+                    .ok_or("Unknown player")?
                     .body
                     .as_ref()
                     .ok_or("Missing player body")?;
@@ -49,16 +51,16 @@ impl Core {
                 self.debug.as_mut().unwrap().last_supplies = Some(self.tick);
             }
             Action::LevelUp | Action::LevelDown => {
-                let a = self.players.get_mut(&id).ok_or("Unknown player")?;
-                let delta = if matches!(action, Action::LevelUp) {
-                    1.
-                } else {
-                    -1.
-                };
-                a.view.level = (a.view.level.floor() + delta).clamp(1., 100.);
-                a.view
-                    .personal_crafting
-                    .refresh(&self.catalog, a.view.level);
+                let catalog = &self.catalog;
+                self.simulation.configure_player(id, |a| {
+                    let delta = if matches!(action, Action::LevelUp) {
+                        1.
+                    } else {
+                        -1.
+                    };
+                    a.view.level = (a.view.level.floor() + delta).clamp(1., 100.);
+                    a.view.personal_crafting.refresh(catalog, a.view.level);
+                })?;
             }
         }
         self.save_requested = true;

@@ -178,11 +178,12 @@ fn process(
 pub struct Batch {
     pub frame: Frame,
     pub operation: Operation,
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub players: players::Input,
 }
 pub struct Output {
     pub frame: Frame,
     pub events: Events,
+    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
 }
 impl AuthorityWorld {
@@ -193,26 +194,16 @@ impl AuthorityWorld {
         self.world.resource_mut::<WorldTime>()
     }
     pub fn timeflow(&mut self, batch: Batch) -> Result<Output, String> {
-        let mut owners = Vec::with_capacity(batch.players.len());
-        for actor in batch.players.into_values() {
-            owners.push((actor.view.id, actor.body.is_none()));
-            spawn_player(&mut self.world, actor, true)?;
-        }
+        let cohort = self.enter_players(batch.players)?;
         self.world.insert_resource(batch.frame);
         self.world.resource_mut::<Requests>().0 = vec![batch.operation];
         self.world.run_schedule(TimeStep);
-        let mut players = BTreeMap::new();
-        for (id, cold) in owners {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold {
-                actor.body = None;
-            }
-            players.insert(id, actor);
-        }
+        let _players = self.finish_players(cohort, true, false)?;
         Ok(Output {
             frame: std::mem::take(&mut *self.world.resource_mut::<Frame>()),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
-            players,
+            #[cfg(test)]
+            players: _players,
         })
     }
 }

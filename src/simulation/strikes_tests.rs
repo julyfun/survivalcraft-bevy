@@ -403,7 +403,7 @@ fn ecs_strike_adapter_preserves_inventory_ownership_and_uninitialized_targets() 
                 Batch {
                     requests: vec![request(BodyId::Player(1), BodyId::Creature(7), 0.1)],
                     policy: Policy::default(),
-                    players: BTreeMap::from([(1, actor)]),
+                    players: (BTreeMap::from([(1, actor)])).into(),
                     creatures: Vec::new().into(),
                 },
             )
@@ -432,7 +432,7 @@ fn ecs_strike_adapter_preserves_inventory_ownership_and_uninitialized_targets() 
                     request(BodyId::Creature(7), BodyId::Player(1), 100.),
                 ],
                 policy: Policy::default(),
-                players: BTreeMap::from([(1, actor)]),
+                players: (BTreeMap::from([(1, actor)])).into(),
                 creatures: vec![creature].into(),
             },
         )
@@ -496,13 +496,14 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
     .unwrap();
     core.world = app.world_mut().remove_resource::<Terrain>().unwrap();
     let (player, _) = core.join("Observer".into(), None).unwrap();
-    let actor = core.players.get_mut(&player).unwrap();
+    let mut actor = core.detach_player(player).unwrap();
     let body = crate::locomotion::Body {
         position: [0.5, 65., 0.5],
         ..Default::default()
     };
     actor.view.position = body.eye_with_yaw(0.).to_array();
     actor.body = Some(body);
+    core.put_player(actor.view.id, actor);
     let cow = core
         .spawn_creature("Cow_Brown", Vec3::new(4.5, 65., 4.5), 0., 2.)
         .unwrap();
@@ -604,7 +605,7 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
                 },
                 melee::Batch {
                     requests: Vec::new(),
-                    players: BTreeMap::new(),
+                    players: players::Input::active([]),
                     creatures: residents::CreatureInput::Residents,
                     policy: Policy::default(),
                 },

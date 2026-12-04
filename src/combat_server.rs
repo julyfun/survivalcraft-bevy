@@ -7,21 +7,19 @@ use crate::{
     simulation::{Frame, Rules, melee, strikes},
 };
 use bevy::math::Vec3;
-use std::collections::BTreeMap;
 impl Core {
     pub(crate) fn combat_sound(&mut self, sound: material_audio::Sound, detached: Option<&Actor>) {
         for &id in &self.connected {
-            if let Some(a) = self
-                .players
-                .get(&id)
-                .or_else(|| detached.filter(|actor| actor.view.id == id))
-            {
+            if let Some(a) = self.player(id).map(|a| a.view.position).or_else(|| {
+                detached
+                    .filter(|actor| actor.view.id == id)
+                    .map(|a| a.view.position)
+            }) {
                 self.events.push((
                     id,
-                    ServerMessage::MaterialSound(sound.for_listeners_with_delay(
-                        std::iter::once(Vec3::from_array(a.view.position)),
-                        false,
-                    )),
+                    ServerMessage::MaterialSound(
+                        sound.for_listeners_with_delay(std::iter::once(Vec3::from_array(a)), false),
+                    ),
                 ));
             }
         }
@@ -67,7 +65,7 @@ impl Core {
         let id = actor.view.id;
         if let Some(error) = &self.simulation_error {
             let error = error.clone();
-            self.players.insert(id, actor);
+            self.put_player(id, actor);
             return Err(error);
         }
         if request.target == BodyId::Player(id) || self.body(request.target).is_none() {
@@ -85,13 +83,15 @@ impl Core {
             game_time: self.simulation.time().calendar.game_time,
             dt: self.sim_dt,
         };
-        let mut players = BTreeMap::from([(id, actor)]);
+        self.simulation
+            .return_player(actor, self.connected.contains(&id))?;
+        let mut ids = vec![id];
         match request.target {
             BodyId::Player(target) => {
-                let Some(actor) = self.players.remove(&target) else {
+                if self.player(target).is_none() {
                     return Err("Melee target disappeared".into());
-                };
-                players.insert(target, actor);
+                }
+                ids.push(target);
             }
             BodyId::Creature(target) => {
                 if self.simulation.creature(target).is_none() {
@@ -99,7 +99,8 @@ impl Core {
                 }
             }
         }
-        let mut output = self.simulation.melee(
+        let players = crate::simulation::players::Input::active(ids);
+        let output = self.simulation.melee(
             rules,
             frame,
             melee::Batch {
@@ -111,11 +112,10 @@ impl Core {
                 },
             },
         )?;
-        let actor = output
-            .players
-            .remove(&id)
+        let actor = self
+            .simulation
+            .detach_player(id)?
             .ok_or("Melee source result is missing")?;
-        self.players.extend(output.players);
         self.simulation.sort_creatures();
         let report = output
             .events
@@ -127,7 +127,7 @@ impl Core {
         let mut report = match report {
             Ok(report) => report,
             Err(error) => {
-                self.players.insert(id, actor);
+                self.put_player(id, actor);
                 return Err(error);
             }
         };

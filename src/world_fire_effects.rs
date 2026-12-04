@@ -87,11 +87,14 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     }
     core.simulation.clear_tables();
     core.spawn = [-0.5, 65. + crate::locomotion::EYE, 4.5];
-    for a in core.players.values_mut() {
-        a.view.position = core.spawn;
-        a.view.yaw = 0.;
-        a.view.pitch = -0.3;
-        a.body = None;
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.position = course_spawn;
+            a.view.yaw = 0.;
+            a.view.pitch = -0.3;
+            a.body = None;
+        })?;
     }
     for (x, rotation, hot) in [(-4, 0, false), (-1, 0, true), (2, 1, true), (5, 2, true)] {
         let p = IVec3::new(x, 65, 0);

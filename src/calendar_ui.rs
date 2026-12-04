@@ -7,7 +7,7 @@ use bevy::{
 
 pub fn prepare_course(core: &mut Core, year: f32, mode: u8) -> Result<(), String> {
     crate::movement_parity::prepare_course(core);
-    if core.players.is_empty() {
+    if core.simulation.player_count() == 0 {
         let (id, _) = core.join("Calendar owner".into(), None)?;
         core.disconnect(id);
         core.local_owner = Some(id);
@@ -44,14 +44,17 @@ pub fn prepare_course(core: &mut Core, year: f32, mode: u8) -> Result<(), String
         chunk.climate.fill((12, 12));
     }
     core.spawn = [3.5, 65. + crate::locomotion::EYE, 6.5];
-    for actor in core.players.values_mut() {
-        actor.view.position = core.spawn;
-        actor.view.yaw = 0.;
-        actor.view.pitch = -0.12;
-        actor.body = None;
-        actor.view.inventory = crate::inventory::Inventory::default();
-        actor.view.inventory.add_slot(0, 9, 8);
-        actor.view.selected = 0;
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |actor| {
+            actor.view.position = course_spawn;
+            actor.view.yaw = 0.;
+            actor.view.pitch = -0.12;
+            actor.body = None;
+            actor.view.inventory = crate::inventory::Inventory::default();
+            actor.view.inventory.add_slot(0, 9, 8);
+            actor.view.selected = 0;
+        })?;
     }
     core.simulation.time_mut().calendar = calendar::State {
         year,

@@ -9,11 +9,15 @@ fn pickup_hotbar_local_and_tcp_replicate_and_persist() {
             let mut c = core(dir.path(), survival).unwrap();
             let (id, token) = c.join("Collector".into(), None).unwrap();
             c.disconnect(id);
-            c.players.get_mut(&id).unwrap().view.inventory = if survival {
-                crate::inventory::Inventory::default()
-            } else {
-                crate::inventory::Inventory::creative()
-            };
+            c.simulation
+                .configure_player(id, |actor| {
+                    actor.view.inventory = if survival {
+                        crate::inventory::Inventory::default()
+                    } else {
+                        crate::inventory::Inventory::creative()
+                    };
+                })
+                .unwrap();
             c.simulation
                 .add_pickable(9, 3, [0.5, 65.75, 0.5], Some([0.; 3]), None, -1.);
             let runtime = Runtime::new(
@@ -53,7 +57,7 @@ fn pickup_hotbar_local_and_tcp_replicate_and_persist() {
             inventory_command(&mut h, who, Intent::Input(Input::default()), true).unwrap();
             inventory_command(&mut h, who, Intent::Save, true).unwrap();
             let restored = core(h._dir.path(), survival).unwrap();
-            assert_eq!(restored.players[&id].view.inventory.item(0), Some(9));
+            assert_eq!(restored.player(id).unwrap().view.inventory.item(0), Some(9));
             assert!(
                 restored
                     .simulation

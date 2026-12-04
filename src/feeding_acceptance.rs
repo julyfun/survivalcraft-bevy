@@ -55,11 +55,10 @@ pub fn verify() -> Result<serde_json::Value, String> {
             )?;
             feeding_course::prepare(&mut c, kind)?;
             let id = c.local_owner.unwrap();
-            let token = c.players[&id].token.clone();
+            let token = c.player(id).unwrap().token.clone();
             let observer = c
-                .players
-                .iter()
-                .find(|(other, _)| **other != id)
+                .player_entries()
+                .find(|(other, _)| *other != id)
                 .map(|(_, a)| a.token.clone())
                 .ok_or("Missing scene observer")?;
             let config = c.config.clone();
@@ -252,7 +251,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                             inventory_command(&mut h, owner, Intent::Save, true)?;
                             h.wait(|h| h.peers[owner].saved)?;
                             let saved = Core::open(config.clone(), actual_catalog.clone())?;
-                            let actor = &saved.players[&id];
+                            let actor = &saved.player(id).unwrap();
                             require(
                                 actor.sickness.as_ref().is_some_and(|s| {
                                     s.duration > 890.
@@ -262,7 +261,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                                 }) && actor.food_statistics.eaten == 1
                                     && actor.food_statistics.sick == 1
                                     && actor.food_statistics.puked == 1
-                                    && actor.token == token,
+                                    && *actor.token == token,
                                 "Mid-nausea save/load duration, transient reset, statistics or identity",
                             )?;
                             saved_during_puke = true;
@@ -280,9 +279,9 @@ pub fn verify() -> Result<serde_json::Value, String> {
             inventory_command(&mut h, owner, Intent::Save, true)?;
             h.wait(|h| h.peers[owner].saved)?;
             let saved = Core::open(config, actual_catalog.clone())?;
-            let actor = &saved.players[&id];
+            let actor = &saved.player(id).unwrap();
             require(
-                actor.token == token
+                *actor.token == token
                     && actor.food_statistics.eaten
                         == if matches!(kind, Kind::Full | Kind::Rejection) {
                             0

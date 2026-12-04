@@ -22,20 +22,20 @@ fn course(kind: Kind) -> (tempfile::TempDir, Core, u64, String) {
     .unwrap();
     sleep_course::prepare(&mut core, kind).unwrap();
     let id = core.local_owner.unwrap();
-    let token = core.players[&id].token.clone();
+    let token = core.player(id).unwrap().token.clone();
     core.join("Player".into(), Some(&token)).unwrap();
     (dir, core, id, token)
 }
 fn command(core: &mut Core, id: u64, intent: Intent) -> Result<(), String> {
     core.command(
         id,
-        core.players[&id].view.acknowledged + 1,
+        core.player(id).unwrap().view.acknowledged + 1,
         core.tick,
         intent,
     )
 }
 fn input(core: &mut Core, id: u64) {
-    let a = &core.players[&id];
+    let a = &core.player(id).unwrap();
     let input = Input {
         active: true,
         yaw: a.view.yaw,
@@ -59,7 +59,7 @@ fn sleep_authority_checks_roof_locks_orders_and_advances_the_whole_world() {
     input(&mut core, id);
     core.step();
     command(&mut core, id, Intent::Sleep).unwrap();
-    assert!(!core.players[&id].sleep.as_ref().unwrap().sleeping());
+    assert!(!core.player(id).unwrap().sleep.as_ref().unwrap().sleeping());
     assert!(core.events.iter().any(|(_, e)| matches!(
         e,
         crate::protocol::ServerMessage::SleepNotice {
@@ -73,7 +73,7 @@ fn sleep_authority_checks_roof_locks_orders_and_advances_the_whole_world() {
     command(&mut core, id, Intent::Sleep).unwrap();
     assert!(command(&mut core, id, Intent::WakeUp).is_err());
     assert!(command(&mut core, id, Intent::Equip { slot: 0, item: 162 }).is_err());
-    let before = core.players[&id].view.position;
+    let before = core.player(id).unwrap().view.position;
     for _ in 0..130 {
         command(
             &mut core,
@@ -92,7 +92,7 @@ fn sleep_authority_checks_roof_locks_orders_and_advances_the_whole_world() {
         .unwrap();
         core.step();
     }
-    let a = &core.players[&id];
+    let a = &core.player(id).unwrap();
     assert!(
         (a.view.position[0] - before[0]).abs() < 0.01
             && (a.view.position[2] - before[2]).abs() < 0.01
@@ -108,10 +108,10 @@ fn sleep_authority_checks_roof_locks_orders_and_advances_the_whole_world() {
     );
     assert!(core.world.value(bevy::math::IVec3::new(4, 65, 0)) >> 14 < 3);
     command(&mut core, id, Intent::WakeUp).unwrap();
-    assert!(!core.players[&id].sleep.as_ref().unwrap().sleeping());
+    assert!(!core.player(id).unwrap().sleep.as_ref().unwrap().sleeping());
     advance(&mut core, &[id], 45);
-    assert_eq!(core.players[&id].sleep.as_ref().unwrap().factor, 0.);
-    assert!(core.players[&id].personal_spawn.is_some());
+    assert_eq!(core.player(id).unwrap().sleep.as_ref().unwrap().factor, 0.);
+    assert!(core.player(id).unwrap().personal_spawn.is_some());
     let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id], 3);
     assert!((core.simulation.time().elapsed - elapsed - 0.1).abs() < 0.00001);
@@ -122,7 +122,7 @@ fn sleep_authority_requires_every_connected_living_player_to_be_fully_asleep() {
     let (other, _) = core.join("Other".into(), None).unwrap();
     // Both course bodies are initialized before the first simulation update.
     {
-        let a = core.players.get_mut(&other).unwrap();
+        let mut a = core.detach_player(other).unwrap();
         a.view.position = [2.5, 65. + crate::locomotion::EYE, 0.5];
         let mut body =
             crate::locomotion::Body::from_eye(bevy::math::Vec3::from_array(a.view.position));
@@ -130,6 +130,7 @@ fn sleep_authority_requires_every_connected_living_player_to_be_fully_asleep() {
         a.body = Some(body);
         a.fatigue = Some(crate::sleep::Fatigue::new(0.3));
         a.sleep = Some(Default::default());
+        core.put_player(a.view.id, a);
     }
     input(&mut core, id);
     input(&mut core, other);
@@ -138,7 +139,7 @@ fn sleep_authority_requires_every_connected_living_player_to_be_fully_asleep() {
     let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id, other], 120);
     assert!((core.simulation.time().elapsed - elapsed - 4.).abs() < 0.00001);
-    assert_eq!(core.players[&id].sleep.as_ref().unwrap().factor, 1.);
+    assert_eq!(core.player(id).unwrap().sleep.as_ref().unwrap().factor, 1.);
     command(&mut core, other, Intent::Sleep).unwrap();
     advance(&mut core, &[id, other], 110);
     let elapsed = core.simulation.time().elapsed;
@@ -181,7 +182,7 @@ fn sleep_authority_midnight_wakes_at_original_day_start_without_fixed_duration()
     core.step();
     command(&mut core, id, Intent::Sleep).unwrap();
     let mut frames = 0;
-    while core.players[&id].sleep.as_ref().unwrap().sleeping() {
+    while core.player(id).unwrap().sleep.as_ref().unwrap().sleeping() {
         let elapsed = core.simulation.time().elapsed;
         advance(&mut core, &[id], 1);
         assert!(core.simulation.time().elapsed - elapsed <= 2.00001);
@@ -202,8 +203,8 @@ fn sleep_authority_midnight_wakes_at_original_day_start_without_fixed_duration()
         core.simulation.time().elapsed,
         day
     );
-    assert!(core.players[&id].fatigue.as_ref().unwrap().rest > 0.9999);
-    assert_eq!(core.players[&id].sleep_statistics.went, 1);
+    assert!(core.player(id).unwrap().fatigue.as_ref().unwrap().rest > 0.9999);
+    assert_eq!(core.player(id).unwrap().sleep_statistics.went, 1);
 }
 #[test]
 fn sleep_authority_persists_sleep_resets_transients_and_rejects_corruption() {
@@ -217,13 +218,16 @@ fn sleep_authority_persists_sleep_resets_transients_and_rejects_corruption() {
         serde_json::from_slice(&std::fs::read(&core.config.save).unwrap()).unwrap();
     assert_eq!(saved["version"], 7);
     let config = core.config.clone();
-    let rest = core.players[&id].fatigue.as_ref().unwrap().rest;
+    let rest = core.player(id).unwrap().fatigue.as_ref().unwrap().rest;
     drop(core);
     let mut core = Core::open(config.clone(), Catalog::load(Path::new("assets")).unwrap()).unwrap();
-    assert_eq!(core.players[&id].fatigue.as_ref().unwrap().rest, rest);
-    assert_eq!(core.players[&id].sleep.as_ref().unwrap().factor, 1.);
     assert_eq!(
-        core.players[&id].sleep.as_ref().unwrap().min_wetness,
+        core.player(id).unwrap().fatigue.as_ref().unwrap().rest,
+        rest
+    );
+    assert_eq!(core.player(id).unwrap().sleep.as_ref().unwrap().factor, 1.);
+    assert_eq!(
+        core.player(id).unwrap().sleep.as_ref().unwrap().min_wetness,
         f32::MAX
     );
     core.join("Player".into(), Some(&token)).unwrap();
@@ -250,12 +254,12 @@ fn sleep_authority_persists_sleep_resets_transients_and_rejects_corruption() {
 fn forced_sleep_and_death_respawn_keep_player_owned_statistics_and_spawn() {
     let (_dir, mut core, id, _) = course(Kind::Forced);
     advance(&mut core, &[id], 2);
-    assert!(core.players[&id].sleep.as_ref().unwrap().sleeping());
-    assert!(!core.players[&id].sleep.as_ref().unwrap().manual);
+    assert!(core.player(id).unwrap().sleep.as_ref().unwrap().sleeping());
+    assert!(!core.player(id).unwrap().sleep.as_ref().unwrap().manual);
     assert!(command(&mut core, id, Intent::WakeUp).is_err());
     let (_dir, mut core, id, _) = course(Kind::Manual);
     {
-        let a = core.players.get_mut(&id).unwrap();
+        let mut a = core.detach_player(id).unwrap();
         a.view.health = 0.;
         let life = a.life.get_or_insert_with(Default::default);
         life.death_tick = Some(0);
@@ -264,10 +268,11 @@ fn forced_sleep_and_death_respawn_keep_player_owned_statistics_and_spawn() {
         a.sleep_statistics.went = 3;
         a.sleep_statistics.slept = 4.5;
         a.sleep.as_mut().unwrap().start = Some(100.);
+        core.put_player(a.view.id, a);
     }
     core.tick = 100;
     command(&mut core, id, Intent::Respawn).unwrap();
-    let a = &core.players[&id];
+    let a = &core.player(id).unwrap();
     assert_eq!(a.sleep_statistics.went, 3);
     assert_eq!(a.sleep_statistics.slept, 4.5);
     assert_eq!(a.personal_spawn, Some([2.5, 65.1, 2.5]));

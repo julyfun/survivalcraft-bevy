@@ -6,7 +6,7 @@ use crate::{
 };
 use bevy::math::{IVec2, IVec3, Vec3};
 pub fn prepare(core: &mut Core) -> Result<(), String> {
-    if core.players.is_empty() {
+    if core.simulation.player_count() == 0 {
         let (id, _) = core.join("Player".into(), None)?;
         core.disconnect(id);
         core.local_owner = Some(id)
@@ -43,52 +43,63 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
         core.edit(IVec3::from_array(p), v)
     }
     core.spawn = [0.5, 65. + EYE, 3.5];
-    for (i, a) in core.players.values_mut().enumerate() {
-        let mut inventory = if core.config.survival {
-            Inventory::default()
-        } else {
-            Inventory::creative()
-        };
-        inventory.visible = 7;
-        for (slot, value, count) in [
-            (0, 133, 32),
-            (1, 141, 8),
-            (2, 142, 8),
-            (3, 139, 8),
-            (4, 138, 8),
-            (5, 162, 1),
-            (10, 3, 32),
-        ] {
-            assert!(inventory.add_slot(slot, value, count))
-        }
-        a.view.inventory = inventory;
-        a.view.level = 100.;
-        a.view.health = 1.;
-        a.view.food = 0.9;
-        a.view.selected = 0;
-        a.view.position = [0.5 + i as f32 * 6., 65. + EYE, 3.5];
-        a.view.yaw = 0.;
-        a.view.pitch = ((0.1 - EYE) / 3.).atan();
-        a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
-        a.fatigue = Some(crate::sleep::Fatigue::new(1.));
+    let course_survival = core.config.survival;
+    for (i, player_id) in core
+        .simulation
+        .player_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .enumerate()
+    {
+        core.simulation.configure_player(player_id, |a| {
+            let mut inventory = if course_survival {
+                Inventory::default()
+            } else {
+                Inventory::creative()
+            };
+            inventory.visible = 7;
+            for (slot, value, count) in [
+                (0, 133, 32),
+                (1, 141, 8),
+                (2, 142, 8),
+                (3, 139, 8),
+                (4, 138, 8),
+                (5, 162, 1),
+                (10, 3, 32),
+            ] {
+                assert!(inventory.add_slot(slot, value, count))
+            }
+            a.view.inventory = inventory;
+            a.view.level = 100.;
+            a.view.health = 1.;
+            a.view.food = 0.9;
+            a.view.selected = 0;
+            a.view.position = [0.5 + i as f32 * 6., 65. + EYE, 3.5];
+            a.view.yaw = 0.;
+            a.view.pitch = ((0.1 - EYE) / 3.).atan();
+            a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
+            a.fatigue = Some(crate::sleep::Fatigue::new(1.));
+        })?;
     }
     core.save()
 }
 pub fn prepare_logic(core: &mut Core) -> Result<(), String> {
     prepare(core)?;
     core.edit(IVec3::new(2, 65, 0), 140 | (17 << 14));
-    for actor in core.players.values_mut() {
-        actor.view.inventory.remove_slot(5, 1);
-        for (slot, id) in [
-            (5, 140),
-            (6, 137),
-            (11, 143),
-            (12, 156),
-            (13, 134),
-            (14, 135),
-        ] {
-            assert!(actor.view.inventory.add_slot(slot, id, 8));
-        }
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |actor| {
+            actor.view.inventory.remove_slot(5, 1);
+            for (slot, id) in [
+                (5, 140),
+                (6, 137),
+                (11, 143),
+                (12, 156),
+                (13, 134),
+                (14, 135),
+            ] {
+                assert!(actor.view.inventory.add_slot(slot, id, 8));
+            }
+        })?;
     }
     core.save()
 }
@@ -97,10 +108,12 @@ pub fn prepare_logic(core: &mut Core) -> Result<(), String> {
 pub fn prepare_voltage(core: &mut Core) -> Result<(), String> {
     prepare(core)?;
     core.spawn[2] = 2.5;
-    for actor in core.players.values_mut() {
-        actor.view.position[2] = 2.5;
-        actor.view.pitch = ((0.1 - EYE) / 2.).atan();
-        actor.body = Some(Body::from_eye(Vec3::from_array(actor.view.position)));
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |actor| {
+            actor.view.position[2] = 2.5;
+            actor.view.pitch = ((0.1 - EYE) / 2.).atan();
+            actor.body = Some(Body::from_eye(Vec3::from_array(actor.view.position)));
+        })?;
     }
     core.save()
 }
@@ -112,13 +125,21 @@ pub fn prepare_delay(core: &mut Core) -> Result<(), String> {
     core.edit(IVec3::new(3, 65, 0), 133 | (16 << 14));
     core.edit(IVec3::new(4, 65, 0), 139 | (4 << 14));
     core.spawn[0] = 2.5;
-    for (i, actor) in core.players.values_mut().enumerate() {
-        actor.view.position = [2.5 + i as f32 * 6., 65. + EYE, 2.5];
-        actor.view.pitch = ((0.025 - EYE) / 2.).atan();
-        actor.body = Some(Body::from_eye(Vec3::from_array(actor.view.position)));
-        actor.view.inventory.remove_slot(5, crate::creative::COUNT);
-        assert!(actor.view.inventory.add_slot(5, 145, 8));
-        assert!(actor.view.inventory.add_slot(6, 224, 8));
+    for (i, player_id) in core
+        .simulation
+        .player_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .enumerate()
+    {
+        core.simulation.configure_player(player_id, |actor| {
+            actor.view.position = [2.5 + i as f32 * 6., 65. + EYE, 2.5];
+            actor.view.pitch = ((0.025 - EYE) / 2.).atan();
+            actor.body = Some(Body::from_eye(Vec3::from_array(actor.view.position)));
+            actor.view.inventory.remove_slot(5, crate::creative::COUNT);
+            assert!(actor.view.inventory.add_slot(5, 145, 8));
+            assert!(actor.view.inventory.add_slot(6, 224, 8));
+        })?;
     }
     core.save()
 }
@@ -160,13 +181,21 @@ pub fn prepare_stateful(core: &mut Core) -> Result<(), String> {
         .state
         .persistent
         .write([0, 65, 0], 14. / 15.);
-    for (i, actor) in core.players.values_mut().enumerate() {
-        actor.view.position = [3.5 + i as f32 * 6., 65. + EYE, 2.5];
-        actor.body = Some(Body::from_eye(Vec3::from_array(actor.view.position)));
-        assert!(actor.view.inventory.add_slot(11, 162, 1));
-        actor.view.inventory.remove_slot(5, crate::creative::COUNT);
-        assert!(actor.view.inventory.add_slot(5, 184, 8));
-        assert!(actor.view.inventory.add_slot(6, 146, 8));
+    for (i, player_id) in core
+        .simulation
+        .player_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .enumerate()
+    {
+        core.simulation.configure_player(player_id, |actor| {
+            actor.view.position = [3.5 + i as f32 * 6., 65. + EYE, 2.5];
+            actor.body = Some(Body::from_eye(Vec3::from_array(actor.view.position)));
+            assert!(actor.view.inventory.add_slot(11, 162, 1));
+            actor.view.inventory.remove_slot(5, crate::creative::COUNT);
+            assert!(actor.view.inventory.add_slot(5, 184, 8));
+            assert!(actor.view.inventory.add_slot(6, 146, 8));
+        })?;
     }
     core.save()
 }
@@ -203,16 +232,24 @@ pub fn prepare_converters(core: &mut Core, through: u32) -> Result<(), String> {
         core.edit(IVec3::from_array(p), v);
     }
     core.spawn = [2.5, 65. + EYE, 3.5];
-    for (i, a) in core.players.values_mut().enumerate() {
-        a.view.position = [2.5 + i as f32 * 6., 65. + EYE, 3.5];
-        a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
-        a.view.inventory.remove_slot(5, crate::creative::COUNT);
-        assert!(a.view.inventory.add_slot(5, 180, 8));
-        assert!(a.view.inventory.add_slot(6, 181, 8));
-        assert!(a.view.inventory.add_slot(11, 162, 1));
-        for (i, id) in crate::wire_through::IDS.into_iter().enumerate() {
-            assert!(a.view.inventory.add_slot(12 + i, u32::from(id), 8));
-        }
+    for (i, player_id) in core
+        .simulation
+        .player_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .enumerate()
+    {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.position = [2.5 + i as f32 * 6., 65. + EYE, 3.5];
+            a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
+            a.view.inventory.remove_slot(5, crate::creative::COUNT);
+            assert!(a.view.inventory.add_slot(5, 180, 8));
+            assert!(a.view.inventory.add_slot(6, 181, 8));
+            assert!(a.view.inventory.add_slot(11, 162, 1));
+            for (i, id) in crate::wire_through::IDS.into_iter().enumerate() {
+                assert!(a.view.inventory.add_slot(12 + i, u32::from(id), 8));
+            }
+        })?;
     }
     core.save()
 }

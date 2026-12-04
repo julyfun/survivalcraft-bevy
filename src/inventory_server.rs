@@ -7,7 +7,6 @@ use crate::{
         inventories::{self, Operation, Transfer},
     },
 };
-use std::collections::BTreeMap;
 
 pub fn operation(intent: &Intent) -> Option<Operation> {
     let slots = |from, to, source, target, single, split| Transfer {
@@ -120,7 +119,7 @@ impl Core {
         if let Operation::WorldDrop(request) = &operation {
             request.validate()?;
         }
-        if !self.players.contains_key(&id) {
+        if !self.player(id).is_some() {
             return Err("Unknown player".into());
         }
         let bench = match &operation {
@@ -132,7 +131,6 @@ impl Core {
             let level = self.validate_bench(id, bench)?;
             self.simulation.set_store_level(&bench.cell, level)?;
         }
-        let actor = self.players.remove(&id).ok_or("Unknown player")?;
         let rules = Rules {
             seed: self.config.seed,
             survival: self.config.survival,
@@ -152,7 +150,7 @@ impl Core {
                     player: id,
                     operation,
                 }],
-                players: BTreeMap::from([(id, actor)]),
+                players: crate::simulation::players::Input::active([id]),
                 stores: Vec::new(),
             },
             &mut self.catalog,
@@ -164,7 +162,6 @@ impl Core {
                 return Err(error);
             }
         };
-        self.players.extend(output.players);
         let changed = output
             .events
             .0

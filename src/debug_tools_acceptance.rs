@@ -61,7 +61,7 @@ fn debug_operator_permissions_local_tcp_supply_loading_and_persistence() {
         )
         .unwrap();
         super::roaming_scenarios::drive(&mut h, false, "debug body ready", |h| {
-            h.runtime.core.players[&owner].body.is_some()
+            h.runtime.core.player(owner).unwrap().body.is_some()
         });
         inventory_command(&mut h, 0, Intent::Debug(Action::Supplies), true).unwrap();
         assert_eq!(h.runtime.core.simulation.chests_snapshot().len(), 5);
@@ -88,7 +88,7 @@ fn debug_operator_permissions_local_tcp_supply_loading_and_persistence() {
         h.wait(|h| h.peers[0].saved).unwrap();
         let restored = Core::open(config, cat).unwrap();
         assert_eq!(restored.simulation.chests_snapshot().len(), 5);
-        assert_eq!(restored.players[&owner].view.level, 2.);
+        assert_eq!(restored.player(owner).unwrap().view.level, 2.);
         assert!(
             restored.debug.is_none(),
             "Save files cannot grant debug authority"

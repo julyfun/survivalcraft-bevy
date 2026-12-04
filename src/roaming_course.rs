@@ -8,7 +8,7 @@ pub fn prepare_escape(c: &mut Core) -> Result<(), String> {
     prepare_scene(c, true)
 }
 fn prepare_scene(c: &mut Core, escape: bool) -> Result<(), String> {
-    if c.config.save.exists() || !c.players.is_empty() || c.config.source.is_some() {
+    if c.config.save.exists() || !(c.simulation.player_count() == 0) || c.config.source.is_some() {
         return Err("Roaming course requires a fresh private world".into());
     }
     c.config.natural_spawning = false;
@@ -43,11 +43,12 @@ fn prepare_scene(c: &mut Core, escape: bool) -> Result<(), String> {
         first.get_or_insert(id);
         c.disconnect(id);
         if escape {
-            let a = c.players.get_mut(&id).unwrap();
-            a.view.position = [0.5, 65. + EYE, if i == 0 { 0.5 } else { -20.5 }];
-            a.body = None;
-            a.view.inventory = crate::inventory::Inventory::default();
-            a.view.selected = 0;
+            c.simulation.configure_player(id, |a| {
+                a.view.position = [0.5, 65. + EYE, if i == 0 { 0.5 } else { -20.5 }];
+                a.body = None;
+                a.view.inventory = crate::inventory::Inventory::default();
+                a.view.selected = 0;
+            })?;
         }
     }
     c.local_owner = first;

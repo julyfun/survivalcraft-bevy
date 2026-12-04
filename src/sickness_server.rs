@@ -36,7 +36,7 @@ impl Core {
             self.simulation.time().calendar.game_time,
         ) {
             for &id in &self.connected {
-                if let Some(actor) = self.players.get(&id) {
+                if let Some(actor) = self.player(id) {
                     self.events.push((
                         id,
                         ServerMessage::MaterialSound(sound.for_listeners_with_delay(

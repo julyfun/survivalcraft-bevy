@@ -513,12 +513,12 @@ mod tests {
                 poses.windows(2).all(|p| p[0].distance(p[1]) < 0.15),
                 "Reconciliation must not produce visible jumps on flat ground"
             );
-            let stored = serde_json::to_value(&core.players[&id]).unwrap();
+            let stored = serde_json::to_value(core.player(id).unwrap()).unwrap();
             assert!(
                 stored.get("input").is_none(),
                 "Prediction frame IDs must not leak into saved gameplay state"
             );
-            let before = Vec3::from_array(core.players[&id].view.position);
+            let before = Vec3::from_array(core.player(id).unwrap().view.position);
             core.command(
                 id,
                 sequence + 1,
@@ -533,7 +533,7 @@ mod tests {
             .unwrap();
             core.step();
             assert!(
-                before.distance(Vec3::from_array(core.players[&id].view.position)) < 0.5,
+                before.distance(Vec3::from_array(core.player(id).unwrap().view.position)) < 0.5,
                 "A client frame counter must never advance authority time or grant movement"
             );
             println!(

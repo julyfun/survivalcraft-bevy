@@ -421,7 +421,7 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
                     rules: Rules::default(),
                     revision: 0,
                 },
-                BTreeMap::new(),
+                (BTreeMap::new()).into(),
             )
             .unwrap();
         drops.update(&mut reference, &mut samples, &mut [], age, DT);
@@ -435,7 +435,7 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
                     frame: frame(),
                     revision: 0,
                 },
-                BTreeMap::new(),
+                (BTreeMap::new()).into(),
             )
             .unwrap();
         assert!(result.events.error.is_none());
@@ -464,7 +464,7 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
                     sky: 1.,
                 },
                 actors::Batch {
-                    players: BTreeMap::new(),
+                    players: (BTreeMap::new()).into(),
                     connected: BTreeSet::new(),
                     creatures: vec![].into(),
                     audio: None,

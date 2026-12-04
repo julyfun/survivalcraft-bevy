@@ -63,11 +63,12 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.local_owner = Some(owner);
     for (id, x) in [(owner, 0.5), (core.join("Observer".into(), None)?.0, 3.5)] {
         core.disconnect(id);
-        let a = core.players.get_mut(&id).unwrap();
-        a.view.position = [x, core.spawn[1], core.spawn[2]];
-        a.view.yaw = 0.;
-        a.view.pitch = -0.12;
-        a.body = None;
+        core.simulation.configure_player(id, |a| {
+            a.view.position = [x, core.spawn[1], core.spawn[2]];
+            a.view.yaw = 0.;
+            a.view.pitch = -0.12;
+            a.body = None;
+        })?;
     }
     core.save()
 }

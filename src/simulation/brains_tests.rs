@@ -145,9 +145,11 @@ fn ecs_brain_geometry_matches_native_read_models_for_players_quadrupeds_birds_an
     actor.view.health = 0.35;
     actor.body.as_mut().unwrap().velocity = [1., 2., 3.];
     let player = spawn_player(app.world_mut(), actor.clone(), false).unwrap();
-    core.players.insert(1, actor);
+    core.put_player(1, actor);
     let first = body_frame(app.world(), BodyId::Player(1)).unwrap();
-    let expected = core.actor_chase_frame(&core.players[&1]).unwrap();
+    let expected = core
+        .actor_chase_frame(&core.player(1).unwrap().saved())
+        .unwrap();
     assert_eq!(first.added, expected.added);
     assert!(!first.added);
     assert_eq!(
@@ -484,7 +486,7 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
                 sky: 1.,
             },
             actors::Batch {
-                players: BTreeMap::from([(1, actor)]),
+                players: (BTreeMap::from([(1, actor)])).into(),
                 connected: BTreeSet::new(),
                 creatures: vec![bird, cow].into(),
                 audio: None,

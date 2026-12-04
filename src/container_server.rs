@@ -7,7 +7,6 @@ use crate::{
     },
 };
 use bevy::math::IVec3;
-use std::collections::BTreeMap;
 
 impl Core {
     pub(crate) fn update_furnaces(&mut self) -> Result<(), String> {
@@ -26,12 +25,12 @@ impl Core {
             mode: self.mode() as u8,
             mechanics: self.mechanics(),
         };
-        let mut players = BTreeMap::new();
-        for id in &self.connected {
-            if let Some(actor) = self.players.remove(id) {
-                players.insert(*id, actor);
-            }
-        }
+        let players = crate::simulation::players::Input::active(
+            self.connected
+                .iter()
+                .copied()
+                .filter(|id| self.player(*id).is_some()),
+        );
         let output = self.simulation.process_furnaces(
             processing::Context {
                 terrain: &mut self.world,
@@ -48,7 +47,6 @@ impl Core {
             },
             players,
         )?;
-        self.players.extend(output.players);
         self.pending_explosions.extend(output.events.explosions);
         self.save_requested |= output.events.save_requested;
         if let Some(error) = output.events.error {
@@ -80,16 +78,10 @@ impl Core {
             mechanics: self.mechanics(),
         };
         let viewers: Vec<_> = self
-            .players
-            .iter()
-            .filter_map(|(&id, actor)| (actor.open_bench == Some(point)).then_some(id))
+            .player_entries()
+            .filter_map(|(id, actor)| (actor.open_bench == Some(point)).then_some(id))
             .collect();
-        let mut players = BTreeMap::new();
-        for id in viewers {
-            if let Some(actor) = self.players.remove(&id) {
-                players.insert(id, actor);
-            }
-        }
+        let players = crate::simulation::players::Input::active(viewers);
         let output = self.simulation.reconcile_containers(
             lifecycle::Context {
                 rules,
@@ -111,7 +103,6 @@ impl Core {
                 stores: Vec::new(),
             },
         )?;
-        self.players.extend(output.players);
         self.save_requested |= output.events.save_requested;
         for result in output.events.results {
             result?;

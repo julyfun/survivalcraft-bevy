@@ -48,10 +48,11 @@ fn starter_chests_take_bow_load_arrows_shared_storage_and_actual_restart() {
         for (i, name) in ["Tester", "Observer"].into_iter().enumerate() {
             let (id, token) = core.join(name.into(), None).unwrap();
             core.disconnect(id);
-            let a = core.players.get_mut(&id).unwrap();
+            let mut a = core.detach_player(id).unwrap();
             a.view.inventory = Default::default();
             a.view.position[0] += i as f32 * 1.2;
             a.body = None;
+            core.put_player(a.view.id, a);
             tokens.push(token);
         }
         core.save().unwrap();
@@ -113,7 +114,7 @@ fn starter_chests_take_bow_load_arrows_shared_storage_and_actual_restart() {
         });
         if let Err(error) = opened {
             std::fs::write("target/starter-supplies-open-timeout.json",serde_json::to_vec_pretty(&serde_json::json!({
-                "error":error,"cells":cells,"rays":rays,"players":h.runtime.core.players.values().map(|p|serde_json::json!({"view":p.view,"body":p.body,"open_bench":p.open_bench})).collect::<Vec<_>>(),
+                "error":error,"cells":cells,"rays":rays,"players":h.runtime.core.players().map(|p|serde_json::json!({"view":p.view,"body":p.body,"open_bench":p.open_bench})).collect::<Vec<_>>(),
                 "time":h.runtime.core.simulation.time().calendar.game_time,"tick":h.runtime.core.tick
             })).unwrap()).unwrap();
             panic!("Starter chest open failed: {error}");

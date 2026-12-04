@@ -372,13 +372,14 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
             core.world.edit(IVec3::new(x, 67, z), 3);
         }
     }
-    let a = core.players.get_mut(&id).unwrap();
+    let mut a = core.detach_player(id).unwrap();
     a.view.position = [0.5, 68. + crate::locomotion::EYE, 3.5];
     a.body = Some(crate::locomotion::Body {
         position: [0.5, 68., 3.5],
         ..default()
     });
     a.view.inventory.add_slot(0, 115, 1);
+    core.put_player(a.view.id, a);
     let mut runtime = Runtime::new(
         core,
         Some("127.0.0.1:0".parse().unwrap()),
@@ -441,7 +442,7 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
     for sequence in 1..=110 {
         let p = IVec3::new(0, 69, 0);
         let delta = p.as_vec3() + Vec3::splat(0.5)
-            - Vec3::from_array(runtime.core.players[&id].view.position);
+            - Vec3::from_array(runtime.core.player(id).unwrap().view.position);
         let input = Input {
             active: true,
             dig: runtime.core.world.get(p) != 0,
@@ -500,6 +501,7 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
+
     let deadline = Instant::now() + Duration::from_secs(2);
     while remote_frames != local_frames && Instant::now() < deadline {
         runtime.poll_io();

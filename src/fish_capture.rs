@@ -53,19 +53,23 @@ pub fn prepare(core: &mut crate::authority::Core, template: &str) -> Result<(), 
     }
     // Remain inside the original water-fog range, including for large cetaceans.
     core.spawn = [0.5, 65.6, -1.];
-    for actor in core.players.values_mut() {
-        actor.view.position = core.spawn;
-        actor.view.yaw = 0.;
-        actor.view.pitch = -0.1;
-        actor.view.flying = !core.config.survival;
-        actor.body = Some(crate::locomotion::Body {
-            position: [
-                core.spawn[0],
-                core.spawn[1] - crate::locomotion::EYE,
-                core.spawn[2],
-            ],
-            ..default()
-        });
+    let course_survival = core.config.survival;
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |actor| {
+            actor.view.position = course_spawn;
+            actor.view.yaw = 0.;
+            actor.view.pitch = -0.1;
+            actor.view.flying = !course_survival;
+            actor.body = Some(crate::locomotion::Body {
+                position: [
+                    course_spawn[0],
+                    course_spawn[1] - crate::locomotion::EYE,
+                    course_spawn[2],
+                ],
+                ..default()
+            });
+        })?;
     }
     core.spawn_creature(
         template,

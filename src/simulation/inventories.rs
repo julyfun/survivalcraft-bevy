@@ -99,10 +99,11 @@ pub(super) struct Stores(pub BTreeMap<[i32; 3], Entity>, pub BTreeSet<[i32; 3]>)
 
 pub struct Batch {
     pub requests: Vec<Request>,
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub players: players::Input,
     pub stores: Vec<Store>,
 }
 pub struct Output {
+    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub events: Events,
 }
@@ -460,15 +461,7 @@ impl AuthorityWorld {
         batch: Batch,
         catalog: &mut Catalog,
     ) -> Result<Output, String> {
-        let ids: Vec<_> = batch.players.keys().copied().collect();
-        let cold: BTreeSet<_> = batch
-            .players
-            .iter()
-            .filter_map(|(&id, a)| a.body.is_none().then_some(id))
-            .collect();
-        for actor in batch.players.into_values() {
-            spawn_player(&mut self.world, actor, true)?;
-        }
+        let cohort = self.enter_players(batch.players)?;
         for store in batch.stores {
             spawn_store(&mut self.world, store)?;
         }
@@ -478,16 +471,10 @@ impl AuthorityWorld {
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
         self.world.run_schedule(InventoryStep);
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        let mut players = BTreeMap::new();
-        for id in ids {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold.contains(&id) {
-                actor.body = None;
-            }
-            players.insert(id, actor);
-        }
+        let _players = self.finish_players(cohort, true, false)?;
         Ok(Output {
-            players,
+            #[cfg(test)]
+            players: _players,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }

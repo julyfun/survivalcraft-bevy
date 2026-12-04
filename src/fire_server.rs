@@ -7,7 +7,6 @@ use crate::{
     },
 };
 use bevy::math::IVec3;
-use std::collections::BTreeMap;
 
 impl Core {
     fn fire_action(&mut self, operation: Operation) -> Result<bool, String> {
@@ -20,7 +19,6 @@ impl Core {
             mode: self.mode() as u8,
             mechanics: self.mechanics(),
         };
-        let mut players = BTreeMap::new();
         let need_listeners = matches!(operation, Operation::Update)
             && (self
                 .simulation
@@ -36,13 +34,12 @@ impl Core {
                         .chunks
                         .contains(&k.to_array())
                 }));
-        if need_listeners {
-            for id in &self.connected {
-                if let Some(actor) = self.players.remove(id) {
-                    players.insert(*id, actor);
-                }
-            }
-        }
+        let players = crate::simulation::players::Input::active(
+            self.connected
+                .iter()
+                .copied()
+                .filter(|id| need_listeners && self.player(*id).is_some()),
+        );
         let output = self.simulation.fires(
             fires::Context {
                 terrain: &mut self.world,
@@ -56,7 +53,6 @@ impl Core {
             },
             fires::Batch { players, operation },
         )?;
-        self.players.extend(output.players);
         if let Some(error) = output.events.error {
             return Err(error);
         }

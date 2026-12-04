@@ -493,7 +493,7 @@ fn container_intent(
     single: bool,
     split: bool,
 ) -> Intent {
-    let a = &core.players[&id];
+    let a = &core.player(id).unwrap();
     let table: &dyn crate::crafting_table::Container =
         if let Some(c) = bench.and_then(|p| core.simulation.chest(&p)) {
             c
@@ -502,7 +502,7 @@ fn container_intent(
         } else {
             bench
                 .and_then(|p| core.simulation.table(&p))
-                .unwrap_or(&a.view.personal_crafting)
+                .unwrap_or(a.view.personal_crafting)
         };
     let slot = |index: u8| {
         if index < 26 {
@@ -539,8 +539,21 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     let mut h = Harness::new()?;
     h.add(tcp_first, None)?;
     h.add(true, None)?;
-    for actor in h.runtime.core.players.values_mut() {
-        actor.view.position = [0.5, 65.0 + crate::locomotion::EYE, 0.5];
+    for player_id in h
+        .runtime
+        .core
+        .simulation
+        .player_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+    {
+        h.runtime
+            .core
+            .simulation
+            .configure_player(player_id, |actor| {
+                actor.view.position = [0.5, 65.0 + crate::locomotion::EYE, 0.5];
+            })
+            .unwrap();
     }
     let target = IVec3::new(0, 66, -3);
     h.runtime.core.edit(target, 9);
@@ -562,8 +575,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     for _ in 0..45 {
         if h.runtime
             .core
-            .players
-            .values()
+            .players()
             .map(|a| a.view.inventory.counts().get(&9).copied().unwrap_or(0))
             .sum::<u32>()
             == 1
@@ -600,8 +612,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     h.wait(|h| {
         h.runtime
             .core
-            .players
-            .values()
+            .players()
             .map(|a| a.view.inventory.counts().get(&9).copied().unwrap_or(0))
             .sum::<u32>()
             == 1
@@ -612,8 +623,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
             h.runtime.core.simulation.time().elapsed,
             h.runtime
                 .core
-                .players
-                .values()
+                .players()
                 .map(|a| a.view.position)
                 .collect::<Vec<_>>(),
             h.runtime.core.simulation.pickable_snapshot().items
@@ -626,21 +636,37 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     let total = h
         .runtime
         .core
-        .players
-        .values()
+        .players()
         .map(|a| a.view.inventory.counts().get(&9).copied().unwrap_or(0))
         .sum::<u32>();
     require(total == 1, "Concurrent dig duplicated block drop")?;
     // Reset the independent placement/crafting fixture after the pickup approach.
-    for (index, a) in h.runtime.core.players.values_mut().enumerate() {
-        a.view.position = [0.25 + index as f32 * 0.5, 65. + crate::locomotion::EYE, 0.5];
-        a.body = None;
+    for (index, player_id) in h
+        .runtime
+        .core
+        .simulation
+        .player_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .enumerate()
+    {
+        h.runtime
+            .core
+            .simulation
+            .configure_player(player_id, |a| {
+                a.view.position = [0.25 + index as f32 * 0.5, 65. + crate::locomotion::EYE, 0.5];
+                a.body = None;
+            })
+            .unwrap();
     }
     let winner = h
         .peers
         .iter()
         .position(|p| {
-            h.runtime.core.players[&p.id]
+            h.runtime
+                .core
+                .player(p.id)
+                .unwrap()
                 .view
                 .inventory
                 .counts()
@@ -648,7 +674,11 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
         })
         .ok_or("No dig winner")?;
     let id = h.peers[winner].id;
-    let source = h.runtime.core.players[&id]
+    let source = h
+        .runtime
+        .core
+        .player(id)
+        .unwrap()
         .view
         .inventory
         .slots
@@ -665,7 +695,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
         "Valid result transfer rejected",
     )?;
     require(
-        h.runtime.core.players[&id].view.inventory.count(21) == 4,
+        h.runtime.core.player(id).unwrap().view.inventory.count(21) == 4,
         "Craft result incorrect",
     )?;
     let replay = ClientMessage::Command {
@@ -687,7 +717,15 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
         "Duplicate craft accepted",
     )?;
     require(
-        h.runtime.core.players[&id].view.inventory.counts().get(&21) == Some(&4),
+        h.runtime
+            .core
+            .player(id)
+            .unwrap()
+            .view
+            .inventory
+            .counts()
+            .get(&21)
+            == Some(&4),
         "Replay duplicated craft",
     )?;
     let forged = h.peers[winner].send(Intent::Equip { slot: 0, item: 999 })?;
@@ -722,9 +760,10 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     )?;
     // Server-owned fixture grants one building material to each player.
     for p in &h.peers {
-        let a = h.runtime.core.players.get_mut(&p.id).unwrap();
+        let mut a = h.runtime.core.detach_player(p.id).unwrap();
         a.view.inventory.add(21, 1);
         assert!(a.view.inventory.equip(0, 21));
+        h.runtime.core.put_player(a.view.id, a);
     }
     let anchor = IVec3::new(0, 66, -4);
     h.runtime.core.edit(anchor, 3);
@@ -735,7 +774,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
         .peers
         .iter()
         .map(|p| {
-            let eye = Vec3::from_array(h.runtime.core.players[&p.id].view.position);
+            let eye = Vec3::from_array(h.runtime.core.player(p.id).unwrap().view.position);
             let d = anchor.as_vec3() + Vec3::splat(0.5) - eye;
             Input {
                 active: true,
@@ -750,8 +789,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     let before: u32 = h
         .runtime
         .core
-        .players
-        .values()
+        .players()
         .map(|a| a.view.inventory.counts().get(&21).copied().unwrap_or(0))
         .sum();
     let a = h.peers[0].send(Intent::Input(requests[0].clone()))?;
@@ -764,8 +802,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     let after: u32 = h
         .runtime
         .core
-        .players
-        .values()
+        .players()
         .map(|a| a.view.inventory.counts().get(&21).copied().unwrap_or(0))
         .sum();
     require(
@@ -803,7 +840,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     let save = h.peers[winner].send(Intent::Save)?;
     h.wait(|h| h.peers[winner].accepted(save).is_some() && h.peers[winner].saved)?;
     let token = h.peers[winner].token.clone();
-    let expected = h.runtime.core.players[&id].view.inventory.clone();
+    let expected = h.runtime.core.player(id).unwrap().view.inventory.clone();
     h.peers[winner].io.send(&ClientMessage::Goodbye)?;
     // Remove disconnected client; the production runtime retains its offline actor.
     h.peers.remove(winner);
@@ -816,7 +853,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     h.runtime.core.save()?;
     let reloaded = Core::open(h.runtime.core.config.clone(), catalog())?;
     require(
-        reloaded.players[&id].view.inventory == expected,
+        *reloaded.player(id).unwrap().view.inventory == expected,
         "Reload lost inventory",
     )?;
     let mut reloaded = reloaded;
@@ -882,7 +919,7 @@ fn validation() -> Result<serde_json::Value, String> {
         }),
     )?;
     c.step();
-    let start = c.players[&id].view.position;
+    let start = c.player(id).unwrap().view.position;
     for _ in 0..30 {
         send(
             &mut c,
@@ -895,7 +932,7 @@ fn validation() -> Result<serde_json::Value, String> {
         )?;
         c.step();
     }
-    let end = c.players[&id].view.position;
+    let end = c.player(id).unwrap().view.position;
     require(
         (end[0] - start[0] - crate::metabolism_body::initial_walk_distance()?).abs() < 0.00003,
         "Movement is not fixed-step bounded",
@@ -939,7 +976,7 @@ fn validation() -> Result<serde_json::Value, String> {
     seq += 1;
     c.command(id, seq, c.tick, Intent::Save)?;
     // Body collision remains authoritative even with a continuous legal movement input.
-    let pos = Vec3::from_array(c.players[&id].view.position);
+    let pos = Vec3::from_array(c.player(id).unwrap().view.position);
     let wall_x = pos.x.floor() as i32 + 2;
     for y in 65..=69 {
         c.edit(IVec3::new(wall_x, y, pos.z.floor() as i32), 3);
@@ -960,7 +997,8 @@ fn validation() -> Result<serde_json::Value, String> {
         c.step();
     }
     require(
-        c.players[&id].view.position[0] + crate::locomotion::WIDTH / 2. <= wall_x as f32 + 0.001,
+        c.player(id).unwrap().view.position[0] + crate::locomotion::WIDTH / 2.
+            <= wall_x as f32 + 0.001,
         "Client passed through server collision",
     )?;
     Ok(
@@ -1006,7 +1044,7 @@ fn deterministic() -> Result<serde_json::Value, String> {
         local.step();
         remote.step();
         require(
-            local.players[&1].view == remote.players[&1].view
+            local.player(1).unwrap().view.owned() == remote.player(1).unwrap().view.owned()
                 && local.simulation.time().elapsed == remote.simulation.time().elapsed,
             "Local/serialized command divergence",
         )?;
@@ -1112,10 +1150,22 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let mut c = core(dir.path(), true)?;
     let (id, _) = c.join("fixture".into(), None)?;
-    let pos = c.players[&id].view.position;
-    c.players.get_mut(&id).unwrap().view.yaw = 0.;
-    c.players.get_mut(&id).unwrap().view.pitch = 0.;
-    c.players.get_mut(&id).unwrap().view.inventory.add(9, 2);
+    let pos = c.player(id).unwrap().view.position;
+    c.simulation
+        .configure_player(id, |actor| {
+            actor.view.yaw = 0.;
+        })
+        .unwrap();
+    c.simulation
+        .configure_player(id, |actor| {
+            actor.view.pitch = 0.;
+        })
+        .unwrap();
+    c.simulation
+        .configure_player(id, |actor| {
+            actor.view.inventory.add(9, 2);
+        })
+        .unwrap();
     let bench = IVec3::new(0, 66, -3);
     c.edit(bench, 27);
     c.simulation
@@ -1124,7 +1174,11 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
             crate::crafting_table::Table::new(3, 1, 42),
         )
         .unwrap_or_else(|error| c.simulation_error = Some(error));
-    c.players.get_mut(&id).unwrap().open_bench = Some(bench.to_array());
+    c.simulation
+        .configure_player(id, |actor| {
+            actor.open_bench = Some(bench.to_array());
+        })
+        .unwrap();
     let request = container_intent(&c, id, None, 0, 34, true, false);
     require(
         c.command(id, 1, c.tick, request).is_err(),
@@ -1142,15 +1196,16 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
     let request = container_intent(&c, id, Some(bench.to_array()), 35, 1, false, false);
     c.command(id, 4, c.tick, request)?;
     require(
-        c.players[&id].view.inventory.count(21) == 4,
+        c.player(id).unwrap().view.inventory.count(21) == 4,
         "Visible 3x3 bench failed",
     )?;
-    let a = c.players.get_mut(&id).unwrap();
+    let mut a = c.detach_player(id).unwrap();
     a.view.inventory.add(131, 1);
     assert!(a.view.inventory.equip(0, 131));
     a.view.food = 0.5;
+    c.put_player(a.view.id, a);
     c.command(id, 5, c.tick, Intent::CloseCrafting)?;
-    let actor = &c.players[&id];
+    let actor = &c.player(id).unwrap();
     let food_request = Intent::ClothingMove {
         from: 0,
         to: 49,
@@ -1162,8 +1217,14 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
     c.command(id, 6, c.tick, food_request)?;
     c.step();
     require(
-        c.players[&id].view.food > 0.64
-            && !c.players[&id].view.inventory.counts().contains_key(&131),
+        c.player(id).unwrap().view.food > 0.64
+            && !c
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .counts()
+                .contains_key(&131),
         "Food was not applied/consumed on server",
     )?;
     c.command(
@@ -1184,7 +1245,7 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
     )?;
     c.step();
     require(
-        c.world.get(bench) == 27 && c.players[&id].view.position[0] == pos[0],
+        c.world.get(bench) == 27 && c.player(id).unwrap().view.position[0] == pos[0],
         "Forged remote target altered world",
     )?;
     Ok(
@@ -1208,7 +1269,7 @@ pub fn movement() -> Result<serde_json::Value, String> {
                 h.runtime.core.edit(IVec3::new(x, 65, z), 3);
             }
         }
-        let a = h.runtime.core.players.get_mut(&id).unwrap();
+        let mut a = h.runtime.core.detach_player(id).unwrap();
         a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
         a.body = Some(crate::locomotion::Body {
             position: [0.5, 65., 0.5],
@@ -1216,6 +1277,7 @@ pub fn movement() -> Result<serde_json::Value, String> {
             standing: Some(3),
             ..Default::default()
         });
+        h.runtime.core.put_player(a.view.id, a);
         let mut climbed = false;
         let mut max_height = 65f32;
         for frame in 1..=50 {
@@ -1227,7 +1289,7 @@ pub fn movement() -> Result<serde_json::Value, String> {
                 ..Default::default()
             }))?;
             h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
-            let body = h.runtime.core.players[&id].body.as_ref().unwrap();
+            let body = h.runtime.core.player(id).unwrap().body.as_ref().unwrap();
             max_height = max_height.max(body.position[1]);
             if frame == 12 {
                 let velocity = body.velocity;
@@ -1235,7 +1297,7 @@ pub fn movement() -> Result<serde_json::Value, String> {
                 h.runtime.core.save()?;
                 let restored = Core::open(h.runtime.core.config.clone(), catalog())?;
                 require(
-                    restored.players[&id].body.as_ref().unwrap().velocity == velocity,
+                    restored.player(id).unwrap().body.as_ref().unwrap().velocity == velocity,
                     "Airborne velocity lost on reload",
                 )?;
             }
@@ -1253,17 +1315,25 @@ pub fn movement() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
         }
         require(climbed, "Authority did not jump onto a one-metre platform")?;
-        let actual = &h.runtime.core.players[&id].view;
+        let actual = &h.runtime.core.player(id).unwrap().view;
         let replica = h.peers[i].you.as_ref().unwrap();
         require(
             Vec3::from_array(replica.position).distance(Vec3::from_array(actual.position))
                 < 0.00002,
             "Client did not receive authoritative jump result",
         )?;
-        let body = h.runtime.core.players[&id].body.clone().unwrap();
+        let body = h
+            .runtime
+            .core
+            .player(id)
+            .unwrap()
+            .body
+            .as_ref()
+            .unwrap()
+            .clone();
         h.runtime.core.save()?;
         let reloaded = Core::open(h.runtime.core.config.clone(), catalog())?;
-        let restored = reloaded.players[&id].body.as_ref().unwrap();
+        let restored = reloaded.player(id).unwrap().body.as_ref().unwrap();
         require(
             body.position == restored.position
                 && body.velocity == restored.velocity
@@ -1302,22 +1372,22 @@ pub fn spreading() -> Result<serde_json::Value, String> {
         let observer = h.add(!tcp, None)?;
         let ids = [h.peers[owner].id, h.peers[observer].id];
         for (id, x) in ids.into_iter().zip([0.5, 12.5]) {
-            let a = h.runtime.core.players.get_mut(&id).unwrap();
+            let mut a = h.runtime.core.detach_player(id).unwrap();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
                 standing: Some(3),
                 ..Default::default()
             });
+            h.runtime.core.put_player(a.view.id, a);
         }
         h.runtime
             .core
-            .players
-            .get_mut(&ids[0])
-            .unwrap()
-            .view
-            .inventory
-            .add(18, 1);
+            .simulation
+            .configure_player(ids[0], |actor| {
+                actor.view.inventory.add(18, 1);
+            })
+            .unwrap();
         let observer_ready = h.peers[observer].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[observer].accepted(observer_ready) == Some(true))?;
         let observed = h.target(target);
@@ -1334,7 +1404,10 @@ pub fn spreading() -> Result<serde_json::Value, String> {
             "Normal input did not place the carried fluid",
         )?;
         require(
-            !h.runtime.core.players[&ids[0]]
+            !h.runtime
+                .core
+                .player(ids[0])
+                .unwrap()
                 .view
                 .inventory
                 .counts()
@@ -1352,7 +1425,7 @@ pub fn spreading() -> Result<serde_json::Value, String> {
                 for id in ids {
                     c.command(
                         id,
-                        c.players[&id].view.acknowledged + 1,
+                        c.player(id).unwrap().view.acknowledged + 1,
                         c.tick,
                         Intent::Input(Input {
                             active: true,
@@ -1395,7 +1468,13 @@ pub fn spreading() -> Result<serde_json::Value, String> {
             "Placed water did not fall and spread horizontally",
         )?;
         for i in [owner, observer] {
-            h.peers[i].seq = h.runtime.core.players[&h.peers[i].id].view.acknowledged;
+            h.peers[i].seq = h
+                .runtime
+                .core
+                .player(h.peers[i].id)
+                .unwrap()
+                .view
+                .acknowledged;
         }
         let k = key(edge);
         h.wait(|h| {
@@ -1429,12 +1508,13 @@ pub fn fluids() -> Result<serde_json::Value, String> {
         crate::fluid_parity::prepare_course(&mut h.runtime.core);
         let i = h.add(tcp, None)?;
         let id = h.peers[i].id;
-        let a = h.runtime.core.players.get_mut(&id).unwrap();
+        let mut a = h.runtime.core.detach_player(id).unwrap();
         a.view.position = [0.5, 66. + EYE, 0.5];
         a.body = Some(Body {
             position: [0.5, 66., 0.5],
             ..Default::default()
         });
+        h.runtime.core.put_player(a.view.id, a);
         let seq = h.peers[i].send(Intent::Input(Input {
             active: true,
             ..Default::default()
@@ -1447,7 +1527,7 @@ pub fn fluids() -> Result<serde_json::Value, String> {
             }))?;
             h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
         }
-        let a = &h.runtime.core.players[&id];
+        let a = &h.runtime.core.player(id).unwrap();
         let body = a.body.as_ref().unwrap();
         let floating_y = body.position[1];
         require(
@@ -1464,7 +1544,10 @@ pub fn fluids() -> Result<serde_json::Value, String> {
         h.wait(|h| {
             h.peers[i].you.as_ref().is_some_and(|v| {
                 Vec3::from_array(v.position).distance(
-                    h.runtime.core.players[&id]
+                    h.runtime
+                        .core
+                        .player(id)
+                        .unwrap()
                         .body
                         .as_ref()
                         .unwrap()
@@ -1479,7 +1562,15 @@ pub fn fluids() -> Result<serde_json::Value, String> {
         }))?;
         h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
         require(
-            h.runtime.core.players[&id].body.as_ref().unwrap().velocity[1] > 2.,
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .body
+                .as_ref()
+                .unwrap()
+                .velocity[1]
+                > 2.,
             "Water jump command did not use immersion support",
         )?;
         let seq = h.peers[i].send(Intent::Input(Input {
@@ -1498,13 +1589,17 @@ pub fn fluids() -> Result<serde_json::Value, String> {
             }))?;
             h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
         }
-        let submerged = h.runtime.core.players[&id]
+        let submerged = h
+            .runtime
+            .core
+            .player(id)
+            .unwrap()
             .body
             .as_ref()
             .unwrap()
             .immersion_depth;
         require(
-            submerged > 1.5 && h.runtime.core.players[&id].view.air < 1.,
+            submerged > 1.5 && h.runtime.core.player(id).unwrap().view.air < 1.,
             "Looking down and walking did not dive/consume air",
         )?;
         h.runtime.core.save()?;
@@ -1529,7 +1624,7 @@ pub fn fluids() -> Result<serde_json::Value, String> {
             for c in [&mut loaded_twin, &mut restored] {
                 c.command(
                     id,
-                    c.players[&id].view.acknowledged + 1,
+                    c.player(id).unwrap().view.acknowledged + 1,
                     c.tick,
                     Intent::Input(Input {
                         active: true,
@@ -1541,8 +1636,8 @@ pub fn fluids() -> Result<serde_json::Value, String> {
                 c.step();
             }
             require(
-                serde_json::to_value(&restored.players[&id].body).unwrap()
-                    == serde_json::to_value(&loaded_twin.players[&id].body).unwrap(),
+                serde_json::to_value(&restored.player(id).unwrap().body).unwrap()
+                    == serde_json::to_value(&loaded_twin.player(id).unwrap().body).unwrap(),
                 "Two loaded survival water bodies diverged",
             )?;
             require(
@@ -1572,7 +1667,7 @@ pub fn fluids() -> Result<serde_json::Value, String> {
             old_config,
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        let migrated_body = migrated.players[&id].body.as_ref().unwrap();
+        let migrated_body = migrated.player(id).unwrap().body.as_ref().unwrap();
         require(
             migrated_body.valid()
                 && migrated_body.profile.density == 0.8
@@ -1597,13 +1692,14 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
         let b = h.add(tcp, None)?;
         let ids = [h.peers[a].id, h.peers[b].id];
         for (id, x) in ids.into_iter().zip([0.5, 2.5]) {
-            let actor = h.runtime.core.players.get_mut(&id).unwrap();
+            let mut actor = h.runtime.core.detach_player(id).unwrap();
             actor.view.position = [x, 65. + EYE, 0.5];
             actor.body = Some(Body {
                 position: [x, 65., 0.5],
                 standing: Some(3),
                 ..Default::default()
             });
+            h.runtime.core.put_player(actor.view.id, actor);
         }
         let mut contacts = 0;
         for _ in 0..100 {
@@ -1620,13 +1716,17 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
                 h.peers[a].accepted(sa) == Some(true) && h.peers[b].accepted(sb) == Some(true)
             })?;
             contacts += h.runtime.core.body_contacts.len();
-            let bodies = ids.map(|id| h.runtime.core.players[&id].body.as_ref().unwrap());
+            let bodies = ids.map(|id| h.runtime.core.player(id).unwrap().body.as_ref().unwrap());
             require(
                 bodies[1].position[0] - bodies[0].position[0] >= 0.49998,
                 "Connected player bodies penetrated each other",
             )?;
         }
-        let pushed = h.runtime.core.players[&ids[1]]
+        let pushed = h
+            .runtime
+            .core
+            .player(ids[1])
+            .unwrap()
             .body
             .as_ref()
             .unwrap()
@@ -1645,7 +1745,11 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
             }
         }
         for index in [a, b] {
-            let body = h.runtime.core.players[&h.peers[index].id]
+            let body = h
+                .runtime
+                .core
+                .player(h.peers[index].id)
+                .unwrap()
                 .body
                 .as_ref()
                 .unwrap();
@@ -1669,7 +1773,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
         for _ in 0..90 {
             for core in [&mut h.runtime.core, &mut restored] {
                 for (j, id) in ids.iter().enumerate() {
-                    let seq = core.players[id].view.acknowledged + 1;
+                    let seq = core.player(*id).unwrap().view.acknowledged + 1;
                     core.command(
                         *id,
                         seq,
@@ -1684,8 +1788,8 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
                 core.step();
             }
             for id in ids {
-                let original = &h.runtime.core.players[&id];
-                let loaded = &restored.players[&id];
+                let original = &h.runtime.core.player(id).unwrap();
+                let loaded = &restored.player(id).unwrap();
                 require(
                     serde_json::to_value(&original.body).unwrap()
                         == serde_json::to_value(&loaded.body).unwrap(),
@@ -1700,13 +1804,14 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
     let mut h = Harness::new()?;
     let i = h.add(true, None)?;
     let id = h.peers[i].id;
-    let a = h.runtime.core.players.get_mut(&id).unwrap();
+    let mut a = h.runtime.core.detach_player(id).unwrap();
     a.view.position = [0.5, 65. + EYE, 0.5];
     a.body = Some(Body {
         position: [0.5, 65., 0.5],
         standing: Some(3),
         ..Default::default()
     });
+    h.runtime.core.put_player(a.view.id, a);
     h.runtime.core.import_creature(crate::authority::Creature {
         constant_spawn: false,
         udder: None,
@@ -1773,13 +1878,14 @@ pub fn stance() -> Result<serde_json::Value, String> {
                 h.runtime.core.edit(IVec3::new(x, 66, z), 3);
             }
         }
-        let a = h.runtime.core.players.get_mut(&id).unwrap();
+        let mut a = h.runtime.core.detach_player(id).unwrap();
         a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
         a.body = Some(crate::locomotion::Body {
             position: [0.5, 65., 0.5],
             standing: Some(3),
             ..Default::default()
         });
+        h.runtime.core.put_player(a.view.id, a);
         for frame in 0..65 {
             let seq = h.peers[i].send(Intent::Input(Input {
                 active: true,
@@ -1790,20 +1896,37 @@ pub fn stance() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
             if frame == 29 {
                 require(
-                    (h.runtime.core.players[&id].body.as_ref().unwrap().position[0] - 1.75).abs()
+                    (h.runtime
+                        .core
+                        .player(id)
+                        .unwrap()
+                        .body
+                        .as_ref()
+                        .unwrap()
+                        .position[0]
+                        - 1.75)
+                        .abs()
                         < 0.00002,
                     "Standing body entered one-metre tunnel",
                 )?;
             }
             if frame == 36 {
-                let before = h.runtime.core.players[&id].body.clone().unwrap();
+                let before = h
+                    .runtime
+                    .core
+                    .player(id)
+                    .unwrap()
+                    .body
+                    .as_ref()
+                    .unwrap()
+                    .clone();
                 require(
                     before.crouch > 0. && before.crouch < 0.8,
                     "Stance fixture did not capture a transition",
                 )?;
                 h.runtime.core.save()?;
                 let c = Core::open(h.runtime.core.config.clone(), catalog())?;
-                let after = c.players[&id].body.as_ref().unwrap();
+                let after = c.player(id).unwrap().body.as_ref().unwrap();
                 require(
                     after.crouch == before.crouch
                         && after.target_crouch == before.target_crouch
@@ -1812,7 +1935,7 @@ pub fn stance() -> Result<serde_json::Value, String> {
                 )?;
             }
         }
-        let inside = h.runtime.core.players[&id].body.as_ref().unwrap();
+        let inside = h.runtime.core.player(id).unwrap().body.as_ref().unwrap();
         require(
             inside.position[0] > 3.
                 && inside.position[0] < 6.
@@ -1833,7 +1956,7 @@ pub fn stance() -> Result<serde_json::Value, String> {
             }))?;
             h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
         }
-        let body = h.runtime.core.players[&id].body.as_ref().unwrap();
+        let body = h.runtime.core.player(id).unwrap().body.as_ref().unwrap();
         require(
             body.crouch == 1. && body.target_crouch == 1. && body.crushed == 0.,
             "Low ceiling did not force re-crouch",
@@ -1854,7 +1977,15 @@ pub fn stance() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
         }
         require(
-            h.runtime.core.players[&id].body.as_ref().unwrap().position[0] > 7.5,
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .body
+                .as_ref()
+                .unwrap()
+                .position[0]
+                > 7.5,
             "Could not leave low tunnel",
         )?;
         let seq = h.peers[i].send(Intent::Input(Input {
@@ -1871,7 +2002,15 @@ pub fn stance() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
         }
         require(
-            h.runtime.core.players[&id].body.as_ref().unwrap().crouch == 0.,
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .body
+                .as_ref()
+                .unwrap()
+                .crouch
+                == 0.,
             "Could not stand after leaving tunnel",
         )?;
         // Server-created cliff: the client supplies only normal movement and toggle intent.
@@ -1880,13 +2019,14 @@ pub fn stance() -> Result<serde_json::Value, String> {
                 h.runtime.core.edit(IVec3::new(x, 64, z), 0);
             }
         }
-        let a = h.runtime.core.players.get_mut(&id).unwrap();
+        let mut a = h.runtime.core.detach_player(id).unwrap();
         a.view.position = [9.5, 65. + crate::locomotion::EYE, 0.5];
         a.body = Some(crate::locomotion::Body {
             position: [9.5, 65., 0.5],
             standing: Some(3),
             ..Default::default()
         });
+        h.runtime.core.put_player(a.view.id, a);
         for frame in 0..60 {
             let seq = h.peers[i].send(Intent::Input(Input {
                 active: true,
@@ -1896,7 +2036,7 @@ pub fn stance() -> Result<serde_json::Value, String> {
             }))?;
             h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
         }
-        let b = h.runtime.core.players[&id].body.as_ref().unwrap();
+        let b = h.runtime.core.player(id).unwrap().body.as_ref().unwrap();
         require(
             (b.position[0] - 10.17).abs() < 0.00002 && (b.position[1] - 65.).abs() < 0.00002,
             "Authoritative crouch ledge guard failed",
@@ -1909,7 +2049,7 @@ pub fn stance() -> Result<serde_json::Value, String> {
                 }
             }
         }
-        let a = h.runtime.core.players.get_mut(&id).unwrap();
+        let mut a = h.runtime.core.detach_player(id).unwrap();
         a.view.position = [23.5, 65. + crate::locomotion::EYE, 0.5];
         a.view.health = 1.;
         a.body = Some(crate::locomotion::Body {
@@ -1917,6 +2057,7 @@ pub fn stance() -> Result<serde_json::Value, String> {
             standing: Some(3),
             ..Default::default()
         });
+        h.runtime.core.put_player(a.view.id, a);
         for _ in 0..65 {
             let seq = h.peers[i].send(Intent::Input(Input {
                 active: true,
@@ -1924,7 +2065,7 @@ pub fn stance() -> Result<serde_json::Value, String> {
             }))?;
             h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
         }
-        let a = &h.runtime.core.players[&id];
+        let a = &h.runtime.core.player(id).unwrap();
         require(
             a.body.as_ref().unwrap().crushed > 2. && a.view.health <= 0.8,
             "Crushing did not affect server health",
@@ -1950,7 +2091,7 @@ pub fn shapes() -> Result<serde_json::Value, String> {
                 }
             }
         }
-        let a = h.runtime.core.players.get_mut(&id).unwrap();
+        let mut a = h.runtime.core.detach_player(id).unwrap();
         a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
         a.body = Some(crate::locomotion::Body {
             position: [0.5, 65., 0.5],
@@ -1958,6 +2099,7 @@ pub fn shapes() -> Result<serde_json::Value, String> {
             standing: Some(3),
             ..Default::default()
         });
+        h.runtime.core.put_player(a.view.id, a);
         for _ in 0..65 {
             let seq = h.peers[i].send(Intent::Input(Input {
                 active: true,
@@ -1966,7 +2108,7 @@ pub fn shapes() -> Result<serde_json::Value, String> {
             }))?;
             h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
         }
-        let b = h.runtime.core.players[&id].body.as_ref().unwrap();
+        let b = h.runtime.core.player(id).unwrap().body.as_ref().unwrap();
         require(
             b.position[0] > 4. && (b.position[1] - 67.).abs() < 0.00002 && b.standing.is_some(),
             "Authority did not walk up two metres of stairs without jumping",
@@ -1974,7 +2116,7 @@ pub fn shapes() -> Result<serde_json::Value, String> {
         // A top-face click merges two slabs into one full block, consuming exactly one item.
         let target = IVec3::new(12, 65, 0);
         h.runtime.core.edit(target, 52);
-        let a = h.runtime.core.players.get_mut(&id).unwrap();
+        let mut a = h.runtime.core.detach_player(id).unwrap();
         a.view.position = [10.5, 67. + crate::locomotion::EYE, 0.5];
         a.body = Some(crate::locomotion::Body {
             position: [10.5, 67., 0.5],
@@ -1984,6 +2126,7 @@ pub fn shapes() -> Result<serde_json::Value, String> {
         });
         a.view.inventory.add(52, 2);
         assert!(a.view.inventory.equip(0, 52));
+        h.runtime.core.put_player(a.view.id, a);
         let pitch = -((67. + crate::locomotion::EYE - 65.5) / 2.).atan();
         let request = Input {
             active: true,
@@ -2000,7 +2143,15 @@ pub fn shapes() -> Result<serde_json::Value, String> {
             "Authority did not merge slabs into sandstone",
         )?;
         require(
-            h.runtime.core.players[&id].view.inventory.counts().get(&52) == Some(&1),
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .counts()
+                .get(&52)
+                == Some(&1),
             "Slab merge consumed the wrong item count",
         )?;
         // Corner changes on the z=0/-1 chunk seam receive independent revisions.
@@ -2064,8 +2215,9 @@ fn legacy_migration() -> Result<serde_json::Value, String> {
     let c = Core::open(config.clone(), catalog())?;
     require(
         c.local_owner == Some(1)
-            && c.players[&1].view.inventory == inventory
-            && (c.players[&1].view.position[1] - crate::locomotion::EYE - (66.63 - 1.62)).abs()
+            && *c.player(1).unwrap().view.inventory == inventory
+            && (c.player(1).unwrap().view.position[1] - crate::locomotion::EYE - (66.63 - 1.62))
+                .abs()
                 < 0.00002,
         "Legacy player state was not migrated",
     )?;
@@ -2091,7 +2243,7 @@ fn legacy_migration() -> Result<serde_json::Value, String> {
     std::fs::write(&reloaded.config.save, serde_json::to_vec(&old).unwrap())
         .map_err(|e| e.to_string())?;
     let upgraded = Core::open(reloaded.config.clone(), catalog())?;
-    let eye = upgraded.players[&1].view.position;
+    let eye = upgraded.player(1).unwrap().view.position;
     require(
         (eye[1] - crate::locomotion::EYE - (66.63 - 1.62)).abs() < 0.00002,
         "Old v2 feet moved during eye-height upgrade",
@@ -2099,7 +2251,7 @@ fn legacy_migration() -> Result<serde_json::Value, String> {
     upgraded.save()?;
     let twice = Core::open(upgraded.config, catalog())?;
     require(
-        twice.players[&1].view.position == eye,
+        twice.player(1).unwrap().view.position == eye,
         "Eye-height upgrade was applied twice",
     )?;
     // Pre-stance v2 files already stored feet/velocity, but had no stance fields.
@@ -2115,13 +2267,13 @@ fn legacy_migration() -> Result<serde_json::Value, String> {
     std::fs::write(&twice.config.save, serde_json::to_vec(&old).unwrap())
         .map_err(|e| e.to_string())?;
     let restored = Core::open(twice.config, catalog())?;
-    let body = restored.players[&1].body.as_ref().unwrap();
+    let body = restored.player(1).unwrap().body.as_ref().unwrap();
     require(
         body.position == [1.5, 65.01, 2.5]
             && body.crouch == 0.
             && body.target_crouch == 0.
             && body.crushed == 0.
-            && restored.players[&1].view.crouch == 0.,
+            && restored.player(1).unwrap().view.crouch == 0.,
         "Old v2 body did not default to standing",
     )?;
     Ok(
@@ -2148,7 +2300,14 @@ fn lifecycle() -> Result<serde_json::Value, String> {
 pub fn buckets() -> Result<serde_json::Value, String> {
     use crate::locomotion::{Body, EYE};
     fn request(h: &Harness, index: usize, point: Vec3, target: IVec3) -> Input {
-        let eye = Vec3::from_array(h.runtime.core.players[&h.peers[index].id].view.position);
+        let eye = Vec3::from_array(
+            h.runtime
+                .core
+                .player(h.peers[index].id)
+                .unwrap()
+                .view
+                .position,
+        );
         let d = point - eye;
         Input {
             active: true,
@@ -2170,29 +2329,33 @@ pub fn buckets() -> Result<serde_json::Value, String> {
             h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
         }
         crate::bucket_parity::prepare_course(&mut h.runtime.core)?;
-        h.runtime.core.players.clear();
+        h.runtime
+            .core
+            .simulation
+            .restore_players(Default::default())
+            .unwrap();
         h.runtime.core.local_owner = None;
         let owner = h.add(tcp, None)?;
         let observer = h.add(!tcp, None)?;
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (id, x, foot, z) in [(id, 0.5, 66., -1.5), (other, 8.5, 65., 0.5)] {
-            let a = h.runtime.core.players.get_mut(&id).unwrap();
+            let mut a = h.runtime.core.detach_player(id).unwrap();
             a.view.position = [x, foot + EYE, z];
             a.body = Some(Body {
                 position: [x, foot, z],
                 standing: Some(3),
                 ..Default::default()
             });
+            h.runtime.core.put_player(a.view.id, a);
         }
         h.runtime
             .core
-            .players
-            .get_mut(&id)
-            .unwrap()
-            .view
-            .inventory
-            .add(90, 1);
+            .simulation
+            .configure_player(id, |actor| {
+                actor.view.inventory.add(90, 1);
+            })
+            .unwrap();
         let ready = h.peers[observer].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[observer].accepted(ready) == Some(true))?;
         let source = IVec3::new(0, 65, -3);
@@ -2210,8 +2373,24 @@ pub fn buckets() -> Result<serde_json::Value, String> {
             "Bucket did not remove source water",
         )?;
         require(
-            h.runtime.core.players[&id].view.inventory.counts().len() == 1
-                && h.runtime.core.players[&id].view.inventory.counts().get(&91) == Some(&1),
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .counts()
+                .len()
+                == 1
+                && h.runtime
+                    .core
+                    .player(id)
+                    .unwrap()
+                    .view
+                    .inventory
+                    .counts()
+                    .get(&91)
+                    == Some(&1),
             "Gather did not swap exactly one bucket in the selected slot",
         )?;
         let revision = h.runtime.core.chunk_revisions[&key(source)];
@@ -2246,7 +2425,7 @@ pub fn buckets() -> Result<serde_json::Value, String> {
         h.wait(|h| h.peers[owner].accepted(stale_seq) == Some(true))?;
         require(
             h.runtime.core.world.get(source) == 0
-                && h.runtime.core.players[&id].view.inventory.item(0) == Some(91),
+                && h.runtime.core.player(id).unwrap().view.inventory.item(0) == Some(91),
             "Stale observation poured/consumed a bucket",
         )?;
         h.runtime.core.save()?;
@@ -2257,7 +2436,7 @@ pub fn buckets() -> Result<serde_json::Value, String> {
         restored.connected = h.runtime.core.connected.clone();
         restored.world.ensure(key(source));
         require(
-            restored.players[&id].view.inventory.item(0) == Some(91)
+            restored.player(id).unwrap().view.inventory.item(0) == Some(91)
                 && restored.world.get(source) == 0,
             "Filled bucket/source did not survive save",
         )?;
@@ -2267,7 +2446,7 @@ pub fn buckets() -> Result<serde_json::Value, String> {
         h.wait(|h| h.peers[owner].accepted(poured) == Some(true))?;
         require(
             h.runtime.core.world.get(source) == 18
-                && h.runtime.core.players[&id].view.inventory.item(0) == Some(90),
+                && h.runtime.core.player(id).unwrap().view.inventory.item(0) == Some(90),
             "Saved filled bucket did not pour through normal input",
         )?;
         let revision = h.runtime.core.chunk_revisions[&key(source)];
@@ -2283,7 +2462,7 @@ pub fn buckets() -> Result<serde_json::Value, String> {
             "Observer did not receive poured source",
         )?;
         // Two real peers race for one source with legal empty buckets.
-        let a = h.runtime.core.players.get_mut(&other).unwrap();
+        let mut a = h.runtime.core.detach_player(other).unwrap();
         a.view.position = [1.5, 66. + EYE, -1.5];
         a.body = Some(Body {
             position: [1.5, 66., -1.5],
@@ -2291,6 +2470,7 @@ pub fn buckets() -> Result<serde_json::Value, String> {
             ..Default::default()
         });
         a.view.inventory.add(90, 1);
+        h.runtime.core.put_player(a.view.id, a);
         let first = request(&h, owner, source.as_vec3() + Vec3::splat(0.5), source);
         let second = request(&h, observer, source.as_vec3() + Vec3::splat(0.5), source);
         let first = h.peers[owner].send(Intent::Input(first))?;
@@ -2303,7 +2483,10 @@ pub fn buckets() -> Result<serde_json::Value, String> {
             [id, other]
                 .iter()
                 .map(|id| {
-                    h.runtime.core.players[id]
+                    h.runtime
+                        .core
+                        .player(*id)
+                        .unwrap()
                         .view
                         .inventory
                         .counts()
@@ -2347,13 +2530,14 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (id, x) in [(id, 0.5), (other, 4.5)] {
-            let a = h.runtime.core.players.get_mut(&id).unwrap();
+            let mut a = h.runtime.core.detach_player(id).unwrap();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
                 standing: Some(3),
                 ..Default::default()
             });
+            h.runtime.core.put_player(a.view.id, a);
         }
         let ready = h.peers[observer].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[observer].accepted(ready) == Some(true))?;
@@ -2380,7 +2564,10 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         require(
             h.runtime.core.simulation.pickable_count() == 1
                 && h.runtime.core.simulation.pickable_snapshot().items[0].value == 2
-                && h.runtime.core.players[&id]
+                && h.runtime
+                    .core
+                    .player(id)
+                    .unwrap()
                     .view
                     .inventory
                     .counts()
@@ -2420,7 +2607,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
                 for id in [id, other] {
                     core.command(
                         id,
-                        core.players[&id].view.acknowledged + 1,
+                        core.player(id).unwrap().view.acknowledged + 1,
                         core.tick,
                         Intent::Input(Input {
                             active: true,
@@ -2440,7 +2627,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         }
         h.runtime.core = restored;
         for p in &mut h.peers {
-            p.seq = h.runtime.core.players[&p.id].view.acknowledged;
+            p.seq = h.runtime.core.player(p.id).unwrap().view.acknowledged;
             p.tick = h.runtime.core.tick;
         }
         let drop_pos = h
@@ -2452,13 +2639,14 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             .unwrap()
             .position;
         for (id, x) in [(id, drop_pos[0] - 0.25), (other, drop_pos[0] + 0.25)] {
-            let a = h.runtime.core.players.get_mut(&id).unwrap();
+            let mut a = h.runtime.core.detach_player(id).unwrap();
             a.view.position = [x, 65. + EYE, drop_pos[2] + 1.];
             a.body = Some(Body {
                 position: [x, 65., drop_pos[2] + 1.],
                 standing: Some(3),
                 ..Default::default()
             });
+            h.runtime.core.put_player(a.view.id, a);
         }
         for i in [owner, observer] {
             h.peers[i].send(Intent::Input(Input {
@@ -2476,7 +2664,10 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         let total = [id, other]
             .iter()
             .map(|id| {
-                h.runtime.core.players[id]
+                h.runtime
+                    .core
+                    .player(*id)
+                    .unwrap()
                     .view
                     .inventory
                     .counts()
@@ -2490,10 +2681,18 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             h.peers[owner].pickables.iter().all(|p| p.id != drop_id)
                 && h.peers[observer].pickables.iter().all(|p| p.id != drop_id)
         })?;
-        let a = h.runtime.core.players.get_mut(&other).unwrap();
+        let mut a = h.runtime.core.detach_player(other).unwrap();
         a.view.position = [10.5, 65. + EYE, 0.5];
         a.body = None;
-        let pos = h.runtime.core.players[&id].body.as_ref().unwrap().position;
+        let pos = h
+            .runtime
+            .core
+            .player(id)
+            .unwrap()
+            .body
+            .as_ref()
+            .unwrap()
+            .position;
         h.runtime.core.simulation.add_pickable(
             248,
             4,
@@ -2502,7 +2701,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             None,
             h.runtime.core.simulation.time().elapsed,
         );
-        let initial = h.runtime.core.players[&id].view.level;
+        let initial = h.runtime.core.player(id).unwrap().view.level;
         for _ in 0..20 {
             let seq = h.peers[owner].send(Intent::Input(Input {
                 active: true,
@@ -2511,7 +2710,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
         }
         require(
-            (h.runtime.core.players[&id].view.level - (initial + 0.044)).abs() < 0.000001,
+            (h.runtime.core.player(id).unwrap().view.level - (initial + 0.044)).abs() < 0.000001,
             "Experience pickup did not apply original level increments",
         )?;
         h.runtime.core.save()?;
@@ -2520,7 +2719,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            loaded.players[&id].view.level == h.runtime.core.players[&id].view.level,
+            loaded.player(id).unwrap().view.level == h.runtime.core.player(id).unwrap().view.level,
             "Collected experience did not survive save",
         )?;
         let mut old: serde_json::Value = serde_json::from_slice(
@@ -2531,6 +2730,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         for (_, a) in old["players"].as_object_mut().unwrap() {
             a["view"].as_object_mut().unwrap().remove("level");
         }
+        h.runtime.core.put_player(a.view.id, a);
         let mut config = h.runtime.core.config.clone();
         config.save = config.save.with_file_name("pre-pickable-v2.server.json");
         std::fs::write(&config.save, serde_json::to_vec(&old).unwrap())
@@ -2541,7 +2741,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         )?;
         require(
             old.simulation.pickable_snapshot().items.is_empty()
-                && old.players[&id].view.level == 1.,
+                && old.player(id).unwrap().view.level == 1.,
             "Old v2 defaults failed",
         )?;
         reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"normal_mining_spawns_entity":true,"observer_receives_drop":true,"falls_and_bounces":true,"reload_continuation_ticks":90,"complete_state_and_rng_equal":true,"single_collection_for_two_peers":true,"collection_removal_replicates":true,"experience_and_save":true,"old_v2_defaults":true}));
@@ -2565,7 +2765,7 @@ pub fn drop_overrides() -> Result<serde_json::Value, String> {
         let id = h.peers[peer].id;
         let other = h.peers[observer].id;
         for (id, x) in [(id, 0.5), (other, 7.5)] {
-            let a = h.runtime.core.players.get_mut(&id).unwrap();
+            let mut a = h.runtime.core.detach_player(id).unwrap();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
@@ -2573,6 +2773,7 @@ pub fn drop_overrides() -> Result<serde_json::Value, String> {
                 ..Default::default()
             });
             a.view.inventory = Default::default();
+            h.runtime.core.put_player(a.view.id, a);
         }
         let ready = h.peers[observer].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[observer].accepted(ready) == Some(true))?;
@@ -2707,22 +2908,29 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         let mut c = core(dir.path(), true)?;
         let (id, token) = c.join("Inventory".into(), None)?;
         let (other, observer_token) = c.join("Inventory observer".into(), None)?;
-        c.players.get_mut(&other).unwrap().view.position[0] = 4.5;
+        c.simulation
+            .configure_player(other, |actor| {
+                actor.view.position[0] = 4.5;
+            })
+            .unwrap();
         {
-            let a = c.players.get_mut(&id).unwrap();
+            let mut a = c.detach_player(id).unwrap();
             a.view.yaw = 0.;
             a.view.pitch = 0.;
             a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
             // Durability fixture starts eligible for its stone axe. Low-level
             // tool denial is covered independently by actual source samples.
             a.view.level = crate::miner::profiles()[&29].level as f32;
+            c.put_player(a.view.id, a);
         }
         let max = crate::pickables::properties(9).max_stack;
-        let inv = &mut c.players.get_mut(&id).unwrap().view.inventory;
+        let mut fixture_player = c.detach_player(id).unwrap();
+        let inv = &mut fixture_player.view.inventory;
         inv.add_slot(0, 9, 5);
         inv.add_slot(1, 3, 12);
         inv.add_slot(2, 9, max - 1);
         inv.add_slot(6, item_damage::set(29, 39), 1);
+        c.put_player(fixture_player.view.id, fixture_player);
         c.disconnect(id);
         c.disconnect(other);
         let runtime = Runtime::new(
@@ -2748,7 +2956,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
                 split,
             };
         let request = move_intent(
-            &h.runtime.core.players[&id].view.inventory,
+            h.runtime.core.player(id).unwrap().view.inventory,
             0,
             2,
             false,
@@ -2756,32 +2964,49 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         );
         inventory_command(&mut h, peer, request.clone(), true)?;
         require(
-            h.runtime.core.players[&id].view.inventory.slot(0).count == 4
-                && h.runtime.core.players[&id].view.inventory.slot(2).count == max,
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .slot(0)
+                .count
+                == 4
+                && h.runtime
+                    .core
+                    .player(id)
+                    .unwrap()
+                    .view
+                    .inventory
+                    .slot(2)
+                    .count
+                    == max,
             "Stack merge lost items",
         )?;
-        let before = h.runtime.core.players[&id].view.inventory.clone();
+        let before = h.runtime.core.player(id).unwrap().view.inventory.clone();
         inventory_command(&mut h, peer, request, false)?;
         require(
-            h.runtime.core.players[&id].view.inventory == before,
+            *h.runtime.core.player(id).unwrap().view.inventory == before,
             "Stale drag mutated inventory",
         )?;
         let request = move_intent(&before, 0, 10, true, true);
         inventory_command(&mut h, peer, request, true)?;
         require(
-            h.runtime.core.players[&id].view.inventory.slot(10) == Slot { value: 9, count: 1 },
+            h.runtime.core.player(id).unwrap().view.inventory.slot(10)
+                == Slot { value: 9, count: 1 },
             "Split click not single",
         )?;
-        let before = h.runtime.core.players[&id].view.inventory.clone();
+        let before = h.runtime.core.player(id).unwrap().view.inventory.clone();
         let request = move_intent(&before, 1, 0, true, false);
         inventory_command(&mut h, peer, request, false)?;
         require(
-            h.runtime.core.players[&id].view.inventory == before,
+            *h.runtime.core.player(id).unwrap().view.inventory == before,
             "Single drag swapped a partial stack",
         )?;
         let request = move_intent(&before, 1, 0, false, false);
         inventory_command(&mut h, peer, request, true)?;
-        let inv = &h.runtime.core.players[&id].view.inventory;
+        let inv = &h.runtime.core.player(id).unwrap().view.inventory;
         require(
             inv.slot(0)
                 == Slot {
@@ -2807,7 +3032,15 @@ pub fn inventory() -> Result<serde_json::Value, String> {
                 && drop.value == 3
                 && drop.velocity == [0., 0., -8.]
                 && (drop.position[1] - (65. + 1.77 * 0.66)).abs() < 0.00001
-                && h.runtime.core.players[&id].view.inventory.slot(0).count == 0,
+                && h.runtime
+                    .core
+                    .player(id)
+                    .unwrap()
+                    .view
+                    .inventory
+                    .slot(0)
+                    .count
+                    == 0,
             "Q drop differs from original whole-stack throw",
         )?;
         let drop_id = drop.id;
@@ -2832,7 +3065,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
             true,
         )?;
         h.wait(|h| h.runtime.core.world.get(block) == 0)?;
-        let inv = &h.runtime.core.players[&id].view.inventory;
+        let inv = &h.runtime.core.player(id).unwrap().view.inventory;
         require(
             item_damage::get(inv.slot(6).value) == 40 && inv.slot(6).count == 1,
             "Tool broke at Durability rather than after it",
@@ -2841,7 +3074,8 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         let config = h.runtime.core.config.clone();
         let restored = Core::open(config.clone(), catalog())?;
         require(
-            restored.players[&id].view.inventory == h.runtime.core.players[&id].view.inventory,
+            restored.player(id).unwrap().view.inventory
+                == h.runtime.core.player(id).unwrap().view.inventory,
             "Slots/durability changed on reload",
         )?;
         h.runtime.core.edit(block, 3);
@@ -2862,25 +3096,41 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         )?;
         h.wait(|h| h.runtime.core.world.get(block) == 0)?;
         require(
-            h.runtime.core.players[&id].view.inventory.slot(6).count == 0,
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .slot(6)
+                .count
+                == 0,
             "Second normal dig did not break worn tool",
         )?;
         inventory_command(&mut h, peer, Intent::Input(Input::default()), true)?;
         // A full inventory must reject a craft atomically when its output cannot fit.
-        let a = h.runtime.core.players.get_mut(&id).unwrap();
+        let mut a = h.runtime.core.detach_player(id).unwrap();
         a.view.inventory = Inventory::default();
         for i in 0..26 {
             a.view.inventory.add_slot(i, 9, max);
         }
+        h.runtime.core.put_player(a.view.id, a);
         let request = container_intent(&h.runtime.core, id, None, 0, 26, true, false);
         inventory_command(&mut h, peer, request, true)?;
-        let before = h.runtime.core.players[&id].view.inventory.clone();
-        let table_before = h.runtime.core.players[&id].view.personal_crafting.clone();
+        let before = h.runtime.core.player(id).unwrap().view.inventory.clone();
+        let table_before = h
+            .runtime
+            .core
+            .player(id)
+            .unwrap()
+            .view
+            .personal_crafting
+            .clone();
         let request = container_intent(&h.runtime.core, id, None, 35, 0, false, false);
         inventory_command(&mut h, peer, request, false)?;
         require(
-            h.runtime.core.players[&id].view.inventory == before
-                && h.runtime.core.players[&id].view.personal_crafting == table_before,
+            *h.runtime.core.player(id).unwrap().view.inventory == before
+                && *h.runtime.core.player(id).unwrap().view.personal_crafting == table_before,
             "Full result transfer consumed staged ingredients",
         )?;
         // Convert a real v2 save back to the earlier aggregate representation, including overflow.
@@ -2893,12 +3143,18 @@ pub fn inventory() -> Result<serde_json::Value, String> {
             .map_err(|e| e.to_string())?;
         let migrated = Core::open(config, catalog())?;
         require(
-            migrated.players[&id].view.inventory.count(9) == max * 26
+            migrated.player(id).unwrap().view.inventory.count(9) == max * 26
                 && migrated
                     .simulation
                     .pickables()
                     .any(|p| p.value == 9 && p.count == max)
-                && migrated.players[&id].view.inventory.overflow.is_empty(),
+                && migrated
+                    .player(id)
+                    .unwrap()
+                    .view
+                    .inventory
+                    .overflow
+                    .is_empty(),
             "Aggregate migration lost or duplicated items",
         )?;
         reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"merge_split_swap":true,"stale_slot_rejected":true,"single_drag_cannot_swap_partial_stack":true,"whole_stack_Q_drop_and_observer":true,"tool_boundary_and_save":true,"craft_output_capacity_without_consumption":true,"legacy_layout_and_overflow_conserved":true}));
@@ -2924,7 +3180,7 @@ pub fn creative() -> Result<serde_json::Value, String> {
         inventory_command(&mut h, other, Intent::Input(Input::default()), true)?;
         let id = h.peers[owner].id;
         let move_intent = |h: &Harness, from: usize, to: usize, single: bool| {
-            let inv = &h.runtime.core.players[&id].view.inventory;
+            let inv = &h.runtime.core.player(id).unwrap().view.inventory;
             Intent::CreativeMove {
                 from: from as u16,
                 to: to as u16,
@@ -2965,20 +3221,52 @@ pub fn creative() -> Result<serde_json::Value, String> {
         let intent = move_intent(&h, 0, 1, true);
         inventory_command(&mut h, owner, intent, true)?;
         require(
-            h.runtime.core.players[&id].view.inventory.slot(0).count == 9999
-                && h.runtime.core.players[&id].view.inventory.slot(1).count == 9999,
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .slot(0)
+                .count
+                == 9999
+                && h.runtime
+                    .core
+                    .player(id)
+                    .unwrap()
+                    .view
+                    .inventory
+                    .slot(1)
+                    .count
+                    == 9999,
             "Single-item creative transfer must keep source",
         )?;
         let intent = move_intent(&h, 1, 2, false);
         inventory_command(&mut h, owner, intent, true)?;
         require(
-            h.runtime.core.players[&id].view.inventory.slot(1).count == 0,
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .slot(1)
+                .count
+                == 0,
             "Whole-stack creative transfer must clear source",
         )?;
         let intent = move_intent(&h, 2, wood, false);
         inventory_command(&mut h, owner, intent, true)?;
         require(
-            h.runtime.core.players[&id].view.inventory.slot(2).count == 0,
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .slot(2)
+                .count
+                == 0,
             "Dragging into catalog must dispose item",
         )?;
         // The final variant index is beyond the former u8 wire address range.
@@ -2986,7 +3274,14 @@ pub fn creative() -> Result<serde_json::Value, String> {
         let intent = move_intent(&h, last, 9, false);
         inventory_command(&mut h, owner, intent, true)?;
         require(
-            h.runtime.core.players[&id].view.inventory.slot(9).value
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .slot(9)
+                .value
                 == creative::catalog().entries.last().unwrap().value,
             "Catalog data bits or wide slot index lost",
         )?;
@@ -3009,7 +3304,7 @@ pub fn creative() -> Result<serde_json::Value, String> {
             true,
         )?;
         require(
-            h.runtime.core.players[&id].view.inventory.page == 1,
+            h.runtime.core.player(id).unwrap().view.inventory.page == 1,
             "Creative page did not persist",
         )?;
         // Normal production input places the chosen item, with no fixed preset fallback.
@@ -3022,7 +3317,7 @@ pub fn creative() -> Result<serde_json::Value, String> {
             }),
             true,
         )?;
-        let eye = Vec3::from_array(h.runtime.core.players[&id].view.position);
+        let eye = Vec3::from_array(h.runtime.core.player(id).unwrap().view.position);
         let pitch = -0.65f32;
         let dir = bevy::math::Quat::from_rotation_x(pitch) * Vec3::NEG_Z;
         let hit = crate::raycast::cast(
@@ -3048,9 +3343,17 @@ pub fn creative() -> Result<serde_json::Value, String> {
             }),
             true,
         )?;
-        h.wait(|h| h.runtime.core.world.get(destination) == 9).map_err(|e|format!("{e}: creative placement at {destination:?}, eye {eye:?}, hit {:?}, now {:?}, value {}",hit.cell,h.runtime.core.players[&id].view.position,h.runtime.core.world.value(destination)))?;
+        h.wait(|h| h.runtime.core.world.get(destination) == 9).map_err(|e|format!("{e}: creative placement at {destination:?}, eye {eye:?}, hit {:?}, now {:?}, value {}",hit.cell,h.runtime.core.player(id).unwrap().view.position,h.runtime.core.world.value(destination)))?;
         require(
-            h.runtime.core.players[&id].view.inventory.slot(0).count == 9999,
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .slot(0)
+                .count
+                == 9999,
             "Creative placement consumed its infinite source",
         )?;
         h.wait(|h| {
@@ -3064,10 +3367,18 @@ pub fn creative() -> Result<serde_json::Value, String> {
                 })
         })
         .map_err(|e| format!("{e}: creative observer placement"))?;
-        let expected = h.runtime.core.players[&id].view.inventory.slot(0);
+        let expected = h.runtime.core.player(id).unwrap().view.inventory.slot(0);
         inventory_command(&mut h, owner, Intent::Drop { slot: 0, expected }, true)?;
         require(
-            h.runtime.core.players[&id].view.inventory.slot(0).count == 0,
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .slot(0)
+                .count
+                == 0,
             "Creative whole-stack drop must clear the open slot",
         )?;
         h.wait(|h| {
@@ -3080,7 +3391,8 @@ pub fn creative() -> Result<serde_json::Value, String> {
         let config = h.runtime.core.config.clone();
         let restored = Core::open(config.clone(), catalog())?;
         require(
-            restored.players[&id].view.inventory == h.runtime.core.players[&id].view.inventory,
+            restored.player(id).unwrap().view.inventory
+                == h.runtime.core.player(id).unwrap().view.inventory,
             "Creative toolbar/category/page changed on reload",
         )?;
         inventory_command(
@@ -3093,7 +3405,7 @@ pub fn creative() -> Result<serde_json::Value, String> {
             true,
         )?;
         require(
-            h.runtime.core.players[&id].view.inventory.page == 0,
+            h.runtime.core.player(id).unwrap().view.inventory.page == 0,
             "Category switch must reset page",
         )?;
         let mut survival = Harness::new()?;
@@ -3144,27 +3456,30 @@ pub fn crafting() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other_id = h.peers[other].id;
         for (who, x) in [(id, 0.5), (other_id, 2.5)] {
-            let a = h.runtime.core.players.get_mut(&who).unwrap();
+            let mut a = h.runtime.core.detach_player(who).unwrap();
             a.view.position = [x, 65. + EYE, 0.5];
             a.view.yaw = 0.;
             a.view.pitch = 0.;
             a.body = None;
             a.view.inventory = Inventory::default();
             a.view.personal_crafting = Table::default();
+            h.runtime.core.put_player(a.view.id, a);
         }
         h.runtime
             .core
-            .players
-            .get_mut(&id)
-            .unwrap()
-            .view
-            .inventory
-            .add(9, 3);
+            .simulation
+            .configure_player(id, |actor| {
+                actor.view.inventory.add(9, 3);
+            })
+            .unwrap();
         let stage = container_intent(&h.runtime.core, id, None, 0, 26, false, false);
         inventory_command(&mut h, owner, stage.clone(), true)?;
         inventory_command(&mut h, owner, stage, false)?;
         require(
-            h.runtime.core.players[&id]
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
                 .view
                 .personal_crafting
                 .slot(4)
@@ -3172,46 +3487,70 @@ pub fn crafting() -> Result<serde_json::Value, String> {
                 == 12,
             "Personal output must represent all three batches",
         )?;
-        let before = h.runtime.core.players[&id].view.personal_crafting.clone();
+        let before = h
+            .runtime
+            .core
+            .player(id)
+            .unwrap()
+            .view
+            .personal_crafting
+            .clone();
         let request = container_intent(&h.runtime.core, id, None, 35, 0, true, false);
         inventory_command(&mut h, owner, request, true)?;
         require(
-            h.runtime.core.players[&id].view.personal_crafting == before,
+            *h.runtime.core.player(id).unwrap().view.personal_crafting == before,
             "Single result drag consumed a four-item batch",
         )?;
         h.runtime
             .core
-            .players
-            .get_mut(&id)
-            .unwrap()
-            .view
-            .inventory
-            .add_slot(0, 21, 37);
+            .simulation
+            .configure_player(id, |actor| {
+                actor.view.inventory.add_slot(0, 21, 37);
+            })
+            .unwrap();
         let request = container_intent(&h.runtime.core, id, None, 35, 0, false, false);
         inventory_command(&mut h, owner, request, true)?;
         require(
-            h.runtime.core.players[&id].view.personal_crafting == before
-                && h.runtime.core.players[&id].view.inventory.slot(0).count == 37,
+            *h.runtime.core.player(id).unwrap().view.personal_crafting == before
+                && h.runtime
+                    .core
+                    .player(id)
+                    .unwrap()
+                    .view
+                    .inventory
+                    .slot(0)
+                    .count
+                    == 37,
             "Sub-batch capacity must consume no ingredients",
         )?;
         h.runtime
             .core
-            .players
-            .get_mut(&id)
-            .unwrap()
-            .view
-            .inventory
-            .remove_slot(0, 1);
+            .simulation
+            .configure_player(id, |actor| {
+                actor.view.inventory.remove_slot(0, 1);
+            })
+            .unwrap();
         let request = container_intent(&h.runtime.core, id, None, 35, 0, false, false);
         inventory_command(&mut h, owner, request, true)?;
         require(
-            h.runtime.core.players[&id]
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
                 .view
                 .personal_crafting
                 .slot(0)
                 .count
                 == 2
-                && h.runtime.core.players[&id].view.inventory.slot(0).count == 40,
+                && h.runtime
+                    .core
+                    .player(id)
+                    .unwrap()
+                    .view
+                    .inventory
+                    .slot(0)
+                    .count
+                    == 40,
             "Partial result capacity did not craft one exact batch",
         )?;
         h.runtime.core.save()?;
@@ -3221,21 +3560,26 @@ pub fn crafting() -> Result<serde_json::Value, String> {
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            restored.players[&id].view.personal_crafting
-                == h.runtime.core.players[&id].view.personal_crafting,
+            restored.player(id).unwrap().view.personal_crafting
+                == h.runtime.core.player(id).unwrap().view.personal_crafting,
             "Personal material/output slots changed on reload",
         )?;
         for who in [id, other_id] {
-            h.runtime.core.players.get_mut(&who).unwrap().view.inventory = Inventory::default();
+            h.runtime
+                .core
+                .simulation
+                .configure_player(who, |actor| {
+                    actor.view.inventory = Inventory::default();
+                })
+                .unwrap();
         }
         h.runtime
             .core
-            .players
-            .get_mut(&id)
-            .unwrap()
-            .view
-            .inventory
-            .add_slot(0, 9, 1);
+            .simulation
+            .configure_player(id, |actor| {
+                actor.view.inventory.add_slot(0, 9, 1);
+            })
+            .unwrap();
         let cell = IVec3::new(0, 66, -3);
         let p = cell.to_array();
         h.runtime.core.edit(cell, 27);
@@ -3277,8 +3621,7 @@ pub fn crafting() -> Result<serde_json::Value, String> {
                 == 1
                 && h.runtime
                     .core
-                    .players
-                    .values()
+                    .players()
                     .map(|a| a.view.inventory.count(21))
                     .sum::<u32>()
                     == 4,
@@ -3286,12 +3629,11 @@ pub fn crafting() -> Result<serde_json::Value, String> {
         )?;
         h.runtime
             .core
-            .players
-            .get_mut(&id)
-            .unwrap()
-            .view
-            .inventory
-            .add_slot(1, 9, 3);
+            .simulation
+            .configure_player(id, |actor| {
+                actor.view.inventory.add_slot(1, 9, 3);
+            })
+            .unwrap();
         let request = container_intent(&h.runtime.core, id, Some(p), 1, 26, false, false);
         inventory_command(&mut h, owner, request, true)?;
         h.runtime.core.save()?;
@@ -3336,7 +3678,7 @@ pub fn crafting() -> Result<serde_json::Value, String> {
             }),
             true,
         )?;
-        h.wait(|h| h.runtime.core.players[&id].open_bench == Some(p))?;
+        h.wait(|h| h.runtime.core.player(id).unwrap().open_bench == Some(p))?;
         require(
             h.runtime.core.simulation.tables_snapshot()[&p].identity != identity,
             "Replacement workbench reused the destroyed identity",
@@ -3367,12 +3709,13 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other_id = h.peers[other].id;
         for (who, x) in [(id, 0.5), (other_id, 2.5)] {
-            let a = h.runtime.core.players.get_mut(&who).unwrap();
+            let mut a = h.runtime.core.detach_player(who).unwrap();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = None;
             a.view.inventory = Inventory::default();
             a.view.yaw = 0.;
             a.view.pitch = 0.;
+            h.runtime.core.put_player(a.view.id, a);
         }
         let cell = IVec3::new(0, 66, -3);
         let p = cell.to_array();
@@ -3394,10 +3737,14 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
             )?;
         }
         h.wait(|h| h.peers[owner].furnace.is_some() && h.peers[other].furnace.is_some())?;
-        let inv = &mut h.runtime.core.players.get_mut(&id).unwrap().view.inventory;
+        let mut fixture_player = h.runtime.core.detach_player(id).unwrap();
+        let inv = &mut fixture_player.view.inventory;
         inv.add_slot(0, 249, 3);
         inv.add_slot(1, 22, 2);
         inv.add_slot(2, 3, 1);
+        h.runtime
+            .core
+            .put_player(fixture_player.view.id, fixture_player);
         // Furnace fuel rejects stone; the unchanged source stack proves no partial move.
         let invalid = container_intent(&h.runtime.core, id, Some(p), 2, 37, false, false);
         inventory_command(&mut h, owner, invalid, false)?;
@@ -3483,8 +3830,7 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
                 == 1
                 && h.runtime
                     .core
-                    .players
-                    .values()
+                    .players()
                     .map(|a| a.view.inventory.count(40))
                     .sum::<u32>()
                     == 1,
@@ -3516,7 +3862,7 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
                 .contains_key(&p)
                 && [id, other_id]
                     .iter()
-                    .all(|id| h.runtime.core.players[id].open_bench.is_none()),
+                    .all(|id| h.runtime.core.player(*id).unwrap().open_bench.is_none()),
             "Demolished furnace still open",
         )?;
         for (value, count) in [(249, material_before), (22, fuel_before), (3, 1)] {
@@ -3565,17 +3911,27 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
             .find(|r| r.result == 40 && r.heat > 0.)
             .unwrap();
         iron.level = 5.;
-        h.runtime.core.players.get_mut(&id).unwrap().view.level = 1.;
         h.runtime
             .core
-            .players
-            .get_mut(&other_id)
-            .unwrap()
-            .view
-            .level = 10.;
-        let inv = &mut h.runtime.core.players.get_mut(&id).unwrap().view.inventory;
+            .simulation
+            .configure_player(id, |actor| {
+                actor.view.level = 1.;
+            })
+            .unwrap();
+        h.runtime
+            .core
+            .simulation
+            .configure_player(other_id, |actor| {
+                actor.view.level = 10.;
+            })
+            .unwrap();
+        let mut fixture_player = h.runtime.core.detach_player(id).unwrap();
+        let inv = &mut fixture_player.view.inventory;
         inv.add_slot(3, 249, 1);
         inv.add_slot(4, 22, 1);
+        h.runtime
+            .core
+            .put_player(fixture_player.view.id, fixture_player);
         for (from, to) in [(3, 26), (4, 37)] {
             let request = container_intent(&h.runtime.core, id, Some(p), from, to, false, false);
             inventory_command(&mut h, owner, request, true)?;
@@ -3591,9 +3947,10 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
                     == 1,
             "Distant high-level player incorrectly bypassed nearest player's gate",
         )?;
-        let a = h.runtime.core.players.get_mut(&other_id).unwrap();
+        let mut a = h.runtime.core.detach_player(other_id).unwrap();
         a.view.position = [0.5, 65. + EYE, -2.];
         a.body = None;
+        h.runtime.core.put_player(a.view.id, a);
         for (from, to) in [(37, 4), (4, 37)] {
             let request = container_intent(&h.runtime.core, id, Some(p), from, to, false, false);
             inventory_command(&mut h, owner, request, true)?;
@@ -3653,7 +4010,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (who, x) in [(id, 0.5), (other, -3.5)] {
-            let a = h.runtime.core.players.get_mut(&who).unwrap();
+            let mut a = h.runtime.core.detach_player(who).unwrap();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
@@ -3661,6 +4018,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
                 ..Default::default()
             });
             a.view.inventory = Inventory::default();
+            h.runtime.core.put_player(a.view.id, a);
         }
         h.runtime.core.edit(IVec3::new(2, 64, 0), 9);
         h.runtime.core.edit(IVec3::new(2, 65, 0), 104);
@@ -3669,7 +4027,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
         let mut walked = false;
         let mut contact_hurt_before_ignition = false;
         for _ in 0..240 {
-            let x = h.runtime.core.players[&id].view.position[0];
+            let x = h.runtime.core.player(id).unwrap().view.position[0];
             let seq = h.peers[owner].send(Intent::Input(Input {
                 active: true,
                 axes: [if x < 2.45 { 1. } else { 0. }, 0., 0.],
@@ -3678,8 +4036,8 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             }))?;
             h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
             let s = &h.runtime.core.blast.on_fire[&(id << 1)];
-            let health = h.runtime.core.players[&id].view.health;
-            walked |= h.runtime.core.players[&id].view.position[0] > 2.;
+            let health = h.runtime.core.player(id).unwrap().view.health;
+            walked |= h.runtime.core.player(id).unwrap().view.position[0] > 2.;
             contact_hurt_before_ignition |= s.touches && s.duration == 0. && health < 1.;
             if s.duration > 0. {
                 break;
@@ -3719,7 +4077,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             for c in [&mut a, &mut b] {
                 c.command(
                     id,
-                    c.players[&id].view.acknowledged + 1,
+                    c.player(id).unwrap().view.acknowledged + 1,
                     c.tick,
                     Intent::Input(Input {
                         active: true,
@@ -3731,7 +4089,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             require(
                 serde_json::to_value(&a.blast.on_fire).unwrap()
                     == serde_json::to_value(&b.blast.on_fire).unwrap()
-                    && a.players[&id].view.health == b.players[&id].view.health,
+                    && a.player(id).unwrap().view.health == b.player(id).unwrap().view.health,
                 "Restored burning bodies diverged",
             )?;
         }
@@ -3751,7 +4109,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
                 ..Default::default()
             }))?;
             h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
-            let body = h.runtime.core.players[&id].body.as_ref().unwrap();
+            let body = h.runtime.core.player(id).unwrap().body.as_ref().unwrap();
             if body.immersion_factor > 0.5
                 && body.immersion_fluid.is_some_and(crate::fluids::is_water)
                 && h.runtime.core.blast.on_fire[&(id << 1)].duration == 0.
@@ -3775,7 +4133,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
         )?;
         // Ordinary body use, with no terrain target, follows the same authoritative raycast.
         {
-            let a = h.runtime.core.players.get_mut(&id).unwrap();
+            let mut a = h.runtime.core.detach_player(id).unwrap();
             a.view.position = [0.5, 65. + EYE, -2.5];
             a.body = Some(Body {
                 position: [0.5, 65., -2.5],
@@ -3783,6 +4141,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
                 ..Default::default()
             });
             a.view.inventory.add_slot(0, 108, 2);
+            h.runtime.core.put_player(a.view.id, a);
         }
         h.runtime.core.import_creature(crate::authority::Creature {
             constant_spawn: false,
@@ -3817,7 +4176,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             true,
         )?;
         require(
-            h.runtime.core.players[&id].view.inventory.count(108) == 1,
+            h.runtime.core.player(id).unwrap().view.inventory.count(108) == 1,
             "Body match not consumed once",
         )?;
         let cow = (900 << 1) | 1;
@@ -3845,17 +4204,16 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             true,
         )?;
         require(
-            h.runtime.core.players[&id].view.inventory.count(108) == 0,
+            h.runtime.core.player(id).unwrap().view.inventory.count(108) == 0,
             "Repeated body use did not consume once",
         )?;
         h.runtime
             .core
-            .players
-            .get_mut(&id)
-            .unwrap()
-            .view
-            .inventory
-            .add_slot(0, 108, 1);
+            .simulation
+            .configure_player(id, |actor| {
+                actor.view.inventory.add_slot(0, 108, 1);
+            })
+            .unwrap();
         let wall = IVec3::new(0, 66, -4);
         h.runtime.core.edit(wall, 3);
         let target = h.target(wall);
@@ -3872,11 +4230,17 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             true,
         )?;
         require(
-            h.runtime.core.players[&id].view.inventory.count(108) == 1,
+            h.runtime.core.player(id).unwrap().view.inventory.count(108) == 1,
             "Occluded cow was ignited through stone",
         )?;
         h.runtime.core.config.survival = false;
-        h.runtime.core.players.get_mut(&id).unwrap().view.health = 1.;
+        h.runtime
+            .core
+            .simulation
+            .configure_player(id, |actor| {
+                actor.view.health = 1.;
+            })
+            .unwrap();
         h.runtime
             .core
             .blast
@@ -3892,7 +4256,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
         }
         require(
-            h.runtime.core.players[&id].view.health == 1.,
+            h.runtime.core.player(id).unwrap().view.health == 1.,
             "Creative player took fire damage",
         )?;
         let forged = serde_json::from_value::<Intent>(
@@ -3932,7 +4296,7 @@ pub fn fires() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (who, x) in [(id, 0.5), (other, 6.5)] {
-            let a = h.runtime.core.players.get_mut(&who).unwrap();
+            let mut a = h.runtime.core.detach_player(who).unwrap();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
@@ -3940,15 +4304,15 @@ pub fn fires() -> Result<serde_json::Value, String> {
                 ..Default::default()
             });
             a.view.inventory = Inventory::default();
+            h.runtime.core.put_player(a.view.id, a);
         }
         h.runtime
             .core
-            .players
-            .get_mut(&id)
-            .unwrap()
-            .view
-            .inventory
-            .add_slot(0, 108, 2);
+            .simulation
+            .configure_player(id, |actor| {
+                actor.view.inventory.add_slot(0, 108, 2);
+            })
+            .unwrap();
         let wood = IVec3::new(0, 66, -3);
         let table = wood + IVec3::X;
         h.runtime.core.edit(wood, 9);
@@ -3976,7 +4340,7 @@ pub fn fires() -> Result<serde_json::Value, String> {
             true,
         )?;
         require(
-            h.runtime.core.players[&id].view.inventory.count(108) == 1,
+            h.runtime.core.player(id).unwrap().view.inventory.count(108) == 1,
             "Match was not consumed once",
         )?;
         require(
@@ -4066,7 +4430,7 @@ pub fn fires() -> Result<serde_json::Value, String> {
             for c in [&mut a, &mut b] {
                 c.command(
                     id,
-                    c.players[&id].view.acknowledged + 1,
+                    c.player(id).unwrap().view.acknowledged + 1,
                     c.tick,
                     Intent::Input(Input {
                         active: true,
@@ -4176,7 +4540,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (who, x) in [(id, 0.5), (other, 5.5)] {
-            let a = h.runtime.core.players.get_mut(&who).unwrap();
+            let mut a = h.runtime.core.detach_player(who).unwrap();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
@@ -4184,6 +4548,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
                 ..Default::default()
             });
             a.view.inventory = Inventory::default();
+            h.runtime.core.put_player(a.view.id, a);
         }
         h.runtime.core.import_creature(crate::authority::Creature {
             constant_spawn: false,
@@ -4242,9 +4607,13 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             .simulation
             .set_table(table.to_array(), storage)
             .unwrap_or_else(|error| h.runtime.core.simulation_error = Some(error));
-        let inv = &mut h.runtime.core.players.get_mut(&id).unwrap().view.inventory;
+        let mut fixture_player = h.runtime.core.detach_player(id).unwrap();
+        let inv = &mut fixture_player.view.inventory;
         inv.add_slot(0, 249, 3);
         inv.add_slot(1, 105, 1);
+        h.runtime
+            .core
+            .put_player(fixture_player.view.id, fixture_player);
         let materials = container_intent(
             &h.runtime.core,
             id,
@@ -4295,11 +4664,12 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             "Server creature did not receive blast injury",
         )?;
         require(
-            h.peers[owner].furnace.is_none() && h.runtime.core.players[&id].open_bench.is_none(),
+            h.peers[owner].furnace.is_none()
+                && h.runtime.core.player(id).unwrap().open_bench.is_none(),
             "Destroyed furnace context remained open",
         )?;
         require(
-            h.runtime.core.players[&id].view.inventory.count(105) == 0,
+            h.runtime.core.player(id).unwrap().view.inventory.count(105) == 0,
             "Explosive fuel was not consumed exactly once",
         )?;
         require(h.peers[observer].blasts.iter().any(|e|matches!(e,crate::blast::Effect::Explosion{center,..}if *center==furnace.to_array())),"Observer missed furnace blast event")?;
@@ -4308,9 +4678,12 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         let snapshots = h.peers[observer].projectiles.len();
         // A fatal blast now leaves a corpse. Continue this older multi-scenario test
         // through the ordinary authority-owned respawn flow, without healing the actor.
-        if h.runtime.core.players[&id].view.health <= 0. {
+        if h.runtime.core.player(id).unwrap().view.health <= 0. {
             for _ in 0..90 {
-                if h.runtime.core.players[&id]
+                if h.runtime
+                    .core
+                    .player(id)
+                    .unwrap()
                     .life
                     .as_ref()
                     .is_some_and(|s| s.view(h.runtime.core.tick).respawn_ready)
@@ -4335,7 +4708,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         }
         h.runtime.core.edit(furnace, 105);
         {
-            let a = h.runtime.core.players.get_mut(&id).unwrap();
+            let mut a = h.runtime.core.detach_player(id).unwrap();
             a.view.position = [0.5, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [0.5, 65., 0.5],
@@ -4343,6 +4716,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
                 ..Default::default()
             });
             a.view.inventory.add_slot(2, 108, 2);
+            h.runtime.core.put_player(a.view.id, a);
         }
         let target = h.target(furnace);
         inventory_command(
@@ -4395,7 +4769,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             .ok_or("Repeated match removed fuse")?
             .remaining;
         require(
-            remaining < first && h.runtime.core.players[&id].view.inventory.count(108) == 0,
+            remaining < first && h.runtime.core.player(id).unwrap().view.inventory.count(108) == 0,
             "Repeated match reset fuse or consumed wrong amount",
         )?;
         for _ in 0..240 {
@@ -4449,7 +4823,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
                 for player in [id, other] {
                     c.command(
                         player,
-                        c.players[&player].view.acknowledged + 1,
+                        c.player(player).unwrap().view.acknowledged + 1,
                         c.tick,
                         Intent::Input(Input {
                             active: true,
@@ -4495,7 +4869,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (who, pos) in [(id, [0.5, 65., 4.5]), (other, [2.5, 65., 3.5])] {
-            let a = h.runtime.core.players.get_mut(&who).unwrap();
+            let mut a = h.runtime.core.detach_player(who).unwrap();
             a.view.position = [pos[0], pos[1] + EYE, pos[2]];
             a.body = Some(Body {
                 position: pos,
@@ -4503,12 +4877,13 @@ pub fn campfires() -> Result<serde_json::Value, String> {
                 ..Default::default()
             });
             a.view.inventory = Inventory::default();
+            h.runtime.core.put_player(a.view.id, a);
         }
         let p = IVec3::new(0, 65, 0);
         let ready = h.peers[observer].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[observer].accepted(ready) == Some(true))?;
         let input = |h: &Harness, who: u64, selected: u8| {
-            let start = Vec3::from_array(h.runtime.core.players[&who].view.position);
+            let start = Vec3::from_array(h.runtime.core.player(who).unwrap().view.position);
             let d = Vec3::new(0.5, 65.15, 0.5) - start;
             Input {
                 active: true,
@@ -4523,12 +4898,11 @@ pub fn campfires() -> Result<serde_json::Value, String> {
         for (slot, value, count) in [(0, 9, 8), (1, 85, 8), (2, 3, 8)] {
             h.runtime
                 .core
-                .players
-                .get_mut(&id)
-                .unwrap()
-                .view
-                .inventory
-                .add_slot(slot, value, count);
+                .simulation
+                .configure_player(id, |actor| {
+                    actor.view.inventory.add_slot(slot, value, count);
+                })
+                .unwrap();
         }
         for (slot, expected, count) in [(0, 7, 7), (1, 6, 7), (2, 6, 8)] {
             let use_input = input(&h, id, slot);
@@ -4538,12 +4912,15 @@ pub fn campfires() -> Result<serde_json::Value, String> {
                 &format!(
                     "Campfire input slot {slot}: expected {expected}, actual {}, pose {:?}, input {:?}",
                     h.runtime.core.world.value(p) >> 14,
-                    h.runtime.core.players[&id].view.position,
-                    h.runtime.core.players[&id].input
+                    h.runtime.core.player(id).unwrap().view.position,
+                    h.runtime.core.player(id).unwrap().input
                 ),
             )?;
             require(
-                h.runtime.core.players[&id]
+                h.runtime
+                    .core
+                    .player(id)
+                    .unwrap()
                     .view
                     .inventory
                     .slot(slot as usize)
@@ -4569,19 +4946,36 @@ pub fn campfires() -> Result<serde_json::Value, String> {
         for level in [15, 0] {
             h.runtime.core.edit(p, 209 | (level << 14));
             let use_input = input(&h, id, 0);
-            let before = h.runtime.core.players[&id].view.inventory.slot(0).count;
+            let before = h
+                .runtime
+                .core
+                .player(id)
+                .unwrap()
+                .view
+                .inventory
+                .slot(0)
+                .count;
             inventory_command(&mut h, owner, Intent::Input(use_input), true)?;
             require(
                 h.runtime.core.world.value(p) >> 14 == level
-                    && h.runtime.core.players[&id].view.inventory.slot(0).count == before,
+                    && h.runtime
+                        .core
+                        .player(id)
+                        .unwrap()
+                        .view
+                        .inventory
+                        .slot(0)
+                        .count
+                        == before,
                 "Full/ashes campfire consumed wood",
             )?;
         }
         h.runtime.core.edit(p, 209 | (3 << 14));
         for who in [id, other] {
-            let a = h.runtime.core.players.get_mut(&who).unwrap();
+            let mut a = h.runtime.core.detach_player(who).unwrap();
             a.view.inventory = Inventory::default();
             a.view.inventory.add_slot(0, 9, 1);
+            h.runtime.core.put_player(a.view.id, a);
         }
         let a = input(&h, id, 0);
         let b = input(&h, other, 0);
@@ -4594,7 +4988,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
             h.runtime.core.world.value(p) >> 14 == 7
                 && [id, other]
                     .iter()
-                    .map(|id| h.runtime.core.players[id].view.inventory.count(9))
+                    .map(|id| h.runtime.core.player(*id).unwrap().view.inventory.count(9))
                     .sum::<u32>()
                     == 1,
             "Concurrent stale campfire use changed fuel twice",
@@ -4635,12 +5029,13 @@ pub fn campfires() -> Result<serde_json::Value, String> {
 
         // Source periodic decay is global, not a fresh 30-second timer for each placement.
         h.runtime.core.simulation.time_mut().elapsed = 29.99;
-        let keep = h.runtime.core.players.get_mut(&id).unwrap();
+        let mut keep = h.runtime.core.detach_player(id).unwrap();
         keep.input = Input {
             active: true,
             ..Default::default()
         };
         keep.last_input = h.runtime.core.tick;
+        h.runtime.core.put_player(keep.view.id, keep);
         h.runtime.core.simulation.campfire_mut().unwrap().index = 5;
         h.runtime.core.step();
         require(
@@ -4704,15 +5099,16 @@ pub fn campfires() -> Result<serde_json::Value, String> {
         h.runtime.core.edit(p - IVec3::Y, 1);
         h.runtime.core.edit(p, 209 | (3 << 14));
         {
-            let a = h.runtime.core.players.get_mut(&id).unwrap();
+            let mut a = h.runtime.core.detach_player(id).unwrap();
             a.view.inventory = Inventory::default();
             a.view.inventory.add_slot(0, 105, 1);
+            h.runtime.core.put_player(a.view.id, a);
         }
 
         let use_input = input(&h, id, 0);
         inventory_command(&mut h, owner, Intent::Input(use_input), true)?;
         require(
-            h.runtime.core.players[&id].view.inventory.count(105) == 0,
+            h.runtime.core.player(id).unwrap().view.inventory.count(105) == 0,
             "Explosive fuel not consumed",
         )?;
         h.wait(|h| {
@@ -4747,13 +5143,14 @@ pub fn world_fire_effects() -> Result<serde_json::Value, String> {
         let observer = h.add(!tcp, None)?;
         let ids = [h.peers[owner].id, h.peers[observer].id];
         for (id, x) in [(ids[0], 0.5), (ids[1], 100.5)] {
-            let a = h.runtime.core.players.get_mut(&id).unwrap();
+            let mut a = h.runtime.core.detach_player(id).unwrap();
             a.view.position = [x, 65. + EYE, 4.5];
             a.body = Some(Body {
                 position: [x, 65., 4.5],
                 standing: Some(1),
                 ..Default::default()
             });
+            h.runtime.core.put_player(a.view.id, a);
         }
         for peer in [owner, observer] {
             let seq = h.peers[peer].send(Intent::Input(Input::default()))?;
@@ -4777,12 +5174,13 @@ pub fn world_fire_effects() -> Result<serde_json::Value, String> {
         h.runtime.core.simulation.time_mut().elapsed = 4.99;
         {
             let tick = h.runtime.core.tick;
-            let a = h.runtime.core.players.get_mut(&ids[0]).unwrap();
+            let mut a = h.runtime.core.detach_player(ids[0]).unwrap();
             a.input = Input {
                 active: true,
                 ..Default::default()
             };
             a.last_input = tick;
+            h.runtime.core.put_player(a.view.id, a);
         }
         h.runtime.core.step();
         require(
@@ -4801,7 +5199,7 @@ pub fn world_fire_effects() -> Result<serde_json::Value, String> {
         })?;
         for (peer, id) in [(owner, ids[0]), (observer, ids[1])] {
             let mut budget = crate::burnt_debris::Budget::default();
-            let camera = Vec3::from_array(h.runtime.core.players[&id].view.position);
+            let camera = Vec3::from_array(h.runtime.core.player(id).unwrap().view.position);
             let accepted = h.peers[peer]
                 .blasts
                 .iter()
@@ -4972,7 +5370,7 @@ pub fn clothing() -> Result<serde_json::Value, String> {
         }))?;
         h.wait(|h| h.peers[owner].accepted(active) == Some(true))?;
         let intent = |core: &Core, from: u8, to: u8, split| {
-            let a = &core.players[&id];
+            let a = &core.player(id).unwrap();
             let slot = |i: u8| {
                 if i < 26 {
                     a.view.inventory.slot(i as usize)
@@ -4992,7 +5390,7 @@ pub fn clothing() -> Result<serde_json::Value, String> {
                 split,
             }
         };
-        let before = h.runtime.core.players[&id].view.clothes.clone();
+        let before = h.runtime.core.player(id).unwrap().view.clothes.clone();
         let equip = intent(&h.runtime.core, 0, 51, false);
         let seq = h.peers[owner].send(equip.clone())?;
         h.wait(|h| h.peers[owner].accepted(seq).is_some())?;
@@ -5000,7 +5398,7 @@ pub fn clothing() -> Result<serde_json::Value, String> {
             h.peers[owner].accepted(seq) == Some(true),
             "Coat drag rejected",
         )?;
-        let worn = h.runtime.core.players[&id].view.clothes.clone();
+        let worn = h.runtime.core.player(id).unwrap().view.clothes.clone();
         require(
             worn.layers[1].len() == before.layers[1].len() + 1
                 && worn.insulation > before.insulation,
@@ -5035,14 +5433,18 @@ pub fn clothing() -> Result<serde_json::Value, String> {
                 "Layering / split-click constraint bypassed",
             )?;
         }
-        let body = h.runtime.core.players[&id]
+        let body = h
+            .runtime
+            .core
+            .player(id)
+            .unwrap()
             .body
             .as_ref()
             .ok_or("No authoritative body")?;
         require(
             body.profile.density == worn.density
                 && body.profile.walk == h.runtime.core.catalog.bodies["Player"].walk
-                && h.runtime.core.players[&id].level_factors(2).speed == worn.movement,
+                && h.runtime.core.player(id).unwrap().level_factors(2).speed == worn.movement,
             "Clothing density / separate authoritative speed factor diverged",
         )?;
         // Original empty-source drag swaps out the outer layer.
@@ -5054,15 +5456,23 @@ pub fn clothing() -> Result<serde_json::Value, String> {
             "Empty-slot undressing rejected",
         )?;
         require(
-            h.runtime.core.players[&id].view.clothes.layers == before.layers
-                && h.runtime.core.players[&id].view.inventory.slot(16).value == 203 | (6 << 14),
+            h.runtime.core.player(id).unwrap().view.clothes.layers == before.layers
+                && h.runtime
+                    .core
+                    .player(id)
+                    .unwrap()
+                    .view
+                    .inventory
+                    .slot(16)
+                    .value
+                    == 203 | (6 << 14),
             "Undressing did not conserve coat and layers",
         )?;
         let op = intent(&h.runtime.core, 4, 48, false);
         let seq = h.peers[owner].send(op)?;
         h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
         require(
-            h.runtime.core.players[&id].view.clothes.density > before.density,
+            h.runtime.core.player(id).unwrap().view.clothes.density > before.density,
             "Chain mail did not add density",
         )?;
         let op = intent(&h.runtime.core, 16, 48, false);
@@ -5070,7 +5480,7 @@ pub fn clothing() -> Result<serde_json::Value, String> {
         h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
         // Compare server armor entry point against the already source-verified kernel,
         // including serialized RNG and damage after multiple stochastic body-part hits.
-        let mut expected = h.runtime.core.players[&id].clothing.clone().unwrap();
+        let mut expected = h.runtime.core.player(id).unwrap().clothing.clone().unwrap();
         let mut absorbed = 0;
         for _ in 0..32 {
             let (power, _) = expected.armor(5., false);
@@ -5084,8 +5494,15 @@ pub fn clothing() -> Result<serde_json::Value, String> {
         require(absorbed > 0, "Armor scenario never absorbed damage")?;
         let state_json = |s: &crate::clothing::State| serde_json::to_value(s).unwrap();
         require(
-            state_json(h.runtime.core.players[&id].clothing.as_ref().unwrap())
-                == state_json(&expected),
+            state_json(
+                h.runtime
+                    .core
+                    .player(id)
+                    .unwrap()
+                    .clothing
+                    .as_ref()
+                    .unwrap(),
+            ) == state_json(&expected),
             "Server armor state/RNG diverged",
         )?;
         h.runtime.core.save()?;
@@ -5094,7 +5511,8 @@ pub fn clothing() -> Result<serde_json::Value, String> {
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            state_json(restored.players[&id].clothing.as_ref().unwrap()) == state_json(&expected),
+            state_json(restored.player(id).unwrap().clothing.as_ref().unwrap())
+                == state_json(&expected),
             "Clothing save lost layers/density/RNG",
         )?;
         for _ in 0..32 {
@@ -5102,8 +5520,16 @@ pub fn clothing() -> Result<serde_json::Value, String> {
             let b = h.runtime.core.armor_power(id, 5.);
             require(
                 a.to_bits() == b.to_bits()
-                    && state_json(restored.players[&id].clothing.as_ref().unwrap())
-                        == state_json(h.runtime.core.players[&id].clothing.as_ref().unwrap()),
+                    && state_json(restored.player(id).unwrap().clothing.as_ref().unwrap())
+                        == state_json(
+                            h.runtime
+                                .core
+                                .player(id)
+                                .unwrap()
+                                .clothing
+                                .as_ref()
+                                .unwrap(),
+                        ),
                 "Armor continuation diverged after reload",
             )?;
         }
@@ -5138,11 +5564,11 @@ pub fn vitals() -> Result<serde_json::Value, String> {
         let side = h.runtime.core.spawn;
         h.runtime
             .core
-            .players
-            .get_mut(&observer_id)
-            .unwrap()
-            .view
-            .position = [side[0], side[1], side[2] + 2.5];
+            .simulation
+            .configure_player(observer_id, |actor| {
+                actor.view.position = [side[0], side[1], side[2] + 2.5];
+            })
+            .unwrap();
         let seq = h.peers[observer].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[observer].accepted(seq) == Some(true))?;
         // Enter the original deep-water course through ordinary movement inputs.
@@ -5154,15 +5580,15 @@ pub fn vitals() -> Result<serde_json::Value, String> {
                 ..Default::default()
             }))?;
             h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
-            if h.runtime.core.players[&id].view.position[0] > 0.5 {
+            if h.runtime.core.player(id).unwrap().view.position[0] > 0.5 {
                 break;
             }
         }
         require(
-            h.runtime.core.players[&id].view.position[0] > 0.5,
+            h.runtime.core.player(id).unwrap().view.position[0] > 0.5,
             &format!(
                 "Did not walk into water course: {:?}",
-                h.runtime.core.players[&id].body
+                h.runtime.core.player(id).unwrap().body
             ),
         )?;
         for _ in 0..150 {
@@ -5172,7 +5598,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
             }))?;
             h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
         }
-        let a = &h.runtime.core.players[&id];
+        let a = &h.runtime.core.player(id).unwrap();
         require(
             a.body
                 .as_ref()
@@ -5188,7 +5614,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
             "Wet body did not cool in water",
         )?;
         require(
-            a.vitals.insulation(&a.view.clothes, 2) < a.view.clothes.insulation,
+            a.vitals.insulation(a.view.clothes, 2) < a.view.clothes.insulation,
             "Wet clothing retained dry insulation",
         )?;
         let expected = a.view.vitals.clone();
@@ -5216,7 +5642,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
             h.runtime.core.config.clone(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        let state_json = |c: &Core| serde_json::to_value(&c.players[&id].vitals).unwrap();
+        let state_json = |c: &Core| serde_json::to_value(c.player(id).unwrap().vitals).unwrap();
         require(
             state_json(&restored) == state_json(&h.runtime.core),
             "Body temperature/wetness save state diverged",
@@ -5225,12 +5651,13 @@ pub fn vitals() -> Result<serde_json::Value, String> {
         for _ in 0..90 {
             for c in [&mut restored, &mut h.runtime.core] {
                 let tick = c.tick;
-                let a = c.players.get_mut(&id).unwrap();
+                let mut a = c.detach_player(id).unwrap();
                 a.input = Input {
                     active: true,
                     ..Default::default()
                 };
                 a.last_input = tick;
+                c.put_player(a.view.id, a);
                 c.step();
             }
             require(
@@ -5240,13 +5667,14 @@ pub fn vitals() -> Result<serde_json::Value, String> {
         }
         // Runtime wetness, rather than a constant, must select the wet wear period.
         let c = &mut h.runtime.core;
-        let a = c.players.get_mut(&id).unwrap();
+        let mut a = c.detach_player(id).unwrap();
         a.clothing_motion = true;
         a.clothing.as_mut().unwrap().last_time = Some(749.5);
         let mut wet = a.clothing.clone().unwrap();
         let mut dry = wet.clone();
         wet.update(750., DT, a.view.level, false, true, true, a.vitals.wetness);
         dry.update(750., DT, a.view.level, false, true, true, 0.);
+        c.put_player(a.view.id, a);
         require(
             wet.random.state() != dry.random.state(),
             "Wear scenario did not distinguish wet/dry intervals",
@@ -5254,23 +5682,31 @@ pub fn vitals() -> Result<serde_json::Value, String> {
         c.simulation.time_mut().elapsed = 750.;
         c.update_clothing();
         require(
-            serde_json::to_value(c.players[&id].clothing.as_ref().unwrap()).unwrap()
+            serde_json::to_value(c.player(id).unwrap().clothing.as_ref().unwrap()).unwrap()
                 == serde_json::to_value(&wet).unwrap(),
             "Production clothing update ignored runtime wetness",
         )?;
         // Temperature injuries enter general health directly, never the armor roll.
-        let a = c.players.get_mut(&id).unwrap();
+        let mut a = c.detach_player(id).unwrap();
         a.view.health = 1.;
         a.vitals.temperature = 2.;
         let armor_random = a.clothing.as_ref().unwrap().random.state();
+        c.put_player(a.view.id, a);
         c.simulation.time_mut().elapsed = 10.;
         c.update_vitals();
         require(
-            c.players[&id].view.health == 0.95 && c.players[&id].vitals.ice > 0.,
+            c.player(id).unwrap().view.health == 0.95 && c.player(id).unwrap().vitals.ice > 0.,
             "Hypothermia damage / ice factor not integrated",
         )?;
         require(
-            c.players[&id].clothing.as_ref().unwrap().random.state() == armor_random,
+            c.player(id)
+                .unwrap()
+                .clothing
+                .as_ref()
+                .unwrap()
+                .random
+                .state()
+                == armor_random,
             "Temperature damage incorrectly consulted armor",
         )?;
         for x in 17..=23 {
@@ -5288,7 +5724,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
             }
         }
         c.edit(IVec3::new(21, 65, 0), 92);
-        let a = c.players.get_mut(&id).unwrap();
+        let mut a = c.detach_player(id).unwrap();
         a.body = Some(crate::locomotion::Body::from_eye(Vec3::new(
             20.5,
             65. + crate::locomotion::EYE,
@@ -5302,19 +5738,22 @@ pub fn vitals() -> Result<serde_json::Value, String> {
             temperature: 24.,
             ..Default::default()
         };
+        c.put_player(a.view.id, a);
         c.simulation.time_mut().elapsed = 300.02;
         c.update_vitals();
         require(
-            c.players[&id].view.health == 0.95 && c.players[&id].vitals.bar == 6,
+            c.player(id).unwrap().view.health == 0.95 && c.player(id).unwrap().vitals.bar == 6,
             &format!(
                 "Overheat damage / bar selection not integrated: {:?}, health {}",
-                c.players[&id].view.vitals, c.players[&id].view.health
+                c.player(id).unwrap().view.vitals,
+                c.player(id).unwrap().view.health
             ),
         )?;
         c.simulation.time_mut().elapsed = 304.02;
         c.update_vitals();
         require(
-            c.players[&id].vitals.blackout > 0. && c.players[&id].vital_sounds.is_some(),
+            c.player(id).unwrap().vitals.blackout > 0.
+                && c.player(id).unwrap().vital_sounds.is_some(),
             "Overheat blackout/moan not integrated",
         )?;
         require(serde_json::from_value::<Intent>(serde_json::json!({"Input":{"active":true,"vitals":{"wetness":0,"temperature":12}}})).is_err(),"Client can forge body vitals")?;
@@ -5335,11 +5774,11 @@ pub fn weather() -> Result<serde_json::Value, String> {
         let observer_id = h.peers[observer].id;
         h.runtime
             .core
-            .players
-            .get_mut(&observer_id)
-            .unwrap()
-            .view
-            .position = [7.5, 65. + crate::locomotion::EYE, 6.5];
+            .simulation
+            .configure_player(observer_id, |actor| {
+                actor.view.position = [7.5, 65. + crate::locomotion::EYE, 6.5];
+            })
+            .unwrap();
         let ready = h.peers[observer].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[observer].accepted(ready) == Some(true))?;
         let until = h.runtime.core.simulation.time().elapsed + 6.3;
@@ -5353,8 +5792,8 @@ pub fn weather() -> Result<serde_json::Value, String> {
         let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
         h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
         h.wait(|h| h.peers[owner].weather == h.peers[observer].weather)?;
-        let wet = h.runtime.core.players[&id].vitals.wetness;
-        let covered = h.runtime.core.players[&observer_id].vitals.wetness;
+        let wet = h.runtime.core.player(id).unwrap().vitals.wetness;
+        let covered = h.runtime.core.player(observer_id).unwrap().vitals.wetness;
         require(
             wet > 0.2 && covered == 0.,
             "Rain exposure or roof shelter does not affect wetness",
@@ -5389,7 +5828,7 @@ pub fn weather() -> Result<serde_json::Value, String> {
                 .any(|p| p.id == id && p.vitals.wetness == wet)
         })?;
         for _ in 0..180 {
-            if h.runtime.core.players[&id].view.position[0] > 6.1 {
+            if h.runtime.core.player(id).unwrap().view.position[0] > 6.1 {
                 break;
             }
             h.peers[owner].send(Intent::Input(Input {
@@ -5400,10 +5839,10 @@ pub fn weather() -> Result<serde_json::Value, String> {
             h.pump()?;
         }
         require(
-            h.runtime.core.players[&id].view.position[0] > 6.1,
+            h.runtime.core.player(id).unwrap().view.position[0] > 6.1,
             "Ordinary input could not enter shelter",
         )?;
-        let roof_wet = h.runtime.core.players[&id].vitals.wetness;
+        let roof_wet = h.runtime.core.player(id).unwrap().vitals.wetness;
         let until = h.runtime.core.simulation.time().elapsed + 2.;
         while h.runtime.core.simulation.time().elapsed < until {
             h.peers[owner].send(Intent::Input(Input {
@@ -5413,13 +5852,13 @@ pub fn weather() -> Result<serde_json::Value, String> {
             h.pump()?;
         }
         require(
-            h.runtime.core.players[&id].vitals.wetness < roof_wet,
+            h.runtime.core.player(id).unwrap().vitals.wetness < roof_wet,
             "Shelter did not stop wetting",
         )?;
         h.runtime.core.simulation.time_mut().calendar.year = 0.625;
         h.runtime.core.simulation.time_mut().calendar.reload();
         for _ in 0..180 {
-            if h.runtime.core.players[&id].view.position[0] < 1. {
+            if h.runtime.core.player(id).unwrap().view.position[0] < 1. {
                 break;
             }
             h.peers[owner].send(Intent::Input(Input {
@@ -5430,10 +5869,10 @@ pub fn weather() -> Result<serde_json::Value, String> {
             h.pump()?;
         }
         require(
-            h.runtime.core.players[&id].view.position[0] < 1.,
+            h.runtime.core.player(id).unwrap().view.position[0] < 1.,
             "Ordinary input could not leave shelter",
         )?;
-        let before_snow = h.runtime.core.players[&id].vitals.wetness;
+        let before_snow = h.runtime.core.player(id).unwrap().vitals.wetness;
         let until = h.runtime.core.simulation.time().elapsed + 2.;
         while h.runtime.core.simulation.time().elapsed < until {
             h.peers[owner].send(Intent::Input(Input {
@@ -5444,7 +5883,7 @@ pub fn weather() -> Result<serde_json::Value, String> {
         }
         require(
             crate::weather::column(&h.runtime.core.world, 0, 6).kind == 1
-                && h.runtime.core.players[&id].vitals.wetness < before_snow,
+                && h.runtime.core.player(id).unwrap().vitals.wetness < before_snow,
             "Snow incorrectly wets the player",
         )?;
         h.runtime.core.save()?;
@@ -5469,7 +5908,7 @@ pub fn weather() -> Result<serde_json::Value, String> {
             for c in [&mut a, &mut b] {
                 c.command(
                     id,
-                    c.players[&id].view.acknowledged + 1,
+                    c.player(id).unwrap().view.acknowledged + 1,
                     c.tick,
                     Intent::Input(Input {
                         active: true,
@@ -5526,8 +5965,7 @@ pub fn calendar() -> Result<serde_json::Value, String> {
                     h.peers[observer].environment,
                     h.runtime
                         .core
-                        .players
-                        .values()
+                        .players()
                         .map(|p| p.input.active)
                         .collect::<Vec<_>>()
                 )
@@ -5682,7 +6120,7 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             for c in [&mut a, &mut b] {
                 c.command(
                     id,
-                    c.players[&id].view.acknowledged + 1,
+                    c.player(id).unwrap().view.acknowledged + 1,
                     c.tick,
                     Intent::Input(Input {
                         active: true,
@@ -5814,7 +6252,11 @@ pub fn lightning() -> Result<serde_json::Value, String> {
             .enumerate()
             {
                 let (id, token) = c.join(format!("Lightning {i}"), None)?;
-                c.players.get_mut(&id).unwrap().view.position = p;
+                c.simulation
+                    .configure_player(id, |actor| {
+                        actor.view.position = p;
+                    })
+                    .unwrap();
                 c.disconnect(id);
                 tokens.push(token);
             }
@@ -5897,8 +6339,8 @@ pub fn lightning() -> Result<serde_json::Value, String> {
             let id = h.peers[owner].id;
             let other = h.peers[observer].id;
             require(
-                h.runtime.core.players[&id].view.lightning_strikes == 1
-                    && h.runtime.core.players[&other].view.lightning_strikes == 1,
+                h.runtime.core.player(id).unwrap().view.lightning_strikes == 1
+                    && h.runtime.core.player(other).unwrap().view.lightning_strikes == 1,
                 "Lightning stats not authoritative",
             )?;
             if leaves {
@@ -5958,7 +6400,7 @@ pub fn lightning() -> Result<serde_json::Value, String> {
                 "Lightning save RNG/ID or transient reload mismatch",
             )?;
             require(
-                loaded.players[&id].view.lightning_strikes == 1
+                loaded.player(id).unwrap().view.lightning_strikes == 1
                     && loaded.world.chunks.len() == h.runtime.core.world.chunks.len(),
                 "Lightning stats/chunk residency not saved",
             )?;
@@ -6019,7 +6461,11 @@ pub fn block_fragments() -> Result<serde_json::Value, String> {
             .enumerate()
             {
                 let (id, token) = c.join(format!("Fragment {i}"), None)?;
-                c.players.get_mut(&id).unwrap().view.position = p;
+                c.simulation
+                    .configure_player(id, |actor| {
+                        actor.view.position = p;
+                    })
+                    .unwrap();
                 c.disconnect(id);
                 tokens.push(token);
             }
@@ -6151,7 +6597,11 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
         let mut tokens = Vec::new();
         for (i, x) in [0.5, 3.5].into_iter().enumerate() {
             let (id, token) = c.join(format!("Miner {i}"), None)?;
-            c.players.get_mut(&id).unwrap().view.position = [x, 65. + crate::locomotion::EYE, 4.5];
+            c.simulation
+                .configure_player(id, |actor| {
+                    actor.view.position = [x, 65. + crate::locomotion::EYE, 4.5];
+                })
+                .unwrap();
             c.disconnect(id);
             tokens.push(token);
         }
@@ -6195,7 +6645,7 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
             }))?;
             h.pump()?;
             let core = &h.runtime.core;
-            let view = &core.players[&h.peers[owner].id].view;
+            let view = &core.player(h.peers[owner].id).unwrap().view;
             if core.simulation.time().calendar.game_time <= 0. {
                 continue;
             }
@@ -6277,14 +6727,26 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
                 == [vec![17; 12], vec![50]].concat(),
             "Source hit/break particle counts changed",
         )?;
-        let flash = h.runtime.core.players[&h.peers[owner].id].view.poking;
+        let flash = h
+            .runtime
+            .core
+            .player(h.peers[owner].id)
+            .unwrap()
+            .view
+            .poking;
         let clock = h.runtime.core.simulation.time().calendar.game_time;
         for _ in 0..30 {
             h.pump()?;
         }
         require(
             h.runtime.core.simulation.time().calendar.game_time == clock
-                && h.runtime.core.players[&h.peers[owner].id].view.poking == flash,
+                && h.runtime
+                    .core
+                    .player(h.peers[owner].id)
+                    .unwrap()
+                    .view
+                    .poking
+                    == flash,
             "Paused mining phase advanced",
         )?;
         h.peers[owner].saved = false;
@@ -6297,8 +6759,13 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
         require(
             loaded.world.value(target) == 0
                 && loaded.blast.next_debris == 14
-                && loaded.players[&h.peers[owner].id].view.poking == 0.
-                && loaded.players[&h.peers[owner].id].view.mining.is_none(),
+                && loaded.player(h.peers[owner].id).unwrap().view.poking == 0.
+                && loaded
+                    .player(h.peers[owner].id)
+                    .unwrap()
+                    .view
+                    .mining
+                    .is_none(),
             "Miner reload did not retain destruction and clear transient phase",
         )?;
         let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
@@ -6344,7 +6811,11 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
             let mut tokens = Vec::new();
             for (i, p) in listeners.into_iter().enumerate() {
                 let (id, token) = c.join(format!("Material audio {i}"), None)?;
-                c.players.get_mut(&id).unwrap().view.position = p;
+                c.simulation
+                    .configure_player(id, |actor| {
+                        actor.view.position = p;
+                    })
+                    .unwrap();
                 c.disconnect(id);
                 tokens.push(token);
             }
@@ -6487,7 +6958,11 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
         let mut tokens = Vec::new();
         for (i, x) in [0.5, 3.5].into_iter().enumerate() {
             let (id, token) = c.join(format!("Footsteps {i}"), None)?;
-            c.players.get_mut(&id).unwrap().view.position = [x, 65. + crate::locomotion::EYE, 8.5];
+            c.simulation
+                .configure_player(id, |actor| {
+                    actor.view.position = [x, 65. + crate::locomotion::EYE, 8.5];
+                })
+                .unwrap();
             c.disconnect(id);
             tokens.push(token);
         }
@@ -6533,7 +7008,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
                 ..Default::default()
             }))?;
             h.pump()?;
-            let a = &h.runtime.core.players[&id];
+            let a = &h.runtime.core.player(id).unwrap();
             let now = h.runtime.core.simulation.time().calendar.game_time;
             if now > clock {
                 clock = now;
@@ -6573,7 +7048,9 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
                     for sound in sounds {
                         for (slot, player) in [(0, id), (1, other)] {
                             wanted[slot].push(sound.for_listeners(std::iter::once(
-                                Vec3::from_array(h.runtime.core.players[&player].view.position),
+                                Vec3::from_array(
+                                    h.runtime.core.player(player).unwrap().view.position,
+                                ),
                             )));
                         }
                     }
@@ -6636,7 +7113,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
             frozen
                 == (
                     h.runtime.core.simulation.time().calendar.game_time,
-                    h.runtime.core.players[&id].footsteps.phase,
+                    h.runtime.core.player(id).unwrap().footsteps.phase,
                     h.runtime.core.blast.material_audio.as_ref().unwrap().next,
                 ),
             "Paused footsteps advanced",
@@ -6654,7 +7131,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
             restored.next == random.next
                 && restored.pitch.state() == random.pitch.state()
                 && restored.clips.state() == random.clips.state()
-                && loaded.players[&id].footsteps.phase == 0.,
+                && loaded.player(id).unwrap().footsteps.phase == 0.,
             "Reload failed to retain cosmetic RNG/reset transient gait",
         )?;
         let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
@@ -6701,7 +7178,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
             }
             let (id, token) = c.join("Metabolism owner".into(), None)?;
             if water {
-                let a = c.players.get_mut(&id).unwrap();
+                let mut a = c.detach_player(id).unwrap();
                 a.view.position = [4.5, 66. + EYE, 4.5];
                 a.body = Some(Body {
                     position: [4.5, 66., 4.5],
@@ -6711,19 +7188,25 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                 m.stamina = 0.05;
                 m.last_stamina = 0.05;
                 a.metabolism = Some(m);
+                c.put_player(a.view.id, a);
             }
             if starving {
-                c.players.get_mut(&id).unwrap().view.food = 0.;
+                c.simulation
+                    .configure_player(id, |actor| {
+                        actor.view.food = 0.;
+                    })
+                    .unwrap();
             }
             c.disconnect(id);
             let (observer_id, observer_token) = c.join("Metabolism observer".into(), None)?;
-            let a = c.players.get_mut(&observer_id).unwrap();
+            let mut a = c.detach_player(observer_id).unwrap();
             a.view.position = [-5.5, 65. + EYE, -5.5];
             a.body = Some(Body {
                 position: [-5.5, 65., -5.5],
                 standing: Some(3),
                 ..Default::default()
             });
+            c.put_player(a.view.id, a);
             c.disconnect(observer_id);
             // The isolated low-water source context above is initialized before Runtime.
             // Dry fatigue starts with the ordinary stamina 1 and uses only normal requests.
@@ -6762,7 +7245,14 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                             .as_ref()
                             .is_some_and(|v| v.acknowledged >= seq)
                     })?;
-                    let m = h.runtime.core.players[&id].metabolism.as_ref().unwrap();
+                    let m = h
+                        .runtime
+                        .core
+                        .player(id)
+                        .unwrap()
+                        .metabolism
+                        .as_ref()
+                        .unwrap();
                     forced += usize::from(m.last_jump > 0.);
                     heavy |= m.density_modifier == 0.6;
                     min_stamina = min_stamina.min(m.stamina);
@@ -6965,19 +7455,19 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[owner].accepted(pause) == Some(true))?;
             h.wait(|h| {
                 h.peers[observer].others.iter().any(|v| {
-                    v.id == id && v.metabolism == h.runtime.core.players[&id].view.metabolism
+                    v.id == id && v.metabolism == h.runtime.core.player(id).unwrap().view.metabolism
                 })
             })?;
             h.peers[owner].saved = false;
             let save = h.peers[owner].send(Intent::Save)?;
             h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(save) == Some(true))?;
-            let saved = &h.runtime.core.players[&id];
+            let saved = &h.runtime.core.player(id).unwrap();
             let old = saved.metabolism.as_ref().unwrap();
             let loaded = Core::open(
                 h.runtime.core.config.clone(),
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
-            let new = loaded.players[&id].metabolism.as_ref().unwrap();
+            let new = loaded.player(id).unwrap().metabolism.as_ref().unwrap();
             require(
                 new.stamina == old.stamina
                     && new.random.state() == old.random.state()
@@ -7058,7 +7548,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                 )?;
                 crate::level_ui::prepare_course(&mut c)?;
                 let (id, token) = c.join("Level owner".into(), None)?;
-                let a = c.players.get_mut(&id).unwrap();
+                let mut a = c.detach_player(id).unwrap();
                 a.view.level = trace["level"].as_f64().unwrap() as f32;
                 let layers: [Vec<u32>; 4] =
                     serde_json::from_value(trace["layers"].clone()).unwrap();
@@ -7075,15 +7565,17 @@ pub fn levels() -> Result<serde_json::Value, String> {
                     standing: Some(3),
                     ..Default::default()
                 });
+                c.put_player(a.view.id, a);
                 c.disconnect(id);
                 let (observer_id, observer_token) = c.join("Level observer".into(), None)?;
-                let observer = c.players.get_mut(&observer_id).unwrap();
+                let mut observer = c.detach_player(observer_id).unwrap();
                 observer.view.position = [-5.5, 65. + EYE, -5.5];
                 observer.body = Some(Body {
                     position: [-5.5, 65., -5.5],
                     standing: Some(3),
                     ..Default::default()
                 });
+                c.put_player(observer.view.id, observer);
                 c.disconnect(observer_id);
                 // All fixture poses, stats and garments above precede Runtime ownership.
                 let runtime = Runtime::new(
@@ -7107,7 +7599,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                 let climbed = std::cell::Cell::new(false);
                 let mut jumped = false;
                 for frame in 0..95 {
-                    let b = h.runtime.core.players[&id].body.as_ref().unwrap();
+                    let b = h.runtime.core.player(id).unwrap().body.as_ref().unwrap();
                     if b.position[1] > 65.1 {
                         jumped = true;
                     }
@@ -7122,7 +7614,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                         ..Default::default()
                     }))?;
                     h.wait(|h| {
-                        let b = h.runtime.core.players[&id].body.as_ref().unwrap();
+                        let b = h.runtime.core.player(id).unwrap().body.as_ref().unwrap();
                         peak.set(peak.get().max(b.position[1]));
                         climbed.set(
                             climbed.get()
@@ -7158,7 +7650,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                 h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
                 h.wait(|h| {
                     h.peers[observer].others.iter().any(|v| {
-                        v.id == id && v.position == h.runtime.core.players[&id].view.position
+                        v.id == id && v.position == h.runtime.core.player(id).unwrap().view.position
                     })
                 })?;
                 let seq = h.peers[owner].send(Intent::Save)?;
@@ -7168,9 +7660,10 @@ pub fn levels() -> Result<serde_json::Value, String> {
                     Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
                 )?;
                 require(
-                    loaded.players[&id].view.level == h.runtime.core.players[&id].view.level
-                        && loaded.players[&id].view.clothes
-                            == h.runtime.core.players[&id].view.clothes,
+                    loaded.player(id).unwrap().view.level
+                        == h.runtime.core.player(id).unwrap().view.level
+                        && loaded.player(id).unwrap().view.clothes
+                            == h.runtime.core.player(id).unwrap().view.clothes,
                     "Level/clothes save lost state",
                 )?;
                 reports.push(serde_json::json!({"transport":if tcp{"TCP owner + local observer"}else{"local owner + TCP observer"},"preset":preset,"scene":scene,"source_speed_factor":trace["factors"][2],"peak_feet_y":peak.get(),"source_peak_feet_y":expected_peak,"climbed_one_metre":climbed.get(),"initial_state_before_runtime":true,"input_only_after_transfer":true,"observer_matches":true,"acknowledged_save":true}));
@@ -7199,7 +7692,11 @@ pub fn levels() -> Result<serde_json::Value, String> {
             )?;
             crate::level_ui::prepare_course(&mut c)?;
             let (id, token) = c.join("Level miner".into(), None)?;
-            c.players.get_mut(&id).unwrap().view.level = lv;
+            c.simulation
+                .configure_player(id, |actor| {
+                    actor.view.level = lv;
+                })
+                .unwrap();
             c.disconnect(id);
             let runtime = Runtime::new(
                 c,
@@ -7319,13 +7816,14 @@ pub fn ladders() -> Result<serde_json::Value, String> {
             .enumerate()
             {
                 let (id, token) = c.join(format!("Ladder {i}"), None)?;
-                let a = c.players.get_mut(&id).unwrap();
+                let mut a = c.detach_player(id).unwrap();
                 a.view.position = p;
                 a.body = Some(crate::locomotion::Body {
                     position: [p[0], 65., p[2]],
                     standing: Some(3),
                     ..Default::default()
                 });
+                c.put_player(a.view.id, a);
                 c.disconnect(id);
                 tokens.push(token);
             }
@@ -7371,7 +7869,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
                 }
                 clock = now;
                 let f = &trace["frames"][checked];
-                let a = &h.runtime.core.players[&h.peers[owner].id];
+                let a = &h.runtime.core.player(h.peers[owner].id).unwrap();
                 let b = a.body.as_ref().unwrap();
                 for axis in 0..3 {
                     let offset = if axis == 0 { x - 0.5 } else { 0. };
@@ -7443,7 +7941,9 @@ pub fn ladders() -> Result<serde_json::Value, String> {
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
             require(
-                loaded.players[&h.peers[owner].id]
+                loaded
+                    .player(h.peers[owner].id)
+                    .unwrap()
                     .body
                     .as_ref()
                     .unwrap()
@@ -7478,9 +7978,10 @@ pub fn ladders() -> Result<serde_json::Value, String> {
         crate::ladder_ui::prepare_course(&mut c)?;
         let (id, token) = c.join("Ladder builder".into(), None)?;
         let p = [7.5, 65. + crate::locomotion::EYE, 3.5];
-        let a = c.players.get_mut(&id).unwrap();
+        let mut a = c.detach_player(id).unwrap();
         a.view.position = p;
         a.view.inventory.add_slot(0, 59, 1);
+        c.put_player(a.view.id, a);
         c.disconnect(id);
         let runtime = Runtime::new(
             c,
@@ -7573,20 +8074,24 @@ pub fn chests() -> Result<serde_json::Value, String> {
         let p = cell.to_array();
         c.edit(cell, 45);
         let (id, token) = c.join("Owner".into(), None)?;
-        c.players.get_mut(&id).unwrap().view.inventory = Inventory::default();
-        c.players
-            .get_mut(&id)
-            .unwrap()
-            .view
-            .inventory
-            .add_slot(0, 9, 5);
+        c.simulation
+            .configure_player(id, |actor| {
+                actor.view.inventory = Inventory::default();
+            })
+            .unwrap();
+        c.simulation
+            .configure_player(id, |actor| {
+                actor.view.inventory.add_slot(0, 9, 5);
+            })
+            .unwrap();
         c.disconnect(id);
         let (other_id, other_token) = c.join("Observer".into(), None)?;
         {
-            let a = c.players.get_mut(&other_id).unwrap();
+            let mut a = c.detach_player(other_id).unwrap();
             a.view.position = [2.5, 65. + crate::locomotion::EYE, 0.5];
             a.body = None;
             a.view.inventory = Inventory::default();
+            c.put_player(a.view.id, a);
         }
         c.disconnect(other_id);
         let runtime = Runtime::new(
@@ -7761,7 +8266,7 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
             }
             let (id, token) = c.join("World drop owner".into(), None)?;
             {
-                let a = c.players.get_mut(&id).unwrap();
+                let mut a = c.detach_player(id).unwrap();
                 a.view.inventory = if kind == "creative" {
                     Inventory::creative()
                 } else {
@@ -7773,13 +8278,15 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
                 state.set(1, vec![203 | (37 << 14), 203 | (1 << 14)]);
                 a.view.clothes = (&state).into();
                 a.clothing = Some(state);
+                c.put_player(a.view.id, a);
             }
             c.disconnect(id);
             let (observer_id, observer_token) = c.join("Observer".into(), None)?;
             {
-                let a = c.players.get_mut(&observer_id).unwrap();
+                let mut a = c.detach_player(observer_id).unwrap();
                 a.view.position = [2.5, 65. + crate::locomotion::EYE, 0.5];
                 a.body = None;
+                c.put_player(a.view.id, a);
             }
             c.disconnect(observer_id);
             let random =
@@ -7984,12 +8491,18 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
                 saved.simulation.pickable_snapshot().items == drops
                     && serde_json::to_value(saved.simulation.pickable_snapshot()).unwrap()["random"]
                         == random
-                    && saved.players[&id].token == token,
+                    && *saved.player(id).unwrap().token == token,
                 "World drop save/RNG/identity",
             )?;
             if batch {
                 require(
-                    saved.players[&id].view.personal_crafting.slot(0).count
+                    saved
+                        .player(id)
+                        .unwrap()
+                        .view
+                        .personal_crafting
+                        .slot(0)
+                        .count
                         == if kind == "personal" { 0 } else { 5 },
                     "Crafting virtual output duplication",
                 )?;
@@ -8016,7 +8529,7 @@ pub fn hotbars() -> Result<serde_json::Value, String> {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut c = core(dir.path(), !creative)?;
             let (id, token) = c.join("Legacy toolbar".into(), None)?;
-            let a = c.players.get_mut(&id).unwrap();
+            let mut a = c.detach_player(id).unwrap();
             a.view.inventory = if creative {
                 Inventory::creative()
             } else {
@@ -8032,12 +8545,13 @@ pub fn hotbars() -> Result<serde_json::Value, String> {
                 position: [0.5, 65., 0.5],
                 ..Default::default()
             });
+            c.put_player(a.view.id, a);
             c.simulation.time_mut().elapsed = 123.5;
             c.disconnect(id);
             c.save()?;
             let c = Core::open(c.config.clone(), catalog())?;
             require(
-                c.players[&id].view.inventory.visible == 10,
+                c.player(id).unwrap().view.inventory.visible == 10,
                 "Legacy reader must retain stored slots until authority adoption",
             )?;
             let runtime = Runtime::new(
@@ -8130,9 +8644,9 @@ pub fn hotbars() -> Result<serde_json::Value, String> {
             inventory_command(&mut h, owner, Intent::Save, true)?;
             let saved = Core::open(h.runtime.core.config.clone(), catalog())?;
             require(
-                saved.players[&id].view.inventory.visible == 7
+                saved.player(id).unwrap().view.inventory.visible == 7
                     && saved.simulation.pickable_count() == 3
-                    && saved.players[&id].token == token,
+                    && *saved.player(id).unwrap().token == token,
                 "Migration save/identity readback",
             )?;
             cases.push(serde_json::json!({"creative":creative,"owner_transport":if tcp{"TCP"}else{"local"},"observer_transport":"TCP","legacy_actual_save_read_before_runtime":true,"post_runtime_simulation_injection":false,"visible":7,"active":6,"fixed_velocity_hidden_drops":expected_counts,"repeat_layout_no_duplicate":true,"hidden_target_rejected":true,"saved_inventory_and_credentials":true}));
@@ -8177,20 +8691,22 @@ pub fn modes() -> Result<serde_json::Value, String> {
                 u32::from(mode <= Mode::Survival)
             };
             require(
-                c.players[&owner_id].view.inventory.slot(1).count == expected_fish,
+                c.player(owner_id).unwrap().view.inventory.slot(1).count == expected_fish,
                 "Mode initial cooked fish count",
             )?;
             {
-                let a = c.players.get_mut(&owner_id).unwrap();
+                let mut a = c.detach_player(owner_id).unwrap();
                 a.view.position = [0.5, 100. + crate::locomotion::EYE, 0.5];
                 a.view.inventory.add_slot(0, 9, 5);
+                c.put_player(a.view.id, a);
             }
             c.disconnect(owner_id);
             let (observer_id, observer_token) = c.join("Observer".into(), None)?;
             {
-                let a = c.players.get_mut(&observer_id).unwrap();
+                let mut a = c.detach_player(observer_id).unwrap();
                 a.view.position = [4.5, 65. + crate::locomotion::EYE, 1.5];
                 a.view.inventory.add_slot(0, 9, 3);
+                c.put_player(a.view.id, a);
             }
             c.disconnect(observer_id);
             let runtime = Runtime::new(
@@ -8345,7 +8861,7 @@ pub fn modes() -> Result<serde_json::Value, String> {
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
             require(
-                loaded.rules() == rules && loaded.players[&owner_id].token == owner_token,
+                loaded.rules() == rules && *loaded.player(owner_id).unwrap().token == owner_token,
                 "Saved rules/identity do not reload",
             )?;
             let saved: serde_json::Value = serde_json::from_slice(
@@ -8481,7 +8997,10 @@ mod tests {
                 .unwrap();
             for (i, peer) in [owner, observer].into_iter().enumerate() {
                 assert_eq!(h.peers[peer].you.as_ref().unwrap().health, 1.);
-                assert_eq!(h.runtime.core.players[&h.peers[peer].id].token, tokens[i]);
+                assert_eq!(
+                    *h.runtime.core.player(h.peers[peer].id).unwrap().token,
+                    tokens[i]
+                );
             }
             assert_eq!(
                 snapshot,

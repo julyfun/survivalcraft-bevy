@@ -31,22 +31,30 @@ fn scene(
         }
         c.edit(IVec3::new(last + 1, 65, 0), 133 | (16 << 14));
         c.edit(IVec3::new(last + 2, 65, 0), 139 | (4 << 14));
-        let bag = &mut c.players.values_mut().next().unwrap().view.inventory;
+        let fixture_id = c.simulation.player_ids().next().unwrap();
+        let mut fixture_player = c.detach_player(fixture_id).unwrap();
+        let bag = &mut fixture_player.view.inventory;
         bag.remove_slot(6, crate::creative::COUNT);
         assert!(bag.add_slot(
             6,
             crate::delay_gates::set_parameter(224, u32::from(delay)),
             8
         ));
+        c.put_player(fixture_player.view.id, fixture_player);
         if west {
-            let bag = &mut c.players.values_mut().next().unwrap().view.inventory;
+            let fixture_id = c.simulation.player_ids().next().unwrap();
+            let mut fixture_player = c.detach_player(fixture_id).unwrap();
+            let bag = &mut fixture_player.view.inventory;
             bag.remove_slot(0, crate::creative::COUNT);
             assert!(bag.add_slot(0, 162, 1));
-            let actor = c.players.values_mut().next().unwrap();
+            c.put_player(fixture_player.view.id, fixture_player);
+            let fixture_id = c.simulation.player_ids().next().unwrap();
+            let mut actor = c.detach_player(fixture_id).unwrap();
             actor.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
             actor.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                 actor.view.position,
             )));
+            c.put_player(actor.view.id, actor);
         }
     });
     (
@@ -363,20 +371,24 @@ fn delay_authority_world_reach_terrain_body_and_wrong_device_rejections() {
                 let (mut h, who, _) = setup_with(survival, tcp, |c| {
                     crate::electric_course::prepare_delay(c).unwrap();
                     if obstruction == 0 {
-                        let a = c.players.values_mut().next().unwrap();
+                        let fixture_id = c.simulation.player_ids().next().unwrap();
+                        let mut a = c.detach_player(fixture_id).unwrap();
                         a.view.position[2] = 4.5;
                         a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                             a.view.position,
                         )));
+                        c.put_player(a.view.id, a);
                     } else if obstruction == 1 {
                         c.edit(IVec3::new(2, 65, 1), 3);
                         c.edit(IVec3::new(2, 66, 1), 3);
                     } else if obstruction == 2 {
-                        let a = c.players.values_mut().nth(1).unwrap();
+                        let fixture_id = c.simulation.player_ids().nth(1).unwrap();
+                        let mut a = c.detach_player(fixture_id).unwrap();
                         a.view.position = [2.5, 65. + crate::locomotion::EYE, 1.5];
                         a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                             a.view.position,
                         )));
+                        c.put_player(a.view.id, a);
                     } else {
                         c.edit(IVec3::new(2, 65, 0), 145 | (17 << 14));
                     }

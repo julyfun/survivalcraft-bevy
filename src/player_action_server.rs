@@ -4,10 +4,10 @@ use crate::simulation::{Frame, Rules, mining, player_actions, weapons};
 
 impl Core {
     pub(super) fn tick_player_action(&mut self, id: PlayerId) {
-        let Some(actor) = self.players.remove(&id) else {
+        if self.player(id).is_none() {
             self.simulation_error = Some(format!("Connected player {id} is missing"));
             return;
-        };
+        }
         let rules = Rules {
             seed: self.config.seed,
             survival: self.config.survival,
@@ -23,7 +23,7 @@ impl Core {
                 dt: self.sim_dt,
             },
             rules,
-            actor,
+            player_actions::Owner::Resident(id),
             randoms,
         ) {
             self.simulation_error = Some(error);
@@ -59,9 +59,6 @@ impl Core {
                 self.weapon_randoms = output.randoms.weapons;
                 self.blast.throw_random = output.randoms.throwing;
                 self.save_requested |= output.save_requested;
-                if let Some(actor) = output.actor {
-                    self.players.insert(id, actor);
-                }
                 if let Some(error) = output.error.or_else(|| result.err()) {
                     self.simulation_error = Some(error);
                 }
@@ -104,7 +101,7 @@ impl Core {
         };
         if let Some(error) = &self.simulation_error {
             let error = error.clone();
-            self.players.insert(actor.view.id, actor);
+            self.put_player(actor.view.id, actor);
             return Err(error);
         }
         Ok((actor, feedback))

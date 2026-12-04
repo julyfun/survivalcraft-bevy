@@ -50,16 +50,19 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         core.edit(IVec3::new(x, 65, 0), 120);
     }
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 3.5];
-    for a in core.players.values_mut() {
-        a.view.position = core.spawn;
-        a.view.yaw = 0.;
-        a.view.pitch = -0.15;
-        a.body = None;
-        a.view.inventory = crate::inventory::Inventory::default();
-        a.view.inventory.add_slot(0, 120, 8);
-        a.view.inventory.add_slot(1, 3, 16);
-        a.view.inventory.add_slot(2, 105, 8);
-        a.view.selected = 3;
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.position = course_spawn;
+            a.view.yaw = 0.;
+            a.view.pitch = -0.15;
+            a.body = None;
+            a.view.inventory = crate::inventory::Inventory::default();
+            a.view.inventory.add_slot(0, 120, 8);
+            a.view.inventory.add_slot(1, 3, 16);
+            a.view.inventory.add_slot(2, 105, 8);
+            a.view.selected = 3;
+        })?;
     }
     core.update_meters();
     core.save()

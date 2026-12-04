@@ -50,22 +50,24 @@ pub fn prepare(c: &mut crate::authority::Core, id: u16) -> Result<(), String> {
             c.simulation.time().elapsed,
         );
     }
-    let a = c.players.get_mut(&c.local_owner.unwrap()).unwrap();
-    a.view
-        .inventory
-        .slots
-        .fill(crate::inventory::Slot::default());
-    a.view
-        .inventory
-        .add_slot(0, if id == 18 { 91 } else { 93 }, 1);
-    a.view.inventory.add_slot(1, 115, 1);
-    a.view.selected = 0;
-    a.view.position = [0.5, 66.65, 0.5];
-    a.view.yaw = 0.;
-    a.view.pitch = -0.3;
-    a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
-        a.view.position,
-    )));
+    c.simulation
+        .configure_player(c.local_owner.ok_or("Missing course owner")?, |a| {
+            a.view
+                .inventory
+                .slots
+                .fill(crate::inventory::Slot::default());
+            a.view
+                .inventory
+                .add_slot(0, if id == 18 { 91 } else { 93 }, 1);
+            a.view.inventory.add_slot(1, 115, 1);
+            a.view.selected = 0;
+            a.view.position = [0.5, 66.65, 0.5];
+            a.view.yaw = 0.;
+            a.view.pitch = -0.3;
+            a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
+                a.view.position,
+            )));
+        })?;
     c.save()
 }
 #[derive(Resource, Default)]

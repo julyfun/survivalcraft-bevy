@@ -956,7 +956,7 @@ fn ecs_damage_before_first_body_frame_keeps_the_legacy_initialization_boundary()
                     ignore: false,
                     cause: "test".into(),
                 }),
-                players: BTreeMap::from([(1, actor)]),
+                players: (BTreeMap::from([(1, actor)])).into(),
                 creatures: Vec::new().into(),
                 burning: BTreeSet::new(),
                 burning_loot: BTreeSet::new(),
@@ -1993,7 +1993,7 @@ fn ecs_conditions_keep_owned_inventory_and_cold_body_across_all_five_stages() {
             Rules::default(),
             Frame::default(),
             physiology::Pass::Conditions,
-            BTreeMap::from([(1, actor)]),
+            (BTreeMap::from([(1, actor)])).into(),
             physiology::Context {
                 world: &mut terrain,
                 sleep_clock: Some(rest::Clock::default()),
@@ -2046,7 +2046,7 @@ fn ecs_conditions_stop_after_a_fault_and_restore_owned_state_before_reporting_it
             Rules::default(),
             Frame::default(),
             physiology::Pass::Conditions,
-            BTreeMap::from([(1, actor)]),
+            (BTreeMap::from([(1, actor)])).into(),
             physiology::Context {
                 world: &mut terrain,
                 sleep_clock: Some(rest::Clock::default()),

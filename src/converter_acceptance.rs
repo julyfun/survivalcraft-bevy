@@ -181,7 +181,8 @@ fn converter_authority_normal_rotations_mine_place_and_support_local_tcp_modes()
                         c.edit(p([x, 65, 0]), 0);
                     }
                     c.edit(gate, id | (17 << 14));
-                    let a = c.players.values_mut().next().unwrap();
+                    let fixture_id = c.simulation.player_ids().next().unwrap();
+                    let mut a = c.detach_player(fixture_id).unwrap();
                     a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
                     a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                         a.view.position,
@@ -190,6 +191,7 @@ fn converter_authority_normal_rotations_mine_place_and_support_local_tcp_modes()
                     assert!(a.view.inventory.add_slot(0, 162, 1));
                     a.view.inventory.remove_slot(5, crate::creative::COUNT);
                     assert!(a.view.inventory.add_slot(5, id, 8));
+                    c.put_player(a.view.id, a);
                 });
                 drive(
                     &mut h,
@@ -278,7 +280,8 @@ fn through_wire_authority_three_eye_axes_all_materials_normal_placement_and_mini
                 for x in 0..=8 {
                     c.edit(p([x, 65, 0]), 0);
                 }
-                let a = c.players.values_mut().next().unwrap();
+                let fixture_id = c.simulation.player_ids().next().unwrap();
+                let mut a = c.detach_player(fixture_id).unwrap();
                 a.view.position = match axis {
                     0 => [2.5, 65. + crate::locomotion::EYE, 3.5],
                     1 => [0.5, 65. + crate::locomotion::EYE, 0.5],
@@ -291,6 +294,7 @@ fn through_wire_authority_three_eye_axes_all_materials_normal_placement_and_mini
                 assert!(a.view.inventory.add_slot(0, 162, 1));
                 a.view.inventory.remove_slot(5, crate::creative::COUNT);
                 assert!(a.view.inventory.add_slot(5, u32::from(id), 8));
+                c.put_player(a.view.id, a);
             });
             drive(
                 &mut h,
@@ -375,7 +379,8 @@ fn through_wire_authority_signal_three_axes_actual_restart_and_support_collapse(
                 if axis == 2 {
                     c.edit(p([2, 67, 2]), 3);
                 }
-                let a = c.players.values_mut().next().unwrap();
+                let fixture_id = c.simulation.player_ids().next().unwrap();
+                let mut a = c.detach_player(fixture_id).unwrap();
                 a.view.position = match axis {
                     0 => [2.5, 65. + crate::locomotion::EYE, 3.5],
                     1 => [3.5, 65. + crate::locomotion::EYE, 2.5],
@@ -386,6 +391,7 @@ fn through_wire_authority_signal_three_axes_actual_restart_and_support_collapse(
                 )));
                 a.view.inventory.remove_slot(0, crate::creative::COUNT);
                 assert!(a.view.inventory.add_slot(0, 162, 1));
+                c.put_player(a.view.id, a);
             });
             let signal = |h: &mut Harness, expected: u8| {
                 drive(

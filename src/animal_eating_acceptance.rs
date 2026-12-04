@@ -17,13 +17,17 @@ fn setup(survival: bool, tcp: bool, declare: impl FnOnce(&mut Core)) -> (Harness
     )
     .unwrap();
     crate::animal_eating_course::prepare(&mut c).unwrap();
-    for a in c.players.values_mut() {
-        a.view.inventory.remove_slot(0, 9999);
-        a.view.inventory.add_slot(0, 19, 3);
+    for player_id in c.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        c.simulation
+            .configure_player(player_id, |a| {
+                a.view.inventory.remove_slot(0, 9999);
+                a.view.inventory.add_slot(0, 19, 3);
+            })
+            .unwrap();
     }
     declare(&mut c);
     c.save().unwrap();
-    let tokens: Vec<_> = c.players.values().map(|a| a.token.clone()).collect();
+    let tokens: Vec<_> = c.players().map(|a| a.token.clone()).collect();
     let runtime = Runtime::new(
         c,
         Some("127.0.0.1:0".parse().unwrap()),
@@ -218,9 +222,13 @@ fn animal_eating_authority_mid_meal_reload_and_static_diet_mismatch_and_horse_br
         cases.push(json!({"tcp":tcp,"case":"midmeal-actual-runtime-restart","old_remaining":before,"fresh_timer_reacquired":true,"post_runtime_state_injection":false}));
         for horse in [false, true] {
             let (mut h, who, _) = setup(true, tcp, |c| {
-                for a in c.players.values_mut() {
-                    a.view.inventory.remove_slot(0, 9999);
-                    a.view.inventory.add_slot(0, 177, 3);
+                for player_id in c.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+                    c.simulation
+                        .configure_player(player_id, |a| {
+                            a.view.inventory.remove_slot(0, 9999);
+                            a.view.inventory.add_slot(0, 177, 3);
+                        })
+                        .unwrap();
                 }
                 if horse {
                     let resident_id = c.creatures().next().unwrap().view.id;

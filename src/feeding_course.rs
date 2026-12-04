@@ -47,7 +47,7 @@ impl Kind {
     }
 }
 pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
-    if !core.players.is_empty() || core.config.save.exists() {
+    if !(core.simulation.player_count() == 0) || core.config.save.exists() {
         return Err("Feeding acceptance requires a fresh private save".into());
     }
     if core.config.survival == (kind == Kind::Creative) {
@@ -62,41 +62,47 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
         },
     )?;
     let owner = core.local_owner.ok_or("Missing course owner")?;
-    let a = core.players.get_mut(&owner).unwrap();
-    a.view.inventory = if kind == Kind::Creative {
-        Inventory::creative()
-    } else {
-        Inventory::default()
-    };
-    a.view.inventory.add_slot(
-        kind.cell(),
-        kind.value(),
-        if matches!(kind, Kind::Milk | Kind::Soup | Kind::Creative) {
-            1
+    core.simulation.configure_player(owner, |a| {
+        a.view.inventory = if kind == Kind::Creative {
+            Inventory::creative()
         } else {
-            2
-        },
-    );
-    a.view
-        .inventory
-        .add_slot(0, if kind == Kind::Creative { 110 } else { 89 }, 2);
-    a.view.food = if kind == Kind::Full { 1. } else { 0.1 };
-    a.view.health = if kind == Kind::Sick { 0.6 } else { 1. };
-    let density = a.clothing.as_ref().unwrap().density;
-    let mut state = crate::metabolism::State::new(a.view.food, 42, density);
-    if kind == Kind::Sick {
-        state.satiation.insert(89, 3.);
-    }
-    a.metabolism = Some(state);
-    a.food_statistics = Default::default();
-    a.sickness = if kind == Kind::Rejection {
-        Some(crate::sickness::State {
-            duration: 900.,
-            ..Default::default()
-        })
-    } else {
-        None
-    };
-    a.view.sickness = a.sickness.as_ref().map(super::sickness::State::view);
+            Inventory::default()
+        };
+        a.view.inventory.add_slot(
+            kind.cell(),
+            kind.value(),
+            if matches!(kind, Kind::Milk | Kind::Soup | Kind::Creative) {
+                1
+            } else {
+                2
+            },
+        );
+        a.view
+            .inventory
+            .add_slot(0, if kind == Kind::Creative { 110 } else { 89 }, 2);
+        a.view.food = if kind == Kind::Full { 1. } else { 0.1 };
+        a.view.health = if kind == Kind::Sick { 0.6 } else { 1. };
+        let density = a
+            .clothing
+            .as_ref()
+            .ok_or("Course player clothing is missing")?
+            .density;
+        let mut state = crate::metabolism::State::new(a.view.food, 42, density);
+        if kind == Kind::Sick {
+            state.satiation.insert(89, 3.);
+        }
+        a.metabolism = Some(state);
+        a.food_statistics = Default::default();
+        a.sickness = if kind == Kind::Rejection {
+            Some(crate::sickness::State {
+                duration: 900.,
+                ..Default::default()
+            })
+        } else {
+            None
+        };
+        a.view.sickness = a.sickness.as_ref().map(super::sickness::State::view);
+        Ok::<(), String>(())
+    })??;
     core.save()
 }

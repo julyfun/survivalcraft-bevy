@@ -8,7 +8,6 @@ use crate::{
     },
 };
 use bevy::math::Vec3;
-use std::collections::BTreeMap;
 
 impl Core {
     pub(crate) fn attack_target(&mut self, request: Request) -> Option<Report> {
@@ -37,20 +36,20 @@ impl Core {
             game_time: self.simulation.time().calendar.game_time,
             dt: self.sim_dt,
         };
-        let mut players = BTreeMap::new();
-        match request.target {
+        let players = match request.target {
             BodyId::Player(id) => {
-                let Some(actor) = self.players.remove(&id) else {
+                if self.player(id).is_none() {
                     return Ok(None);
-                };
-                players.insert(id, actor);
+                }
+                crate::simulation::players::Input::active([id])
             }
             BodyId::Creature(id) => {
                 if self.simulation.creature(id).is_none() {
                     return Ok(None);
                 }
+                crate::simulation::players::Input::active([])
             }
-        }
+        };
         let output = self.simulation.strike(
             rules,
             frame,
@@ -63,7 +62,6 @@ impl Core {
                 creatures: crate::simulation::residents::CreatureInput::Residents,
             },
         )?;
-        self.players.extend(output.players);
         self.simulation.sort_creatures();
         let Some(mut report) = output
             .events

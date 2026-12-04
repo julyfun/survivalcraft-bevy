@@ -11,7 +11,7 @@ fn scene(mode: crate::world_rules::Mode, tcp: bool) -> (Harness, usize, usize) {
     .unwrap();
     crate::sleep_course::prepare(&mut c, crate::sleep_course::Kind::Manual).unwrap();
     let id = c.local_owner.unwrap();
-    let token = c.players[&id].token.clone();
+    let token = c.player(id).unwrap().token.clone();
     let runtime = Runtime::new(
         c,
         Some("127.0.0.1:0".parse().unwrap()),
@@ -96,7 +96,14 @@ fn vital_stats_choke_uses_own_canonical_damage_death_drop_save_and_respawn() {
     );
     for tcp in [false, true] {
         let (mut h, owner, other) = scene(crate::world_rules::Mode::Creative, tcp);
-        assert!(h.runtime.core.players[&h.peers[owner].id].life.is_none());
+        assert!(
+            h.runtime
+                .core
+                .player(h.peers[owner].id)
+                .unwrap()
+                .life
+                .is_none()
+        );
         let other_health = h.peers[other].you.as_ref().unwrap().health;
         for _ in 0..7 {
             inventory_command(&mut h, owner, Intent::Choke, true).unwrap();
@@ -109,11 +116,21 @@ fn vital_stats_choke_uses_own_canonical_damage_death_drop_save_and_respawn() {
         h.wait(|h| !h.peers[owner].pickables.is_empty()).unwrap();
         let id = h.peers[owner].id;
         assert_eq!(
-            h.runtime.core.players[&id].life.as_ref().unwrap().cause,
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
+                .life
+                .as_ref()
+                .unwrap()
+                .cause,
             "Choked"
         );
         assert!(
-            h.runtime.core.players[&id]
+            h.runtime
+                .core
+                .player(id)
+                .unwrap()
                 .life
                 .as_ref()
                 .unwrap()
@@ -135,9 +152,11 @@ fn vital_stats_choke_uses_own_canonical_damage_death_drop_save_and_respawn() {
             Catalog::load(std::path::Path::new("assets")).unwrap(),
         )
         .unwrap();
-        assert_eq!(loaded.players[&id].view.health, 0.);
+        assert_eq!(loaded.player(id).unwrap().view.health, 0.);
         assert!(
-            loaded.players[&id]
+            loaded
+                .player(id)
+                .unwrap()
                 .life
                 .as_ref()
                 .unwrap()
@@ -147,7 +166,10 @@ fn vital_stats_choke_uses_own_canonical_damage_death_drop_save_and_respawn() {
         inventory_command(&mut h, owner, Intent::Respawn, true).unwrap();
         h.wait(|h| h.peers[owner].you.as_ref().unwrap().health == 1.)
             .unwrap();
-        assert_eq!(h.runtime.core.players[&id].token, h.peers[owner].token);
+        assert_eq!(
+            *h.runtime.core.player(id).unwrap().token,
+            h.peers[owner].token
+        );
     }
 }
 #[test]
@@ -163,5 +185,11 @@ fn vital_stats_sleep_locks_and_inspection_does_not_pause_world() {
     inventory_command(&mut h, owner, Intent::Sleep, true).unwrap();
     inventory_command(&mut h, owner, Intent::Choke, false).unwrap();
     inventory_command(&mut h, owner, Intent::InspectStats, false).unwrap();
-    assert!(!h.runtime.core.players[&h.peers[owner].id].inspecting_stats);
+    assert!(
+        !h.runtime
+            .core
+            .player(h.peers[owner].id)
+            .unwrap()
+            .inspecting_stats
+    );
 }

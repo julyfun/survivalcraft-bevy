@@ -57,9 +57,14 @@ impl Core {
                 self.world.weather = self.simulation.time().weather.view();
                 self.world.set_environment(environment);
                 for &id in &self.connected {
-                    let center = key(Vec3::from_array(self.players[&id].view.position)
-                        .floor()
-                        .as_ivec3());
+                    let center = key(Vec3::from_array(
+                        self.player(id)
+                            .ok_or("Connected player is missing")?
+                            .view
+                            .position,
+                    )
+                    .floor()
+                    .as_ivec3());
                     for dx in -1..=1 {
                         for dz in -1..=1 {
                             self.world.ensure(center + IVec2::new(dx, dz));
@@ -99,13 +104,9 @@ impl Core {
             Op::PreparePlayers => {
                 let ids: Vec<_> = self.connected.iter().copied().collect();
                 for &id in &ids {
-                    let actor = self
-                        .players
-                        .get_mut(&id)
+                    self.simulation
+                        .player_body_mut(id)
                         .ok_or_else(|| format!("Connected player {id} is missing"))?;
-                    actor.body.get_or_insert_with(|| {
-                        Body::from_eye(Vec3::from_array(actor.view.position))
-                    });
                 }
                 return Ok(Feedback::Players(ids));
             }
@@ -152,8 +153,13 @@ impl Core {
                     .push((id, ServerMessage::Effect(effect.kind.into())));
             } else {
                 for &id in &self.connected {
-                    if Vec3::from_array(self.players[&id].view.position)
-                        .distance_squared(Vec3::from_array(effect.position))
+                    if Vec3::from_array(
+                        self.player(id)
+                            .ok_or("Connected player is missing")?
+                            .view
+                            .position,
+                    )
+                    .distance_squared(Vec3::from_array(effect.position))
                         < 36.
                     {
                         self.events

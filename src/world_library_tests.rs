@@ -258,7 +258,7 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
     }
     owner.shutdown().unwrap();
     let (loaded, _lease) = library.load(&path, catalog()).unwrap();
-    assert_eq!(loaded.players.len(), 3);
+    assert_eq!(loaded.simulation.player_count(), 3);
     assert!(loaded.connected.is_empty());
     assert!(!loaded.rules().friendly_fire);
 }

@@ -356,9 +356,12 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
         }
     }
     core.spawn = [-3.5, 69. + crate::locomotion::EYE, 0.5];
-    for a in core.players.values_mut() {
-        a.view.position = core.spawn;
-        a.body = None;
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.configure_player(player_id, |a| {
+            a.view.position = course_spawn;
+            a.body = None;
+        });
     }
 }
 #[cfg(test)]

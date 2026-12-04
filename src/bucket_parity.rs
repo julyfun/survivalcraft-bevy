@@ -321,21 +321,24 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.edit(IVec3::new(0, 65, -3), 18);
     core.edit(IVec3::new(10, 65, -3), 92);
     core.spawn = [0.5, 66. + crate::locomotion::EYE, -1.5];
-    if core.players.is_empty() {
+    if core.simulation.player_count() == 0 {
         let (id, _) = core.join("Player".into(), None)?;
         core.disconnect(id);
         core.local_owner = Some(id);
     }
-    for a in core.players.values_mut() {
-        a.view.position = core.spawn;
-        a.view.yaw = 0.;
-        a.view.pitch = -0.95;
-        a.body = None;
-        a.view.inventory = Inventory::default();
-        for item in [90, 91, 93] {
-            a.view.inventory.add(item, 1);
-        }
-        a.view.selected = 0;
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.position = course_spawn;
+            a.view.yaw = 0.;
+            a.view.pitch = -0.95;
+            a.body = None;
+            a.view.inventory = Inventory::default();
+            for item in [90, 91, 93] {
+                a.view.inventory.add(item, 1);
+            }
+            a.view.selected = 0;
+        })?;
     }
     Ok(())
 }

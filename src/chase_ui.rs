@@ -15,10 +15,12 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     // A passive animal in another pen exercises independent normal behavior.
     core.simulation
         .configure_creature(901, |animal| animal.view.model = "Horse_Bay".into())?;
-    core.players.get_mut(&1).unwrap().view.inventory.slots[0] = crate::inventory::Slot {
-        value: 21,
-        count: 3,
-    };
+    core.simulation.configure_player(1, |a| {
+        a.view.inventory.slots[0] = crate::inventory::Slot {
+            value: 21,
+            count: 3,
+        };
+    })?;
     core.save()
 }
 #[derive(Resource, Default)]

@@ -17,7 +17,7 @@ fn setup(survival: bool, tcp: bool) -> Harness {
     )
     .unwrap();
     crate::roaming_course::prepare_escape(&mut c).unwrap();
-    let tokens: Vec<_> = c.players.values().map(|p| p.token.clone()).collect();
+    let tokens: Vec<_> = c.players().map(|p| p.token.clone()).collect();
     let runtime = Runtime::new(
         c,
         Some("127.0.0.1:0".parse().unwrap()),

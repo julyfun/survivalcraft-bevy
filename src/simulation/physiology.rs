@@ -70,6 +70,7 @@ pub struct Events {
     pub error: Option<String>,
 }
 pub struct Output {
+    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub events: Vec<Events>,
 }
@@ -471,17 +472,10 @@ impl AuthorityWorld {
         rules: Rules,
         frame: Frame,
         pass: Pass,
-        players: BTreeMap<PlayerId, crate::authority::Actor>,
+        players: players::Input,
         context: Context,
     ) -> Result<Output, String> {
-        let cold: BTreeSet<_> = players
-            .iter()
-            .filter_map(|(id, a)| a.body.is_none().then_some(*id))
-            .collect();
-        let ids: Vec<_> = players.keys().copied().collect();
-        for actor in players.into_values() {
-            spawn_player(&mut self.world, actor, true)?;
-        }
+        let cohort = self.enter_players(players)?;
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
         std::mem::swap(context.world, &mut self.world.resource_mut::<Terrain>());
@@ -510,19 +504,16 @@ impl AuthorityWorld {
             }
         }
         std::mem::swap(context.world, &mut self.world.resource_mut::<Terrain>());
-        let mut players = BTreeMap::new();
-        for id in ids {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold.contains(&id) {
-                actor.body = None;
-            }
-            players.insert(id, actor);
-        }
+        let _players = self.finish_players(cohort, true, false)?;
         let events = if conditions {
             std::mem::take(&mut self.world.resource_mut::<Stages>().events)
         } else {
             vec![std::mem::take(&mut *self.world.resource_mut::<Events>())]
         };
-        Ok(Output { players, events })
+        Ok(Output {
+            #[cfg(test)]
+            players: _players,
+            events,
+        })
     }
 }

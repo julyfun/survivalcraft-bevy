@@ -28,23 +28,29 @@ fn setup(survival: bool, tcp: bool, cocked: bool) -> (Harness, Vec<usize>) {
     }
     crate::item_processing_course::prepare(&mut c).unwrap();
     if !cocked {
-        for actor in c.players.values_mut() {
-            actor.view.inventory.remove_slot(3, 1);
-            assert!(
-                actor
-                    .view
-                    .inventory
-                    .add_slot(3, crate::item_damage::set(200, 19), 1)
-            );
+        for player_id in c.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+            c.simulation
+                .configure_player(player_id, |actor| {
+                    actor.view.inventory.remove_slot(3, 1);
+                    assert!(
+                        actor
+                            .view
+                            .inventory
+                            .add_slot(3, crate::item_damage::set(200, 19), 1)
+                    );
+                })
+                .unwrap();
         }
     }
 
     for (i, token) in tokens.iter().enumerate() {
-        let actor = c.players.values_mut().find(|a| &a.token == token).unwrap();
+        let actor_id = c.players().find(|a| a.token == token).unwrap().view.id;
+        let mut actor = c.detach_player(actor_id).unwrap();
         actor.view.position[0] = 0.35 + i as f32 * 0.3;
         actor.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
             actor.view.position,
         )));
+        c.put_player(actor.view.id, actor);
     }
     for (x, block) in [(0, 27), (-2, 45), (2, 64)] {
         let p = IVec3::new(x, 66, -3);
@@ -255,15 +261,15 @@ fn weapon_editor_authority_pull_release_load_stale_permissions_and_reload() {
             )
             .unwrap();
             assert_eq!(
-                restored.players[&id].view.inventory,
-                h.runtime.core.players[&id].view.inventory
+                restored.player(id).unwrap().view.inventory,
+                h.runtime.core.player(id).unwrap().view.inventory
             );
             let other_id = h.peers[other].id;
             assert_eq!(
-                restored.players[&other_id].view.inventory,
-                h.runtime.core.players[&other_id].view.inventory
+                restored.player(other_id).unwrap().view.inventory,
+                h.runtime.core.player(other_id).unwrap().view.inventory
             );
-            assert!(restored.players.values().all(|a| a.crossbow_drag.is_none()));
+            assert!(restored.players().all(|a| a.crossbow_drag.is_none()));
             let stored = std::fs::read_to_string(&h.runtime.core.config.save).unwrap();
             assert!(!stored.contains("crossbow_drag"));
             reports.push(serde_json::json!({"survival":survival,"primary_tcp":tcp,"other_tcp":true,"partial_release_resets":true,"partial_close_preserves":true,"full_pull_then_actual_bolt_load":true,"stale_or_unbegun_or_ready_or_out_of_range_rejected":true,"movement_clears_drag":true,"active_modal_world_preserves_drag":true,"other_player_unmodified":true,"save_reload":true,"transient_drag_not_saved":true,"post_runtime_core_writes":false}));
@@ -411,7 +417,7 @@ fn item_processing_authority_local_tcp_races_stale_intents_and_save_reload() {
             let snapshot_tick = h.peers[owner].tick;
             h.wait(|h| h.peers[owner].tick > snapshot_tick).unwrap();
             let config = h.runtime.core.config.clone();
-            let expected = h.runtime.core.players[&id].view.inventory.clone();
+            let expected = h.runtime.core.player(id).unwrap().view.inventory.clone();
             let tables = h.runtime.core.simulation.tables_snapshot().clone();
             let chests = h.runtime.core.simulation.chests_snapshot().clone();
             let furnaces = h.runtime.core.simulation.furnaces_snapshot().clone();
@@ -420,12 +426,12 @@ fn item_processing_authority_local_tcp_races_stale_intents_and_save_reload() {
                 Catalog::load(std::path::Path::new("assets")).unwrap(),
             )
             .unwrap();
-            assert_eq!(reopened.players[&id].view.inventory, expected);
+            assert_eq!(*reopened.player(id).unwrap().view.inventory, expected);
             for &peer in &peers {
                 let player = h.peers[peer].id;
                 assert_eq!(
-                    reopened.players[&player].view.inventory,
-                    h.runtime.core.players[&player].view.inventory
+                    reopened.player(player).unwrap().view.inventory,
+                    h.runtime.core.player(player).unwrap().view.inventory
                 );
             }
             assert_eq!(reopened.simulation.tables_snapshot(), tables);

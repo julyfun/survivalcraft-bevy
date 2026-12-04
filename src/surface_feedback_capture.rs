@@ -11,18 +11,24 @@ use bevy::{
 };
 pub fn prepare(c: &mut crate::authority::Core) -> Result<(), String> {
     crate::hotbar_capture::prepare(c)?;
-    let a = c.players.get_mut(&c.local_owner.unwrap()).unwrap();
-    a.view
-        .inventory
-        .slots
-        .fill(crate::inventory::Slot::default());
-    a.view.inventory.add_slot(0, 31, 40);
-    a.view.inventory.add_slot(1, 115, 1);
-    a.view.selected = 0;
-    a.view.yaw = 0.;
-    a.view.pitch = -0.3;
-    a.view.position[1] += 1.;
-    a.body.as_mut().unwrap().position[1] += 1.;
+    c.simulation
+        .configure_player(c.local_owner.ok_or("Missing course owner")?, |a| {
+            a.view
+                .inventory
+                .slots
+                .fill(crate::inventory::Slot::default());
+            a.view.inventory.add_slot(0, 31, 40);
+            a.view.inventory.add_slot(1, 115, 1);
+            a.view.selected = 0;
+            a.view.yaw = 0.;
+            a.view.pitch = -0.3;
+            a.view.position[1] += 1.;
+            a.body
+                .as_mut()
+                .ok_or("Course player body is missing")?
+                .position[1] += 1.;
+            Ok::<(), String>(())
+        })??;
     c.edit(IVec3::new(0, 65, 0), 3);
     for (cx, cz, id) in [(3, -5, 18), (-3, -5, 92)] {
         for x in cx - 1..=cx + 1 {

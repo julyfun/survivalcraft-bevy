@@ -219,7 +219,7 @@ fn time_adapter_moves_actual_players_without_initializing_bodies_or_replacing_in
         .timeflow(Batch {
             frame: Frame::default(),
             operation: Operation::Activity,
-            players: BTreeMap::from([(1, actor)]),
+            players: (BTreeMap::from([(1, actor)])).into(),
         })
         .unwrap();
     assert!(output.events.active);
@@ -272,7 +272,7 @@ fn climate_and_storm_resources_survive_interleaved_authority_phases() {
             .timeflow(Batch {
                 frame,
                 operation: Operation::Tick,
-                players: BTreeMap::new(),
+                players: (BTreeMap::new()).into(),
             })
             .unwrap();
         assert!(output.events.error.is_none());
@@ -286,7 +286,7 @@ fn climate_and_storm_resources_survive_interleaved_authority_phases() {
             .timeflow(Batch {
                 frame,
                 operation: Operation::PrepareEnvironment,
-                players: BTreeMap::new(),
+                players: (BTreeMap::new()).into(),
             })
             .unwrap();
         assert_eq!(output.events.environment.as_ref(), Some(&environment));
@@ -309,7 +309,7 @@ fn climate_and_storm_resources_survive_interleaved_authority_phases() {
                 storms::Batch {
                     operation: storms::Operation::Finish,
                     saved: ignition::Saved::default(),
-                    players: BTreeMap::new(),
+                    players: (BTreeMap::new()).into(),
                     creatures: Vec::new().into(),
                 },
             )
@@ -322,7 +322,7 @@ fn climate_and_storm_resources_survive_interleaved_authority_phases() {
                 operation: Operation::FinishEnvironment {
                     season: environment.season,
                 },
-                players: BTreeMap::new(),
+                players: (BTreeMap::new()).into(),
             })
             .unwrap();
         assert!(output.events.error.is_none());

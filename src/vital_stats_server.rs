@@ -6,7 +6,7 @@ use crate::{
 };
 impl Core {
     pub(crate) fn stats_view(&self, id: u64) -> Option<View> {
-        let a = &self.players[&id];
+        let a = self.player(id)?;
         if !a.inspecting_stats || a.view.health <= 0. || a.sleep_blocked() {
             return None;
         }

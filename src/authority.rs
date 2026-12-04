@@ -115,11 +115,6 @@ pub struct Creature {
     pub body: Option<Body>,
 }
 impl Actor {
-    pub(crate) fn sleep_blocked(&self) -> bool {
-        self.sleep
-            .as_ref()
-            .is_some_and(|s| s.sleeping() || s.factor > 0.)
-    }
     pub(crate) fn sleep_view(&self, age: f64) -> Option<crate::sleep::View> {
         let fatigue = self.fatigue.as_ref()?;
         let state = self.sleep.as_ref();
@@ -140,24 +135,7 @@ impl Actor {
             statistics: self.sleep_statistics.clone(),
         })
     }
-    pub fn network_view(&self, tick: u64) -> PlayerView {
-        let mut view = self.view.clone();
-        view.aim = self.weapon.view.clone();
-        view.ranged = self.ranged.clone();
-        view.sickness = self.sickness.as_ref().map(super::sickness::State::view);
-        view.life = self.life.as_ref().map(|state| {
-            let mut life = state.view(tick);
-            let body = self
-                .body
-                .clone()
-                .unwrap_or_else(|| Body::from_eye(Vec3::from_array(view.position)));
-            let (min, max) = body.bounds();
-            life.center = ((min + max) / 2.).to_array();
-            life
-        });
-        view
-    }
-
+    #[cfg(test)]
     pub(crate) fn level_factors(&self, mode: u8) -> crate::level::Factors {
         self.metabolism
             .as_ref()
@@ -259,7 +237,6 @@ pub struct Core {
     pub config: Config,
     pub world: Terrain,
     pub catalog: Catalog,
-    pub players: BTreeMap<PlayerId, Actor>,
     pub connected: BTreeSet<PlayerId>,
     pub tick: u64,
     pub revision: u64,
@@ -279,6 +256,46 @@ fn token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 impl Core {
+    pub(crate) fn player(&self, id: PlayerId) -> Option<crate::simulation::players::Read<'_>> {
+        self.simulation.player(id)
+    }
+    pub(crate) fn players(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = crate::simulation::players::Read<'_>> {
+        self.simulation.players()
+    }
+    pub(crate) fn player_entries(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (PlayerId, crate::simulation::players::Read<'_>)> {
+        self.players().map(|p| (p.view.id, p))
+    }
+    pub(crate) fn detach_player(&mut self, id: PlayerId) -> Option<Actor> {
+        match self.simulation.detach_player(id) {
+            Ok(actor) => actor,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                None
+            }
+        }
+    }
+    pub(crate) fn put_player(&mut self, id: PlayerId, actor: Actor) {
+        if id != actor.view.id {
+            self.simulation_error = Some("Returned player identity mismatch".into());
+            return;
+        }
+        if let Err(error) = self
+            .simulation
+            .return_player(actor, self.connected.contains(&id))
+        {
+            self.simulation_error = Some(error);
+        }
+    }
+    pub(crate) fn configure_player(&mut self, id: PlayerId, edit: impl FnOnce(&mut Actor)) {
+        if let Err(error) = self.simulation.configure_player(id, edit) {
+            self.simulation_error = Some(error);
+        }
+    }
+
     pub(crate) fn creatures(
         &self,
     ) -> impl DoubleEndedIterator<Item = crate::simulation::residents::CreatureRead<'_>> {
@@ -350,7 +367,6 @@ impl Core {
             config,
             world,
             catalog,
-            players: BTreeMap::new(),
             connected: BTreeSet::new(),
             tick: 0,
             revision: 0,
@@ -498,7 +514,7 @@ impl Core {
                 return Err("Invalid saved lightning".into());
             }
             core.revision = saved.revision;
-            core.players = saved.players;
+            let mut players = saved.players;
             core.local_owner = saved.local_owner;
             let udder = saved.creatures.iter().any(|a| a.udder.is_some());
             if (saved.version < 9 && udder) || (saved.version == 9 && !udder) {
@@ -589,7 +605,7 @@ impl Core {
                 }
             }
             core.simulation.restore_creatures(creatures)?;
-            for actor in core.players.values_mut() {
+            for actor in players.values_mut() {
                 if actor
                     .inactive_inventory
                     .as_ref()
@@ -720,6 +736,7 @@ impl Core {
                 actor.view.poking = 0.;
                 actor.view.dig_time = 0.;
             }
+            core.simulation.restore_players(players)?;
             for (p, v) in saved.edits {
                 let p = IVec3::from_array(p);
                 if !(0..256).contains(&p.y)
@@ -970,7 +987,7 @@ impl Core {
                 self.simulation.time().elapsed,
             );
         }
-        self.players.insert(1, actor);
+        self.put_player(1, actor);
         self.local_owner = Some(1);
         let edits: Vec<([i32; 3], u32)> =
             serde_json::from_value(s["edits"].clone()).map_err(|e| e.to_string())?;
@@ -1003,8 +1020,10 @@ impl Core {
             let x = origin.x + dx as f32;
             let z = origin.z + dz as f32;
             if self.connected.iter().any(|id| {
-                let p = Vec3::from_array(self.players[id].view.position);
-                (p.x - x).abs() < 0.9 && (p.z - z).abs() < 0.9
+                self.player(*id).is_some_and(|a| {
+                    let p = Vec3::from_array(a.view.position);
+                    (p.x - x).abs() < 0.9 && (p.z - z).abs() < 0.9
+                })
             }) {
                 continue;
             }
@@ -1029,7 +1048,9 @@ impl Core {
         name: String,
         resume: Option<&str>,
     ) -> Result<(PlayerId, String), String> {
-        if self.connected.len() >= 16 || (resume.is_none() && self.players.len() >= 1024) {
+        if self.connected.len() >= 16
+            || (resume.is_none() && self.simulation.player_count() >= 1024)
+        {
             return Err("Server is full".into());
         }
         let name = name.trim();
@@ -1037,15 +1058,14 @@ impl Core {
             return Err("Invalid player name".into());
         }
         let id = if let Some(resume) = resume {
-            self.players
-                .iter()
-                .find_map(|(&id, a)| (a.token == resume).then_some(id))
+            self.player_entries()
+                .find_map(|(id, a)| (a.token == resume).then_some(id))
                 .ok_or("Invalid resume credential")?
         } else {
-            let id = self.players.keys().next_back().copied().unwrap_or(0) + 1;
+            let id = self.simulation.player_ids().next_back().unwrap_or(0) + 1;
             let mut actor = self.new_actor(id, name.to_owned())?;
             actor.view.position = self.free_spawn();
-            self.players.insert(id, actor);
+            self.put_player(id, actor);
             id
         };
         if !self.connected.insert(id) {
@@ -1053,9 +1073,9 @@ impl Core {
         }
         self.adopt_hotbar(id)?;
         self.control_connection(id, crate::simulation::controls::Connection::Joined)?;
-        let a = self.players.get(&id).ok_or("Unknown player")?;
+        let token = self.player(id).ok_or("Unknown player")?.token.clone();
         self.save_requested = true;
-        Ok((id, a.token.clone()))
+        Ok((id, token))
     }
     pub fn disconnect(&mut self, id: PlayerId) {
         self.cancel_weapon(id);
@@ -1181,7 +1201,7 @@ impl Core {
                 )?;
             }
             VoltageTarget::Block(target) => {
-                let actor = self.players.get(&id).ok_or("Unknown player")?;
+                let actor = self.player(id).ok_or("Unknown player")?;
                 let eye = Vec3::from_array(actor.view.position);
                 let direction = Quat::from_euler(
                     bevy::math::EulerRot::YXZ,
@@ -1228,7 +1248,7 @@ impl Core {
         Ok(())
     }
     pub(crate) fn validate_bench(&self, id: PlayerId, bench: &BenchTarget) -> Result<f32, String> {
-        let actor = self.players.get(&id).ok_or("Unknown player")?;
+        let actor = self.player(id).ok_or("Unknown player")?;
         let p = IVec3::from_array(bench.cell);
 
         let eye = Vec3::from_array(actor.view.position);
@@ -1273,9 +1293,9 @@ impl Core {
         let point = IVec3::from_array(cell).as_vec3();
         self.connected
             .iter()
-            .filter_map(|id| self.players.get(id))
+            .filter_map(|id| self.player(*id))
             .min_by(|a, b| {
-                let feet = |a: &Actor| {
+                let feet = |a: &crate::simulation::players::Read<'_>| {
                     a.body
                         .as_ref()
                         .map_or(Vec3::from_array(a.view.position) - Vec3::Y * EYE, |b| {
@@ -1326,11 +1346,8 @@ impl Core {
             let centers: Vec<_> = self
                 .connected
                 .iter()
-                .map(|id| {
-                    key(Vec3::from_array(self.players[id].view.position)
-                        .floor()
-                        .as_ivec3())
-                })
+                .filter_map(|id| self.player(*id))
+                .map(|actor| key(Vec3::from_array(actor.view.position).floor().as_ivec3()))
                 .collect();
             let retained = self
                 .world
@@ -1353,16 +1370,7 @@ impl Core {
         }
     }
     fn update_pickups(&mut self) -> Result<crate::simulation::items::Events, String> {
-        let players = self
-            .connected
-            .iter()
-            .map(|id| {
-                self.players
-                    .remove(id)
-                    .map(|a| (*id, a))
-                    .ok_or("Connected collector is missing")
-            })
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let players = crate::simulation::players::Input::active(self.connected.iter().copied());
         let rules = crate::simulation::Rules {
             seed: self.config.seed,
             survival: self.config.survival,
@@ -1385,7 +1393,6 @@ impl Core {
             },
             players,
         )?;
-        self.players.extend(output.players);
         let mut events = output.events;
         if let Some(error) = events.error.take() {
             return Err(error);
@@ -1636,9 +1643,9 @@ impl Core {
         let peers = self
             .connected
             .iter()
-            .filter_map(|id| self.players.get(id))
+            .filter_map(|id| self.player(*id))
             .map(|actor| {
-                let (min, max) = actor_bounds(actor, 0.2);
+                let (min, max) = actor.bounds(0.2);
                 crate::simulation::placement::Bounds { min, max }
             })
             .collect();
@@ -1698,7 +1705,7 @@ impl Core {
             .iter()
             .filter(|&&id| id != own)
             .filter_map(|id| {
-                self.players[id]
+                self.player(*id)?
                     .body
                     .as_ref()
                     .map(|b| (BodyId::Player(*id), b))
@@ -1858,15 +1865,18 @@ impl Core {
         }
     }
     pub fn snapshot(&self, id: PlayerId) -> ServerMessage {
-        let center = Vec3::from_array(self.players[&id].view.position);
+        let Some(owner) = self.player(id) else {
+            return ServerMessage::Error("Unknown snapshot player".into());
+        };
+        let center = Vec3::from_array(owner.view.position);
         ServerMessage::Snapshot {
             debug_access: self.debug.is_some() && self.local_owner == Some(id),
-            movement: self.players[&id]
+            movement: owner
                 .body
                 .as_ref()
-                .filter(|_| self.players[&id].input.prediction_frame > 0)
+                .filter(|_| owner.input.prediction_frame > 0)
                 .map(|body| {
-                    let actor = &self.players[&id];
+                    let actor = &owner;
                     crate::movement_prediction::Seed {
                         body: body.clone(),
                         motion: body.motion.clone(),
@@ -1892,13 +1902,13 @@ impl Core {
             tick: self.tick,
             elapsed: self.simulation.time().elapsed,
             revision: self.revision,
-            you: self.players[&id].network_view(self.tick),
+            you: owner.network_view(self.tick),
             others: self
                 .connected
                 .iter()
                 .filter(|&&other| other != id)
                 .filter_map(|other| {
-                    let mut v = self.players[other].network_view(self.tick);
+                    let mut v = self.player(*other)?.network_view(self.tick);
                     if center.distance_squared(Vec3::from_array(v.position)) > 128f32.powi(2) {
                         return None;
                     }
@@ -1907,7 +1917,7 @@ impl Core {
                     Some(v)
                 })
                 .collect(),
-            workbench: self.players[&id].open_bench.and_then(|cell| {
+            workbench: owner.open_bench.and_then(|cell| {
                 self.simulation.table(&cell).map(|table| BenchView {
                     target: BenchTarget {
                         cell,
@@ -1916,7 +1926,7 @@ impl Core {
                     table: table.clone(),
                 })
             }),
-            furnace: self.players[&id].open_bench.and_then(|cell| {
+            furnace: owner.open_bench.and_then(|cell| {
                 self.simulation.furnace(&cell).map(|furnace| FurnaceView {
                     target: BenchTarget {
                         cell,
@@ -1925,7 +1935,7 @@ impl Core {
                     furnace: furnace.clone(),
                 })
             }),
-            chest: self.players[&id].open_bench.and_then(|cell| {
+            chest: owner.open_bench.and_then(|cell| {
                 self.simulation.chest(&cell).map(|chest| ChestView {
                     target: BenchTarget {
                         cell,
@@ -1956,6 +1966,7 @@ impl Core {
         }
     }
     fn stored(&self) -> Stored {
+        let players = self.simulation.saved_players();
         let creatures = self.simulation.saved_creatures();
         let mut edits: Vec<_> = self
             .world
@@ -1987,8 +1998,7 @@ impl Core {
             } else if creatures
                 .iter()
                 .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
-                || self
-                    .players
+                || players
                     .values()
                     .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0))
             {
@@ -2018,7 +2028,7 @@ impl Core {
                 9
             } else if self.simulation.circuit().state.persistent.active() {
                 8
-            } else if self.players.values().any(|a| {
+            } else if players.values().any(|a| {
                 a.sleep.is_some()
                     || a.fatigue.is_some()
                     || a.personal_spawn.is_some()
@@ -2026,8 +2036,7 @@ impl Core {
                     || a.sleep_statistics.slept != 0.
             }) {
                 7
-            } else if self
-                .players
+            } else if players
                 .values()
                 .any(|actor| actor.inactive_inventory.is_some())
             {
@@ -2049,15 +2058,13 @@ impl Core {
             elapsed: self.simulation.time().elapsed,
             revision: self.revision,
             spawn: self.spawn,
-            players: self.players.clone(),
             edits,
             next_creature: self.simulation.next_creature().or_else(|| {
                 (self.simulation.moving_populated()
                     || creatures
                         .iter()
                         .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
-                    || self
-                        .players
+                    || players
                         .values()
                         .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0))
                     || self.simulation.population_state().is_some()
@@ -2107,6 +2114,7 @@ impl Core {
                 chunks.sort_unstable();
                 chunks
             }),
+            players,
             // Poses are wire projections; move the cold save records without a second clone.
             creatures: creatures
                 .into_iter()
@@ -2118,6 +2126,9 @@ impl Core {
         }
     }
     pub fn save(&self) -> Result<(), String> {
+        if self.simulation.has_player_loans() {
+            return Err("Cannot save a partial player roster during a native callback".into());
+        }
         if let Some(error) = &self.simulation_error {
             return Err(format!("Simulation failed; save preserved: {error}"));
         }
@@ -2167,22 +2178,21 @@ impl Core {
             .ok_or("World revision exhausted")?;
         // Transport identities and sequence acknowledgements outlive a world restoration.
         // Bodies, inventories, clocks, edits, containers and RNGs come from the snapshot.
-        for (&id, previous) in &self.players {
-            if !fresh.players.contains_key(&id) {
+        for (id, previous) in self.player_entries() {
+            if fresh.player(id).is_none() {
                 let mut actor = fresh.new_actor(id, previous.view.name.clone())?;
                 actor.view.position = fresh.free_spawn();
-                fresh.players.insert(id, actor);
+                fresh.put_player(id, actor);
             }
-            let actor = fresh
-                .players
-                .get_mut(&id)
-                .ok_or("Restored player is missing")?;
-            actor.token = previous.token.clone();
-            actor.view.acknowledged = previous.view.acknowledged;
-            actor.input = Input::default();
-            actor.last_input = fresh.tick;
-            actor.open_bench = None;
-            actor.crossbow_drag = None;
+            let tick = fresh.tick;
+            fresh.simulation.configure_player(id, |actor| {
+                actor.token = previous.token.clone();
+                actor.view.acknowledged = previous.view.acknowledged;
+                actor.input = Input::default();
+                actor.last_input = tick;
+                actor.open_bench = None;
+                actor.crossbow_drag = None;
+            })?;
             if self.connected.contains(&id) {
                 fresh.connected.insert(id);
             }
@@ -2206,19 +2216,10 @@ impl Core {
 
     pub(crate) fn body(&self, id: BodyId) -> Option<&Body> {
         match id {
-            BodyId::Player(id) => self.players.get(&id)?.body.as_ref(),
+            BodyId::Player(id) => self.player(id)?.body.as_ref(),
             BodyId::Creature(id) => self.creatures().find(|a| a.view.id == id)?.body.as_ref(),
         }
     }
-}
-fn actor_bounds(actor: &Actor, inset: f32) -> (Vec3, Vec3) {
-    let feet = actor.body.as_ref().map_or_else(
-        || Vec3::from_array(actor.view.position) - Vec3::Y * EYE,
-        |b| Vec3::from_array(b.position),
-    );
-    let height = actor.body.as_ref().map_or(HEIGHT, Body::height);
-    let bounds = crate::simulation::placement::player_bounds(feet, height, inset);
-    (bounds.min, bounds.max)
 }
 fn blocked(eye: Vec3, world: &Terrain) -> bool {
     let lo = (eye - Vec3::new(WIDTH / 2., EYE, WIDTH / 2.))

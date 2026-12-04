@@ -292,18 +292,20 @@ pub fn verify_dynamics() -> Result<DynamicsReport, String> {
 pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::inventory_parity::prepare_course(core)?;
     core.naked_spawn = false;
-    for a in core.players.values_mut() {
-        let state = clothing::State::starter(a.view.id as u32);
-        a.view.clothes = (&state).into();
-        a.clothing = Some(state);
-        a.view.inventory = crate::inventory::Inventory::default();
-        a.view.selected = 0;
-        for (slot, index) in [6, 14, 13, 24, 2, 3, 18, 26, 8, 27, 9, 19, 23, 4, 7, 25]
-            .into_iter()
-            .enumerate()
-        {
-            assert!(a.view.inventory.add_slot(slot, 203 | (index << 14), 1));
-        }
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            let state = clothing::State::starter(a.view.id as u32);
+            a.view.clothes = (&state).into();
+            a.clothing = Some(state);
+            a.view.inventory = crate::inventory::Inventory::default();
+            a.view.selected = 0;
+            for (slot, index) in [6, 14, 13, 24, 2, 3, 18, 26, 8, 27, 9, 19, 23, 4, 7, 25]
+                .into_iter()
+                .enumerate()
+            {
+                assert!(a.view.inventory.add_slot(slot, 203 | (index << 14), 1));
+            }
+        })?;
     }
     core.save()
 }

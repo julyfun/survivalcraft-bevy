@@ -58,7 +58,7 @@ impl Core {
             self.save_requested = true;
             for sound in sounds {
                 for &id in &self.connected {
-                    if let Some(player) = self.players.get(&id) {
+                    if let Some(player) = self.player(id) {
                         self.events.push((
                             id,
                             ServerMessage::MaterialSound(sound.for_listeners(std::iter::once(

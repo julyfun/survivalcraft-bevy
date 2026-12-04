@@ -19,17 +19,19 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     let (owner, _) = core.join("Player".into(), None)?;
     core.disconnect(owner);
     core.local_owner = Some(owner);
-    let a = core.players.get_mut(&owner).unwrap();
-    a.view.position = core.spawn;
-    a.body = None;
-    a.view.level = 10.;
-    a.view.inventory.add_slot(0, 9, 7);
-    a.view.inventory.add_slot(10, 3, 4);
+    core.simulation.configure_player(owner, |a| {
+        a.view.position = core.spawn;
+        a.body = None;
+        a.view.level = 10.;
+        a.view.inventory.add_slot(0, 9, 7);
+        a.view.inventory.add_slot(10, 3, 4);
+    })?;
     let (observer, _) = core.join("Observer".into(), None)?;
     core.disconnect(observer);
-    let observer = core.players.get_mut(&observer).unwrap();
-    observer.view.position = [-3.5, 91. + crate::locomotion::EYE, 0.5];
-    observer.body = None;
+    core.simulation.configure_player(observer, |observer| {
+        observer.view.position = [-3.5, 91. + crate::locomotion::EYE, 0.5];
+        observer.body = None;
+    })?;
     core.save()
 }
 #[derive(Resource, Default)]

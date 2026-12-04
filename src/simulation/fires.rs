@@ -40,11 +40,10 @@ pub struct Context<'a> {
 }
 pub struct Batch {
     pub operation: Operation,
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub players: players::Input,
 }
 pub struct Output {
     pub events: Events,
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
 }
 pub fn configure(app: &mut App) {
     app.init_resource::<Store>()
@@ -274,28 +273,16 @@ impl AuthorityWorld {
     }
 
     pub fn fires(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
-        let mut owners = Vec::with_capacity(batch.players.len());
-        for actor in batch.players.into_values() {
-            owners.push((actor.view.id, actor.body.is_none()));
-            spawn_player(&mut self.world, actor, true)?;
-        }
+        let scope = self.enter_players(batch.players)?;
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
         self.world.resource_mut::<Requests>().0 = vec![batch.operation];
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         self.world.run_schedule(FireStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        let mut players = BTreeMap::new();
-        for (id, cold) in owners {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold {
-                actor.body = None;
-            }
-            players.insert(id, actor);
-        }
+        let _players = self.finish_players(scope, true, false)?;
         Ok(Output {
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
-            players,
         })
     }
 }

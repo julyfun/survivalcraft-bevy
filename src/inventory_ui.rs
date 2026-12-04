@@ -1119,9 +1119,11 @@ mod tests {
         let (id, _) = core.join("UI regression".into(), None).unwrap();
         core.disconnect(id);
         core.local_owner = Some(id);
-        let inv = &mut core.players.get_mut(&id).unwrap().view.inventory;
+        let mut fixture_player = core.detach_player(id).unwrap();
+        let inv = &mut fixture_player.view.inventory;
         inv.add_slot(0, 9, 5);
         inv.add_slot(2, 9, 39);
+        core.put_player(fixture_player.view.id, fixture_player);
         let (client, welcome) = Client::local(core, None).unwrap();
         let game = Session {
             stats: None,
@@ -1243,6 +1245,7 @@ mod tests {
             }
             panic!("Native gesture did not reach authoritative saved slots");
         }
+
         drag(&mut app, window, 100., 200., MouseButton::Left);
         let inv = saved(&path, id, |v| v.slot(0).count == 4 && v.slot(2).count == 40);
         app.world_mut().resource_mut::<Session>().inventory = inv;

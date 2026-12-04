@@ -58,13 +58,14 @@ pub struct Context<'a> {
     pub sky: f32,
 }
 pub struct Batch {
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub players: players::Input,
     pub connected: BTreeSet<PlayerId>,
     pub creatures: residents::CreatureInput,
     pub audio: Option<material_audio::State>,
     pub friendly_fire: bool,
 }
 pub struct Output {
+    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
@@ -76,18 +77,15 @@ pub struct Output {
 }
 impl AuthorityWorld {
     pub fn actors(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
+        let cohort = self.enter_players(batch.players.roster(&batch.connected))?;
         for id in &batch.connected {
-            if !batch.players.contains_key(id) {
+            if !self.world.resource::<Identities>().players.contains_key(id) {
+                self.finish_players(cohort, true, false)?;
                 return Err(format!("Connected player {id} is missing"));
             }
         }
-        let residents = self.enter_creatures(batch.creatures, false)?;
-        let mut players = Vec::new();
-        for actor in batch.players.into_values() {
-            let online = batch.connected.contains(&actor.view.id);
-            players.push((actor.view.id, !online && actor.body.is_none()));
-            spawn_player(&mut self.world, actor, online)?;
-        }
+        let (cohort, residents) =
+            self.enter_creatures_with_players(cohort, batch.creatures, false)?;
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
         self.world.insert_resource(brains::Policy {
@@ -112,17 +110,11 @@ impl AuthorityWorld {
             context.lighting,
             &mut self.world.resource_mut::<population::LogicalLight>().0,
         );
-        let mut output_players = BTreeMap::new();
-        for (id, cold) in players {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold {
-                actor.body = None;
-            }
-            output_players.insert(id, actor);
-        }
+        let _players = self.finish_players(cohort, false, false)?;
         let _creatures = self.finish_creatures(residents, false, true)?;
         Ok(Output {
-            players: output_players,
+            #[cfg(test)]
+            players: _players,
             #[cfg(test)]
             creatures: _creatures,
             audio: self.world.resource_mut::<reactions::Audio>().0.take(),

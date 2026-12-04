@@ -194,14 +194,18 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.simulation
         .set_table([1, 65, 1], slots)
         .unwrap_or_else(|error| core.simulation_error = Some(error));
-    for a in core.players.values_mut() {
-        a.view.inventory = crate::inventory::Inventory::default();
-        for (i, v, n) in [(0, 108, 8), (1, 9, 8), (2, 91, 1), (3, 21, 8)] {
-            if !a.view.inventory.add_slot(i, v, n) {
-                return Err("Invalid fire course starter capacity".into());
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.inventory = crate::inventory::Inventory::default();
+            for (i, v, n) in [(0, 108, 8), (1, 9, 8), (2, 91, 1), (3, 21, 8)] {
+                if !a.view.inventory.add_slot(i, v, n) {
+                    return Err("Invalid fire course starter capacity".into());
+                }
             }
-        }
-        a.view.selected = 0;
+            a.view.selected = 0;
+
+            Ok::<(), String>(())
+        })??;
     }
     core.save()
 }

@@ -24,8 +24,12 @@ fn setup(survival: bool, tcp: bool) -> (Harness, usize, usize) {
     }
     crate::electric_course::prepare(&mut c).unwrap();
     c.simulation.time_mut().calendar.mode = 2;
-    for a in c.players.values_mut() {
-        assert!(a.view.inventory.add_slot(6, 31, 16));
+    for player_id in c.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        c.simulation
+            .configure_player(player_id, |a| {
+                assert!(a.view.inventory.add_slot(6, 31, 16));
+            })
+            .unwrap();
     }
     c.save().unwrap();
     let runtime = Runtime::new(
@@ -134,7 +138,7 @@ fn drive(
         request.pitch.sin(),
         -request.yaw.cos() * request.pitch.cos(),
     );
-    std::fs::write("target/lighting-runtime-debug.json",serde_json::to_vec_pretty(&json!({"input":request,"you":h.peers[p].you,"actor":h.runtime.core.players.get(&h.peers[p].id),"core_cell":h.runtime.core.world.value(IVec3::new(0,65,2)),"ray":crate::raycast::cast(&h.runtime.core.world,eye,dir,crate::raycast::Mode::Digging,5.).map(|r|(r.cell.to_array(),r.face,r.distance)),"game_time":h.runtime.core.simulation.time().calendar.game_time,"physical_revision":h.runtime.core.revision,"lamp":h.runtime.core.world.value(IVec3::new(3,65,0)),"light_levels":h.peers.iter().map(|p|p.lights.get(&IVec2::ZERO).map(|l|l.revision)).collect::<Vec<_>>()})).unwrap()).unwrap();
+    std::fs::write("target/lighting-runtime-debug.json",serde_json::to_vec_pretty(&json!({"input":request,"you":h.peers[p].you,"actor":h.runtime.core.player(h.peers[p].id),"core_cell":h.runtime.core.world.value(IVec3::new(0,65,2)),"ray":crate::raycast::cast(&h.runtime.core.world,eye,dir,crate::raycast::Mode::Digging,5.).map(|r|(r.cell.to_array(),r.face,r.distance)),"game_time":h.runtime.core.simulation.time().calendar.game_time,"physical_revision":h.runtime.core.revision,"lamp":h.runtime.core.world.value(IVec3::new(3,65,0)),"light_levels":h.peers.iter().map(|p|p.lights.get(&IVec2::ZERO).map(|l|l.revision)).collect::<Vec<_>>()})).unwrap()).unwrap();
     panic!(
         "Lighting runtime timeout tick={} work={:?} ready={} peer_lights={:?}",
         h.runtime.core.tick,

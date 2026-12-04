@@ -87,8 +87,7 @@ impl Core {
                 );
             for &id in &self.connected {
                 let at = self
-                    .players
-                    .get(&id)
+                    .player(id)
                     .map(|p| Vec3::from_array(p.view.position))
                     .or_else(|| (id == actor.view.id).then_some(position));
                 if let Some(at) = at {

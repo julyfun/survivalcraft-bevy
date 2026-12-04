@@ -374,16 +374,19 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.simulation
         .add_pickable(9, 1, [6.5, 69., -3.5], Some([0., -1., 0.]), None, 0.);
     core.edit(IVec3::new(0, 66, 1), 9);
-    if core.players.is_empty() {
+    if core.simulation.player_count() == 0 {
         let (id, _) = core.join("Player".into(), None)?;
         core.disconnect(id);
         core.local_owner = Some(id);
     }
-    for a in core.players.values_mut() {
-        a.view.position = core.spawn;
-        a.view.yaw = 0.;
-        a.view.pitch = -0.3;
-        a.body = None;
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.position = course_spawn;
+            a.view.yaw = 0.;
+            a.view.pitch = -0.3;
+            a.body = None;
+        })?;
     }
     Ok(())
 }

@@ -9,7 +9,7 @@ use crate::{
     },
 };
 use bevy::math::Vec3;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 impl Core {
     fn run_life(&mut self, batch: Batch) -> Result<life::Events, String> {
@@ -28,7 +28,6 @@ impl Core {
         let output =
             self.simulation
                 .life(&mut self.world, &mut self.catalog, rules, frame, batch)?;
-        self.players.extend(output.players);
         self.simulation.sort_creatures();
         Ok(output.events)
     }
@@ -90,9 +89,8 @@ impl Core {
             return;
         }
         let ids: Vec<_> = self
-            .players
-            .iter()
-            .filter_map(|(&id, a)| {
+            .player_entries()
+            .filter_map(|(id, a)| {
                 (a.view.health <= 0. && a.life.as_ref().is_none_or(|s| s.death_tick.is_none()))
                     .then_some(id)
             })
@@ -101,13 +99,7 @@ impl Core {
             return;
         }
         let result = (|| -> Result<(), String> {
-            let mut players = BTreeMap::new();
-            for id in ids {
-                players.insert(
-                    id,
-                    self.players.remove(&id).ok_or("Dead player is missing")?,
-                );
-            }
+            let players = crate::simulation::players::Input::active(ids);
             let events = self.run_life(Batch {
                 pass: Pass::Finalize,
                 players,
@@ -148,20 +140,20 @@ impl Core {
         if self.simulation_error.is_some() {
             return;
         }
-        let mut players = BTreeMap::new();
-        match id {
+        let players = match id {
             BodyId::Player(player) => {
-                let Some(actor) = self.players.remove(&player) else {
+                if self.player(player).is_none() {
                     return;
-                };
-                players.insert(player, actor);
+                }
+                crate::simulation::players::Input::active([player])
             }
             BodyId::Creature(creature) => {
                 if self.simulation.creature(creature).is_none() {
                     return;
                 }
+                crate::simulation::players::Input::active([])
             }
-        }
+        };
         let injury = life::Injury {
             target: id,
             amount,
@@ -186,8 +178,7 @@ impl Core {
             let mut ids = Vec::new();
             for &id in &self.connected {
                 if self
-                    .players
-                    .get(&id)
+                    .player(id)
                     .ok_or("Connected player is missing")?
                     .body
                     .is_some()
@@ -195,13 +186,7 @@ impl Core {
                     ids.push(id);
                 }
             }
-            let mut players = BTreeMap::new();
-            for id in ids {
-                players.insert(
-                    id,
-                    self.players.remove(&id).ok_or("Player life is missing")?,
-                );
-            }
+            let players = crate::simulation::players::Input::active(ids);
             let burning = self
                 .blast
                 .on_fire
@@ -260,7 +245,7 @@ impl Core {
         });
     }
     pub(crate) fn respawn(&mut self, id: u64) -> Result<(), String> {
-        let a = self.players.get(&id).ok_or("Unknown player")?;
+        let a = self.player(id).ok_or("Unknown player")?;
         if a.view.health > 0. {
             return Err("Player is alive".into());
         }
@@ -313,7 +298,7 @@ impl Core {
         self.remove_creature_attacker(BodyId::Player(id));
         self.blast.on_fire.remove(&(id << 1));
         self.blast.player_fire.remove(&id);
-        self.players.insert(id, fresh);
+        self.put_player(id, fresh);
         self.adopt_hotbar(id)?;
         self.save_requested = true;
         Ok(())

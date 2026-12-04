@@ -135,7 +135,8 @@ fn stateful_authority_normal_rotations_mining_placement_support_and_fresh_memory
                     c.edit(p(2, 0), id | (17 << 14));
                     c.edit(p(3, 0), 133 | (16 << 14));
                     c.edit(p(4, 0), 139 | (4 << 14));
-                    let actor = c.players.values_mut().next().unwrap();
+                    let fixture_id = c.simulation.player_ids().next().unwrap();
+                    let mut actor = c.detach_player(fixture_id).unwrap();
                     actor.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
                     actor.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                         actor.view.position,
@@ -144,6 +145,7 @@ fn stateful_authority_normal_rotations_mining_placement_support_and_fresh_memory
                     assert!(actor.view.inventory.add_slot(0, 162, 1));
                     actor.view.inventory.remove_slot(5, crate::creative::COUNT);
                     assert!(actor.view.inventory.add_slot(5, id, 8));
+                    c.put_player(actor.view.id, actor);
                     c.simulation.circuit_mut().state.drain_notifications();
                     c.simulation
                         .circuit_mut()

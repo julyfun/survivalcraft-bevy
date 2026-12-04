@@ -238,23 +238,27 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.simulation.time_mut().elapsed = 0.;
     core.edit(IVec3::new(0, 65, 1), 64);
     core.simulation.clear_tables();
-    for actor in core.players.values_mut() {
-        actor.view.inventory = crate::inventory::Inventory::default();
-        for (i, value, count) in [
-            (0, 249, 4),
-            (1, 22, 3),
-            (2, 7, 4),
-            (3, 208, 1),
-            (4, 129 | (1 << 14), 1),
-            (5, 128, 1),
-            (6, 64, 1),
-            (10, 91, 1),
-            (11, 118 | (2 << 14), 1),
-        ] {
-            if !actor.view.inventory.add_slot(i, value, count) {
-                return Err("Invalid furnace course starter items".into());
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |actor| {
+            actor.view.inventory = crate::inventory::Inventory::default();
+            for (i, value, count) in [
+                (0, 249, 4),
+                (1, 22, 3),
+                (2, 7, 4),
+                (3, 208, 1),
+                (4, 129 | (1 << 14), 1),
+                (5, 128, 1),
+                (6, 64, 1),
+                (10, 91, 1),
+                (11, 118 | (2 << 14), 1),
+            ] {
+                if !actor.view.inventory.add_slot(i, value, count) {
+                    return Err("Invalid furnace course starter items".into());
+                }
             }
-        }
+
+            Ok::<(), String>(())
+        })??;
     }
     Ok(())
 }

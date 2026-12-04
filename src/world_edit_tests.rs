@@ -28,9 +28,10 @@ fn create(library: &Library, mode: u8) -> std::path::PathBuf {
     let (id, _) = core.join("Owner".into(), None).unwrap();
     core.disconnect(id);
     core.local_owner = Some(id);
-    let actor = core.players.get_mut(&id).unwrap();
+    let mut actor = core.detach_player(id).unwrap();
     actor.view.inventory.add_slot(10, 9, 12);
     actor.view.selected = 3;
+    core.put_player(actor.view.id, actor);
     let path = core.config.save.clone();
     core.save().unwrap();
     drop(core);
@@ -130,12 +131,13 @@ fn world_edit_preserves_both_families_and_all_unrelated_persistent_state() {
         assert_eq!(actor[key], before["players"]["1"][key]);
     }
     let (mut core, lease) = library.load(&path, catalog()).unwrap();
-    let a = core.players.get_mut(&1).unwrap();
+    let mut a = core.detach_player(1).unwrap();
     a.view.inventory.add_slot(10, 21, 9999);
     a.view.inventory.category = 4;
     a.view.inventory.page = 2;
     a.view.selected = 5;
     a.view.flying = true;
+    core.put_player(a.view.id, a);
     core.save().unwrap();
     drop(core);
     drop(lease);
@@ -147,11 +149,11 @@ fn world_edit_preserves_both_families_and_all_unrelated_persistent_state() {
     );
     assert_eq!(normal["players"]["1"]["view"]["selected"], 3);
     let (mut core, lease) = library.load(&path, catalog()).unwrap();
-    let token = core.players[&1].token.clone();
+    let token = core.player(1).unwrap().token.clone();
     let (id, _) = core.join("Owner".into(), Some(&token)).unwrap();
     core.command(
         id,
-        core.players[&id].view.acknowledged + 1,
+        core.player(id).unwrap().view.acknowledged + 1,
         core.tick,
         crate::protocol::Intent::Input(crate::protocol::Input {
             active: true,
@@ -161,7 +163,7 @@ fn world_edit_preserves_both_families_and_all_unrelated_persistent_state() {
     )
     .unwrap();
     core.step();
-    assert!(!core.players[&id].view.flying);
+    assert!(!core.player(id).unwrap().view.flying);
     core.save().unwrap();
     drop(core);
     drop(lease);
@@ -251,17 +253,16 @@ fn world_edit_adventure_baseline_survives_renaming_and_restarts_original_state()
     library.apply_properties(&draft, rules, &catalog()).unwrap();
     assert_eq!(fs::read(&snapshot).unwrap(), baseline);
     let (mut core, lease) = library.load(&path, catalog()).unwrap();
-    core.players
-        .get_mut(&1)
-        .unwrap()
-        .view
-        .inventory
-        .remove_slot(10, 12);
+    core.simulation
+        .configure_player(1, |actor| {
+            actor.view.inventory.remove_slot(10, 12);
+        })
+        .unwrap();
     core.simulation.time_mut().elapsed += 100.;
     core.restart_adventure().unwrap();
     assert_eq!(core.rules().name, "Baseline");
     assert!(core.rules().adventure_respawn);
-    assert_eq!(core.players[&1].view.inventory.slot(10).count, 12);
+    assert_eq!(core.player(1).unwrap().view.inventory.slot(10).count, 12);
     drop(core);
     drop(lease);
     change(&library, &path, Mode::Survival, "Leave");

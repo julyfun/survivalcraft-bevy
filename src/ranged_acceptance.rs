@@ -193,7 +193,10 @@ fn ranged_authority_wall_water_blind_level_chest_lease_disconnect() {
             });
             if wet {
                 assert!(
-                    h.runtime.core.players[&h.peers[who].id]
+                    h.runtime
+                        .core
+                        .player(h.peers[who].id)
+                        .unwrap()
                         .body
                         .as_ref()
                         .unwrap()
@@ -232,7 +235,11 @@ fn ranged_authority_wall_water_blind_level_chest_lease_disconnect() {
             reports.push(serde_json::json!({"tcp_owner":tcp,"case":if wet{"water_misfire"}else{"powder_blind_shot"},"no_projectile":true,"load_consumed":true,"smoke_policy":true}));
         }
         let (mut h, who, _) = setup_with(true, tcp, |c| {
-            c.players.get_mut(&1).unwrap().view.level = 1.
+            c.simulation
+                .configure_player(1, |actor| {
+                    actor.view.level = 1.;
+                })
+                .unwrap()
         });
         // Actual source profiles require level 1 for all three weapons.
         // Do not invent a progression requirement just because other tools have one.
@@ -283,10 +290,10 @@ fn ranged_authority_wall_water_blind_level_chest_lease_disconnect() {
             let tick = h.runtime.core.tick;
             h.wait(|h| {
                 h.runtime.core.tick > tick + 20
-                    && h.runtime.core.players[&id].weapon.binding.is_none()
+                    && h.runtime.core.player(id).unwrap().weapon.binding.is_none()
             })
             .unwrap();
-            let actor = &h.runtime.core.players[&id];
+            let actor = &h.runtime.core.player(id).unwrap();
             assert_eq!(actor.view.inventory.slot(0).value >> 14 & 255, 16);
             assert_eq!(actor.ranged.as_ref().map_or(0, |s| s.attacks), 0);
             assert!(actor.weapon.view.is_none());
@@ -446,9 +453,9 @@ fn ranged_authority_bow_crossbow_musket_shotgun_cancel_timeout_save_local_tcp() 
                 Catalog::load(std::path::Path::new("assets")).unwrap(),
             )
             .unwrap();
-            let actor = &reloaded.players[&h.peers[who].id];
-            assert_eq!(actor.view.inventory, inv);
-            assert_eq!(actor.ranged, final_stats);
+            let actor = &reloaded.player(h.peers[who].id).unwrap();
+            assert_eq!(*actor.view.inventory, inv);
+            assert_eq!(*actor.ranged, final_stats);
             assert!(actor.weapon.binding.is_none() && actor.weapon.view.is_none());
             assert!(reloaded.simulation.projectiles().all(|p| p.owner.is_none()));
             reports.push(serde_json::json!({"survival":survival,"tcp_owner":tcp,"attacks":11,"actual_reload":true,"normal_creative_wear":true,"observer_unchanged":true,"partial_cancel_retains_arrow":true,"timeout_blocks_until_release":true,"short_press_processed":true,"saved_inventory_stats":true,"saved_gesture_absent":true,"projectile_load_clears_owner":true,"post_runtime_core_writes":false}));
@@ -610,7 +617,9 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
         )
         .unwrap();
         assert_eq!(
-            saved.players[&h.peers[who].id]
+            saved
+                .player(h.peers[who].id)
+                .unwrap()
                 .ranged
                 .as_ref()
                 .unwrap()
@@ -632,10 +641,11 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
                 let mut rules = c.rules();
                 rules.friendly_fire = friendly;
                 c.world_rules = Some(rules);
-                let target = c.players.get_mut(&2).unwrap();
+                let mut target = c.detach_player(2).unwrap();
                 target.view.position = [0.5, 65. + crate::locomotion::EYE, -5.5];
                 target.view.level = 1.;
                 target.body = Some(Body::from_eye(Vec3::from_array(target.view.position)));
+                c.put_player(target.view.id, target);
             });
             let center = Vec3::new(0.5, 65.885, -5.5);
             track_and_fire(&mut h, who, 2, |_| center, 1);

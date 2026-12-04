@@ -239,31 +239,34 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.simulation.clear_tables();
     core.edit(IVec3::new(0, 65, 1), 27);
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
-    if core.players.is_empty() {
+    if core.simulation.player_count() == 0 {
         let (id, _) = core.join("Player".into(), None)?;
         core.disconnect(id);
         core.local_owner = Some(id);
     }
-    for a in core.players.values_mut() {
-        a.view.position = core.spawn;
-        a.view.yaw = 0.;
-        a.view.pitch = -0.3;
-        a.view.selected = 0;
-        a.body = None;
-        a.open_bench = None;
-        a.view.inventory = Inventory::default();
-        a.view.personal_crafting = Table::new(2, a.view.id, 42);
-        for (i, v, n) in [
-            (0, 9, 5),
-            (1, 21, 37),
-            (2, 3, 12),
-            (3, 90, 1),
-            (4, 91, 1),
-            (5, 93, 1),
-            (10, 9, 3),
-        ] {
-            assert!(a.view.inventory.add_slot(i, v, n));
-        }
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.position = course_spawn;
+            a.view.yaw = 0.;
+            a.view.pitch = -0.3;
+            a.view.selected = 0;
+            a.body = None;
+            a.open_bench = None;
+            a.view.inventory = Inventory::default();
+            a.view.personal_crafting = Table::new(2, a.view.id, 42);
+            for (i, v, n) in [
+                (0, 9, 5),
+                (1, 21, 37),
+                (2, 3, 12),
+                (3, 90, 1),
+                (4, 91, 1),
+                (5, 93, 1),
+                (10, 9, 3),
+            ] {
+                assert!(a.view.inventory.add_slot(i, v, n));
+            }
+        })?;
     }
     Ok(())
 }

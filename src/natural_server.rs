@@ -3,7 +3,6 @@ use crate::{
     authority::Core,
     simulation::{Frame, Rules, population},
 };
-use std::collections::BTreeMap;
 impl Core {
     pub(crate) fn update_natural_population(&mut self) -> Result<(), String> {
         if let Some(error) = &self.simulation_error {
@@ -42,15 +41,7 @@ impl Core {
                 .as_ref()
                 .is_none_or(|s| s.environment == 0),
         };
-        let mut players = BTreeMap::new();
-        for id in &self.connected {
-            players.insert(
-                *id,
-                self.players
-                    .remove(id)
-                    .ok_or("Connected population observer is missing")?,
-            );
-        }
+        let players = crate::simulation::players::Input::active(self.connected.iter().copied());
         let output = self.simulation.population(
             population::Context {
                 terrain: &mut self.world,
@@ -65,7 +56,6 @@ impl Core {
                 creatures: crate::simulation::residents::CreatureInput::Residents,
             },
         )?;
-        self.players.extend(output.players);
         self.save_requested |= output.events.save;
         if let Some(error) = output.events.error {
             return Err(error);

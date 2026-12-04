@@ -19,7 +19,7 @@ fn setup(survival: bool, tcp: bool, declare: impl FnOnce(&mut Core)) -> (Harness
     crate::eggs_course::prepare(&mut c).unwrap();
     declare(&mut c);
     c.save().unwrap();
-    let tokens: Vec<_> = c.players.values().map(|a| a.token.clone()).collect();
+    let tokens: Vec<_> = c.players().map(|a| a.token.clone()).collect();
     let runtime = Runtime::new(
         c,
         Some("127.0.0.1:0".parse().unwrap()),

@@ -34,7 +34,7 @@ fn ordinary_interaction_retains_inventory_storage_and_consumes_only_the_source_i
                     survival,
                     ..Default::default()
                 },
-                actor,
+                (actor).into(),
                 randoms(),
             )
             .unwrap();
@@ -82,7 +82,7 @@ fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on
                 ..Default::default()
             },
             Rules::default(),
-            actor,
+            (actor).into(),
             randoms(),
         )
         .unwrap();
@@ -93,12 +93,13 @@ fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on
         .unwrap();
     assert!(matches!(call.operation, Operation::Interact));
     assert!(!call.actor.input.dig);
+    world.return_player(call.actor, true).unwrap();
     let output = world
         .inventory_changes(
             Rules::default(),
             Frame::default(),
             inventories::Batch {
-                players: BTreeMap::from([(1, call.actor)]),
+                players: players::Input::active([1]),
                 stores: vec![],
                 requests: vec![inventories::Request {
                     player: 1,
@@ -109,9 +110,8 @@ fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on
         )
         .unwrap();
     assert_eq!(output.events.0, [Ok(false)]);
-    assert!(world.world.resource::<Identities>().players.is_empty());
-    let mut players = output.players;
-    let actor = players.remove(&1).unwrap();
+    assert_eq!(world.player(1).unwrap().entity, entity);
+    let actor = world.detach_player(1).unwrap().unwrap();
     let mut randoms = call.randoms;
     randoms.weapons[0].unit();
     let expected = randoms.weapons[0].state();
@@ -160,7 +160,7 @@ fn bow_release_runs_the_existing_weapon_system_without_replacing_the_action_enti
                 ..Default::default()
             },
             Rules::default(),
-            actor,
+            (actor).into(),
             randoms(),
         )
         .unwrap();
@@ -193,7 +193,12 @@ fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_loa
     let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
     let (mut world, mut terrain, actor) = fixture(9);
     world
-        .begin_player_action(Frame::default(), Rules::default(), actor, randoms())
+        .begin_player_action(
+            Frame::default(),
+            Rules::default(),
+            (actor).into(),
+            randoms(),
+        )
         .unwrap();
     let call = world
         .player_action_step(&mut terrain, &mut catalog, None)
@@ -244,6 +249,8 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
     actor.weapon.state.start = Some(0.);
     let mut other = actor.clone();
     other.view.id = 2;
+    world.return_player(other, true).unwrap();
+    let other_entity = world.player(2).unwrap().entity;
     world
         .begin_player_action(
             Frame {
@@ -252,7 +259,7 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
                 ..Default::default()
             },
             Rules::default(),
-            actor,
+            (actor).into(),
             randoms(),
         )
         .unwrap();
@@ -262,7 +269,8 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
         .unwrap()
         .unwrap();
     assert!(matches!(call.operation, Operation::Effects(_)));
-    assert!(world.world.resource::<Identities>().players.is_empty());
+    assert_eq!(world.player(2).unwrap().entity, other_entity);
+    assert!(world.player(1).is_none());
     let output = world
         .weapons(
             Rules::default(),
@@ -272,7 +280,7 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
                 ..Default::default()
             },
             weapons::Batch {
-                players: BTreeMap::from([(2, other)]),
+                players: players::Input::active([2]),
                 requests: vec![weapons::Request {
                     player: 2,
                     operation: weapons::Operation::Cancel,
@@ -284,8 +292,9 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
         .unwrap();
     assert_eq!(output.events.results.len(), 1);
     assert_eq!(output.events.results[0], (2, Ok(false)));
-    assert!(output.players[&2].weapon.binding.is_none());
-    assert!(world.world.resource::<Identities>().players.is_empty());
+    assert!(world.player(2).unwrap().weapon.binding.is_none());
+    assert_eq!(world.player(2).unwrap().entity, other_entity);
+    assert!(world.player(1).is_none());
     let expected: [u64; 3] = std::array::from_fn(|index| output.randoms.weapons[index].state());
     let resume = call
         .reply
@@ -326,7 +335,7 @@ fn mining_runs_between_native_validation_and_publication_on_the_action_entity() 
                 survival: false,
                 ..Default::default()
             },
-            actor,
+            (actor).into(),
             randoms(),
         )
         .unwrap();
@@ -414,7 +423,7 @@ fn priority_placement_finishes_before_weapon_selection_and_rejected_placement_ca
                     ..Default::default()
                 },
                 Rules::default(),
-                actor,
+                (actor).into(),
                 randoms(),
             )
             .unwrap();

@@ -6,7 +6,7 @@ use crate::{
 };
 use bevy::math::{IVec2, IVec3, Vec3};
 pub fn prepare(core: &mut Core) -> Result<(), String> {
-    if core.players.is_empty() {
+    if core.simulation.player_count() == 0 {
         let (id, _) = core.join("Player".into(), None)?;
         core.disconnect(id);
         core.local_owner = Some(id);
@@ -32,37 +32,46 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
         }
     }
     core.spawn = [0.5, 65. + EYE, 0.5];
-    for (i, a) in core.players.values_mut().enumerate() {
-        let mut bag = if core.config.survival {
-            Inventory::default()
-        } else {
-            Inventory::creative()
-        };
-        bag.visible = 7;
-        for (slot, value, count) in [
-            (0, crate::item_damage::set(191 | (16 << 14), 37), 1),
-            (1, crate::item_damage::set(200 | (111 << 14), 19), 1),
-            (2, crate::item_damage::set(212 | (19 << 14), 23), 1),
-            (3, crate::item_damage::set(212 | (35 << 14), 23), 1),
-            (4, 191, 1),
-            (5, 200 | (15 << 14), 1),
-            (6, 212 | (1 << 14), 1),
-            (10, 192, 5),
-        ] {
-            assert!(bag.add_slot(slot, value, count));
-        }
-        a.view.inventory = bag;
-        a.view.selected = 0;
-        a.view.yaw = 0.;
-        a.view.pitch = 0.45;
-        a.view.level = 100.;
-        a.view.health = 1.;
-        a.view.food = 0.9;
-        a.view.position = [0.5 + i as f32 * 8., 65. + EYE, 0.5];
-        a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
-        a.weapon = Default::default();
-        a.ranged = None;
-        a.fatigue = Some(crate::sleep::Fatigue::new(1.));
+    let course_survival = core.config.survival;
+    for (i, player_id) in core
+        .simulation
+        .player_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .enumerate()
+    {
+        core.simulation.configure_player(player_id, |a| {
+            let mut bag = if course_survival {
+                Inventory::default()
+            } else {
+                Inventory::creative()
+            };
+            bag.visible = 7;
+            for (slot, value, count) in [
+                (0, crate::item_damage::set(191 | (16 << 14), 37), 1),
+                (1, crate::item_damage::set(200 | (111 << 14), 19), 1),
+                (2, crate::item_damage::set(212 | (19 << 14), 23), 1),
+                (3, crate::item_damage::set(212 | (35 << 14), 23), 1),
+                (4, 191, 1),
+                (5, 200 | (15 << 14), 1),
+                (6, 212 | (1 << 14), 1),
+                (10, 192, 5),
+            ] {
+                assert!(bag.add_slot(slot, value, count));
+            }
+            a.view.inventory = bag;
+            a.view.selected = 0;
+            a.view.yaw = 0.;
+            a.view.pitch = 0.45;
+            a.view.level = 100.;
+            a.view.health = 1.;
+            a.view.food = 0.9;
+            a.view.position = [0.5 + i as f32 * 8., 65. + EYE, 0.5];
+            a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
+            a.weapon = Default::default();
+            a.ranged = None;
+            a.fatigue = Some(crate::sleep::Fatigue::new(1.));
+        })?;
     }
     core.save()
 }

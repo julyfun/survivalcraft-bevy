@@ -9,14 +9,13 @@ use crate::{
     },
 };
 use bevy::math::Vec3;
-use std::collections::BTreeMap;
 
 impl Core {
     pub(crate) fn cancel_weapon(&mut self, id: u64) {
-        if let Some(actor) = self.players.remove(&id) {
+        if let Some(actor) = self.detach_player(id) {
             match self.weapon_action(actor, Operation::Cancel) {
                 Ok((actor, _)) => {
-                    self.players.insert(id, actor);
+                    self.put_player(id, actor);
                 }
                 Err(error) => self.simulation_error = Some(error),
             }
@@ -30,7 +29,7 @@ impl Core {
         let id = actor.view.id;
         if let Some(error) = &self.simulation_error {
             let error = error.clone();
-            self.players.insert(id, actor);
+            self.put_player(id, actor);
             return Err(error);
         }
         let rules = Rules {
@@ -39,6 +38,8 @@ impl Core {
             mode: self.mode() as u8,
             mechanics: self.mechanics(),
         };
+        self.simulation
+            .return_player(actor, self.connected.contains(&id))?;
         let output = self.simulation.weapons(
             rules,
             Frame {
@@ -48,7 +49,7 @@ impl Core {
                 dt: self.sim_dt,
             },
             weapons::Batch {
-                players: BTreeMap::from([(id, actor)]),
+                players: crate::simulation::players::Input::active([id]),
                 requests: vec![weapons::Request {
                     player: id,
                     operation,
@@ -65,11 +66,10 @@ impl Core {
         )?;
         self.weapon_randoms = output.randoms.weapons;
         self.blast.throw_random = output.randoms.throwing;
-        let mut players = output.players;
-        let actor = players
-            .remove(&id)
+        let actor = self
+            .simulation
+            .detach_player(id)?
             .ok_or("Weapon owner result is missing")?;
-        self.players.extend(players);
         let result = output
             .events
             .results
@@ -80,7 +80,7 @@ impl Core {
         let consumed = match result {
             Ok(result) => result,
             Err(error) => {
-                self.players.insert(id, actor);
+                self.put_player(id, actor);
                 return Err(error);
             }
         };
@@ -90,7 +90,7 @@ impl Core {
         }
         if let Some(error) = &self.simulation_error {
             let error = error.clone();
-            self.players.insert(id, actor);
+            self.put_player(id, actor);
             return Err(error);
         }
         Ok((actor, consumed))
@@ -125,14 +125,14 @@ impl Core {
                 } else {
                     for &id in &self.connected {
                         if let Some(listener) = self
-                            .players
-                            .get(&id)
-                            .or_else(|| (id == actor.view.id).then_some(actor))
+                            .player(id)
+                            .map(|a| a.view.position)
+                            .or_else(|| (id == actor.view.id).then_some(actor.view.position))
                         {
                             self.events.push((
                                 id,
                                 ServerMessage::MaterialSound(sound.for_listeners_with_delay(
-                                    std::iter::once(Vec3::from_array(listener.view.position)),
+                                    std::iter::once(Vec3::from_array(listener)),
                                     cue.delay.is_none(),
                                 )),
                             ));

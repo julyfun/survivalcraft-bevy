@@ -7,7 +7,6 @@ use crate::{
         ignition::{self, Operation},
     },
 };
-use std::collections::BTreeMap;
 impl Core {
     fn on_fire_action(&mut self, operation: Operation) -> Result<ignition::Events, String> {
         if let Some(error) = &self.simulation_error {
@@ -23,20 +22,12 @@ impl Core {
             Operation::Update => None,
             Operation::Set { target, .. } | Operation::Match { target, .. } => Some(*target),
         };
-        let mut players = BTreeMap::new();
-        if let Some(BodyId::Player(id)) = target {
-            if let Some(actor) = self.players.remove(&id) {
-                players.insert(id, actor);
-            }
-        } else if target.is_none() {
-            for id in &self.connected {
-                let actor = self
-                    .players
-                    .remove(id)
-                    .ok_or("Connected burning player is missing")?;
-                players.insert(*id, actor);
-            }
-        }
+        let ids: Vec<_> = match target {
+            Some(BodyId::Player(id)) => self.player(id).map(|_| vec![id]).unwrap_or_default(),
+            None => self.connected.iter().copied().collect(),
+            _ => Vec::new(),
+        };
+        let players = crate::simulation::players::Input::active(ids);
         let output = self.simulation.ignition(
             ignition::Context {
                 terrain: &mut self.world,
@@ -64,7 +55,6 @@ impl Core {
                 },
             },
         )?;
-        self.players.extend(output.players);
         self.blast.on_fire = output.saved.states;
         self.blast.player_fire = output.saved.players;
         self.blast.creature_fire = output.saved.creatures;

@@ -137,9 +137,11 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::crafting_parity::prepare_course(core)?;
     let p = bevy::math::IVec3::new(0, 65, 1);
     core.edit(p, 45);
-    for a in core.players.values_mut() {
-        a.view.inventory.add_slot(6, 37, 1);
-        a.view.inventory.add_slot(12, 45, 1);
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.inventory.add_slot(6, 37, 1);
+            a.view.inventory.add_slot(12, 45, 1);
+        })?;
     }
     core.save()
 }

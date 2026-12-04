@@ -44,7 +44,7 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                     rules: Rules::default(),
                     revision: 0,
                 },
-                BTreeMap::new(),
+                (BTreeMap::new()).into(),
             )
             .unwrap();
         authority
@@ -58,7 +58,7 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                     sky: 1.,
                 },
                 actors::Batch {
-                    players: BTreeMap::new(),
+                    players: (BTreeMap::new()).into(),
                     connected: BTreeSet::new(),
                     creatures: vec![].into(),
                     audio: None,
@@ -97,7 +97,7 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                 rules: Rules::default(),
                 revision: 0,
             },
-            BTreeMap::new(),
+            (BTreeMap::new()).into(),
         )
         .unwrap();
     assert!(authority.pickable_entity(id).is_none());

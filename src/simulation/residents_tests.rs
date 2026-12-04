@@ -44,13 +44,14 @@ fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_
     let (first, _) = core.join("First".into(), None).unwrap();
     let (second, _) = core.join("Second".into(), None).unwrap();
     for (id, position) in [(first, [0.5, 65., 0.5]), (second, [2.5, 65., 0.5])] {
-        let actor = core.players.get_mut(&id).unwrap();
+        let mut actor = core.detach_player(id).unwrap();
         let body = Body {
             position,
             ..Default::default()
         };
         actor.view.position = body.eye_with_yaw(0.).to_array();
         actor.body = Some(body);
+        core.put_player(actor.view.id, actor);
     }
     let cow = core
         .spawn_creature("Cow_Brown", Vec3::new(6.5, 65., 6.5), 0., 2.)
@@ -59,6 +60,10 @@ fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_
         .unwrap();
     core.spawn_creature("Ostrich", Vec3::new(10.5, 65., 8.5), 0., 2.)
         .unwrap();
+    let player_entities: Vec<_> = core
+        .players()
+        .map(|p| (p.view.id, p.entity, p.view.inventory.slots.as_ptr()))
+        .collect();
     let mut entities: BTreeMap<_, _> = core.creatures().map(|c| (c.view.id, c.entity)).collect();
     let cow_entity = entities[&cow];
     core.simulation.world.run_system_cached(removed).unwrap();
@@ -100,6 +105,12 @@ fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_
             "tick {tick}: {:?}",
             core.simulation_error
         );
+        assert!(!core.simulation.has_player_loans());
+        for &(id, entity, inventory) in &player_entities {
+            let player = core.player(id).unwrap();
+            assert_eq!(player.entity, entity, "player {id} was recreated at {tick}");
+            assert_eq!(player.view.inventory.slots.as_ptr(), inventory);
+        }
         for (&id, &entity) in &entities {
             if let Some(creature) = core.simulation.creature(id) {
                 assert_eq!(
@@ -210,7 +221,7 @@ fn isolated_cold_scenes_export_body_pending_and_transaction_results_without_leav
                     duration: 3.,
                 },
                 saved: ignition::Saved::default(),
-                players: BTreeMap::new(),
+                players: (BTreeMap::new()).into(),
                 creatures: vec![creature.clone()].into(),
             },
         )
@@ -232,7 +243,7 @@ fn isolated_cold_scenes_export_body_pending_and_transaction_results_without_leav
                     ignore: true,
                     cause: "Cold scene".into(),
                 }),
-                players: BTreeMap::new(),
+                players: (BTreeMap::new()).into(),
                 creatures: vec![creature.clone()].into(),
                 burning: BTreeSet::new(),
                 burning_loot: BTreeSet::new(),
@@ -248,7 +259,7 @@ fn isolated_cold_scenes_export_body_pending_and_transaction_results_without_leav
             Frame::default(),
             melee::Batch {
                 requests: Vec::new(),
-                players: BTreeMap::new(),
+                players: (BTreeMap::new()).into(),
                 creatures: vec![creature.clone()].into(),
                 policy: strikes::Policy::default(),
             },
@@ -271,7 +282,7 @@ fn isolated_cold_scenes_export_body_pending_and_transaction_results_without_leav
             storms::Batch {
                 operation: storms::Operation::Finish,
                 saved: ignition::Saved::default(),
-                players: BTreeMap::new(),
+                players: (BTreeMap::new()).into(),
                 creatures: vec![creature.clone()].into(),
             },
         )

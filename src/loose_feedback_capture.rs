@@ -11,9 +11,11 @@ use bevy::{
 };
 pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::repair_capture::prepare(core, true)?;
-    let a = core.players.get_mut(&core.local_owner.unwrap()).unwrap();
-    a.view.inventory.add_slot(1, 115, 1);
-    a.view.pitch = -0.18;
+    core.simulation
+        .configure_player(core.local_owner.ok_or("Missing course owner")?, |a| {
+            a.view.inventory.add_slot(1, 115, 1);
+            a.view.pitch = -0.18;
+        })?;
     core.edit(IVec3::new(0, 41, -3), 3);
     for (y, v) in [(42, 7), (43, 6), (44, 7)] {
         core.edit(IVec3::new(0, y, -3), v);

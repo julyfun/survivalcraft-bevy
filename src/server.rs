@@ -123,7 +123,10 @@ impl Peer {
             survival: core.config.survival,
             tick: core.tick,
             elapsed: core.simulation.time().elapsed,
-            you: core.players[&id].network_view(core.tick),
+            you: core
+                .player(id)
+                .ok_or("Connected player is missing")?
+                .network_view(core.tick),
         })
     }
 }
@@ -420,7 +423,13 @@ impl Runtime {
                 )?;
                 peer.io.send(&self.core.snapshot(id))?;
                 if peer.known_moving != Some(self.core.simulation.moving_state().revision) {
-                    let center = Vec3::from_array(self.core.players[&id].view.position);
+                    let center = Vec3::from_array(
+                        self.core
+                            .player(id)
+                            .ok_or("Connected player is missing")?
+                            .view
+                            .position,
+                    );
                     let near = |set: &crate::moving_blocks::Set| {
                         center.distance_squared(Vec3::from_array(set.position)) <= 128. * 128.
                     };
@@ -444,9 +453,15 @@ impl Runtime {
                     })?;
                     peer.known_moving = Some(self.core.simulation.moving_state().revision);
                 }
-                let center = key(Vec3::from_array(self.core.players[&id].view.position)
-                    .floor()
-                    .as_ivec3());
+                let center = key(Vec3::from_array(
+                    self.core
+                        .player(id)
+                        .ok_or("Connected player is missing")?
+                        .view
+                        .position,
+                )
+                .floor()
+                .as_ivec3());
                 peer.known
                     .retain(|k, _| (*k - center).abs().max_element() <= VIEW_RADIUS);
                 let mut missing = Vec::new();
@@ -638,7 +653,7 @@ impl LocalHost {
     ) -> Result<(Self, ClientIo, Option<String>), String> {
         let resume = core
             .local_owner
-            .and_then(|id| core.players.get(&id))
+            .and_then(|id| core.player(id))
             .map(|a| a.token.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let mut runtime = Runtime::with_lock(core, bind, stop.clone(), None, lease)?;

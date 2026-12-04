@@ -275,7 +275,7 @@ fn ecs_campfire_adapter_retains_state_and_releases_temporary_listeners() {
             },
             Batch {
                 operation: Operation::Update,
-                players: BTreeMap::from([(1, actor)]),
+                players: (BTreeMap::from([(1, actor)])).into(),
             },
         )
         .unwrap();
@@ -464,7 +464,7 @@ fn resident_fire_and_campfires_share_real_pickup_fuel_native_ticks_and_save_stat
     let camp_address = std::ptr::from_ref(core.simulation.world.resource::<items::Campfire>());
     for _ in 0..180 {
         for player in [player, observer] {
-            let sequence = core.players[&player].view.acknowledged + 1;
+            let sequence = core.player(player).unwrap().view.acknowledged + 1;
             core.command(
                 player,
                 sequence,

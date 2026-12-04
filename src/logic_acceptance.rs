@@ -62,17 +62,22 @@ fn scene(
             ] {
                 c.edit(p, v);
             }
-            let actor = c.players.values_mut().next().unwrap();
+            let fixture_id = c.simulation.player_ids().next().unwrap();
+            let mut actor = c.detach_player(fixture_id).unwrap();
             actor.view.position = [-2.5, 65. + crate::locomotion::EYE, 0.5];
             actor.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                 actor.view.position,
             )));
+            c.put_player(actor.view.id, actor);
         }
         c.edit(gate, u32::from(id) | (17 << 14));
         c.edit(lamp, 139 | (4 << 14));
-        let bag = &mut c.players.values_mut().next().unwrap().view.inventory;
+        let fixture_id = c.simulation.player_ids().next().unwrap();
+        let mut fixture_player = c.detach_player(fixture_id).unwrap();
+        let bag = &mut fixture_player.view.inventory;
         bag.remove_slot(4, 8);
         assert!(bag.add_slot(4, u32::from(id), 8));
+        c.put_player(fixture_player.view.id, fixture_player);
     });
     (h, who, other, gate, first, second, lamp)
 }

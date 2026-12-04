@@ -87,11 +87,12 @@ pub struct ProjectileBody {
     pub order: usize,
 }
 pub struct Batch {
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub players: players::Input,
     pub requests: Vec<Request>,
     pub randoms: Randoms,
 }
 pub struct Output {
+    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub events: Events,
     pub randoms: Randoms,
@@ -597,13 +598,7 @@ impl AuthorityWorld {
         batch: Batch,
         terrain: &mut Terrain,
     ) -> Result<Output, String> {
-        let mut ids = Vec::with_capacity(batch.players.len());
-        for actor in batch.players.into_values() {
-            let id = actor.view.id;
-            let cold = actor.body.is_none();
-            spawn_player(&mut self.world, actor, true)?;
-            ids.push((id, cold));
-        }
+        let cohort = self.enter_players(batch.players)?;
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
         self.world.insert_resource(batch.randoms);
@@ -611,16 +606,10 @@ impl AuthorityWorld {
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         self.world.run_schedule(WeaponStep);
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        let mut players = BTreeMap::new();
-        for (id, cold) in ids {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold {
-                actor.body = None;
-            }
-            players.insert(id, actor);
-        }
+        let _players = self.finish_players(cohort, true, false)?;
         Ok(Output {
-            players,
+            #[cfg(test)]
+            players: _players,
             randoms: std::mem::take(&mut *self.world.resource_mut::<Randoms>()),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })

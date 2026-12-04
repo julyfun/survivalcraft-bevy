@@ -238,7 +238,7 @@ fn ecs_lifecycle_adapter_preserves_legacy_drop_rng_order_and_unrelated_residents
                     cell: CELL,
                     identity: 4,
                 },
-                players: BTreeMap::from([(1, actor)]),
+                players: (BTreeMap::from([(1, actor)])).into(),
                 stores: vec![
                     Store {
                         cell: CELL,

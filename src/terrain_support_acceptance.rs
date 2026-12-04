@@ -48,7 +48,7 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
             for (i, name) in ["Miner", "Observer"].into_iter().enumerate() {
                 let (id, token) = c.join(name.into(), None).unwrap();
                 c.disconnect(id);
-                let a = c.players.get_mut(&id).unwrap();
+                let mut a = c.detach_player(id).unwrap();
                 a.view.position = [0.5 + 5. * i as f32, 91.65, 3.5];
                 a.view.level = 15.;
                 a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
@@ -61,6 +61,7 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
                 a.view.inventory.add_slot(0, 115, 1);
                 a.view.inventory.add_slot(1, 93, 1);
                 a.view.selected = 0;
+                c.put_player(a.view.id, a);
                 tokens.push(token);
             }
             c.save().unwrap();
@@ -139,7 +140,10 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
             // use inputs until the bucket is consumed, then release it so the
             // resulting empty bucket cannot immediately scoop the source back.
             for _ in 0..60 {
-                if h.runtime.core.players[&h.peers[who].id]
+                if h.runtime
+                    .core
+                    .player(h.peers[who].id)
+                    .unwrap()
                     .view
                     .inventory
                     .slots[1]
@@ -183,7 +187,10 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
                 "magma placement: source={}, fire={}, bucket={:?}, results={:?}",
                 h.runtime.core.world.value(sand),
                 h.runtime.core.world.value(flame),
-                h.runtime.core.players[&h.peers[who].id]
+                h.runtime
+                    .core
+                    .player(h.peers[who].id)
+                    .unwrap()
                     .view
                     .inventory
                     .slots[1],

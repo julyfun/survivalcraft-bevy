@@ -32,11 +32,14 @@ pub fn prepare_course(
         core.edit(IVec3::new(x, 65, z), 209 | (15 << 14));
     }
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 6.5];
-    for a in core.players.values_mut() {
-        a.view.position = core.spawn;
-        a.view.yaw = 0.;
-        a.view.pitch = -0.12;
-        a.body = None;
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.position = course_spawn;
+            a.view.yaw = 0.;
+            a.view.pitch = -0.12;
+            a.body = None;
+        })?;
     }
     let elapsed = core.simulation.time().elapsed;
     let season = core.simulation.time().calendar.view(elapsed).season;

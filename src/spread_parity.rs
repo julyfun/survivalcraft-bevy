@@ -250,9 +250,12 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
     core.edit(IVec3::new(20, 65, -4), 92);
     core.edit(IVec3::new(20, 66, -4), 18);
     core.spawn = [-4.5, 65. + crate::locomotion::EYE, -8.5];
-    for a in core.players.values_mut() {
-        a.view.position = core.spawn;
-        a.body = None;
+    let course_spawn = core.spawn;
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.configure_player(player_id, |a| {
+            a.view.position = course_spawn;
+            a.body = None;
+        });
     }
 }
 #[cfg(test)]

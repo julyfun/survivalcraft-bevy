@@ -45,13 +45,14 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.local_owner = Some(owner);
     for (id, x) in [(owner, 0.5), (core.join("Observer".into(), None)?.0, 8.5)] {
         core.disconnect(id);
-        let a = core.players.get_mut(&id).unwrap();
-        a.view.position = [x, core.spawn[1], 2.5];
-        a.view.yaw = 0.;
-        a.view.pitch = -0.23;
-        a.body = None;
-        a.view.inventory = crate::inventory::Inventory::default();
-        a.view.selected = 0;
+        core.simulation.configure_player(id, |a| {
+            a.view.position = [x, core.spawn[1], 2.5];
+            a.view.yaw = 0.;
+            a.view.pitch = -0.23;
+            a.body = None;
+            a.view.inventory = crate::inventory::Inventory::default();
+            a.view.selected = 0;
+        })?;
     }
     core.save()
 }

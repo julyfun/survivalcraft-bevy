@@ -230,12 +230,13 @@ pub struct Context<'a> {
 pub struct Batch {
     pub operation: Operation,
     pub saved: ignition::Saved,
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub players: players::Input,
     pub creatures: residents::CreatureInput,
 }
 pub struct Output {
     pub saved: ignition::Saved,
     pub events: Events,
+    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
@@ -250,12 +251,9 @@ impl AuthorityWorld {
             .map_unchanged(|storm| &mut storm.0)
     }
     pub fn storms(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
-        let mut players = Vec::new();
-        let residents = self.enter_creatures(batch.creatures, true)?;
-        for actor in batch.players.into_values() {
-            players.push((actor.view.id, actor.body.is_none()));
-            spawn_player(&mut self.world, actor, true)?;
-        }
+        let cohort = self.enter_players(batch.players)?;
+        let (cohort, residents) =
+            self.enter_creatures_with_players(cohort, batch.creatures, true)?;
         self.world.insert_resource(batch.operation);
         self.world.insert_resource(batch.saved);
         self.world.insert_resource(context.frame);
@@ -266,16 +264,23 @@ impl AuthorityWorld {
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
         let initialized = self.world.resource::<Events>().prepared;
-        let mut output_players = BTreeMap::new();
-        for (id, cold) in players {
-            let entity = self.world.resource::<Identities>().players[&id];
+        let ids: Vec<_> = self
+            .world
+            .resource::<Identities>()
+            .players
+            .keys()
+            .copied()
+            .collect();
+        for id in ids {
+            let entity = *self
+                .world
+                .resource::<Identities>()
+                .players
+                .get(&id)
+                .ok_or("Fire player is missing")?;
             self.export_body_fire(entity, BodyId::Player(id))?;
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold && !initialized {
-                actor.body = None;
-            }
-            output_players.insert(id, actor);
         }
+        let _players = self.finish_players(cohort, !initialized, false)?;
         let ids = self.world.resource::<residents::Registry>().0.clone();
         for id in ids {
             let entity = *self
@@ -290,7 +295,8 @@ impl AuthorityWorld {
         Ok(Output {
             saved: std::mem::take(&mut *self.world.resource_mut::<ignition::Saved>()),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
-            players: output_players,
+            #[cfg(test)]
+            players: _players,
             #[cfg(test)]
             creatures: _output_creatures,
         })

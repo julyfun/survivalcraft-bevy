@@ -2573,8 +2573,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         sleep_course::prepare(&mut core, sleep_course::Kind::Manual)?;
                         // Acceptance-only initial selection; Q has an actual item
                         // to lose if a modal dialog leaks the key through.
-                        for actor in core.players.values_mut() {
-                            actor.view.selected = 1;
+                        for player_id in
+                            core.simulation.player_ids().collect::<Vec<_>>().into_iter()
+                        {
+                            core.simulation.configure_player(player_id, |actor| {
+                                actor.view.selected = 1;
+                            })?;
                         }
                         core.save()?;
                     }
@@ -2624,9 +2628,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             core.edit(IVec3::new(x, 69, z), 3);
                         }
                     }
-                    for a in core.players.values_mut() {
-                        a.view.yaw = 0.5;
-                        a.view.pitch = -0.35;
+                    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+                        core.simulation.configure_player(player_id, |a| {
+                            a.view.yaw = 0.5;
+                            a.view.pitch = -0.35;
+                        })?;
                     }
                     core.save()?;
                 }
@@ -2646,16 +2652,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     vitals_server::prepare_course(&mut core)?;
                 }
                 if capture_cold_overlay {
-                    for actor in core.players.values_mut() {
-                        actor.vitals.temperature = 0.5;
-                        actor.vitals.last_temperature = 0.5;
-                        actor.view.vitals = (&actor.vitals).into();
+                    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+                        core.simulation.configure_player(player_id, |actor| {
+                            actor.vitals.temperature = 0.5;
+                            actor.vitals.last_temperature = 0.5;
+                            actor.view.vitals = (&actor.vitals).into();
+                        })?;
                     }
                 }
                 if vitals_in_water {
-                    for actor in core.players.values_mut() {
-                        actor.view.position = [0.5, 67.5 + locomotion::EYE, 0.5];
-                        actor.body = None;
+                    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+                        core.simulation.configure_player(player_id, |actor| {
+                            actor.view.position = [0.5, 67.5 + locomotion::EYE, 0.5];
+                            actor.body = None;
+                        })?;
                     }
                 }
             } else if clothing_course {

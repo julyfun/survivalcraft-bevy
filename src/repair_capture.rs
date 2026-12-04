@@ -19,21 +19,24 @@ pub fn prepare(core: &mut crate::authority::Core, cave: bool) -> Result<(), Stri
         ))?,
     ));
     let owner = core.local_owner.unwrap();
-    let a = core.players.get_mut(&owner).unwrap();
-    a.view
-        .inventory
-        .slots
-        .fill(crate::inventory::Slot::default());
-    a.view.inventory.add_slot(0, 31, 40);
-    a.view.selected = 0;
-    a.view.yaw = 0.;
-    a.view.pitch = -0.18;
+    core.simulation.configure_player(owner, |a| {
+        a.view
+            .inventory
+            .slots
+            .fill(crate::inventory::Slot::default());
+        a.view.inventory.add_slot(0, 31, 40);
+        a.view.selected = 0;
+        a.view.yaw = 0.;
+        a.view.pitch = -0.18;
+        if cave {
+            a.view.position = [0.5, 40. + crate::locomotion::EYE, 0.5];
+            a.body = Some(crate::locomotion::Body {
+                position: [0.5, 40., 0.5],
+                ..default()
+            });
+        }
+    })?;
     if cave {
-        a.view.position = [0.5, 40. + crate::locomotion::EYE, 0.5];
-        a.body = Some(crate::locomotion::Body {
-            position: [0.5, 40., 0.5],
-            ..default()
-        });
         // Flat worlds are soil: carving directly below it correctly collapses
         // the ceiling. Build a stone shell before excavating the test chamber.
         for x in -4..=4 {
@@ -398,11 +401,11 @@ mod tests {
         .unwrap();
         prepare(&mut core, true).unwrap();
         let owner = core.local_owner.unwrap();
-        let token = core.players[&owner].token.clone();
+        let token = core.player(owner).unwrap().token.clone();
         core.join("Operator".into(), Some(&token)).unwrap();
         let target = IVec3::new(0, 39, -3);
         for _ in 0..12 {
-            let actor = &core.players[&owner];
+            let actor = &core.player(owner).unwrap();
             let delta =
                 target.as_vec3() + Vec3::new(0.5, 1., 0.5) - Vec3::from_array(actor.view.position);
             let input = Input {
@@ -436,8 +439,8 @@ mod tests {
         }
         panic!(
             "Torch placement failed: position={:?} count={} target={} destination={}",
-            core.players[&owner].view.position,
-            core.players[&owner].view.inventory.slot(0).count,
+            core.player(owner).unwrap().view.position,
+            core.player(owner).unwrap().view.inventory.slot(0).count,
             core.world.value(target),
             core.world.value(target + IVec3::Y)
         );

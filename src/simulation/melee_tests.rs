@@ -303,7 +303,7 @@ fn ecs_melee_adapter_moves_player_containers_without_copying_and_preserves_stats
             },
             Batch {
                 requests: vec![request(1, BodyId::Creature(7))],
-                players: BTreeMap::from([(1, actor)]),
+                players: (BTreeMap::from([(1, actor)])).into(),
                 creatures: vec![target].into(),
                 policy: strikes::Policy::default(),
             },

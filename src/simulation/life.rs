@@ -56,12 +56,13 @@ pub enum Pass {
 }
 pub struct Batch {
     pub pass: Pass,
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub players: players::Input,
     pub creatures: residents::CreatureInput,
     pub burning: BTreeSet<BodyId>,
     pub burning_loot: BTreeSet<BodyId>,
 }
 pub struct Output {
+    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,

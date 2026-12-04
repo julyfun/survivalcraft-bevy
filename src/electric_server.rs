@@ -73,14 +73,14 @@ impl Core {
             );
         for &id in &self.connected {
             if let Some(listener) = self
-                .players
-                .get(&id)
-                .or_else(|| actor.filter(|a| id == a.view.id))
+                .player(id)
+                .map(|a| a.view.position)
+                .or_else(|| actor.filter(|a| id == a.view.id).map(|a| a.view.position))
             {
                 self.events.push((
                     id,
                     crate::protocol::ServerMessage::MaterialSound(sound.for_listeners_with_delay(
-                        std::iter::once(Vec3::from_array(listener.view.position)),
+                        std::iter::once(Vec3::from_array(listener)),
                         true,
                     )),
                 ));

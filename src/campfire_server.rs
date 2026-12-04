@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use bevy::math::IVec3;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 impl Core {
     fn campfire_action(&mut self, operation: Operation) -> Result<bool, String> {
         if let Some(error) = &self.simulation_error {
@@ -30,14 +30,12 @@ impl Core {
                     .chunks
                     .keys()
                     .any(|k| !self.simulation.campfire_chunks().contains(&k.to_array())));
-        let mut players = BTreeMap::new();
-        if need_listeners {
-            for id in &self.connected {
-                if let Some(actor) = self.players.remove(id) {
-                    players.insert(*id, actor);
-                }
-            }
-        }
+        let players = crate::simulation::players::Input::active(
+            self.connected
+                .iter()
+                .copied()
+                .filter(|id| need_listeners && self.player(*id).is_some()),
+        );
         let output = self.simulation.campfires(
             campfires::Context {
                 terrain: &mut self.world,
@@ -52,7 +50,6 @@ impl Core {
             },
             campfires::Batch { operation, players },
         )?;
-        self.players.extend(output.players);
         if let Some(error) = output.events.error {
             return Err(error);
         }
@@ -72,11 +69,7 @@ impl Core {
                         self.emit_blast(crate::blast::campfire_sound(cell, increase))
                     }
                     Effect::Explosion(request) => {
-                        if self
-                            .connected
-                            .iter()
-                            .any(|id| !self.players.contains_key(id))
-                        {
+                        if self.connected.iter().any(|id| self.player(*id).is_none()) {
                             self.pending_explosions
                                 .push(crate::furnace::ExplosionRequest {
                                     cell: request.cell,

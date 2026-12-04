@@ -49,11 +49,13 @@ pub enum Pass {
     Commands(Vec<Command>),
     Connections(Vec<Change>),
 }
+#[cfg(test)]
 pub struct Participant {
     pub actor: crate::authority::Actor,
     pub connected: bool,
 }
 pub struct Output {
+    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub commands: Results,
     pub connections: ConnectionResults,
@@ -235,15 +237,10 @@ impl AuthorityWorld {
         rules: Rules,
         frame: Frame,
         pass: Pass,
-        participants: Vec<Participant>,
+        participants: players::Input,
     ) -> Result<Output, String> {
-        let mut ids = Vec::with_capacity(participants.len());
-        for participant in participants {
-            let id = participant.actor.view.id;
-            let cold = participant.actor.body.is_none();
-            spawn_player(&mut self.world, participant.actor, participant.connected)?;
-            ids.push((id, cold));
-        }
+        let connections = matches!(&pass, Pass::Connections(_));
+        let cohort = self.enter_players(participants)?;
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
         match pass {
@@ -256,16 +253,10 @@ impl AuthorityWorld {
                 self.world.run_schedule(ConnectionStep);
             }
         }
-        let mut players = BTreeMap::new();
-        for (id, cold) in ids {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold {
-                actor.body = None;
-            }
-            players.insert(id, actor);
-        }
+        let _players = self.finish_players(cohort, true, connections)?;
         Ok(Output {
-            players,
+            #[cfg(test)]
+            players: _players,
             commands: std::mem::take(&mut *self.world.resource_mut::<Results>()),
             connections: std::mem::take(&mut *self.world.resource_mut::<ConnectionResults>()),
         })

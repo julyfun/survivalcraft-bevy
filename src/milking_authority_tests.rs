@@ -64,7 +64,7 @@ fn original_bucket_on_use_all_132_normal_creative_body_fluid_occlusion_and_full_
         c.simulation.time_mut().elapsed = 100.;
         c.simulation.time_mut().calendar.game_time = 100.;
         let (id, _) = c.join("Milker".into(), None).unwrap();
-        let mut a = c.players.remove(&id).unwrap();
+        let mut a = c.detach_player(id).unwrap();
         a.view.position = serde_json::from_value(row["eye"].clone()).unwrap();
         a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
         a.view.inventory = if row["creative"] == true {
@@ -331,12 +331,13 @@ fn health_attacked_callback_recruits_matching_bull_for_thirty_seconds() {
         c.import_creature(creature(id, model, [x, 65., 0.], [1.3, 1.4, 1.3], 1.));
     }
     let (id, _) = c.join("Attacker".into(), None).unwrap();
-    let a = c.players.get_mut(&id).unwrap();
+    let mut a = c.detach_player(id).unwrap();
     a.body = Some(Body {
         position: [0., 65., 0.],
         ..Default::default()
     });
-    let frame = c.actor_chase_frame(&c.players[&id]).unwrap();
+    c.put_player(a.view.id, a);
+    let frame = c.simulation.player_frame(id).unwrap();
     c.creature_attacked_by(900, BodyId::Player(id), frame.position, Some(&frame));
     let chase = c
         .creatures()

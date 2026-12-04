@@ -26,6 +26,7 @@ pub mod munitions;
 pub mod physiology;
 pub mod placement;
 pub mod player_actions;
+pub mod players;
 pub mod population;
 pub mod reactions;
 pub mod residents;
@@ -168,6 +169,7 @@ impl Plugin for AuthorityPlugin {
             .init_resource::<BodyEvents>()
             .init_resource::<NavigationBodies>()
             .init_resource::<entities::Identities>()
+            .init_resource::<players::Loans>()
             .init_resource::<residents::Registry>()
             .init_schedule(AuthorityStep)
             .configure_sets(
@@ -930,16 +932,9 @@ impl AuthorityWorld {
         batch: life::Batch,
     ) -> Result<life::Output, String> {
         let preserve_uninitialized = matches!(&batch.pass, life::Pass::Injury(_));
-        let uninitialized: BTreeSet<_> = batch
-            .players
-            .iter()
-            .filter_map(|(id, a)| a.body.is_none().then_some(BodyId::Player(*id)))
-            .collect();
-        let residents = self.enter_creatures(batch.creatures, false)?;
-        let player_ids: Vec<_> = batch.players.keys().copied().collect();
-        for actor in batch.players.into_values() {
-            entities::spawn_player(&mut self.world, actor, true)?;
-        }
+        let cohort = self.enter_players(batch.players)?;
+        let (cohort, residents) =
+            self.enter_creatures_with_players(cohort, batch.creatures, false)?;
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
         self.world.insert_resource(frame);
@@ -957,18 +952,12 @@ impl AuthorityWorld {
         }
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        let mut players = BTreeMap::new();
-        for id in player_ids {
-            let (mut actor, _) = entities::take_player(&mut self.world, id)?;
-            if preserve_uninitialized && uninitialized.contains(&BodyId::Player(id)) {
-                actor.body = None;
-            }
-            players.insert(id, actor);
-        }
+        let _players = self.finish_players(cohort, preserve_uninitialized, false)?;
         let _creatures = self.finish_creatures(residents, preserve_uninitialized, true)?;
         let events = std::mem::take(&mut *self.world.resource_mut::<life::Events>());
         Ok(life::Output {
-            players,
+            #[cfg(test)]
+            players: _players,
             #[cfg(test)]
             creatures: _creatures,
             events,

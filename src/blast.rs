@@ -308,42 +308,15 @@ fn ids(core: &Core) -> Vec<BodyId> {
         .chain(core.creatures().map(|c| BodyId::Creature(c.view.id)))
         .collect()
 }
-enum BodyMut<'w> {
-    Native(&'w mut Body),
-    Resident(bevy::ecs::change_detection::Mut<'w, Body>),
-}
-impl std::ops::Deref for BodyMut<'_> {
-    type Target = Body;
-    fn deref(&self) -> &Body {
-        match self {
-            Self::Native(body) => body,
-            Self::Resident(body) => body,
-        }
-    }
-}
-impl std::ops::DerefMut for BodyMut<'_> {
-    fn deref_mut(&mut self) -> &mut Body {
-        match self {
-            Self::Native(body) => body,
-            Self::Resident(body) => body,
-        }
-    }
-}
-fn body_mut(core: &mut Core, id: BodyId) -> Result<BodyMut<'_>, String> {
+fn body_mut(
+    core: &mut Core,
+    id: BodyId,
+) -> Result<bevy::ecs::change_detection::Mut<'_, Body>, String> {
     match id {
-        BodyId::Player(id) => {
-            let actor = core.players.get_mut(&id).ok_or("Blast player is missing")?;
-            let body = actor
-                .body
-                .get_or_insert_with(|| Body::from_eye(Vec3::from_array(actor.view.position)));
-            Ok(BodyMut::Native(body))
-        }
-        BodyId::Creature(id) => core
-            .simulation
-            .creature_body_mut(id)
-            .map(BodyMut::Resident)
-            .ok_or_else(|| "Blast creature body is missing".into()),
+        BodyId::Player(id) => core.simulation.player_body_mut(id),
+        BodyId::Creature(id) => core.simulation.creature_body_mut(id),
     }
+    .ok_or_else(|| "Blast body is missing".into())
 }
 fn fire(core: &Core, id: BodyId) -> f32 {
     if let Some(s) = core.blast.on_fire.get(&encoded(id)) {
@@ -379,7 +352,7 @@ fn dynamic_bodies(core: &Core) -> Vec<BlastBody> {
                 impulse: b.total_impulse,
                 shaking: b.shaking,
                 health: Some(match id {
-                    BodyId::Player(id) => core.players.get(&id)?.view.health,
+                    BodyId::Player(id) => core.player(id)?.view.health,
                     BodyId::Creature(id) => core.simulation.creature(id)?.view.health,
                 }),
                 invulnerable: matches!(id, BodyId::Player(_)) && !core.config.survival,
@@ -433,7 +406,7 @@ fn apply_bodies(core: &mut Core, bodies: &[BlastBody]) {
         }
         if let Some(h) = state.health {
             let current = match id {
-                BodyId::Player(id) => core.players.get(&id).map(|player| player.view.health),
+                BodyId::Player(id) => core.player(id).map(|player| player.view.health),
                 BodyId::Creature(id) => core
                     .simulation
                     .creature(id)
@@ -573,7 +546,7 @@ impl Core {
     pub(crate) fn emit_blast(&mut self, effect: Effect) {
         let p = effect.position();
         for &id in &self.connected {
-            if self.players.get(&id).is_some_and(|a| {
+            if self.player(id).is_some_and(|a| {
                 Vec3::from_array(a.view.position).distance_squared(p) <= 160f32.powi(2)
             }) {
                 self.events
@@ -585,7 +558,7 @@ impl Core {
     /// owner in normal distance-filtered event delivery without a client bypass.
     pub(crate) fn emit_actor_blast(&mut self, actor: &crate::authority::Actor, effect: Effect) {
         let own = self.connected.contains(&actor.view.id)
-            && !self.players.contains_key(&actor.view.id)
+            && !self.player(actor.view.id).is_some()
             && Vec3::from_array(actor.view.position).distance_squared(effect.position())
                 <= 160f32.powi(2);
         self.emit_blast(effect.clone());
@@ -730,9 +703,11 @@ impl Core {
             pickables: dynamic_pickables(self),
             projectiles: dynamic_projectiles(self),
         };
-        let listener = self.connected.first().map_or(Vec3::ZERO, |id| {
-            Vec3::from_array(self.players[id].view.position)
-        });
+        let listener = self
+            .connected
+            .first()
+            .and_then(|id| self.player(*id))
+            .map_or(Vec3::ZERO, |a| Vec3::from_array(a.view.position));
         let old = self.simulation.projectile_count();
         let result = (|| -> Result<Option<crate::simulation::exploding::Output>, String> {
             self.simulation.explosion_begin(&mut dynamics, listener)?;
@@ -880,12 +855,14 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
         body: None,
         home: [2.5, 0.5],
     });
-    for a in core.players.values_mut() {
-        a.view.inventory = crate::inventory::Inventory::default();
-        a.view.inventory.add_slot(0, 249, 3);
-        a.view.inventory.add_slot(1, 105, 1);
-        a.view.inventory.add_slot(2, 108, 8);
-        a.view.inventory.add_slot(3, 64, 1);
+    for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
+        core.simulation.configure_player(player_id, |a| {
+            a.view.inventory = crate::inventory::Inventory::default();
+            a.view.inventory.add_slot(0, 249, 3);
+            a.view.inventory.add_slot(1, 105, 1);
+            a.view.inventory.add_slot(2, 108, 8);
+            a.view.inventory.add_slot(3, 64, 1);
+        })?;
     }
     core.save()
 }
@@ -1140,9 +1117,11 @@ impl projectiles::World for Environment<'_> {
         if power > 0. {
             if let BodyId::Player(player) = id {
                 power = self.core.armor_power(player, power);
-                power /= self.core.players[&player]
-                    .level_factors(self.core.mode() as u8)
-                    .resilience;
+                let Some(actor) = self.core.player(player) else {
+                    self.core.simulation_error = Some("Explosion target player is missing".into());
+                    return;
+                };
+                power /= actor.level_factors(self.core.mode() as u8).resilience;
             }
             self.core.blast.attack_random.range(0, 5);
             let damage = power / attack;

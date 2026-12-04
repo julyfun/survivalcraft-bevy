@@ -35,14 +35,13 @@ impl Core {
                 sky,
             },
             crate::simulation::actors::Batch {
-                players: std::mem::take(&mut self.players),
+                players: crate::simulation::players::Input::active(self.simulation.player_ids()),
                 connected: self.connected.clone(),
                 creatures: crate::simulation::residents::CreatureInput::Residents,
                 audio: self.blast.material_audio.take(),
                 friendly_fire: self.world_rules.as_ref().is_none_or(|r| r.friendly_fire),
             },
         )?;
-        self.players = output.players;
         self.blast.material_audio = output.audio;
         self.blast
             .clothing_random

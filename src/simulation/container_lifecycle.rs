@@ -21,7 +21,7 @@ pub struct Events {
 struct Candidates(BTreeMap<[i32; 3], Vec<Entity>>);
 pub struct Batch {
     pub change: Change,
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub players: players::Input,
     pub stores: Vec<Store>,
 }
 pub struct Context<'a> {
@@ -31,6 +31,7 @@ pub struct Context<'a> {
     pub catalog: &'a mut Catalog,
 }
 pub struct Output {
+    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub events: Events,
 }
@@ -194,11 +195,7 @@ impl AuthorityWorld {
                 .or_default()
                 .push(entity);
         }
-        let mut players = Vec::with_capacity(batch.players.len());
-        for actor in batch.players.into_values() {
-            players.push((actor.view.id, actor.body.is_none()));
-            spawn_player(&mut self.world, actor, true)?;
-        }
+        let cohort = self.enter_players(batch.players)?;
         for store in batch.stores {
             let cell = store.cell;
             let entity = spawn_unindexed(&mut self.world, store);
@@ -217,16 +214,10 @@ impl AuthorityWorld {
         self.world.run_schedule(LifecycleStep);
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        let mut output_players = BTreeMap::new();
-        for (id, cold) in players {
-            let (mut actor, _) = take_player(&mut self.world, id)?;
-            if cold {
-                actor.body = None;
-            }
-            output_players.insert(id, actor);
-        }
+        let _players = self.finish_players(cohort, true, false)?;
         Ok(Output {
-            players: output_players,
+            #[cfg(test)]
+            players: _players,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }

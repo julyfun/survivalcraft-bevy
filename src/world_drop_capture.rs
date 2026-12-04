@@ -92,30 +92,32 @@ pub fn prepare(core: &mut crate::authority::Core, kind: Kind) -> Result<(), Stri
     let (id, _) = core.join("World throw".into(), None)?;
     core.disconnect(id);
     core.local_owner = Some(id);
-    let a = core.players.get_mut(&id).unwrap();
-    a.view.position = core.spawn;
-    a.body = None;
-    a.view.yaw = 0.;
-    a.view.pitch = -0.3;
-    a.view.inventory = if kind == Kind::Creative {
-        Inventory::creative()
-    } else {
-        Inventory::default()
-    };
-    a.view.inventory.add_slot(0, 9, 5);
-    a.view.inventory.add_slot(10, 9, 3);
-    a.view.personal_crafting.add(0, 9, 5, &core.catalog, 1.);
-    let mut clothing = crate::clothing::State::new(42);
-    clothing.set(1, vec![203 | (37 << 14), 203 | (1 << 14)]);
-    a.view.clothes = (&clothing).into();
-    a.clothing = Some(clothing);
+    core.simulation.configure_player(id, |a| {
+        a.view.position = core.spawn;
+        a.body = None;
+        a.view.yaw = 0.;
+        a.view.pitch = -0.3;
+        a.view.inventory = if kind == Kind::Creative {
+            Inventory::creative()
+        } else {
+            Inventory::default()
+        };
+        a.view.inventory.add_slot(0, 9, 5);
+        a.view.inventory.add_slot(10, 9, 3);
+        a.view.personal_crafting.add(0, 9, 5, &core.catalog, 1.);
+        let mut clothing = crate::clothing::State::new(42);
+        clothing.set(1, vec![203 | (37 << 14), 203 | (1 << 14)]);
+        a.view.clothes = (&clothing).into();
+        a.clothing = Some(clothing);
+    })?;
     let (observer, _) = core.join("World throw observer".into(), None)?;
     core.disconnect(observer);
-    let a = core.players.get_mut(&observer).unwrap();
-    a.view.position = [2.5, 65. + crate::locomotion::EYE, 0.5];
-    a.view.yaw = (2f32 / 3.).atan();
-    a.view.pitch = -0.3;
-    a.body = None;
+    core.simulation.configure_player(observer, |a| {
+        a.view.position = [2.5, 65. + crate::locomotion::EYE, 0.5];
+        a.view.yaw = (2f32 / 3.).atan();
+        a.view.pitch = -0.3;
+        a.body = None;
+    })?;
     core.save()
 }
 #[derive(Resource, Default)]

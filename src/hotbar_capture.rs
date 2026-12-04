@@ -39,22 +39,23 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
     let (id, _) = core.join("Legacy toolbar".into(), None)?;
     core.disconnect(id);
     core.local_owner = Some(id);
-    let a = core.players.get_mut(&id).unwrap();
-    a.view.inventory = if core.config.survival {
-        Inventory::default()
-    } else {
-        Inventory::creative()
-    };
-    for (i, value, count) in [(0, 9, 4), (7, 9, 5), (8, 3 | (1 << 14), 2), (9, 29, 1)] {
-        a.view.inventory.add_slot(i, value, count);
-    }
-    a.view.selected = 9;
-    a.view.yaw = 0.7;
-    a.view.position = core.spawn;
-    a.body = Some(Body {
-        position: [0.5, 65., 0.5],
-        ..Default::default()
-    });
+    core.simulation.configure_player(id, |a| {
+        a.view.inventory = if core.config.survival {
+            Inventory::default()
+        } else {
+            Inventory::creative()
+        };
+        for (i, value, count) in [(0, 9, 4), (7, 9, 5), (8, 3 | (1 << 14), 2), (9, 29, 1)] {
+            a.view.inventory.add_slot(i, value, count);
+        }
+        a.view.selected = 9;
+        a.view.yaw = 0.7;
+        a.view.position = core.spawn;
+        a.body = Some(Body {
+            position: [0.5, 65., 0.5],
+            ..Default::default()
+        });
+    })?;
     core.save()
 }
 pub fn drive(

@@ -59,15 +59,18 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
         })?;
     }
     core.spawn = [0.5, 71. + crate::locomotion::EYE, -8.5];
-    for (&id, actor) in &mut core.players {
-        actor.view.position = [
-            if id == 1 { 0.5 } else { 2.5 },
-            core.spawn[1],
-            core.spawn[2],
-        ];
-        actor.view.yaw = std::f32::consts::PI;
-        actor.view.pitch = -0.08;
-        actor.body = None;
+    let player_ids: Vec<_> = core.simulation.player_ids().collect();
+    for id in player_ids {
+        core.simulation.configure_player(id, |actor| {
+            actor.view.position = [
+                if id == 1 { 0.5 } else { 2.5 },
+                core.spawn[1],
+                core.spawn[2],
+            ];
+            actor.view.yaw = std::f32::consts::PI;
+            actor.view.pitch = -0.08;
+            actor.body = None;
+        })?;
     }
     core.save()
 }

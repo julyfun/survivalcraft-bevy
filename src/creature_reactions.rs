@@ -77,8 +77,7 @@ impl Core {
             .connected
             .iter()
             .filter_map(|&id| {
-                self.players
-                    .get(&id)
+                self.player(id)
                     .map(|p| Vec3::from_array(p.view.position))
                     .or_else(|| listener.filter(|(owner, _)| *owner == id).map(|(_, at)| at))
                     .map(|at| (id, at))

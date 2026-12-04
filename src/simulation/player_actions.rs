@@ -46,6 +46,7 @@ impl Token {
     }
 }
 pub struct Output {
+    #[cfg(test)]
     pub actor: Option<Actor>,
     pub randoms: weapons::Randoms,
     pub save_requested: bool,
@@ -88,7 +89,8 @@ struct Runtime {
     dig: bool,
     ticket: u64,
     waiting: Option<(u64, Boundary)>,
-    loan: Option<PlayerLoan>,
+    #[cfg(test)]
+    scene: bool,
     placement_boundary: Option<Boundary>,
     save_requested: bool,
     error: Option<String>,
@@ -197,13 +199,12 @@ fn callback(world: &mut World, operation: Operation, boundary: Boundary) -> Resu
         .ok_or("Action callback counter exhausted")?;
     let id = runtime.id;
     let save_requested = runtime.save_requested;
-    let (actor, loan) = lend_player(world, id)?;
+    let actor = players::detach(world, id)?.ok_or("Action player loan is missing")?;
     // Nested native interactions can cancel another player's weapon. Transfer
     // this shared stream with the loan, so nested calls retain source RNG order.
     let randoms = std::mem::take(&mut *world.resource_mut::<weapons::Randoms>());
     let mut runtime = world.resource_mut::<Runtime>();
     runtime.ticket = ticket;
-    runtime.loan = Some(loan);
     runtime.waiting = Some((ticket, boundary));
     runtime.phase = Phase::Waiting;
     Ok(Call {
@@ -221,13 +222,8 @@ fn resume_callback(world: &mut World, resume: Resume) -> Result<(), String> {
         .waiting
         .take()
         .ok_or("Action callback is not pending")?;
-    let loan = world
-        .resource_mut::<Runtime>()
-        .loan
-        .take()
-        .ok_or("Action player loan is missing")?;
     let (actor, feedback) = resume.outcome?;
-    loan.restore(world, actor)?;
+    players::restore(world, actor, true)?;
     match (boundary, feedback) {
         (Boundary::Priority, Feedback::Interacted(used)) => {
             complete_interaction(world, Boundary::Priority, used)?
@@ -392,28 +388,55 @@ fn advance(world: &mut World) {
         runtime.error = Some(error.clone());
         runtime.phase = Phase::Done;
         runtime.waiting = None;
-        runtime.loan = None;
     }
     world.resource_mut::<Reply>().0 = Some(result);
+}
+pub enum Owner {
+    Resident(PlayerId),
+    #[cfg(test)]
+    Scene(Box<Actor>),
+}
+#[cfg(test)]
+impl From<Actor> for Owner {
+    fn from(actor: Actor) -> Self {
+        Self::Scene(Box::new(actor))
+    }
 }
 impl AuthorityWorld {
     pub fn begin_player_action(
         &mut self,
         frame: Frame,
         rules: Rules,
-        actor: Actor,
+        owner: Owner,
         randoms: weapons::Randoms,
     ) -> Result<(), String> {
         if self.world.resource::<Runtime>().active {
             return Err("A player action is already running".into());
         }
-        let id = actor.view.id;
-        let entity = spawn_player(&mut self.world, actor, true)?;
+        let (id, entity, _scene) = match owner {
+            Owner::Resident(id) => (
+                id,
+                *self
+                    .world
+                    .resource::<Identities>()
+                    .players
+                    .get(&id)
+                    .ok_or("Action player is missing")?,
+                false,
+            ),
+            #[cfg(test)]
+            Owner::Scene(actor) => {
+                let id = actor.view.id;
+                (id, spawn_player(&mut self.world, *actor, true)?, true)
+            }
+        };
         let ticket = self.world.resource::<Runtime>().ticket;
         self.world.insert_resource(Runtime {
             active: true,
             id,
             entity: Some(entity),
+            #[cfg(test)]
+            scene: _scene,
             frame,
             rules,
             ticket,
@@ -476,7 +499,12 @@ impl AuthorityWorld {
         self.world.resource_mut::<Input>().0 = resume;
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
+        let cohort = self.enter_players(players::Input::active([self
+            .world
+            .resource::<Runtime>()
+            .id]))?;
         self.world.run_schedule(PlayerActionStep);
+        self.finish_players(cohort, false, false)?;
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         self.world
@@ -490,17 +518,18 @@ impl AuthorityWorld {
         if !runtime.active || runtime.phase != Phase::Done || runtime.waiting.is_some() {
             return Err("Player action has not completed".into());
         }
+        #[cfg(test)]
         let id = runtime.id;
-        let entity = runtime.entity.ok_or("Completed player entity is missing")?;
-        let actor = if self.world.get::<Identity>(entity).is_some() {
-            let pending = self.world.get::<BodyPending>(entity).is_some();
+        let _entity = runtime.entity.ok_or("Completed player entity is missing")?;
+        #[cfg(test)]
+        let actor = if runtime.scene && self.world.get::<Identity>(_entity).is_some() {
+            let pending = self.world.get::<BodyPending>(_entity).is_some();
             let (mut actor, _) = take_player(&mut self.world, id)?;
             if pending {
                 actor.body = None;
             }
             Some(actor)
         } else {
-            self.world.despawn(entity);
             None
         };
         let mut runtime = self.world.resource_mut::<Runtime>();
@@ -509,6 +538,7 @@ impl AuthorityWorld {
         let save_requested = runtime.save_requested;
         let error = runtime.error.take();
         Ok(Output {
+            #[cfg(test)]
             actor,
             save_requested,
             error,

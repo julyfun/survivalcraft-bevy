@@ -19,7 +19,7 @@ impl Core {
             self.simulation.time().calendar.game_time,
         ) {
             for &id in &self.connected {
-                if let Some(player) = self.players.get(&id) {
+                if let Some(player) = self.player(id) {
                     self.events.push((
                         id,
                         ServerMessage::MaterialSound(sound.for_listeners(std::iter::once(
@@ -57,12 +57,11 @@ impl Core {
     fn deliver_material_sound(&mut self, actor: &Actor, sound: crate::material_audio::Sound) {
         for &id in &self.connected {
             let player = self
-                .players
-                .get(&id)
-                .or_else(|| (id == actor.view.id).then_some(actor));
+                .player(id)
+                .map(|a| a.view.position)
+                .or_else(|| (id == actor.view.id).then_some(actor.view.position));
             if let Some(player) = player {
-                let resolved =
-                    sound.for_listeners(std::iter::once(Vec3::from_array(player.view.position)));
+                let resolved = sound.for_listeners(std::iter::once(Vec3::from_array(player)));
                 self.events
                     .push((id, ServerMessage::MaterialSound(resolved)));
             }

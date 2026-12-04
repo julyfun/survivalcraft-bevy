@@ -15,11 +15,13 @@ fn scene(survival: bool, tcp: bool, id: u32, z: f32) -> (Harness, usize, usize) 
                 4
             }) << 14),
         );
-        let a = core.players.values_mut().next().unwrap();
+        let fixture_id = core.simulation.player_ids().next().unwrap();
+        let mut a = core.detach_player(fixture_id).unwrap();
         a.view.position[2] = z;
         a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
             a.view.position,
         )));
+        core.put_player(a.view.id, a);
     })
 }
 fn submit(h: &mut Harness, who: usize, target: VoltageTarget, level: u8, accepted: bool) {
@@ -253,11 +255,13 @@ fn voltage_editor_authority_strict_reach_and_occlusion_local_tcp_modes() {
                         c.edit(IVec3::new(0, 65, 1), 3);
                         c.edit(IVec3::new(0, 66, 1), 3);
                     } else {
-                        let a = c.players.values_mut().next().unwrap();
+                        let fixture_id = c.simulation.player_ids().next().unwrap();
+                        let mut a = c.detach_player(fixture_id).unwrap();
                         a.view.position[2] = 4.5;
                         a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                             a.view.position,
                         )));
+                        c.put_player(a.view.id, a);
                     }
                 });
                 let p = IVec3::new(0, 65, 0);
@@ -289,11 +293,13 @@ fn voltage_editor_authority_other_player_occludes_world_local_tcp_modes() {
         for tcp in [false, true] {
             let (mut h, who, other) = setup_with(survival, tcp, |c| {
                 crate::electric_course::prepare_voltage(c).unwrap();
-                let a = c.players.values_mut().nth(1).unwrap();
+                let fixture_id = c.simulation.player_ids().nth(1).unwrap();
+                let mut a = c.detach_player(fixture_id).unwrap();
                 a.view.position = [0.5, 65. + crate::locomotion::EYE, 1.5];
                 a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                     a.view.position,
                 )));
+                c.put_player(a.view.id, a);
             });
             let p = IVec3::new(0, 65, 0);
             drive(

@@ -140,7 +140,7 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                     let credentials = dir.path().join("identity.json");
                     std::fs::write(
                         &credentials,
-                        serde_json::to_vec(&core.players[&id].token).unwrap(),
+                        serde_json::to_vec(&core.player(id).unwrap().token).unwrap(),
                     )
                     .unwrap();
                     let stop = Arc::new(AtomicBool::new(false));

@@ -69,7 +69,7 @@ impl Manifest {
     }
     #[cfg(test)]
     pub fn place(&self, core: &mut Core) -> Result<Vec<[i32; 3]>, String> {
-        if !core.players.is_empty()
+        if !(core.simulation.player_count() == 0)
             || !core.simulation.chests_snapshot().is_empty()
             || core.config.source.is_some()
         {

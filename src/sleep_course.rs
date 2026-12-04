@@ -39,12 +39,12 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
     if !core.config.flat {
         return Err("Sleep course requires its private flat world".into());
     }
-    if core.players.is_empty() {
+    if core.simulation.player_count() == 0 {
         let (id, _) = core.join("Player".into(), None)?;
         core.disconnect(id);
         core.local_owner = Some(id);
     }
-    if matches!(kind, Kind::Multiplayer) && core.players.len() == 1 {
+    if matches!(kind, Kind::Multiplayer) && core.simulation.player_count() == 1 {
         let (other, _) = core.join("Sleep companion".into(), None)?;
         core.disconnect(other);
     }
@@ -83,34 +83,45 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
     core.simulation
         .set_furnace([3, 65, 0], furnace)
         .unwrap_or_else(|error| core.simulation_error = Some(error));
-    for (index, actor) in core.players.values_mut().enumerate() {
-        actor.view.inventory = crate::inventory::Inventory::default();
-        assert!(actor.view.inventory.add_slot(1, 162, 3));
-        if !core.config.survival {
-            actor.view.inventory.enable_creative();
-        }
-        actor.view.position = [
-            core.spawn[0] + 2. * index as f32,
-            core.spawn[1],
-            core.spawn[2],
-        ];
-        actor.view.yaw = 0.;
-        actor.view.pitch = 0.;
-        actor.view.health = 0.6;
-        actor.view.food = 0.9;
-        let mut body = Body::from_eye(Vec3::from_array(actor.view.position));
-        body.standing = Some(2);
-        actor.body = Some(body);
-        actor.sleep = Some(State::default());
-        actor.fatigue = Some(Fatigue::new(if matches!(kind, Kind::Forced) {
-            0.00001
-        } else {
-            0.3
-        }));
-        actor.sleep_statistics = Default::default();
-        actor.personal_spawn = None;
-        actor.sleep_overlay = Default::default();
-        actor.view.sleep = actor.sleep_view(core.simulation.time().elapsed);
+    let course_age = core.simulation.time().elapsed;
+    let course_survival = core.config.survival;
+    let course_spawn = core.spawn;
+    for (index, player_id) in core
+        .simulation
+        .player_ids()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .enumerate()
+    {
+        core.simulation.configure_player(player_id, |actor| {
+            actor.view.inventory = crate::inventory::Inventory::default();
+            assert!(actor.view.inventory.add_slot(1, 162, 3));
+            if !course_survival {
+                actor.view.inventory.enable_creative();
+            }
+            actor.view.position = [
+                course_spawn[0] + 2. * index as f32,
+                course_spawn[1],
+                course_spawn[2],
+            ];
+            actor.view.yaw = 0.;
+            actor.view.pitch = 0.;
+            actor.view.health = 0.6;
+            actor.view.food = 0.9;
+            let mut body = Body::from_eye(Vec3::from_array(actor.view.position));
+            body.standing = Some(2);
+            actor.body = Some(body);
+            actor.sleep = Some(State::default());
+            actor.fatigue = Some(Fatigue::new(if matches!(kind, Kind::Forced) {
+                0.00001
+            } else {
+                0.3
+            }));
+            actor.sleep_statistics = Default::default();
+            actor.personal_spawn = None;
+            actor.sleep_overlay = Default::default();
+            actor.view.sleep = actor.sleep_view(course_age);
+        })?;
     }
     core.save()
 }
