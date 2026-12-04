@@ -419,6 +419,7 @@ mod world_texture;
 
 use bevy::{
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
+    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
@@ -3033,7 +3034,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             None
         }))
-        .insert_resource(CaptureWindow(capture_controls_window))
+        .insert_resource(CaptureWindow(capture_controls_window || capture_loose))
         .insert_resource(browser)
         .insert_resource(connection)
         .insert_resource(game)
@@ -3194,6 +3195,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(Startup, (client_options::setup, performance_ui::setup))
         .add_systems(First, performance_ui::begin)
         .add_systems(Last, performance_ui::end)
+        .add_systems(
+            PreUpdate,
+            release_unfocused_controls.after(bevy::input::InputSystems),
+        )
         .add_systems(
             Update,
             (
@@ -3912,18 +3917,41 @@ fn setup(mut commands: Commands, mut view: ResMut<InitialView>, mut exit: Messag
         Transform::default(),
     ));
 }
-#[expect(
-    clippy::too_many_arguments,
-    reason = "desktop navigation and independent modal contexts"
-)]
+fn release_unfocused_controls(
+    window: Single<&Window, With<PrimaryWindow>>,
+    capture: Res<CaptureWindow>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+    mut motion: ResMut<AccumulatedMouseMotion>,
+    mut scroll: ResMut<AccumulatedMouseScroll>,
+    mut client: ResMut<client::Client>,
+) {
+    if window.focused || capture.0 {
+        return;
+    }
+    keys.reset_all();
+    mouse.reset_all();
+    motion.delta = Vec2::ZERO;
+    scroll.delta = Vec2::ZERO;
+    // Keep the player active on the server and discard actions waiting to be sent.
+    let input = &mut client.input;
+    *input = protocol::Input {
+        active: input.active,
+        yaw: input.yaw,
+        pitch: input.pitch,
+        selected: input.selected,
+        prediction_frame: input.prediction_frame,
+        cancel_aim: true,
+        ..default()
+    };
+}
+
 fn input(
     keys: Res<ButtonInput<KeyCode>>,
     mut client: ResMut<client::Client>,
     mut game: ResMut<Session>,
-    window: Single<&Window, With<PrimaryWindow>>,
     mut dialog: ResMut<creative_ui::CategoryDialog>,
     mut locale: ResMut<i18n::I18n>,
-    capture: Res<CaptureWindow>,
     voltage: Res<voltage_ui::State>,
 ) {
     if voltage.blocks() {
@@ -3973,7 +4001,7 @@ fn input(
         client.queue(protocol::Intent::CloseCrafting);
         return;
     }
-    if game.playing && (keys.just_pressed(KeyCode::Escape) || (!window.focused && !capture.0)) {
+    if game.playing && keys.just_pressed(KeyCode::Escape) {
         game.playing = false;
         game.save_now = true;
         game.page = Page::Pause;
@@ -4003,11 +4031,13 @@ fn input(
 fn cursor(
     voltage: Res<voltage_ui::State>,
     mut game: ResMut<Session>,
-    mut cursor: Single<&mut CursorOptions, With<PrimaryWindow>>,
+    mut window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     capture: Res<CaptureWindow>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
+    let (window, cursor) = &mut *window;
     let playing = game.playing
+        && window.focused
         && !capture.0
         && !voltage.open()
         && !time_controls::pointer_requested(&game, &keys);

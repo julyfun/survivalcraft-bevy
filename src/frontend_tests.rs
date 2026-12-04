@@ -321,6 +321,82 @@ fn frontend_escape_distinguishes_home_settings_and_pause_without_double_toggle()
     );
 }
 #[test]
+fn frontend_focus_loss_releases_controls_and_keeps_world_active() {
+    use crate::{
+        CaptureWindow, client::Client, cursor, input, protocol, release_unfocused_controls,
+    };
+    use bevy::{
+        input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll},
+        window::{CursorGrabMode, CursorOptions, PrimaryWindow},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = app(directory.path());
+    app.insert_resource(CaptureWindow(false))
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<AccumulatedMouseMotion>()
+        .init_resource::<AccumulatedMouseScroll>()
+        .add_systems(PreUpdate, release_unfocused_controls)
+        .add_systems(Update, cursor.after(input));
+    let window = app
+        .world_mut()
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut().resource_mut::<Session>().resume();
+    app.update();
+    assert_eq!(
+        app.world().get::<CursorOptions>(window).unwrap().grab_mode,
+        CursorGrabMode::Locked
+    );
+
+    app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyW);
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    app.world_mut().resource_mut::<Client>().input = protocol::Input {
+        active: true,
+        dig: true,
+        aim: true,
+        use_item: true,
+        axes: [0., 0., -1.],
+        ..default()
+    };
+    app.update();
+    let game = app.world().resource::<Session>();
+    assert!(game.playing && !game.save_now);
+    assert!(
+        !app.world()
+            .resource::<ButtonInput<KeyCode>>()
+            .pressed(KeyCode::KeyW)
+    );
+    assert!(
+        !app.world()
+            .resource::<ButtonInput<MouseButton>>()
+            .pressed(MouseButton::Left)
+    );
+    let input = &app.world().resource::<Client>().input;
+    assert!(input.active && input.cancel_aim);
+    assert!(!input.dig && !input.aim && !input.use_item);
+    assert_eq!(input.axes, [0.; 3]);
+    let cursor = app.world().get::<CursorOptions>(window).unwrap();
+    assert!(cursor.visible);
+    assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+
+    app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+    app.update();
+    assert_eq!(
+        app.world().get::<CursorOptions>(window).unwrap().grab_mode,
+        CursorGrabMode::Locked
+    );
+    escape(&mut app);
+    assert_eq!(app.world().resource::<Session>().page, Page::Pause);
+}
+
+#[test]
 fn frontend_home_and_pause_use_separate_roots() {
     let directory = tempfile::tempdir().unwrap();
     let mut app = app(directory.path());
