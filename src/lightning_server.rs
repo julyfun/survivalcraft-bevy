@@ -40,11 +40,6 @@ impl Core {
                 );
             }
         }
-        let creatures = if need_bodies {
-            std::mem::take(&mut self.creatures)
-        } else {
-            Vec::new()
-        };
         let output = self.simulation.storms(
             storms::Context {
                 terrain: &mut self.world,
@@ -55,7 +50,7 @@ impl Core {
             storms::Batch {
                 operation,
                 players,
-                creatures,
+                creatures: crate::simulation::residents::CreatureInput::Residents,
                 saved: ignition::Saved {
                     states: std::mem::take(&mut self.blast.on_fire),
                     players: std::mem::take(&mut self.blast.player_fire),
@@ -68,9 +63,6 @@ impl Core {
             },
         )?;
         self.players.extend(output.players);
-        if need_bodies {
-            self.creatures = output.creatures;
-        }
         self.blast.on_fire = output.saved.states;
         self.blast.player_fire = output.saved.players;
         self.blast.creature_fire = output.saved.creatures;
@@ -118,7 +110,7 @@ pub fn prepare_course(core: &mut Core, delay: f64, leaves: bool) -> Result<u32, 
         return Err("Lightning course requires flat terrain".into());
     }
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     for x in -5..=5 {
         for z in -5..=5 {
             core.world.ensure(IVec2::new(x, z));

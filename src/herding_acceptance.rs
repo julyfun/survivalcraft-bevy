@@ -145,8 +145,7 @@ fn herding_authority_normal_brains_rejoin_and_reacquire_after_actual_runtime_res
             let c = h
                 .runtime
                 .core
-                .creatures
-                .iter()
+                .creatures()
                 .find(|c| c.view.id == 900)
                 .unwrap();
             let herd = c.navigation.as_ref().unwrap().herd.as_ref().unwrap();
@@ -174,8 +173,9 @@ fn herding_authority_isolated_and_other_herd_do_not_activate_return_behavior() {
     let mut cases = Vec::new();
     for tcp in [false, true] {
         let (mut h, who, _) = setup(true, tcp, |c| {
-            for a in &mut c.creatures[1..] {
-                a.view.model = "Cow_Black".into();
+            let ids: Vec<_> = c.creatures().skip(1).map(|a| a.view.id).collect();
+            for id in ids {
+                c.configure_creature(id, |a| a.view.model = "Cow_Black".into());
             }
         });
         let time = h.runtime.core.simulation.time().elapsed;
@@ -185,8 +185,7 @@ fn herding_authority_isolated_and_other_herd_do_not_activate_return_behavior() {
         let a = h
             .runtime
             .core
-            .creatures
-            .iter()
+            .creatures()
             .find(|a| a.view.id == 900)
             .unwrap();
         let herd = a.navigation.as_ref().unwrap().herd.as_ref().unwrap();

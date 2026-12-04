@@ -310,7 +310,7 @@ fn climate_and_storm_resources_survive_interleaved_authority_phases() {
                     operation: storms::Operation::Finish,
                     saved: ignition::Saved::default(),
                     players: BTreeMap::new(),
-                    creatures: Vec::new(),
+                    creatures: Vec::new().into(),
                 },
             )
             .unwrap();

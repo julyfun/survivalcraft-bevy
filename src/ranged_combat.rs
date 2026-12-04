@@ -26,13 +26,13 @@ impl Core {
                 )
             }
             BodyId::Creature(id) => {
-                let Some(creature) = self.creatures.iter().find(|c| c.view.id == id) else {
+                let Some(creature) = self.creatures().find(|c| c.view.id == id) else {
                     return;
                 };
                 let Some(body) = creature.body.as_ref() else {
                     return;
                 };
-                let Some(profile) = profiles.data().profiles.get(&creature.view.model) else {
+                let Some(profile) = profiles.data().profiles.get(creature.view.model) else {
                     self.simulation_error =
                         Some(format!("Unknown combat source {}", creature.view.model));
                     return;

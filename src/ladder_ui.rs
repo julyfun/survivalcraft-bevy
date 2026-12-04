@@ -13,7 +13,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
         return Err("Ladder course requires flat terrain".into());
     }
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 1.1];
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
     for x in -1..=1 {

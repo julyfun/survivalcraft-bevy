@@ -305,23 +305,44 @@ fn ids(core: &Core) -> Vec<BodyId> {
     core.connected
         .iter()
         .map(|&id| BodyId::Player(id))
-        .chain(core.creatures.iter().map(|c| BodyId::Creature(c.view.id)))
+        .chain(core.creatures().map(|c| BodyId::Creature(c.view.id)))
         .collect()
 }
-fn body_mut(core: &mut Core, id: BodyId) -> &mut Body {
+enum BodyMut<'w> {
+    Native(&'w mut Body),
+    Resident(bevy::ecs::change_detection::Mut<'w, Body>),
+}
+impl std::ops::Deref for BodyMut<'_> {
+    type Target = Body;
+    fn deref(&self) -> &Body {
+        match self {
+            Self::Native(body) => body,
+            Self::Resident(body) => body,
+        }
+    }
+}
+impl std::ops::DerefMut for BodyMut<'_> {
+    fn deref_mut(&mut self) -> &mut Body {
+        match self {
+            Self::Native(body) => body,
+            Self::Resident(body) => body,
+        }
+    }
+}
+fn body_mut(core: &mut Core, id: BodyId) -> Result<BodyMut<'_>, String> {
     match id {
         BodyId::Player(id) => {
-            let a = core.players.get_mut(&id).unwrap();
-            a.body
-                .get_or_insert_with(|| Body::from_eye(Vec3::from_array(a.view.position)))
+            let actor = core.players.get_mut(&id).ok_or("Blast player is missing")?;
+            let body = actor
+                .body
+                .get_or_insert_with(|| Body::from_eye(Vec3::from_array(actor.view.position)));
+            Ok(BodyMut::Native(body))
         }
-        BodyId::Creature(id) => {
-            let a = core.creatures.iter_mut().find(|c| c.view.id == id).unwrap();
-            a.body.get_or_insert_with(|| Body {
-                position: a.view.position,
-                ..Default::default()
-            })
-        }
+        BodyId::Creature(id) => core
+            .simulation
+            .creature_body_mut(id)
+            .map(BodyMut::Resident)
+            .ok_or_else(|| "Blast creature body is missing".into()),
     }
 }
 fn fire(core: &Core, id: BodyId) -> f32 {
@@ -338,18 +359,10 @@ fn fire(core: &Core, id: BodyId) -> f32 {
 fn set_fire(core: &mut Core, id: BodyId, duration: f32) {
     core.ignite_body(id, None, duration);
 }
-fn template(core: &Core, id: BodyId) -> &str {
+fn template(core: &Core, id: BodyId) -> Option<&str> {
     match id {
-        BodyId::Player(_) => "Player",
-        BodyId::Creature(id) => {
-            &core
-                .creatures
-                .iter()
-                .find(|c| c.view.id == id)
-                .unwrap()
-                .view
-                .model
-        }
+        BodyId::Player(_) => Some("Player"),
+        BodyId::Creature(id) => Some(core.simulation.creature(id)?.view.model.as_str()),
     }
 }
 fn dynamic_bodies(core: &Core) -> Vec<BlastBody> {
@@ -366,15 +379,8 @@ fn dynamic_bodies(core: &Core) -> Vec<BlastBody> {
                 impulse: b.total_impulse,
                 shaking: b.shaking,
                 health: Some(match id {
-                    BodyId::Player(id) => core.players[&id].view.health,
-                    BodyId::Creature(id) => {
-                        core.creatures
-                            .iter()
-                            .find(|c| c.view.id == id)
-                            .unwrap()
-                            .view
-                            .health
-                    }
+                    BodyId::Player(id) => core.players.get(&id)?.view.health,
+                    BodyId::Creature(id) => core.simulation.creature(id)?.view.health,
                 }),
                 invulnerable: matches!(id, BodyId::Player(_)) && !core.config.survival,
                 hitpoints: None,
@@ -414,20 +420,28 @@ fn dynamic_projectiles(core: &Core) -> Vec<Debris> {
 }
 fn apply_bodies(core: &mut Core, bodies: &[BlastBody]) {
     for (id, state) in ids(core).into_iter().zip(bodies) {
-        let b = body_mut(core, id);
-        b.total_impulse = state.impulse;
-        b.shaking = state.shaking;
+        {
+            let mut body = match body_mut(core, id) {
+                Ok(body) => body,
+                Err(error) => {
+                    core.simulation_error = Some(error);
+                    return;
+                }
+            };
+            body.total_impulse = state.impulse;
+            body.shaking = state.shaking;
+        }
         if let Some(h) = state.health {
             let current = match id {
-                BodyId::Player(id) => core.players[&id].view.health,
-                BodyId::Creature(id) => {
-                    core.creatures
-                        .iter()
-                        .find(|c| c.view.id == id)
-                        .unwrap()
-                        .view
-                        .health
-                }
+                BodyId::Player(id) => core.players.get(&id).map(|player| player.view.health),
+                BodyId::Creature(id) => core
+                    .simulation
+                    .creature(id)
+                    .map(|creature| creature.view.health),
+            };
+            let Some(current) = current else {
+                core.simulation_error = Some("Blast health target is missing".into());
+                return;
             };
             core.injure_body(id, (current - h).max(0.), false, "Blasted by explosion");
         }
@@ -528,11 +542,21 @@ impl Core {
     }
     pub(crate) fn initialize_blast_bodies(&mut self) {
         for id in ids(self) {
-            let name = template(self, id).to_owned();
-            let profile = self.catalog.bodies.get(&name).copied().unwrap_or_default();
-            let b = body_mut(self, id);
-            b.profile = profile;
-            let position = Vec3::from_array(b.position);
+            let Some(name) = template(self, id) else {
+                self.simulation_error = Some("Blast creature template is missing".into());
+                return;
+            };
+            let profile = self.catalog.bodies.get(name).copied().unwrap_or_default();
+            let position = match body_mut(self, id) {
+                Ok(mut body) => {
+                    body.profile = profile;
+                    Vec3::from_array(body.position)
+                }
+                Err(error) => {
+                    self.simulation_error = Some(error);
+                    return;
+                }
+            };
             self.simulation.body_space_mut().update(id, position);
         }
     }
@@ -835,8 +859,8 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
         .set_table(table.to_array(), slots)
         .unwrap_or_else(|error| core.simulation_error = Some(error));
     core.edit(IVec3::new(4, 65, 1), 105);
-    core.creatures.clear();
-    core.creatures.push(crate::authority::Creature {
+    core.simulation.clear_creatures();
+    core.import_creature(crate::authority::Creature {
         constant_spawn: false,
         udder: None,
         navigation: None,
@@ -1108,11 +1132,11 @@ impl projectiles::World for Environment<'_> {
             }
         }
         let id = decoded(id);
-        let attack = self
-            .core
-            .simulation
-            .on_fire_profiles()
-            .attack(template(self.core, id));
+        let Some(template) = template(self.core, id) else {
+            self.core.simulation_error = Some("Attacked creature template is missing".into());
+            return;
+        };
+        let attack = self.core.simulation.on_fire_profiles().attack(template);
         if power > 0. {
             if let BodyId::Player(player) = id {
                 power = self.core.armor_power(player, power);
@@ -1129,7 +1153,13 @@ impl projectiles::World for Environment<'_> {
             if power > 0. {
                 let random = explosions::random_direction(&mut self.core.blast.attack_random) * 0.1;
                 let impulse = explosions::normalized(direction + random + Vec3::Y * 0.2) * 2.;
-                let b = body_mut(self.core, id);
+                let mut b = match body_mut(self.core, id) {
+                    Ok(body) => body,
+                    Err(error) => {
+                        self.core.simulation_error = Some(error);
+                        return;
+                    }
+                };
                 b.total_impulse = (Vec3::from_array(b.total_impulse) + impulse).to_array();
                 b.stun_time = b.stun_time.max(0.2);
             }

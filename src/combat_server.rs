@@ -86,7 +86,6 @@ impl Core {
             dt: self.sim_dt,
         };
         let mut players = BTreeMap::from([(id, actor)]);
-        let mut creatures = Vec::new();
         match request.target {
             BodyId::Player(target) => {
                 let Some(actor) = self.players.remove(&target) else {
@@ -95,12 +94,9 @@ impl Core {
                 players.insert(target, actor);
             }
             BodyId::Creature(target) => {
-                let index = self
-                    .creatures
-                    .iter()
-                    .position(|c| c.view.id == target)
-                    .ok_or("Melee creature disappeared")?;
-                creatures.push(self.creatures.remove(index));
+                if self.simulation.creature(target).is_none() {
+                    return Err("Melee creature disappeared".into());
+                }
             }
         }
         let mut output = self.simulation.melee(
@@ -109,7 +105,7 @@ impl Core {
             melee::Batch {
                 requests: vec![request],
                 players,
-                creatures,
+                creatures: crate::simulation::residents::CreatureInput::Residents,
                 policy: strikes::Policy {
                     friendly_fire: self.world_rules.as_ref().is_none_or(|r| r.friendly_fire),
                 },
@@ -120,8 +116,7 @@ impl Core {
             .remove(&id)
             .ok_or("Melee source result is missing")?;
         self.players.extend(output.players);
-        self.creatures.extend(output.creatures);
-        self.creatures.sort_by_key(|c| c.view.id);
+        self.simulation.sort_creatures();
         let report = output
             .events
             .results

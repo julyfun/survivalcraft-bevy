@@ -60,12 +60,13 @@ pub struct Context<'a> {
 pub struct Batch {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub connected: BTreeSet<PlayerId>,
-    pub creatures: Vec<crate::authority::Creature>,
+    pub creatures: residents::CreatureInput,
     pub audio: Option<material_audio::State>,
     pub friendly_fire: bool,
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
     pub audio: Option<material_audio::State>,
     pub events: brains::Events,
@@ -80,14 +81,12 @@ impl AuthorityWorld {
                 return Err(format!("Connected player {id} is missing"));
             }
         }
+        let residents = self.enter_creatures(batch.creatures, false)?;
         let mut players = Vec::new();
         for actor in batch.players.into_values() {
             let online = batch.connected.contains(&actor.view.id);
             players.push((actor.view.id, !online && actor.body.is_none()));
             spawn_player(&mut self.world, actor, online)?;
-        }
-        for creature in batch.creatures {
-            spawn_creature(&mut self.world, creature)?;
         }
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
@@ -121,20 +120,11 @@ impl AuthorityWorld {
             }
             output_players.insert(id, actor);
         }
-        let ids: Vec<_> = self
-            .world
-            .resource::<Identities>()
-            .creatures
-            .keys()
-            .copied()
-            .collect();
-        let mut creatures = Vec::new();
-        for id in ids {
-            creatures.push(take_creature(&mut self.world, id)?.0);
-        }
+        let _creatures = self.finish_creatures(residents, false, true)?;
         Ok(Output {
             players: output_players,
-            creatures,
+            #[cfg(test)]
+            creatures: _creatures,
             audio: self.world.resource_mut::<reactions::Audio>().0.take(),
             events: std::mem::take(&mut *self.world.resource_mut::<brains::Events>()),
             motion: std::mem::take(&mut *self.world.resource_mut::<motion::Events>()),

@@ -1,0 +1,285 @@
+use super::*;
+use crate::{
+    authority::{Config, Core},
+    protocol::Intent,
+};
+
+fn removed(
+    mut bodies: RemovedComponents<PhysicalBody>,
+    mut lives: RemovedComponents<Life>,
+    mut brains: RemovedComponents<CreatureBehavior>,
+    mut models: RemovedComponents<CreatureModel>,
+) -> Vec<Entity> {
+    bodies
+        .read()
+        .chain(lives.read())
+        .chain(brains.read())
+        .chain(models.read())
+        .collect()
+}
+
+#[test]
+fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_and_despawn() {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, _) = crate::simulation::tests::fixture();
+    let mut core = Core::open(
+        Config {
+            seed: 42,
+            flat: true,
+            survival: true,
+            natural_spawning: false,
+            save: directory.path().join("resident-creatures.server.json"),
+            legacy: None,
+            source: None,
+        },
+        Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap();
+    core.world = app.world_mut().remove_resource::<Terrain>().unwrap();
+    for x in -16..32 {
+        for z in -16..32 {
+            core.world.edit(IVec3::new(x, 64, z), 2);
+        }
+    }
+    let (first, _) = core.join("First".into(), None).unwrap();
+    let (second, _) = core.join("Second".into(), None).unwrap();
+    for (id, position) in [(first, [0.5, 65., 0.5]), (second, [2.5, 65., 0.5])] {
+        let actor = core.players.get_mut(&id).unwrap();
+        let body = Body {
+            position,
+            ..Default::default()
+        };
+        actor.view.position = body.eye_with_yaw(0.).to_array();
+        actor.body = Some(body);
+    }
+    let cow = core
+        .spawn_creature("Cow_Brown", Vec3::new(6.5, 65., 6.5), 0., 2.)
+        .unwrap();
+    core.spawn_creature("Duck", Vec3::new(3.5, 65., 8.5), 0., 2.)
+        .unwrap();
+    core.spawn_creature("Ostrich", Vec3::new(10.5, 65., 8.5), 0., 2.)
+        .unwrap();
+    let mut entities: BTreeMap<_, _> = core.creatures().map(|c| (c.view.id, c.entity)).collect();
+    let cow_entity = entities[&cow];
+    core.simulation.world.run_system_cached(removed).unwrap();
+    let mut dead_removals = 0;
+    let mut despawned = false;
+    let corpse = core
+        .simulation
+        .world
+        .resource::<crate::health::Profiles>()
+        .get("Cow_Brown")
+        .corpse;
+    assert!(corpse > 0.);
+    let final_tick = 120 + (f64::from(corpse + 3.) / f64::from(DT)).ceil() as u64;
+    for tick in 1..=final_tick {
+        if tick == 80 {
+            let id = core
+                .spawn_creature("Cow_Brown", Vec3::new(-3.5, 65., 8.5), 0., 2.)
+                .unwrap();
+            entities.insert(id, core.simulation.creature(id).unwrap().entity);
+        }
+        if tick == 120 {
+            core.injure_body(BodyId::Creature(cow), 1., true, "Resident lifecycle test");
+        }
+        for id in [first, second] {
+            core.command(
+                id,
+                tick,
+                core.tick,
+                Intent::Input(Input {
+                    active: true,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        }
+        core.step();
+        assert!(
+            core.simulation_error.is_none(),
+            "tick {tick}: {:?}",
+            core.simulation_error
+        );
+        for (&id, &entity) in &entities {
+            if let Some(creature) = core.simulation.creature(id) {
+                assert_eq!(
+                    creature.entity, entity,
+                    "resident {id} was recreated at {tick}"
+                );
+                assert!(core.simulation.world.get::<PhysicalBody>(entity).is_some());
+                assert!(
+                    core.simulation
+                        .world
+                        .get::<CreatureBehavior>(entity)
+                        .is_some()
+                );
+                assert!(core.simulation.world.get::<CreatureModel>(entity).is_some());
+                assert!(core.simulation.world.get::<Life>(entity).is_some());
+            } else {
+                assert_eq!(id, cow);
+                assert!(tick > 120);
+                despawned = true;
+            }
+        }
+        for entity in core.simulation.world.run_system_cached(removed).unwrap() {
+            if entities.values().any(|original| *original == entity) {
+                assert_eq!(
+                    entity, cow_entity,
+                    "A live creature lost its components at {tick}"
+                );
+                assert!(tick > 120);
+                dead_removals += 1;
+            }
+        }
+        assert!(core.simulation.body_space().valid());
+    }
+    assert!(despawned);
+    assert_eq!(
+        dead_removals, 4,
+        "Only final corpse removal may remove the four resident components"
+    );
+    assert_eq!(core.simulation.creature_count(), 3);
+    core.save().unwrap();
+    let before = core.simulation.saved_creatures();
+    let loaded = Core::open(core.config.clone(), core.catalog.clone()).unwrap();
+    assert_eq!(
+        loaded.creatures().map(|c| c.view.id).collect::<Vec<_>>(),
+        before.iter().map(|c| c.view.id).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        serde_json::to_value(loaded.simulation.body_space()).unwrap(),
+        serde_json::to_value(core.simulation.body_space()).unwrap()
+    );
+    assert_eq!(
+        loaded.simulation.next_creature(),
+        core.simulation.next_creature()
+    );
+}
+
+#[test]
+fn resident_import_validation_is_atomic_and_isolated_scenes_cannot_replace_live_creatures() {
+    let mut authority = AuthorityWorld::new().unwrap();
+    let mut creature = crate::simulation::tests::model_creature(7, "Cow_Brown", [1.5, 65., 1.5]);
+    creature.body = None;
+    authority.restore_creatures(vec![creature.clone()]).unwrap();
+    let entity = authority.creature(7).unwrap().entity;
+    let before = serde_json::to_value(authority.saved_creatures()).unwrap();
+    assert!(
+        authority
+            .restore_creatures(vec![creature.clone(), creature])
+            .is_err()
+    );
+    assert_eq!(authority.creature(7).unwrap().entity, entity);
+    assert_eq!(
+        serde_json::to_value(authority.saved_creatures()).unwrap(),
+        before
+    );
+    assert!(
+        authority
+            .enter_creatures(CreatureInput::Scene(Vec::new()), true)
+            .is_err()
+    );
+    assert_eq!(authority.creature(7).unwrap().entity, entity);
+    assert!(authority.creature(7).unwrap().body.is_none());
+    assert_eq!(
+        serde_json::to_value(authority.saved_creatures()).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn isolated_cold_scenes_export_body_pending_and_transaction_results_without_leaving_residents() {
+    let (mut app, _) = crate::simulation::tests::fixture();
+    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let mut authority = AuthorityWorld::new().unwrap();
+    let mut creature = crate::simulation::tests::model_creature(7, "Cow_Brown", [1.5, 65., 1.5]);
+    creature.body = None;
+    let fire = authority
+        .ignition(
+            ignition::Context {
+                terrain: &mut terrain,
+                catalog: &mut catalog,
+                frame: Frame::default(),
+                rules: Rules::default(),
+            },
+            ignition::Batch {
+                operation: ignition::Operation::Set {
+                    target: BodyId::Creature(7),
+                    attacker: None,
+                    duration: 3.,
+                },
+                saved: ignition::Saved::default(),
+                players: BTreeMap::new(),
+                creatures: vec![creature.clone()].into(),
+            },
+        )
+        .unwrap();
+    assert!(fire.events.error.is_none());
+    assert!(fire.creatures[0].body.is_none());
+    assert_eq!(fire.saved.states.values().next().unwrap().duration, 3.);
+    assert_eq!(authority.creature_count(), 0);
+    let life = authority
+        .life(
+            &mut terrain,
+            &mut catalog,
+            Rules::default(),
+            Frame::default(),
+            life::Batch {
+                pass: life::Pass::Injury(life::Injury {
+                    target: BodyId::Creature(7),
+                    amount: 0.25,
+                    ignore: true,
+                    cause: "Cold scene".into(),
+                }),
+                players: BTreeMap::new(),
+                creatures: vec![creature.clone()].into(),
+                burning: BTreeSet::new(),
+                burning_loot: BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(life.creatures[0].view.health, 0.75);
+    assert!(life.creatures[0].body.is_none());
+    assert_eq!(authority.creature_count(), 0);
+    let melee = authority
+        .melee(
+            Rules::default(),
+            Frame::default(),
+            melee::Batch {
+                requests: Vec::new(),
+                players: BTreeMap::new(),
+                creatures: vec![creature.clone()].into(),
+                policy: strikes::Policy::default(),
+            },
+        )
+        .unwrap();
+    assert!(melee.events.results.is_empty());
+    assert_eq!(
+        serde_json::to_value(&melee.creatures[0]).unwrap(),
+        serde_json::to_value(&creature).unwrap()
+    );
+    assert_eq!(authority.creature_count(), 0);
+    let storm = authority
+        .storms(
+            storms::Context {
+                terrain: &mut terrain,
+                catalog: &mut catalog,
+                frame: Frame::default(),
+                rules: Rules::default(),
+            },
+            storms::Batch {
+                operation: storms::Operation::Finish,
+                saved: ignition::Saved::default(),
+                players: BTreeMap::new(),
+                creatures: vec![creature.clone()].into(),
+            },
+        )
+        .unwrap();
+    assert!(storm.events.error.is_none());
+    assert_eq!(
+        serde_json::to_value(&storm.creatures[0]).unwrap(),
+        serde_json::to_value(&creature).unwrap()
+    );
+    assert_eq!(authority.creature_count(), 0);
+}

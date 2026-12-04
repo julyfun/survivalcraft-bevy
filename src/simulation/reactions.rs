@@ -530,11 +530,12 @@ fn process(
 }
 pub struct Batch {
     pub operations: Vec<Operation>,
-    pub creatures: Vec<crate::authority::Creature>,
+    pub creatures: residents::CreatureInput,
     pub audio: Option<material_audio::State>,
     pub audience: BTreeMap<PlayerId, Vec3>,
 }
 pub struct Output {
+    #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
     pub audio: Option<material_audio::State>,
     pub events: Events,
@@ -546,28 +547,18 @@ impl AuthorityWorld {
         rules: Rules,
         batch: Batch,
     ) -> Result<Output, String> {
-        let mut ids = Vec::new();
-        for creature in batch.creatures {
-            ids.push((creature.view.id, creature.body.is_none()));
-            spawn_creature(&mut self.world, creature)?;
-        }
+        let residents = self.enter_creatures(batch.creatures, false)?;
         self.world.insert_resource(frame);
         self.world.insert_resource(rules);
         self.world.insert_resource(Requests(batch.operations));
         self.world.insert_resource(Audio(batch.audio));
         self.world.insert_resource(Audience(Some(batch.audience)));
         self.world.run_schedule(ReactionStep);
-        let mut creatures = Vec::new();
-        for (id, cold) in ids {
-            let (mut creature, _) = take_creature(&mut self.world, id)?;
-            if cold {
-                creature.body = None;
-            }
-            creatures.push(creature);
-        }
+        let _creatures = self.finish_creatures(residents, true, false)?;
         self.world.resource_mut::<Audience>().0 = None;
         Ok(Output {
-            creatures,
+            #[cfg(test)]
+            creatures: _creatures,
             audio: self.world.resource_mut::<Audio>().0.take(),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })

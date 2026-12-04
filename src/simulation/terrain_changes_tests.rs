@@ -466,7 +466,7 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
                 actors::Batch {
                     players: BTreeMap::new(),
                     connected: BTreeSet::new(),
-                    creatures: vec![],
+                    creatures: vec![].into(),
                     audio: None,
                     friendly_fire: true,
                 },

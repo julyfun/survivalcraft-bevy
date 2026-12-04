@@ -10,7 +10,7 @@ use bevy::{
 };
 use std::collections::BTreeSet;
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
     for x in -8..=14 {
@@ -32,7 +32,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
                 core.edit(IVec3::new(x as i32, y, 1), 3);
             }
         }
-        core.creatures.push(Creature {
+        core.import_creature(Creature {
             constant_spawn: false,
             udder: None,
             navigation: None,

@@ -29,8 +29,7 @@ impl Core {
             self.simulation
                 .life(&mut self.world, &mut self.catalog, rules, frame, batch)?;
         self.players.extend(output.players);
-        self.creatures.extend(output.creatures);
-        self.creatures.sort_by_key(|c| c.view.id);
+        self.simulation.sort_creatures();
         Ok(output.events)
     }
     fn apply_life_events(&mut self, events: life::Events) {
@@ -82,12 +81,8 @@ impl Core {
         for &id in &events.remove {
             self.remove_creature_attacker(BodyId::Creature(id));
         }
-        self.creatures
-            .retain(|c| !events.remove.contains(&c.view.id));
         for id in events.remove {
-            self.simulation
-                .body_space_mut()
-                .remove(BodyId::Creature(id));
+            self.simulation.remove_creature(id);
         }
     }
     pub(crate) fn finish_pending_player_deaths(&mut self) {
@@ -116,7 +111,7 @@ impl Core {
             let events = self.run_life(Batch {
                 pass: Pass::Finalize,
                 players,
-                creatures: Vec::new(),
+                creatures: crate::simulation::residents::CreatureInput::Residents,
                 burning: BTreeSet::new(),
                 burning_loot: BTreeSet::new(),
             })?;
@@ -154,7 +149,6 @@ impl Core {
             return;
         }
         let mut players = BTreeMap::new();
-        let mut creatures = Vec::new();
         match id {
             BodyId::Player(player) => {
                 let Some(actor) = self.players.remove(&player) else {
@@ -163,10 +157,9 @@ impl Core {
                 players.insert(player, actor);
             }
             BodyId::Creature(creature) => {
-                let Some(index) = self.creatures.iter().position(|c| c.view.id == creature) else {
+                if self.simulation.creature(creature).is_none() {
                     return;
-                };
-                creatures.push(self.creatures.remove(index));
+                }
             }
         }
         let injury = life::Injury {
@@ -178,7 +171,7 @@ impl Core {
         if let Err(error) = self.run_life(Batch {
             pass: Pass::Injury(injury),
             players,
-            creatures,
+            creatures: crate::simulation::residents::CreatureInput::Residents,
             burning: BTreeSet::new(),
             burning_loot: BTreeSet::new(),
         }) {
@@ -209,10 +202,6 @@ impl Core {
                     self.players.remove(&id).ok_or("Player life is missing")?,
                 );
             }
-            let (creatures, cold): (Vec<_>, Vec<_>) = std::mem::take(&mut self.creatures)
-                .into_iter()
-                .partition(|c| c.body.is_some());
-            self.creatures = cold;
             let burning = self
                 .blast
                 .on_fire
@@ -231,7 +220,7 @@ impl Core {
             let events = self.run_life(Batch {
                 pass: Pass::Update,
                 players,
-                creatures,
+                creatures: crate::simulation::residents::CreatureInput::Residents,
                 burning,
                 burning_loot: self
                     .blast

@@ -50,7 +50,7 @@ pub(super) fn drive(h: &mut Harness, active: bool, label: &str, done: impl Fn(&H
             return;
         }
     }
-    std::fs::write("target/roaming-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"label":label,"time":h.runtime.core.simulation.time().calendar.game_time,"creatures":h.runtime.core.creatures,"views":h.peers.iter().map(|p|&p.creatures).collect::<Vec<_>>()})).unwrap()).unwrap();
+    std::fs::write("target/roaming-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"label":label,"time":h.runtime.core.simulation.time().calendar.game_time,"creatures":h.runtime.core.simulation.saved_creatures(),"views":h.peers.iter().map(|p|&p.creatures).collect::<Vec<_>>()})).unwrap()).unwrap();
     panic!("roaming runtime timeout {label}");
 }
 pub(super) fn save(h: &mut Harness) -> Value {
@@ -103,10 +103,9 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
             drive(&mut h, true, "flight and swim", |h| {
                 h.runtime
                     .core
-                    .creatures
-                    .iter()
+                    .creatures()
                     .any(|c| c.view.model == "Seagull" && c.view.position[1] > 66.5)
-                    && h.runtime.core.creatures.iter().any(|c| {
+                    && h.runtime.core.creatures().any(|c| {
                         c.view.model == "Shark_Bull"
                             && (Vec3::from_array(c.view.position) - Vec3::new(0.5, 65., -22.5))
                                 .length()
@@ -123,8 +122,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
                     let a = h
                         .runtime
                         .core
-                        .creatures
-                        .iter()
+                        .creatures()
                         .find(|a| a.view.id == c.id)
                         .unwrap();
                     assert_eq!(c.position, a.view.position);
@@ -134,8 +132,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
             let rng: Vec<_> = h
                 .runtime
                 .core
-                .creatures
-                .iter()
+                .creatures()
                 .map(|c| {
                     let n = c.navigation.as_ref().unwrap();
                     n.fly.as_ref().or(n.swim.as_ref()).unwrap().random.state()
@@ -148,8 +145,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
             let paused: Vec<_> = h
                 .runtime
                 .core
-                .creatures
-                .iter()
+                .creatures()
                 .map(|c| {
                     let n = c.navigation.as_ref().unwrap();
                     n.fly.as_ref().or(n.swim.as_ref()).unwrap().random.state()
@@ -165,7 +161,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
                     before["creatures"][i]["navigation"][if i == 0 { "fly" } else { "swim" }]["random"]
                 );
             }
-            assert!(h.runtime.core.creatures.iter().all(|c| {
+            assert!(h.runtime.core.creatures().all(|c| {
                 let n = c.navigation.as_ref().unwrap();
                 let s = n.fly.as_ref().or(n.swim.as_ref()).unwrap();
                 s.phase == crate::creature_roaming::Phase::Uninitialized && s.importance == 1.
@@ -173,16 +169,15 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
             let initial: Vec<_> = h
                 .runtime
                 .core
-                .creatures
-                .iter()
+                .creatures()
                 .map(|c| c.view.position)
                 .collect();
             drive(&mut h, true, "resume", |h| {
-                h.runtime.core.creatures.iter().enumerate().all(|(i, c)| {
+                h.runtime.core.creatures().enumerate().all(|(i, c)| {
                     (Vec3::from_array(c.view.position) - Vec3::from_array(initial[i])).length() > 1.
                 })
             });
-            assert!(h.runtime.core.creatures.iter().all(|c| c.view.health > 0.));
+            assert!(h.runtime.core.creatures().all(|c| c.view.health > 0.));
             save(&mut h);
             rows.push(json!({"survival":survival,"owner_tcp":tcp,"bird_airborne_and_fish_swimming":true,"two_replicas_exact":true,"pause_80_cycles_no_clock_or_roam_draws":true,"saved_random":rng,"actual_restart_retains_rng_ids_and_resets_only_transients":true,"both_resume_autonomously":true,"save_version":13,"post_runtime_injection":false}));
         }

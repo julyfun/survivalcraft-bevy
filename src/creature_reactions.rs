@@ -84,45 +84,21 @@ impl Core {
                     .map(|at| (id, at))
             })
             .collect();
-        enum Scope {
-            All,
-            One(usize),
-            Audio,
+        if let Operation::Voice { creature, .. } = &operation
+            && self.simulation.creature(*creature).is_none()
+        {
+            return Ok(());
         }
-        let (scope, creatures) = match &operation {
-            Operation::Voice { creature, .. } => {
-                let Some(index) = self.creatures.iter().position(|c| c.view.id == *creature) else {
-                    return Ok(());
-                };
-                (Scope::One(index), vec![self.creatures.remove(index)])
-            }
-            Operation::Tone { .. } | Operation::Wings { .. } => (Scope::Audio, Vec::new()),
-            _ => (Scope::All, std::mem::take(&mut self.creatures)),
-        };
-        let mut output = self.simulation.reactions(
+        let output = self.simulation.reactions(
             frame,
             rules,
             reactions::Batch {
                 operations: vec![operation],
-                creatures,
+                creatures: crate::simulation::residents::CreatureInput::Residents,
                 audio: self.blast.material_audio.take(),
                 audience,
             },
         )?;
-        match scope {
-            Scope::All => self.creatures = output.creatures,
-            Scope::One(index) => {
-                let creature = output
-                    .creatures
-                    .pop()
-                    .ok_or("Reaction creature result is missing")?;
-                if !output.creatures.is_empty() || index > self.creatures.len() {
-                    return Err("Reaction changed resident order".into());
-                }
-                self.creatures.insert(index, creature);
-            }
-            Scope::Audio => {}
-        }
         self.blast.material_audio = output.audio;
         self.save_requested |= output.events.save;
         for (id, sound) in output.events.sounds {

@@ -18,7 +18,7 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
     let (other, _) = core.join("Egg observer".into(), None)?;
     core.local_owner = Some(owner);
     crate::ranged_course::prepare(core)?;
-    core.creatures.push(Creature {
+    core.import_creature(Creature {
         constant_spawn: false,
         udder: None,
         navigation: None,

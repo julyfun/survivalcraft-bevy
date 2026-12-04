@@ -486,7 +486,7 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
             actors::Batch {
                 players: BTreeMap::from([(1, actor)]),
                 connected: BTreeSet::new(),
-                creatures: vec![bird, cow],
+                creatures: vec![bird, cow].into(),
                 audio: None,
                 friendly_fire: true,
             },

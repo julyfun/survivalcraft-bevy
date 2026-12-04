@@ -95,7 +95,11 @@ fn input() -> Intent {
     })
 }
 fn eater(h: &Harness) -> &crate::animal_eating::State {
-    h.runtime.core.creatures[0]
+    h.runtime
+        .core
+        .creatures()
+        .next()
+        .unwrap()
         .navigation
         .as_ref()
         .unwrap()
@@ -113,7 +117,7 @@ fn drive(h: &mut Harness, who: usize, label: &str, condition: impl Fn(&Harness) 
     panic!(
         "Eating timeout {label}: state {:?}, body {:?}, drops {:?}",
         eater(h),
-        h.runtime.core.creatures[0].view,
+        h.runtime.core.creatures().next().unwrap().view,
         h.runtime.core.simulation.pickable_snapshot().items
     );
 }
@@ -164,7 +168,7 @@ fn animal_eating_authority_real_drop_consume_two_replicas_actual_restart_modes_l
             let before = count(&h, who);
             let id = drop_one(&mut h, who);
             drive(&mut h, who, "approach and feed", eating);
-            let feeding = json!({"time":h.runtime.core.simulation.time().elapsed,"position":h.runtime.core.creatures[0].view.position,"eat_time":eater(&h).eat_time,"food":h.runtime.core.simulation.pickable_snapshot().items});
+            let feeding = json!({"time":h.runtime.core.simulation.time().elapsed,"position":h.runtime.core.creatures().next().unwrap().view.position,"eat_time":eater(&h).eat_time,"food":h.runtime.core.simulation.pickable_snapshot().items});
             drive(&mut h, who, "consume", |h| {
                 gone(h, id) && eater(h).satiation > 0.
             });
@@ -219,7 +223,10 @@ fn animal_eating_authority_mid_meal_reload_and_static_diet_mismatch_and_horse_br
                     a.view.inventory.add_slot(0, 177, 3);
                 }
                 if horse {
-                    c.creatures[0].view.model = "Horse_Bay".into();
+                    let resident_id = c.creatures().next().unwrap().view.id;
+                    c.configure_creature(resident_id, |creature| {
+                        creature.view.model = "Horse_Bay".into();
+                    });
                 }
             });
             let id = drop_one(&mut h, who);

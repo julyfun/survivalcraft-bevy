@@ -60,7 +60,7 @@ fn drive(
     for i in 0..1600 {
         inventory_command(h, who, Intent::Input(request.clone()), true).unwrap();
         if i < 12 || i % 50 == 0 {
-            trace.push(json!({"tick":h.runtime.core.tick,"dt":h.runtime.core.sim_dt,"elapsed":h.runtime.core.simulation.time().elapsed,"creatures":h.runtime.core.creatures,"inventory":h.peers[who].you.as_ref().map(|p|&p.inventory),"projectiles":h.runtime.core.simulation.projectiles().collect::<Vec<_>>(),"transient":h.runtime.core.creatures.iter().map(|c|c.navigation.as_ref().map(|n|format!("lay={:?} behavior={:?} random_feed={:?}",n.laying,n.behavior,n.random_feed))).collect::<Vec<_>>()}));
+            trace.push(json!({"tick":h.runtime.core.tick,"dt":h.runtime.core.sim_dt,"elapsed":h.runtime.core.simulation.time().elapsed,"creatures":h.runtime.core.simulation.saved_creatures(),"inventory":h.peers[who].you.as_ref().map(|p|&p.inventory),"projectiles":h.runtime.core.simulation.projectiles().collect::<Vec<_>>(),"transient":h.runtime.core.creatures().map(|c|c.navigation.as_ref().map(|n|format!("lay={:?} behavior={:?} random_feed={:?}",n.laying,n.behavior,n.random_feed))).collect::<Vec<_>>()}));
         }
         if done(h) {
             return;
@@ -74,7 +74,7 @@ fn drive(
     panic!(
         "Egg course {label}: tick {}, creatures {}, items {}, aim {:?}, selected {:?}",
         h.runtime.core.tick,
-        h.runtime.core.creatures.len(),
+        h.runtime.core.simulation.creature_count(),
         h.runtime.core.simulation.pickable_count(),
         h.peers[who].you.as_ref().and_then(|p| p.aim.as_ref()),
         h.peers[who].you.as_ref().map(|p| p.selected)
@@ -157,7 +157,7 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
     let mut reports = Vec::new();
     for survival in [true, false] {
         for tcp in [false, true] {
-            let (mut h, who, other) = setup(survival, tcp, |c| c.creatures.clear());
+            let (mut h, who, other) = setup(survival, tcp, |c| c.simulation.clear_creatures());
             throw(&mut h, who, 0);
             drive(&mut h, who, input(0, false), "raw collision hatch", |h| {
                 h.peers.iter().all(|p| p.creatures.len() == 1)
@@ -166,7 +166,11 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
             let first = h.peers[who].creatures[0].id;
             assert_eq!(h.peers[who].creatures[0].model, "Ostrich");
             assert_eq!(
-                h.runtime.core.creatures[0]
+                h.runtime
+                    .core
+                    .creatures()
+                    .next()
+                    .unwrap()
                     .model_state
                     .as_ref()
                     .unwrap()
@@ -182,7 +186,11 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
             assert_eq!(next, first + 1);
             h = restart(h, tcp);
             assert_eq!(
-                h.runtime.core.creatures[0]
+                h.runtime
+                    .core
+                    .creatures()
+                    .next()
+                    .unwrap()
                     .model_state
                     .as_ref()
                     .unwrap()
@@ -202,7 +210,7 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
             drive(&mut h, who, input(1, false), "cooked disintegration", |h| {
                 h.runtime.core.simulation.projectiles().next().is_none()
             });
-            assert_eq!(h.runtime.core.creatures.len(), 1);
+            assert_eq!(h.runtime.core.simulation.creature_count(), 1);
             assert_eq!(
                 serde_json::to_value(&h.runtime.core.blast.egg_random).unwrap(),
                 random
@@ -240,7 +248,7 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
                 "ground egg does not hatch",
                 |h| h.runtime.core.tick >= until,
             );
-            assert_eq!(h.runtime.core.creatures.len(), 2);
+            assert_eq!(h.runtime.core.simulation.creature_count(), 2);
             let final_save = save(&mut h);
             assert_eq!(final_save["next_creature"], next + 1);
             reports.push(json!({"survival":survival,"tcp_owner":tcp,"raw_projectile_hatched":true,"cooked_and_ground_pickable_did_not_hatch":true,"actual_runtime_restart":true,"random_streams_preserved":true,"spawn_duration_resets_025_to_2_on_load":true,"monotonic_ids":[first,next],"both_replicas_observed":true,"post_runtime_state_injection":false}));
@@ -273,7 +281,11 @@ fn eggs_runtime_natural_laying_pickup_furnace_cooking_modes_transports() {
                 .clone();
             assert!(h.peers[other].pickables.iter().any(|p| p.id == laid.id));
             assert!(
-                h.runtime.core.creatures[0]
+                h.runtime
+                    .core
+                    .creatures()
+                    .next()
+                    .unwrap()
                     .navigation
                     .as_ref()
                     .unwrap()
@@ -424,9 +436,9 @@ fn eggs_runtime_population_cap_includes_both_online_players_and_only_notifies_ow
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let (mut h, who, other) = setup(false, tcp, |c| {
-            c.creatures.clear();
+            c.simulation.clear_creatures();
             for i in 0..42 {
-                c.creatures.push(crate::authority::Creature {
+                c.import_creature(crate::authority::Creature {
                     constant_spawn: false,
                     udder: None,
                     navigation: None,
@@ -457,7 +469,7 @@ fn eggs_runtime_population_cap_includes_both_online_players_and_only_notifies_ow
         drive(&mut h, who, input(0, false), "cap notice", |h| {
             !h.peers[who].creature_notices.is_empty()
         });
-        assert_eq!(h.runtime.core.creatures.len(), 43);
+        assert_eq!(h.runtime.core.simulation.creature_count(), 43);
         assert_eq!(
             h.peers[who].creature_notices,
             vec![crate::eggs::Notice::TooManyCreatures]
@@ -477,7 +489,7 @@ fn eggs_runtime_bomb_throw_registration_original_creation_time_reload_and_real_e
     let mut reports = Vec::new();
     for survival in [true, false] {
         for (slot, id) in [(5, 201), (6, 228)] {
-            let (mut h, who, other) = setup(survival, true, |c| c.creatures.clear());
+            let (mut h, who, other) = setup(survival, true, |c| c.simulation.clear_creatures());
             throw(&mut h, who, slot);
             let p = h
                 .runtime
@@ -567,9 +579,10 @@ fn eggs_runtime_bomb_throw_registration_original_creation_time_reload_and_real_e
 fn eggs_runtime_collision_frame_atomic_save_retires_projectile_without_replaying_hatch() {
     let mut reports = Vec::new();
     for tcp in [false, true] {
-        let (mut h, who, _) = setup(true, tcp, |c| c.creatures.clear());
+        let (mut h, who, _) = setup(true, tcp, |c| c.simulation.clear_creatures());
         throw(&mut h, who, 0);
-        h.wait(|h| h.runtime.core.creatures.len() == 1).unwrap();
+        h.wait(|h| h.runtime.core.simulation.creature_count() == 1)
+            .unwrap();
         let removed: Vec<_> = h
             .runtime
             .core
@@ -594,7 +607,7 @@ fn eggs_runtime_collision_frame_atomic_save_retires_projectile_without_replaying
             "retired collision does not replay",
             |h| h.runtime.core.tick >= until,
         );
-        assert_eq!(h.runtime.core.creatures.len(), 1);
+        assert_eq!(h.runtime.core.simulation.creature_count(), 1);
         assert_eq!(h.runtime.core.simulation.next_creature(), Some(2));
         reports.push(json!({"tcp_owner":tcp,"automatic_save_on_collision_frame":true,"actual_runtime_restart":true,"retired_projectiles":removed,"hatch_not_replayed":true,"post_runtime_state_injection":false}));
     }
@@ -611,7 +624,7 @@ fn eggs_runtime_normal_right_button_interacts_with_furnace_before_aim_for_all_he
     for survival in [true, false] {
         for tcp in [false, true] {
             for slot in [0, 1, 3, 4, 5, 6] {
-                let (mut h, who, _) = setup(survival, tcp, |c| c.creatures.clear());
+                let (mut h, who, _) = setup(survival, tcp, |c| c.simulation.clear_creatures());
                 let inventory = h.peers[who].you.as_ref().unwrap().inventory.clone();
                 let cell = IVec3::new(2, 65, -2);
                 let eye = Vec3::from_array(h.peers[who].you.as_ref().unwrap().position);

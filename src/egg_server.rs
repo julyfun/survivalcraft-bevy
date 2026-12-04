@@ -21,8 +21,8 @@ impl Core {
             .get(template)
             .ok_or("Unknown creature body")?;
         let id = self.simulation.next_creature().unwrap_or_else(|| {
-            self.creatures
-                .iter()
+            self.simulation
+                .creatures()
                 .map(|c| c.view.id)
                 .max()
                 .unwrap_or(0)
@@ -43,7 +43,7 @@ impl Core {
             profile,
         })
         .into_legacy()?;
-        self.creatures.push(creature);
+        self.simulation.add_creature(creature)?;
         self.simulation
             .body_space_mut()
             .update(BodyId::Creature(id), position);
@@ -61,7 +61,7 @@ impl Core {
             &mut random,
             value,
             !self.config.survival,
-            self.creatures.len() + self.connected.len(),
+            self.simulation.creature_count() + self.connected.len(),
         );
         if self.blast.egg_random.is_some() || random.state() != before {
             self.blast.egg_random = Some(random);

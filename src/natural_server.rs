@@ -62,11 +62,10 @@ impl Core {
             },
             population::Batch {
                 players,
-                creatures: std::mem::take(&mut self.creatures),
+                creatures: crate::simulation::residents::CreatureInput::Residents,
             },
         )?;
         self.players.extend(output.players);
-        self.creatures = output.creatures;
         self.save_requested |= output.events.save;
         if let Some(error) = output.events.error {
             return Err(error);

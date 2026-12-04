@@ -13,7 +13,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
         return Err("Level course requires flat terrain".into());
     }
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
     core.naked_spawn = false;

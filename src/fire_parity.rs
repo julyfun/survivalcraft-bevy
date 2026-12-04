@@ -178,7 +178,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.import_blast_runtime()?;
     core.simulation.clear_fuses();
     core.pending_explosions.clear();
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.simulation.clear_furnaces();
     core.simulation.clear_tables();
     for x in -6..=6 {

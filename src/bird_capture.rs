@@ -39,7 +39,7 @@ pub fn prepare(core: &mut crate::authority::Core, template: &str) -> Result<(), 
     }
     crate::hotbar_capture::prepare(core)?;
     core.config.natural_spawning = false;
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     *core.simulation.body_space_mut() = Default::default();
     core.simulation.time_mut().elapsed = 10.;
     core.spawn = [0.5, 65. + crate::locomotion::EYE, -1.];

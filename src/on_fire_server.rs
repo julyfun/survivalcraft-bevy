@@ -37,19 +37,6 @@ impl Core {
                 players.insert(*id, actor);
             }
         }
-        let mut index = None;
-        let creatures = if let Some(BodyId::Creature(id)) = target {
-            if let Some(i) = self.creatures.iter().position(|c| c.view.id == id) {
-                index = Some(i);
-                vec![self.creatures.remove(i)]
-            } else {
-                Vec::new()
-            }
-        } else if target.is_none() {
-            std::mem::take(&mut self.creatures)
-        } else {
-            Vec::new()
-        };
         let output = self.simulation.ignition(
             ignition::Context {
                 terrain: &mut self.world,
@@ -65,7 +52,7 @@ impl Core {
             ignition::Batch {
                 operation,
                 players,
-                creatures,
+                creatures: crate::simulation::residents::CreatureInput::Residents,
                 saved: ignition::Saved {
                     states: std::mem::take(&mut self.blast.on_fire),
                     players: std::mem::take(&mut self.blast.player_fire),
@@ -78,13 +65,6 @@ impl Core {
             },
         )?;
         self.players.extend(output.players);
-        if target.is_none() {
-            self.creatures = output.creatures;
-        } else if let Some(index) = index {
-            for (offset, creature) in output.creatures.into_iter().enumerate() {
-                self.creatures.insert(index + offset, creature);
-            }
-        }
         self.blast.on_fire = output.saved.states;
         self.blast.player_fire = output.saved.players;
         self.blast.creature_fire = output.saved.creatures;
@@ -104,10 +84,9 @@ impl Core {
         match id {
             BodyId::Player(_) => profiles.supports("Player"),
             BodyId::Creature(id) => self
-                .creatures
-                .iter()
+                .creatures()
                 .find(|c| c.view.id == id)
-                .is_some_and(|c| profiles.supports(&c.view.model)),
+                .is_some_and(|c| profiles.supports(c.view.model)),
         }
     }
     pub(crate) fn ignite_body(&mut self, target: BodyId, attacker: Option<u64>, duration: f32) {

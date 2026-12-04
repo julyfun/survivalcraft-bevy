@@ -357,7 +357,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
         (0, "Cow", [6.5, 65., 4.5], [4.5, 4.5]),
         (1, "Horse", [9.5, 65., 7.5], [4.5, 7.5]),
     ] {
-        core.creatures.push(crate::authority::Creature {
+        core.import_creature(crate::authority::Creature {
             constant_spawn: false,
             udder: None,
             navigation: None,

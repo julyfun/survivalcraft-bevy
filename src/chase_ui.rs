@@ -10,9 +10,11 @@ use bevy::{
 };
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     crate::fear_ui::prepare_course(core)?;
-    core.creatures[0].view.model = "Bull_Brown".into();
+    core.simulation
+        .configure_creature(900, |animal| animal.view.model = "Bull_Brown".into())?;
     // A passive animal in another pen exercises independent normal behavior.
-    core.creatures[1].view.model = "Horse_Bay".into();
+    core.simulation
+        .configure_creature(901, |animal| animal.view.model = "Horse_Bay".into())?;
     core.players.get_mut(&1).unwrap().view.inventory.slots[0] = crate::inventory::Slot {
         value: 21,
         count: 3,

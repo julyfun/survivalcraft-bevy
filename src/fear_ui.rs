@@ -9,7 +9,7 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
     for x in -30..=32 {
@@ -18,7 +18,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
         }
     }
     for (id, x, model) in [(900, 0.5, "Cow"), (901, 12.5, "Horse")] {
-        core.creatures.push(Creature {
+        core.import_creature(Creature {
             constant_spawn: false,
             udder: None,
             navigation: None,

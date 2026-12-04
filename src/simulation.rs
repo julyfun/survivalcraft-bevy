@@ -28,6 +28,7 @@ pub mod placement;
 pub mod player_actions;
 pub mod population;
 pub mod reactions;
+pub mod residents;
 pub mod rest;
 pub mod spatial;
 pub mod stores;
@@ -167,6 +168,7 @@ impl Plugin for AuthorityPlugin {
             .init_resource::<BodyEvents>()
             .init_resource::<NavigationBodies>()
             .init_resource::<entities::Identities>()
+            .init_resource::<residents::Registry>()
             .init_schedule(AuthorityStep)
             .configure_sets(
                 AuthorityStep,
@@ -932,19 +934,11 @@ impl AuthorityWorld {
             .players
             .iter()
             .filter_map(|(id, a)| a.body.is_none().then_some(BodyId::Player(*id)))
-            .chain(
-                batch
-                    .creatures
-                    .iter()
-                    .filter_map(|c| c.body.is_none().then_some(BodyId::Creature(c.view.id))),
-            )
             .collect();
+        let residents = self.enter_creatures(batch.creatures, false)?;
         let player_ids: Vec<_> = batch.players.keys().copied().collect();
         for actor in batch.players.into_values() {
             entities::spawn_player(&mut self.world, actor, true)?;
-        }
-        for creature in batch.creatures {
-            entities::spawn_creature(&mut self.world, creature)?;
         }
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
@@ -971,25 +965,12 @@ impl AuthorityWorld {
             }
             players.insert(id, actor);
         }
-        let creature_ids: Vec<_> = self
-            .world
-            .resource::<entities::Identities>()
-            .creatures
-            .keys()
-            .copied()
-            .collect();
-        let mut creatures = Vec::new();
-        for id in creature_ids {
-            let (mut creature, _) = entities::take_creature(&mut self.world, id)?;
-            if preserve_uninitialized && uninitialized.contains(&BodyId::Creature(id)) {
-                creature.body = None;
-            }
-            creatures.push(creature);
-        }
+        let _creatures = self.finish_creatures(residents, preserve_uninitialized, true)?;
         let events = std::mem::take(&mut *self.world.resource_mut::<life::Events>());
         Ok(life::Output {
             players,
-            creatures,
+            #[cfg(test)]
+            creatures: _creatures,
             events,
         })
     }

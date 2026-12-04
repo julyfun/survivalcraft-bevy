@@ -91,7 +91,11 @@ fn active() -> Intent {
     })
 }
 fn feed(h: &Harness) -> &crate::random_feed::State {
-    h.runtime.core.creatures[0]
+    h.runtime
+        .core
+        .creatures()
+        .next()
+        .unwrap()
         .navigation
         .as_ref()
         .unwrap()
@@ -118,7 +122,7 @@ fn drive(h: &mut Harness, who: usize, label: &str, condition: impl Fn(&Harness) 
     panic!(
         "random feed timeout {label}: {:?} {:?}",
         feed(h),
-        h.runtime.core.creatures[0].view
+        h.runtime.core.creatures().next().unwrap().view
     );
 }
 #[test]
@@ -132,7 +136,11 @@ fn random_feed_authority_ostrich_pecks_walks_saves_and_reacquires_after_actual_r
             let inventory = h.peers[who].you.as_ref().unwrap().inventory.clone();
             drive(&mut h, who, "normal ground pecking", |h| {
                 feed(h).feed
-                    && h.runtime.core.creatures[0]
+                    && h.runtime
+                        .core
+                        .creatures()
+                        .next()
+                        .unwrap()
                         .model_state
                         .as_ref()
                         .is_some_and(|m| m.feed > 0.8)
@@ -194,7 +202,10 @@ fn random_feed_authority_cassowary_real_kick_damage_death_and_expired_target_cal
     let mut cases = Vec::new();
     for tcp in [false, true] {
         let (mut h, who, other) = setup(true, tcp, |c| {
-            c.creatures[0].view.model = "Cassowary".into();
+            let resident_id = c.creatures().next().unwrap().view.id;
+            c.configure_creature(resident_id, |creature| {
+                creature.view.model = "Cassowary".into();
+            });
             let owner = c.local_owner.unwrap();
             let a = c.players.get_mut(&owner).unwrap();
             a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.1];
@@ -213,7 +224,11 @@ fn random_feed_authority_cassowary_real_kick_damage_death_and_expired_target_cal
         });
         let due = feed(&h).pending[0];
         drive(&mut h, who, "target clears before callback", |h| {
-            h.runtime.core.creatures[0]
+            h.runtime
+                .core
+                .creatures()
+                .next()
+                .unwrap()
                 .navigation
                 .as_ref()
                 .unwrap()
@@ -228,7 +243,15 @@ fn random_feed_authority_cassowary_real_kick_damage_death_and_expired_target_cal
             h.runtime.core.simulation.time().calendar.game_time >= due && feed(h).pending.is_empty()
         });
         assert_eq!(feed(&h).position, None);
-        assert!(h.runtime.core.creatures[0].model_state.is_some());
+        assert!(
+            h.runtime
+                .core
+                .creatures()
+                .next()
+                .unwrap()
+                .model_state
+                .is_some()
+        );
         cases.push(json!({"tcp":tcp,"player_killed_by_normal_kick":true,"actual_delayed_callback":true,"cleared_target_no_feed_goal":true,"post_runtime_state_injection":false}));
     }
     std::fs::write(

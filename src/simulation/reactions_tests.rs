@@ -514,7 +514,7 @@ fn reaction_adapter_preserves_resident_order_uninitialized_bodies_and_shared_aud
                     creature: 8,
                     call: VoiceCall::Pain,
                 }],
-                creatures: vec![first, second],
+                creatures: vec![first, second].into(),
                 audio: None,
                 audience: BTreeMap::from([(4, Vec3::ZERO)]),
             },

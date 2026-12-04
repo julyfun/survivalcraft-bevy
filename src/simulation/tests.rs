@@ -957,7 +957,7 @@ fn ecs_damage_before_first_body_frame_keeps_the_legacy_initialization_boundary()
                     cause: "test".into(),
                 }),
                 players: BTreeMap::from([(1, actor)]),
-                creatures: Vec::new(),
+                creatures: Vec::new().into(),
                 burning: BTreeSet::new(),
                 burning_loot: BTreeSet::new(),
             },
@@ -2145,7 +2145,7 @@ fn ecs_rig_update_matches_scalar_pose_and_preserves_saved_footstep_order() {
                 ..Default::default()
             },
             models::Pass::All,
-            creatures,
+            creatures.into(),
         )
         .unwrap();
     assert!(output.events.error.is_none());
@@ -2227,7 +2227,7 @@ fn ecs_models_keep_cold_creatures_uninitialized_but_fade_unanimated_spawns() {
                 ..Default::default()
             },
             models::Pass::All,
-            vec![cow, unanimated],
+            vec![cow, unanimated].into(),
         )
         .unwrap();
     assert!(output.creatures[0].model_state.is_none());
@@ -2256,7 +2256,7 @@ fn ecs_death_side_request_preserves_its_choice_once_the_body_is_falling() {
                 creature: 3,
                 attacker: Vec3::new(5., 65., 0.5),
             },
-            vec![creature],
+            vec![creature].into(),
         )
         .unwrap();
     let mut creature = output.creatures.into_iter().next().unwrap();
@@ -2271,7 +2271,7 @@ fn ecs_death_side_request_preserves_its_choice_once_the_body_is_falling() {
                 creature: 3,
                 attacker: Vec3::new(-5., 65., 0.5),
             },
-            vec![creature],
+            vec![creature].into(),
         )
         .unwrap();
     assert_eq!(
@@ -2301,7 +2301,7 @@ fn ecs_missing_death_side_target_reports_an_error_without_running_a_model_update
                 creature: 99,
                 attacker: Vec3::ZERO,
             },
-            vec![creature],
+            vec![creature].into(),
         )
         .unwrap();
     assert!(output.events.error.is_some());

@@ -49,11 +49,12 @@ struct Active {
 pub struct Batch {
     pub requests: Vec<Request>,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub creatures: Vec<crate::authority::Creature>,
+    pub creatures: residents::CreatureInput,
     pub policy: strikes::Policy,
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
     pub events: Events,
 }
@@ -311,22 +312,14 @@ fn execute(world: &mut World) {
 impl AuthorityWorld {
     pub fn melee(&mut self, rules: Rules, frame: Frame, batch: Batch) -> Result<Output, String> {
         let ids: Vec<_> = batch.players.keys().copied().collect();
-        let residents: Vec<_> = batch.creatures.iter().map(|c| c.view.id).collect();
+        let residents = self.enter_creatures(batch.creatures, false)?;
         let cold_players: BTreeSet<_> = batch
             .players
             .iter()
             .filter_map(|(&id, a)| a.body.is_none().then_some(id))
             .collect();
-        let cold_creatures: BTreeSet<_> = batch
-            .creatures
-            .iter()
-            .filter_map(|c| c.body.is_none().then_some(c.view.id))
-            .collect();
         for actor in batch.players.into_values() {
             spawn_player(&mut self.world, actor, true)?;
-        }
-        for creature in batch.creatures {
-            spawn_creature(&mut self.world, creature)?;
         }
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
@@ -341,17 +334,11 @@ impl AuthorityWorld {
             }
             players.insert(id, actor);
         }
-        let mut creatures = Vec::with_capacity(residents.len());
-        for id in residents {
-            let (mut creature, _) = take_creature(&mut self.world, id)?;
-            if cold_creatures.contains(&id) {
-                creature.body = None;
-            }
-            creatures.push(creature);
-        }
+        let _creatures = self.finish_creatures(residents, true, false)?;
         Ok(Output {
             players,
-            creatures,
+            #[cfg(test)]
+            creatures: _creatures,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }

@@ -249,7 +249,10 @@ fn milking_authority_regenerates_only_with_simulation_and_after_actual_restart()
         let (mut h, who, _) = setup(true, tcp, |c| {
             c.simulation.time_mut().elapsed = 1000.;
             c.simulation.time_mut().calendar.game_time = 1000.;
-            c.creatures[0].udder = Some(milking::State { last: 100.9 });
+            let resident_id = c.creatures().next().unwrap().view.id;
+            c.configure_creature(resident_id, |creature| {
+                creature.udder = Some(milking::State { last: 100.9 });
+            });
         });
         let elapsed = h.runtime.core.simulation.time().elapsed;
         for _ in 0..40 {
@@ -317,8 +320,10 @@ fn milking_authority_full_and_dry_attempts_recruit_only_same_herd_without_retarg
                 rules.mode = crate::world_rules::Mode::Harmless;
                 c.world_rules = Some(rules);
                 if dry {
-                    c.creatures[0].udder = Some(milking::State {
-                        last: c.simulation.time().elapsed,
+                    let resident_id = c.creatures().next().unwrap().view.id;
+                    let elapsed = c.simulation.time().elapsed;
+                    c.configure_creature(resident_id, |creature| {
+                        creature.udder = Some(milking::State { last: elapsed });
                     });
                 }
                 for (id, model, pos) in [
@@ -326,15 +331,14 @@ fn milking_authority_full_and_dry_attempts_recruit_only_same_herd_without_retarg
                     (902, "Bull_Black", [-8.5, 65., 3.5]),
                     (903, "Bull_Brown", [18.5, 65., 3.5]),
                 ] {
-                    c.creatures.push(guard(c, id, model, pos));
+                    c.import_creature(guard(c, id, model, pos));
                 }
             });
             milk(&mut h, who, 0, if dry { 90 } else { 110 });
             let chase = |h: &Harness, id: u64| {
                 h.runtime
                     .core
-                    .creatures
-                    .iter()
+                    .creatures()
                     .find(|a| a.view.id == id)
                     .and_then(|a| a.navigation.as_ref())
                     .and_then(|n| n.chase.as_ref())

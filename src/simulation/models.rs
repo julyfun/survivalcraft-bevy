@@ -64,6 +64,7 @@ pub enum Footstep {
     },
 }
 pub struct Output {
+    #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
     pub events: Events,
 }
@@ -587,16 +588,9 @@ impl AuthorityWorld {
         rules: Rules,
         frame: Frame,
         pass: Pass,
-        creatures: Vec<crate::authority::Creature>,
+        creatures: residents::CreatureInput,
     ) -> Result<Output, String> {
-        let mut order = Vec::with_capacity(creatures.len());
-        for (index, creature) in creatures.into_iter().enumerate() {
-            order.push((creature.view.id, creature.body.is_none()));
-            let entity = spawn_creature(&mut self.world, creature)?;
-            self.world
-                .entity_mut(entity)
-                .insert(CreatureOrder(index as u64));
-        }
+        let residents = self.enter_creatures(creatures, true)?;
         self.world.insert_resource(frame);
         self.world.insert_resource(rules);
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
@@ -614,16 +608,10 @@ impl AuthorityWorld {
             }
         }
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        let mut creatures = Vec::with_capacity(order.len());
-        for (id, cold) in order {
-            let (mut creature, _) = take_creature(&mut self.world, id)?;
-            if cold {
-                creature.body = None;
-            }
-            creatures.push(creature);
-        }
+        let _creatures = self.finish_creatures(residents, true, false)?;
         Ok(Output {
-            creatures,
+            #[cfg(test)]
+            creatures: _creatures,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }

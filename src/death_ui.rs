@@ -10,7 +10,7 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
     for x in -1..=1 {
@@ -25,7 +25,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     }
     core.spawn = [0.5, 65. + EYE, -5.5];
     for (id, x) in [(900, -3.5), (901, 5.5), (902, 0.5)] {
-        core.creatures.push(Creature {
+        core.import_creature(Creature {
             constant_spawn: false,
             udder: None,
             navigation: None,

@@ -265,7 +265,6 @@ pub struct Core {
     pub revision: u64,
     pub spawn: [f32; 3],
     pub chunk_revisions: HashMap<IVec2, u64>,
-    pub creatures: Vec<Creature>,
     pub events: Vec<(PlayerId, ServerMessage)>,
     pub save_requested: bool,
     pub local_owner: Option<PlayerId>,
@@ -280,6 +279,29 @@ fn token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 impl Core {
+    pub(crate) fn creatures(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = crate::simulation::residents::CreatureRead<'_>> {
+        self.simulation.creatures()
+    }
+    #[cfg(test)]
+    pub(crate) fn configure_creature(&mut self, id: u64, edit: impl FnOnce(&mut Creature)) {
+        if let Err(error) = self.simulation.configure_creature(id, edit) {
+            self.simulation_error = Some(error);
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn replace_creatures(&mut self, creatures: Vec<Creature>) {
+        if let Err(error) = self.simulation.restore_creatures(creatures) {
+            self.simulation_error = Some(error);
+        }
+    }
+    pub(crate) fn import_creature(&mut self, creature: Creature) {
+        if let Err(error) = self.simulation.add_creature(creature) {
+            self.simulation_error = Some(error);
+        }
+    }
+
     pub fn open(config: Config, catalog: Catalog) -> Result<Self, String> {
         let saved = match fs::read(&config.save) {
             Ok(b) => Some(serde_json::from_slice::<Stored>(&b).map_err(|e| e.to_string())?),
@@ -334,7 +356,6 @@ impl Core {
             revision: 0,
             spawn: [0.; 3],
             chunk_revisions: HashMap::new(),
-            creatures: Vec::new(),
             events: Vec::new(),
             save_requested: false,
             local_owner: None,
@@ -499,7 +520,7 @@ impl Core {
                 return Err("Invalid creature identity counter".into());
             }
             core.simulation.set_next_creature(saved.next_creature);
-            core.creatures = saved.creatures;
+            let mut creatures = saved.creatures;
             core.simulation.restore_body_space(saved.body_space)?;
             *core.simulation.fluid_samples_mut() = saved.fluids;
             *core.simulation.spread_state_mut() = saved.spread;
@@ -521,7 +542,7 @@ impl Core {
                 return Err("Invalid saved fluid flow".into());
             }
             let mut creature_ids = BTreeSet::new();
-            for a in &mut core.creatures {
+            for a in &mut creatures {
                 if let Some(n) = &a.navigation {
                     let p = crate::creature_escape::data()
                         .profiles
@@ -567,6 +588,7 @@ impl Core {
                     return Err("Invalid saved creature body".into());
                 }
             }
+            core.simulation.restore_creatures(creatures)?;
             for actor in core.players.values_mut() {
                 if actor
                     .inactive_inventory
@@ -1682,8 +1704,7 @@ impl Core {
                     .map(|b| (BodyId::Player(*id), b))
             })
             .chain(
-                self.creatures
-                    .iter()
+                self.creatures()
                     .filter_map(|c| c.body.as_ref().map(|b| (BodyId::Creature(c.view.id), b))),
             )
             .filter_map(|(id, b)| {
@@ -1913,7 +1934,11 @@ impl Core {
                     chest: chest.clone(),
                 })
             }),
-            creatures: self.creatures.iter().map(|a| a.view.clone()).collect(),
+            creatures: self
+                .simulation
+                .creatures()
+                .map(|a| a.view.owned())
+                .collect(),
             burning: self.burning_views(center),
             thermometers: self.meter_views(center.to_array()),
             pickables: self
@@ -1931,6 +1956,7 @@ impl Core {
         }
     }
     fn stored(&self) -> Stored {
+        let creatures = self.simulation.saved_creatures();
         let mut edits: Vec<_> = self
             .world
             .edits
@@ -1958,8 +1984,7 @@ impl Core {
             calendar: Some(self.simulation.time().calendar.clone()),
             version: if self.simulation.moving_populated() {
                 15
-            } else if self
-                .creatures
+            } else if creatures
                 .iter()
                 .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
                 || self
@@ -1968,20 +1993,20 @@ impl Core {
                     .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0))
             {
                 14
-            } else if self.creatures.iter().any(|c| {
+            } else if creatures.iter().any(|c| {
                 c.navigation
                     .as_ref()
                     .is_some_and(super::creature_navigation::State::escaping)
             }) {
                 13
-            } else if self.creatures.iter().any(|c| {
+            } else if creatures.iter().any(|c| {
                 c.navigation
                     .as_ref()
                     .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
             }) {
                 12
             } else if self.simulation.population_state().is_some()
-                || self.creatures.iter().any(|c| c.constant_spawn)
+                || creatures.iter().any(|c| c.constant_spawn)
             {
                 11
             } else if self.simulation.next_creature().is_some()
@@ -1989,7 +2014,7 @@ impl Core {
                 || self.blast.throw_random.is_some()
             {
                 10
-            } else if self.creatures.iter().any(|a| a.udder.is_some()) {
+            } else if creatures.iter().any(|a| a.udder.is_some()) {
                 9
             } else if self.simulation.circuit().state.persistent.active() {
                 8
@@ -2026,21 +2051,9 @@ impl Core {
             spawn: self.spawn,
             players: self.players.clone(),
             edits,
-            // Bone poses are wire projections rebuilt on load, not persistent state.
-            // Excluding them also keeps future rig tags out of older save formats.
-            creatures: self
-                .creatures
-                .iter()
-                .cloned()
-                .map(|mut creature| {
-                    creature.view.pose = None;
-                    creature
-                })
-                .collect(),
             next_creature: self.simulation.next_creature().or_else(|| {
                 (self.simulation.moving_populated()
-                    || self
-                        .creatures
+                    || creatures
                         .iter()
                         .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
                     || self
@@ -2048,7 +2061,7 @@ impl Core {
                         .values()
                         .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0))
                     || self.simulation.population_state().is_some()
-                    || self.creatures.iter().any(|c| {
+                    || creatures.iter().any(|c| {
                         c.constant_spawn
                             || c.navigation
                                 .as_ref()
@@ -2058,7 +2071,7 @@ impl Core {
                                 .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
                     }))
                 .then(|| {
-                    self.creatures
+                    creatures
                         .iter()
                         .map(|c| c.view.id)
                         .max()
@@ -2094,6 +2107,14 @@ impl Core {
                 chunks.sort_unstable();
                 chunks
             }),
+            // Poses are wire projections; move the cold save records without a second clone.
+            creatures: creatures
+                .into_iter()
+                .map(|mut creature| {
+                    creature.view.pose = None;
+                    creature
+                })
+                .collect(),
         }
     }
     pub fn save(&self) -> Result<(), String> {
@@ -2186,12 +2207,7 @@ impl Core {
     pub(crate) fn body(&self, id: BodyId) -> Option<&Body> {
         match id {
             BodyId::Player(id) => self.players.get(&id)?.body.as_ref(),
-            BodyId::Creature(id) => self
-                .creatures
-                .iter()
-                .find(|a| a.view.id == id)?
-                .body
-                .as_ref(),
+            BodyId::Creature(id) => self.creatures().find(|a| a.view.id == id)?.body.as_ref(),
         }
     }
 }

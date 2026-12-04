@@ -52,7 +52,7 @@ impl Kind {
 pub fn prepare(core: &mut crate::authority::Core, kind: Kind) -> Result<(), String> {
     use crate::inventory::{Inventory, Slot};
     core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
     let cell = IVec3::new(0, 65, -3);

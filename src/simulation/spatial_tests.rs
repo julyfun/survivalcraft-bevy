@@ -89,7 +89,7 @@ fn positions(core: &Core) -> Vec<(BodyId, Vec3)> {
                 Vec3::from_array(core.players[id].body.as_ref().unwrap().position),
             )
         })
-        .chain(core.creatures.iter().map(|c| {
+        .chain(core.creatures().map(|c| {
             (
                 BodyId::Creature(c.view.id),
                 Vec3::from_array(c.body.as_ref().unwrap().position),

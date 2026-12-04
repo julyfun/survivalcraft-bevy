@@ -34,7 +34,7 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
     c.disconnect(id);
     c.local_owner = Some(id);
     c.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
-    c.creatures.clear();
+    c.simulation.clear_creatures();
     c.simulation.time_mut().weather.enabled = false;
     for x in -4..=4 {
         for z in -4..=4 {

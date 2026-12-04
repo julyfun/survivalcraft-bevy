@@ -33,7 +33,7 @@ struct Shot;
 
 pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::hotbar_capture::prepare(core)?;
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.config.natural_spawning = false;
     core.spawn = [0.5, 67. + crate::locomotion::EYE, 17.5];
     core.edit(IVec3::new(0, 66, 17), 3);
@@ -49,11 +49,15 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
     for (i, name) in SPECIES.iter().enumerate() {
         let x = (i % 4) as f32 * 4. - 5.5;
         let z = if i < 4 { 4. } else { -3. };
-        core.spawn_creature(name, Vec3::new(x, 65.2, z), std::f32::consts::FRAC_PI_2, 0.)?;
-        let a = core.creatures.last_mut().unwrap();
-        let model = a.model_state.as_mut().unwrap();
-        model.refresh_opacity(core.simulation.time().elapsed, None);
-        a.view.pose = Some(model.view.clone());
+        let id =
+            core.spawn_creature(name, Vec3::new(x, 65.2, z), std::f32::consts::FRAC_PI_2, 0.)?;
+        let elapsed = core.simulation.time().elapsed;
+        core.simulation.configure_creature(id, |animal| {
+            if let Some(model) = animal.model_state.as_mut() {
+                model.refresh_opacity(elapsed, None);
+                animal.view.pose = Some(model.view.clone());
+            }
+        })?;
     }
     core.save()
 }

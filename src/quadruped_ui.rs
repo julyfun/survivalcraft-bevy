@@ -15,11 +15,13 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             core.edit(IVec3::new(x, 70, z), 3);
         }
     }
-    for animal in &mut core.creatures {
-        animal.view.position[1] = 101.;
+    let ids: Vec<_> = core.creatures().map(|animal| animal.view.id).collect();
+    for id in ids {
+        core.simulation
+            .configure_creature(id, |animal| animal.view.position[1] = 101.)?;
     }
     for (id, model, x) in [(904, "Cow", -5.5), (905, "Horse", 6.5)] {
-        core.creatures.push(Creature {
+        core.import_creature(Creature {
             constant_spawn: false,
             udder: None,
             navigation: None,
@@ -47,11 +49,14 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             },
         });
     }
-    for animal in &mut core.creatures {
-        let state =
-            crate::quadruped::State::new(core.config.seed ^ animal.view.id as u32 ^ 0x51475044, 0.);
-        animal.view.pose = Some(state.view.clone());
-        animal.model_state = Some(state);
+    let seed = core.config.seed;
+    let ids: Vec<_> = core.creatures().map(|animal| animal.view.id).collect();
+    for id in ids {
+        core.simulation.configure_creature(id, |animal| {
+            let state = crate::quadruped::State::new(seed ^ id as u32 ^ 0x51475044, 0.);
+            animal.view.pose = Some(state.view.clone());
+            animal.model_state = Some(state);
+        })?;
     }
     core.spawn = [0.5, 71. + crate::locomotion::EYE, -8.5];
     for (&id, actor) in &mut core.players {

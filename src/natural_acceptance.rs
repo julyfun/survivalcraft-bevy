@@ -17,7 +17,7 @@ fn setup(survival: bool, tcp: bool) -> (Harness, u64) {
     )
     .unwrap();
     assert!(
-        c.creatures.is_empty(),
+        (c.simulation.creature_count() == 0),
         "Fresh worlds must not create synthetic resident animals"
     );
     c.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
@@ -26,9 +26,10 @@ fn setup(survival: bool, tcp: bool) -> (Harness, u64) {
     let id = c
         .spawn_creature("Cow_Brown", Vec3::new(70.5, 65., 0.5), 0., 2.)
         .unwrap();
-    let cow = c.creatures.iter_mut().find(|c| c.view.id == id).unwrap();
-    cow.view.health = 0.35;
-    cow.udder = Some(crate::milking::State { last: 0. });
+    c.configure_creature(id, |cow| {
+        cow.view.health = 0.35;
+        cow.udder = Some(crate::milking::State { last: 0. });
+    });
     // Declared previously visited animal chunk, before ownership transfers to Runtime.
     // The original drops unvisited descriptors from saves; this case verifies the visited path.
     let mut population = crate::natural_population::State::new(42);
@@ -68,7 +69,7 @@ fn drive(h: &mut Harness, request: Input, done: impl Fn(&Harness) -> bool) {
             return;
         }
     }
-    std::fs::write("target/natural-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"time":h.runtime.core.simulation.time().calendar.game_time,"creatures":h.runtime.core.creatures,"players":h.peers.iter().map(|p|&p.you).collect::<Vec<_>>(),"chunks":h.runtime.core.simulation.population_state().as_ref().map(super::super::natural_population::State::save)})).unwrap()).unwrap();
+    std::fs::write("target/natural-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"time":h.runtime.core.simulation.time().calendar.game_time,"creatures":h.runtime.core.simulation.saved_creatures(),"players":h.peers.iter().map(|p|&p.you).collect::<Vec<_>>(),"chunks":h.runtime.core.simulation.population_state().as_ref().map(super::super::natural_population::State::save)})).unwrap()).unwrap();
     panic!(
         "Natural runtime timeout at time {}",
         h.runtime.core.simulation.time().calendar.game_time
@@ -138,16 +139,14 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
             drive(&mut h, active.clone(), |h| {
                 h.runtime
                     .core
-                    .creatures
-                    .iter()
+                    .creatures()
                     .find(|c| c.view.id == old)
                     .is_some_and(|c| c.life.as_ref().is_some_and(|l| l.despawn_time.is_some()))
             });
             let fading = h
                 .runtime
                 .core
-                .creatures
-                .iter()
+                .creatures()
                 .find(|c| c.view.id == old)
                 .unwrap();
             let stored_position = fading.body.as_ref().unwrap().position;
@@ -166,9 +165,9 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
             drive(&mut h, active.clone(), |h| {
                 h.runtime.core.simulation.time().elapsed > 6.1
             });
-            assert!(!h.runtime.core.creatures.iter().any(|c| c.view.id == old));
+            assert!(!h.runtime.core.creatures().any(|c| c.view.id == old));
             assert!(h.runtime.core.simulation.time().elapsed >= fade_start + 2.);
-            let new_natural: Vec<_> = h.runtime.core.creatures.iter().map(|c| c.view.id).collect();
+            let new_natural: Vec<_> = h.runtime.core.creatures().map(|c| c.view.id).collect();
             assert!(
                 !new_natural.is_empty(),
                 "Production population loop must create animals without scene injection"
@@ -180,7 +179,7 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
             let after = save(&mut h);
             assert_eq!(after["natural"], data);
             assert_eq!(before["next_creature"], after["next_creature"]);
-            assert!(h.runtime.core.creatures.iter().all(|c| c.view.id != old));
+            assert!(h.runtime.core.creatures().all(|c| c.view.id != old));
             let request = Input {
                 active: true,
                 axes: [1., 0., 0.],
@@ -189,7 +188,7 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
             };
             let minimum = h.runtime.core.simulation.next_creature().unwrap();
             drive(&mut h, request, |h| {
-                h.runtime.core.creatures.iter().any(|c| {
+                h.runtime.core.creatures().any(|c| {
                     c.view.id >= minimum
                         && c.view.model == "Cow_Brown"
                         && (c.view.position[0] - stored_position[0]).abs() < 2.
@@ -198,8 +197,7 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
             let recreated = h
                 .runtime
                 .core
-                .creatures
-                .iter()
+                .creatures()
                 .find(|c| {
                     c.view.id >= minimum
                         && c.view.model == "Cow_Brown"

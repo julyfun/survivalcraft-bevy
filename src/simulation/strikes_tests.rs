@@ -404,7 +404,7 @@ fn ecs_strike_adapter_preserves_inventory_ownership_and_uninitialized_targets() 
                     requests: vec![request(BodyId::Player(1), BodyId::Creature(7), 0.1)],
                     policy: Policy::default(),
                     players: BTreeMap::from([(1, actor)]),
-                    creatures: Vec::new(),
+                    creatures: Vec::new().into(),
                 },
             )
             .unwrap();
@@ -433,7 +433,7 @@ fn ecs_strike_adapter_preserves_inventory_ownership_and_uninitialized_targets() 
                 ],
                 policy: Policy::default(),
                 players: BTreeMap::from([(1, actor)]),
-                creatures: vec![creature],
+                creatures: vec![creature].into(),
             },
         )
         .unwrap();
@@ -524,7 +524,7 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
         core.simulation.time_mut().elapsed = tick as f64 * f64::from(DT);
         core.simulation.time_mut().calendar.game_time = tick as f64 * f64::from(DT);
         core.initialize_blast_bodies();
-        let creature = core.creatures.iter().find(|c| c.view.id == cow).unwrap();
+        let creature = core.creatures().find(|c| c.view.id == cow).unwrap();
         let body = creature.body.as_ref().unwrap();
         let mut target = kernel::Target {
             health: creature.view.health,
@@ -605,7 +605,7 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
                 melee::Batch {
                     requests: Vec::new(),
                     players: BTreeMap::new(),
-                    creatures: Vec::new(),
+                    creatures: residents::CreatureInput::Residents,
                     policy: Policy::default(),
                 },
             )

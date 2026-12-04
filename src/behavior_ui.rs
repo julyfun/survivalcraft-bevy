@@ -28,7 +28,7 @@ pub fn capture_input(
     }
 }
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
     for x in -20..=24 {
@@ -37,7 +37,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
         }
     }
     for (id, x, model) in [(910, -4., "Cow"), (911, 4., "Horse"), (912, 0., "Cow")] {
-        core.creatures.push(Creature {
+        core.import_creature(Creature {
             constant_spawn: false,
             udder: None,
             navigation: None,

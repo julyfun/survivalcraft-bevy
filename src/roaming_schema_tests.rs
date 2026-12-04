@@ -30,15 +30,23 @@ fn roaming_save12_legacy10_and11_library_headers_random_counter_and_template_val
         11
     );
     Core::open(cfg.clone(), cat.clone()).unwrap();
-    c.creatures[0].navigation.as_mut().unwrap().fly = Some(crate::creature_roaming::State::new(17));
-    c.creatures[1].navigation.as_mut().unwrap().swim =
-        Some(crate::creature_roaming::State::new(29));
+    let resident_id = c.creatures().next().unwrap().view.id;
+    c.configure_creature(resident_id, |creature| {
+        creature.navigation.as_mut().unwrap().fly = Some(crate::creature_roaming::State::new(17));
+    });
+    let resident_id = c.creatures().nth(1).unwrap().view.id;
+    c.configure_creature(resident_id, |creature| {
+        creature.navigation.as_mut().unwrap().swim = Some(crate::creature_roaming::State::new(29));
+    });
     c.save().unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["version"], 12);
     let loaded = Core::open(cfg.clone(), cat.clone()).unwrap();
     assert_eq!(
-        loaded.creatures[0]
+        loaded
+            .creatures()
+            .next()
+            .unwrap()
             .navigation
             .as_ref()
             .unwrap()

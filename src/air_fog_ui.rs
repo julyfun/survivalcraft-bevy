@@ -41,12 +41,12 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.world.weather = core.simulation.time().weather.view();
     // Isolated course population is prepared before the same production server
     // takes ownership; the rendering client only receives creature snapshots.
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     for (id, model, position) in [
         (900, "Cow", [-2.5, 65., -5.5]),
         (901, "Horse", [2.5, 65., -14.5]),
     ] {
-        core.creatures.push(crate::authority::Creature {
+        core.import_creature(crate::authority::Creature {
             constant_spawn: false,
             udder: None,
             navigation: None,

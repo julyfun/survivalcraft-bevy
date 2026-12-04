@@ -38,7 +38,6 @@ impl Core {
             dt: self.sim_dt,
         };
         let mut players = BTreeMap::new();
-        let mut creatures = Vec::new();
         match request.target {
             BodyId::Player(id) => {
                 let Some(actor) = self.players.remove(&id) else {
@@ -47,10 +46,9 @@ impl Core {
                 players.insert(id, actor);
             }
             BodyId::Creature(id) => {
-                let Some(index) = self.creatures.iter().position(|c| c.view.id == id) else {
+                if self.simulation.creature(id).is_none() {
                     return Ok(None);
-                };
-                creatures.push(self.creatures.remove(index));
+                }
             }
         }
         let output = self.simulation.strike(
@@ -62,12 +60,11 @@ impl Core {
                     friendly_fire: self.world_rules.as_ref().is_none_or(|r| r.friendly_fire),
                 },
                 players,
-                creatures,
+                creatures: crate::simulation::residents::CreatureInput::Residents,
             },
         )?;
         self.players.extend(output.players);
-        self.creatures.extend(output.creatures);
-        self.creatures.sort_by_key(|c| c.view.id);
+        self.simulation.sort_creatures();
         let Some(mut report) = output
             .events
             .results

@@ -1707,7 +1707,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
         standing: Some(3),
         ..Default::default()
     });
-    h.runtime.core.creatures.push(crate::authority::Creature {
+    h.runtime.core.import_creature(crate::authority::Creature {
         constant_spawn: false,
         udder: None,
         navigation: None,
@@ -1743,7 +1743,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
             .filter(|(a, b)| *a == BodyId::Creature(700) || *b == BodyId::Creature(700))
             .count();
     }
-    let cow = &h.runtime.core.creatures[0];
+    let cow = &h.runtime.core.creatures().next().unwrap();
     let body = cow.body.as_ref().unwrap();
     require(
         contacts > 0
@@ -1755,7 +1755,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
     h.runtime.core.save()?;
     let loaded = Core::open(h.runtime.core.config.clone(), catalog())?;
     require(
-        serde_json::to_value(&loaded.creatures[0].body).unwrap()
+        serde_json::to_value(&loaded.creatures().next().unwrap().body).unwrap()
             == serde_json::to_value(&cow.body).unwrap(),
         "Creature velocity/profile lost on reload",
     )?;
@@ -3784,7 +3784,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             });
             a.view.inventory.add_slot(0, 108, 2);
         }
-        h.runtime.core.creatures.push(crate::authority::Creature {
+        h.runtime.core.import_creature(crate::authority::Creature {
             constant_spawn: false,
             udder: None,
             navigation: None,
@@ -4185,7 +4185,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             });
             a.view.inventory = Inventory::default();
         }
-        h.runtime.core.creatures.push(crate::authority::Creature {
+        h.runtime.core.import_creature(crate::authority::Creature {
             constant_spawn: false,
             udder: None,
             navigation: None,
@@ -4286,8 +4286,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         require(
             h.runtime
                 .core
-                .creatures
-                .iter()
+                .creatures()
                 .find(|c| c.view.id == 900)
                 .unwrap()
                 .view
@@ -6008,7 +6007,7 @@ pub fn block_fragments() -> Result<serde_json::Value, String> {
             let mut c = core(dir.path(), false)?;
             c.catalog = Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
             c.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
-            c.creatures.clear();
+            c.simulation.clear_creatures();
             let target = IVec3::new(0, 66, 1);
             c.edit(target, value);
             let mut tokens = Vec::new();
@@ -7726,7 +7725,7 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
         for tcp in [false, true] {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut c = core(dir.path(), kind != "creative")?;
-            c.creatures.clear();
+            c.simulation.clear_creatures();
             let cell = IVec3::new(0, 66, -3);
             let p = cell.to_array();
             if matches!(kind, "table" | "furnace" | "chest") {

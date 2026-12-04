@@ -72,6 +72,7 @@ struct HabitatWorld<'a, 'w, 's> {
     policy: &'a Policy,
     allocation: &'a mut Allocation,
     identities: &'a mut Identities,
+    registry: &'a mut residents::Registry,
     spatial: &'a mut crate::body_space::BodySpace,
     commands: &'a mut Commands<'w, 's>,
     events: &'a mut Events,
@@ -174,6 +175,7 @@ impl natural_groups::World for HabitatWorld<'_, '_, '_> {
         self.order += 1;
         let entity = self.commands.spawn((bundle, Simulated)).id();
         self.identities.creatures.insert(id, entity);
+        self.registry.0.push(id);
         self.spatial
             .update(BodyId::Creature(id), Vec3::from_array(position));
         self.born.push(Resident {
@@ -323,6 +325,7 @@ struct Environment<'w, 's> {
     population: ResMut<'w, Population>,
     allocation: ResMut<'w, Allocation>,
     identities: ResMut<'w, Identities>,
+    registry: ResMut<'w, residents::Registry>,
     spatial: ResMut<'w, SpatialIndex>,
     events: ResMut<'w, Events>,
     creatures: Query<'w, 's, CreatureData, With<Simulated>>,
@@ -340,6 +343,7 @@ fn advance(environment: Environment) {
         mut population,
         mut allocation,
         mut identities,
+        mut registry,
         mut spatial,
         mut events,
         creatures,
@@ -414,6 +418,7 @@ fn advance(environment: Environment) {
         policy: &policy,
         allocation: &mut allocation,
         identities: &mut identities,
+        registry: &mut registry,
         spatial: &mut spatial.0,
         commands: &mut commands,
         events: &mut events,
@@ -455,10 +460,11 @@ pub struct Context<'a> {
 }
 pub struct Batch {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub creatures: Vec<crate::authority::Creature>,
+    pub creatures: residents::CreatureInput,
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
     pub events: Events,
 }
@@ -481,19 +487,10 @@ impl AuthorityWorld {
     }
     pub fn population(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
         let mut players = Vec::new();
-        let mut cold = BTreeSet::new();
+        let residents = self.enter_creatures(batch.creatures, true)?;
         for actor in batch.players.into_values() {
             players.push((actor.view.id, actor.body.is_none()));
             spawn_player(&mut self.world, actor, true)?;
-        }
-        for (order, creature) in batch.creatures.into_iter().enumerate() {
-            if creature.body.is_none() {
-                cold.insert(creature.view.id);
-            }
-            let entity = spawn_creature(&mut self.world, creature)?;
-            self.world
-                .entity_mut(entity)
-                .insert(CreatureOrder(order as u64));
         }
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
@@ -519,27 +516,11 @@ impl AuthorityWorld {
             }
             output_players.insert(id, actor);
         }
-        let mut order: Vec<_> = self
-            .world
-            .query::<(&Identity, &CreatureOrder)>()
-            .iter(&self.world)
-            .filter_map(|(identity, order)| match identity.id {
-                BodyId::Creature(id) => Some((order.0, id)),
-                BodyId::Player(_) => None,
-            })
-            .collect();
-        order.sort_unstable();
-        let mut creatures = Vec::new();
-        for (_, id) in order {
-            let (mut creature, _) = take_creature(&mut self.world, id)?;
-            if cold.contains(&id) {
-                creature.body = None;
-            }
-            creatures.push(creature);
-        }
+        let _creatures = self.finish_creatures(residents, true, false)?;
         Ok(Output {
             players: output_players,
-            creatures,
+            #[cfg(test)]
+            creatures: _creatures,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }

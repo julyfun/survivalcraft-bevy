@@ -522,7 +522,7 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let (mut h, who, _observer) = setup_with(true, tcp, |c| {
-            c.creatures.push(Creature {
+            c.import_creature(Creature {
                 constant_spawn: false,
                 udder: None,
                 navigation: None,
@@ -551,8 +551,7 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
         let animal = h
             .runtime
             .core
-            .creatures
-            .iter()
+            .creatures()
             .find(|c| c.view.id == 900)
             .unwrap();
         assert!(animal.view.health > 0. && animal.view.health < 1.);
@@ -570,8 +569,7 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
         let animal = h
             .runtime
             .core
-            .creatures
-            .iter()
+            .creatures()
             .find(|c| c.view.id == 900)
             .unwrap();
         assert!(animal.view.health < wounded);
@@ -592,8 +590,7 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
         let animal = h
             .runtime
             .core
-            .creatures
-            .iter()
+            .creatures()
             .find(|c| c.view.id == 900)
             .unwrap();
         assert!(
@@ -622,8 +619,7 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
         );
         assert!(
             saved
-                .creatures
-                .iter()
+                .creatures()
                 .find(|c| c.view.id == 900)
                 .unwrap()
                 .view

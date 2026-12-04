@@ -20,12 +20,12 @@ fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save11_validation_and_
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("entities.json");
     let mut c = open(path.clone());
-    c.creatures.clear();
+    c.simulation.clear_creatures();
     let mut ids = Vec::new();
     for t in &crate::eggs::data().types {
         let pos = Vec3::new(t.index as f32, 65., 4.);
         let id = c.spawn_creature(&t.template, pos, 0.6, 0.25).unwrap();
-        let a = c.creatures.last().unwrap();
+        let a = c.creatures().last().unwrap();
         assert_eq!(a.view.id, id);
         assert_eq!(
             a.body.as_ref().unwrap().profile,
@@ -45,11 +45,15 @@ fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save11_validation_and_
     let next = c.simulation.next_creature().unwrap();
     assert!(c.spawn_creature("unknown", Vec3::ZERO, 0., 0.25).is_err());
     assert_eq!(c.simulation.next_creature(), Some(next));
-    c.creatures.pop();
+    let last = c.creatures().last().unwrap().view.id;
+    c.simulation.remove_creature(last);
     c.save().unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["version"], 11);
-    assert!(c.creatures.iter().any(|e| e.constant_spawn && crate::chase_server::template(&e.view.model) == "Werewolf"));
+    assert!(
+        c.creatures()
+            .any(|e| e.constant_spawn && crate::chase_server::template(e.view.model) == "Werewolf")
+    );
     assert_eq!(saved["next_creature"], next);
     assert!(
         saved["creatures"][0]["model_state"]
@@ -57,11 +61,10 @@ fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save11_validation_and_
             .is_none()
     );
     let mut loaded = open(path.clone());
-    assert_eq!(loaded.creatures.len(), 49);
+    assert_eq!(loaded.simulation.creature_count(), 49);
     assert!(
         loaded
-            .creatures
-            .iter()
+            .creatures()
             .all(|c| c.model_state.as_ref().unwrap().spawn_duration == 2.)
     );
     let new = loaded
@@ -135,7 +138,9 @@ fn natural_legacy_population_reserves_identity_before_any_successful_spawn_or_re
     c.spawn_creature("Cow_Brown", Vec3::new(0.5, 65., 0.5), 0., 2.)
         .unwrap();
     // Declared legacy input, before any Runtime: old resident formats had no allocator.
-    c.creatures[0].view.id = 900;
+    let mut imported = c.simulation.saved_creatures();
+    imported[0].view.id = 900;
+    c.replace_creatures(imported);
     c.simulation.set_next_creature(None);
     *c.simulation.body_space_mut() = Default::default();
     c.config.natural_spawning = true;
@@ -144,8 +149,8 @@ fn natural_legacy_population_reserves_identity_before_any_successful_spawn_or_re
     c.update_natural_population().unwrap();
     assert_eq!(c.simulation.next_creature(), Some(901));
     // No cameras or ready terrain: no successful population creation can initialize it for us.
-    assert_eq!(c.creatures.len(), 1);
-    c.creatures.clear();
+    assert_eq!(c.simulation.creature_count(), 1);
+    c.simulation.clear_creatures();
     *c.simulation.body_space_mut() = Default::default();
     c.save().unwrap();
     let mut loaded = Core::open(c.config.clone(), c.catalog.clone()).unwrap();

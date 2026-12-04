@@ -487,7 +487,7 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
             },
             Batch {
                 players: BTreeMap::from([(1, actor)]),
-                creatures: vec![cold, second],
+                creatures: vec![cold, second].into(),
             },
         )
         .unwrap();
@@ -567,7 +567,7 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
                 },
                 Batch {
                     players: output.players,
-                    creatures: output.creatures,
+                    creatures: output.creatures.into(),
                 },
             )
             .unwrap();

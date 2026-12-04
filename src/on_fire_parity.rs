@@ -259,7 +259,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         core.edit(IVec3::new(x, 65, 1), 0);
     }
     core.simulation.clear_tables();
-    core.creatures.push(crate::authority::Creature {
+    core.import_creature(crate::authority::Creature {
         constant_spawn: false,
         udder: None,
         navigation: None,

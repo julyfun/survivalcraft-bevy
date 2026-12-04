@@ -22,7 +22,7 @@ fn setup_scene(survival: bool, tcp: bool, template: &str, weak: bool, frozen: bo
     )
     .unwrap();
     crate::roaming_course::prepare(&mut core).unwrap();
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.spawn = [0.5, 65. + crate::locomotion::EYE, -20.5];
     if frozen {
         core.spawn[2] = -19.5;
@@ -53,7 +53,10 @@ fn setup_scene(survival: bool, tcp: bool, template: &str, weak: bool, frozen: bo
     )
     .unwrap();
     if weak {
-        core.creatures[0].view.health = 0.02;
+        let resident_id = core.creatures().next().unwrap().view.id;
+        core.configure_creature(resident_id, |creature| {
+            creature.view.health = 0.02;
+        });
     }
     core.save().unwrap();
     let tokens: Vec<_> = core.players.values().map(|p| p.token.clone()).collect();
@@ -87,7 +90,11 @@ fn fish_model_authority_ice_freezes_bones_format14_restart_and_normal_mining_fre
             h.pump().unwrap();
         }
         assert!(
-            h.runtime.core.creatures[0]
+            h.runtime
+                .core
+                .creatures()
+                .next()
+                .unwrap()
                 .body
                 .as_ref()
                 .unwrap()
@@ -106,10 +113,14 @@ fn fish_model_authority_ice_freezes_bones_format14_restart_and_normal_mining_fre
         );
         let before = save(&mut h);
         assert_eq!(before["version"], 14);
-        let position = h.runtime.core.creatures[0].view.position;
+        let position = h.runtime.core.creatures().next().unwrap().view.position;
         h = restart(h, tcp);
         assert!(
-            h.runtime.core.creatures[0]
+            h.runtime
+                .core
+                .creatures()
+                .next()
+                .unwrap()
                 .body
                 .as_ref()
                 .unwrap()
@@ -118,7 +129,8 @@ fn fish_model_authority_ice_freezes_bones_format14_restart_and_normal_mining_fre
         input(&mut h, true, false);
         h.pump().unwrap();
         assert_eq!(
-            h.runtime.core.creatures[0].view.position, position,
+            h.runtime.core.creatures().next().unwrap().view.position,
+            position,
             "Reload lost ice embedding"
         );
         for cell in [
@@ -157,7 +169,11 @@ fn fish_model_authority_ice_freezes_bones_format14_restart_and_normal_mining_fre
             h.pump().unwrap();
         }
         assert_eq!(
-            h.runtime.core.creatures[0]
+            h.runtime
+                .core
+                .creatures()
+                .next()
+                .unwrap()
                 .body
                 .as_ref()
                 .unwrap()
@@ -171,7 +187,7 @@ fn fish_model_authority_ice_freezes_bones_format14_restart_and_normal_mining_fre
 }
 pub(super) fn input(h: &mut Harness, active: bool, dig: bool) {
     let me = h.peers[0].you.as_ref().unwrap();
-    let fish = &h.runtime.core.creatures[0].view;
+    let fish = &h.runtime.core.creatures().next().unwrap().view;
     let delta = Vec3::from_array(fish.position) + Vec3::Y * 0.15 - Vec3::from_array(me.position);
     h.peers[0]
         .send(Intent::Input(Input {
@@ -185,7 +201,15 @@ pub(super) fn input(h: &mut Harness, active: bool, dig: bool) {
     h.peers[1].send(Intent::Input(Input::default())).unwrap();
 }
 fn pose(h: &Harness) -> &View {
-    h.runtime.core.creatures[0].view.pose.as_ref().unwrap()
+    h.runtime
+        .core
+        .creatures()
+        .next()
+        .unwrap()
+        .view
+        .pose
+        .as_ref()
+        .unwrap()
 }
 pub(super) fn save(h: &mut Harness) -> Value {
     for p in 0..2 {
@@ -215,7 +239,9 @@ pub(super) fn restart(h: Harness, tcp: bool) -> Harness {
     drop(runtime);
     let core = Core::open(config, catalog).unwrap();
     assert!(
-        core.creatures[0]
+        core.creatures()
+            .next()
+            .unwrap()
             .model_state
             .as_ref()
             .unwrap()
@@ -253,7 +279,12 @@ fn fish_model_authority_real_bite_two_transports_pause_save_and_restart() {
         for _ in 0..1200 {
             input(&mut h, true, false);
             let before = h.runtime.core.players[&owner].view.health;
-            let hit = h.runtime.core.creatures[0]
+            let hit = h
+                .runtime
+                .core
+                .creatures()
+                .next()
+                .unwrap()
                 .model_state
                 .as_ref()
                 .is_some_and(|s| s.hit);
@@ -270,7 +301,7 @@ fn fish_model_authority_real_bite_two_transports_pause_save_and_restart() {
         assert!(
             bitten,
             "Natural shark chase did not bite: {:?}",
-            h.runtime.core.creatures[0].view
+            h.runtime.core.creatures().next().unwrap().view
         );
         assert!(matches!(pose(&h).rig, Some(Rig::Fish(_))));
         let before = save(&mut h);
@@ -306,7 +337,11 @@ fn fish_model_authority_creative_ignores_player_without_phantom_hits() {
             h.pump().unwrap();
             assert_eq!(h.runtime.core.players[&h.peers[0].id].view.health, 1.);
             assert!(
-                !h.runtime.core.creatures[0]
+                !h.runtime
+                    .core
+                    .creatures()
+                    .next()
+                    .unwrap()
                     .model_state
                     .as_ref()
                     .is_some_and(|s| s.hit)
@@ -323,12 +358,13 @@ fn fish_model_authority_normal_player_attack_death_roll_loot_and_restart() {
         for _ in 0..1200 {
             input(&mut h, true, true);
             h.pump().unwrap();
-            if h.runtime.core.creatures[0].view.health == 0. {
+            if h.runtime.core.creatures().next().unwrap().view.health == 0. {
                 break;
             }
         }
         assert_eq!(
-            h.runtime.core.creatures[0].view.health, 0.,
+            h.runtime.core.creatures().next().unwrap().view.health,
+            0.,
             "Ordinary melee did not hit the fish"
         );
         for _ in 0..12 {
@@ -342,14 +378,18 @@ fn fish_model_authority_normal_player_attack_death_roll_loot_and_restart() {
         assert_eq!(rig.tails, [[0.; 2]; 2]);
         assert_eq!(rig.jaw, 0.);
         assert!(
-            h.runtime.core.creatures[0]
+            h.runtime
+                .core
+                .creatures()
+                .next()
+                .unwrap()
                 .life
                 .as_ref()
                 .unwrap()
                 .death_time
                 .is_some()
         );
-        assert!(h.runtime.core.creatures[0].loot.is_some());
+        assert!(h.runtime.core.creatures().next().unwrap().loot.is_some());
         let before = save(&mut h);
         h = restart(h, tcp);
         let after = save(&mut h);

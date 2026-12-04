@@ -19,23 +19,35 @@ fn escape_save13_legacy12_random_counter_template_and_world_headers() {
         .unwrap();
     c.spawn_creature("Bass_Freshwater", Vec3::new(0.5, 65., -22.5), 0., 2.)
         .unwrap();
-    c.creatures[0].navigation.as_mut().unwrap().fly = Some(crate::creature_roaming::State::new(17));
+    let resident_id = c.creatures().next().unwrap().view.id;
+    c.configure_creature(resident_id, |creature| {
+        creature.navigation.as_mut().unwrap().fly = Some(crate::creature_roaming::State::new(17));
+    });
     c.save().unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["version"],
         12
     );
     Core::open(cfg.clone(), cat.clone()).unwrap();
-    c.creatures[0].navigation.as_mut().unwrap().fly_escape =
-        Some(crate::creature_escape::Fly::new(29));
-    c.creatures[1].navigation.as_mut().unwrap().swim_escape =
-        Some(crate::creature_escape::Swim::new(31));
+    let resident_id = c.creatures().next().unwrap().view.id;
+    c.configure_creature(resident_id, |creature| {
+        creature.navigation.as_mut().unwrap().fly_escape =
+            Some(crate::creature_escape::Fly::new(29));
+    });
+    let resident_id = c.creatures().nth(1).unwrap().view.id;
+    c.configure_creature(resident_id, |creature| {
+        creature.navigation.as_mut().unwrap().swim_escape =
+            Some(crate::creature_escape::Swim::new(31));
+    });
     c.save().unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["version"], 13);
     let loaded = Core::open(cfg.clone(), cat.clone()).unwrap();
     assert_eq!(
-        loaded.creatures[0]
+        loaded
+            .creatures()
+            .next()
+            .unwrap()
             .navigation
             .as_ref()
             .unwrap()

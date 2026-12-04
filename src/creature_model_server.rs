@@ -34,35 +34,13 @@ impl Core {
             game_time: self.simulation.time().calendar.game_time,
             dt: self.sim_dt,
         };
-        let single = match pass {
-            Pass::DeathSide { creature, .. } => Some(
-                self.creatures
-                    .iter()
-                    .position(|resident| resident.view.id == creature)
-                    .ok_or("Creature model target is missing")?,
-            ),
-            _ => None,
-        };
-        let creatures = if let Some(index) = single {
-            vec![self.creatures.remove(index)]
-        } else {
-            std::mem::take(&mut self.creatures)
-        };
-        let output =
-            self.simulation
-                .creature_models(&mut self.world, rules, frame, pass, creatures)?;
-        if let Some(index) = single {
-            self.creatures.insert(
-                index,
-                output
-                    .creatures
-                    .into_iter()
-                    .next()
-                    .ok_or("Creature model result is missing")?,
-            );
-        } else {
-            self.creatures = output.creatures;
-        }
+        let output = self.simulation.creature_models(
+            &mut self.world,
+            rules,
+            frame,
+            pass,
+            crate::simulation::residents::CreatureInput::Residents,
+        )?;
         if let Some(error) = output.events.error {
             return Err(error);
         }

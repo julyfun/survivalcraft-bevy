@@ -67,12 +67,13 @@ pub struct Batch {
     pub saved: Saved,
     pub operation: Operation,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub creatures: Vec<crate::authority::Creature>,
+    pub creatures: residents::CreatureInput,
 }
 pub struct Output {
     pub saved: Saved,
     pub events: Events,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
 }
 pub fn encoded(id: BodyId) -> u64 {
@@ -121,6 +122,7 @@ fn validate(
     }
 }
 fn ensure(
+    requests: Res<Requests>,
     profiles: Res<Profiles>,
     rules: Res<Rules>,
     events: Res<Events>,
@@ -132,6 +134,14 @@ fn ensure(
         return;
     }
     for (entity, identity, existing) in &bodies {
+        if !requests.0.iter().any(|request| match request {
+            Operation::Update => true,
+            Operation::Set { target, .. } | Operation::Match { target, .. } => {
+                *target == identity.id
+            }
+        }) {
+            continue;
+        }
         let template = match identity.id {
             BodyId::Player(_) => "Player",
             BodyId::Creature(_) => &identity.name,
@@ -310,17 +320,10 @@ impl AuthorityWorld {
     pub fn ignition(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
         let update = matches!(batch.operation, Operation::Update);
         let mut players = Vec::new();
-        let mut creatures = Vec::new();
+        let residents = self.enter_creatures(batch.creatures, true)?;
         for actor in batch.players.into_values() {
             players.push((actor.view.id, actor.body.is_none()));
             spawn_player(&mut self.world, actor, true)?;
-        }
-        for (order, creature) in batch.creatures.into_iter().enumerate() {
-            creatures.push((creature.view.id, creature.body.is_none()));
-            let entity = spawn_creature(&mut self.world, creature)?;
-            self.world
-                .entity_mut(entity)
-                .insert(CreatureOrder(order as u64));
         }
         self.world.insert_resource(AudioClock {
             time: context.frame.tick as f64 / crate::protocol::HZ,
@@ -337,7 +340,6 @@ impl AuthorityWorld {
         std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
         std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
         let mut output_players = BTreeMap::new();
-        let mut output_creatures = Vec::new();
         for (id, cold) in players {
             let entity = self.world.resource::<Identities>().players[&id];
             self.export_body_fire(entity, BodyId::Player(id))?;
@@ -347,20 +349,23 @@ impl AuthorityWorld {
             }
             output_players.insert(id, actor);
         }
-        for (id, cold) in creatures {
-            let entity = self.world.resource::<Identities>().creatures[&id];
+        let ids = self.world.resource::<residents::Registry>().0.clone();
+        for id in ids {
+            let entity = *self
+                .world
+                .resource::<Identities>()
+                .creatures
+                .get(&id)
+                .ok_or("Burning creature is missing")?;
             self.export_body_fire(entity, BodyId::Creature(id))?;
-            let (mut creature, _) = take_creature(&mut self.world, id)?;
-            if cold && !update {
-                creature.body = None;
-            }
-            output_creatures.push(creature);
         }
+        let _output_creatures = self.finish_creatures(residents, !update, false)?;
         Ok(Output {
             saved: std::mem::take(&mut *self.world.resource_mut::<Saved>()),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
             players: output_players,
-            creatures: output_creatures,
+            #[cfg(test)]
+            creatures: _output_creatures,
         })
     }
     pub(super) fn export_body_fire(&mut self, entity: Entity, id: BodyId) -> Result<(), String> {

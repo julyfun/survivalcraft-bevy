@@ -21,7 +21,7 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
             }
         }
     }
-    core.creatures.push(Creature {
+    core.import_creature(Creature {
         constant_spawn: false,
         udder: None,
         navigation: None,

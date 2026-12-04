@@ -184,7 +184,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
     core.world.dirty.clear();
     core.chunk_revisions.clear();
     core.revision = 0;
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.simulation.clear_tables();
     core.simulation.clear_furnaces();
     core.furnace_chunks.clear();

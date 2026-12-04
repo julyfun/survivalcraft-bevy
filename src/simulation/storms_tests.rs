@@ -402,7 +402,7 @@ fn storms_adapter_moves_actual_entities_and_keeps_storage_and_offline_fire_recor
                 operation: Operation::Sample,
                 saved,
                 players: BTreeMap::from([(1, actor)]),
-                creatures: Vec::new(),
+                creatures: Vec::new().into(),
             },
         )
         .unwrap();

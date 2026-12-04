@@ -101,11 +101,13 @@ pub(super) fn flush_pending(
 fn remove_corpses(
     effects: Res<life::Events>,
     mut identities: ResMut<Identities>,
+    mut residents: ResMut<residents::Registry>,
     mut spatial: ResMut<SpatialIndex>,
     mut commands: Commands,
 ) {
     for &id in &effects.remove {
         if let Some(entity) = identities.creatures.remove(&id) {
+            residents.0.retain(|other| *other != id);
             spatial.0.remove(BodyId::Creature(id));
             commands.entity(entity).despawn();
         }

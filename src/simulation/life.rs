@@ -57,12 +57,13 @@ pub enum Pass {
 pub struct Batch {
     pub pass: Pass,
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub creatures: Vec<crate::authority::Creature>,
+    pub creatures: residents::CreatureInput,
     pub burning: BTreeSet<BodyId>,
     pub burning_loot: BTreeSet<BodyId>,
 }
 pub struct Output {
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
     pub events: Events,
 }
@@ -429,21 +430,27 @@ fn update_players(
     }
 }
 
+type WarmCreatures = (With<Simulated>, Without<BodyPending>);
+type CreatureHealthData = (
+    Entity,
+    &'static Identity,
+    &'static PhysicalBody,
+    &'static CreatureIdentity,
+    &'static mut Life,
+);
+type CreatureLootData = (
+    &'static Identity,
+    &'static PhysicalBody,
+    &'static CreatureIdentity,
+    &'static Life,
+    &'static mut CreatureBehavior,
+);
 fn update_creatures(
     terrain: Res<Terrain>,
     frame: Res<Frame>,
     profiles: Res<Profiles>,
     burning: Res<Burning>,
-    mut creatures: Query<
-        (
-            Entity,
-            &Identity,
-            &PhysicalBody,
-            &CreatureIdentity,
-            &mut Life,
-        ),
-        With<Simulated>,
-    >,
+    mut creatures: Query<CreatureHealthData, WarmCreatures>,
     mut events: ResMut<Events>,
 ) {
     let mut ids: Vec<_> = creatures.iter().map(|(e, id, ..)| (id.id, e)).collect();
@@ -493,16 +500,7 @@ fn drop_creature_loot(
     profiles: Res<crate::loot::Profiles>,
     health: Res<crate::health::Profiles>,
     burning: Res<LootBurning>,
-    mut creatures: Query<
-        (
-            &Identity,
-            &PhysicalBody,
-            &CreatureIdentity,
-            &Life,
-            &mut CreatureBehavior,
-        ),
-        With<Simulated>,
-    >,
+    mut creatures: Query<CreatureLootData, WarmCreatures>,
     mut events: ResMut<Events>,
 ) {
     let mut drops = Vec::new();

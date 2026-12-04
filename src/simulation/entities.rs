@@ -715,6 +715,10 @@ pub fn take_creature(
         .ok_or("Creature components are incomplete")?;
     world.despawn(entity);
     world.resource_mut::<Identities>().creatures.remove(&id);
+    world
+        .resource_mut::<super::residents::Registry>()
+        .0
+        .retain(|other| *other != id);
     bundle.into_legacy()
 }
 
@@ -803,6 +807,10 @@ pub fn spawn_creature(world: &mut World, creature: Creature) -> Result<Entity, S
         .resource_mut::<Identities>()
         .creatures
         .insert(id, entity);
+    world
+        .resource_mut::<super::residents::Registry>()
+        .0
+        .push(id);
     Ok(entity)
 }
 

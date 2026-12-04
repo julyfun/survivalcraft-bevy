@@ -1,6 +1,6 @@
 //! Shared-Core creature frames and ordered brain/attack integration.
 use crate::{
-    authority::{Actor, Core, Creature},
+    authority::{Actor, Core},
     creature_chase::{self, Body},
     creature_motion::Rotation,
     locomotion::BodyId,
@@ -29,7 +29,8 @@ impl Core {
             hash: creature_chase::body_hash(id),
         })
     }
-    pub(crate) fn creature_chase_frame(&self, a: &Creature) -> Option<Body> {
+    #[cfg(test)]
+    pub(crate) fn creature_chase_frame(&self, a: &crate::authority::Creature) -> Option<Body> {
         let body = a.body.as_ref()?;
         let (min, max) = body.bounds();
         let id = BodyId::Creature(a.view.id);
@@ -75,9 +76,7 @@ impl Core {
     pub(crate) fn chase_frame(&self, id: BodyId) -> Option<Body> {
         match id {
             BodyId::Player(id) => self.actor_chase_frame(self.players.get(&id)?),
-            BodyId::Creature(id) => {
-                self.creature_chase_frame(self.creatures.iter().find(|a| a.view.id == id)?)
-            }
+            BodyId::Creature(id) => self.simulation.creature_frame(id),
         }
     }
 }

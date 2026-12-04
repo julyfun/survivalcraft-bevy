@@ -2,11 +2,10 @@
 use super::roaming_scenarios as course;
 use super::*;
 use crate::creature_model::{Rig, View};
-fn bird(h: &Harness) -> &crate::authority::Creature {
+fn bird(h: &Harness) -> crate::simulation::residents::CreatureRead<'_> {
     h.runtime
         .core
-        .creatures
-        .iter()
+        .creatures()
         .find(|c| c.view.model == "Seagull")
         .unwrap()
 }

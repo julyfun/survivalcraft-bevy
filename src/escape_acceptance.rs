@@ -50,7 +50,7 @@ fn drive(h: &mut Harness, active: bool, label: &str, done: impl Fn(&Harness) -> 
             return;
         }
     }
-    std::fs::write("target/escape-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"label":label,"time":h.runtime.core.simulation.time().calendar.game_time,"creatures":h.runtime.core.creatures,"views":h.peers.iter().map(|p|&p.creatures).collect::<Vec<_>>()})).unwrap()).unwrap();
+    std::fs::write("target/escape-runtime-timeout.json",serde_json::to_vec_pretty(&json!({"label":label,"time":h.runtime.core.simulation.time().calendar.game_time,"creatures":h.runtime.core.simulation.saved_creatures(),"views":h.peers.iter().map(|p|&p.creatures).collect::<Vec<_>>()})).unwrap()).unwrap();
     panic!("roaming runtime timeout {label}");
 }
 fn save(h: &mut Harness) -> Value {
@@ -103,8 +103,7 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
             let initial: Vec<_> = h
                 .runtime
                 .core
-                .creatures
-                .iter()
+                .creatures()
                 .map(|c| c.view.position)
                 .collect();
             let mut second_bird_safe_before_noise = false;
@@ -123,8 +122,7 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
                 let phases: Vec<_> = h
                     .runtime
                     .core
-                    .creatures
-                    .iter()
+                    .creatures()
                     .take(2)
                     .map(|c| {
                         c.navigation
@@ -186,7 +184,7 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
                         .unwrap();
                 }
                 h.pump().unwrap();
-                if h.runtime.core.creatures[2].view.health < 1. {
+                if h.runtime.core.creatures().nth(2).unwrap().view.health < 1. {
                     damaged = true;
                     break;
                 }
@@ -194,21 +192,25 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
             assert!(damaged, "Normal melee must injure the fish");
             h.peers[1].send(Intent::Input(Input::default())).unwrap();
             drive(&mut h, true, "fish escaping", |h| {
-                h.runtime.core.creatures[2]
+                h.runtime
+                    .core
+                    .creatures()
+                    .nth(2)
+                    .unwrap()
                     .navigation
                     .as_ref()
                     .and_then(|n| n.swim_escape.as_ref())
                     .is_some_and(|s| s.phase == crate::creature_escape::SwimPhase::Swimming)
-                    && (Vec3::from_array(h.runtime.core.creatures[2].view.position)
+                    && (Vec3::from_array(h.runtime.core.creatures().nth(2).unwrap().view.position)
                         - Vec3::from_array(initial[2]))
                     .length()
                         > 2.
             });
-            assert!(h.runtime.core.creatures.iter().all(|c| c.view.health > 0.));
+            assert!(h.runtime.core.creatures().all(|c| c.view.health > 0.));
             let before = save(&mut h);
             assert_eq!(before["version"], 13);
             for p in &h.peers {
-                for c in &h.runtime.core.creatures {
+                for c in h.runtime.core.creatures() {
                     let view = p.creatures.iter().find(|v| v.id == c.view.id).unwrap();
                     assert_eq!(view.position, c.view.position);
                     assert_eq!(view.health, c.view.health);
@@ -229,8 +231,7 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
             let random: Vec<_> = h
                 .runtime
                 .core
-                .creatures
-                .iter()
+                .creatures()
                 .enumerate()
                 .map(|(i, c)| {
                     let n = c.navigation.as_ref().unwrap();
@@ -248,8 +249,7 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
             let paused: Vec<_> = h
                 .runtime
                 .core
-                .creatures
-                .iter()
+                .creatures()
                 .enumerate()
                 .map(|(i, c)| {
                     let n = c.navigation.as_ref().unwrap();
@@ -276,7 +276,15 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
                     before["creatures"][i]["navigation"][tag],
                     c["navigation"][tag]
                 );
-                let n = h.runtime.core.creatures[i].navigation.as_ref().unwrap();
+                let n = h
+                    .runtime
+                    .core
+                    .creatures()
+                    .nth(i)
+                    .unwrap()
+                    .navigation
+                    .as_ref()
+                    .unwrap();
                 if i < 2 {
                     assert_eq!(
                         n.fly_escape.as_ref().unwrap().phase,
@@ -293,12 +301,11 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
             let positions: Vec<_> = h
                 .runtime
                 .core
-                .creatures
-                .iter()
+                .creatures()
                 .map(|c| c.view.position)
                 .collect();
             drive(&mut h, true, "resume", |h| {
-                h.runtime.core.creatures.iter().enumerate().all(|(i, c)| {
+                h.runtime.core.creatures().enumerate().all(|(i, c)| {
                     (Vec3::from_array(c.view.position) - Vec3::from_array(positions[i])).length()
                         > 1.
                 })

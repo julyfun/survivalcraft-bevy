@@ -29,11 +29,10 @@ impl Core {
     }
     pub(crate) fn milk_body(&mut self, actor: &mut Actor, id: BodyId, item: u32) {
         let BodyId::Creature(id) = id else { return };
-        let Some(udder) = self
-            .creatures
-            .iter()
+        let Some(_) = self
+            .creatures()
             .find(|a| a.view.id == id)
-            .and_then(|a| milking::profile(&a.view.model))
+            .and_then(|a| milking::profile(a.view.model))
             .and_then(|p| p.udder.as_ref())
         else {
             return;
@@ -41,16 +40,15 @@ impl Core {
         if let Some(target) = self.actor_chase_frame(actor) {
             self.call_herd_help(id, &target, 20., true);
         }
-        let a = self.creatures.iter_mut().find(|a| a.view.id == id).unwrap();
-        let mut state = a
-            .udder
-            .clone()
-            .unwrap_or(milking::State { last: udder.last });
-        let success = state.milk(udder, self.simulation.time().elapsed);
-        if success {
-            a.udder = Some(state);
-            self.save_requested = true;
-        }
+        let success = match self.simulation.milk_creature(id) {
+            Ok(Some(success)) => success,
+            Ok(None) => return,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                return;
+            }
+        };
+        self.save_requested |= success;
         let listener = Some((actor.view.id, Vec3::from_array(actor.view.position)));
         self.creature_voice_with_listener(
             id,

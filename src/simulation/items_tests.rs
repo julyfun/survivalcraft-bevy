@@ -60,7 +60,7 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                 actors::Batch {
                     players: BTreeMap::new(),
                     connected: BTreeSet::new(),
-                    creatures: vec![],
+                    creatures: vec![].into(),
                     audio: None,
                     friendly_fire: true,
                 },

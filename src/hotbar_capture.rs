@@ -33,7 +33,7 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
         locomotion::{Body, EYE},
     };
     core.spawn = [0.5, 65. + EYE, 0.5];
-    core.creatures.clear();
+    core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
     let (id, _) = core.join("Legacy toolbar".into(), None)?;
