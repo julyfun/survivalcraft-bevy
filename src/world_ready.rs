@@ -157,7 +157,7 @@ fn request(
             let k = center + IVec2::new(x, z);
             if world.chunks.get(&k).is_some_and(|c| c.light.is_some())
                 && (!loading || world.lights.contains_key(&k))
-                && !world.dirty.contains(&k)
+                && !world.mesh_pending(k)
             {
                 bridge.light_chunks += 1;
             }
@@ -182,8 +182,8 @@ fn request(
             }
             // A GPU-ready mesh built before its first light packet is still
             // black. Keep the loading screen until lit geometry is uploaded.
-            cpu_ready &= world.chunks.get(&k).is_some_and(|c| c.light.is_some())
-                && !world.dirty.contains(&k);
+            cpu_ready &=
+                world.chunks.get(&k).is_some_and(|c| c.light.is_some()) && !world.mesh_pending(k);
         }
     }
     let material = Some(scene.material_id());

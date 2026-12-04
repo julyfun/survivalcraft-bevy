@@ -266,7 +266,7 @@ pub fn observe(mut state: ResMut<Capture>, o: Observations, mut exit: MessageWri
     }
     let moving:Vec<_>=o.moving.iter().map(|(id,t,m)|serde_json::json!({"id":id.0,"position":t.translation.to_array(),"colors":mesh_colors(o.meshes.get(&m.0))})).collect();
     if (1..=2).contains(&state.phase) && state.motion.len() < 900 {
-        state.motion.push(serde_json::json!({"tick":o.client.tick,"moving":moving,"authority":o.client.moving,"settled":o.client.settled,"static_bottom":o.world.get(IVec3::new(0,40,-3)),"dirty":o.world.dirty.contains(&IVec2::new(0,-1))}));
+        state.motion.push(serde_json::json!({"tick":o.client.tick,"moving":moving,"authority":o.client.moving,"settled":o.client.settled,"static_bottom":o.world.get(IVec3::new(0,40,-3)),"dirty":o.world.mesh_pending(IVec2::new(0,-1))}));
     }
     if state.pending {
         let drops:Vec<_>=o.drops.iter().map(|(d,t,m)|serde_json::json!({"id":d.id,"position":t.translation.to_array(),"colors":mesh_colors(o.meshes.get(&m.0))})).collect();

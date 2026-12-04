@@ -6,8 +6,9 @@ use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
+    tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 #[cfg(test)]
 #[path = "pumpkin_terrain_acceptance.rs"]
 mod pumpkin_terrain_acceptance;
@@ -22,6 +23,7 @@ pub struct Landscape {
     fire_material: Handle<crate::air_fog_view::FogMaterial>,
     fire_meshes: HashMap<IVec2, Entity>,
     pub meshes: HashMap<IVec2, Entity>,
+    jobs: MeshJobs,
 }
 impl Landscape {
     pub fn material_id(&self) -> bevy::asset::UntypedAssetId {
@@ -29,6 +31,7 @@ impl Landscape {
     }
     pub fn reset(&mut self, commands: &mut Commands) {
         self.lamp_sources.clear();
+        self.jobs.0.clear();
         for (_, entity) in self.meshes.drain().chain(self.fire_meshes.drain()) {
             commands.entity(entity).despawn();
         }
@@ -73,6 +76,7 @@ pub fn setup(
         })),
         fire_meshes: default(),
         meshes: default(),
+        jobs: default(),
     });
 }
 pub fn tile(id: u16, face: usize) -> u32 {
@@ -780,6 +784,79 @@ fn fire_mesh(world: &Terrain, k: IVec2) -> Option<Mesh> {
         .with_inserted_indices(Indices::U32(indices)),
     )
 }
+const MESH_RADIUS: i32 = 4;
+const MAX_MESH_JOBS: usize = 3;
+
+struct ChunkMesh {
+    terrain: Mesh,
+    lamps: Vec<(IVec3, u8, u8)>,
+    fire: Option<Mesh>,
+}
+
+#[derive(Default)]
+struct MeshJobs(HashMap<IVec2, Task<ChunkMesh>>);
+impl MeshJobs {
+    fn collect(&mut self, world: &mut Terrain, center: IVec2) -> Vec<(IVec2, ChunkMesh)> {
+        let mut ready = Vec::new();
+        self.0.retain(|&k, task| {
+            if (k - center).abs().max_element() > MESH_RADIUS || !world.chunks.contains_key(&k) {
+                world.meshing.remove(&k);
+                return false;
+            }
+            let Some(mesh) = check_ready(task) else {
+                return true;
+            };
+            // A newer packet can mark the chunk dirty again while this snapshot is meshed.
+            world.meshing.remove(&k);
+            ready.push((k, mesh));
+            false
+        });
+        ready
+    }
+
+    fn queue(&mut self, world: &mut Terrain, center: IVec2, meshes: &HashMap<IVec2, Entity>) {
+        let available = MAX_MESH_JOBS - self.0.len();
+        if available == 0 {
+            return;
+        }
+        let mut needed = Vec::new();
+        for z in -MESH_RADIUS..=MESH_RADIUS {
+            for x in -MESH_RADIUS..=MESH_RADIUS {
+                let k = center + IVec2::new(x, z);
+                if world.chunks.contains_key(&k)
+                    && !self.0.contains_key(&k)
+                    && (!meshes.contains_key(&k) || world.dirty.contains(&k))
+                {
+                    needed.push(k);
+                }
+            }
+        }
+        needed.sort_unstable_by_key(|k| ((*k - center).length_squared(), k.y, k.x));
+        needed.truncate(available);
+        if needed.is_empty() {
+            return;
+        }
+        let snapshot = Arc::new(world.mesh_snapshot(needed.iter().copied()));
+        for k in needed {
+            world.dirty.remove(&k);
+            world.meshing.insert(k);
+            let snapshot = snapshot.clone();
+            self.0.insert(
+                k,
+                AsyncComputeTaskPool::get().spawn(async move {
+                    let (terrain, lamps) = chunk_mesh(&snapshot, k);
+                    let fire = fire_mesh(&snapshot, k);
+                    ChunkMesh {
+                        terrain,
+                        lamps,
+                        fire,
+                    }
+                }),
+            );
+        }
+    }
+}
+
 pub fn stream(
     mut commands: Commands,
     client: Res<Client>,
@@ -790,9 +867,8 @@ pub fn stream(
     let Some(center) = client.terrain_center() else {
         return;
     };
-    let radius = 4;
     scene.meshes.retain(|k, e| {
-        if (*k - center).abs().max_element() <= radius {
+        if (*k - center).abs().max_element() <= MESH_RADIUS {
             true
         } else {
             commands.entity(*e).despawn();
@@ -800,7 +876,7 @@ pub fn stream(
         }
     });
     scene.fire_meshes.retain(|k, e| {
-        if (*k - center).abs().max_element() <= radius {
+        if (*k - center).abs().max_element() <= MESH_RADIUS {
             true
         } else {
             commands.entity(*e).despawn();
@@ -813,26 +889,21 @@ pub fn stream(
     world.chunks.retain(|k, _| in_range(k));
     world.lights.retain(|k, _| in_range(k));
     world.dirty.retain(in_range);
-    let mut needed = Vec::new();
     scene
         .lamp_sources
-        .retain(|k, _| (*k - center).abs().max_element() <= radius);
-    for z in -radius..=radius {
-        for x in -radius..=radius {
-            let k = center + IVec2::new(x, z);
-            if world.chunks.contains_key(&k)
-                && (!scene.meshes.contains_key(&k) || world.dirty.contains(&k))
-            {
-                needed.push((x * x + z * z, k));
-            }
-        }
-    }
-    needed.sort_unstable_by_key(|entry| entry.0);
-    for (_, k) in needed.into_iter().take(3) {
-        let (terrain_mesh, lamps) = chunk_mesh(&world, k);
+        .retain(|k, _| (*k - center).abs().max_element() <= MESH_RADIUS);
+    for (
+        k,
+        ChunkMesh {
+            terrain,
+            lamps,
+            fire,
+        },
+    ) in scene.jobs.collect(&mut world, center)
+    {
         scene.lamp_sources.insert(k, lamps);
-        let mesh = Mesh3d(meshes.add(terrain_mesh));
-        if let Some(mesh) = fire_mesh(&world, k) {
+        let mesh = Mesh3d(meshes.add(terrain));
+        if let Some(mesh) = fire {
             let mesh = Mesh3d(meshes.add(mesh));
             if let Some(&entity) = scene.fire_meshes.get(&k) {
                 commands.entity(entity).insert(mesh);
@@ -861,6 +932,7 @@ pub fn stream(
                 .id();
             scene.meshes.insert(k, entity);
         }
-        world.dirty.remove(&k);
     }
+    let Landscape { jobs, meshes, .. } = &mut *scene;
+    jobs.queue(&mut world, center, meshes);
 }

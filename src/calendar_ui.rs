@@ -114,7 +114,11 @@ pub fn audit(
         && game.elapsed > 304.25
         && client.thermometers.iter().any(|m| m.cell == [3, 65, 0])
         && world.chunks.len() >= 40
-        && !world.dirty.iter().any(|k| k.abs().max_element() <= 1)
+        && !world
+            .dirty
+            .iter()
+            .chain(&world.meshing)
+            .any(|k| k.abs().max_element() <= 1)
     {
         audit.pending = true;
         commands

@@ -204,7 +204,7 @@ pub fn update(
             let ready = set.blocks.iter().all(|b| {
                 let p = base + IVec3::from_array(b.offset);
                 !(0..256).contains(&p.y)
-                    || (world.value(p) == b.value && !world.dirty.contains(&crate::terrain::key(p)))
+                    || (world.value(p) == b.value && !world.mesh_pending(crate::terrain::key(p)))
             });
             if item.retired >= 4 && ready {
                 removed.push(id);

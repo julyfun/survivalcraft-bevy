@@ -16,6 +16,7 @@ pub struct RayHit {
     pub distance: f32,
 }
 
+#[derive(Clone)]
 pub struct Chunk {
     cells: Box<[u16]>,
     variants: HashMap<usize, u32>,
@@ -48,6 +49,40 @@ impl Chunk {
             light: None,
             light_preview: HashMap::new(),
         }
+    }
+    pub(crate) fn from_runs(runs: Vec<(u32, u32)>) -> Self {
+        let mut chunk = Self::empty();
+        let mut start = 0;
+        // The packet decoder has already validated the lengths and total size.
+        for (len, value) in runs {
+            let end = start + len as usize;
+            chunk.cells[start..end].fill((value & 1023) as u16);
+            let variant = value >> 14;
+            if variant != 0 {
+                chunk.variants.extend((start..end).map(|i| (i, variant)));
+            }
+            start = end;
+        }
+        chunk
+    }
+    pub(crate) fn column_at(&self, column: usize) -> &[u16] {
+        let start = column * 256;
+        &self.cells[start..start + 256]
+    }
+    pub(crate) fn changed_columns(&self, previous: &Self) -> [bool; 256] {
+        let mut changed = std::array::from_fn(|i| {
+            self.climate[i] != previous.climate[i] || self.column_at(i) != previous.column_at(i)
+        });
+        for (new, old) in [
+            (&self.variants, &previous.variants),
+            (&previous.variants, &self.variants),
+        ] {
+            for (&index, variant) in new {
+                let column = index / 256;
+                changed[column] |= old.get(&index) != Some(variant);
+            }
+        }
+        changed
     }
     fn index(x: i32, y: i32, z: i32) -> usize {
         (y + 256 * (x + 16 * z)) as usize
@@ -138,6 +173,23 @@ pub fn key(p: IVec3) -> IVec2 {
     IVec2::new(p.x >> 4, p.z >> 4)
 }
 
+/// Mesh sampling crosses a chunk edge only when the changed column sits on
+/// that edge. At a corner, vertex lighting can also reach the diagonal mesh.
+pub(crate) fn dirty_mesh_columns(dirty: &mut HashSet<IVec2>, k: IVec2, columns: [bool; 256]) {
+    for (i, changed) in columns.into_iter().enumerate() {
+        if !changed {
+            continue;
+        }
+        let x = i % 16;
+        let z = i / 16;
+        for dx in -i32::from(x == 0)..=i32::from(x == 15) {
+            for dz in -i32::from(z == 0)..=i32::from(z == 15) {
+                dirty.insert(k + IVec2::new(dx, dz));
+            }
+        }
+    }
+}
+
 #[derive(Resource)]
 pub struct Terrain {
     pub weather: crate::weather::View,
@@ -154,6 +206,7 @@ pub struct Terrain {
     pub chunks: HashMap<IVec2, Chunk>,
     pub edits: HashMap<IVec2, HashMap<IVec3, u32>>,
     pub dirty: HashSet<IVec2>,
+    pub(crate) meshing: HashSet<IVec2>,
     pub(crate) light_dirty: HashSet<IVec2>,
     pub lights: HashMap<IVec2, crate::lighting_wire::Packet>,
     // Client replicas only receive server chunks; they never generate missing terrain.
@@ -184,11 +237,36 @@ impl Terrain {
             chunks: default(),
             edits: default(),
             dirty: default(),
+            meshing: default(),
             light_dirty: default(),
             lights: default(),
             replica: false,
             moving: Default::default(),
         }
+    }
+    pub(crate) fn mesh_pending(&self, k: IVec2) -> bool {
+        self.dirty.contains(&k) || self.meshing.contains(&k)
+    }
+    /// Snapshot only the chunks sampled by these mesh jobs, including their halo.
+    pub(crate) fn mesh_snapshot(&self, keys: impl IntoIterator<Item = IVec2>) -> Self {
+        let mut snapshot = Self::new(self.seed, self.flat);
+        snapshot.replica = true;
+        snapshot.environment = self.environment.clone();
+        snapshot.tiles = self.tiles;
+        for k in keys {
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let neighbor = k + IVec2::new(dx, dz);
+                    if let Some(chunk) = self.chunks.get(&neighbor) {
+                        snapshot
+                            .chunks
+                            .entry(neighbor)
+                            .or_insert_with(|| chunk.clone());
+                    }
+                }
+            }
+        }
+        snapshot
     }
     pub fn set_environment(&mut self, view: crate::calendar::View) {
         let changed = (

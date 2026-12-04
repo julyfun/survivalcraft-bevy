@@ -202,6 +202,110 @@ fn packet(world: &Terrain, k: IVec2) -> crate::protocol::ChunkData {
     }
 }
 #[test]
+fn replica_remeshes_only_columns_with_changed_blocks_or_light() {
+    use crate::client::{apply_chunk, apply_light};
+
+    let k = IVec2::ZERO;
+    let grass = IVec3::new(8, 65, 8);
+    let corner = IVec3::new(15, 65, 0);
+    let mut source = empty();
+    source.edit(grass, 19);
+    source.edit(corner, 12);
+    let mut replica = empty();
+    apply_chunk(&mut replica, packet(&source, k)).unwrap();
+
+    let mut light = crate::lighting_wire::Packet {
+        key: k.to_array(),
+        revision: 1,
+        terrain_revision: 2,
+        runs: vec![(65536, 15)],
+        shafts: vec![0; 256],
+    };
+    apply_light(&mut replica, Some(2), light.clone()).unwrap();
+    replica.dirty.clear();
+
+    source.edit(grass, 0);
+    apply_chunk(&mut replica, packet(&source, k)).unwrap();
+    assert_eq!(replica.get(grass), 0);
+    assert_eq!(replica.dirty, [k].into_iter().collect());
+    replica.dirty.clear();
+
+    light.revision = 2;
+    apply_light(&mut replica, Some(2), light.clone()).unwrap();
+    assert!(
+        replica.dirty.is_empty(),
+        "unchanged light after a terrain edit"
+    );
+    light.revision = 3;
+    apply_light(&mut replica, Some(2), light.clone()).unwrap();
+    assert_eq!(replica.lights[&k].revision, 3);
+    assert!(replica.dirty.is_empty(), "unchanged neighboring light");
+
+    let affected = [k, IVec2::X, IVec2::NEG_Y, IVec2::new(1, -1)]
+        .into_iter()
+        .collect();
+    source.edit(corner, 12 | (16 << 14));
+    apply_chunk(&mut replica, packet(&source, k)).unwrap();
+    assert_eq!(replica.value(corner), 12 | (16 << 14));
+    assert_eq!(replica.dirty, affected, "packed variant at a corner");
+    replica.dirty.clear();
+
+    let index = (corner.y + 256 * corner.x) as u32;
+    light.revision = 4;
+    light.runs = vec![(index, 15), (1, 14), (65536 - index - 1, 15)];
+    apply_light(&mut replica, Some(2), light).unwrap();
+    assert_eq!(replica.light_at(corner), 14);
+    assert_eq!(replica.dirty, affected, "changed light at a corner");
+}
+#[test]
+fn terrain_mesh_jobs_keep_edits_received_while_a_mesh_is_pending() {
+    use bevy::tasks::{AsyncComputeTaskPool, TaskPoolBuilder};
+    use std::time::{Duration, Instant};
+
+    AsyncComputeTaskPool::get_or_init(|| TaskPoolBuilder::new().num_threads(2).build());
+    let k = IVec2::ZERO;
+    let grass = IVec3::new(8, 65, 8);
+    let mut world = empty();
+    let meshes = world
+        .chunks
+        .keys()
+        .map(|&key| (key, Entity::PLACEHOLDER))
+        .collect();
+    let mut jobs = MeshJobs::default();
+    let collect = |jobs: &mut MeshJobs, world: &mut Terrain| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some((key, mesh)) = jobs.collect(world, k).pop() {
+                assert_eq!(key, k);
+                return mesh;
+            }
+            assert!(Instant::now() < deadline, "terrain mesh job timed out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+
+    world.edit(grass, 19);
+    jobs.queue(&mut world, k, &meshes);
+    assert!(world.mesh_pending(k));
+    world.edit(grass, 0);
+    let before_edit = collect(&mut jobs, &mut world);
+    assert!(
+        before_edit.terrain.count_vertices() > 0,
+        "worker sees its snapshot"
+    );
+    assert!(world.mesh_pending(k), "new edit remains queued");
+
+    jobs.queue(&mut world, k, &meshes);
+    let after_edit = collect(&mut jobs, &mut world);
+    assert_eq!(after_edit.terrain.count_vertices(), 0);
+    assert!(!world.mesh_pending(k));
+
+    world.edit(grass, 19);
+    jobs.queue(&mut world, k, &meshes);
+    assert!(jobs.collect(&mut world, IVec2::splat(20)).is_empty());
+    assert!(!world.mesh_pending(k));
+}
+#[test]
 fn excavation_has_immediate_bounded_visual_light_then_yields_to_authority() {
     let mut world = empty();
     let p = IVec3::new(0, 90, 0);
@@ -234,6 +338,8 @@ fn excavation_has_immediate_bounded_visual_light_then_yields_to_authority() {
         crate::vertex_light::level(&world, p, 4) >= 13,
         "First exposed face cannot flash black"
     );
+    world.dirty.clear();
+    let above = index(p + IVec3::Y) as u32;
     crate::client::apply_light(
         &mut world,
         Some(2),
@@ -241,7 +347,7 @@ fn excavation_has_immediate_bounded_visual_light_then_yields_to_authority() {
             key: [0, 0],
             revision: 2,
             terrain_revision: 2,
-            runs: vec![(65536, 0)],
+            runs: vec![(above, 0), (1, 15), (65536 - above - 1, 0)],
             shafts: vec![0; 256],
         },
     )
@@ -252,6 +358,7 @@ fn excavation_has_immediate_bounded_visual_light_then_yields_to_authority() {
         "Matching server light completely replaces the estimate"
     );
     assert!(world.chunks[&IVec2::ZERO].light_preview.is_empty());
+    assert!(world.dirty.contains(&IVec2::new(-1, -1)));
     let mut dark = empty();
     dark.edit(p, 3);
     crate::client::apply_chunk(&mut dark, packet(&empty(), IVec2::ZERO)).unwrap();
@@ -464,6 +571,8 @@ fn birch_winter_summer_boundary_keeps_both_original_alpha_faces() {
 
 #[test]
 fn client_meshes_available_chunks_without_waiting_for_missing_neighbors() {
+    use std::time::{Duration, Instant};
+
     let mut terrain = Terrain::new(42, true);
     let available = IVec2::new(4, 0);
     let published = IVec2::new(crate::protocol::VIEW_RADIUS, 0);
@@ -478,7 +587,8 @@ fn client_meshes_available_chunks_without_waiting_for_missing_neighbors() {
     client.avatar = Some(crate::client::AvatarTarget::from(&player));
 
     let mut app = App::new();
-    app.insert_resource(client)
+    app.add_plugins(bevy::app::TaskPoolPlugin::default())
+        .insert_resource(client)
         .insert_resource(terrain)
         .init_resource::<Assets<Mesh>>()
         .insert_resource(Landscape {
@@ -487,19 +597,28 @@ fn client_meshes_available_chunks_without_waiting_for_missing_neighbors() {
             meshes: default(),
             fire_meshes: default(),
             lamp_sources: default(),
+            jobs: default(),
         })
         .add_systems(Update, stream);
-    app.update();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app
+        .world()
+        .resource::<Landscape>()
+        .meshes
+        .contains_key(&available)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "available terrain mesh timed out"
+        );
+        app.update();
+        std::thread::sleep(Duration::from_millis(1));
+    }
 
     let terrain = app.world().resource::<Terrain>();
     assert!(terrain.chunks.contains_key(&published));
     assert!(!terrain.chunks.contains_key(&stale));
-    assert!(
-        app.world()
-            .resource::<Landscape>()
-            .meshes
-            .contains_key(&available)
-    );
+    assert!(!terrain.mesh_pending(available));
 }
 
 #[test]

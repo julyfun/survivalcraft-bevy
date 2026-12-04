@@ -8,7 +8,7 @@ use crate::{
     player::sound,
     protocol::*,
     server::{ClientIo, LocalHost},
-    terrain::{Chunk, Terrain},
+    terrain::{Chunk, Terrain, dirty_mesh_columns},
 };
 use bevy::prelude::*;
 use std::{
@@ -540,72 +540,71 @@ pub(crate) fn apply_chunk(world: &mut Terrain, data: ChunkData) -> Result<(), St
         return Err("Invalid chunk size".into());
     }
     let k = IVec2::from_array(data.key);
-    let mut chunk = Chunk::empty();
-    let mut i = 0;
-    for (length, value) in data.runs {
-        for _ in 0..length {
-            chunk.set_value((i / 256) % 16, i % 256, i / 4096, value);
-            i += 1;
-        }
-    }
+    let mut chunk = Chunk::from_runs(data.runs);
     chunk.climate.copy_from_slice(&data.climate);
     // A terrain revision can precede its settled light packet, especially while
     // fluids keep editing cells. Retain the last authoritative light for display
     // instead of flashing the entire chunk black. Packet metadata is invalidated
     // below; only a matching new revision can replace this presentation cache.
     if let Some(previous) = world.chunks.get(&k) {
+        let changed = chunk.changed_columns(previous);
+        let mut preview = HashMap::new();
+        for (&i, &light) in &previous.light_preview {
+            if chunk.column_at(i / 256)[i % 256] == 0 {
+                preview.insert(i, light);
+            }
+        }
         // Only changed solid->air cells receive an estimate. Read the immutable
         // previous authority cache, never another estimate: no client flood fill,
         // invented sunlight, terrain/gameplay writes or propagation chains.
-        for x in 0..16 {
-            for z in 0..16 {
-                for y in 0..256 {
-                    if chunk.id(x, y, z) != 0 {
-                        continue;
+        for (column, changed) in changed.into_iter().enumerate() {
+            if !changed {
+                continue;
+            }
+            let x = k.x * 16 + (column % 16) as i32;
+            let z = k.y * 16 + (column / 16) as i32;
+            for (y, (&id, &old)) in chunk
+                .column_at(column)
+                .iter()
+                .zip(previous.column_at(column))
+                .enumerate()
+            {
+                if id != 0 || old == 0 {
+                    continue;
+                }
+                let p = IVec3::new(x, y as i32, z);
+                let light = [
+                    IVec3::X,
+                    IVec3::NEG_X,
+                    IVec3::Y,
+                    IVec3::NEG_Y,
+                    IVec3::Z,
+                    IVec3::NEG_Z,
+                ]
+                .into_iter()
+                .map(|d| {
+                    let q = p + d;
+                    if crate::lighting::block(world.value(q)).transparent {
+                        world.light_at(q).saturating_sub(1)
+                    } else {
+                        0
                     }
-                    let index = (y + 256 * (x + 16 * z)) as usize;
-                    if previous.id(x, y, z) == 0 {
-                        if let Some(&light) = previous.light_preview.get(&index) {
-                            chunk.light_preview.insert(index, light);
-                        }
-                        continue;
-                    }
-                    let p = IVec3::new(k.x * 16 + x, y, k.y * 16 + z);
-                    let light = [
-                        IVec3::X,
-                        IVec3::NEG_X,
-                        IVec3::Y,
-                        IVec3::NEG_Y,
-                        IVec3::Z,
-                        IVec3::NEG_Z,
-                    ]
-                    .into_iter()
-                    .map(|d| {
-                        let q = p + d;
-                        let value = world.value(q);
-                        if crate::lighting::block(value).transparent {
-                            world.light_at(q).saturating_sub(1)
-                        } else {
-                            0
-                        }
-                    })
-                    .max()
-                    .unwrap_or(0);
-                    if light > world.light_at(p) {
-                        chunk.light_preview.insert(index, light);
-                    }
+                })
+                .max()
+                .unwrap_or(0);
+                if light > world.light_at(p) {
+                    preview.insert(column * 256 + y, light);
                 }
             }
         }
+        chunk.light_preview = preview;
+        dirty_mesh_columns(&mut world.dirty, k, changed);
+    } else {
+        dirty_mesh_columns(&mut world.dirty, k, [true; 256]);
     }
     chunk.light = world.chunks.remove(&k).and_then(|previous| previous.light);
     world.chunks.insert(k, chunk);
     world.lights.remove(&k);
-    for x in -1..=1 {
-        for z in -1..=1 {
-            world.dirty.insert(k + IVec2::new(x, z));
-        }
-    }
     Ok(())
 }
 /// Presentation consumes validated authority light only; it never calculates it.
@@ -627,18 +626,33 @@ pub(crate) fn apply_light(
     let Some(chunk) = world.chunks.get_mut(&k) else {
         return Ok(());
     };
+    if chunk.light_preview.is_empty()
+        && world
+            .lights
+            .get(&k)
+            .is_some_and(|old| old.runs == data.runs)
+    {
+        world.lights.insert(k, data);
+        return Ok(());
+    }
     let mut levels = Vec::with_capacity(65536);
     for &(count, level) in &data.runs {
         levels.extend(std::iter::repeat_n(level, count as usize));
     }
-    chunk.light = Some(levels.into_boxed_slice());
-    chunk.light_preview.clear();
-    // Relighting changes colors without changing the observed block revision.
-    for x in -1..=1 {
-        for z in -1..=1 {
-            world.dirty.insert(k + IVec2::new(x, z));
-        }
+    let mut changed = std::array::from_fn(|i| {
+        let start = i * 256;
+        let end = start + 256;
+        let new = &levels[start..end];
+        chunk.light.as_ref().map_or_else(
+            || new.iter().any(|&light| light != 0),
+            |previous| &previous[start..end] != new,
+        )
+    });
+    for (i, preview) in chunk.light_preview.drain() {
+        changed[i / 256] |= preview != levels[i];
     }
+    chunk.light = Some(levels.into_boxed_slice());
+    dirty_mesh_columns(&mut world.dirty, k, changed);
     world.lights.insert(k, data);
     Ok(())
 }
@@ -706,6 +720,7 @@ pub fn receive(
                 client.reset_view = true;
                 client.input = Input::default();
                 world.dirty = world.chunks.keys().copied().collect();
+                world.meshing.clear();
                 world.chunks.clear();
                 world.lights.clear();
                 world.edits.clear();
