@@ -10,10 +10,7 @@ pub struct Inactive {
 }
 impl Inactive {
     pub fn valid(&self, active: &Inventory) -> bool {
-        self.inventory.valid()
-            && self.inventory.overflow.is_empty()
-            && self.selected < 10
-            && self.inventory.creative != active.creative
+        self.inventory.valid() && self.selected < 10 && self.inventory.creative != active.creative
     }
 }
 pub fn select(

@@ -185,8 +185,8 @@ fn ecs_lifecycle_adapter_preserves_legacy_drop_rng_order_and_unrelated_residents
     actor.crossbow_drag = Some(1);
     actor.body = None;
     let inventory_pointer = actor.view.inventory.slots.as_ptr();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let mut chest = crate::chest::Chest::new(1, 123);
     assert!(chest.add(15, 2, 4));
     let mut table = crate::crafting_table::Table::new(3, 2, 124);
@@ -211,6 +211,8 @@ fn ecs_lifecycle_adapter_preserves_legacy_drop_rng_order_and_unrelated_residents
         );
     }
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
+    authority.set_catalog(catalog);
     authority.restore_pickables(pickables).unwrap();
     let retained = authority.pickable_entity(1);
     let unrelated = spawn_store(
@@ -230,8 +232,6 @@ fn ecs_lifecycle_adapter_preserves_legacy_drop_rng_order_and_unrelated_residents
                     age: 17.,
                     ..Default::default()
                 },
-                terrain: &mut terrain,
-                catalog: &mut catalog,
             },
             Batch {
                 change: Change {

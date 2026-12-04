@@ -18,7 +18,6 @@ pub enum Operation {
 pub struct Store {
     pub state: Option<State>,
     pub chunks: BTreeSet<[i32; 2]>,
-    pub legacy: Vec<([i32; 3], f32)>,
     pub audio_random: BTreeMap<PlayerId, Random>,
     pub audio_counts: BTreeMap<PlayerId, (u64, usize)>,
 }
@@ -33,30 +32,20 @@ pub struct Events {
     pub flush: bool,
     pub error: Option<String>,
 }
-pub struct Context<'a> {
-    pub terrain: &'a mut Terrain,
-    pub frame: Frame,
-    pub rules: Rules,
-}
-pub struct Batch {
-    pub operation: Operation,
-    pub players: players::Input,
-}
-pub struct Output {
-    pub events: Events,
-}
 pub fn configure(app: &mut App) {
     app.init_resource::<Store>()
         .init_resource::<Publishing>()
         .init_resource::<Requests>()
         .init_resource::<Events>()
         .init_schedule(FireStep)
-        .add_systems(FireStep, process)
-        .add_systems(
-            AuthorityStep,
-            (queue_tick, process).chain().in_set(Phase::Fire),
-        );
+        .add_systems(FireStep, process);
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (queue_tick, process).chain().in_set(FixturePhase::Fire),
+    );
 }
+#[cfg(test)]
 fn queue_tick(mut requests: ResMut<Requests>) {
     if !requests.0.iter().any(|op| matches!(op, Operation::Update)) {
         requests.0.push(Operation::Update);
@@ -176,7 +165,10 @@ fn sync(
     }
     *chunks = loaded;
 }
-fn process(resources: Resources, listeners: Query<&PlayerProjection, With<Simulated>>) {
+fn process(
+    resources: Resources,
+    listeners: Query<(&Identity, &PlayerProjection), With<Simulated>>,
+) {
     let Resources {
         frame,
         rules,
@@ -193,15 +185,23 @@ fn process(resources: Resources, listeners: Query<&PlayerProjection, With<Simula
         return;
     }
     // Position projections affect presentation budgets, never authoritative collision or health.
-    let mut listeners: Vec<_> = listeners
-        .iter()
-        .map(|p| (p.0.id, Vec3::from_array(p.0.position)))
-        .collect();
+    let mut listeners: Vec<_> = if requests.0.iter().all(|op| !matches!(op, Operation::Update)) {
+        Vec::new()
+    } else {
+        listeners
+            .iter()
+            .filter_map(|(identity, projection)| {
+                let BodyId::Player(id) = identity.id else {
+                    return None;
+                };
+                Some((id, Vec3::from_array(projection.0.position)))
+            })
+            .collect()
+    };
     listeners.sort_by_key(|(id, _)| *id);
     let Store {
         state,
         chunks,
-        legacy,
         audio_random,
         audio_counts,
     } = &mut *store;
@@ -222,13 +222,6 @@ fn process(resources: Resources, listeners: Query<&PlayerProjection, With<Simula
     for operation in std::mem::take(&mut requests.0) {
         let result = match operation {
             Operation::Update => {
-                // Legacy expansion must precede generated-chunk registration.
-                for (p, expand) in std::mem::take(legacy) {
-                    let p = IVec3::from_array(p);
-                    if environment.value(p) & 1023 == 104 {
-                        state.add(&profiles, &environment, p, expand);
-                    }
-                }
                 sync(&mut state, chunks, &profiles, &environment);
                 state.update(&profiles, &mut environment, frame.age, frame.dt);
                 false
@@ -254,6 +247,57 @@ fn process(resources: Resources, listeners: Query<&PlayerProjection, With<Simula
     store.state = Some(state);
     events.results = results;
 }
+fn run_schedule(world: &mut World, operation: Operation) -> Events {
+    world.resource_mut::<Requests>().0 = vec![operation];
+    world.run_schedule(FireStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
+}
+
+pub(super) fn notify_terrain_changed(world: &mut World, cell: IVec3) -> Result<(), String> {
+    if world.resource::<Publishing>().0 || world.resource::<Store>().state.is_none() {
+        return Ok(());
+    }
+    run_schedule(world, Operation::Changed(cell))
+        .error
+        .map_or(Ok(()), Err)
+}
+
+pub(super) fn run_action(
+    world: &mut World,
+    loose_enabled: bool,
+    operation: Operation,
+) -> Result<bool, String> {
+    let events = run_schedule(world, operation);
+    if let Some(error) = events.error {
+        return Err(error);
+    }
+    if events.flush {
+        // The fire step already notified its own state about these writes.
+        let previous = std::mem::replace(&mut world.resource_mut::<Publishing>().0, true);
+        let mut fault = None;
+        terrain_changes::flush(world, loose_enabled, &mut fault);
+        world.resource_mut::<Publishing>().0 = previous;
+        if let Some(error) = fault {
+            return Err(error);
+        }
+    }
+    for (player, effect) in events.effects {
+        if let Some(id) = player {
+            world
+                .resource_mut::<effects::Outbox>()
+                .0
+                .push((id, crate::protocol::ServerMessage::BlastEffect(effect)));
+        } else {
+            effects::publish_blast(world, effect)?;
+        }
+    }
+    events
+        .results
+        .first()
+        .copied()
+        .ok_or_else(|| "Fire operation produced no result".into())
+}
+
 impl AuthorityWorld {
     pub fn terrain_fire(&self) -> &Store {
         self.world.resource::<Store>()
@@ -261,31 +305,31 @@ impl AuthorityWorld {
     pub fn terrain_fire_mut(&mut self) -> Mut<'_, Store> {
         self.world.resource_mut::<Store>()
     }
+    #[cfg(test)]
     pub fn fire_publishing(&self) -> bool {
         self.world.resource::<Publishing>().0
     }
-    pub fn replace_fire_publication(&mut self, publishing: bool) -> bool {
-        std::mem::replace(&mut self.world.resource_mut::<Publishing>().0, publishing)
-    }
     pub fn has_terrain_fire(&self) -> bool {
-        let store = self.terrain_fire();
-        !store.legacy.is_empty() || store.state.as_ref().is_some_and(State::has_work)
+        has_work(&self.world)
     }
 
-    pub fn fires(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
-        let scope = self.enter_players(batch.players)?;
-        self.world.insert_resource(context.frame);
-        self.world.insert_resource(context.rules);
-        self.world.resource_mut::<Requests>().0 = vec![batch.operation];
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        self.world.run_schedule(FireStep);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        let _players = self.finish_players(scope, true, false)?;
-        Ok(Output {
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
-        })
+    #[cfg(test)]
+    pub(crate) fn run_fire_action(
+        &mut self,
+        rules: Rules,
+        loose_enabled: bool,
+        operation: Operation,
+    ) -> Result<bool, String> {
+        self.prepare_terrain_actions(rules);
+        run_action(&mut self.world, loose_enabled, operation)
     }
 }
+
+pub(super) fn has_work(world: &World) -> bool {
+    let store = world.resource::<Store>();
+    store.state.as_ref().is_some_and(State::has_work)
+}
+
 #[cfg(test)]
 #[path = "fires_tests.rs"]
 mod tests;

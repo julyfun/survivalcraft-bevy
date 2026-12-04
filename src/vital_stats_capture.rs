@@ -295,10 +295,10 @@ pub fn drive(
             }
             if frame > 70
                 && game.health == 0.
-                && game.life.as_ref().is_some_and(|s| s.respawn_ready)
+                && let Some(life) = game.life.as_ref().filter(|s| s.respawn_ready)
             {
                 assert!(game.stats.is_none());
-                assert_eq!(game.life.as_ref().unwrap().cause, "Choked");
+                assert_eq!(life.cause, "Choked");
                 shot = Some("death".to_owned());
             }
         }
@@ -323,15 +323,17 @@ pub fn drive(
             }
             if frame > 25 && !game.playing && client.saves_received > state.saved {
                 let report = serde_json::json!({"locale":locale.code(),"mode":game.rules.mode,"protocol":crate::protocol::VERSION,"images":state.images,"states":state.states,"normal_keyboard_and_picking":true,"core_session_client_camera_mutation":false,"physical_input_claimed":false,"save_acknowledged":true});
-                std::fs::write(
+                if !crate::capture_output::json(
+                    &mut exit,
                     format!(
                         "validation/vital-stats-native-{}-{}.json",
                         game.rules.mode.name(),
                         locale.code()
                     ),
-                    serde_json::to_vec_pretty(&report).unwrap(),
-                )
-                .unwrap();
+                    &report,
+                ) {
+                    return;
+                }
                 state.enabled = false;
                 exit.write(AppExit::Success);
             }
@@ -339,10 +341,7 @@ pub fn drive(
         _ => {}
     }
     if let Some(name) = shot {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let stamp = crate::capture_output::timestamp_nanos();
         let file = format!(
             "vital-stats-{}-{}-{name}-{stamp}.png",
             game.rules.mode.name(),
@@ -355,9 +354,26 @@ pub fn drive(
         state.pending = true;
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
-    let shot = shots.get(event.entity).unwrap();
-    let image = event.image.clone().try_into_dynamic().unwrap();
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(shot) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot get shot for vital stats capture",
+        shots.get(event.entity),
+    ) else {
+        return;
+    };
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode vital stats capture screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     if matches!(shot.0.as_str(), "stats" | "choked" | "respawn") {
         // CPU mesh counts can lead the first GPU pipeline upload. Observe a
         // rendered scene before accepting the frame, without advancing replay.
@@ -380,7 +396,15 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMu
             return;
         }
     }
-    image.save(format!("validation/{}", shot.1)).unwrap();
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save vital stats capture screenshot",
+        image.save(format!("validation/{}", shot.1)),
+    )
+    .is_none()
+    {
+        return;
+    }
     state.images.push(
         serde_json::json!({"name":shot.0,"file":shot.1,"size":[image.width(),image.height()]}),
     );

@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from server_probe_client import Peer, wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -128,7 +128,7 @@ try:
         next_mask=n^(n>>1);index=(next_mask^mask).bit_length()-1;use(INPUTS[index]);mask=next_mask;levels(mask)
     use(INPUTS[3]);levels(0)
     for point in INPUTS:use(point)
-    levels(15);saved=pause_save();assert saved['version']==7 and 'electric_memory' not in saved and 'electricity' not in saved
+    levels(15);saved=pause_save();assert saved['version']==SAVE_VERSION and 'electric_memory' not in saved and 'electricity' not in saved
     words=[target(owner,p)['value'] for p in [[0,66,1],[0,66,-1],[0,66,0]]]
     stop();proc,log,address=start(True);owner,observer=[Peer(address,t) for t in tokens];peers=[owner,observer]
     wait(peers,lambda:all(p.welcome for p in peers));levels(15)
@@ -136,9 +136,9 @@ try:
     assert [target(owner,p)['value'] for p in [[0,66,1],[0,66,-1],[0,66,0]]]==words
     mask=15
     for i,point in enumerate(INPUTS):use(point);mask&=~(1<<i);levels(mask)
-    saved=pause_save();assert saved['version']==7 and owner.you['inventory']==inventory and 'electric_memory' not in saved
+    saved=pause_save();assert saved['version']==SAVE_VERSION and owner.you['inventory']==inventory and 'electric_memory' not in saved
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=7,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,states=states,source_gray_combinations=16,through_wall_four_outputs=True,actual_restart_rebuilds_graph=True,post_restart_normal_switches=True,saved_orientation_and_inventory=True,no_click_replay=True,isolated_scene_natural_population_disabled=True, post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=SAVE_VERSION,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,states=states,source_gray_combinations=16,through_wall_four_outputs=True,actual_restart_rebuilds_graph=True,post_restart_normal_switches=True,saved_orientation_and_inventory=True,no_click_replay=True,isolated_scene_natural_population_disabled=True, post_runtime_state_injection=False)
     (ROOT/'validation'/f'converters-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
     for peer in peers:

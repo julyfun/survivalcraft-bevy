@@ -144,18 +144,9 @@ fn scene() -> (Terrain, Catalog) {
         Catalog::load(std::path::Path::new("assets")).unwrap(),
     )
 }
-fn run(
-    ecs: &mut AuthorityWorld,
-    terrain: &mut Terrain,
-    catalog: &mut Catalog,
-    handle: Handle,
-    trace: &mut Vec<serde_json::Value>,
-) {
+fn run(ecs: &mut AuthorityWorld, handle: Handle, trace: &mut Vec<serde_json::Value>) {
     let mut completed = None;
-    while let Signal::Flush = ecs
-        .support(Context { terrain, catalog }, handle, completed.take())
-        .unwrap()
-    {
+    while let Signal::Flush = ecs.support(handle, completed.take()).unwrap() {
         completed = Some(drain(&mut ecs.spread_state_mut(), trace));
     }
 }
@@ -202,7 +193,7 @@ fn setup(world: &mut Terrain, case: u32) -> IVec3 {
 #[test]
 fn ecs_support_matches_native_flush_order_drops_rng_and_cross_chunk_cascades() {
     for case in 0..12 {
-        let (mut terrain, mut catalog) = scene();
+        let (mut terrain, catalog) = scene();
         let p = setup(&mut terrain, case);
         let (mut reference, _) = scene();
         assert_eq!(setup(&mut reference, case), p);
@@ -211,8 +202,10 @@ fn ecs_support_matches_native_flush_order_drops_rng_and_cross_chunk_cascades() {
         let mut old_trace = Vec::new();
         source_support(&mut reference, &catalog, &mut old_spread, p, &mut old_trace);
         let mut ecs = AuthorityWorld::new().unwrap();
+        ecs.set_catalog(catalog);
+        ecs.set_terrain(terrain);
         let handle = ecs.begin_support(p);
-        run(&mut ecs, &mut terrain, &mut catalog, handle, &mut trace);
+        run(&mut ecs, handle, &mut trace);
         assert_eq!(trace, old_trace, "case {case}");
         assert_eq!(
             serde_json::to_value(ecs.spread_state()).unwrap(),
@@ -223,7 +216,7 @@ fn ecs_support_matches_native_flush_order_drops_rng_and_cross_chunk_cascades() {
                 for z in -3..=4 {
                     let q = p + IVec3::new(x, y, z);
                     assert_eq!(
-                        terrain.value(q),
+                        ecs.terrain().value(q),
                         reference.value(q),
                         "case {case} cell {q:?}"
                     );
@@ -239,7 +232,7 @@ fn ecs_support_matches_native_flush_order_drops_rng_and_cross_chunk_cascades() {
 
 #[test]
 fn support_jobs_observe_synchronous_observers_and_keep_nested_traversals_separate() {
-    let (mut terrain, mut catalog) = scene();
+    let (mut terrain, catalog) = scene();
     let p = IVec3::new(0, 90, 0);
     let q = IVec3::new(7, 90, 0);
     for point in [p, q] {
@@ -248,105 +241,63 @@ fn support_jobs_observe_synchronous_observers_and_keep_nested_traversals_separat
         }
     }
     let mut ecs = AuthorityWorld::new().unwrap();
+    ecs.set_catalog(catalog);
+    ecs.set_terrain(terrain);
     let outer = ecs.begin_support(p);
-    assert_eq!(
-        ecs.support(
-            Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
-            },
-            outer,
-            None
-        )
-        .unwrap(),
-        Signal::Flush
-    );
+    assert_eq!(ecs.support(outer, None).unwrap(), Signal::Flush);
     let before = serde_json::to_value(ecs.spread_state()).unwrap();
-    assert!(
-        ecs.support(
-            Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
-            },
-            outer,
-            None
-        )
-        .is_err()
-    );
+    assert!(ecs.support(outer, None).is_err());
     assert_eq!(serde_json::to_value(ecs.spread_state()).unwrap(), before);
     let mut trace = Vec::new();
     let completed = drain(&mut ecs.spread_state_mut(), &mut trace);
     // A synchronous observer changes the next block before traversal resumes.
-    terrain.edit(p + IVec3::Y * 2, 7);
+    ecs.terrain_mut().edit(p + IVec3::Y * 2, 7);
     let inner = ecs.begin_support(q);
-    run(&mut ecs, &mut terrain, &mut catalog, inner, &mut trace);
+    run(&mut ecs, inner, &mut trace);
     assert!(ecs.world.get::<Job>(outer.0).is_some());
-    let next = ecs
-        .support(
-            Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
-            },
-            outer,
-            Some(completed),
-        )
-        .unwrap();
+    let next = ecs.support(outer, Some(completed)).unwrap();
     assert_eq!(next, Signal::Complete);
-    assert_eq!(terrain.get(p + IVec3::Y * 3), 127);
-    assert_eq!(terrain.get(q + IVec3::Y * 3), 0);
+    assert_eq!(ecs.terrain().get(p + IVec3::Y * 3), 127);
+    assert_eq!(ecs.terrain().get(q + IVec3::Y * 3), 0);
     assert!(ecs.world.query::<&Job>().iter(&ecs.world).next().is_none());
 }
 
 #[test]
 fn block_reactions_keep_priority_reentrancy_deduplication_and_fresh_heat_reads() {
-    let (mut terrain, _) = scene();
+    let (terrain, _) = scene();
     let mut ecs = AuthorityWorld::new().unwrap();
+    ecs.set_terrain(terrain);
     assert!(!ecs.begin_block_updates());
     let p = IVec3::new(0, 90, 0);
     let lava = p + IVec3::X * 4;
-    terrain.edit(lava, 92);
+    ecs.terrain_mut().edit(lava, 92);
     ecs.changed_block(p.to_array());
     ecs.changed_block(p.to_array());
     ecs.added_magma([lava.to_array(), [20, 90, 20]]);
     assert!(ecs.begin_block_updates());
     assert!(!ecs.begin_block_updates());
-    let Reaction::Magma(cells) = ecs.next_block_reaction(&mut terrain).unwrap() else {
+    let Reaction::Magma(cells) = ecs.next_block_reaction().unwrap() else {
         panic!("Magma must precede support")
     };
     assert_eq!(cells.len(), 27);
     assert_eq!(cells[0], lava - IVec3::ONE);
     assert_eq!(cells[26], lava + IVec3::ONE);
-    assert_eq!(
-        ecs.next_block_reaction(&mut terrain).unwrap(),
-        Reaction::Support(p)
-    );
+    assert_eq!(ecs.next_block_reaction().unwrap(), Reaction::Support(p));
     ecs.changed_block(p.to_array());
     ecs.changed_block(p.to_array());
-    terrain.edit(p + IVec3::X, 92);
-    assert_eq!(
-        ecs.next_block_reaction(&mut terrain).unwrap(),
-        Reaction::Magma(vec![p])
-    );
-    terrain.edit(p + IVec3::Y, 92);
+    ecs.terrain_mut().edit(p + IVec3::X, 92);
+    assert_eq!(ecs.next_block_reaction().unwrap(), Reaction::Magma(vec![p]));
+    ecs.terrain_mut().edit(p + IVec3::Y, 92);
     ecs.added_magma([(p + IVec3::Y).to_array()]);
-    assert_eq!(
-        ecs.next_block_reaction(&mut terrain).unwrap(),
-        Reaction::Magma(vec![p])
-    );
-    let Reaction::Magma(cells) = ecs.next_block_reaction(&mut terrain).unwrap() else {
+    assert_eq!(ecs.next_block_reaction().unwrap(), Reaction::Magma(vec![p]));
+    let Reaction::Magma(cells) = ecs.next_block_reaction().unwrap() else {
         panic!("Queued magma must follow completed heat checks")
     };
     assert_eq!(cells.len(), 27);
-    terrain.edit(p + IVec3::X, 0);
-    terrain.edit(p + IVec3::Y, 0);
-    assert_eq!(
-        ecs.next_block_reaction(&mut terrain).unwrap(),
-        Reaction::Support(p)
-    );
-    assert_eq!(
-        ecs.next_block_reaction(&mut terrain).unwrap(),
-        Reaction::Complete
-    );
+    ecs.terrain_mut().edit(p + IVec3::X, 0);
+    ecs.terrain_mut().edit(p + IVec3::Y, 0);
+    assert_eq!(ecs.next_block_reaction().unwrap(), Reaction::Support(p));
+    assert_eq!(ecs.next_block_reaction().unwrap(), Reaction::Complete);
     assert!(ecs.block_updates().is_empty());
     assert!(!ecs.begin_block_updates());
 }

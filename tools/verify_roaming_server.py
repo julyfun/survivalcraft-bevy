@@ -2,7 +2,7 @@
 import argparse,hashlib,json,math,os,re,subprocess,time
 from pathlib import Path
 from server_probe_client import Peer,wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 ROOT=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Path,required=True);p.add_argument('--save-dir',type=Path,required=True);p.add_argument('--mode',choices=['Survival','Creative'],default='Survival');a=p.parse_args()
 binary=a.binary.resolve();directory=a.save_dir.resolve();assert directory.is_relative_to(ROOT/'target')and not directory.exists()
@@ -51,7 +51,7 @@ try:
  fish0=next(c['view']['position']for c in initial['creatures']if c['view']['model']=='Shark_Bull')
  drive(lambda:view('Seagull')['position'][1]>66.5 and math.dist(view('Shark_Bull')['position'],fish0)>3.)
  # These species also own escape components, which require save format 13.
- before=save_world();assert before['version']==13
+ before=save_world();assert before['version']==SAVE_VERSION
  assert all(c['navigation'].get('fly_escape'if c['view']['model']=='Seagull'else'swim_escape')is not None for c in before['creatures'])
  assert [c['id']for c in peers[0].view['creatures']]==[c['id']for c in peers[1].view['creatures']]
  for c in before['creatures']:

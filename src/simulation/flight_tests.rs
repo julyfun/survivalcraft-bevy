@@ -58,47 +58,37 @@ fn ecs_flight_rejects_bad_clock_and_callback_replies_without_restarting_the_fram
     authority.flight_begin(1., 0.03).unwrap();
     let identities = authority.world.resource::<Runtime>().order.clone();
     assert!(authority.flight_begin(1., 0.03).is_err());
-    let mut terrain = Terrain::new(42, true);
-    let Some(call) = authority.flight_step(&mut terrain, None).unwrap() else {
+    let Some(call) = authority.flight_step(None).unwrap() else {
         panic!("Expected readiness hook")
     };
     assert!(matches!(call.action, Action::Ready(_)));
-    assert!(authority.flight_step(&mut terrain, None).is_err());
+    assert!(authority.flight_step(None).is_err());
     assert!(
         authority
-            .flight_step(
-                &mut terrain,
-                Some(Resume {
-                    ticket: call.ticket.wrapping_add(1),
-                    projectile: None,
-                    feedback: Feedback::Bool(false)
-                })
-            )
+            .flight_step(Some(Resume {
+                ticket: call.ticket.wrapping_add(1),
+                projectile: None,
+                feedback: Feedback::Bool(false)
+            }))
             .is_err()
     );
     assert!(
         authority
-            .flight_step(
-                &mut terrain,
-                Some(Resume {
-                    ticket: call.ticket,
-                    projectile: None,
-                    feedback: Feedback::Done
-                })
-            )
+            .flight_step(Some(Resume {
+                ticket: call.ticket,
+                projectile: None,
+                feedback: Feedback::Done
+            }))
             .is_err()
     );
     assert_eq!(authority.world.resource::<Runtime>().order, identities);
     assert!(
         authority
-            .flight_step(
-                &mut terrain,
-                Some(Resume {
-                    ticket: call.ticket,
-                    projectile: None,
-                    feedback: Feedback::Bool(false)
-                })
-            )
+            .flight_step(Some(Resume {
+                ticket: call.ticket,
+                projectile: None,
+                feedback: Feedback::Bool(false)
+            }))
             .unwrap()
             .is_none()
     );
@@ -116,7 +106,7 @@ fn ecs_flight_rejects_bad_clock_and_callback_replies_without_restarting_the_fram
             .iter()
             .all(|&e| authority.world.entities().contains(e))
     );
-    assert!(authority.flight_step(&mut terrain, None).is_err());
+    assert!(authority.flight_step(None).is_err());
 }
 #[test]
 fn ecs_projectile_retirement_follows_all_live_bodies_in_original_order() {
@@ -141,10 +131,9 @@ fn ecs_projectile_retirement_follows_all_live_bodies_in_original_order() {
         .unwrap();
     authority.flight_begin(1., 0.03).unwrap();
     let identities = authority.world.resource::<Runtime>().order.clone();
-    let mut terrain = Terrain::new(42, true);
     let mut resume = None;
     let mut events = Vec::new();
-    while let Some(call) = authority.flight_step(&mut terrain, resume.take()).unwrap() {
+    while let Some(call) = authority.flight_step(resume.take()).unwrap() {
         match &call.action {
             Action::Effect(Effect::Trail { id, stopped }) => {
                 events.push(format!("trail-{id}-{stopped}"))
@@ -173,11 +162,10 @@ fn ecs_projectile_retirement_follows_all_live_bodies_in_original_order() {
 #[test]
 fn ecs_mutable_projectile_hooks_return_to_the_same_entity_before_continuing() {
     let mut authority = authority();
-    let mut terrain = Terrain::new(42, true);
     let mut chunk = crate::terrain::Chunk::empty();
     chunk.set(0, 64, 0, 1);
-    terrain.chunks.insert(IVec2::ZERO, chunk);
-    terrain.collidable[1] = true;
+    authority.terrain_mut().chunks.insert(IVec2::ZERO, chunk);
+    authority.terrain_mut().collidable[1] = true;
     let mut state = kernel::State::new(42);
     let mut p = projectile(7);
     p.position = [0.5, 65.01, 0.5];
@@ -190,7 +178,7 @@ fn ecs_mutable_projectile_hooks_return_to_the_same_entity_before_continuing() {
     let entity = authority.world.resource::<Runtime>().order[0];
     let mut resume = None;
     let mut hits = 0;
-    while let Some(mut call) = authority.flight_step(&mut terrain, resume.take()).unwrap() {
+    while let Some(mut call) = authority.flight_step(resume.take()).unwrap() {
         assert!(authority.world.entities().contains(entity));
         if matches!(call.action, Action::HitAs { .. } | Action::HitBy(_)) {
             assert!(authority.world.get::<ProjectileBody>(entity).is_none());
@@ -210,13 +198,12 @@ fn ecs_mutable_projectile_hooks_return_to_the_same_entity_before_continuing() {
 #[test]
 fn resident_projectile_identity_is_shared_by_bomb_polling_and_hundreds_of_physics_frames() {
     let mut authority = authority();
-    let mut terrain = Terrain::new(42, true);
-    terrain
+    authority
+        .terrain_mut()
         .chunks
         .insert(IVec2::ZERO, crate::terrain::Chunk::empty());
     let id = authority
         .add_projectile(
-            &terrain,
             explosions::Debris {
                 value: 9,
                 position: [0.5, 240., 0.5],
@@ -243,7 +230,7 @@ fn resident_projectile_identity_is_shared_by_bomb_polling_and_hundreds_of_physic
             .unwrap();
         authority.flight_begin(time, DT).unwrap();
         let mut resume = None;
-        while let Some(call) = authority.flight_step(&mut terrain, resume.take()).unwrap() {
+        while let Some(call) = authority.flight_step(resume.take()).unwrap() {
             resume = Some(ack(call));
         }
         authority.flight_finish().unwrap();
@@ -263,10 +250,8 @@ fn resident_projectile_identity_is_shared_by_bomb_polling_and_hundreds_of_physic
 #[test]
 fn resident_bomb_expires_on_the_same_entity_and_retires_once_in_source_phase_order() {
     let mut authority = authority();
-    let mut terrain = Terrain::new(42, true);
     let id = authority
         .add_projectile(
-            &terrain,
             explosions::Debris {
                 value: 201,
                 position: [0.5, 200., 0.5],
@@ -309,7 +294,7 @@ fn resident_bomb_expires_on_the_same_entity_and_retires_once_in_source_phase_ord
     authority.flight_begin(5.1, DT).unwrap();
     let mut resume = None;
     let mut events = Vec::new();
-    while let Some(call) = authority.flight_step(&mut terrain, resume.take()).unwrap() {
+    while let Some(call) = authority.flight_step(resume.take()).unwrap() {
         assert!(authority.world.entities().contains(entity));
         match &call.action {
             Action::Effect(Effect::Trail { id, stopped: true }) => {
@@ -337,10 +322,8 @@ fn resident_bomb_expires_on_the_same_entity_and_retires_once_in_source_phase_ord
 #[test]
 fn resident_projectile_restore_rejects_corruption_without_replacing_existing_entities() {
     let mut authority = authority();
-    let terrain = Terrain::new(42, true);
     authority
         .add_projectile(
-            &terrain,
             explosions::Debris {
                 value: 9,
                 position: [0.5, 200., 0.5],
@@ -369,13 +352,13 @@ fn resident_projectile_restore_rejects_corruption_without_replacing_existing_ent
     assert_eq!(authority.projectile_next(), 2);
 }
 #[test]
-fn real_core_keeps_projectiles_out_of_legacy_vectors_and_projects_compatible_save_records() {
+fn real_core_keeps_projectiles_out_of_legacy_vectors_and_projects_save_records() {
     use crate::authority::{Config, Core};
     let directory = tempfile::tempdir().unwrap();
     let catalog = Catalog {
         blocks: Default::default(),
         recipes: Vec::new(),
-        bodies: crate::body_parity::reference_profiles().clone(),
+        bodies: crate::body_parity::reference_profiles().unwrap().clone(),
     };
     let config = Config {
         natural_spawning: false,
@@ -383,15 +366,13 @@ fn real_core_keeps_projectiles_out_of_legacy_vectors_and_projects_compatible_sav
         flat: true,
         survival: true,
         save: directory.path().join("world.json"),
-        legacy: None,
         source: None,
     };
     let mut core = Core::open(config.clone(), catalog.clone()).unwrap();
-    core.world.ensure(IVec2::ZERO);
+    core.simulation.terrain_mut().ensure(IVec2::ZERO);
     let id = core
         .simulation
         .add_projectile(
-            &core.world,
             explosions::Debris {
                 value: 228,
                 position: [0.5, 200., 0.5],
@@ -409,9 +390,7 @@ fn real_core_keeps_projectiles_out_of_legacy_vectors_and_projects_compatible_sav
     for _ in 0..12 {
         core.update_blasts();
         assert_eq!(core.simulation.world.resource::<Registry>().order, order);
-        assert!(core.blast.imported_projectiles.items.is_empty());
-        assert!(core.blast.imported_bomb_registered.is_empty());
-        assert_eq!(core.blast.imported_next_projectile, 1);
+        assert_eq!(core.simulation.projectile_next(), id + 1);
     }
     let saved = core.simulation.saved_projectiles();
     let random = core.simulation.projectile_random().state();
@@ -430,7 +409,6 @@ fn real_core_keeps_projectiles_out_of_legacy_vectors_and_projects_compatible_sav
     assert_eq!(loaded.simulation.saved_projectiles(), saved);
     assert_eq!(loaded.simulation.projectile_random().state(), random);
     assert_eq!(loaded.simulation.projectile_next(), id + 1);
-    assert!(loaded.blast.imported_projectiles.items.is_empty());
     let p = loaded.simulation.projectiles().next().unwrap();
     assert_eq!(p.id, id);
     assert_eq!(p.owner, None);

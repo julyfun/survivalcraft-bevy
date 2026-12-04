@@ -134,17 +134,16 @@ pub struct Reference {
     pub indices: Vec<u32>,
     pub samples: Vec<Sample>,
 }
-pub fn reference() -> &'static Reference {
-    static DATA: std::sync::OnceLock<Reference> = std::sync::OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_reader(flate2::read::GzDecoder::new(
-            &include_bytes!("../tests/fixtures/stars24/reference.json.gz")[..],
-        ))
-        .expect("Original stars reference")
-    })
+pub fn reference() -> Result<&'static Reference, &'static str> {
+    static DATA: std::sync::OnceLock<Result<Reference, String>> = std::sync::OnceLock::new();
+    crate::capture_output::gzip_fixture(
+        &DATA,
+        "stars fixture",
+        include_bytes!("../tests/fixtures/stars24/reference.json.gz"),
+    )
 }
-pub fn verify() -> serde_json::Value {
-    let source = reference();
+pub fn verify() -> Result<serde_json::Value, &'static str> {
+    let source = reference()?;
     let (vertices, indices) = geometry();
     let mut differences = Vec::new();
     let mut max_position_error = 0_f32;
@@ -185,13 +184,15 @@ pub fn verify() -> serde_json::Value {
     }
     let count = differences.len();
     differences.truncate(12);
-    serde_json::json!({"stars":250,"vertices":vertices.len(),"indices":indices.len(),"samples":source.samples.len(),"visible_draws":visible,"max_position_error":max_position_error,"difference_count":count,"differences":differences})
+    Ok(
+        serde_json::json!({"stars":250,"vertices":vertices.len(),"indices":indices.len(),"samples":source.samples.len(),"visible_draws":visible,"max_position_error":max_position_error,"difference_count":count,"differences":differences}),
+    )
 }
 #[cfg(test)]
 mod tests {
     #[test]
     fn original_uploaded_stars_and_draw_uniforms() {
-        let r = super::verify();
+        let r = super::verify().unwrap();
         assert_eq!(r["difference_count"], 0, "{r}");
     }
 }

@@ -1,4 +1,5 @@
 """Run the disconnected menu/create/save/load/switch flow in a hidden native window."""
+from protocol_version import SAVE_VERSION
 import argparse, hashlib, json, os, subprocess
 from pathlib import Path
 from render_evidence import read_samples, compact_report
@@ -39,7 +40,7 @@ for name,filename in report['images'].items():
 saves=[]
 for subdirectory,name,mode,seed,text in [('World','Menu Alpha','Harmless',1552,'42'),('World1','Menu Beta','Creative',0,'0')]:
     path=directory/'Worlds'/subdirectory/'world.server.json';saved=json.loads(path.read_bytes())
-    assert saved['version']==7 and saved['world_rules']['name']==name and saved['world_rules']['mode']==mode
+    assert saved['version']==SAVE_VERSION and saved['world_rules']['name']==name and saved['world_rules']['mode']==mode
     assert saved['world_settings']['WorldName']==name and saved['world_settings']['WorldSeedString']==text
     assert saved['seed']==seed and len(saved['players'])==1
     owner=saved['players'][str(saved['local_owner'])]

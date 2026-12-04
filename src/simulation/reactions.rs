@@ -47,9 +47,10 @@ pub enum Operation {
 pub struct Requests(pub Vec<Operation>);
 #[derive(Resource, Default)]
 pub struct Audio(pub Option<material_audio::State>);
-/// Temporary native-boundary read model. Persistent ECS worlds use player queries.
+/// Listener positions supplied by isolated parity fixtures.
+#[cfg(test)]
 #[derive(Resource, Default)]
-pub struct Audience(pub Option<BTreeMap<PlayerId, Vec3>>);
+struct Audience(Option<BTreeMap<PlayerId, Vec3>>);
 #[derive(Resource, Default)]
 pub struct Events {
     pub sounds: Vec<(PlayerId, material_audio::Sound)>,
@@ -59,16 +60,20 @@ pub struct Events {
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReactionStep;
 pub fn configure(app: &mut App) {
+    #[cfg(test)]
+    app.init_resource::<Audience>();
     app.init_resource::<Requests>()
         .init_resource::<Audio>()
-        .init_resource::<Audience>()
         .init_resource::<Events>()
         .init_schedule(ReactionStep)
-        .add_systems(ReactionStep, process)
-        .add_systems(
-            AuthorityStep,
-            (collect_food, process).chain().in_set(Phase::Reactions),
-        );
+        .add_systems(ReactionStep, process);
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (collect_food, process)
+            .chain()
+            .in_set(FixturePhase::Reactions),
+    );
 }
 
 /// Original callbacks run immediately while unrelated queued reactions stay queued.
@@ -82,6 +87,21 @@ pub(super) fn apply(world: &mut World, operation: Operation) -> Events {
     *world.resource_mut::<Events>() = previous;
     events
 }
+
+pub(super) fn publish_resident(world: &mut World, operation: Operation) -> Result<(), String> {
+    residents::set_creature_order(world, false)?;
+    let events = apply(world, operation);
+    world.resource_mut::<effects::Outbox>().0.extend(
+        events
+            .sounds
+            .into_iter()
+            .map(|(player, sound)| (player, crate::protocol::ServerMessage::MaterialSound(sound))),
+    );
+    world.resource_mut::<SaveRequest>().record(events.save);
+    events.error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
 fn collect_food(mut pool: ResMut<items::Pool>, mut requests: ResMut<Requests>) {
     if !pool.0.events.is_empty() {
         requests
@@ -89,6 +109,15 @@ fn collect_food(mut pool: ResMut<items::Pool>, mut requests: ResMut<Requests>) {
             .push(Operation::Food(std::mem::take(&mut pool.0.events)));
     }
 }
+
+pub(super) fn dispatch_food(world: &mut World) -> Result<(), String> {
+    let messages = std::mem::take(&mut world.resource_mut::<items::Pool>().0.events);
+    if messages.is_empty() {
+        return Ok(());
+    }
+    publish_resident(world, Operation::Food(messages))
+}
+
 type Data = (
     &'static Identity,
     &'static CreatureIdentity,
@@ -385,7 +414,6 @@ struct Resources<'w> {
     rules: Res<'w, Rules>,
     identities: Res<'w, Identities>,
     spatial: Res<'w, SpatialIndex>,
-    audience: Res<'w, Audience>,
     audio: ResMut<'w, Audio>,
     events: ResMut<'w, Events>,
     requests: ResMut<'w, Requests>,
@@ -394,13 +422,13 @@ fn process(
     resources: Resources,
     mut creatures: Creatures,
     players: Query<(&Identity, &PlayerProjection), With<Simulated>>,
+    #[cfg(test)] fixture_audience: Res<Audience>,
 ) {
     let Resources {
         frame,
         rules,
         identities,
         spatial,
-        audience,
         mut audio,
         mut events,
         mut requests,
@@ -411,7 +439,13 @@ fn process(
         requests.0.clear();
         return;
     }
-    let derived: BTreeMap<_, _> = if audience.0.is_none() {
+    let has_audio = requests.0.iter().any(|op| {
+        matches!(
+            op,
+            Operation::Voice { .. } | Operation::Tone { .. } | Operation::Wings { .. }
+        )
+    });
+    let listeners: BTreeMap<_, _> = if has_audio {
         players
             .iter()
             .filter_map(|(identity, view)| {
@@ -424,7 +458,10 @@ fn process(
     } else {
         BTreeMap::new()
     };
-    let audience = audience.0.as_ref().unwrap_or(&derived);
+    #[cfg(test)]
+    let audience = fixture_audience.0.as_ref().unwrap_or(&listeners);
+    #[cfg(not(test))]
+    let audience = &listeners;
     let context = Context {
         rules: &rules,
         identities: &identities,
@@ -528,19 +565,37 @@ fn process(
         }
     }
 }
+#[cfg(test)]
 pub struct Batch {
     pub operations: Vec<Operation>,
     pub creatures: residents::CreatureInput,
-    pub audio: Option<material_audio::State>,
     pub audience: BTreeMap<PlayerId, Vec3>,
 }
+#[cfg(test)]
 pub struct Output {
-    #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
-    pub audio: Option<material_audio::State>,
     pub events: Events,
 }
 impl AuthorityWorld {
+    pub(crate) fn forget_attacker(&mut self, rules: Rules, id: BodyId) -> Result<(), String> {
+        let last = brains::body_frame(&self.world, id);
+        self.world.insert_resource(self.phase_frame());
+        self.world.insert_resource(rules);
+        publish_resident(&mut self.world, Operation::Removed { id, last })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn publish_reaction(
+        &mut self,
+        rules: Rules,
+        operation: Operation,
+    ) -> Result<(), String> {
+        self.world.insert_resource(self.phase_frame());
+        self.world.insert_resource(rules);
+        publish_resident(&mut self.world, operation)
+    }
+
+    #[cfg(test)]
     pub fn reactions(
         &mut self,
         frame: Frame,
@@ -551,16 +606,19 @@ impl AuthorityWorld {
         self.world.insert_resource(frame);
         self.world.insert_resource(rules);
         self.world.insert_resource(Requests(batch.operations));
-        self.world.insert_resource(Audio(batch.audio));
         self.world.insert_resource(Audience(Some(batch.audience)));
         self.world.run_schedule(ReactionStep);
         let _creatures = self.finish_creatures(residents, true, false)?;
         self.world.resource_mut::<Audience>().0 = None;
+        let mut events = std::mem::take(&mut *self.world.resource_mut::<Events>());
+        self.outbox_mut().extend(
+            events.sounds.drain(..).map(|(player, sound)| {
+                (player, crate::protocol::ServerMessage::MaterialSound(sound))
+            }),
+        );
         Ok(Output {
-            #[cfg(test)]
             creatures: _creatures,
-            audio: self.world.resource_mut::<Audio>().0.take(),
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
+            events,
         })
     }
 }

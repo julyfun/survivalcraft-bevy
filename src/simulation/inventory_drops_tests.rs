@@ -391,13 +391,14 @@ fn ecs_drop_adapter_preserves_untouched_objects_storage_events_and_saved_ids() {
     actor.view.inventory.add_slot(0, 9, 4);
     let bag = actor.view.inventory.slots.as_ptr();
     let eye = actor.view.position;
-    let mut catalog = app.world().resource::<Catalog>().clone();
+    let catalog = app.world().resource::<Catalog>().clone();
     let mut pool = crate::pickables::Pickables::new(42);
     pool.add(3, 1, [10., 70., 10.], Some([0.; 3]), None, 0.);
     let mut oracle = pool.clone();
     oracle.add(9, 4, eye, Some([0., 0., -12.]), None, 10.);
     pool.items.reserve(4);
     let mut world = AuthorityWorld::new().unwrap();
+    world.set_catalog(catalog);
     world.restore_pickables(pool).unwrap();
     let retained = world.pickable_entity(1);
     let output = world
@@ -415,7 +416,6 @@ fn ecs_drop_adapter_preserves_untouched_objects_storage_events_and_saved_ids() {
                     operation: Operation::WorldDrop(request(WorldDropSource::Bag, 0, slot(9, 4))),
                 }],
             },
-            &mut catalog,
         )
         .unwrap();
     assert_eq!(output.events.0, [Ok(true)]);

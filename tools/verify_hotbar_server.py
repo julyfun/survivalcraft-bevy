@@ -2,7 +2,7 @@
 import argparse,hashlib,json,os,re,shutil,subprocess,time
 from pathlib import Path
 from server_probe_client import Peer,wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 ROOT=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Path,required=True);p.add_argument('--save-dir',type=Path,required=True);p.add_argument('--ordinary-save',type=Path);a=p.parse_args()
 binary=a.binary.resolve();directory=a.save_dir.resolve();directory.mkdir(parents=True,exist_ok=True)
@@ -61,7 +61,7 @@ try:
   original=a.ordinary_save.resolve();raw=original.read_bytes();before=json.loads(raw);private=directory/'ordinary';private.mkdir();copy=private/original.name;copy.write_bytes(raw)
   id=str(before['local_owner']);token=before['players'][id]['token'];proc,address=start(['--load-save',str(copy)],'ordinary-copy');owner,observer=connect(address,token)
   after=save_now(owner,copy);old=before['players'][id]['view']['inventory'];new=after['players'][id]['view']['inventory']
-  assert after['elapsed']==before['elapsed'] and after['edits']==before['edits'] and after['version']==before['version']==2
+  assert after['elapsed']==before['elapsed'] and after['edits']==before['edits'] and after['version']==before['version']==SAVE_VERSION
   assert new['visible']==7 and new['slots'][:7]==old['slots'][:7] and new['slots'][10:]==old['slots'][10:]
   added=after['pickables']['items'][len(before['pickables']['items']):]
   assert total(old['slots'][7:10])==total(added) and after['pickables']['items'][:len(before['pickables']['items'])]==before['pickables']['items']

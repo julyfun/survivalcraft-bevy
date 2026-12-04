@@ -372,10 +372,7 @@ pub fn controls(
                 let pitch = if range > 0. {
                     let rng = state.sound_random.get_or_insert_with(|| {
                         crate::noise::Random::new(
-                            std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap()
-                                .subsec_nanos(),
+                            (crate::capture_output::timestamp_nanos() % 1_000_000_000) as u32,
                         )
                     });
                     -range + 2. * range * rng.unit()

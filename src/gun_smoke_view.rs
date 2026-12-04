@@ -89,6 +89,9 @@ pub fn update(
             ..default()
         })));
     }
+    let Some(particle_material) = display.material.clone() else {
+        return;
+    };
     for (position, direction, seed, id) in std::mem::take(&mut display.pending) {
         if !display.seen.insert(id) {
             continue;
@@ -164,7 +167,7 @@ pub fn update(
                     display.meshes[p.slot * 4 + usize::from(p.flip_x) + 2 * usize::from(p.flip_y)]
                         .clone(),
                 ),
-                MeshMaterial3d(display.material.as_ref().unwrap().clone()),
+                MeshMaterial3d(particle_material.clone()),
                 Transform::from_translation(p.position)
                     .with_rotation(rotation)
                     .with_scale(Vec3::splat(p.size)),

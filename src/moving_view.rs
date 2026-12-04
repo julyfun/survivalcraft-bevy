@@ -177,6 +177,9 @@ pub fn update(
             })),
         );
     }
+    let Some(particle_material) = display.material.clone() else {
+        return;
+    };
     let now = Instant::now();
     let new_tick = display.tick != Some(client.moving_tick);
     display.tick = Some(client.moving_tick);
@@ -216,11 +219,13 @@ pub fn update(
         if (anchor != item.anchor || sig != item.signature)
             && let Some(geometry) = mesh(&world, &item.set, anchor)
         {
-            meshes
-                .insert(item.mesh.id(), geometry)
-                .expect("moving mesh");
-            item.anchor = anchor;
-            item.signature = sig;
+            match meshes.insert(item.mesh.id(), geometry) {
+                Ok(()) => {
+                    item.anchor = anchor;
+                    item.signature = sig;
+                }
+                Err(error) => warn!("Cannot replace moving block mesh: {error}"),
+            }
         }
         if let Ok((mut t, mut visibility)) = transforms.get_mut(item.entity) {
             t.translation = item.previous.lerp(
@@ -235,9 +240,10 @@ pub fn update(
         }
     }
     for id in removed {
-        let item = display.items.remove(&id).unwrap();
-        commands.entity(item.entity).despawn();
-        meshes.remove(item.mesh.id());
+        if let Some(item) = display.items.remove(&id) {
+            commands.entity(item.entity).despawn();
+            meshes.remove(item.mesh.id());
+        }
     }
     for set in &client.moving {
         if display.items.contains_key(&set.id) {
@@ -261,7 +267,7 @@ pub fn update(
             .spawn((
                 Moving(set.id),
                 Mesh3d(handle.clone()),
-                MeshMaterial3d(display.material.as_ref().unwrap().clone()),
+                MeshMaterial3d(particle_material.clone()),
                 Transform::from_translation(position),
                 Visibility::Visible,
             ))

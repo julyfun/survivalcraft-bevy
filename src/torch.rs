@@ -1,15 +1,26 @@
 //! Original TorchBlock's five model-derived collision boxes. Terrain rays use
 //! these even though the torch is not a collidable walking surface.
 use std::sync::OnceLock;
+type Faces = [Vec<[f32; 6]>; 5];
+
+fn data() -> Result<&'static Faces, &'static serde_json::Error> {
+    static BOXES: OnceLock<Result<Faces, serde_json::Error>> = OnceLock::new();
+    BOXES
+        .get_or_init(|| serde_json::from_str(include_str!("data/torch-collision24.json")))
+        .as_ref()
+}
+
+pub fn validate_metadata() -> Result<(), String> {
+    data()
+        .map(|_| ())
+        .map_err(|error| format!("Cannot load torch collision boxes: {error}"))
+}
+
 pub fn boxes(value: u32) -> Option<&'static [[f32; 6]]> {
     if value & 1023 != 31 {
         return None;
     }
-    static BOXES: OnceLock<Vec<Vec<[f32; 6]>>> = OnceLock::new();
-    let boxes = BOXES.get_or_init(|| {
-        serde_json::from_str(include_str!("data/torch-collision24.json"))
-            .expect("original torch collision boxes")
-    });
+    let boxes = data().ok()?;
     Some(boxes.get((value >> 14) as usize).map_or(&[], Vec::as_slice))
 }
 

@@ -1,4 +1,5 @@
 """Original weapon panel course over ordinary native input and server snapshots."""
+from protocol_version import SAVE_VERSION
 import argparse,gzip,hashlib,json,os,subprocess
 from pathlib import Path
 from PIL import Image,ImageStat
@@ -26,7 +27,7 @@ for i,(actual,expected)in enumerate(zip(r['states'],course['frames'])):
     assert actual['personal_crafting']==r['states'][0]['personal_crafting']
     if 'pulling'in actual:assert actual['pulling']==(i in [1,3])and not actual['inventory_drag_visible']
 assert not r['physical_input_claimed']and not r['post_runtime_inventory_or_core_writes']and r['normal_window_events_and_keyboard_adapter']
-stored=json.loads(next(directory.glob('*.server.json')).read_bytes());actor=stored['players'][str(stored['local_owner'])];assert slots(actor['view']['inventory'])==course['frames'][-1]['slots'];assert stored['version']==7 and stored['world_rules']['mode']==a.mode;assert all('crossbow_drag'not in p for p in stored['players'].values())
+stored=json.loads(next(directory.glob('*.server.json')).read_bytes());actor=stored['players'][str(stored['local_owner'])];assert slots(actor['view']['inventory'])==course['frames'][-1]['slots'];assert stored['version']==SAVE_VERSION and stored['world_rules']['mode']==a.mode;assert all('crossbow_drag'not in p for p in stored['players'].values())
 images=[];previews=[];assert len(r['images'])==11
 for file in r['images']:
     image_path=ROOT/'validation'/file

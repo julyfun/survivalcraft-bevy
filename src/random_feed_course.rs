@@ -7,7 +7,7 @@ use crate::{
 };
 use bevy::math::{IVec3, Vec3};
 pub fn prepare(core: &mut Core) -> Result<(), String> {
-    if core.config.save.exists() || !(core.simulation.player_count() == 0) {
+    if core.storage.save.exists() || !(core.simulation.player_count() == 0) {
         return Err("Random feed course requires a fresh private world".into());
     }
     let (owner, _) = core.join("Player".into(), None)?;
@@ -41,8 +41,8 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
             pose: None,
         },
     });
-    core.spawn = [0.5, 65. + EYE, -4.5];
-    let course_survival = core.config.survival;
+    core.simulation.set_spawn_point([0.5, 65. + EYE, -4.5]);
+    let course_survival = core.simulation.survival();
     for (i, player_id) in core
         .simulation
         .player_ids()

@@ -16,7 +16,7 @@ fn scene(survival: bool, tcp: bool, id: u32, z: f32) -> (Harness, usize, usize) 
             }) << 14),
         );
         let fixture_id = core.simulation.player_ids().next().unwrap();
-        let mut a = core.detach_player(fixture_id).unwrap();
+        let mut a = core.player(fixture_id).unwrap().saved();
         a.view.position[2] = z;
         a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
             a.view.position,
@@ -256,7 +256,7 @@ fn voltage_editor_authority_strict_reach_and_occlusion_local_tcp_modes() {
                         c.edit(IVec3::new(0, 66, 1), 3);
                     } else {
                         let fixture_id = c.simulation.player_ids().next().unwrap();
-                        let mut a = c.detach_player(fixture_id).unwrap();
+                        let mut a = c.player(fixture_id).unwrap().saved();
                         a.view.position[2] = 4.5;
                         a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                             a.view.position,
@@ -294,7 +294,7 @@ fn voltage_editor_authority_other_player_occludes_world_local_tcp_modes() {
             let (mut h, who, other) = setup_with(survival, tcp, |c| {
                 crate::electric_course::prepare_voltage(c).unwrap();
                 let fixture_id = c.simulation.player_ids().nth(1).unwrap();
-                let mut a = c.detach_player(fixture_id).unwrap();
+                let mut a = c.player(fixture_id).unwrap().saved();
                 a.view.position = [0.5, 65. + crate::locomotion::EYE, 1.5];
                 a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                     a.view.position,

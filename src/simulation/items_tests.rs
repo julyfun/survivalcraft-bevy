@@ -3,13 +3,14 @@ use super::*;
 #[test]
 fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
     let (mut app, _) = crate::simulation::tests::fixture();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
+    authority.set_catalog(catalog);
     authority.restore_pickables(Pickables::new(17)).unwrap();
     let id = authority.add_pickable(2, 3, [5., 68., 5.], Some([0.; 3]), None, 0.);
     let entity = authority.pickable_entity(id).unwrap();
-    let mut light = crate::lighting::State::default();
     let mut reference_paths = crate::pathfinding::Scheduler::default();
     for id in 1..=11 {
         let request = crate::pathfinding::Search {
@@ -38,11 +39,8 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
         authority
             .pickup(
                 Context {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
                     frame: frame(),
                     rules: Rules::default(),
-                    revision: 0,
                 },
                 (BTreeMap::new()).into(),
             )
@@ -50,9 +48,6 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
         authority
             .actors(
                 actors::Context {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
-                    lighting: &mut light,
                     frame: frame(),
                     rules: Rules::default(),
                     sky: 1.,
@@ -61,12 +56,11 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
                     players: (BTreeMap::new()).into(),
                     connected: BTreeSet::new(),
                     creatures: vec![].into(),
-                    audio: None,
                     friendly_fire: true,
                 },
             )
             .unwrap();
-        reference_paths.poll(&terrain, frame().game_time);
+        reference_paths.poll(authority.terrain(), frame().game_time);
         let paths = &authority.world.resource::<brains::Paths>().0;
         assert_eq!(std::ptr::from_ref(paths), paths_address);
         assert_eq!(paths.completed, reference_paths.completed);
@@ -91,11 +85,8 @@ fn resident_objects_keep_entities_across_pickup_brains_and_explosion_phases() {
     authority
         .pickup(
             Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
                 frame: Frame::default(),
                 rules: Rules::default(),
-                revision: 0,
             },
             (BTreeMap::new()).into(),
         )

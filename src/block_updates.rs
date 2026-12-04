@@ -18,26 +18,10 @@ pub fn unsupported(world: &crate::terrain::Terrain, p: IVec3, value: u32) -> Opt
 }
 impl crate::authority::Core {
     pub(crate) fn process_block_updates(&mut self) {
-        use crate::simulation::support::Reaction;
-        if !self.simulation.begin_block_updates() {
-            return;
-        }
-        loop {
-            match self.simulation.next_block_reaction(&mut self.world) {
-                Ok(Reaction::Support(cell)) => self.update_shapes(cell),
-                Ok(Reaction::Magma(cells)) => {
-                    for cell in cells {
-                        self.magma_effect(cell);
-                    }
-                }
-                Ok(Reaction::Complete) => return,
-                Err(error) => {
-                    self.simulation.abort_block_updates();
-                    self.simulation_error = Some(error);
-                    return;
-                }
-            }
-        }
+        let rules = self.tick_rules();
+        let loose_enabled = self.loose_enabled();
+        self.simulation
+            .process_block_updates(rules, loose_enabled, &mut self.simulation_error);
     }
 }
 
@@ -52,7 +36,6 @@ mod tests {
                 flat: true,
                 survival: true,
                 save: path.join("support.server.json"),
-                legacy: None,
                 source: None,
             },
             crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -72,12 +55,12 @@ mod tests {
             if destroy {
                 c.destroy(p, 0);
             } else {
-                c.simulation.spread_state_mut().change(&mut c.world, p, 0);
+                c.simulation.change_terrain(p, 0);
                 c.flush_spread_writes();
                 c.process_block_updates();
             }
             for y in 1..=3 {
-                assert_eq!(c.world.get(p + IVec3::Y * y), 0);
+                assert_eq!(c.simulation.terrain().get(p + IVec3::Y * y), 0);
             }
             assert_eq!(
                 c.simulation
@@ -95,7 +78,7 @@ mod tests {
             let drops = c.simulation.pickable_count();
             c.destroy(support, 0);
             for y in 90..=93 {
-                assert_eq!(c.world.get(IVec3::new(3, y, 0)), 0);
+                assert_eq!(c.simulation.terrain().get(IVec3::new(3, y, 0)), 0);
             }
             assert!(
                 c.simulation
@@ -114,15 +97,20 @@ mod tests {
         c.edit(p + IVec3::X, 9);
         c.edit(p, 92);
         assert!(
-            [IVec3::X + IVec3::Y, IVec3::X + IVec3::Z]
-                .iter()
-                .any(|d| c.world.get(p + *d) == 104)
+            [IVec3::X + IVec3::Y, IVec3::X + IVec3::Z].iter().any(|d| c
+                .simulation
+                .terrain()
+                .get(p + *d)
+                == 104)
         );
         c.edit(p - IVec3::X, 9);
-        assert_eq!(c.world.get(p - IVec3::X + IVec3::Y), 104);
+        assert_eq!(c.simulation.terrain().get(p - IVec3::X + IVec3::Y), 104);
         c.save().unwrap();
         let loaded = core(dir.path());
-        assert_eq!(loaded.world.get(p - IVec3::X + IVec3::Y), 104);
+        assert_eq!(
+            loaded.simulation.terrain().get(p - IVec3::X + IVec3::Y),
+            104
+        );
         assert!(
             loaded
                 .simulation
@@ -135,6 +123,51 @@ mod tests {
                 > 0
         );
     }
+    #[test]
+    fn deferred_explosions_restore_the_saved_order_and_dispatch_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut running = core(dir.path());
+        let cells = [[23, 91, 3], [-35, 90, 0]];
+        for cell in cells {
+            running.edit(IVec3::from_array(cell), 2);
+            running
+                .simulation
+                .defer_blast(crate::furnace::ExplosionRequest {
+                    cell,
+                    pressure: 60.,
+                    incendiary: false,
+                });
+        }
+        running.save().unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_reader(std::fs::File::open(&running.storage.save).unwrap()).unwrap();
+        assert_eq!(
+            saved["pending_explosions"],
+            serde_json::json!([
+                { "cell": cells[0], "pressure": 60., "incendiary": false },
+                { "cell": cells[1], "pressure": 60., "incendiary": false }
+            ])
+        );
+
+        let mut restored = core(dir.path());
+        assert!(restored.simulation.explosion_state().queued.is_empty());
+        for _ in 0..2 {
+            restored.queue_pending_blasts();
+            assert_eq!(
+                restored
+                    .simulation
+                    .explosion_state()
+                    .queued
+                    .iter()
+                    .map(|request| request.cell)
+                    .collect::<Vec<_>>(),
+                cells
+            );
+        }
+        assert!(restored.simulation.deferred_blasts().is_empty());
+        assert!(restored.simulation_error.is_none());
+    }
+
     #[test]
     fn explosion_support_loss_reaches_plants_far_beyond_the_blast() {
         let dir = tempfile::tempdir().unwrap();
@@ -152,9 +185,9 @@ mod tests {
         });
         c.update_blasts();
         c.process_block_updates();
-        assert_eq!(c.world.get(p), 0);
+        assert_eq!(c.simulation.terrain().get(p), 0);
         assert_eq!(
-            c.world.get(p + IVec3::Y * 30),
+            c.simulation.terrain().get(p + IVec3::Y * 30),
             0,
             "top is far outside this explosion; its support chain must notify it"
         );

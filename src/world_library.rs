@@ -95,17 +95,10 @@ impl Library {
                 let header: Header =
                     serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
                         .map_err(|e| e.to_string())?;
-                if !(2..=15).contains(&header.version) {
-                    return Err("Unsupported save version".into());
-                }
-                if (header.version == 5 && header.world_settings.is_none())
-                    || (header.version < 5 && header.world_settings.is_some())
-                {
-                    return Err("World settings/version mismatch".into());
-                }
+                crate::authority::validate_save_version(header.version)?;
                 if let Some(settings) = &header.world_settings {
                     settings.validate_supported()?;
-                    if header.version < 5 || Some(settings.rules()?) != header.world_rules {
+                    if Some(settings.rules()?) != header.world_rules {
                         return Err("World settings/rules mismatch".into());
                     }
                 }
@@ -174,13 +167,12 @@ impl Library {
                 flat: false,
                 survival: settings.mode != 0,
                 save,
-                legacy: None,
                 source: None,
             },
             catalog,
         )?;
         core.apply_initial_rules(settings.rules()?)?;
-        core.world_settings = Some(settings);
+        core.simulation.set_world_settings(Some(settings));
         core.save()?;
         Ok((core, lease))
     }

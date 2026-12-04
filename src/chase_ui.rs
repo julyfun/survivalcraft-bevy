@@ -114,27 +114,28 @@ pub fn audit(
     if audit.phase == 4 && client.saves_received > audit.saves {
         assert!(view.audio.observed > 0);
         let report = serde_json::json!({"initialization_before_runtime":true,"post_transfer_state_injection":false,"ordinary_input_respawn_and_save":true,"states":audit.states,"audio":view.audio.report(),"confirmed_save":true,"images":["validation/chase-injured-world.png","validation/chase-dead-world.png","validation/chase-respawned-world.png"]});
-        std::fs::write(
-            "validation/chase-native-report.json",
-            serde_json::to_string_pretty(&report).unwrap(),
-        )
-        .unwrap();
+        if !crate::capture_output::json(&mut exit, "validation/chase-native-report.json", &report) {
+            return;
+        }
         audit.enabled = false;
         exit.write(AppExit::Success);
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut audit: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut audit: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if let Ok(shot) = shots.get(event.entity) {
         audit.shots |= 1 << shot.0;
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save(format!(
+        crate::capture_output::screenshot(
+            &mut exit,
+            format!(
                 "validation/chase-{}-world.png",
                 ["injured", "dead", "respawned"][usize::from(shot.0)]
-            ))
-            .unwrap();
+            ),
+            &event.image,
+        );
     }
 }

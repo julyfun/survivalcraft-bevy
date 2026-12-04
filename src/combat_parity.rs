@@ -41,6 +41,31 @@ struct Frame {
     time: f64,
     state: Expected,
 }
+#[derive(Deserialize, PartialEq)]
+struct SoundEvidence {
+    name: String,
+    pitch: f32,
+    at: f64,
+}
+#[derive(Deserialize)]
+struct ExperienceEvidence {
+    velocity: [f32; 3],
+}
+#[derive(Deserialize, PartialEq)]
+struct TextEvidence {
+    text: String,
+    position: [f32; 3],
+    velocity: [f32; 3],
+}
+impl From<crate::hit_values::Emission> for TextEvidence {
+    fn from(value: crate::hit_values::Emission) -> Self {
+        Self {
+            text: value.text,
+            position: value.position,
+            velocity: value.velocity,
+        }
+    }
+}
 #[derive(Deserialize)]
 struct Expected {
     health: f32,
@@ -55,10 +80,10 @@ struct Expected {
     clips: u64,
     tool: u32,
     count: u32,
-    sounds: Value,
+    sounds: Vec<SoundEvidence>,
     stats: Value,
-    experience: Vec<Value>,
-    texts: Vec<Value>,
+    experience: Vec<ExperienceEvidence>,
+    texts: Vec<TextEvidence>,
 }
 pub fn verify() -> Result<Value, String> {
     let mining = crate::miner::Profiles::load()?;
@@ -67,6 +92,9 @@ pub fn verify() -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
     let combat_profiles = combat::Profiles::load()?;
     let bodies = crate::body_profile::load(include_str!("../assets/imported/Database.xml"))?;
+    let cow = bodies
+        .get("Cow")
+        .ok_or("Missing Cow body profile for combat fixture")?;
     let mut differences = Vec::new();
     let mut maximum = 0_f32;
     let mut frames = 0;
@@ -86,7 +114,7 @@ pub fn verify() -> Result<Value, String> {
             health: 1.,
             invulnerable: t.case.invulnerable,
             resilience: 35.,
-            mass: bodies["Cow"].mass,
+            mass: cow.mass,
             impulse: Vec3::ZERO,
             stun: 0.,
             cause: None,
@@ -114,10 +142,18 @@ pub fn verify() -> Result<Value, String> {
                 },
             ) {
                 if let Some(pitch) = swing.swoosh {
-                    sounds.push(json!({"name":combat_profiles.data().swoosh,"volume":1.,"pitch":pitch,"pan":0.,"at":f.time}));
+                    sounds.push(SoundEvidence {
+                        name: combat_profiles.data().swoosh.clone(),
+                        pitch,
+                        at: f.time,
+                    });
                 }
                 if swing.insufficient || (swing.hit && t.case.friendly_disabled) {
-                    sounds.push(json!({"name":"Audio/UI/Message","volume":1.,"pitch":0.,"pan":0.,"at":f.time}));
+                    sounds.push(SoundEvidence {
+                        name: "Audio/UI/Message".into(),
+                        pitch: 0.,
+                        at: f.time,
+                    });
                 }
                 if !swing.insufficient && !swing.hit {
                     let p = crate::hit_values::Emission::new(
@@ -127,7 +163,7 @@ pub fn verify() -> Result<Value, String> {
                         f.time,
                         &mut Random::new(123),
                     );
-                    texts.push(json!({"text":p.text,"position":p.position,"velocity":p.velocity,"ttl":0.9_f32}));
+                    texts.push(TextEvidence::from(p));
                 }
                 if !swing.insufficient && swing.hit {
                     let verbs = vec!["killed".into()];
@@ -149,7 +185,7 @@ pub fn verify() -> Result<Value, String> {
                     if result.killed && !t.case.npc {
                         miner.kills += 1;
                         for v in combat::experience(&mut health_random, 35.) {
-                            xp.push(json!({"value":248,"count":1,"position":[0.5,65.,0.5],"velocity":v.to_array()}));
+                            xp.push(v.to_array());
                         }
                     }
                     if result.damage > 0. && !t.case.npc {
@@ -160,7 +196,7 @@ pub fn verify() -> Result<Value, String> {
                             f.time,
                             &mut Random::new(123),
                         );
-                        texts.push(json!({"text":p.text,"position":p.position,"velocity":p.velocity,"ttl":0.9_f32}));
+                        texts.push(TextEvidence::from(p));
                     }
                     if let Some(pitch) = result.body_pitch {
                         let s = audio
@@ -172,8 +208,17 @@ pub fn verify() -> Result<Value, String> {
                                 4.,
                                 f.time,
                             )
-                            .unwrap();
-                        sounds.push(json!({"name":s.name,"volume":s.volume,"pitch":s.pitch,"pan":s.pan,"at":s.at}));
+                            .ok_or_else(|| {
+                                format!(
+                                    "Missing body strike audio for {} at tick {}",
+                                    t.case.name, f.tick
+                                )
+                            })?;
+                        sounds.push(SoundEvidence {
+                            name: s.name,
+                            pitch: s.pitch,
+                            at: s.at,
+                        });
                     }
                     if !t.case.creative && tool != 0 {
                         tool = crate::item_damage::damage(tool, 1);
@@ -200,39 +245,12 @@ pub fn verify() -> Result<Value, String> {
             } else {
                 json!({"attempts":miner.attempts,"hits":miner.hits,"kills":miner.kills})
             };
-            let sounds_same = sounds.len() == e.sounds.as_array().unwrap().len()
-                && sounds
-                    .iter()
-                    .zip(e.sounds.as_array().unwrap())
-                    .all(|(a, b)| {
-                        a["name"] == b["name"]
-                            && a["pitch"].as_f64().unwrap() as f32
-                                == b["pitch"].as_f64().unwrap() as f32
-                            && a["at"] == b["at"]
-                    });
-            let xp_same = xp.len() == e.experience.len()
-                && xp.iter().zip(&e.experience).all(|(a, b)| {
-                    a["velocity"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .zip(b["velocity"].as_array().unwrap())
-                        .all(|(a, b)| a.as_f64().unwrap() as f32 == b.as_f64().unwrap() as f32)
-                });
-            let text_same = texts.len() == e.texts.len()
-                && texts.iter().zip(&e.texts).all(|(a, b)| {
-                    a["text"] == b["text"]
-                        && ["position", "velocity"].iter().all(|key| {
-                            a[key]
-                                .as_array()
-                                .unwrap()
-                                .iter()
-                                .zip(b[key].as_array().unwrap())
-                                .all(|(a, b)| {
-                                    a.as_f64().unwrap() as f32 == b.as_f64().unwrap() as f32
-                                })
-                        })
-                });
+            let sounds_same = sounds == e.sounds;
+            let xp_same = xp
+                .iter()
+                .copied()
+                .eq(e.experience.iter().map(|sample| sample.velocity));
+            let text_same = texts == e.texts;
             if (error > 0.000004
                 || target.cause != e.cause
                 || miner.last != e.last
@@ -260,7 +278,7 @@ pub fn verify() -> Result<Value, String> {
     let report = json!({"traces":source.traces.len(),"frames":frames,"attempts":attempts,"hits":hits,"kills":kills,"experience_pickables":experience,"maximum_error":maximum,"differences":differences});
     std::fs::write(
         "validation/combat-source-report.json",
-        serde_json::to_string_pretty(&report).unwrap(),
+        serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     Ok(report)

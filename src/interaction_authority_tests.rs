@@ -1,4 +1,5 @@
 use super::*;
+use crate::locomotion::EYE;
 
 fn run_sound_interaction(item: u32, value: u32, clip: &str) {
     let directory = tempfile::tempdir().unwrap();
@@ -9,7 +10,6 @@ fn run_sound_interaction(item: u32, value: u32, clip: &str) {
             survival: true,
             natural_spawning: false,
             save: directory.path().join("interaction-feedback.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -27,7 +27,12 @@ fn run_sound_interaction(item: u32, value: u32, clip: &str) {
     }
     let cell = IVec3::new(0, 65, -2);
     core.edit(cell, value);
-    let revision = core.chunk_revisions.get(&key(cell)).copied().unwrap_or(0);
+    let revision = core
+        .simulation
+        .chunk_revisions()
+        .get(&key(cell))
+        .copied()
+        .unwrap_or(0);
     for (id, x) in [(owner, 0.5), (observer, 3.5)] {
         core.simulation
             .configure_player(id, |actor| {
@@ -53,11 +58,8 @@ fn run_sound_interaction(item: u32, value: u32, clip: &str) {
     }
     let entity = core.player(owner).unwrap().entity;
     let buffer = core.player(owner).unwrap().view.inventory.slots.as_ptr();
-    core.events.clear();
-    assert!(matches!(
-        core.interact_player(owner).unwrap(),
-        crate::simulation::player_actions::Feedback::Interacted(true)
-    ));
+    core.simulation.outbox_mut().clear();
+    assert!(core.interact_player(owner).unwrap());
     assert!(
         core.simulation_error.is_none(),
         "{:?}",
@@ -71,7 +73,8 @@ fn run_sound_interaction(item: u32, value: u32, clip: &str) {
     assert_eq!(core.player(owner).unwrap().view.inventory.slot(0).count, 1);
     for id in [owner, observer] {
         let sounds = core
-            .events
+            .simulation
+            .outbox()
             .iter()
             .filter(|(player, event)| {
                 *player == id
@@ -90,4 +93,71 @@ fn resident_match_use_consumes_one_item_and_sends_one_sound_to_owner_and_observe
 #[test]
 fn resident_campfire_fuel_consumes_one_item_and_sends_one_sound_to_owner_and_observer() {
     run_sound_interaction(22, 209 | (1 << 14), "Audio/BlockPlaced");
+}
+
+#[test]
+fn connected_body_and_stale_chunk_revision_block_resident_mining() {
+    use crate::simulation::interactions::Resolution;
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = Core::open(
+        Config {
+            seed: 42,
+            flat: true,
+            survival: false,
+            natural_spawning: false,
+            save: directory.path().join("resident-target.json"),
+            source: None,
+        },
+        Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap();
+    core.simulation.time_mut().calendar.game_time = 100.;
+    let (owner, _) = core.join("Owner".into(), None).unwrap();
+    let (peer, _) = core.join("Peer".into(), None).unwrap();
+    let cell = IVec3::new(0, 67, -3);
+    core.edit(cell, 3);
+    let revision = core.simulation.chunk_revisions()[&key(cell)];
+    for (id, z) in [(owner, 0.5), (peer, -0.8)] {
+        core.simulation
+            .configure_player(id, |actor| {
+                actor.view.position = [0.5, 67.5, z];
+                actor.body = Some(Body::from_eye(Vec3::from_array(actor.view.position)));
+                actor.view.yaw = 0.;
+                actor.view.pitch = 0.;
+            })
+            .unwrap();
+    }
+    let input = |revision| Input {
+        active: true,
+        dig: true,
+        target: Some(crate::protocol::Target {
+            cell: cell.to_array(),
+            value: 3,
+            revision,
+        }),
+        ..Default::default()
+    };
+    core.simulation
+        .configure_player(owner, |actor| actor.input = input(revision))
+        .unwrap();
+    assert!(matches!(
+        core.simulation.resolve_interaction(owner, false).unwrap(),
+        Resolution::Melee(request) if request.target == BodyId::Player(peer)
+    ));
+    core.disconnect(peer);
+    assert!(matches!(
+        core.simulation.resolve_interaction(owner, false).unwrap(),
+        Resolution::Mine(hit) if hit.cell == cell
+    ));
+    core.edit(cell + IVec3::X, 3);
+    core.tick_player_action(owner);
+    assert_eq!(core.simulation.terrain().value(cell), 3);
+    assert!(core.simulation_error.is_none());
+    let revision = core.simulation.chunk_revisions()[&key(cell)];
+    core.simulation
+        .configure_player(owner, |actor| actor.input = input(revision))
+        .unwrap();
+    core.tick_player_action(owner);
+    assert_eq!(core.simulation.terrain().value(cell), 0);
+    assert!(core.simulation_error.is_none());
 }

@@ -70,10 +70,8 @@ pub fn world_color(world: &crate::terrain::Terrain, p: IVec3, value: u32) -> [f3
 }
 /// A white winter cube supplies the source's actual per-face lighting, with no
 /// division by a climate channel near zero. All seasonal values share its shape.
-pub fn mesh(value: u32, mode: crate::draw_models::Mode, tint: [f32; 4]) -> Mesh {
-    let source = crate::draw_models::model(12 | (16 << 14))
-        .expect("original winter leaf cube")
-        .geometry(mode);
+pub fn mesh(value: u32, mode: crate::draw_models::Mode, tint: [f32; 4]) -> Option<Mesh> {
+    let source = crate::draw_models::model(12 | (16 << 14))?.geometry(mode);
     let mut mesh = source.mesh();
     if let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
         let slot = tile(value);
@@ -92,5 +90,5 @@ pub fn mesh(value: u32, mode: crate::draw_models::Mode, tint: [f32; 4]) -> Mesh 
             }));
         }
     }
-    mesh
+    Some(mesh)
 }

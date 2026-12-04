@@ -19,17 +19,18 @@ pub struct Events {
 /// This index only identifies real components, in chest/table/furnace order.
 #[derive(Resource, Default)]
 struct Candidates(BTreeMap<[i32; 3], Vec<Entity>>);
+#[cfg(test)]
 pub struct Batch {
     pub change: Change,
     pub players: players::Input,
     pub stores: Vec<Store>,
 }
-pub struct Context<'a> {
+#[cfg(test)]
+pub struct Context {
     pub rules: Rules,
     pub frame: Frame,
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
 }
+#[cfg(test)]
 pub struct Output {
     #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
@@ -177,10 +178,46 @@ pub(super) fn reconcile(
     }
 }
 
+pub(in crate::simulation) fn reconcile_terrain_container(
+    world: &mut World,
+    cell: [i32; 3],
+    value: u32,
+    identity: u64,
+) -> Result<bool, String> {
+    let contents = world
+        .resource::<Stores>()
+        .0
+        .get(&cell)
+        .and_then(|&entity| world.get::<Store>(entity))
+        .map(|store| &store.contents);
+    let chest = matches!(contents, Some(Contents::Chest(_)));
+    let table = matches!(contents, Some(Contents::Table(_)));
+    let furnace = matches!(contents, Some(Contents::Furnace(_)));
+    let content = value & 1023;
+    let removes = (chest && content != 45)
+        || (table && content != 27)
+        || (furnace && !matches!(content, 64 | 65));
+    let creates = (content == 45 && !chest) || (matches!(content, 64 | 65) && !furnace);
+    if !removes && !creates {
+        return Ok(false);
+    }
+    world
+        .resource_mut::<Requests>()
+        .0
+        .push(Change { cell, identity });
+    world.run_schedule(LifecycleStep);
+    let events = std::mem::take(&mut *world.resource_mut::<Events>());
+    for result in events.results {
+        result?;
+    }
+    Ok(events.save_requested)
+}
+
+#[cfg(test)]
 impl AuthorityWorld {
     pub fn reconcile_containers(
         &mut self,
-        context: Context<'_>,
+        context: Context,
         batch: Batch,
     ) -> Result<Output, String> {
         let cell = batch.change.cell;
@@ -209,12 +246,8 @@ impl AuthorityWorld {
         self.world.insert_resource(context.rules);
         self.world.insert_resource(context.frame);
         self.world.resource_mut::<Requests>().0 = vec![batch.change];
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
         self.world.run_schedule(LifecycleStep);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        let _players = self.finish_players(cohort, true, false)?;
+        let _players = self.finish_players(cohort, true)?;
         Ok(Output {
             #[cfg(test)]
             players: _players,

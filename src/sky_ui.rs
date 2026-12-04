@@ -31,20 +31,21 @@ pub struct Probe;
 struct Shot;
 #[derive(Component)]
 struct WorldShot;
-fn source(phase: usize) -> Frame {
+fn source(phase: usize) -> Result<&'static Frame, String> {
     #[derive(serde::Deserialize)]
     struct Reference {
         samples: Vec<Frame>,
     }
-    static DATA: std::sync::OnceLock<Vec<Frame>> = std::sync::OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_reader::<_, Reference>(flate2::read::GzDecoder::new(
-            &include_bytes!("../tests/fixtures/sky24/reference.json.gz")[..],
-        ))
-        .unwrap()
-        .samples
-    })[CASES[phase]]
-        .clone()
+    static DATA: std::sync::OnceLock<Result<Reference, String>> = std::sync::OnceLock::new();
+    let &index = CASES.get(phase).ok_or("Missing sky capture phase")?;
+    crate::capture_output::gzip_fixture(
+        &DATA,
+        "sky fixture",
+        include_bytes!("../tests/fixtures/sky24/reference.json.gz"),
+    )?
+    .samples
+    .get(index)
+    .ok_or_else(|| format!("Missing sky source sample {index}"))
 }
 pub fn setup(mut commands: Commands, audit: Res<Audit>) {
     if !audit.enabled {
@@ -77,7 +78,7 @@ pub fn audit(
     mut qa: ResMut<sky::Override>,
     camera: Option<Single<&mut Transform, With<Probe>>>,
     layers: Query<Entity, With<sky::SkyLayer>>,
-    time: Res<Time<Real>>,
+    (time, game): crate::capture_output::ProbeClock,
     mut exit: MessageWriter<AppExit>,
 ) {
     if !state.enabled || state.pending {
@@ -93,14 +94,22 @@ pub fn audit(
     let Some(mut camera) = camera else {
         return;
     };
-    let f = source(state.phase);
+    let Some(f) =
+        crate::capture_output::require_result(&mut exit, "Load sky probe", source(state.phase))
+    else {
+        return;
+    };
     let eye = Vec3::from_array(f.input.eye);
     let direction = Vec3::from_array(f.input.direction);
     **camera = Transform::from_translation(eye).looking_to(direction, Vec3::Y);
     for entity in &layers {
         commands.entity(entity).insert(RenderLayers::layer(9));
     }
-    qa.0 = Some(f);
+    qa.0 = Some(f.clone());
+    if !crate::capture_output::scene_ready(&game) {
+        state.frames = 0;
+        return;
+    }
     state.frames += 1;
     if state.frames < 45 || time.elapsed_secs() < 3. {
         return;
@@ -115,26 +124,43 @@ fn captured(
     shots: Query<(), With<Shot>>,
     mut state: ResMut<Audit>,
     display: Res<sky::Presentation>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(capture.entity) {
         return;
     }
-    let image = capture.image.clone().try_into_dynamic().unwrap();
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode sky ui screenshot",
+        capture.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     if image.to_rgba8().get_pixel(590, 360).0[3] == 0 {
         state.pending = false;
         state.frames = 0;
         return;
     }
     let case = CASES[state.phase];
-    image
-        .save(format!("validation/sky-native-source-{case}.png"))
-        .unwrap();
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save sky ui screenshot",
+        image.save(format!("validation/sky-native-source-{case}.png")),
+    )
+    .is_none()
+    {
+        return;
+    }
     state.reports.push(serde_json::json!({"source_case":case,"size":[image.width(),image.height()],"actual_sky":display.report()}));
     state.phase += 1;
     state.frames = 0;
     state.pending = false;
     if state.phase == CASES.len() {
-        std::fs::write("validation/sky-native-report.json",serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"source_geometry_injection":true,"scope":"Actual production sky mesh/material adapters rendering original captured vertices, indices and colors on an isolated camera layer. Linear-color Bevy GPU evidence, not original device pixels or authority evidence.","fov_degrees":75.,"cases":state.reports})).unwrap()).unwrap();
+        crate::capture_output::json(
+            &mut exit,
+            "validation/sky-native-report.json",
+            &serde_json::json!({"native_gpu_capture":true,"source_geometry_injection":true,"scope":"Actual production sky mesh/material adapters rendering original captured vertices, indices and colors on an isolated camera layer. Linear-color Bevy GPU evidence, not original device pixels or authority evidence.","fov_degrees":75.,"cases":state.reports}),
+        );
     }
 }
 #[derive(bevy::ecs::system::SystemParam)]
@@ -216,11 +242,12 @@ fn world_captured(
     capture: On<ScreenshotCaptured>,
     shots: Query<(), With<WorldShot>>,
     mut state: ResMut<Audit>,
-    display: Res<sky::Presentation>,
-    game: Res<crate::Session>,
+    snapshot: (Res<sky::Presentation>, Res<crate::Session>),
     camera: Single<&Transform, With<crate::Player>>,
     qa: Res<sky::Override>,
+    mut exit: MessageWriter<AppExit>,
 ) {
+    let (display, game) = snapshot;
     if !shots.contains(capture.entity) {
         return;
     }
@@ -229,11 +256,29 @@ fn world_captured(
         "Production capture must not inject source geometry"
     );
     let name = format!("{}-{}", game.environment.season, game.environment.mode);
-    let image = capture.image.clone().try_into_dynamic().unwrap();
-    image
-        .save(format!("validation/sky-world-native-{name}.png"))
-        .unwrap();
-    std::fs::write(format!("validation/sky-world-native-{name}.json"),serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"source_geometry_injection":false,"production_authority":true,"input":"Ordinary look yaw/pitch and stationary movement; no position teleport","sky":display.report(),"game_time":game.game_time,"elapsed":game.elapsed,"environment":game.environment,"weather":game.weather,"eye":camera.translation.to_array(),"direction":camera.forward().to_array(),"size":[image.width(),image.height()]})).unwrap()).unwrap();
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode sky ui screenshot",
+        capture.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save sky ui screenshot",
+        image.save(format!("validation/sky-world-native-{name}.png")),
+    )
+    .is_none()
+    {
+        return;
+    }
+    if !crate::capture_output::json(
+        &mut exit,
+        format!("validation/sky-world-native-{name}.json"),
+        &serde_json::json!({"native_gpu_capture":true,"source_geometry_injection":false,"production_authority":true,"input":"Ordinary look yaw/pitch and stationary movement; no position teleport","sky":display.report(),"game_time":game.game_time,"elapsed":game.elapsed,"environment":game.environment,"weather":game.weather,"eye":camera.translation.to_array(),"direction":camera.forward().to_array(),"size":[image.width(),image.height()]}),
+    ) {
+        return;
+    }
     state.phase = 1;
     state.frames = 0;
 }

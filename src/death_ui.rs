@@ -15,7 +15,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.simulation.time_mut().calendar.mode = 1;
     for x in -1..=1 {
         for z in -1..=1 {
-            core.world.ensure(IVec2::new(x, z));
+            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
     for x in -12..=12 {
@@ -23,7 +23,8 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             core.edit(IVec3::new(x, 64, z), 3);
         }
     }
-    core.spawn = [0.5, 65. + EYE, -5.5];
+    core.simulation.set_spawn_point([0.5, 65. + EYE, -5.5]);
+    let course_spawn = core.simulation.spawn_point();
     for (id, x) in [(900, -3.5), (901, 5.5), (902, 0.5)] {
         core.import_creature(Creature {
             constant_spawn: false,
@@ -48,13 +49,19 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     }
     // A declared initial condition, analogous to loading a burning entity. No
     // command can set fire duration; normal fall/health/loot run after transfer.
-    core.blast.creature_fire.insert(901, 15.);
-    core.blast.creature_fire.insert(902, 6.);
+    for (id, duration) in [(901, 15.), (902, 6.)] {
+        core.simulation
+            .run_body_fire_action(crate::simulation::ignition::Operation::Set {
+                target: crate::locomotion::BodyId::Creature(id),
+                attacker: None,
+                duration,
+            })?;
+    }
     let (owner, _) = core.join("Player".into(), None)?;
     core.disconnect(owner);
     core.local_owner = Some(owner);
     core.simulation.configure_player(owner, |actor| {
-        actor.view.position = core.spawn;
+        actor.view.position = course_spawn;
         actor.view.yaw = std::f32::consts::PI;
         actor.view.pitch = -0.04;
         actor.body = None;
@@ -151,18 +158,21 @@ pub fn audit(
         }
         3 if client.saves_received > audit.saves => {
             let r = serde_json::json!({"route":"declared initial airborne cows (second starts burning15s; third6s expires before loot) before Runtime; ordinary active/pause Input and acknowledged Save afterward","initialization_before_runtime":true,"post_transfer_state_injection":false,"server_age":view.game.elapsed,"player_health":view.game.health,"creatures":client.creatures,"pickables":client.pickables,"particle_emissions":view.particles.emissions,"actual_laid_bodies":view.models.laid_bodies,"actual_dead_bones":view.models.dead_bones,"actual_visible_component_frames":view.particles.drawn_frames,"raw_meat":88,"cooked_meat":89,"images":["validation/death-particles-world.png","validation/death-loot-world.png"]});
-            std::fs::write(
-                "validation/death-native-report.json",
-                serde_json::to_string_pretty(&r).unwrap(),
-            )
-            .unwrap();
+            if !crate::capture_output::json(&mut exit, "validation/death-native-report.json", &r) {
+                return;
+            }
             audit.enabled = false;
             exit.write(AppExit::Success);
         }
         _ => {}
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut audit: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut audit: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if let Ok(shot) = shots.get(event.entity) {
         let path = if shot.0 {
             audit.shots |= 2;
@@ -171,12 +181,6 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut audit: ResMu
             audit.shots |= 1;
             "validation/death-particles-world.png"
         };
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save(path)
-            .unwrap();
+        crate::capture_output::screenshot(&mut exit, path, &event.image);
     }
 }

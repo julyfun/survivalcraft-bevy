@@ -7,7 +7,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
         core.disconnect(id);
         core.local_owner = Some(id);
     }
-    core.naked_spawn = false;
+    core.simulation.set_naked_spawn(false);
     core.edit(bevy::math::IVec3::new(-5, 69, -2), 209 | (15 << 14));
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |a| {
@@ -36,15 +36,8 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     }
     core.save()
 }
+#[cfg(test)]
 impl Core {
-    pub(crate) fn update_vital_notices(&mut self) {
-        if let Err(error) =
-            self.run_player_update(crate::simulation::physiology::Pass::VitalNotices)
-        {
-            self.simulation_error = Some(error);
-        }
-    }
-    #[cfg(test)]
     pub(crate) fn update_vitals(&mut self) {
         if let Err(error) = self.run_player_update(crate::simulation::physiology::Pass::Vitals) {
             self.simulation_error = Some(error);

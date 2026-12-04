@@ -146,8 +146,11 @@ pub fn drive(
                     );
                 }
                 if state.frames == 12 {
-                    assert!(game.sleep.as_ref().unwrap().sleeping);
-                    assert!(!game.sleep.as_ref().unwrap().manual_wake);
+                    assert!(
+                        game.sleep
+                            .as_ref()
+                            .is_some_and(|s| s.sleeping && !s.manual_wake)
+                    );
                 }
                 if game
                     .sleep
@@ -238,7 +241,7 @@ pub fn drive(
                     };
                     if state.refusal_frames > 15 {
                         assert_eq!(game.page, Page::Craft);
-                        assert!(!game.sleep.as_ref().unwrap().sleeping);
+                        assert!(game.sleep.as_ref().is_some_and(|s| !s.sleeping));
                         shot = Some("no-shelter");
                     }
                 } else if game
@@ -271,7 +274,7 @@ pub fn drive(
                 }
                 if state.frames == 8 {
                     assert_eq!(game.page, Page::Home);
-                    assert!(game.sleep.as_ref().unwrap().sleeping);
+                    assert!(game.sleep.as_ref().is_some_and(|s| s.sleeping));
                 }
                 if game.sleep.as_ref().is_some_and(|s| {
                     s.sleeping
@@ -339,25 +342,24 @@ pub fn drive(
         }
         if state.frames > 25 && !game.playing && client.saves_received > state.saved {
             let report = serde_json::json!({"kind":kind.name(),"locale":locale.code(),"protocol":crate::protocol::VERSION,"images":state.images,"states":state.states,"ordinary_keyboard_and_picking_events":true,"core_session_client_camera_mutation":false,"physical_input_claimed":false,"save_acknowledged":true});
-            std::fs::write(
+            if !crate::capture_output::json(
+                &mut exit,
                 format!(
                     "validation/sleep-native-{}-{}.json",
                     kind.name(),
                     locale.code()
                 ),
-                serde_json::to_vec_pretty(&report).unwrap(),
-            )
-            .unwrap();
+                &report,
+            ) {
+                return;
+            }
             state.kind = None;
             exit.write(AppExit::Success);
         }
     }
     if let Some(name) = shot {
         state.states.push(serde_json::json!({"name":name,"page":format!("{:?}",game.page),"sleep":game.sleep,"health":game.health,"elapsed":game.elapsed,"tick":client.tick,"notice":game.notice,"clothing_open":game.clothing_open}));
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let stamp = crate::capture_output::timestamp_nanos();
         let filename = format!("sleep-{}-{}-{name}-{stamp}.png", kind.name(), locale.code());
         commands
             .spawn((Screenshot::primary_window(), Shot(name.into(), filename)))
@@ -371,6 +373,7 @@ fn captured(
     mut state: ResMut<Capture>,
     game: Res<Session>,
     locale: Res<crate::i18n::I18n>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     let Ok(shot) = shots.get(event.entity) else {
         return;
@@ -383,11 +386,13 @@ fn captured(
         state.refusal_frames = 0;
         return;
     }
-    let image = event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .expect("sleep GPU readback");
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode sleep capture screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     let rgb = image.to_rgb8();
     let floating_pixels = rgb
         .enumerate_pixels()
@@ -447,7 +452,15 @@ fn captured(
     }
     let lit = rgb.pixels().filter(|p| p.0.iter().any(|v| *v > 20)).count();
     assert!(lit > 20, "Sleep screenshot lost its overlay/scene");
-    image.save(format!("validation/{}", shot.1)).unwrap();
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save sleep capture screenshot",
+        image.save(format!("validation/{}", shot.1)),
+    )
+    .is_none()
+    {
+        return;
+    }
     state.images.push(serde_json::json!({"name":shot.0,"file":shot.1,"size":[image.width(),image.height()],"lit_pixels":lit,"floating_pixels":floating_pixels,"caption_pixels":caption_pixels}));
     state.pending = false;
     state.stage += 1;

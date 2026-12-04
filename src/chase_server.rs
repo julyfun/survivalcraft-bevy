@@ -1,17 +1,16 @@
-//! Shared-Core creature frames and ordered brain/attack integration.
+//! Creature template aliases and chase profiles.
+use crate::creature_chase;
 #[cfg(test)]
-use crate::authority::Actor;
-#[cfg(test)]
-use crate::creature_motion::Rotation;
 use crate::{
-    authority::Core,
-    creature_chase::{self, Body},
+    authority::{Actor, Core},
+    creature_chase::Body,
+    creature_motion::Rotation,
     locomotion::BodyId,
 };
 #[cfg(test)]
 use bevy::math::Vec3;
+#[cfg(test)]
 impl Core {
-    #[cfg(test)]
     pub(crate) fn actor_chase_frame(&self, a: &Actor) -> Option<Body> {
         let body = a.body.as_ref()?;
         let (min, max) = body.bounds();
@@ -26,7 +25,7 @@ impl Core {
             rotation: Rotation::yaw(a.view.yaw),
             category: self.simulation.combat_profiles().data().profiles["Player"].category,
             player: true,
-            added: self.connected.contains(&a.view.id),
+            added: self.simulation.connected().contains(&a.view.id),
             health: a.view.health,
             immersion: body.immersion_depth,
             parent: None,
@@ -34,7 +33,6 @@ impl Core {
             hash: creature_chase::body_hash(id),
         })
     }
-    #[cfg(test)]
     pub(crate) fn creature_chase_frame(&self, a: &crate::authority::Creature) -> Option<Body> {
         let body = a.body.as_ref()?;
         let (min, max) = body.bounds();
@@ -77,12 +75,6 @@ impl Core {
             standing: body.standing_body,
             hash: creature_chase::body_hash(id),
         })
-    }
-    pub(crate) fn chase_frame(&self, id: BodyId) -> Option<Body> {
-        match id {
-            BodyId::Player(id) => self.simulation.player_frame(id),
-            BodyId::Creature(id) => self.simulation.creature_frame(id),
-        }
     }
 }
 pub(crate) fn template(name: &str) -> &str {

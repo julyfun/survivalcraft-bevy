@@ -101,7 +101,7 @@ fn lighting_original_1024_properties_dynamic_emission_and_sky_rva_math() {
         r["metadata"],
         serde_json::from_str::<Value>(include_str!("data/lighting24.json")).unwrap()
     );
-    assert_eq!(data().items.len(), 1024);
+    assert_eq!(DATA.get().unwrap().items.len(), 1024);
     assert_eq!(r["torch_placements"].as_array().unwrap().len(), 48);
     for row in r["torch_placements"].as_array().unwrap() {
         assert_eq!(
@@ -349,7 +349,6 @@ fn lighting_core_paused_bounded_jobs_sky_epochs_climate_eviction_and_reload() {
             flat: true,
             survival: true,
             save: dir.path().join("lighting.json"),
-            legacy: None,
             source: None,
         },
         crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -358,31 +357,33 @@ fn lighting_core_paused_bounded_jobs_sky_epochs_climate_eviction_and_reload() {
     c.simulation.time_mut().calendar.mode = 1;
     for x in -1..=1 {
         for z in -1..=1 {
-            c.world.ensure(IVec2::new(x, z));
+            c.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
     c.edit(IVec3::new(-1, 66, -1), 31);
     let elapsed = c.simulation.time().elapsed;
-    let physical = c.revision;
+    let physical = c.revision();
     for _ in 0..1000 {
-        let work = c.lighting.work.clone();
+        let work = c.simulation.lighting().work.clone();
         c.step();
         assert!(
-            c.lighting.work.sunlight - work.sunlight + c.lighting.work.propagated - work.propagated
+            c.simulation.lighting().work.sunlight - work.sunlight
+                + c.simulation.lighting().work.propagated
+                - work.propagated
                 <= 2
         );
-        if c.lighting.settled() {
+        if c.simulation.lighting().settled() {
             break;
         }
     }
-    assert!(c.lighting.settled());
+    assert!(c.simulation.lighting().settled());
     assert_eq!(c.simulation.time().elapsed, elapsed);
-    assert_eq!(c.revision, physical);
+    assert_eq!(c.revision(), physical);
     assert!(c.lighting_ready([0, 0]));
-    assert_eq!(c.lighting.level([8, 80, 8]), 15);
-    let (t, h) = c.world.chunks[&IVec2::ZERO].climate[0];
+    assert_eq!(c.simulation.lighting().level([8, 80, 8]), 15);
+    let (t, h) = c.simulation.terrain().chunks[&IVec2::ZERO].climate[0];
     assert_eq!(
-        c.lighting.chunks[&[0, 0]].shafts[0] & 0xff00,
+        c.simulation.lighting().chunks[&[0, 0]].shafts[0] & 0xff00,
         (u32::from(t) << 8) | (u32::from(h) << 12)
     );
     // Component-level sky epoch injection is separate from ordinary Runtime proofs.
@@ -390,53 +391,53 @@ fn lighting_core_paused_bounded_jobs_sky_epochs_climate_eviction_and_reload() {
     assert!(!c.lighting_ready([0, 0]));
     for _ in 0..1000 {
         c.step();
-        if c.lighting.settled() {
+        if c.simulation.lighting().settled() {
             break;
         }
     }
-    assert_eq!(c.lighting.level([8, 80, 8]), 0);
-    assert_eq!(c.lighting.level([-2, 66, -1]), 14);
+    assert_eq!(c.simulation.lighting().level([8, 80, 8]), 0);
+    assert_eq!(c.simulation.lighting().level([-2, 66, -1]), 14);
     c.edit(IVec3::new(-1, 66, -1), 0);
     assert!(!c.lighting_ready([0, 0]));
     for _ in 0..1000 {
         c.step();
-        if c.lighting.settled() {
+        if c.simulation.lighting().settled() {
             break;
         }
     }
-    assert_eq!(c.lighting.level([-2, 66, -1]), 0);
-    c.world.chunks.remove(&IVec2::ZERO);
+    assert_eq!(c.simulation.lighting().level([-2, 66, -1]), 0);
+    c.simulation.terrain_mut().chunks.remove(&IVec2::ZERO);
     c.step();
-    assert!(!c.lighting.chunks.contains_key(&[0, 0]));
-    c.world.ensure(IVec2::ZERO);
+    assert!(!c.simulation.lighting().chunks.contains_key(&[0, 0]));
+    c.simulation.terrain_mut().ensure(IVec2::ZERO);
     for _ in 0..1000 {
         c.step();
-        if c.lighting.settled() {
+        if c.simulation.lighting().settled() {
             break;
         }
     }
     assert!(c.lighting_ready([0, 0]));
-    let work = c.lighting.work.clone();
-    let serial = c.lighting.serial;
+    let work = c.simulation.lighting().work.clone();
+    let serial = c.simulation.lighting().serial;
     for _ in 0..120 {
         c.step();
     }
-    assert_eq!(c.lighting.work, work);
-    assert_eq!(c.lighting.serial, serial);
+    assert_eq!(c.simulation.lighting().work, work);
+    assert_eq!(c.simulation.lighting().serial, serial);
     c.save().unwrap();
-    let mut reloaded = Core::open(c.config.clone(), c.catalog.clone()).unwrap();
-    assert!(reloaded.lighting.chunks.is_empty());
+    let mut reloaded = Core::open(c.launch_config(), c.simulation.catalog().clone()).unwrap();
+    assert!(reloaded.simulation.lighting().chunks.is_empty());
     assert!(!reloaded.lighting_ready([0, 0]));
     for _ in 0..1000 {
         reloaded.step();
-        if reloaded.lighting.settled() {
+        if reloaded.simulation.lighting().settled() {
             break;
         }
     }
-    assert_eq!(reloaded.lighting.level([8, 80, 8]), 0);
+    assert_eq!(reloaded.simulation.lighting().level([8, 80, 8]), 0);
     std::fs::write("validation/lighting-authority-lifecycle.json",serde_json::to_vec_pretty(&json!({"paused_without_players":true,"maximum_original_stages_per_cycle":2,"sky_epoch_gate":true,"edit_epoch_gate":true,"climate_preserved":true,"eviction_reallocation":true,"derived_reload":true,"idle_cycles":120,"idle_added_work":0,"component_level_declared_sky_change_not_gameplay_proof":true})).unwrap()).unwrap();
-    reloaded.lighting.serial = u64::MAX;
-    reloaded.lighting.invalidate_all();
+    reloaded.simulation.lighting_mut().serial = u64::MAX;
+    reloaded.simulation.lighting_mut().invalidate_all();
     reloaded.update_lighting();
     assert_eq!(
         reloaded.simulation_error.as_deref(),

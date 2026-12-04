@@ -14,7 +14,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     core.simulation.time_mut().calendar.mode = 1;
     for x in -1..=1 {
         for z in -1..=1 {
-            core.world.ensure(IVec2::new(x, z));
+            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
     for x in -14..=14 {
@@ -57,14 +57,16 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             },
         });
     }
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 6.5];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 6.5]);
+    let course_spawn = core.simulation.spawn_point();
     let (owner, _) = core.join("Player".into(), None)?;
     core.disconnect(owner);
     core.local_owner = Some(owner);
     for (id, x) in [(owner, 0.5), (core.join("Observer".into(), None)?.0, 3.5)] {
         core.disconnect(id);
         core.simulation.configure_player(id, |a| {
-            a.view.position = [x, core.spawn[1], core.spawn[2]];
+            a.view.position = [x, course_spawn[1], course_spawn[2]];
             a.view.yaw = 0.;
             a.view.pitch = -0.12;
             a.body = None;
@@ -159,25 +161,30 @@ pub fn audit(
     }
     if audit.phase == 4 && client.saves_received > audit.saves {
         let r = serde_json::json!({"initialization_before_runtime":true,"post_transfer_state_injection":false,"only_ordinary_input_and_save":true,"autonomous_server_movement":true,"peaks_feet_y":audit.peaks,"states":audit.states,"player_health":view.game.health,"audio":view.audio.report(),"confirmed_save":true,"high_level_grazing_target_still_legacy":false,"original_walk_look_pair":true,"images":["validation/behavior-navigation-one-metre-world.png","validation/behavior-navigation-crossed-world.png","validation/behavior-navigation-blocked-world.png"]});
-        std::fs::write(
+        if !crate::capture_output::json(
+            &mut exit,
             "validation/behavior-navigation-native-report.json",
-            serde_json::to_string_pretty(&r).unwrap(),
-        )
-        .unwrap();
+            &r,
+        ) {
+            return;
+        }
         audit.enabled = false;
         exit.write(AppExit::Success);
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut audit: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut audit: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if let Ok(shot) = shots.get(event.entity) {
         audit.shots |= 1 << shot.0;
         let name = ["one-metre", "crossed", "blocked"][usize::from(shot.0)];
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save(format!("validation/behavior-navigation-{name}-world.png"))
-            .unwrap();
+        crate::capture_output::screenshot(
+            &mut exit,
+            format!("validation/behavior-navigation-{name}-world.png"),
+            &event.image,
+        );
     }
 }

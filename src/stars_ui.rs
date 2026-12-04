@@ -116,7 +116,7 @@ pub fn audit(
     mut state: ResMut<Audit>,
     mut qa: ResMut<sky::Override>,
     mut scene: Scene,
-    time: Res<Time<Real>>,
+    (time, game): crate::capture_output::ProbeClock,
     mut exit: MessageWriter<AppExit>,
 ) {
     if !state.enabled || state.pending {
@@ -131,7 +131,19 @@ pub fn audit(
     let Some(mut camera) = scene.camera else {
         return;
     };
-    let s = &stars::reference().samples[CASES[state.phase]];
+    let Some(sample) = crate::capture_output::require_result(
+        &mut exit,
+        "Load star probe",
+        stars::reference().and_then(|source| {
+            CASES
+                .get(state.phase)
+                .and_then(|&case| source.samples.get(case))
+                .ok_or("Missing star fixture case")
+        }),
+    ) else {
+        return;
+    };
+    let s = sample;
     let eye = Vec3::from_array(s.input.eye);
     let direction = Vec3::from_array(s.input.direction);
     // Both material pipelines must be drawn before the depth controls are
@@ -186,6 +198,10 @@ pub fn audit(
         vertices: Vec::new(),
         batches: Vec::new(),
     });
+    if !crate::capture_output::scene_ready(&game) {
+        state.frames = 0;
+        return;
+    }
     state.frames += 1;
     if warmup {
         state.frames = 0;
@@ -215,15 +231,18 @@ struct Evidence<'w, 's> {
     >,
 }
 impl Evidence<'_, '_> {
-    fn report(&self) -> serde_json::Value {
+    fn report(&self) -> Result<serde_json::Value, &'static str> {
         let (_, mesh, mat, visible) = self
             .layers
             .iter()
-            .find(|(l, ..)| l.0 == 5)
-            .expect("Production star layer");
-        let mesh = self.meshes.get(&mesh.0).unwrap();
-        let mat = self.materials.get(&mat.0).unwrap();
-        serde_json::json!({"mesh_vertices":mesh.count_vertices(),"mesh_indices":mesh.indices().unwrap().len(),"alpha_mode_add":matches!(mat.base.alpha_mode,AlphaMode::Add),"uniform_alpha":mat.base.base_color.to_linear().alpha,"fog_enabled":mat.base.fog_enabled,"visible":*visible!=Visibility::Hidden})
+            .find(|(layer, ..)| layer.0 == 5)
+            .ok_or("Missing production star layer")?;
+        let mesh = self.meshes.get(&mesh.0).ok_or("Missing star mesh")?;
+        let mat = self.materials.get(&mat.0).ok_or("Missing star material")?;
+        let indices = mesh.indices().ok_or("Missing star mesh indices")?;
+        Ok(
+            serde_json::json!({"mesh_vertices":mesh.count_vertices(),"mesh_indices":indices.len(),"alpha_mode_add":matches!(mat.base.alpha_mode,AlphaMode::Add),"uniform_alpha":mat.base.base_color.to_linear().alpha,"fog_enabled":mat.base.fog_enabled,"visible":*visible!=Visibility::Hidden}),
+        )
     }
 }
 fn captured(
@@ -232,26 +251,50 @@ fn captured(
     mut state: ResMut<Audit>,
     display: Res<sky::Presentation>,
     evidence: Evidence,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(event.entity) {
         return;
     }
-    let image = event.image.clone().try_into_dynamic().unwrap();
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode stars ui screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     if image.to_rgba8().get_pixel(590, 360).0[3] == 0 {
         state.pending = false;
         state.frames = 0;
         return;
     }
     let phase = state.phase;
-    image
-        .save(format!("validation/stars-native-{phase}.png"))
-        .unwrap();
-    state.reports.push(serde_json::json!({"phase":phase,"source_case":CASES[phase],"control":if phase==16 {"near_opaque_occluder"}else if phase==17 {"late_transparent_behind_stars"}else{"none"},"size":[image.width(),image.height()],"actual_star_layer":evidence.report(),"actual_sky":display.report()}));
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save stars ui screenshot",
+        image.save(format!("validation/stars-native-{phase}.png")),
+    )
+    .is_none()
+    {
+        return;
+    }
+    let Some(star_layer) = crate::capture_output::require_result(
+        &mut exit,
+        "Read captured star layer",
+        evidence.report(),
+    ) else {
+        return;
+    };
+    state.reports.push(serde_json::json!({"phase":phase,"source_case":CASES[phase],"control":if phase==16 {"near_opaque_occluder"}else if phase==17 {"late_transparent_behind_stars"}else{"none"},"size":[image.width(),image.height()],"actual_star_layer":star_layer,"actual_sky":display.report()}));
     state.phase += 1;
     state.frames = 0;
     state.pending = false;
     if state.phase == CASES.len() {
-        std::fs::write("validation/stars-native-report.json",serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"source_uniform_injection":true,"source_geometry_injection":false,"production_authority":false,"scope":"Production generated star mesh/material with explicit isolated original draw uniforms and camera. Near opaque / late behind translucent panels test depth read and no depth write. Source device images are separate original WARP evidence; Bevy uses approved linear color.","cases":state.reports})).unwrap()).unwrap();
+        crate::capture_output::json(
+            &mut exit,
+            "validation/stars-native-report.json",
+            &serde_json::json!({"native_gpu_capture":true,"source_uniform_injection":true,"source_geometry_injection":false,"production_authority":false,"scope":"Production generated star mesh/material with explicit isolated original draw uniforms and camera. Near opaque / late behind translucent panels test depth read and no depth write. Source device images are separate original WARP evidence; Bevy uses approved linear color.","cases":state.reports}),
+        );
     }
 }
 #[derive(bevy::ecs::system::SystemParam)]
@@ -314,11 +357,15 @@ fn world_captured(
     event: On<ScreenshotCaptured>,
     shots: Query<(), With<WorldShot>>,
     mut state: ResMut<Audit>,
-    display: Res<sky::Presentation>,
     clock: Clock,
-    camera: Single<&Transform, With<crate::Player>>,
+    sky: (
+        Res<sky::Presentation>,
+        Single<&Transform, With<crate::Player>>,
+    ),
     evidence: Evidence,
+    mut exit: MessageWriter<AppExit>,
 ) {
+    let (display, camera) = sky;
     if !shots.contains(event.entity) {
         return;
     }
@@ -336,11 +383,36 @@ fn world_captured(
         "{}-{}-{rain}",
         game.environment.season, game.environment.mode
     );
-    let image = event.image.clone().try_into_dynamic().unwrap();
-    image
-        .save(format!("validation/stars-world-native-{name}.png"))
-        .unwrap();
-    std::fs::write(format!("validation/stars-world-native-{name}.json"),serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"source_uniform_injection":false,"source_geometry_injection":false,"production_authority":true,"input":"Ordinary stationary/look inputs only; no position teleport","sky":display.report(),"actual_star_layer":evidence.report(),"elapsed":game.elapsed,"game_time":game.game_time,"environment":game.environment,"weather":game.weather,"eye":camera.translation.to_array(),"direction":camera.forward().to_array(),"size":[image.width(),image.height()]})).unwrap()).unwrap();
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode stars ui screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save stars ui screenshot",
+        image.save(format!("validation/stars-world-native-{name}.png")),
+    )
+    .is_none()
+    {
+        return;
+    }
+    let Some(star_layer) = crate::capture_output::require_result(
+        &mut exit,
+        "Read captured star layer",
+        evidence.report(),
+    ) else {
+        return;
+    };
+    if !crate::capture_output::json(
+        &mut exit,
+        format!("validation/stars-world-native-{name}.json"),
+        &serde_json::json!({"native_gpu_capture":true,"source_uniform_injection":false,"source_geometry_injection":false,"production_authority":true,"input":"Ordinary stationary/look inputs only; no position teleport","sky":display.report(),"actual_star_layer":star_layer,"elapsed":game.elapsed,"game_time":game.game_time,"environment":game.environment,"weather":game.weather,"eye":camera.translation.to_array(),"direction":camera.forward().to_array(),"size":[image.width(),image.height()]}),
+    ) {
+        return;
+    }
     state.phase = 1;
     state.frames = 0;
 }

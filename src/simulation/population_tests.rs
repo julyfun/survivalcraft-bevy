@@ -70,7 +70,7 @@ fn creature(app: &mut App, id: u64, name: &str, position: [f32; 3], constant: bo
         profile,
     });
     bundle.creature.constant_spawn = constant;
-    let (legacy, _) = bundle.into_legacy().unwrap();
+    let (legacy, _) = bundle.into_record().unwrap();
     spawn_creature(app.world_mut(), legacy).unwrap()
 }
 fn stored(app: &mut App, descriptors: Vec<original::Descriptor>) {
@@ -456,20 +456,20 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
     let (actor, _) = take_player(app.world_mut(), 1).unwrap();
     let inventory = actor.view.inventory.slots.as_ptr();
     stored(&mut app, vec![descriptor("Cow_Brown", true)]);
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
-    let mut light = app.world_mut().remove_resource::<LogicalLight>().unwrap().0;
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let light = app.world_mut().remove_resource::<LogicalLight>().unwrap();
     let chunk = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
-    let light_chunk = light.chunks[&[0, 0]].light.as_ptr();
+    let light_chunk = light.0.chunks[&[0, 0]].light.as_ptr();
     let state = app.world_mut().resource_mut::<Population>().0.take();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
+    authority.world.insert_resource(light);
+    authority.set_catalog(catalog);
     *authority.population_state_mut() = state;
     let mut output = authority
         .population(
             Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
-                lighting: &mut light,
                 frame: Frame {
                     game_time: 1.,
                     age: 100.,
@@ -504,10 +504,13 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
     assert!(output.creatures[2].constant_spawn);
     assert_eq!(output.players[&1].view.inventory.slots.as_ptr(), inventory);
     assert_eq!(
-        std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
+        std::ptr::from_ref(authority.terrain().chunks.get(&IVec2::ZERO).unwrap()),
         chunk
     );
-    assert_eq!(light.chunks[&[0, 0]].light.as_ptr(), light_chunk);
+    assert_eq!(
+        authority.lighting().chunks[&[0, 0]].light.as_ptr(),
+        light_chunk
+    );
     assert_eq!(authority.next_creature(), Some(10));
     assert!(
         authority
@@ -546,9 +549,6 @@ fn population_adapter_moves_actual_residents_and_preserves_order_cold_bodies_and
         output = authority
             .population(
                 Context {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
-                    lighting: &mut light,
                     frame: Frame {
                         tick,
                         game_time: time,

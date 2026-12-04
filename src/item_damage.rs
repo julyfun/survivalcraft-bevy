@@ -1,6 +1,6 @@
 //! Block.GetDamage/SetDamage and BlocksManager.DamageItem, including subclass bit layouts.
+use crate::builtin::Json;
 use serde::Deserialize;
-use std::sync::OnceLock;
 
 #[derive(Debug, Deserialize)]
 pub struct Properties {
@@ -12,17 +12,40 @@ pub struct Properties {
     replacement: u32,
     replacement_mask: u32,
 }
+#[derive(Deserialize)]
+struct Table {
+    items: Vec<Properties>,
+}
+static TABLE: Json<Table> = Json::new(
+    "item-damage metadata",
+    include_bytes!("data/item-damage24.json"),
+)
+.checked(|table| {
+    if table.items.len() != 1024 || table.items.iter().any(|item| item.shift >= 18) {
+        return Err("Invalid packed block table");
+    }
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    TABLE.validate()
+}
+
 pub fn properties(value: u32) -> &'static Properties {
-    static DATA: OnceLock<Vec<Properties>> = OnceLock::new();
-    &DATA.get_or_init(|| {
-        #[derive(Deserialize)]
-        struct Data {
-            items: Vec<Properties>,
-        }
-        serde_json::from_str::<Data>(include_str!("data/item-damage24.json"))
-            .expect("original damage metadata")
-            .items
-    })[(value & 1023) as usize]
+    static DEFAULT: Properties = Properties {
+        durability: -1,
+        shift: 0,
+        mask: 0,
+        preserve: 0x3ffff,
+        wrap: false,
+        replacement: 0,
+        replacement_mask: 0,
+    };
+    TABLE
+        .get()
+        .ok()
+        .and_then(|table| table.items.get((value & 1023) as usize))
+        .unwrap_or(&DEFAULT)
 }
 pub fn get(value: u32) -> u32 {
     let p = properties(value);

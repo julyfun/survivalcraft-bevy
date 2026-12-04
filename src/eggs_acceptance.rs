@@ -10,7 +10,6 @@ fn setup(survival: bool, tcp: bool, declare: impl FnOnce(&mut Core)) -> (Harness
             flat: true,
             survival,
             save: dir.path().join("eggs.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -60,7 +59,7 @@ fn drive(
     for i in 0..1600 {
         inventory_command(h, who, Intent::Input(request.clone()), true).unwrap();
         if i < 12 || i % 50 == 0 {
-            trace.push(json!({"tick":h.runtime.core.tick,"dt":h.runtime.core.sim_dt,"elapsed":h.runtime.core.simulation.time().elapsed,"creatures":h.runtime.core.simulation.saved_creatures(),"inventory":h.peers[who].you.as_ref().map(|p|&p.inventory),"projectiles":h.runtime.core.simulation.projectiles().collect::<Vec<_>>(),"transient":h.runtime.core.creatures().map(|c|c.navigation.as_ref().map(|n|format!("lay={:?} behavior={:?} random_feed={:?}",n.laying,n.behavior,n.random_feed))).collect::<Vec<_>>()}));
+            trace.push(json!({"tick":h.runtime.core.tick(),"dt":h.runtime.core.simulation.step_delta(),"elapsed":h.runtime.core.simulation.time().elapsed,"creatures":h.runtime.core.simulation.saved_creatures(),"inventory":h.peers[who].you.as_ref().map(|p|&p.inventory),"projectiles":h.runtime.core.simulation.projectiles().collect::<Vec<_>>(),"transient":h.runtime.core.creatures().map(|c|c.navigation.as_ref().map(|n|format!("lay={:?} behavior={:?} random_feed={:?}",n.laying,n.behavior,n.random_feed))).collect::<Vec<_>>()}));
         }
         if done(h) {
             return;
@@ -73,7 +72,7 @@ fn drive(
     .unwrap();
     panic!(
         "Egg course {label}: tick {}, creatures {}, items {}, aim {:?}, selected {:?}",
-        h.runtime.core.tick,
+        h.runtime.core.tick(),
         h.runtime.core.simulation.creature_count(),
         h.runtime.core.simulation.pickable_count(),
         h.peers[who].you.as_ref().and_then(|p| p.aim.as_ref()),
@@ -119,11 +118,11 @@ fn save(h: &mut Harness) -> Value {
     h.peers[0].saved = false;
     inventory_command(h, 0, Intent::Save, true).unwrap();
     h.wait(|h| h.peers[0].saved).unwrap();
-    serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap()).unwrap()
 }
 fn restart(h: Harness, tcp: bool) -> Harness {
-    let cfg = h.runtime.core.config.clone();
-    let cat = h.runtime.core.catalog.clone();
+    let cfg = h.runtime.core.launch_config();
+    let cat = h.runtime.core.simulation.catalog().clone();
     let tokens: Vec<_> = h.peers.iter().map(|p| p.token.clone()).collect();
     let Harness {
         runtime,
@@ -178,7 +177,7 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
                 0.25
             );
             let before = save(&mut h);
-            assert_eq!(before["version"], 10);
+            assert_eq!(before["version"], crate::authority::SAVE_VERSION);
             let random = before["blast"]["state"]["egg_random"].clone();
             let throwing = before["blast"]["state"]["throw_random"].clone();
             assert!(!random.is_null() && !throwing.is_null());
@@ -199,7 +198,8 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
             );
             assert_eq!(h.runtime.core.simulation.next_creature(), Some(next));
             assert_eq!(
-                serde_json::to_value(&h.runtime.core.blast.egg_random).unwrap(),
+                serde_json::to_value(&h.runtime.core.simulation.blast_runtime().egg_random)
+                    .unwrap(),
                 random
             );
             assert_eq!(
@@ -212,7 +212,8 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
             });
             assert_eq!(h.runtime.core.simulation.creature_count(), 1);
             assert_eq!(
-                serde_json::to_value(&h.runtime.core.blast.egg_random).unwrap(),
+                serde_json::to_value(&h.runtime.core.simulation.blast_runtime().egg_random)
+                    .unwrap(),
                 random
             );
             throw(&mut h, who, 0);
@@ -240,13 +241,13 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
                 true,
             )
             .unwrap();
-            let until = h.runtime.core.tick + 150;
+            let until = h.runtime.core.tick() + 150;
             drive(
                 &mut h,
                 who,
                 input(0, false),
                 "ground egg does not hatch",
-                |h| h.runtime.core.tick >= until,
+                |h| h.runtime.core.tick() >= until,
             );
             assert_eq!(h.runtime.core.simulation.creature_count(), 2);
             let final_save = save(&mut h);
@@ -460,7 +461,7 @@ fn eggs_runtime_population_cap_includes_both_online_players_and_only_notifies_ow
                 });
             }
         });
-        assert_eq!(h.runtime.core.connected.len(), 2);
+        assert_eq!(h.runtime.core.simulation.connected().len(), 2);
         throw(&mut h, who, 0);
         drive(&mut h, who, input(0, false), "44 to 45", |h| {
             h.peers.iter().all(|p| p.creatures.len() == 43)
@@ -593,19 +594,19 @@ fn eggs_runtime_collision_frame_atomic_save_retires_projectile_without_replaying
             .collect();
         assert_eq!(removed.len(), 1);
         let saved: Value =
-            serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap()).unwrap();
-        assert_eq!(saved["version"], 10);
+            serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap()).unwrap();
+        assert_eq!(saved["version"], crate::authority::SAVE_VERSION);
         assert_eq!(saved["blast"]["retired"], json!(removed));
         assert_eq!(saved["blast"]["entities"].as_array().unwrap().len(), 1);
         h = restart(h, tcp);
         assert!(h.runtime.core.simulation.projectiles().next().is_none());
-        let until = h.runtime.core.tick + 90;
+        let until = h.runtime.core.tick() + 90;
         drive(
             &mut h,
             who,
             input(0, false),
             "retired collision does not replay",
-            |h| h.runtime.core.tick >= until,
+            |h| h.runtime.core.tick() >= until,
         );
         assert_eq!(h.runtime.core.simulation.creature_count(), 1);
         assert_eq!(h.runtime.core.simulation.next_creature(), Some(2));
@@ -646,7 +647,7 @@ fn eggs_runtime_normal_right_button_interacts_with_furnace_before_aim_for_all_he
                 };
                 inventory_command(&mut h, who, Intent::Input(press), true).unwrap();
                 h.wait(|h| h.peers[who].furnace.is_some()).unwrap();
-                let until = h.runtime.core.tick + 12;
+                let until = h.runtime.core.tick() + 12;
                 drive(
                     &mut h,
                     who,
@@ -655,7 +656,7 @@ fn eggs_runtime_normal_right_button_interacts_with_furnace_before_aim_for_all_he
                         ..request
                     },
                     "held mouse after interact",
-                    |h| h.runtime.core.tick >= until,
+                    |h| h.runtime.core.tick() >= until,
                 );
                 assert!(h.runtime.core.simulation.projectiles().next().is_none());
                 assert!(h.peers[who].you.as_ref().unwrap().aim.is_none());

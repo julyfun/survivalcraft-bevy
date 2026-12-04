@@ -43,15 +43,10 @@ pub struct Materials<'w> {
     particles: ResMut<'w, Assets<SplashMaterial>>,
     clothes: ResMut<'w, Assets<ClothingMaterial>>,
 }
-fn source(phase: usize) -> crate::air_fog::Fog {
-    let value: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(
-        &include_bytes!("../tests/fixtures/airfog24/reference.json.gz")[..],
-    ))
-    .unwrap();
-    if phase < 2 {
-        serde_json::from_value(value["samples"][[72, 156][phase]].clone()).unwrap()
-    } else {
-        crate::air_fog::Fog {
+fn source(phase: usize) -> Result<crate::air_fog::Fog, String> {
+    match phase {
+        0 | 1 => crate::air_fog_ui::source_sample([72, 156][phase]).map(|(_, fog)| fog),
+        2 => Ok(crate::air_fog::Fog {
             color: [24, 65, 101, 255],
             start: 0.,
             density: 0.06,
@@ -59,7 +54,8 @@ fn source(phase: usize) -> crate::air_fog::Fog {
             top: 1.,
             fog_density: 0.,
             vertical: 1.,
-        }
+        }),
+        _ => Err(format!("Missing world fog phase {phase}")),
     }
 }
 pub fn setup(
@@ -174,7 +170,7 @@ pub fn setup(
 pub fn audit(
     mut commands: Commands,
     mut audit: ResMut<Audit>,
-    time: Res<Time<Real>>,
+    (time, game): crate::capture_output::ProbeClock,
     camera: Option<Single<&mut Transform, With<Probe>>>,
     mut quads: Query<(&Relative, &mut Transform), Without<Probe>>,
     mut materials: Materials,
@@ -197,7 +193,14 @@ pub fn audit(
     for (relative, mut t) in &mut quads {
         t.translation = eye + relative.0;
     }
-    let uniform = Uniform::from_fog(&source(audit.phase));
+    let Some(fog) = crate::capture_output::require_result(
+        &mut exit,
+        "Load world fog probe",
+        source(audit.phase),
+    ) else {
+        return;
+    };
+    let uniform = Uniform::from_fog(&fog);
     for (_, m) in materials.surfaces.iter_mut() {
         if m.extension.fixed {
             m.extension.fog = uniform;
@@ -217,6 +220,10 @@ pub fn audit(
             m.extension.fog.layer.w = 1.;
         }
     }
+    if !crate::capture_output::scene_ready(&game) {
+        audit.frames = 0;
+        return;
+    }
     audit.frames += 1;
     if audit.frames < 45 || time.elapsed_secs() < 3. {
         return;
@@ -226,21 +233,45 @@ pub fn audit(
         .spawn((Screenshot::primary_window(), Shot))
         .observe(captured);
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<(), With<Shot>>, mut audit: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<(), With<Shot>>,
+    mut audit: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if !shots.contains(event.entity) {
         return;
     }
-    let image = event.image.clone().try_into_dynamic().unwrap();
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode world fog ui screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     if image.to_rgba8().get_pixel(590, 360).0[3] == 0 {
         audit.pending = false;
         audit.frames = 0;
         return;
     }
-    image
-        .save(format!("validation/world-fog-native-{}.png", audit.phase))
-        .unwrap();
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save world fog ui screenshot",
+        image.save(format!("validation/world-fog-native-{}.png", audit.phase)),
+    )
+    .is_none()
+    {
+        return;
+    }
     let phase = audit.phase;
-    audit.reports.push(serde_json::json!({"phase":phase,"fog":source(phase),"eye":[0.5,76.,0.5],"size":[image.width(),image.height()]}));
+    let Some(fog) = crate::capture_output::require_result(
+        &mut exit,
+        "Load world fog capture reference",
+        source(phase),
+    ) else {
+        return;
+    };
+    audit.reports.push(serde_json::json!({"phase":phase,"fog":fog,"eye":[0.5,76.,0.5],"size":[image.width(),image.height()]}));
     if audit.points.is_empty() {
         for row in 0..4 {
             for col in 0..8 {
@@ -252,6 +283,10 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<(), With<Shot>>, mut aud
     audit.frames = 0;
     audit.pending = false;
     if audit.phase == 3 {
-        std::fs::write("validation/world-fog-native-report.json",serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"render_uniform_injection":true,"production_authority":false,"scope":"Isolated production material probes; source air parameters and controlled liquid parameters. Geometry/uniform injection explicitly limited to this capture flag; not source-device pixels or gameplay/network proof.","families":["terrain_vertex_alpha","model_fragment_alpha","particle_vertex_alpha","particle_fog_disabled","point_item_no_rgb_fog","cracks_half_alpha_discard","world_clothing_fragment_alpha","preview_clothing_no_fog"],"points":audit.points,"cases":audit.reports})).unwrap()).unwrap();
+        crate::capture_output::json(
+            &mut exit,
+            "validation/world-fog-native-report.json",
+            &serde_json::json!({"native_gpu_capture":true,"render_uniform_injection":true,"production_authority":false,"scope":"Isolated production material probes; source air parameters and controlled liquid parameters. Geometry/uniform injection explicitly limited to this capture flag; not source-device pixels or gameplay/network proof.","families":["terrain_vertex_alpha","model_fragment_alpha","particle_vertex_alpha","particle_fog_disabled","point_item_no_rgb_fog","cracks_half_alpha_discard","world_clothing_fragment_alpha","preview_clothing_no_fog"],"points":audit.points,"cases":audit.reports}),
+        );
     }
 }

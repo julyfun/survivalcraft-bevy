@@ -1,12 +1,12 @@
 //! Original ordered terrain notifications and two-pass water/magma propagation.
 use crate::{
     catalog::Catalog,
-    fluids, noise,
+    fluids,
     terrain::{Terrain, key},
 };
 use bevy::math::IVec3;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 const NOTIFY: [IVec3; 7] = [
     IVec3::ZERO,
     IVec3::NEG_X,
@@ -36,7 +36,6 @@ pub struct Spread {
     pub drops: Vec<WashDrop>,
     #[serde(skip)]
     pub debris: Vec<crate::block_debris::Request>,
-    random: BTreeMap<u16, noise::Random>,
     #[serde(default)]
     block_drops: Option<crate::block_drops::Drops>,
     #[serde(skip)]
@@ -163,11 +162,9 @@ impl Spread {
         next: u32,
         tool: u32,
     ) -> crate::block_drops::Outcome {
-        let drops = self.block_drops.get_or_insert_with(|| {
-            let mut drops = crate::block_drops::Drops::new(world.seed);
-            drops.base = std::mem::take(&mut self.random);
-            drops
-        });
+        let drops = self
+            .block_drops
+            .get_or_insert_with(|| crate::block_drops::Drops::new(world.seed));
         drops.get_for(catalog, value, next, tool)
     }
     pub fn destroy(&mut self, world: &mut Terrain, catalog: &Catalog, p: IVec3, value: u32) {
@@ -364,7 +361,7 @@ impl Context<'_> {
                 let mut visited = HashMap::new();
                 let directions = [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z];
                 let falls = directions.map(|d| self.nearest(p + d, level + 1, &mut visited));
-                let best = *falls.iter().min().unwrap();
+                let best = falls[0].min(falls[1]).min(falls[2]).min(falls[3]);
                 for (i, d) in directions.into_iter().enumerate() {
                     if falls[i] == best {
                         self.flow(p + d, level + 1);

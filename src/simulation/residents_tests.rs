@@ -9,13 +9,64 @@ fn removed(
     mut lives: RemovedComponents<Life>,
     mut brains: RemovedComponents<CreatureBehavior>,
     mut models: RemovedComponents<CreatureModel>,
+    mut fires: RemovedComponents<ignition::BodyFire>,
 ) -> Vec<Entity> {
     bodies
         .read()
         .chain(lives.read())
         .chain(brains.read())
         .chain(models.read())
+        .chain(fires.read())
         .collect()
+}
+
+#[test]
+fn course_edit_preserves_creature_order_components_and_pending_body() {
+    let mut authority = AuthorityWorld::new().unwrap();
+    let mut creature = CreatureBundle::born(CreatureBirth {
+        id: 5,
+        template: "Cow_Brown",
+        position: Vec3::splat(3.),
+        yaw: 0.,
+        duration: 0.,
+        seed: 42,
+        age: 0.,
+        profile: Default::default(),
+    })
+    .into_record()
+    .unwrap()
+    .0;
+    creature.body = None;
+    let entity = authority.add_creature(creature).unwrap();
+    let world = &mut authority.world;
+    world.get_mut::<CreatureOrder>(entity).unwrap().0 = 11;
+    world.get_mut::<MotorControl>(entity).unwrap().0.yaw = 0.75;
+    world.get_mut::<IntegrationResult>(entity).unwrap().initial = [1., 2., 3.];
+    world.run_system_cached(removed).unwrap();
+
+    let invalid = authority.configure_creature(5, |creature| {
+        creature.view.id = 6;
+        creature.view.yaw = 0.25;
+    });
+    assert!(invalid.is_err());
+    assert_eq!(authority.creature(5).unwrap().view.yaw, 0.);
+    assert!(authority.creature(6).is_none());
+    authority
+        .configure_creature(5, |creature| creature.view.yaw = 1.)
+        .unwrap();
+    let creature = authority.creature(5).unwrap();
+    assert_eq!(creature.entity, entity);
+    assert_eq!(creature.view.yaw, 1.);
+    assert!(creature.body.is_none());
+
+    let world = &mut authority.world;
+    assert_eq!(world.get::<CreatureOrder>(entity).unwrap().0, 11);
+    assert_eq!(world.get::<MotorControl>(entity).unwrap().0.yaw, 0.75);
+    assert_eq!(
+        world.get::<IntegrationResult>(entity).unwrap().initial,
+        [1., 2., 3.]
+    );
+    assert!(world.run_system_cached(removed).unwrap().is_empty());
 }
 
 #[test]
@@ -29,22 +80,21 @@ fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_
             survival: true,
             natural_spawning: false,
             save: directory.path().join("resident-creatures.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
     )
     .unwrap();
-    core.world = app.world_mut().remove_resource::<Terrain>().unwrap();
+    *core.simulation.terrain_mut() = app.world_mut().remove_resource::<Terrain>().unwrap();
     for x in -16..32 {
         for z in -16..32 {
-            core.world.edit(IVec3::new(x, 64, z), 2);
+            core.simulation.terrain_mut().edit(IVec3::new(x, 64, z), 2);
         }
     }
     let (first, _) = core.join("First".into(), None).unwrap();
     let (second, _) = core.join("Second".into(), None).unwrap();
     for (id, position) in [(first, [0.5, 65., 0.5]), (second, [2.5, 65., 0.5])] {
-        let mut actor = core.detach_player(id).unwrap();
+        let mut actor = core.player(id).unwrap().saved();
         let body = Body {
             position,
             ..Default::default()
@@ -94,7 +144,7 @@ fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_
             core.command(
                 id,
                 tick,
-                core.tick,
+                core.tick(),
                 Intent::Input(Input {
                     active: true,
                     ..Default::default()
@@ -116,7 +166,6 @@ fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_
             std::array::from_fn::<_, 3, _>(|i| core.simulation.weapon_randoms().weapons[i].state()),
             weapon_streams
         );
-        assert!(!core.simulation.has_player_loans());
         for &(id, entity, inventory) in &player_entities {
             let player = core.player(id).unwrap();
             assert_eq!(player.entity, entity, "player {id} was recreated at {tick}");
@@ -163,13 +212,13 @@ fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_
     }
     assert!(despawned);
     assert_eq!(
-        dead_removals, 4,
-        "Only final corpse removal may remove the four resident components"
+        dead_removals, 5,
+        "Only final corpse removal may remove the five resident components"
     );
     assert_eq!(core.simulation.creature_count(), 3);
     core.save().unwrap();
     let before = core.simulation.saved_creatures();
-    let loaded = Core::open(core.config.clone(), core.catalog.clone()).unwrap();
+    let loaded = Core::open(core.launch_config(), core.simulation.catalog().clone()).unwrap();
     assert_eq!(
         loaded.creatures().map(|c| c.view.id).collect::<Vec<_>>(),
         before.iter().map(|c| c.view.id).collect::<Vec<_>>()
@@ -218,16 +267,16 @@ fn resident_import_validation_is_atomic_and_isolated_scenes_cannot_replace_live_
 #[test]
 fn isolated_cold_scenes_export_body_pending_and_transaction_results_without_leaving_residents() {
     let (mut app, _) = crate::simulation::tests::fixture();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
+    authority.set_catalog(catalog);
     let mut creature = crate::simulation::tests::model_creature(7, "Cow_Brown", [1.5, 65., 1.5]);
     creature.body = None;
     let fire = authority
         .ignition(
             ignition::Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
                 frame: Frame::default(),
                 rules: Rules::default(),
             },
@@ -237,7 +286,6 @@ fn isolated_cold_scenes_export_body_pending_and_transaction_results_without_leav
                     attacker: None,
                     duration: 3.,
                 },
-                saved: ignition::Saved::default(),
                 players: (BTreeMap::new()).into(),
                 creatures: vec![creature.clone()].into(),
             },
@@ -249,8 +297,6 @@ fn isolated_cold_scenes_export_body_pending_and_transaction_results_without_leav
     assert_eq!(authority.creature_count(), 0);
     let life = authority
         .life(
-            &mut terrain,
-            &mut catalog,
             Rules::default(),
             Frame::default(),
             life::Batch {
@@ -262,11 +308,10 @@ fn isolated_cold_scenes_export_body_pending_and_transaction_results_without_leav
                 }),
                 players: (BTreeMap::new()).into(),
                 creatures: vec![creature.clone()].into(),
-                burning: BTreeSet::new(),
-                burning_loot: BTreeSet::new(),
             },
         )
         .unwrap();
+    assert!(life.events.error.is_none());
     assert_eq!(life.creatures[0].view.health, 0.75);
     assert!(life.creatures[0].body.is_none());
     assert_eq!(authority.creature_count(), 0);
@@ -291,14 +336,11 @@ fn isolated_cold_scenes_export_body_pending_and_transaction_results_without_leav
     let storm = authority
         .storms(
             storms::Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
                 frame: Frame::default(),
                 rules: Rules::default(),
             },
             storms::Batch {
                 operation: storms::Operation::Finish,
-                saved: ignition::Saved::default(),
                 players: (BTreeMap::new()).into(),
                 creatures: vec![creature.clone()].into(),
             },

@@ -1,8 +1,9 @@
 //! Original GetDropValues overrides. Pure packed-data transforms are exhaustively
 //! derived/checked against all 18-bit data values; procedural branches retain RNG order.
+use crate::builtin::Json;
 use crate::{inventory::Slot, noise::Random};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 #[derive(Deserialize)]
 pub struct Properties {
     pub index: u16,
@@ -27,17 +28,47 @@ pub struct Properties {
     #[serde(default)]
     full_block: u32,
 }
-pub fn properties(value: u32) -> &'static Properties {
-    static DATA: OnceLock<Vec<Properties>> = OnceLock::new();
-    #[derive(Deserialize)]
-    struct Data {
-        blocks: Vec<Properties>,
+#[derive(Deserialize)]
+struct Table {
+    blocks: Vec<Properties>,
+}
+static TABLE: Json<Table> = Json::new(
+    "block-drops metadata",
+    include_bytes!("data/block-drops24.json"),
+)
+.checked(|table| {
+    if table.blocks.len() != 1024 {
+        return Err("Invalid packed block table");
     }
-    &DATA.get_or_init(|| {
-        serde_json::from_str::<Data>(include_str!("data/block-drops24.json"))
-            .expect("original drop metadata")
-            .blocks
-    })[(value & 1023) as usize]
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    TABLE.validate()
+}
+
+pub fn properties(value: u32) -> &'static Properties {
+    static DEFAULT: Properties = Properties {
+        index: 0,
+        method: String::new(),
+        required_tool: u32::MAX,
+        drop_id: 0,
+        drop_count: 0.,
+        xp_count: 0.,
+        debris: false,
+        zero: 0,
+        high: 0,
+        count: 0,
+        flag: 0,
+        clear_xor: Vec::new(),
+        guard: false,
+        full_block: 0,
+    };
+    TABLE
+        .get()
+        .ok()
+        .and_then(|table| table.blocks.get((value & 1023) as usize))
+        .unwrap_or(&DEFAULT)
 }
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Outcome {

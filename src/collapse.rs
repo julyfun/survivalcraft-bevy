@@ -1,5 +1,6 @@
 //! Original neighbor-triggered sand/gravel column policy. Never scans idle terrain.
 use crate::authority::Core;
+#[cfg(test)]
 use bevy::math::IVec3;
 pub fn loose(value: u32) -> bool {
     matches!(value & 1023, 6 | 7)
@@ -27,52 +28,20 @@ pub fn destructible(value: u32) -> bool {
     crate::fluids::max_level(id as u16).is_none()
 }
 impl Core {
-    fn loose_enabled(&self) -> bool {
-        self.world_settings
-            .as_ref()
-            .is_none_or(|s| s.environment == 0)
+    pub(crate) fn loose_enabled(&self) -> bool {
+        self.simulation.living_environment()
     }
+    #[cfg(test)]
     pub(crate) fn notify_loose(&mut self, p: IVec3) {
         let enabled = self.loose_enabled();
-        crate::simulation::moving::notify(
-            &self.world,
-            &mut self.simulation.moving_state_mut().pending,
-            p,
-            enabled,
-        );
+        self.simulation.notify_loose_terrain(p, enabled);
     }
+    #[cfg(test)]
     pub(crate) fn update_moving_blocks(&mut self) -> Result<(), String> {
         if let Some(error) = &self.simulation_error {
             return Err(error.clone());
         }
-        let enabled = self.loose_enabled();
-        let events = self.simulation.moving(crate::simulation::moving::Context {
-            terrain: &mut self.world,
-            catalog: &mut self.catalog,
-            enabled,
-            frame: crate::simulation::Frame {
-                tick: self.tick,
-                age: self.simulation.time().elapsed,
-                game_time: self.simulation.time().calendar.game_time,
-                dt: self.sim_dt,
-            },
-        })?;
-        if let Some(error) = events.error {
-            return Err(error);
-        }
-        if events.publish {
-            for p in self.flush_spread_writes() {
-                self.update_shapes(p);
-            }
-            self.process_block_updates();
-        }
-        for (value, position) in events.impacts {
-            self.falling_impact_sound(value, position);
-        }
-        self.save_requested |= events.save;
-        if let Some(error) = &self.simulation_error {
-            return Err(error.clone());
-        }
-        Ok(())
+        self.simulation
+            .run_moving_blocks(self.tick_rules(), self.loose_enabled())
     }
 }

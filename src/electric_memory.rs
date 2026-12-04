@@ -12,6 +12,7 @@ pub struct Store {
     free: Vec<usize>,
 }
 impl Store {
+    #[cfg(test)]
     pub fn active(&self) -> bool {
         self.active
     }

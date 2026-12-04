@@ -2,30 +2,17 @@
 use super::{entities::*, *};
 use crate::{authority::Actor, protocol::PlayerView};
 
-#[derive(Resource, Default)]
-pub(super) struct Loans(BTreeMap<PlayerId, PlayerLoan>);
-
+#[cfg(test)]
 pub enum Input {
-    Residents(Vec<(PlayerId, bool)>),
-    #[cfg(test)]
+    Residents,
     Scene(Vec<(Actor, bool)>),
 }
+#[cfg(test)]
 impl Input {
-    pub fn active(ids: impl IntoIterator<Item = PlayerId>) -> Self {
-        Self::Residents(ids.into_iter().map(|id| (id, true)).collect())
-    }
     pub fn roster(mut self, connected: &BTreeSet<PlayerId>) -> Self {
-        match &mut self {
-            Self::Residents(rows) => {
-                for (id, active) in rows {
-                    *active = connected.contains(id);
-                }
-            }
-            #[cfg(test)]
-            Self::Scene(rows) => {
-                for (actor, active) in rows {
-                    *active = connected.contains(&actor.view.id);
-                }
+        if let Self::Scene(rows) = &mut self {
+            for (actor, active) in rows {
+                *active = connected.contains(&actor.view.id);
             }
         }
         self
@@ -46,13 +33,17 @@ impl From<Vec<controls::Participant>> for Input {
 
 #[derive(Debug)]
 pub struct View<'w> {
-    projection: &'w PlayerView,
+    projection: &'w PlayerPresentation,
+    life: &'w Life,
+    values: &'w CharacterValues,
     pub id: PlayerId,
     pub name: &'w String,
     pub health: f32,
     pub food: f32,
+    #[cfg(test)]
     pub air: f32,
     pub level: f32,
+    #[cfg(test)]
     pub selected: u8,
     pub flying: bool,
     pub yaw: f32,
@@ -64,30 +55,34 @@ pub struct View<'w> {
     pub clothes: &'w crate::clothing::View,
 }
 impl std::ops::Deref for View<'_> {
-    type Target = PlayerView;
-    fn deref(&self) -> &PlayerView {
+    type Target = PlayerPresentation;
+    fn deref(&self) -> &PlayerPresentation {
         self.projection
     }
 }
 impl View<'_> {
     pub fn owned(&self) -> PlayerView {
-        let mut view = self.projection.clone();
-        view.id = self.id;
-        view.name = self.name.clone();
-        view.health = self.health;
-        view.food = self.food;
-        view.air = self.air;
-        view.level = self.level;
-        view.selected = self.selected;
-        view.flying = self.flying;
-        view.yaw = self.yaw;
-        view.pitch = self.pitch;
-        view.acknowledged = self.acknowledged;
-        view.lightning_strikes = self.lightning_strikes;
-        view.inventory = self.inventory.clone();
-        view.personal_crafting = self.personal_crafting.clone();
-        view.clothes = self.clothes.clone();
-        view
+        self.assemble(true)
+    }
+
+    fn assemble(&self, include_inventory: bool) -> PlayerView {
+        let (inventory, personal_crafting) = if include_inventory {
+            (self.inventory.clone(), self.personal_crafting.clone())
+        } else {
+            (Default::default(), Default::default())
+        };
+        self.projection.clone().into_view(
+            self.id,
+            self.name.clone(),
+            self.life,
+            self.values,
+            self.acknowledged,
+            ViewEquipment {
+                inventory,
+                personal_crafting,
+                clothes: self.clothes.clone(),
+            },
+        )
     }
 }
 impl serde::Serialize for View<'_> {
@@ -116,7 +111,6 @@ pub struct Read<'w> {
     pub input: &'w crate::protocol::Input,
     pub last_input: u64,
     pub miner: &'w crate::miner::State,
-    pub step_distance: f32,
     pub footsteps: &'w crate::footsteps::Phase,
     pub open_bench: Option<[i32; 3]>,
     pub crossbow_drag: Option<usize>,
@@ -153,7 +147,6 @@ impl Read<'_> {
             input: self.input.clone(),
             last_input: self.last_input,
             miner: self.miner.clone(),
-            step_distance: self.step_distance,
             footsteps: self.footsteps.clone(),
             open_bench: self.open_bench,
             crossbow_drag: self.crossbow_drag,
@@ -166,8 +159,8 @@ impl Read<'_> {
             food_statistics: self.food_statistics.clone(),
         }
     }
-    pub fn network_view(&self, tick: u64) -> PlayerView {
-        let mut view = self.view.owned();
+    pub fn network_view(&self, tick: u64, include_inventory: bool) -> PlayerView {
+        let mut view = self.view.assemble(include_inventory);
         view.aim = self.weapon.view.clone();
         view.ranged = self.ranged.clone();
         view.sickness = self.sickness.as_ref().map(crate::sickness::State::view);
@@ -211,7 +204,7 @@ impl serde::Serialize for Read<'_> {
         self.saved().serialize(serializer)
     }
 }
-fn read(world: &World, id: PlayerId) -> Option<Read<'_>> {
+pub(super) fn read(world: &World, id: PlayerId) -> Option<Read<'_>> {
     let entity = *world.resource::<Identities>().players.get(&id)?;
     let identity = world.get::<Identity>(entity)?;
     let physical = world.get::<PhysicalBody>(entity)?;
@@ -228,12 +221,16 @@ fn read(world: &World, id: PlayerId) -> Option<Read<'_>> {
         entity,
         view: View {
             projection,
+            life,
+            values,
             id,
             name: &identity.name,
             health: life.health,
             food: values.food,
+            #[cfg(test)]
             air: life.air,
             level: values.level,
+            #[cfg(test)]
             selected: values.selected,
             flying: values.flying,
             yaw: values.yaw,
@@ -266,7 +263,6 @@ fn read(world: &World, id: PlayerId) -> Option<Read<'_>> {
         input: &controller.input,
         last_input: controller.last_input,
         miner: &actions.miner,
-        step_distance: actions.step_distance,
         footsteps: &actions.footsteps,
         open_bench: actions.open_bench,
         crossbow_drag: actions.crossbow_drag,
@@ -284,47 +280,72 @@ fn read(world: &World, id: PlayerId) -> Option<Read<'_>> {
     })
 }
 
-pub(super) fn detach(world: &mut World, id: PlayerId) -> Result<Option<Actor>, String> {
-    if !world.resource::<Identities>().players.contains_key(&id) {
-        return Ok(None);
+fn write_record(world: &mut World, entity: Entity, actor: Actor) -> Result<(), String> {
+    let pending = actor.body.is_none();
+    let PlayerBundle {
+        identity,
+        body,
+        life,
+        values,
+        equipment,
+        conditions,
+        metabolism,
+        actions,
+        controller,
+        projection,
+        ..
+    } = PlayerBundle::from(actor);
+    let mut entity = world
+        .get_entity_mut(entity)
+        .map_err(|_| "Edited player entity is missing")?;
+    entity.insert((
+        identity, body, life, values, equipment, conditions, metabolism, actions, controller,
+        projection,
+    ));
+    if pending {
+        entity.insert(BodyPending);
+    } else {
+        entity.remove::<BodyPending>();
     }
-    if world.resource::<Loans>().0.contains_key(&id) {
-        return Err("Player already has a native loan".into());
-    }
-    let (actor, loan) = lend_player(world, id)?;
-    world.resource_mut::<Loans>().0.insert(id, loan);
-    Ok(Some(actor))
+    Ok(())
 }
+
+#[cfg(test)]
 pub(super) fn restore(world: &mut World, actor: Actor, connected: bool) -> Result<(), String> {
     let id = actor.view.id;
-    if let Some(loan) = world.resource_mut::<Loans>().0.remove(&id) {
-        return loan.restore(world, actor);
-    }
     if let Some(&entity) = world.resource::<Identities>().players.get(&id) {
-        let pending = actor.body.is_none();
+        write_record(world, entity, actor)?;
         let mut entity = world.entity_mut(entity);
-        entity.insert(PlayerBundle::from(actor));
-        if pending {
-            entity.insert(BodyPending);
-        } else {
-            entity.remove::<BodyPending>();
-        }
         if connected {
             entity.insert(Simulated);
         } else {
             entity.remove::<Simulated>();
         }
-        return Ok(());
+    } else {
+        spawn_player(world, actor, connected)?;
     }
-    spawn_player(world, actor, connected)?;
     Ok(())
 }
 
+fn adjust_level(
+    In((player, delta)): In<(PlayerId, f32)>,
+    identities: Res<Identities>,
+    catalog: Res<Catalog>,
+    mut players: Query<(&mut CharacterValues, &mut Equipment)>,
+) -> Result<(), String> {
+    let entity = *identities.players.get(&player).ok_or("Unknown player")?;
+    let (mut values, mut equipment) = players
+        .get_mut(entity)
+        .map_err(|_| "Player level components are missing")?;
+    values.level = (values.level.floor() + delta).clamp(1., 100.);
+    equipment.personal_crafting.refresh(&catalog, values.level);
+    Ok(())
+}
+
+#[cfg(test)]
 pub(super) struct Scope {
     owned: bool,
     cold: BTreeSet<PlayerId>,
-    original: Vec<(Entity, bool)>,
-    hidden: Vec<(PlayerId, Entity, bool)>,
 }
 impl AuthorityWorld {
     pub fn player(&self, id: PlayerId) -> Option<Read<'_>> {
@@ -340,60 +361,195 @@ impl AuthorityWorld {
     pub fn player_ids(&self) -> impl DoubleEndedIterator<Item = PlayerId> + '_ {
         self.world.resource::<Identities>().players.keys().copied()
     }
+    #[cfg(test)]
     pub fn player_frame(&self, id: PlayerId) -> Option<crate::creature_chase::Body> {
         brains::body_frame(&self.world, BodyId::Player(id))
     }
-    pub fn player_actions_mut(&mut self, id: PlayerId) -> Option<Mut<'_, Actions>> {
-        let entity = *self.world.resource::<Identities>().players.get(&id)?;
-        self.world.get_mut::<Actions>(entity)
-    }
-    pub fn player_body_mut(
-        &mut self,
-        id: PlayerId,
-    ) -> Option<bevy::ecs::change_detection::Mut<'_, crate::locomotion::Body>> {
-        let entity = *self.world.resource::<Identities>().players.get(&id)?;
-        self.world.entity_mut(entity).remove::<BodyPending>();
-        Some(
-            self.world
-                .get_mut::<PhysicalBody>(entity)?
-                .map_unchanged(|body| &mut body.body),
-        )
-    }
     pub fn player_count(&self) -> usize {
         self.world.resource::<Identities>().players.len()
-    }
-    pub fn has_player_loans(&self) -> bool {
-        !self.world.resource::<Loans>().0.is_empty()
     }
     pub fn saved_players(&self) -> BTreeMap<PlayerId, Actor> {
         self.players().map(|p| (p.view.id, p.saved())).collect()
     }
     #[cfg(test)]
-    pub fn detach_player(&mut self, id: PlayerId) -> Result<Option<Actor>, String> {
-        detach(&mut self.world, id)
-    }
     pub fn return_player(&mut self, actor: Actor, connected: bool) -> Result<(), String> {
         restore(&mut self.world, actor, connected)
+    }
+    pub(crate) fn spawn_new_player(&mut self, spawn: PlayerSpawn, seed: u32) -> Result<(), String> {
+        let bundle = PlayerBundle::born(spawn, self.tick(), seed);
+        spawn_player_bundle(&mut self.world, bundle, true, false)?;
+        Ok(())
+    }
+
+    pub(crate) fn respawn_player(
+        &mut self,
+        id: PlayerId,
+        position: [f32; 3],
+        seed: u32,
+        survival: bool,
+    ) -> Result<(), String> {
+        let entity = *self
+            .world
+            .resource::<Identities>()
+            .players
+            .get(&id)
+            .ok_or("Unknown player")?;
+        let previous = read(&self.world, id).ok_or("Player components are missing")?;
+        let spawn = PlayerSpawn {
+            id,
+            name: previous.view.name.clone(),
+            token: previous.token.clone(),
+            position,
+            inventory: if survival {
+                Default::default()
+            } else {
+                crate::inventory::Inventory::creative()
+            },
+            clothing: crate::clothing::State::new(id as u32),
+        };
+        let mut fresh = PlayerBundle::born(spawn, self.tick(), seed);
+        fresh.values.level = previous.view.level;
+        fresh.values.lightning_strikes = previous.view.lightning_strikes;
+        fresh.controller.acknowledged = previous.view.acknowledged;
+        fresh.conditions.food_statistics = previous.food_statistics.clone();
+        fresh.conditions.sleep_statistics = previous.sleep_statistics.clone();
+        fresh.conditions.personal_spawn = previous.personal_spawn;
+        let connected = self.connected().contains(&id);
+        self.world
+            .get_entity_mut(entity)
+            .map_err(|_| "Player entity is missing")?
+            .insert((fresh, BodyPending));
+        self.set_player_connected(id, connected)?;
+        Ok(())
+    }
+
+    pub(crate) fn adjust_player_level(
+        &mut self,
+        player: PlayerId,
+        delta: f32,
+    ) -> Result<(), String> {
+        self.world
+            .run_system_cached_with(adjust_level, (player, delta))
+            .map_err(|error| format!("Player level update failed: {error}"))?
+    }
+    pub(crate) fn restore_transport_identity(
+        &mut self,
+        id: PlayerId,
+        token: &str,
+        acknowledged: u64,
+    ) -> Result<(), String> {
+        let entity = *self
+            .world
+            .resource::<Identities>()
+            .players
+            .get(&id)
+            .ok_or("Unknown player")?;
+        let tick = self.tick();
+        let (mut identity, mut controller, mut actions) = self
+            .world
+            .query::<(&mut Identity, &mut Controller, &mut Actions)>()
+            .get_mut(&mut self.world, entity)
+            .map_err(|_| "Player transport components are missing")?;
+        token.clone_into(&mut identity.token);
+        controller.acknowledged = acknowledged;
+        controller.input = crate::protocol::Input::default();
+        controller.last_input = tick;
+        actions.open_bench = None;
+        actions.crossbow_drag = None;
+        Ok(())
     }
     pub fn configure_player<T>(
         &mut self,
         id: PlayerId,
         edit: impl FnOnce(&mut Actor) -> T,
     ) -> Result<T, String> {
-        let mut actor = detach(&mut self.world, id)?.ok_or("Unknown player edit")?;
-        let result = edit(&mut actor);
+        self.configure_player_with_catalog(id, |actor, _| edit(actor))
+    }
+    pub fn configure_player_with_catalog<T>(
+        &mut self,
+        id: PlayerId,
+        edit: impl FnOnce(&mut Actor, &Catalog) -> T,
+    ) -> Result<T, String> {
+        let entity = *self
+            .world
+            .resource::<Identities>()
+            .players
+            .get(&id)
+            .ok_or("Unknown player edit")?;
+        if self
+            .world
+            .get::<Identity>(entity)
+            .map(|identity| identity.id)
+            != Some(BodyId::Player(id))
+        {
+            return Err("Player edit identity is invalid".into());
+        }
+        // Cold course setup edits a copy. Keep the ECS entity and its live
+        // components present until the edit has succeeded.
+        let mut actor = read(&self.world, id)
+            .ok_or("Player edit components are incomplete")?
+            .saved();
+        let result = edit(&mut actor, self.catalog());
         if actor.view.id != id {
-            actor.view.id = id;
-            restore(&mut self.world, actor, false)?;
             return Err("A player edit cannot change identity".into());
         }
-        restore(&mut self.world, actor, false)?;
+        write_record(&mut self.world, entity, actor)?;
         Ok(result)
     }
-    pub fn restore_players(&mut self, players: BTreeMap<PlayerId, Actor>) -> Result<(), String> {
-        if self.has_player_loans() {
-            return Err("Cannot restore players during a native callback".into());
+    pub(crate) fn set_player_connected(
+        &mut self,
+        id: PlayerId,
+        connected: bool,
+    ) -> Result<bool, String> {
+        let entity = self
+            .world
+            .resource::<Identities>()
+            .players
+            .get(&id)
+            .copied();
+        if connected && entity.is_none() {
+            return Err("Unknown player".into());
         }
+        let changed = {
+            let mut roster = self.world.resource_mut::<ConnectedPlayers>();
+            if connected {
+                roster.0.insert(id)
+            } else {
+                roster.0.remove(&id)
+            }
+        };
+        if let Some(entity) = entity {
+            if connected {
+                self.world.entity_mut(entity).insert(Simulated);
+            } else {
+                self.world.entity_mut(entity).remove::<Simulated>();
+            }
+        }
+        Ok(changed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn restore_connections(
+        &mut self,
+        connected: &BTreeSet<PlayerId>,
+    ) -> Result<(), String> {
+        if connected
+            .iter()
+            .any(|id| !self.world.resource::<Identities>().players.contains_key(id))
+        {
+            return Err("Unknown connected player".into());
+        }
+        let disconnected: Vec<_> = self.connected().difference(connected).copied().collect();
+        for id in disconnected {
+            self.set_player_connected(id, false)?;
+        }
+        for &id in connected {
+            self.set_player_connected(id, true)?;
+        }
+        Ok(())
+    }
+
+    pub fn restore_players(&mut self, players: BTreeMap<PlayerId, Actor>) -> Result<(), String> {
         if players.iter().any(|(id, p)| *id != p.view.id) {
             return Err("Restored player identity mismatch".into());
         }
@@ -408,12 +564,17 @@ impl AuthorityWorld {
             self.world.despawn(entity);
         }
         self.world.resource_mut::<Identities>().players.clear();
-        self.world.resource_mut::<Loans>().0.clear();
-        for actor in players.into_values() {
-            spawn_player(&mut self.world, actor, false)?;
+        self.world
+            .resource_mut::<ConnectedPlayers>()
+            .0
+            .retain(|id| players.contains_key(id));
+        for (id, actor) in players {
+            let connected = self.connected().contains(&id);
+            spawn_player(&mut self.world, actor, connected)?;
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(super) fn enter_creatures_with_players(
         &mut self,
         cohort: Scope,
@@ -423,103 +584,50 @@ impl AuthorityWorld {
         match self.enter_creatures(creatures, source_order) {
             Ok(residents) => Ok((cohort, residents)),
             Err(error) => {
-                self.finish_players(cohort, true, false)?;
+                self.finish_players(cohort, true)?;
                 Err(error)
             }
         }
     }
+    #[cfg(test)]
     pub(super) fn enter_players(&mut self, input: Input) -> Result<Scope, String> {
-        let (owned, rows) = match input {
-            Input::Residents(rows) => (false, rows),
-            #[cfg(test)]
-            Input::Scene(actors) => {
-                if !self.world.resource::<Identities>().players.is_empty()
-                    || !self.world.resource::<Loans>().0.is_empty()
-                {
-                    return Err("Isolated player scene requires an empty roster".into());
-                }
-                let mut rows = Vec::new();
-                for (actor, active) in actors {
-                    let id = actor.view.id;
-                    spawn_player(&mut self.world, actor, active)?;
-                    rows.push((id, active));
-                }
-                (true, rows)
-            }
+        let Input::Scene(actors) = input else {
+            return Ok(Scope {
+                owned: false,
+                cold: BTreeSet::new(),
+            });
         };
-        let selected: BTreeMap<_, _> = rows.into_iter().collect();
-        let visible: Vec<_> = self
-            .world
-            .resource::<Identities>()
-            .players
-            .iter()
-            .map(|(&id, &entity)| (id, entity))
-            .collect();
-        let mut scope = Scope {
-            owned,
-            cold: BTreeSet::new(),
-            original: Vec::new(),
-            hidden: Vec::new(),
-        };
-        for (id, entity) in visible {
-            let active = self.world.get::<Simulated>(entity).is_some();
-            if let Some(&phase_active) = selected.get(&id) {
-                scope.original.push((entity, active));
-                if self.world.get::<BodyPending>(entity).is_some() {
-                    scope.cold.insert(id);
-                }
-                if phase_active {
-                    self.world.entity_mut(entity).insert(Simulated);
-                } else {
-                    self.world.entity_mut(entity).remove::<Simulated>();
-                }
-            } else {
-                scope.hidden.push((id, entity, active));
-                self.world.entity_mut(entity).remove::<Simulated>();
-                self.world.resource_mut::<Identities>().players.remove(&id);
-            }
+        if !self.world.resource::<Identities>().players.is_empty() {
+            return Err("Isolated player scene requires an empty roster".into());
         }
-        Ok(scope)
+        let mut ids = BTreeSet::new();
+        if actors.iter().any(|(actor, _)| !ids.insert(actor.view.id)) {
+            return Err("Isolated player scene contains a duplicate identity".into());
+        }
+        let mut cold = BTreeSet::new();
+        for (actor, active) in actors {
+            if actor.body.is_none() {
+                cold.insert(actor.view.id);
+            }
+            spawn_player(&mut self.world, actor, active)?;
+        }
+        Ok(Scope { owned: true, cold })
     }
+    #[cfg(test)]
     pub(super) fn finish_players(
         &mut self,
         scope: Scope,
         preserve_cold: bool,
-        connection_changes: bool,
     ) -> Result<BTreeMap<PlayerId, Actor>, String> {
+        if !scope.owned {
+            return Ok(BTreeMap::new());
+        }
         if preserve_cold {
             for id in &scope.cold {
                 if let Some(&entity) = self.world.resource::<Identities>().players.get(id) {
                     self.world.entity_mut(entity).insert(BodyPending);
                 }
             }
-        }
-        if !connection_changes {
-            for (entity, active) in scope.original {
-                if let Ok(mut entity) = self.world.get_entity_mut(entity) {
-                    if active {
-                        entity.insert(Simulated);
-                    } else {
-                        entity.remove::<Simulated>();
-                    }
-                }
-            }
-        }
-        for (id, entity, active) in scope.hidden {
-            if self.world.get_entity(entity).is_ok() {
-                self.world
-                    .resource_mut::<Identities>()
-                    .players
-                    .insert(id, entity);
-                if active {
-                    self.world.entity_mut(entity).insert(Simulated);
-                } else {
-                    self.world.entity_mut(entity).remove::<Simulated>();
-                }
-            }
-        }
-        if !scope.owned {
-            return Ok(BTreeMap::new());
         }
         let ids: Vec<_> = self
             .world

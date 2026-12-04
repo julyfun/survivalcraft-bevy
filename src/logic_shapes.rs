@@ -1,17 +1,23 @@
 //! Original six-gate meshes and mounting/rotation collision geometry.
 use crate::shapes::{BlockShape, Variant};
 use std::sync::OnceLock;
-fn data() -> &'static [BlockShape] {
-    static DATA: OnceLock<Vec<BlockShape>> = OnceLock::new();
+fn data() -> Result<&'static Vec<BlockShape>, &'static String> {
+    static DATA: OnceLock<Result<Vec<BlockShape>, String>> = OnceLock::new();
     DATA.get_or_init(|| {
-        serde_json::from_reader(flate2::read::GzDecoder::new(
-            &include_bytes!("data/logic-gates-shapes24.json.gz")[..],
-        ))
-        .expect("original logic gate geometry")
+        crate::shapes::load_mounted_shapes(
+            include_bytes!("data/logic-gates-shapes24.json.gz"),
+            "logic gate",
+        )
     })
+    .as_ref()
 }
+
+pub fn validate_metadata() -> Result<(), String> {
+    data().map(|_| ()).map_err(String::clone)
+}
+
 pub fn block(id: u16) -> Option<&'static BlockShape> {
-    data().iter().find(|b| b.id == id)
+    data().ok()?.iter().find(|b| b.id == id)
 }
 pub fn variant(value: u32) -> Option<&'static Variant> {
     block((value & 1023) as u16)?

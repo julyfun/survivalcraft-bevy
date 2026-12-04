@@ -10,7 +10,6 @@ fn core() -> (tempfile::TempDir, Core) {
             survival: true,
             natural_spawning: false,
             save: directory.path().join("resident-players.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -67,7 +66,7 @@ fn resident_input_and_inventory_phases_keep_components_buffers_and_offline_roste
                         ..Default::default()
                     }),
                 }]),
-                Input::active([first]),
+                Input::Residents,
             )
             .unwrap();
         assert!(output.commands.0[0].2.is_ok());
@@ -80,14 +79,13 @@ fn resident_input_and_inventory_phases_keep_components_buffers_and_offline_roste
                     ..Default::default()
                 },
                 inventories::Batch {
-                    players: Input::active([first]),
+                    players: Input::Residents,
                     stores: Vec::new(),
                     requests: vec![inventories::Request {
                         player: first,
                         operation: inventories::Operation::Inspect,
                     }],
                 },
-                &mut core.catalog,
             )
             .unwrap();
         assert!(output.events.0[0].is_ok());
@@ -114,120 +112,214 @@ fn resident_input_and_inventory_phases_keep_components_buffers_and_offline_roste
         serde_json::to_value(core.player(offline).unwrap()).unwrap(),
         inactive
     );
-    assert!(!core.simulation.has_player_loans());
     core.save().unwrap();
-    let restored = Core::open(core.config.clone(), core.catalog.clone()).unwrap();
+    let restored = Core::open(core.launch_config(), core.simulation.catalog().clone()).unwrap();
     assert_eq!(restored.simulation.player_count(), 2);
     assert_eq!(restored.player(first).unwrap().view.acknowledged, 120);
 }
 
+#[derive(Resource)]
+struct RosterProbe {
+    identities: BTreeMap<PlayerId, Entity>,
+    connected: BTreeSet<PlayerId>,
+    observed: BTreeSet<&'static str>,
+}
+
+fn watch_roster(
+    world: &mut World,
+    schedule: impl bevy::ecs::schedule::ScheduleLabel,
+    name: &'static str,
+) {
+    world
+        .resource_mut::<bevy::ecs::schedule::Schedules>()
+        .get_mut(schedule)
+        .unwrap()
+        .add_systems(
+            move |ids: Res<Identities>,
+                  connected: Res<ConnectedPlayers>,
+                  active: Query<Has<Simulated>>,
+                  mut probe: ResMut<RosterProbe>| {
+                assert_eq!(ids.players, probe.identities, "{name}");
+                assert_eq!(connected.0, probe.connected, "{name}");
+                for (&id, &entity) in &probe.identities {
+                    assert_eq!(
+                        active.get(entity).unwrap(),
+                        probe.connected.contains(&id),
+                        "{name}"
+                    );
+                }
+                probe.observed.insert(name);
+            },
+        );
+}
+
 #[test]
-fn native_player_loan_cannot_publish_partial_save_or_replace_resident_roster() {
+fn live_phase_schedules_keep_the_connected_and_offline_roster_visible() {
     let (_directory, mut core) = core();
-    let (id, _) = core.join("Owner".into(), None).unwrap();
-    core.save().unwrap();
-    let before = std::fs::read(&core.config.save).unwrap();
-    let entity = core.player(id).unwrap().entity;
-    let inventory = core.player(id).unwrap().view.inventory.slots.as_ptr();
-    let actor = core.simulation.detach_player(id).unwrap().unwrap();
-    assert!(core.simulation.world.get_entity(entity).is_ok());
-    assert!(core.simulation.has_player_loans());
-    assert!(core.save().is_err());
-    assert_eq!(std::fs::read(&core.config.save).unwrap(), before);
-    assert!(core.simulation.restore_players(BTreeMap::new()).is_err());
-    core.simulation.return_player(actor, true).unwrap();
-    assert_eq!(core.player(id).unwrap().entity, entity);
-    assert_eq!(
-        core.player(id).unwrap().view.inventory.slots.as_ptr(),
-        inventory
-    );
-    assert!(!core.simulation.has_player_loans());
+    let (online, _) = core.join("Online".into(), None).unwrap();
+    let (offline, _) = core.join("Offline".into(), None).unwrap();
+    core.disconnect(offline);
+    let saved_offline = serde_json::to_value(core.player(offline).unwrap()).unwrap();
+    let furnace = IVec3::new(2, 65, 2);
+    core.edit(furnace - IVec3::Y, 3);
+    core.edit(furnace, 64);
+    core.simulation.set_natural_spawning(true);
+    *core.simulation.population_state_mut() = Some(crate::natural_population::State::new(
+        core.simulation.seed(),
+    ));
+
+    let world = &mut core.simulation.world;
+    let identities = world.resource::<Identities>().players.clone();
+    world.insert_resource(RosterProbe {
+        identities,
+        connected: BTreeSet::from([online]),
+        observed: BTreeSet::new(),
+    });
+    watch_roster(world, controls::CommandStep, "commands");
+    watch_roster(world, timeflow::TimeStep, "clock");
+    watch_roster(world, actors::ActorsStep, "actors");
+    watch_roster(world, items::PickupStep, "pickups");
+    watch_roster(world, inventories::processing::FurnaceStep, "furnaces");
+    watch_roster(world, fires::FireStep, "fire");
+    watch_roster(world, campfires::CampfireStep, "campfires");
+    watch_roster(world, life::LifeStep, "health");
+    watch_roster(world, inventories::InventoryStep, "inventory");
+    watch_roster(world, weapons::WeaponStep, "weapons");
+    watch_roster(world, physiology::ConditionsStep, "physiology");
+    watch_roster(world, population::PopulationStep, "population");
+    watch_roster(world, storms::StormStep, "storms");
+    watch_roster(world, ignition::IgnitionStep, "ignition");
+
+    core.command(
+        online,
+        1,
+        core.tick(),
+        crate::protocol::Intent::InspectStats,
+    )
+    .unwrap();
+    core.command(
+        online,
+        2,
+        core.tick(),
+        crate::protocol::Intent::Input(crate::protocol::Input {
+            active: true,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    core.step();
     assert!(
-        core.simulation
-            .configure_player(id, |p| p.view.id = id + 1)
-            .is_err()
+        core.simulation_error.is_none(),
+        "{:?}",
+        core.simulation_error
     );
-    assert_eq!(core.player(id).unwrap().entity, entity);
-    assert!(core.player(id + 1).is_none());
-    core.save().unwrap();
-    let restored = Core::open(core.config.clone(), core.catalog.clone()).unwrap();
-    assert_eq!(restored.simulation.player_count(), 1);
     assert_eq!(
-        restored.player(id).unwrap().token,
-        core.player(id).unwrap().token
+        core.simulation.world.resource::<RosterProbe>().observed,
+        BTreeSet::from([
+            "commands",
+            "clock",
+            "actors",
+            "pickups",
+            "furnaces",
+            "fire",
+            "campfires",
+            "health",
+            "inventory",
+            "weapons",
+            "physiology",
+            "population",
+            "storms",
+            "ignition"
+        ])
+    );
+    assert_eq!(
+        serde_json::to_value(core.player(offline).unwrap()).unwrap(),
+        saved_offline
     );
 }
 
 #[test]
-fn failed_participant_setup_restores_hidden_players_and_connection_markers() {
+fn course_edit_preserves_resident_player_and_rejects_identity_changes_atomically() {
+    let (_directory, mut core) = core();
+    let (id, _) = core.join("Owner".into(), None).unwrap();
+    let (offline, _) = core.join("Offline".into(), None).unwrap();
+    core.disconnect(offline);
+    let entity = core.player(id).unwrap().entity;
+    let world = &mut core.simulation.world;
+    world.get_mut::<MotorControl>(entity).unwrap().0.yaw = 1.25;
+    world.get_mut::<IntegrationResult>(entity).unwrap().initial = [2., 3., 4.];
+    world.run_system_cached(removed).unwrap();
+
+    let invalid = core.simulation.configure_player(id, |actor| {
+        actor.view.id = offline;
+        actor.view.level = 9.;
+    });
+    assert!(invalid.is_err());
+    assert_eq!(core.player(id).unwrap().view.level, 1.);
+    assert_eq!(core.player(offline).unwrap().view.level, 1.);
+    core.simulation
+        .configure_player(id, |actor| actor.view.level = 3.)
+        .unwrap();
+    core.simulation
+        .configure_player(offline, |actor| actor.view.level = 4.)
+        .unwrap();
+    assert_eq!(core.player(id).unwrap().view.level, 3.);
+    assert_eq!(core.player(id).unwrap().entity, entity);
+    assert_eq!(core.player(offline).unwrap().view.level, 4.);
+    assert_eq!(core.simulation.connected(), &BTreeSet::from([id]));
+
+    let offline_entity = core.player(offline).unwrap().entity;
+    let world = &mut core.simulation.world;
+    assert!(world.get::<Simulated>(entity).is_some());
+    assert!(world.get::<Simulated>(offline_entity).is_none());
+    assert_eq!(world.get::<MotorControl>(entity).unwrap().0.yaw, 1.25);
+    assert_eq!(
+        world.get::<IntegrationResult>(entity).unwrap().initial,
+        [2., 3., 4.]
+    );
+    assert!(world.run_system_cached(removed).unwrap().is_empty());
+
+    core.save().unwrap();
+    let reopened = Core::open(core.launch_config(), core.simulation.catalog().clone()).unwrap();
+    assert_eq!(reopened.player(id).unwrap().view.level, 3.);
+    assert_eq!(reopened.player(offline).unwrap().view.level, 4.);
+}
+
+#[test]
+fn failed_fixture_setup_keeps_resident_players_and_connection_markers() {
     let (_directory, mut core) = core();
     let (id, _) = core.join("Owner".into(), None).unwrap();
     let entity = core.player(id).unwrap().entity;
     core.spawn_creature("Cow_Brown", Vec3::new(4.5, 65., 4.5), 0., 2.)
         .unwrap();
-    let scope = core.simulation.enter_players(Input::active([])).unwrap();
-    assert!(core.player(id).is_none());
+    let scope = core.simulation.enter_players(Input::Residents).unwrap();
+    assert_eq!(core.player(id).unwrap().entity, entity);
     assert!(core.simulation.enter_creatures_with_players(
         scope, residents::CreatureInput::Scene(Vec::new()), false,
     ).is_err());
     assert_eq!(core.player(id).unwrap().entity, entity);
     assert!(core.simulation.world.get::<Simulated>(entity).is_some());
-    assert!(!core.simulation.has_player_loans());
 }
 
 #[test]
-fn resident_action_callbacks_keep_components_and_reject_mid_action_saves_even_without_loans() {
+fn resident_actions_keep_components_and_a_failed_action_preserves_the_save() {
     let (_directory, mut core) = core();
     let (id, _) = core.join("Owner".into(), None).unwrap();
     core.simulation
         .configure_player(id, |actor| actor.input.active = true)
         .unwrap();
-    core.save().unwrap();
-    let before = std::fs::read(&core.config.save).unwrap();
     let entity = core.player(id).unwrap().entity;
     let inventory = core.player(id).unwrap().view.inventory.slots.as_ptr();
     core.simulation.world.run_system_cached(removed).unwrap();
-    core.simulation
-        .begin_player_action(
-            Frame::default(),
-            Rules::default(),
-            player_actions::Owner::Resident(id),
-        )
-        .unwrap();
-    let call = core
-        .simulation
-        .player_action_step(&mut core.world, &mut core.catalog, None)
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        call.operation,
-        player_actions::Operation::Interact
-    ));
-    assert_eq!(call.player, id);
-    assert!(core.simulation.player_action_active());
-    assert!(!core.simulation.has_player_loans());
+
+    core.tick_player_action(id);
+    assert!(core.simulation_error.is_none());
     assert_eq!(core.player(id).unwrap().entity, entity);
     assert_eq!(
         core.player(id).unwrap().view.inventory.slots.as_ptr(),
         inventory
     );
-    assert!(core.save().is_err());
-    assert_eq!(std::fs::read(&core.config.save).unwrap(), before);
-    let resume = call.reply.respond(Err("Publication failed".into()));
-    assert!(
-        core.simulation
-            .player_action_step(&mut core.world, &mut core.catalog, Some(resume))
-            .is_err()
-    );
-    let output = core.simulation.finish_player_action().unwrap();
-    assert_eq!(output.error.as_deref(), Some("Publication failed"));
     assert!(!core.simulation.player_action_active());
-    assert!(!core.simulation.has_player_loans());
-    assert_eq!(core.player(id).unwrap().entity, entity);
-    assert_eq!(
-        core.player(id).unwrap().view.inventory.slots.as_ptr(),
-        inventory
-    );
     assert!(
         core.simulation
             .world
@@ -235,8 +327,27 @@ fn resident_action_callbacks_keep_components_and_reject_mid_action_saves_even_wi
             .unwrap()
             .is_empty()
     );
-    // The native adapter reports the failed publication before any subsequent save.
-    core.simulation_error = output.error;
+    core.save().unwrap();
+    let before = std::fs::read(&core.storage.save).unwrap();
+
+    let controller = core
+        .simulation
+        .world
+        .entity_mut(entity)
+        .take::<Controller>()
+        .unwrap();
+    core.tick_player_action(id);
+    core.simulation.world.entity_mut(entity).insert(controller);
+    assert_eq!(
+        core.simulation_error.as_deref(),
+        Some("Action policy components are missing")
+    );
+    assert!(!core.simulation.player_action_active());
+    assert_eq!(core.player(id).unwrap().entity, entity);
+    assert_eq!(
+        core.player(id).unwrap().view.inventory.slots.as_ptr(),
+        inventory
+    );
     assert!(core.save().is_err());
-    assert_eq!(std::fs::read(&core.config.save).unwrap(), before);
+    assert_eq!(std::fs::read(&core.storage.save).unwrap(), before);
 }

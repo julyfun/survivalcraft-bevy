@@ -19,15 +19,13 @@ pub fn update(
     mut sinks: Query<&mut AudioSink, With<Panting>>,
 ) {
     let breath = game.metabolism.as_ref().map(|m| &m.breath);
-    let playing = breath.is_some_and(|b| b.playing);
-    if !playing {
+    let Some(breath) = breath.filter(|breath| breath.playing) else {
         if let Some(entity) = display.entity.take() {
             commands.entity(entity).despawn();
             display.stopped += 1;
         }
         return;
-    }
-    let breath = breath.unwrap();
+    };
     let volume = if game.sound && game.playing {
         crate::sound_settings::device_volume(breath.volume)
     } else {

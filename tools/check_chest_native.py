@@ -1,4 +1,5 @@
 """Check real GPU slot layout, production event replay, saved slots and actual UI audio sinks."""
+from protocol_version import SAVE_VERSION
 import argparse,hashlib,json,struct,wave
 from pathlib import Path
 from PIL import Image
@@ -27,7 +28,7 @@ for s in states:
 assert states[1]['drag']==dict(visible=True,count=5,target_ring=True)
 assert states[4]['chest']['slots'][0]['count']==4 and states[4]['chest']['slots'][1]['count']==1
 assert states[-1]['inventory']['slots'][0]['count']==4 and states[-1]['chest']['slots'][0]['count']==0 and states[-1]['chest']['slots'][1]['count']==1
-saved=json.loads(a.save.read_bytes());assert saved['version']==3 and len(saved['chests'])==1
+saved=json.loads(a.save.read_bytes());assert saved['version']==SAVE_VERSION and len(saved['chests'])==1
 normalize=lambda rows:[s if s['count'] else dict(value=0,count=0) for s in rows]
 assert normalize(saved['chests'][0][1]['slots'])==normalize(states[-1]['chest']['slots'])
 assert normalize(saved['players']['1']['view']['inventory']['slots'])==normalize(states[-1]['inventory']['slots'])

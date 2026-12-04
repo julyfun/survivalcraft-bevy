@@ -8,15 +8,19 @@ struct LampMaterial {
     colors: Vec<[u8; 4]>,
     emissive: Vec<bool>,
 }
+fn materials() -> Result<&'static [LampMaterial; 12], &'static serde_json::Error> {
+    static MATERIALS: OnceLock<Result<[LampMaterial; 12], serde_json::Error>> = OnceLock::new();
+    MATERIALS
+        .get_or_init(|| serde_json::from_str(include_str!("data/lamp-materials24.json")))
+        .as_ref()
+}
 /// Mesh vertex colors are independent of mounting geometry. Source generation
 /// paints only the frame, while the luminous bulb retains its intensity tint.
 pub fn appearance(value: u32, index: usize) -> Option<([f32; 4], bool)> {
     if value & 1023 != 139 {
         return None;
     }
-    static MATERIALS: OnceLock<Vec<LampMaterial>> = OnceLock::new();
-    let materials = MATERIALS
-        .get_or_init(|| serde_json::from_str(include_str!("data/lamp-materials24.json")).unwrap());
+    let materials = materials().ok()?;
     let d = value >> 14;
     let face = d & 7;
     if face >= 6 {
@@ -27,7 +31,7 @@ pub fn appearance(value: u32, index: usize) -> Option<([f32; 4], bool)> {
     let base = *m.colors.get(index)?;
     let tint = if index < m.side_count {
         if d & 128 != 0 {
-            crate::shapes::palette(((d >> 8) & 15) as usize)
+            crate::shapes::palette(((d >> 8) & 15) as usize)?
         } else {
             [118, 56, 32]
         }
@@ -43,24 +47,37 @@ pub fn appearance(value: u32, index: usize) -> Option<([f32; 4], bool)> {
     let rgb =
         std::array::from_fn::<_, 3, _>(|i| (u32::from(base[i]) * u32::from(tint[i]) / 255) as u8);
     let c = bevy::color::Color::srgba_u8(rgb[0], rgb[1], rgb[2], base[3]).to_linear();
-    Some(([c.red, c.green, c.blue, c.alpha], m.emissive[index]))
+    Some(([c.red, c.green, c.blue, c.alpha], *m.emissive.get(index)?))
 }
 #[derive(Deserialize)]
 struct Registry {
     blocks: Vec<BlockShape>,
     fence_support_ids: Vec<u16>,
 }
-fn data() -> &'static Registry {
-    static DATA: OnceLock<Registry> = OnceLock::new();
+fn data() -> Result<&'static Registry, &'static serde_json::Error> {
+    static DATA: OnceLock<Result<Registry, serde_json::Error>> = OnceLock::new();
     DATA.get_or_init(|| {
         serde_json::from_reader(flate2::read::GzDecoder::new(
-            &include_bytes!("data/electric-shapes24.json.gz")[..],
+            include_bytes!("data/electric-shapes24.json.gz").as_slice(),
         ))
-        .expect("original electric geometry")
     })
+    .as_ref()
 }
+
+pub fn validate_metadata() -> Result<(), String> {
+    data().map_err(|error| format!("Cannot load mounted electric geometry: {error}"))?;
+    let lamps = materials().map_err(|error| format!("Cannot load lamp materials: {error}"))?;
+    if lamps
+        .iter()
+        .any(|m| m.colors.len() != m.emissive.len() || m.side_count > m.colors.len())
+    {
+        return Err("Lamp material attributes do not cover the geometry".into());
+    }
+    Ok(())
+}
+
 pub fn block(id: u16) -> Option<&'static BlockShape> {
-    data().blocks.iter().find(|b| b.id == id)
+    data().ok()?.blocks.iter().find(|b| b.id == id)
 }
 pub fn variant(value: u32) -> Option<&'static Variant> {
     let id = (value & 1023) as u16;
@@ -92,7 +109,7 @@ pub fn variant(value: u32) -> Option<&'static Variant> {
     block(id)?.variants.get(index)
 }
 pub fn fence(value: u32) -> bool {
-    data().fence_support_ids.contains(&((value & 1023) as u16))
+    data().is_ok_and(|d| d.fence_support_ids.contains(&((value & 1023) as u16)))
 }
 #[cfg(test)]
 mod tests {

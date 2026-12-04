@@ -14,7 +14,6 @@ fn measured_echo_uses_real_local_and_tcp_transports_without_gameplay_sequence() 
                 flat: true,
                 survival: true,
                 save: directory.path().join("world.server.json"),
-                legacy: None,
                 source: None,
             },
             crate::catalog::Catalog::load(Path::new("assets")).unwrap(),

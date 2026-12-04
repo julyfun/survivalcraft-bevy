@@ -1,5 +1,5 @@
 //! Authority tick admission, multiplayer time policy and ordered climate clocks.
-//! These schedules surround AuthorityStep; a sleep substep never advances the network tick.
+//! A sleep substep never advances the network tick.
 use super::{entities::*, *};
 
 #[derive(Resource)]
@@ -26,11 +26,6 @@ pub enum Operation {
     PrepareEnvironment,
     FinishEnvironment { season: u8 },
     CyclePeriod,
-}
-impl Operation {
-    pub fn needs_players(&self) -> bool {
-        matches!(self, Self::Tick | Self::Activity | Self::Next { .. })
-    }
 }
 #[derive(Resource, Default)]
 pub struct Requests(pub Vec<Operation>);
@@ -175,17 +170,25 @@ fn process(
         frame.game_time = state.calendar.game_time;
     }
 }
+#[cfg(test)]
 pub struct Batch {
     pub frame: Frame,
     pub operation: Operation,
     pub players: players::Input,
 }
+#[cfg(test)]
 pub struct Output {
     pub frame: Frame,
     pub events: Events,
     #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
 }
+pub(super) fn run_time_step(world: &mut World, operation: Operation) -> Events {
+    world.resource_mut::<Requests>().0 = vec![operation];
+    world.run_schedule(TimeStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
+}
+
 impl AuthorityWorld {
     pub fn time(&self) -> &WorldTime {
         self.world.resource::<WorldTime>()
@@ -193,17 +196,57 @@ impl AuthorityWorld {
     pub fn time_mut(&mut self) -> bevy::ecs::change_detection::Mut<'_, WorldTime> {
         self.world.resource_mut::<WorldTime>()
     }
+    pub fn tick(&self) -> u64 {
+        self.world.resource::<Frame>().tick
+    }
+
+    pub(crate) fn set_tick(&mut self, tick: u64) {
+        self.world.resource_mut::<Frame>().tick = tick;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn step_delta(&self) -> f32 {
+        self.world.resource::<Frame>().dt
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_step_delta(&mut self, dt: f32) {
+        self.world.resource_mut::<Frame>().dt = dt;
+    }
+
+    pub(crate) fn phase_frame(&self) -> Frame {
+        let mut frame = *self.world.resource::<Frame>();
+        let time = self.time();
+        frame.age = time.elapsed;
+        frame.game_time = time.calendar.game_time;
+        frame
+    }
+
+    pub(crate) fn cycle_period(&mut self, player: PlayerId) -> Result<(), String> {
+        self.world.insert_resource(self.phase_frame());
+        let events = run_time_step(&mut self.world, Operation::CyclePeriod);
+        if let Some(error) = events.error {
+            return Err(error);
+        }
+        let period = events.period.ok_or("Calendar period result is missing")?;
+        self.world
+            .resource_mut::<effects::Outbox>()
+            .0
+            .push((player, crate::protocol::ServerMessage::TimeNotice(period)));
+        self.request_save(true);
+        Ok(())
+    }
+    #[cfg(test)]
     pub fn timeflow(&mut self, batch: Batch) -> Result<Output, String> {
         let cohort = self.enter_players(batch.players)?;
         self.world.insert_resource(batch.frame);
-        self.world.resource_mut::<Requests>().0 = vec![batch.operation];
-        self.world.run_schedule(TimeStep);
-        let _players = self.finish_players(cohort, true, false)?;
+        let events = run_time_step(&mut self.world, batch.operation);
+        let frame = *self.world.resource::<Frame>();
+        let players = self.finish_players(cohort, true)?;
         Ok(Output {
-            frame: std::mem::take(&mut *self.world.resource_mut::<Frame>()),
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
-            #[cfg(test)]
-            players: _players,
+            frame,
+            events,
+            players,
         })
     }
 }

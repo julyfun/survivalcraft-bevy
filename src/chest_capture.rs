@@ -239,10 +239,7 @@ pub fn observe(
     state.states.push(serde_json::json!({"stage":stage,"tick":client.tick,"inventory":game.inventory,"chest":game.chest,"bench":game.bench.target,"drag":{"visible":drag.visible,"count":drag.count,"target_ring":drag.target_ring},"normal_window_events":true,"visible_cells":visible}));
     if matches!(stage, 0 | 1 | 3 | 4 | 6) {
         state.pending = true;
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let stamp = crate::capture_output::timestamp_nanos();
         let image = format!("chest-ui-{stage}-{stamp}.png");
         state.images.insert(stage, image.clone());
         commands
@@ -257,11 +254,9 @@ pub fn observe(
             5
         );
         let r = serde_json::json!({"scripted_gpu_and_window_event_replay":true,"physical_input_claimed":false,"initialization_before_runtime":true,"post_runtime_inventory_or_core_injection":false,"states":state.states,"audio":state.audio,"saved":true,"native_cursor_grab":format!("{:?}",window.0.grab_mode),"images":state.images,"physical_size":[window.1.physical_width(),window.1.physical_height()],"dpi":window.1.scale_factor(),"ui_scale":settings.scale});
-        std::fs::write(
-            "validation/chest-native-report.json",
-            serde_json::to_string_pretty(&r).unwrap(),
-        )
-        .unwrap();
+        if !crate::capture_output::json(&mut exit, "validation/chest-native-report.json", &r) {
+            return;
+        }
         state.enabled = false;
         exit.write(AppExit::Success);
     }
@@ -272,14 +267,22 @@ fn advance(state: &mut Capture) {
     state.sent = false;
     state.pending = false;
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
-    let shot = shots.get(event.entity).unwrap();
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("validation/{}", shot.0))
-        .unwrap();
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(shot) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot get shot for chest capture",
+        shots.get(event.entity),
+    ) else {
+        return;
+    };
+    if !crate::capture_output::screenshot(&mut exit, format!("validation/{}", shot.0), &event.image)
+    {
+        return;
+    }
     advance(&mut state);
 }

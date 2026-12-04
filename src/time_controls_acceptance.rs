@@ -81,7 +81,7 @@ fn time_controls_authority_permissions_replication_and_persistence() {
             // Saved follows Snapshot on the wire and can arrive in a later
             // read. Pin this request's minimum tick instead of chasing the
             // continually advancing latest snapshot.
-            let save_after_tick = h.runtime.core.tick + 1;
+            let save_after_tick = h.runtime.core.tick() + 1;
             let sequence = h.peers[tcp].send(Intent::Save).unwrap();
             h.wait(|h| {
                 h.peers[tcp].accepted(sequence) == Some(true)

@@ -71,11 +71,6 @@ fn ecs_storm_outcomes_follow_original_rng_broad_phase_statistics_and_exact_burn_
     let second = player(&mut app, 2, [4.5, 63., 4.5], true);
     let third = player(&mut app, 3, [7.9, 65., 7.9], true);
     let offline = player(&mut app, 4, [4.5, 65., 4.5], false);
-    app.world_mut()
-        .get_mut::<PlayerProjection>(first)
-        .unwrap()
-        .0
-        .lightning_strikes = 999;
     let bodies = [
         lightning::Body {
             id: 2,
@@ -182,8 +177,7 @@ fn ecs_storm_leaf_cover_suppresses_pressure_and_static_mode_keeps_visual_only_ou
 }
 
 #[test]
-fn ecs_storms_keep_first_attacker_and_stronger_saved_fire_without_converting_offline_legacy_states()
-{
+fn ecs_storms_keep_first_attacker_and_stronger_saved_fire_without_activating_offline_players() {
     let mut app = fixture();
     let entity = player(&mut app, 1, [4.5, 65., 4.5], true);
     let mut fire = on_fire::State::new(17);
@@ -195,12 +189,8 @@ fn ecs_storms_keep_first_attacker_and_stronger_saved_fire_without_converting_off
         .insert(2, fire);
     app.world_mut()
         .resource_mut::<ignition::Saved>()
-        .players
-        .insert(1, 4.);
-    app.world_mut()
-        .resource_mut::<ignition::Saved>()
-        .players
-        .insert(9, 7.);
+        .states
+        .insert(18, on_fire::State::load_duration(19, 7.));
     run(&mut app, Operation::Sample);
     let fire = &app.world().get::<ignition::BodyFire>(entity).unwrap().0;
     assert_eq!(fire.duration, 20.);
@@ -209,10 +199,13 @@ fn ecs_storms_keep_first_attacker_and_stronger_saved_fire_without_converting_off
     assert!(
         !app.world()
             .resource::<ignition::Saved>()
-            .players
-            .contains_key(&1)
+            .states
+            .contains_key(&2)
     );
-    assert_eq!(app.world().resource::<ignition::Saved>().players[&9], 7.);
+    assert_eq!(
+        app.world().resource::<ignition::Saved>().states[&18].duration,
+        7.
+    );
 }
 
 #[test]
@@ -366,8 +359,8 @@ fn ecs_storms_invalid_clock_does_not_consume_rng_prepare_bodies_or_mutate_statis
 #[test]
 fn storms_adapter_moves_actual_entities_and_keeps_storage_and_offline_fire_records() {
     let mut app = fixture();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let weather = app
         .world_mut()
         .resource_mut::<timeflow::WorldTime>()
@@ -379,15 +372,18 @@ fn storms_adapter_moves_actual_entities_and_keeps_storage_and_offline_fire_recor
     let pointer = actor.view.inventory.slots.as_ptr();
     let chunk = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
+    authority.set_catalog(catalog);
     authority.time_mut().weather = weather;
     *authority.storm_mut() = lightning::State::new(71);
     let mut saved = ignition::Saved::default();
-    saved.players.insert(9, 7.);
+    saved
+        .states
+        .insert(18, on_fire::State::load_duration(19, 7.));
+    authority.restore_body_fire(saved);
     let output = authority
         .storms(
             Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
                 frame: Frame {
                     game_time: 2.,
                     age: 2.,
@@ -400,7 +396,6 @@ fn storms_adapter_moves_actual_entities_and_keeps_storage_and_offline_fire_recor
             },
             Batch {
                 operation: Operation::Sample,
-                saved,
                 players: (BTreeMap::from([(1, actor)])).into(),
                 creatures: Vec::new().into(),
             },
@@ -412,17 +407,14 @@ fn storms_adapter_moves_actual_entities_and_keeps_storage_and_offline_fire_recor
     assert_eq!(output.players[&1].view.lightning_strikes, 1);
     assert_eq!(output.players[&1].view.inventory.slots.as_ptr(), pointer);
     assert_eq!(
-        std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
+        std::ptr::from_ref(authority.terrain().chunks.get(&IVec2::ZERO).unwrap()),
         chunk
     );
     assert!(output.saved.states[&2].duration >= 12.);
-    assert_eq!(output.saved.players[&9], 7.);
+    assert_eq!(output.saved.states[&18].duration, 7.);
     assert!(authority.world.resource::<Identities>().players.is_empty());
-    assert!(
-        authority
-            .world
-            .resource::<ignition::Saved>()
-            .states
-            .is_empty()
+    assert_eq!(
+        authority.world.resource::<ignition::Saved>().states.len(),
+        1
     );
 }

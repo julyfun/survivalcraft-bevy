@@ -64,7 +64,10 @@ pub fn audit(
             client.input.axes = [0.; 3];
             client.input.jump = false;
             if time.elapsed_secs_f64() >= audit.wait_until
-                && game.vitals.wetness < audit.water.as_ref().unwrap().wetness - 0.005
+                && audit
+                    .water
+                    .as_ref()
+                    .is_some_and(|water| game.vitals.wetness < water.wetness - 0.005)
                 && game.vitals.target > 12.
             {
                 audit.phase = 4;
@@ -84,38 +87,59 @@ fn captured(
     capture: On<ScreenshotCaptured>,
     shots: Query<&AuditShot>,
     mut audit: ResMut<Audit>,
-    game: Res<Session>,
-    time: Res<Time<Real>>,
+    scene: (Res<Session>, Res<Time<Real>>),
     mut client: ResMut<crate::client::Client>,
     bar: Single<(&ComputedNode, &UiGlobalTransform), With<TemperatureBar>>,
+    mut exit: MessageWriter<AppExit>,
 ) {
+    let (game, time) = scene;
     let Ok(shot) = shots.get(capture.entity) else {
         return;
     };
     let name = if shot.0 { "water" } else { "drying" };
-    let image = capture
-        .image
-        .clone()
-        .try_into_dynamic()
-        .expect("Native screenshot image");
-    image
-        .save(format!("validation/vitals-native-{name}.png"))
-        .expect("Save native physiology screenshot");
-    let entry = serde_json::json!({"vitals":game.vitals,"notice":game.notice,"bar_size":bar.0.size().to_array(),"bar_center":bar.1.translation.to_array(),"atlas_rect":[region(game.vitals.bar).min.to_array(),region(game.vitals.bar).max.to_array()],"window_pixels":[image.width(),image.height()]});
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode vitals ui screenshot",
+        capture.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save vitals ui screenshot",
+        image.save(format!("validation/vitals-native-{name}.png")),
+    )
+    .is_none()
+    {
+        return;
+    }
+    let Some(rect) = crate::capture_output::require_result(
+        &mut exit,
+        "Read temperature bar atlas region",
+        region(game.vitals.bar),
+    ) else {
+        return;
+    };
+    let entry = serde_json::json!({"vitals":game.vitals,"notice":game.notice,"bar_size":bar.0.size().to_array(),"bar_center":bar.1.translation.to_array(),"atlas_rect":[rect.min.to_array(),rect.max.to_array()],"window_pixels":[image.width(),image.height()]});
     if shot.0 {
         audit.report = Some(serde_json::json!({"water":entry}));
         audit.phase = 2;
     } else {
-        let mut report = audit.report.take().unwrap();
+        let Some(mut report) = audit.report.take() else {
+            crate::capture_output::fail(
+                &mut exit,
+                "Cannot finish vitals capture without the water phase report",
+            );
+            return;
+        };
         report["drying"] = entry;
         report["native_gpu_capture"] = true.into();
         report["scripted_inputs_use_production_client"] = true.into();
         report["manual_window_activation"] = false.into();
-        std::fs::write(
-            "validation/vitals-native-report.json",
-            serde_json::to_vec_pretty(&report).unwrap(),
-        )
-        .expect("Save native physiology report");
+        if !crate::capture_output::json(&mut exit, "validation/vitals-native-report.json", &report)
+        {
+            return;
+        }
         client.queue(crate::protocol::Intent::Save);
         audit.phase = 5;
         audit.wait_until = time.elapsed_secs_f64() + 1.;
@@ -163,27 +187,38 @@ pub fn setup(
         commands.entity(parent).insert_children(1, &[bar]);
     }
 }
-fn region(index: i32) -> Rect {
-    static REGIONS: std::sync::OnceLock<[Rect; 7]> = std::sync::OnceLock::new();
-    REGIONS.get_or_init(|| {
-        std::array::from_fn(|index| {
-            let name = format!("Temperature{index}");
-            let mut cells = include_str!("../assets/imported/Atlases/Atlas.txt")
-                .lines()
-                .find(|line| line.split_whitespace().next() == Some(name.as_str()))
-                .expect("Original temperature atlas region")
-                .split_whitespace();
-            cells.next();
-            let values: Vec<f32> = cells.take(4).map(|s| s.parse().unwrap()).collect();
-            Rect::new(
-                values[0],
-                values[1],
-                values[0] + values[2],
-                values[1] + values[3],
-            )
+pub(crate) fn temperature_regions() -> Result<&'static [Rect; 7], &'static str> {
+    static REGIONS: std::sync::OnceLock<Result<[Rect; 7], String>> = std::sync::OnceLock::new();
+    REGIONS
+        .get_or_init(|| {
+            let mut regions = [Rect::default(); 7];
+            for (index, region) in regions.iter_mut().enumerate() {
+                let name = format!("Temperature{index}");
+                let cells = include_str!("../assets/imported/Atlases/Atlas.txt")
+                    .lines()
+                    .find(|line| line.split_whitespace().next() == Some(name.as_str()))
+                    .ok_or_else(|| format!("Missing original atlas region {name}"))?
+                    .split_whitespace();
+                let values = cells
+                    .skip(1)
+                    .take(4)
+                    .map(str::parse)
+                    .collect::<Result<Vec<f32>, _>>()
+                    .map_err(|error| format!("Invalid original atlas region {name}: {error}"))?;
+                let [x, y, width, height] = values.as_slice() else {
+                    return Err(format!("Incomplete original atlas region {name}"));
+                };
+                *region = Rect::new(*x, *y, x + width, y + height);
+            }
+            Ok(regions)
         })
-    })[index.clamp(0, 6) as usize]
+        .as_ref()
+        .map_err(String::as_str)
 }
+fn region(index: i32) -> Result<Rect, &'static str> {
+    temperature_regions().map(|regions| regions[index.clamp(0, 6) as usize])
+}
+
 pub fn update(
     game: Res<Session>,
     time: Res<Time<Real>>,
@@ -210,6 +245,9 @@ pub fn update(
         1.
     };
     image.color = Color::srgba(value, value, value, value);
-    image.rect = Some(region(game.vitals.bar));
+    image.rect = region(game.vitals.bar).ok();
+    if image.rect.is_none() {
+        **visible = Visibility::Hidden;
+    }
     flash.count = (flash.count - 4. * time.delta_secs()).max(0.);
 }

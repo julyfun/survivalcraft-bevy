@@ -1,18 +1,34 @@
 //! Original BlockGeometryGenerator's four-cell corner light and shadow rule.
 //! This shades replica geometry; sunlight/flood propagation remains authoritative.
+use crate::builtin::Json;
 use crate::terrain::Terrain;
 use bevy::math::IVec3;
 use serde::Deserialize;
-use std::sync::OnceLock;
 #[derive(Deserialize)]
 struct Data {
     shadow: Vec<i32>,
     kind: Vec<u8>,
 }
+static DATA: Json<Data> = Json::new(
+    "vertex shadow metadata",
+    include_bytes!("data/vertex-light24.json"),
+)
+.checked(|data: &Data| {
+    if data.shadow.len() != 1024
+        || data.kind.len() != 1024
+        || data.kind.iter().any(|&kind| kind > 12)
+    {
+        return Err("Invalid vertex shadow table");
+    }
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn shadow(value: u32) -> i32 {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    let table = DATA
-        .get_or_init(|| serde_json::from_str(include_str!("data/vertex-light24.json")).unwrap());
+    let Ok(table) = DATA.get() else { return 0 };
     let id = (value & 1023) as usize;
     let base = table.shadow[id];
     let d = value >> 14;
@@ -70,7 +86,7 @@ pub fn shadow(value: u32) -> i32 {
                 base
             }
         }
-        _ => unreachable!(),
+        _ => base,
     }
 }
 pub fn level(world: &Terrain, point: IVec3, face: usize) -> u8 {

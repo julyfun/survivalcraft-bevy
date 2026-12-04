@@ -580,7 +580,7 @@ pub(crate) fn apply_chunk(world: &mut Terrain, data: ChunkData) -> Result<(), St
                     .map(|d| {
                         let q = p + d;
                         let value = world.value(q);
-                        if crate::lighting::data().items[(value & 1023) as usize].transparent {
+                        if crate::lighting::block(value).transparent {
                             world.light_at(q).saturating_sub(1)
                         } else {
                             0

@@ -10,16 +10,17 @@ use bevy::{
 };
 use std::collections::BTreeMap;
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    if !core.config.flat {
+    if !core.simulation.flat() {
         return Err("Footsteps course requires flat terrain".into());
     }
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 8.5];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 8.5]);
     core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
     for x in -1..=1 {
         for z in -3..=1 {
-            core.world.ensure(IVec2::new(x, z));
+            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
     for x in -2..=2 {
@@ -98,12 +99,10 @@ pub fn audit(
     }
     client.input = input;
     let report = view.sound.report();
-    for sound in report["recent"].as_array().unwrap() {
-        let id = sound["id"].as_u64().unwrap();
-        if id > state.last {
-            state.last = id;
-            let name = sound["path"].as_str().unwrap().to_owned();
-            *state.counts.entry(name).or_default() += 1;
+    for sound in view.sound.recent() {
+        if sound.id > state.last {
+            state.last = sound.id;
+            *state.counts.entry(sound.path.clone()).or_default() += 1;
         }
     }
     if !state.shot && state.counts.keys().any(|n| n.contains("/Water/")) {
@@ -131,20 +130,31 @@ pub fn audit(
         state.phase = 2;
     }
     if state.phase == 2 && client.saves_received > state.saves && state.image_ready {
-        std::fs::write("validation/footsteps-world-report.json",serde_json::to_vec_pretty(&serde_json::json!({"protocol":crate::protocol::VERSION,"production_authority":true,"post_transfer_actions":"normal Input and acknowledged Save only","initial_course_before_runtime":true,"sound_injection":false,"render_injection":false,"post_transfer_pose_injection":false,"played_paths":state.counts,"final":report,"position":camera.0.translation.to_array(),"game_time":view.game.game_time,"save_acknowledged":true,"scope":"Native AudioSinks and ordinary material/water/wet-feet route, not recorded speaker waveform or full human animation"})).unwrap()).unwrap();
+        if !crate::capture_output::json(
+            &mut exit,
+            "validation/footsteps-world-report.json",
+            &serde_json::json!({"protocol":crate::protocol::VERSION,"production_authority":true,"post_transfer_actions":"normal Input and acknowledged Save only","initial_course_before_runtime":true,"sound_injection":false,"render_injection":false,"post_transfer_pose_injection":false,"played_paths":state.counts,"final":report,"position":camera.0.translation.to_array(),"game_time":view.game.game_time,"save_acknowledged":true,"scope":"Native AudioSinks and ordinary material/water/wet-feet route, not recorded speaker waveform or full human animation"}),
+        ) {
+            return;
+        }
         state.enabled = false;
         exit.write(AppExit::Success);
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<(), With<Shot>>, mut state: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<(), With<Shot>>,
+    mut state: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if shots.contains(event.entity) {
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save("validation/footsteps-world.png")
-            .unwrap();
+        if !crate::capture_output::screenshot(
+            &mut exit,
+            "validation/footsteps-world.png",
+            &event.image,
+        ) {
+            return;
+        }
         state.image_ready = true;
     }
 }

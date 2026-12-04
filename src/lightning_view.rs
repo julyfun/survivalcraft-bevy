@@ -162,16 +162,21 @@ pub fn update(
         }
     }
     display.pending = future;
+    let Some(mut geometry) = meshes.get_mut(&display.mesh) else {
+        display.vertices = 0;
+        **bolt = Visibility::Hidden;
+        return;
+    };
     if let Some(probe) = qa.0 {
         let vertices = lightning_draw::geometry(probe.input, &mut Random::new(probe.seed));
         display.vertices = vertices.len();
-        *meshes.get_mut(&display.mesh).unwrap() = mesh(&vertices);
+        *geometry = mesh(&vertices);
         **bolt = Visibility::Visible;
         return;
     }
     let Some(view) = &game.lightning else {
         if display.vertices > 0 {
-            *meshes.get_mut(&display.mesh).unwrap() = mesh(&[]);
+            *geometry = mesh(&[]);
         }
         **bolt = Visibility::Visible;
         display.vertices = 0;
@@ -200,7 +205,7 @@ pub fn update(
         &mut display.random,
     );
     display.vertices = vertices.len();
-    *meshes.get_mut(&display.mesh).unwrap() = mesh(&vertices);
+    *geometry = mesh(&vertices);
     **bolt = Visibility::Visible;
 }
 

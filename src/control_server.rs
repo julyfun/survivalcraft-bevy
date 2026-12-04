@@ -2,52 +2,27 @@
 use crate::{
     authority::Core,
     protocol::{Intent, PlayerId},
-    simulation::{
-        Frame, Rules,
-        controls::{self, Accepted, Connection, Pass},
-    },
+    simulation::controls::{self, Accepted, Connection, Pass},
 };
 impl Core {
+    pub(crate) fn cancel_weapon(&mut self, id: PlayerId) {
+        if self.simulation_error.is_none()
+            && let Err(error) = self.simulation.cancel_weapon(self.tick_rules(), id)
+        {
+            self.simulation_error = Some(error);
+        }
+    }
+
     fn run_control(
         &mut self,
-        id: PlayerId,
         pass: Pass,
     ) -> Result<(controls::Results, controls::ConnectionResults), String> {
         if let Some(error) = &self.simulation_error {
             return Err(error.clone());
         }
-        let connected = self.connected.contains(&id);
-        let participants = if self.player(id).is_some() {
-            crate::simulation::players::Input::Residents(vec![(id, connected)])
-        } else if connected {
-            return Err("Unknown player".into());
-        } else {
-            crate::simulation::players::Input::active([])
-        };
-        let output = self.simulation.control(
-            Rules {
-                seed: self.config.seed,
-                survival: self.config.survival,
-                mode: self.mode() as u8,
-                mechanics: self.mechanics(),
-            },
-            Frame {
-                tick: self.tick,
-                age: self.simulation.time().elapsed,
-                game_time: self.simulation.time().calendar.game_time,
-                dt: self.sim_dt,
-            },
-            pass,
-            participants,
-        );
-        let output = match output {
-            Ok(output) => output,
-            Err(error) => {
-                self.simulation_error = Some(error.clone());
-                return Err(error);
-            }
-        };
-        Ok((output.commands, output.connections))
+        Ok(self
+            .simulation
+            .run_control(self.tick_rules(), self.simulation.phase_frame(), pass))
     }
     pub(crate) fn admit_command(
         &mut self,
@@ -56,15 +31,12 @@ impl Core {
         tick: u64,
         intent: Intent,
     ) -> Result<Accepted, String> {
-        let (commands, _) = self.run_control(
-            id,
-            Pass::Commands(vec![controls::Command {
-                player: id,
-                sequence,
-                tick,
-                intent,
-            }]),
-        )?;
+        let (commands, _) = self.run_control(Pass::Commands(vec![controls::Command {
+            player: id,
+            sequence,
+            tick,
+            intent,
+        }]))?;
         let (_, _, result) = commands
             .0
             .into_iter()
@@ -77,16 +49,13 @@ impl Core {
         id: PlayerId,
         connection: Connection,
     ) -> Result<(), String> {
-        if matches!(connection, Connection::Left) && !self.player(id).is_some() {
+        if matches!(connection, Connection::Left) && self.player(id).is_none() {
             return Ok(());
         }
-        let (_, connections) = self.run_control(
-            id,
-            Pass::Connections(vec![controls::Change {
-                player: id,
-                connection,
-            }]),
-        )?;
+        let (_, connections) = self.run_control(Pass::Connections(vec![controls::Change {
+            player: id,
+            connection,
+        }]))?;
         let (_, result) = connections
             .0
             .into_iter()

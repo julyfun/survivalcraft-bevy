@@ -1,7 +1,8 @@
 //! Original egg metadata, packing and projectile-impact hatch decision.
+use crate::builtin::Json;
 use crate::noise::Random;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 #[derive(Deserialize)]
 pub struct Type {
     pub index: u32,
@@ -12,20 +13,34 @@ pub struct Data {
     pub profiles: BTreeMap<String, f32>,
     pub types: Vec<Type>,
 }
+static DATA: Json<Data> =
+    Json::new("egg metadata", include_bytes!("data/eggs24.json")).checked(|data: &Data| {
+        if data.types.len() > 4096
+            || data
+                .types
+                .iter()
+                .enumerate()
+                .any(|(i, egg)| egg.index as usize != i || egg.template.is_empty())
+            || data
+                .profiles
+                .values()
+                .any(|interval| !interval.is_finite() || *interval < 0.)
+        {
+            return Err("Invalid egg types or laying intervals");
+        }
+        Ok(())
+    });
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        let d: Data = serde_json::from_str(include_str!("data/eggs24.json")).unwrap();
-        assert!(
-            d.types.len() <= 4096
-                && d.types
-                    .iter()
-                    .enumerate()
-                    .all(|(i, t)| t.index == i as u32 && !t.template.is_empty())
-        );
-        assert!(d.profiles.values().all(|v| v.is_finite() && *v >= 0.));
-        d
-    })
+    static EMPTY: Data = Data {
+        profiles: BTreeMap::new(),
+        types: Vec::new(),
+    };
+    DATA.get().unwrap_or(&EMPTY)
 }
 pub fn egg_type(template: &str) -> Option<&'static Type> {
     data().types.iter().find(|t| t.template == template)

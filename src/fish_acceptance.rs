@@ -15,7 +15,6 @@ fn setup_scene(survival: bool, tcp: bool, template: &str, weak: bool, frozen: bo
             flat: true,
             survival,
             save: dir.path().join("fish.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -23,9 +22,12 @@ fn setup_scene(survival: bool, tcp: bool, template: &str, weak: bool, frozen: bo
     .unwrap();
     crate::roaming_course::prepare(&mut core).unwrap();
     core.simulation.clear_creatures();
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, -20.5];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, -20.5]);
     if frozen {
-        core.spawn[2] = -19.5;
+        let mut spawn = core.simulation.spawn_point();
+        spawn[2] = -19.5;
+        core.simulation.set_spawn_point(spawn);
         for x in -1..=1 {
             for y in 64..=67 {
                 for z in -24..=-22 {
@@ -34,7 +36,7 @@ fn setup_scene(survival: bool, tcp: bool, template: &str, weak: bool, frozen: bo
             }
         }
     }
-    let course_spawn = core.spawn;
+    let course_spawn = core.simulation.spawn_point();
     for (i, player_id) in core
         .simulation
         .player_ids()
@@ -123,7 +125,7 @@ fn fish_model_authority_ice_freezes_bones_format14_restart_and_normal_mining_fre
             "Frozen bones changed while model clock advanced"
         );
         let before = save(&mut h);
-        assert_eq!(before["version"], 14);
+        assert_eq!(before["version"], crate::authority::SAVE_VERSION);
         let position = h.runtime.core.creatures().next().unwrap().view.position;
         h = restart(h, tcp);
         assert!(
@@ -150,7 +152,7 @@ fn fish_model_authority_ice_freezes_bones_format14_restart_and_normal_mining_fre
             IVec3::new(0, 65, -23),
         ] {
             for _ in 0..300 {
-                if h.runtime.core.world.value(cell) == 0 {
+                if h.runtime.core.simulation.terrain().value(cell) == 0 {
                     break;
                 }
                 let eye = Vec3::from_array(h.peers[0].you.as_ref().unwrap().position);
@@ -170,7 +172,7 @@ fn fish_model_authority_ice_freezes_bones_format14_restart_and_normal_mining_fre
                 h.pump().unwrap();
             }
             assert_ne!(
-                h.runtime.core.world.value(cell) & 1023,
+                h.runtime.core.simulation.terrain().value(cell) & 1023,
                 62,
                 "Ordinary mining failed to remove {cell}"
             );
@@ -193,7 +195,7 @@ fn fish_model_authority_ice_freezes_bones_format14_restart_and_normal_mining_fre
         );
         assert!(matches!(&pose(&h).rig,Some(Rig::Fish(p)) if p.tails!=[[0.;2];2]));
         let after = save(&mut h);
-        assert!(after["version"].as_u64().unwrap() < 14);
+        assert!(after["version"] == crate::authority::SAVE_VERSION);
     }
 }
 pub(super) fn input(h: &mut Harness, active: bool, dig: bool) {
@@ -235,11 +237,11 @@ pub(super) fn save(h: &mut Harness) -> Value {
                 .all(|p| p.creatures[0].pose.as_ref() == Some(pose(h)))
     })
     .unwrap();
-    serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap()).unwrap()
 }
 pub(super) fn restart(h: Harness, tcp: bool) -> Harness {
-    let config = h.runtime.core.config.clone();
-    let catalog = h.runtime.core.catalog.clone();
+    let config = h.runtime.core.launch_config();
+    let catalog = h.runtime.core.simulation.catalog().clone();
     let tokens: Vec<_> = h.peers.iter().map(|p| p.token.clone()).collect();
     let Harness {
         runtime,

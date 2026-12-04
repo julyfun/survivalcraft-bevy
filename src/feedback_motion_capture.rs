@@ -10,7 +10,7 @@ use bevy::{
 };
 
 pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
-    core.config.natural_spawning = false;
+    core.simulation.set_natural_spawning(false);
     let elapsed = core.simulation.time().elapsed;
     let season = core.simulation.time().calendar.view(elapsed).season;
     core.simulation.time_mut().weather.enabled = true;
@@ -147,8 +147,20 @@ pub fn drive(
                 assert_eq!((size.width, size.height), (192, 192));
                 icon_sizes.push([value, size.width, size.height]);
             }
-            let source = view.images.get(view.icons.blocks.id()).unwrap();
-            let filtered = view.images.get(view.atlas.image.id()).unwrap();
+            let Some(source) = crate::capture_output::require_option(
+                &mut exit,
+                "Cannot get source for feedback motion capture",
+                view.images.get(view.icons.blocks.id()),
+            ) else {
+                return;
+            };
+            let Some(filtered) = crate::capture_output::require_option(
+                &mut exit,
+                "Cannot get filtered for feedback motion capture",
+                view.images.get(view.atlas.image.id()),
+            ) else {
+                return;
+            };
             assert_ne!(view.icons.blocks.id(), view.atlas.image.id());
             assert_eq!(source.texture_descriptor.mip_level_count, 1);
             assert_eq!(filtered.texture_descriptor.mip_level_count, 5);
@@ -190,11 +202,24 @@ pub fn drive(
             state.phase = 8;
         }
         9 => {
-            state.save = Some(client.queue_tracked(Intent::Save).unwrap());
+            let Some(save) = crate::capture_output::require_option(
+                &mut exit,
+                "Queue motion capture save",
+                client.queue_tracked(Intent::Save),
+            ) else {
+                return;
+            };
+            state.save = Some(save);
             state.phase = 10;
         }
         10 => {
-            let sequence = state.save.unwrap();
+            let Some(sequence) = crate::capture_output::require_option(
+                &mut exit,
+                "Cannot get sequence for feedback motion capture",
+                state.save,
+            ) else {
+                return;
+            };
             if client.tracked_result(sequence) != Some(true)
                 || client.snapshot_acknowledged < sequence
             {
@@ -215,11 +240,17 @@ pub fn drive(
                 sub_tick >= 3,
                 "Camera must move between authoritative snapshots: {sub_tick}"
             );
-            std::fs::write("validation/motion-icons-rain.json",serde_json::to_vec_pretty(&serde_json::json!({
-                "records":state.records,"motion_frames":state.frames,"bob_offsets":state.bob_frames,"sub_tick_moving_pairs":sub_tick,
-                "ordinary_input_and_save":true,"post_runtime_core_session_camera_injection":false,
-                "physical_input_claimed":false,"saved":true,
-            })).unwrap()).unwrap();
+            if !crate::capture_output::json(
+                &mut exit,
+                "validation/motion-icons-rain.json",
+                &serde_json::json!({
+                    "records":state.records,"motion_frames":state.frames,"bob_offsets":state.bob_frames,"sub_tick_moving_pairs":sub_tick,
+                    "ordinary_input_and_save":true,"post_runtime_core_session_camera_injection":false,
+                    "physical_input_claimed":false,"saved":true,
+                }),
+            ) {
+                return;
+            }
             state.enabled = false;
             exit.write(AppExit::Success);
         }
@@ -247,22 +278,25 @@ fn captured(
     mut state: ResMut<Capture>,
     rain: Res<crate::weather_view::Presentation>,
     visibility: Query<&Visibility>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     let Ok(shot) = shots.get(event.entity) else {
         return;
     };
-    assert_eq!(
-        visibility.get(rain.rain_entity().unwrap()).unwrap(),
-        &Visibility::Visible,
-        "Rain must remain rendered in gameplay, pause and chest screens"
-    );
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(&shot.0)
-        .unwrap();
+    if rain
+        .rain_entity()
+        .and_then(|entity| visibility.get(entity).ok())
+        != Some(&Visibility::Visible)
+    {
+        crate::capture_output::fail(
+            &mut exit,
+            "Rain must remain rendered in gameplay, pause and chest screens",
+        );
+        return;
+    }
+    if !crate::capture_output::screenshot(&mut exit, &shot.0, &event.image) {
+        return;
+    }
     state.pending = false;
     state.phase += 1;
 }

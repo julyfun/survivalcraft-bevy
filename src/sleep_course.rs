@@ -36,7 +36,7 @@ impl Kind {
     }
 }
 pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
-    if !core.config.flat {
+    if !core.simulation.flat() {
         return Err("Sleep course requires its private flat world".into());
     }
     if core.simulation.player_count() == 0 {
@@ -58,7 +58,7 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
     core.simulation.time_mut().policy = crate::sleep::TimePolicy::new();
     core.simulation.clear_creatures();
     *core.simulation.body_space_mut() = Default::default();
-    core.spawn = [0.5, 65. + EYE, 0.5];
+    core.simulation.set_spawn_point([0.5, 65. + EYE, 0.5]);
     for x in -9..=9 {
         for z in -9..=9 {
             core.edit(IVec3::new(x, 64, z), 2);
@@ -77,15 +77,15 @@ pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
     }
     core.edit(IVec3::new(4, 65, 0), 209 | (3 << 14));
     core.edit(IVec3::new(3, 65, 0), 64);
-    let mut furnace = crate::furnace::Furnace::new(2, core.revision, 42);
+    let mut furnace = crate::furnace::Furnace::new(2, core.revision(), 42);
     assert!(furnace.add(0, 249, 40));
     assert!(furnace.add(furnace.fuel_index(), 22, 2));
     core.simulation
         .set_furnace([3, 65, 0], furnace)
         .unwrap_or_else(|error| core.simulation_error = Some(error));
     let course_age = core.simulation.time().elapsed;
-    let course_survival = core.config.survival;
-    let course_spawn = core.spawn;
+    let course_survival = core.simulation.survival();
+    let course_spawn = core.simulation.spawn_point();
     for (index, player_id) in core
         .simulation
         .player_ids()

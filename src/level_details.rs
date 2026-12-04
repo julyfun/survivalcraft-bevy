@@ -71,7 +71,9 @@ pub fn calculate(i: Inputs, clothes: &[u32], kind: Kind) -> Details {
     let mut movement = 1.;
     if kind == Kind::Speed {
         for &value in clothes {
-            let garment = clothing::garment(value).expect("Original clothing value");
+            let Some(garment) = clothing::garment(value) else {
+                continue;
+            };
             if garment.movement != 1. {
                 movement *= garment.movement;
                 add(Reason::Clothing(value), garment.movement);

@@ -175,31 +175,32 @@ fn verify_bytes(bytes: &[u8]) -> Result<Vec<Report>, String> {
 // Isolated, repeatable playable course. Main gives it a distinct save name.
 pub fn prepare_course(core: &mut crate::authority::Core) {
     // Existing reference courses specify dry weather; weather courses opt in.
-    core.simulation.time_mut().weather = crate::weather::State::new(core.config.seed);
+    core.simulation.time_mut().weather = crate::weather::State::new(core.simulation.seed());
     core.simulation.time_mut().weather.enabled = false;
-    core.world.weather = core.simulation.time().weather.view();
-    core.naked_spawn = true;
-    core.world.chunks.clear();
-    core.world.edits.clear();
-    core.world.dirty.clear();
-    core.chunk_revisions.clear();
-    core.revision = 0;
+    core.simulation.terrain_mut().weather = core.simulation.time().weather.view();
+    core.simulation.set_naked_spawn(true);
+    core.simulation.terrain_mut().chunks.clear();
+    core.simulation.terrain_mut().edits.clear();
+    core.simulation.terrain_mut().dirty.clear();
+    core.simulation.chunk_revisions_mut().clear();
+    core.simulation.set_revision(0);
     core.simulation.clear_creatures();
     core.simulation.clear_tables();
     core.simulation.clear_furnaces();
-    core.furnace_chunks.clear();
+    core.simulation.clear_furnace_chunks();
     core.simulation
         .restore_meters(Some(crate::meters::State::default()))
         .unwrap_or_else(|error| core.simulation_error = Some(error));
-    core.pending_explosions.clear();
+    core.simulation.clear_deferred_blasts();
     *core.simulation.body_space_mut() = Default::default();
     *core.simulation.fluid_samples_mut() = Default::default();
     *core.simulation.spread_state_mut() = Default::default();
     core.simulation
-        .restore_pickables(crate::pickables::Pickables::new(core.config.seed))
+        .restore_pickables(crate::pickables::Pickables::new(core.simulation.seed()))
         .unwrap_or_else(|error| core.simulation_error = Some(error));
-    core.body_contacts.clear();
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
+    core.simulation.clear_body_contacts();
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 0.5]);
     core.simulation.time_mut().elapsed = 300.;
     for x in -4..=18 {
         for z in -4..=14 {
@@ -223,7 +224,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
             core.edit(IVec3::new(x, 67, z), 3);
         }
     }
-    let course_spawn = core.spawn;
+    let course_spawn = core.simulation.spawn_point();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.configure_player(player_id, |actor| {
             actor.vitals = Default::default();
@@ -246,7 +247,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
             actor.view.mining = None;
         });
     }
-    core.save_requested = true;
+    core.simulation.request_save(true);
 }
 
 #[cfg(test)]

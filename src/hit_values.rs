@@ -78,17 +78,25 @@ pub struct Font {
     pub glyphs: Vec<Glyph>,
     pub kernings: Vec<[i32; 3]>,
 }
-pub fn font() -> &'static Font {
-    static FONT: std::sync::OnceLock<Font> = std::sync::OnceLock::new();
-    FONT.get_or_init(|| serde_json::from_str(include_str!("data/hit-font24.json")).unwrap())
+pub fn font() -> Result<&'static Font, String> {
+    static FONT: std::sync::OnceLock<Result<Font, String>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        let font: Font = serde_json::from_str(include_str!("data/hit-font24.json"))
+            .map_err(|error| format!("Invalid hit value font: {error}"))?;
+        if !font.glyphs.iter().any(|glyph| glyph.code == font.fallback) {
+            return Err("Hit value font is missing its fallback glyph".into());
+        }
+        Ok(font)
+    })
+    .as_ref()
+    .map_err(Clone::clone)
 }
 impl Font {
-    pub(crate) fn glyph(&self, c: char) -> &Glyph {
+    pub(crate) fn glyph(&self, c: char) -> Option<&Glyph> {
         self.glyphs
             .iter()
             .find(|g| g.code.starts_with(c))
             .or_else(|| self.glyphs.iter().find(|g| g.code == self.fallback))
-            .unwrap()
     }
     pub(crate) fn kerning(&self, c: char, next: Option<char>) -> f32 {
         next.and_then(|n| {
@@ -98,16 +106,16 @@ impl Font {
         })
         .map_or(0., |p| p[2] as i16 as f32)
     }
-    fn measure(&self, text: &[char], scale: [f32; 2]) -> [f32; 2] {
+    fn measure(&self, text: &[char], scale: [f32; 2]) -> Option<[f32; 2]> {
         let mut width = 0.;
         for (i, &c) in text.iter().enumerate() {
             width +=
-                self.glyph(c).width - self.kerning(c, text.get(i + 1).copied()) + self.spacing[0];
+                self.glyph(c)?.width - self.kerning(c, text.get(i + 1).copied()) + self.spacing[0];
         }
-        [
+        Some([
             width * (scale[0] * self.scale),
             (self.height + self.spacing[1]) * (scale[1] * self.scale),
-        ]
+        ])
     }
 }
 pub fn vertices(
@@ -116,7 +124,9 @@ pub fn vertices(
     view: Vec3,
 ) -> Vec<crate::sky_parity::Vertex> {
     let mut output = Vec::new();
-    let font = font();
+    let Ok(font) = font() else {
+        return output;
+    };
     let right = crate::navigation::normalize(view.cross(Vec3::Y));
     let down = -crate::navigation::normalize(right.cross(view));
     for p in particles.iter().filter(|p| p.active) {
@@ -134,20 +144,22 @@ pub fn vertices(
         let text: Vec<_> = p.text.chars().collect();
         let r0 = right * scale;
         let d0 = down * scale;
-        let size = font.measure(
+        let Some(size) = font.measure(
             &text,
             [
                 crate::navigation::sqrt(crate::navigation::dot(r0, r0)),
                 crate::navigation::sqrt(crate::navigation::dot(d0, d0)),
             ],
-        );
+        ) else {
+            continue;
+        };
         let mut cursor = p.position
             + (-size[0] / 2.) * crate::navigation::normalize(r0)
             + (-size[1] / 2.) * crate::navigation::normalize(d0);
         let r = r0 * font.scale;
         let d = d0 * font.scale;
         for (i, &c) in text.iter().enumerate() {
-            let g = font.glyph(c);
+            let Some(g) = font.glyph(c) else { continue };
             if g.uv1 != g.uv2 {
                 let width = r * (g.uv2[0] - g.uv1[0]) * font.texture_width as f32;
                 let height = d * (g.uv2[1] - g.uv1[1]) * font.texture_height as f32;

@@ -23,7 +23,7 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
     core.simulation.clear_chests();
     core.edit(bevy::math::IVec3::new(3, 65, 0), 0);
     core.edit(bevy::math::IVec3::new(4, 65, 0), 0);
-    let course_survival = core.config.survival;
+    let course_survival = core.simulation.survival();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |actor| {
             let mut bag = if course_survival {

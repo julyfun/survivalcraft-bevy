@@ -571,7 +571,8 @@ pub fn lifecycle(world: &mut World) {
                     _ => return Err("Invalid world lifecycle request".into()),
                 };
                 let mut core = core;
-                core.debug = debug.map(crate::debug_tools::Authority::new);
+                core.simulation
+                    .set_debug(debug.map(crate::debug_tools::Authority::new));
                 Client::local_locked(core, bind, lease)
                     .map(|connection| Job::World(Box::new(connection)))
             })();
@@ -1864,7 +1865,7 @@ mod loading_tests {
                     .library
                     .create(browser.form.clone(), catalog.clone(), 1)
                     .unwrap();
-                let path = core.config.save.clone();
+                let path = core.storage.save.clone();
                 drop(core);
                 drop(lease);
                 original = Some((path.clone(), std::fs::read(&path).unwrap()));

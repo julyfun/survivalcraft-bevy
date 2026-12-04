@@ -1,5 +1,5 @@
 //! Headless Bevy ServerApp and transports. No window, renderer, audio or assets plugin.
-use crate::{authority::Core, protocol::*, terrain::key, wire::Wire};
+use crate::{authority::Core, protocol::*, server_setup::Service, terrain::key, wire::Wire};
 use bevy::{
     app::{ScheduleRunnerPlugin, TerminalCtrlCHandlerPlugin},
     prelude::*,
@@ -118,15 +118,15 @@ impl Peer {
             version: VERSION,
             player: id,
             token,
-            seed: core.config.seed,
-            flat: core.config.flat,
-            survival: core.config.survival,
-            tick: core.tick,
+            seed: core.simulation.seed(),
+            flat: core.simulation.flat(),
+            survival: core.simulation.survival(),
+            tick: core.tick(),
             elapsed: core.simulation.time().elapsed,
             you: core
                 .player(id)
                 .ok_or("Connected player is missing")?
-                .network_view(core.tick),
+                .network_view(core.tick(), true),
         })
     }
 }
@@ -197,7 +197,7 @@ impl Runtime {
         stop: Arc<AtomicBool>,
         ticks: Option<u64>,
     ) -> Result<Self, String> {
-        let world_lock = WorldLock::acquire(&core.config.save)?;
+        let world_lock = WorldLock::acquire(&core.storage.save)?;
         Self::with_lock(core, bind, stop, ticks, world_lock)
     }
     pub fn with_lock(
@@ -208,13 +208,13 @@ impl Runtime {
         world_lock: WorldLock,
     ) -> Result<Self, String> {
         let parent = core
-            .config
+            .storage
             .save
             .parent()
             .ok_or("Missing save directory")?
             .canonicalize()
             .map_err(|e| e.to_string())?;
-        if parent.join(core.config.save.file_name().ok_or("Missing save name")?) != world_lock.path
+        if parent.join(core.storage.save.file_name().ok_or("Missing save name")?) != world_lock.path
         {
             return Err("World lock does not belong to this save".into());
         }
@@ -378,7 +378,7 @@ impl Runtime {
     }
     pub fn cycle(&mut self) {
         self.poll_io();
-        if self.core.restart_requested {
+        if self.core.simulation.restart_requested() {
             match self.core.restart_adventure() {
                 Ok(()) => {
                     for peer in &mut self.peers {
@@ -386,7 +386,7 @@ impl Runtime {
                         peer.known_lights.clear();
                         peer.known_moving = None;
                         let _ = peer.io.send(&ServerMessage::WorldReset {
-                            tick: self.core.tick,
+                            tick: self.core.tick(),
                         });
                     }
                 }
@@ -406,7 +406,7 @@ impl Runtime {
             }
             return;
         }
-        let events = std::mem::take(&mut self.core.events);
+        let events = self.core.simulation.drain_outbox();
         let mut dead = Vec::new();
         for (i, peer) in self.peers.iter_mut().enumerate() {
             let Some(id) = peer.id else { continue };
@@ -434,7 +434,7 @@ impl Runtime {
                         center.distance_squared(Vec3::from_array(set.position)) <= 128. * 128.
                     };
                     peer.io.send(&ServerMessage::MovingBlocks {
-                        tick: self.core.tick,
+                        tick: self.core.tick(),
                         active: self
                             .core
                             .simulation
@@ -468,7 +468,13 @@ impl Runtime {
                 for x in -VIEW_RADIUS..=VIEW_RADIUS {
                     for z in -VIEW_RADIUS..=VIEW_RADIUS {
                         let k = center + IVec2::new(x, z);
-                        let revision = self.core.chunk_revisions.get(&k).copied().unwrap_or(0);
+                        let revision = self
+                            .core
+                            .simulation
+                            .chunk_revisions()
+                            .get(&k)
+                            .copied()
+                            .unwrap_or(0);
                         if peer.known.get(&k) != Some(&revision) {
                             missing.push((x * x + z * z, k, revision));
                         }
@@ -484,10 +490,18 @@ impl Runtime {
                     .retain(|k, _| (*k - center).abs().max_element() <= VIEW_RADIUS);
                 let mut light_updates = Vec::new();
                 for (&k, &physical) in &peer.known {
-                    if physical != self.core.chunk_revisions.get(&k).copied().unwrap_or(0) {
+                    if physical
+                        != self
+                            .core
+                            .simulation
+                            .chunk_revisions()
+                            .get(&k)
+                            .copied()
+                            .unwrap_or(0)
+                    {
                         continue;
                     }
-                    if let Some(c) = self.core.lighting.chunks.get(&k.to_array())
+                    if let Some(c) = self.core.simulation.lighting().chunks.get(&k.to_array())
                         && peer.known_lights.get(&k) != Some(&c.revision)
                         && self.core.lighting_ready(k.to_array())
                     {
@@ -496,7 +510,12 @@ impl Runtime {
                 }
                 light_updates.sort_unstable_by_key(|(d, k, _)| (*d, k.x, k.y));
                 for (_, k, physical) in light_updates.into_iter().take(3) {
-                    if let Some(data) = self.core.lighting.packet(k.to_array(), physical) {
+                    if let Some(data) = self
+                        .core
+                        .simulation
+                        .lighting()
+                        .packet(k.to_array(), physical)
+                    {
                         let revision = data.revision;
                         peer.io.send(&ServerMessage::ChunkLight(data))?;
                         peer.known_lights.insert(k, revision);
@@ -514,13 +533,13 @@ impl Runtime {
             }
             self.peers.remove(i);
         }
-        if self.core.save_requested || self.core.tick.is_multiple_of(450) {
+        if self.core.simulation.save_requested() || self.core.tick().is_multiple_of(450) {
             match self.core.save() {
                 Ok(()) => {
-                    self.core.save_requested = false;
+                    self.core.simulation.acknowledge_save();
                     for p in &mut self.peers {
                         let _ = p.io.send(&ServerMessage::Saved {
-                            tick: self.core.tick,
+                            tick: self.core.tick(),
                         });
                     }
                 }
@@ -541,37 +560,103 @@ impl Runtime {
             }
         }
     }
-}
-fn update(mut runtime: ResMut<Runtime>, mut exit: MessageWriter<AppExit>) {
-    if runtime.stop.load(Ordering::Acquire) {
-        exit.write(AppExit::Success);
-        return;
+
+    pub(crate) fn finish(&self) -> Result<(), String> {
+        self.core.save()?;
+        self.error.clone().map_or(Ok(()), Err)
     }
-    runtime.cycle();
 }
+
 #[derive(Resource)]
-struct ShutdownResult(Arc<Mutex<Option<Result<(), String>>>>);
-fn save_on_exit(
-    runtime: Res<Runtime>,
-    mut exits: MessageReader<AppExit>,
-    result: Res<ShutdownResult>,
-) {
-    if exits.read().next().is_none() {
-        return;
+enum Driver {
+    Runtime(Box<Runtime>),
+    Setup(Service),
+}
+
+impl Driver {
+    fn stopped(&self) -> bool {
+        match self {
+            Self::Runtime(runtime) => runtime.stop.load(Ordering::Acquire),
+            Self::Setup(service) => service.stopped(),
+        }
     }
-    let saved = runtime
-        .core
-        .save()
-        .and_then(|_| runtime.error.clone().map_or(Ok(()), Err));
-    match result.0.lock() {
-        Ok(mut slot) => *slot = Some(saved),
-        Err(poisoned) => {
-            *poisoned.into_inner() = Some(Err("Server shutdown result mutex is poisoned".into()))
+
+    fn cycle(&mut self) -> Result<(), String> {
+        match self {
+            Self::Runtime(runtime) => {
+                runtime.cycle();
+                Ok(())
+            }
+            Self::Setup(service) => service.cycle(),
+        }
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        match self {
+            Self::Runtime(runtime) => runtime.finish(),
+            Self::Setup(service) => service.finish(),
         }
     }
 }
+
+#[derive(Clone, Default, Resource)]
+struct Shutdown {
+    result: Arc<Mutex<Option<Result<(), String>>>>,
+    error: Option<String>,
+}
+
+impl Shutdown {
+    fn record(&self, result: Result<(), String>) {
+        *self
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+    }
+
+    fn take(&self) -> Result<(), String> {
+        self.result
+            .lock()
+            .map_err(|_| "Server shutdown report mutex was poisoned")?
+            .take()
+            .unwrap_or_else(|| Err("Server exited before shutdown".into()))
+    }
+}
+
+fn update(
+    mut driver: ResMut<Driver>,
+    mut shutdown: ResMut<Shutdown>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if driver.stopped() {
+        exit.write(AppExit::Success);
+        return;
+    }
+    if let Err(error) = driver.cycle() {
+        shutdown.error = Some(error);
+        exit.write(AppExit::error());
+    }
+}
+
+fn save_on_exit(driver: Res<Driver>, mut exits: MessageReader<AppExit>, shutdown: Res<Shutdown>) {
+    if exits.read().next().is_some() {
+        shutdown.record(
+            driver
+                .finish()
+                .and_then(|()| shutdown.error.clone().map_or(Ok(()), Err)),
+        );
+    }
+}
+
 pub fn run(runtime: Runtime, dedicated: bool) -> Result<(), String> {
-    let result = Arc::new(Mutex::new(None));
+    drive(Driver::Runtime(Box::new(runtime)), dedicated)
+}
+
+pub(crate) fn run_setup(service: Service) -> Result<(), String> {
+    drive(Driver::Setup(service), true)
+}
+
+fn drive(driver: Driver, dedicated: bool) -> Result<(), String> {
+    let shutdown = Shutdown::default();
     let mut app = App::new();
     app.add_plugins(
         MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
@@ -579,19 +664,36 @@ pub fn run(runtime: Runtime, dedicated: bool) -> Result<(), String> {
         ))),
     )
     .insert_resource(Time::<Fixed>::from_hz(HZ))
-    .insert_resource(runtime)
-    .insert_resource(ShutdownResult(result.clone()))
+    .insert_resource(driver)
+    .insert_resource(shutdown.clone())
     .add_systems(FixedUpdate, update)
     .add_systems(Last, save_on_exit);
     if dedicated {
         app.add_plugins(TerminalCtrlCHandlerPlugin);
     }
     app.run();
-    result
-        .lock()
-        .map_err(|_| "Server shutdown result mutex is poisoned".to_owned())?
-        .take()
-        .unwrap_or_else(|| Err("Server exited before final save".into()))
+    shutdown.take()
+}
+
+#[test]
+fn shutdown_report_preserves_the_save_result_after_a_reporter_panics() {
+    let shutdown = Shutdown::default();
+    shutdown.record(Err("save failed".into()));
+    assert_eq!(shutdown.take(), Err("save failed".into()));
+    assert!(shutdown.take().unwrap_err().contains("before shutdown"));
+    assert!(
+        std::panic::catch_unwind(|| {
+            let _guard = shutdown.result.lock().unwrap();
+            panic!("injected reporter failure");
+        })
+        .is_err()
+    );
+    shutdown.record(Err("save failed after reporter panic".into()));
+    assert!(shutdown.take().unwrap_err().contains("poisoned"));
+    assert_eq!(
+        shutdown.result.lock().unwrap_err().into_inner().as_ref(),
+        Some(&Err("save failed after reporter panic".into()))
+    );
 }
 
 pub enum ClientIo {
@@ -643,7 +745,7 @@ impl LocalHost {
         core: Core,
         bind: Option<SocketAddr>,
     ) -> Result<(Self, ClientIo, Option<String>), String> {
-        let lease = WorldLock::acquire(&core.config.save)?;
+        let lease = WorldLock::acquire(&core.storage.save)?;
         Self::with_lock(core, bind, lease)
     }
     pub fn with_lock(

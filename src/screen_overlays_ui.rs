@@ -174,9 +174,12 @@ pub fn update(
     ];
     if ice > 0. && state.size != size {
         let field = Ice::new(size[0] as f32, size[1] as f32).field(size[0], size[1]);
-        images
-            .insert(material.field.id(), field_image(size[0], size[1], field))
-            .expect("Replace frost activation field");
+        let image = field_image(size[0], size[1], field);
+        if let Some(mut current) = images.get_mut(&material.field) {
+            *current = image;
+        } else {
+            material.field = images.add(image);
+        }
         state.size = size;
     }
     let [inner, outer] = if black > 0.01 {
@@ -325,23 +328,31 @@ pub fn audit(
         .spawn((Screenshot::primary_window(), Shot))
         .observe(captured);
 }
+type OverlayView<'w, 's> = (
+    Single<'w, 's, &'static MaterialNode<OverlayMaterial>, With<Panel>>,
+    Res<'w, Assets<OverlayMaterial>>,
+);
+
 fn natural_captured(
     capture: On<ScreenshotCaptured>,
     shots: Query<(), With<Shot>>,
     mut audit: ResMut<Audit>,
     game: Res<Session>,
-    panel: Single<&MaterialNode<OverlayMaterial>, With<Panel>>,
-    materials: Res<Assets<OverlayMaterial>>,
+    overlay: OverlayView,
     mut client: ResMut<crate::client::Client>,
+    mut exit: MessageWriter<AppExit>,
 ) {
+    let (panel, materials) = overlay;
     if !shots.contains(capture.entity) {
         return;
     }
-    let image = capture
-        .image
-        .clone()
-        .try_into_dynamic()
-        .expect("Cold gameplay screenshot");
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode screen overlays ui screenshot",
+        capture.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     if image
         .to_rgba8()
         .get_pixel(image.width() / 2, image.height() / 2)
@@ -352,16 +363,29 @@ fn natural_captured(
         audit.frames = 0;
         return;
     }
-    image
-        .save("validation/overlays-native-cold.png")
-        .expect("Save cold gameplay screenshot");
-    let factors = materials
-        .get(&panel.0)
-        .expect("Production overlay material")
-        .factors;
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save screen overlays ui screenshot",
+        image.save("validation/overlays-native-cold.png"),
+    )
+    .is_none()
+    {
+        return;
+    }
+    let Some(material) = materials.get(&panel.0) else {
+        crate::capture_output::fail(&mut exit, "Missing material for the captured cold overlay");
+        return;
+    };
+    let factors = material.factors;
     assert_eq!(factors.x, game.vitals.ice);
     assert!(game.vitals.temperature < 6. && game.vitals.ice > 0.1);
-    std::fs::write("validation/overlays-native-cold-report.json",serde_json::to_vec_pretty(&serde_json::json!({"isolated_initial_temperature":0.5,"authoritative_vitals":game.vitals,"material_factors":factors.to_array(),"render_uniform_injection":false,"native_gpu_capture":true,"input":"Production client active=true, axes zero"})).unwrap()).expect("Save cold gameplay report");
+    if !crate::capture_output::json(
+        &mut exit,
+        "validation/overlays-native-cold-report.json",
+        &serde_json::json!({"isolated_initial_temperature":0.5,"authoritative_vitals":game.vitals,"material_factors":factors.to_array(),"render_uniform_injection":false,"native_gpu_capture":true,"input":"Production client active=true, axes zero"}),
+    ) {
+        return;
+    }
     client.queue(crate::protocol::Intent::Save);
     audit.done = true;
     audit.pending = false;
@@ -374,16 +398,25 @@ fn captured(
     mut window: Single<&mut Window>,
     game: Res<Session>,
     mut client: ResMut<crate::client::Client>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(capture.entity) {
         return;
     }
-    let case = audit.case().unwrap();
-    let image = capture
-        .image
-        .clone()
-        .try_into_dynamic()
-        .expect("Overlay screenshot");
+    let Some(case) = crate::capture_output::require_option(
+        &mut exit,
+        "Cannot get case for screen overlays ui",
+        audit.case(),
+    ) else {
+        return;
+    };
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode screen overlays ui screenshot",
+        capture.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     if image
         .to_rgba8()
         .get_pixel(image.width() / 2, image.height() / 2)
@@ -394,9 +427,15 @@ fn captured(
         audit.frames = 0;
         return;
     }
-    image
-        .save(format!("validation/overlays-native-{}.png", case.name))
-        .expect("Save overlay screenshot");
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save screen overlays ui screenshot",
+        image.save(format!("validation/overlays-native-{}.png", case.name)),
+    )
+    .is_none()
+    {
+        return;
+    }
     audit.reports.push(serde_json::json!({"name":case.name,"ice":case.ice,"blackout":case.black,"size":[image.width(),image.height()]}));
     audit.phase += 1;
     audit.frames = 0;
@@ -406,7 +445,13 @@ fn captured(
             .resolution
             .set(next.size[0] as f32, next.size[1] as f32);
     } else {
-        std::fs::write("validation/overlays-native-report.json",serde_json::to_vec_pretty(&serde_json::json!({"scope":"Render-only uniform injection over a controlled gray background, production UI material; not authority or original GPU capture.","cases":audit.reports,"authoritative_vitals_unchanged":game.vitals,"native_gpu_capture":true})).unwrap()).expect("Save overlay audit");
+        if !crate::capture_output::json(
+            &mut exit,
+            "validation/overlays-native-report.json",
+            &serde_json::json!({"scope":"Render-only uniform injection over a controlled gray background, production UI material; not authority or original GPU capture.","cases":audit.reports,"authoritative_vitals_unchanged":game.vitals,"native_gpu_capture":true}),
+        ) {
+            return;
+        }
         client.queue(crate::protocol::Intent::Save);
     }
 }

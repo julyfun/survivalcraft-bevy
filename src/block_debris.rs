@@ -185,13 +185,18 @@ pub fn verify() -> Result<serde_json::Value, String> {
                         terrain
                             .chunks
                             .get_mut(&crate::terrain::key(bevy::math::IVec3::new(x, y, z)))
-                            .unwrap()
+                            .ok_or_else(|| {
+                                format!(
+                                    "{}: fixture cell outside prepared chunks at {x},{y},{z}",
+                                    c.input.name
+                                )
+                            })?
                             .set_value(x & 15, y, z & 15, value as u32);
                     }
                 }
             }
         }
-        let lighting = light(*c.input.lights.iter().max().unwrap(), 0.5);
+        let lighting = light(c.input.lights.into_iter().fold(0, u8::max), 0.5);
         let mut pool = Pool::new(
             c.input.seed as u32,
             Vec3::from_array(c.position),

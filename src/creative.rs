@@ -1,6 +1,6 @@
 //! Original registered creative values in stable DisplayOrder, including variant categories.
+use crate::builtin::Json;
 use serde::Deserialize;
-use std::sync::OnceLock;
 
 pub const COUNT: u32 = 9999;
 pub const CAPACITY: u32 = 99980001;
@@ -18,9 +18,19 @@ pub struct Catalog {
     pub non_duplicable: Vec<u32>,
     pub entries: Vec<Entry>,
 }
+static DATA: Json<Catalog> = Json::new("creative metadata", include_bytes!("data/creative24.json"));
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn catalog() -> &'static Catalog {
-    static DATA: OnceLock<Catalog> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("data/creative24.json")).unwrap())
+    static EMPTY: Catalog = Catalog {
+        categories: Vec::new(),
+        non_duplicable: Vec::new(),
+        entries: Vec::new(),
+    };
+    DATA.get().unwrap_or(&EMPTY)
 }
 pub fn non_duplicable(value: u32) -> bool {
     catalog().non_duplicable.contains(&(value & 1023))

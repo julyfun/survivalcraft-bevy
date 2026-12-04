@@ -114,13 +114,14 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_resource::<Index>()
         .init_schedule(MovingStep)
-        .add_systems(MovingStep, (begin, discover, advance, finish).chain())
-        .add_systems(
-            AuthorityStep,
-            (begin, discover, advance, finish)
-                .chain()
-                .in_set(Phase::Moving),
-        );
+        .add_systems(MovingStep, (begin, discover, advance, finish).chain());
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (begin, discover, advance, finish)
+            .chain()
+            .in_set(FixturePhase::Moving),
+    );
 }
 fn begin(
     frame: Res<Frame>,
@@ -376,22 +377,54 @@ fn finish(
     sets.sort_by_key(|(order, _)| *order);
     terrain.moving = moving_blocks::colliders_from(sets.into_iter().map(|(_, set)| set));
 }
-pub struct Context<'a> {
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
+#[cfg(test)]
+pub struct Context {
     pub frame: Frame,
     pub enabled: bool,
 }
+fn run_schedule(world: &mut World, enabled: bool) -> Events {
+    world.insert_resource(Policy { enabled });
+    world.run_schedule(MovingStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
+}
+
+pub(super) fn run_action(world: &mut World, enabled: bool) -> Result<(), String> {
+    let events = run_schedule(world, enabled);
+    if let Some(error) = events.error {
+        return Err(error);
+    }
+    let mut fault = None;
+    if events.publish {
+        fault = terrain_changes::publish_shapes(world, enabled).err();
+        support::process_block_updates(world, enabled, &mut fault);
+    }
+    for (value, position) in events.impacts {
+        if let Err(error) = effects::publish_impact(world, value, position, 1.) {
+            fault.get_or_insert(error);
+        }
+    }
+    world.resource_mut::<SaveRequest>().record(events.save);
+    fault.map_or(Ok(()), Err)
+}
+
+pub(super) fn notify_loose_terrain(world: &mut World, cell: IVec3, enabled: bool) {
+    world.resource_scope(|world, mut state: Mut<State>| {
+        notify(
+            world.resource::<Terrain>(),
+            &mut state.pending,
+            cell,
+            enabled,
+        );
+    });
+}
+
 impl AuthorityWorld {
+    #[cfg(test)]
+    pub fn notify_loose_terrain(&mut self, cell: IVec3, enabled: bool) {
+        notify_loose_terrain(&mut self.world, cell, enabled);
+    }
     pub fn moving_state(&self) -> &State {
         self.world.resource::<State>()
-    }
-    pub fn moving_state_mut(&mut self) -> Mut<'_, State> {
-        self.world.resource_mut::<State>()
-    }
-    pub fn moving_populated(&self) -> bool {
-        let state = self.moving_state();
-        state.next != 0 || !state.pending.is_empty()
     }
     pub fn moving_active(&self) -> impl Iterator<Item = &Set> {
         self.world
@@ -463,17 +496,16 @@ impl AuthorityWorld {
         self.world.insert_resource(registry);
         Ok(())
     }
-    pub fn moving(&mut self, context: Context<'_>) -> Result<Events, String> {
+    #[cfg(test)]
+    pub(crate) fn run_moving_blocks(&mut self, rules: Rules, enabled: bool) -> Result<(), String> {
+        self.prepare_terrain_actions(rules);
+        run_action(&mut self.world, enabled)
+    }
+
+    #[cfg(test)]
+    pub fn moving(&mut self, context: Context) -> Result<Events, String> {
         self.world.insert_resource(context.frame);
-        self.world.insert_resource(Policy {
-            enabled: context.enabled,
-        });
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        self.world.run_schedule(MovingStep);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        Ok(std::mem::take(&mut *self.world.resource_mut::<Events>()))
+        Ok(run_schedule(&mut self.world, context.enabled))
     }
 }
 

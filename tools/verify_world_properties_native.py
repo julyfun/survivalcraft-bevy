@@ -1,4 +1,5 @@
 """Exercise world properties through actual native picking and text input."""
+from protocol_version import SAVE_VERSION
 import argparse,hashlib,json,os,subprocess
 from pathlib import Path
 from PIL import Image
@@ -11,7 +12,14 @@ log=directory.parent/f'{directory.name}.log'
 with log.open('w',encoding='utf8') as stream:
  subprocess.run([str(binary),'--capture-world-properties','--save-dir',str(directory),'--locale',a.locale],cwd=ROOT,env=env,stdout=stream,stderr=subprocess.STDOUT,timeout=160,check=True,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
 assert report_path.read_bytes()!=old
-report=json.loads(report_path.read_bytes());assert report['properties'] and report['worlds']==1 and len(report['images'])==15
+report=json.loads(report_path.read_bytes())
+expected_images={
+ 'home','normal-before','normal-saved','properties-clean','properties-options','options-draft',
+ 'discard-options-question','discard-question','kept-draft','edit-modes','properties-creative-options',
+ 'properties-options-off','creative','creative-saved','normal-restored','normal-restored-saved',
+ 'adventure','adventure-renamed','cruel-locked','cruel-renamed',
+}
+assert report['properties'] and report['worlds']==1 and set(report['images'])==expected_images
 assert not report['physical_input_claimed'] and not report['core_session_or_camera_injection']
 images=[]
 for name,filename in report['images'].items():
@@ -20,7 +28,9 @@ for name,filename in report['images'].items():
  images.append(dict(name=name,file=filename,sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
 stages={name:json.loads((directory/'capture-stages'/f'{name}.server.json').read_bytes()) for name in ['normal-saved','creative-saved','normal-restored-saved','adventure','adventure-renamed','cruel-renamed']}
 normal=stages['normal-saved'];creative=stages['creative-saved'];restored=stages['normal-restored-saved'];owner=str(normal['local_owner'])
-assert normal['version']==5 and creative['version']==restored['version']==6
+for staged in stages.values():
+ player=staged['players'][owner]
+ assert staged['version']==SAVE_VERSION and player['sleep'] is not None and 0<=player['fatigue']['rest']<=1
 bag=lambda value:value['players'][owner]['view']['inventory']
 assert bag(normal)['slots'][1]['count']==1 and bag(creative)['slots'][1]['count']==0 and bag(restored)['slots'][1]['count']==1
 assert creative['players'][owner]['inactive_inventory']['inventory']==bag(normal)

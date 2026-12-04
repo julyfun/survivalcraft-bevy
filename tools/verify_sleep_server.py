@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import time
 from server_probe_client import Peer
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -87,7 +87,7 @@ def pause_save(owner, path):
     pump(lambda: len(owner.saved_ticks)>before)
     saved = json.loads(path.read_bytes())
     # Version 7 introduced sleep data; newer world systems can raise the header.
-    assert saved['version'] >= 7
+    assert saved['version'] == SAVE_VERSION
     return saved
 
 

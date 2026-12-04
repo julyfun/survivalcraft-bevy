@@ -33,7 +33,7 @@ pub fn prepare(core: &mut crate::authority::Core, template: &str) -> Result<(), 
         return Err("Unknown fish template".into());
     }
     crate::hotbar_capture::prepare(core)?;
-    core.config.natural_spawning = false;
+    core.simulation.set_natural_spawning(false);
     core.simulation.clear_creatures();
     *core.simulation.body_space_mut() = Default::default();
     core.simulation.time_mut().elapsed = 10.;
@@ -52,9 +52,9 @@ pub fn prepare(core: &mut crate::authority::Core, template: &str) -> Result<(), 
         }
     }
     // Remain inside the original water-fog range, including for large cetaceans.
-    core.spawn = [0.5, 65.6, -1.];
-    let course_survival = core.config.survival;
-    let course_spawn = core.spawn;
+    core.simulation.set_spawn_point([0.5, 65.6, -1.]);
+    let course_survival = core.simulation.survival();
+    let course_spawn = core.simulation.spawn_point();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |actor| {
             actor.view.position = course_spawn;
@@ -77,7 +77,8 @@ pub fn prepare(core: &mut crate::authority::Core, template: &str) -> Result<(), 
         std::f32::consts::FRAC_PI_2,
         0.,
     )?;
-    core.update_fish_models();
+    core.simulation
+        .update_preview_model(core.tick_rules(), crate::simulation::models::Pass::Fish)?;
     core.save()
 }
 
@@ -160,11 +161,17 @@ pub fn observe(
     }
     if let Some(saved) = state.saves {
         if client.saves_received > saved {
-            std::fs::write(format!("validation/fish-native-{template}.json"),serde_json::to_vec_pretty(&serde_json::json!({
-                "template":template,"records":state.records,"saved":true,
-                "post_runtime_core_session_camera_or_pose_injection":false,"physical_input_claimed":false,
-                "scope":"Live authoritative fish in water; actual client bones/materials and GPU screenshots. Original full-frame pixel parity not claimed."
-            })).unwrap()).unwrap();
+            if !crate::capture_output::json(
+                &mut exit,
+                format!("validation/fish-native-{template}.json"),
+                &serde_json::json!({
+                    "template":template,"records":state.records,"saved":true,
+                    "post_runtime_core_session_camera_or_pose_injection":false,"physical_input_claimed":false,
+                    "scope":"Live authoritative fish in water; actual client bones/materials and GPU screenshots. Original full-frame pixel parity not claimed."
+                }),
+            ) {
+                return;
+            }
             state.template = None;
             exit.write(AppExit::Success);
         }
@@ -177,10 +184,14 @@ pub fn observe(
     let Some(Rig::Fish(rig)) = &pose.rig else {
         return;
     };
-    let expected = format!(
-        "imported/{}.png",
-        crate::creature_visual::texture(&template).unwrap()
-    );
+    let Some(texture) = crate::capture_output::require_option(
+        &mut exit,
+        format!("Missing fish texture for {template}"),
+        crate::creature_visual::texture(&template),
+    ) else {
+        return;
+    };
+    let expected = format!("imported/{texture}.png");
     let mut mesh_count = 0;
     let mut visible = 0;
     for (entity, material, visibility) in &meshes {
@@ -273,6 +284,7 @@ fn captured(
     shots: Query<&Shot>,
     mut state: ResMut<Capture>,
     mut client: ResMut<Client>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     let Ok(shot) = shots.get(event.entity) else {
         return;
@@ -280,13 +292,13 @@ fn captured(
     let Some(template) = &state.template else {
         return;
     };
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("validation/fish-native-{template}-{}.png", shot.0))
-        .unwrap();
+    if !crate::capture_output::screenshot(
+        &mut exit,
+        format!("validation/fish-native-{template}-{}.png", shot.0),
+        &event.image,
+    ) {
+        return;
+    }
     state.pending = false;
     if state.records.len() == 2 {
         state.saves = Some(client.saves_received);

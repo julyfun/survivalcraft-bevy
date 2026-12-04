@@ -9,16 +9,17 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    if !core.config.flat {
+    if !core.simulation.flat() {
         return Err("Ladder course requires flat terrain".into());
     }
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 1.1];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 1.1]);
     core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
     for x in -1..=1 {
         for z in -1..=1 {
-            core.world.ensure(IVec2::new(x, z));
+            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
     for x in -8..=12 {
@@ -177,28 +178,22 @@ pub fn audit(
     }
     let audio = view.audio.report();
     if state.phase == 6 && view.time.elapsed_secs() - state.finished > 3. {
-        std::fs::write(
-            "target/ladders-native-last.json",
-            serde_json::to_vec_pretty(&audio).unwrap(),
-        )
-        .unwrap();
+        if !crate::capture_output::json(&mut exit, "target/ladders-native-last.json", &audio) {
+            return;
+        }
         assert!(state.descent_start - state.descent_end > 1.8);
         assert!(state.max_y > crate::locomotion::EYE + 70.75);
         assert!(
-            audio["recent"]
-                .as_array()
-                .unwrap()
+            view.audio
+                .recent()
                 .iter()
-                .any(|s| s["path"].as_str().unwrap().contains("/WoodenLadder/"))
+                .any(|s| s.path.contains("/WoodenLadder/"))
         );
         assert!(
-            audio["recent"]
-                .as_array()
-                .unwrap()
+            view.audio
+                .recent()
                 .iter()
-                .filter(|s| s["minimum"].as_f64() == Some(4.)
-                    && s["queued_volume"].as_f64() == Some(1.5)
-                    && s["volume"].as_f64() == Some(1.))
+                .filter(|s| s.minimum == 4. && s.queued_volume == 1.5 && s.volume == 1.)
                 .count()
                 >= 2,
             "Missing jump/landing AudioSink path"
@@ -211,20 +206,31 @@ pub fn audit(
         state.phase = 7;
     }
     if state.phase == 7 && client.saves_received > state.saves && state.image_ready {
-        std::fs::write("validation/ladders-world-report.json",serde_json::to_vec_pretty(&serde_json::json!({"protocol":crate::protocol::VERSION,"production_authority":true,"actions":"normal W/S walk, turn, jump and acknowledged Save only","initial_course_before_runtime":true,"render_injection":false,"sound_injection":false,"post_transfer_pose_injection":false,"max_camera_y":state.max_y,"descended":state.descent_start-state.descent_end,"top":state.top,"landed":camera.0.translation.to_array(),"audio":audio,"game_time":view.game.game_time,"save_acknowledged":true})).unwrap()).unwrap();
+        if !crate::capture_output::json(
+            &mut exit,
+            "validation/ladders-world-report.json",
+            &serde_json::json!({"protocol":crate::protocol::VERSION,"production_authority":true,"actions":"normal W/S walk, turn, jump and acknowledged Save only","initial_course_before_runtime":true,"render_injection":false,"sound_injection":false,"post_transfer_pose_injection":false,"max_camera_y":state.max_y,"descended":state.descent_start-state.descent_end,"top":state.top,"landed":camera.0.translation.to_array(),"audio":audio,"game_time":view.game.game_time,"save_acknowledged":true}),
+        ) {
+            return;
+        }
         state.enabled = false;
         exit.write(AppExit::Success);
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<(), With<Shot>>, mut state: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<(), With<Shot>>,
+    mut state: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if shots.contains(event.entity) {
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save("validation/ladders-world.png")
-            .unwrap();
+        if !crate::capture_output::screenshot(
+            &mut exit,
+            "validation/ladders-world.png",
+            &event.image,
+        ) {
+            return;
+        }
         state.image_ready = true;
     }
 }

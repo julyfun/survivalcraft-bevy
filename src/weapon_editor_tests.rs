@@ -84,6 +84,7 @@ fn weapon_editor_actual_widgets_draw_rounding_instructions_pull_traces_and_bars(
         }
     }
     let shape = crate::inventory_skin::shapes()
+        .unwrap()
         .iter()
         .find(|s| s.name == "inventory-panel")
         .unwrap();

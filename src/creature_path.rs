@@ -171,28 +171,32 @@ impl DirectPath {
                 }
             }
             PathState::SearchingForPath => {
-                if self.target.point.is_none() {
-                    self.transition(PathState::Stopped, pilot, c.position, random);
-                } else if !self.result.progress
-                    && self.last_search.is_none_or(|t| c.time - t > 6.)
-                    && self.congestion < 500.
-                {
-                    self.last_destination = self.target.point;
-                    self.last_search = Some(c.time);
-                    let ignore = c.auto_interact > 0. && random.unit() < 0.5;
-                    queue(
-                        Search {
-                            start: c.position + Vec3::Y * 0.01,
-                            end: self.target.point.unwrap() + Vec3::Y * 0.01,
-                            size: c.size,
-                            range: 1.,
-                            budget: self.max_positions,
-                            ignore,
-                        },
-                        &mut self.result,
-                    );
-                } else if self.random_movements {
-                    self.transition(PathState::MovingRandomly, pilot, c.position, random);
+                match self.target.point {
+                    None => self.transition(PathState::Stopped, pilot, c.position, random),
+                    Some(destination)
+                        if !self.result.progress
+                            && self.last_search.is_none_or(|t| c.time - t > 6.)
+                            && self.congestion < 500. =>
+                    {
+                        self.last_destination = Some(destination);
+                        self.last_search = Some(c.time);
+                        let ignore = c.auto_interact > 0. && random.unit() < 0.5;
+                        queue(
+                            Search {
+                                start: c.position + Vec3::Y * 0.01,
+                                end: destination + Vec3::Y * 0.01,
+                                size: c.size,
+                                range: 1.,
+                                budget: self.max_positions,
+                                ignore,
+                            },
+                            &mut self.result,
+                        );
+                    }
+                    Some(_) if self.random_movements => {
+                        self.transition(PathState::MovingRandomly, pilot, c.position, random);
+                    }
+                    Some(_) => {}
                 }
                 if self.result.completed {
                     self.congestion = (self.congestion + self.result.checked as f32).min(1000.);
@@ -237,9 +241,9 @@ impl DirectPath {
                         );
                     } else {
                         let length = |p: Vec3| crate::navigation::dot(p, p);
-                        if length(self.last_destination.unwrap() - destination)
-                            > length(c.position - destination)
-                        {
+                        if self.last_destination.is_none_or(|last| {
+                            length(last - destination) > length(c.position - destination)
+                        }) {
                             self.transition(PathState::MovingDirect, pilot, c.position, random);
                         }
                     }

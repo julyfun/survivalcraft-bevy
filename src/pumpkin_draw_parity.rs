@@ -29,7 +29,7 @@ pub fn verify(path: &std::path::Path) -> Result<serde_json::Value, String> {
                 return Err("Expected one original pumpkin batch".into());
             }
             let b = &b[0];
-            let g = &m.source().geometries[m.geometry[i]];
+            let g = &m.geometries[m.geometry[i]];
             let original = b["vertices"]
                 .as_array()
                 .ok_or("Missing original pumpkin vertices")?;
@@ -60,7 +60,7 @@ pub fn verify(path: &std::path::Path) -> Result<serde_json::Value, String> {
                 ));
             }
         }
-        let mut metadata: Vec<f32> = m
+        let metadata: Vec<f32> = m
             .icon_view
             .into_iter()
             .chain(m.icon_offset)
@@ -79,17 +79,23 @@ pub fn verify(path: &std::path::Path) -> Result<serde_json::Value, String> {
         let original: Vec<f32> = expected
             .into_iter()
             .flat_map(|key| {
-                row[key].as_array().map_or_else(
-                    || vec![row[key].as_f64().unwrap() as f32],
-                    |v| v.iter().map(|x| x.as_f64().unwrap() as f32).collect(),
-                )
+                row[key]
+                    .as_array()
+                    .map_or(std::slice::from_ref(&row[key]), Vec::as_slice)
             })
-            .collect();
-        if metadata
-            .drain(..)
-            .zip(original)
-            .any(|(a, b)| (a - b).abs() > 0.000003)
-            || m.billboard != row["billboard"].as_bool().unwrap()
+            .map(|value| {
+                value
+                    .as_f64()
+                    .map(|value| value as f32)
+                    .ok_or("Invalid original pumpkin presentation scalar")
+            })
+            .collect::<Result<_, _>>()?;
+        if metadata.len() != original.len()
+            || metadata
+                .into_iter()
+                .zip(original)
+                .any(|(a, b)| (a - b).abs() > 0.000003)
+            || Some(m.billboard) != row["billboard"].as_bool()
         {
             differences.push(format!("Pumpkin {value} presentation metadata differs"));
         }

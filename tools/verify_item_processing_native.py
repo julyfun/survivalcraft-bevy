@@ -1,4 +1,5 @@
 """Normal native inventory loading, compared with actual original widget traces."""
+from protocol_version import SAVE_VERSION
 import argparse,gzip,hashlib,json,os,subprocess
 from pathlib import Path
 from PIL import Image,ImageStat
@@ -33,7 +34,7 @@ for i,s in enumerate(r['states']):
     assert s['personal_crafting']==r['states'][0]['personal_crafting']
 stored=json.loads(next(directory.glob('*.server.json')).read_bytes());actor=stored['players'][str(stored['local_owner'])]
 assert slots(actor['view']['inventory'])==course['frames'][-1]['slots']
-assert stored['version']==7 and stored['world_rules']['mode']==a.mode
+assert stored['version']==SAVE_VERSION and stored['world_rules']['mode']==a.mode
 images=[];assert len(r['images'])==6
 for file in r['images']:
     image_path=ROOT/'validation'/file

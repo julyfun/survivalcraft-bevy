@@ -1,11 +1,11 @@
 //! Standalone item geometry initialized by the original 2.4 block classes.
+use crate::builtin::Json;
 use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
 use serde::Deserialize;
-use std::sync::OnceLock;
 
 #[derive(Deserialize, PartialEq)]
 pub struct Vertex {
@@ -27,17 +27,35 @@ pub struct Model {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
 }
-pub fn originals() -> &'static [Model] {
-    #[derive(Deserialize)]
-    struct Data {
-        meshes: Vec<Model>,
+#[derive(Deserialize)]
+struct Data {
+    meshes: Vec<Model>,
+}
+static MODELS: Json<Data> = Json::new(
+    "standalone item meshes",
+    include_bytes!("data/bucket-models24.json"),
+)
+.checked(|data: &Data| {
+    if data.meshes.is_empty()
+        || data.meshes.iter().any(|mesh| {
+            !mesh.indices.len().is_multiple_of(3)
+                || mesh
+                    .indices
+                    .iter()
+                    .any(|&i| i as usize >= mesh.vertices.len())
+        })
+    {
+        return Err("Invalid standalone item mesh index table");
     }
-    static MODELS: OnceLock<Vec<Model>> = OnceLock::new();
-    MODELS.get_or_init(|| {
-        serde_json::from_slice::<Data>(include_bytes!("data/bucket-models24.json"))
-            .expect("original standalone item meshes")
-            .meshes
-    })
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    MODELS.validate()
+}
+
+pub fn originals() -> &'static [Model] {
+    MODELS.get().map_or(&[], |data| data.meshes.as_slice())
 }
 pub fn mesh(value: u32) -> Option<Mesh> {
     let model = originals().iter().find(|m| m.id == value & 1023)?;

@@ -92,14 +92,16 @@ pub fn configure(app: &mut App) {
         .init_schedule(Modified)
         .add_systems(GaugeStep, (begin, discover, update, support).chain())
         .add_systems(Changes, (begin, discover).chain())
-        .add_systems(Modified, (begin, support).chain())
-        .add_systems(
-            AuthorityStep,
-            (queue_tick, begin, discover, update, support)
-                .chain()
-                .in_set(Phase::Gauges),
-        );
+        .add_systems(Modified, (begin, support).chain());
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (queue_tick, begin, discover, update, support)
+            .chain()
+            .in_set(FixturePhase::Gauges),
+    );
 }
+#[cfg(test)]
 fn queue_tick(mut request: ResMut<Request>) {
     request.0 = Operation::Update;
 }
@@ -332,11 +334,56 @@ fn support(
     }
 }
 
-pub struct Context<'a> {
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
+#[cfg(test)]
+pub struct Context {
     pub frame: Frame,
 }
+
+fn run_schedule(world: &mut World, operation: Operation) -> Result<Events, String> {
+    world.resource_mut::<Request>().0 = operation;
+    match &world.resource::<Request>().0 {
+        Operation::Update => world.run_schedule(GaugeStep),
+        Operation::Modified => world.run_schedule(Modified),
+        Operation::Changed(_) | Operation::Discard(_) => world.run_schedule(Changes),
+    }
+    let mut events = std::mem::take(&mut *world.resource_mut::<Events>());
+    if let Some(error) = events.error.take() {
+        return Err(error);
+    }
+    Ok(events)
+}
+
+pub(super) fn notify_terrain_changed(world: &mut World, cell: IVec3) -> Result<(), String> {
+    if !world.resource::<Publishing>().0 && world.resource::<Store>().initialized {
+        let events = run_schedule(world, Operation::Changed(cell))?;
+        world
+            .resource_mut::<SaveRequest>()
+            .record(events.invalidate);
+    }
+    Ok(())
+}
+
+pub(super) fn run_action(
+    world: &mut World,
+    loose_enabled: bool,
+    operation: Operation,
+) -> Result<(), String> {
+    let events = run_schedule(world, operation)?;
+    world
+        .resource_mut::<SaveRequest>()
+        .record(events.invalidate);
+    if events.flush {
+        let previous = std::mem::replace(&mut world.resource_mut::<Publishing>().0, true);
+        let mut fault = None;
+        terrain_changes::flush(world, loose_enabled, &mut fault);
+        world.resource_mut::<Publishing>().0 = previous;
+        if let Some(error) = fault {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 impl AuthorityWorld {
     pub fn meter_cells(&self) -> impl Iterator<Item = &Gauge> {
         self.world
@@ -350,14 +397,9 @@ impl AuthorityWorld {
         let store = self.world.resource::<Store>();
         !store.cells.is_empty() || store.index < store.copy.len() || !store.modified.is_empty()
     }
+    #[cfg(test)]
     pub fn meters_initialized(&self) -> bool {
         self.world.resource::<Store>().initialized
-    }
-    pub fn meters_publishing(&self) -> bool {
-        self.world.resource::<Publishing>().0
-    }
-    pub fn replace_meter_publication(&mut self, publishing: bool) -> bool {
-        std::mem::replace(&mut self.world.resource_mut::<Publishing>().0, publishing)
     }
     pub fn saved_meters(&self) -> Option<meters::State> {
         let store = self.world.resource::<Store>();
@@ -413,22 +455,19 @@ impl AuthorityWorld {
         self.world.insert_resource(store);
         Ok(())
     }
-    pub fn gauges(&mut self, context: Context<'_>, operation: Operation) -> Result<Events, String> {
+    pub(crate) fn run_meter_action(
+        &mut self,
+        rules: Rules,
+        loose_enabled: bool,
+        operation: Operation,
+    ) -> Result<(), String> {
+        self.prepare_terrain_actions(rules);
+        run_action(&mut self.world, loose_enabled, operation)
+    }
+
+    #[cfg(test)]
+    pub fn gauges(&mut self, context: Context, operation: Operation) -> Result<Events, String> {
         self.world.insert_resource(context.frame);
-        self.world.resource_mut::<Request>().0 = operation;
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        match &self.world.resource::<Request>().0 {
-            Operation::Update => self.world.run_schedule(GaugeStep),
-            Operation::Modified => self.world.run_schedule(Modified),
-            Operation::Changed(_) | Operation::Discard(_) => self.world.run_schedule(Changes),
-        }
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        let mut events = std::mem::take(&mut *self.world.resource_mut::<Events>());
-        if let Some(error) = events.error.take() {
-            return Err(error);
-        }
-        Ok(events)
+        run_schedule(&mut self.world, operation)
     }
 }

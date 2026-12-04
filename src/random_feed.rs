@@ -1,11 +1,21 @@
 //! Original RandomFeedBehavior. Ground pecking orders do not consume world items.
+use crate::builtin::Json;
 use crate::{creature_path::DirectPath, navigation::Target, noise::Random};
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
+static DATA: Json<BTreeMap<String, bool>> = Json::new(
+    "random-feed metadata",
+    include_bytes!("data/random-feed24.json"),
+);
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn profiles() -> &'static BTreeMap<String, bool> {
-    static DATA: OnceLock<BTreeMap<String, bool>> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("data/random-feed24.json")).unwrap())
+    static EMPTY: BTreeMap<String, bool> = BTreeMap::new();
+    DATA.get().unwrap_or(&EMPTY)
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {

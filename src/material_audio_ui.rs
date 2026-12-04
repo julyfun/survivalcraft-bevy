@@ -91,7 +91,13 @@ pub fn audit(
         state.phase = 2;
     }
     if state.phase == 2 && client.saves_received > state.saves && state.image_ready {
-        std::fs::write("validation/material-audio-world-report.json",serde_json::to_vec_pretty(&serde_json::json!({"protocol":crate::protocol::VERSION,"production_authority":true,"sound_injection":false,"render_injection":false,"post_transfer_pose_injection":false,"actions":"normal Input and acknowledged Save only; initial course before Runtime ownership","capture":state.capture,"final":view.sound.report(),"camera":camera.0.translation.to_array(),"save_acknowledged":true,"scope":"Imported WAV and actual Bevy AudioSink volume/speed, not speaker waveform recording"})).unwrap()).unwrap();
+        if !crate::capture_output::json(
+            &mut exit,
+            "validation/material-audio-world-report.json",
+            &serde_json::json!({"protocol":crate::protocol::VERSION,"production_authority":true,"sound_injection":false,"render_injection":false,"post_transfer_pose_injection":false,"actions":"normal Input and acknowledged Save only; initial course before Runtime ownership","capture":state.capture,"final":view.sound.report(),"camera":camera.0.translation.to_array(),"save_acknowledged":true,"scope":"Imported WAV and actual Bevy AudioSink volume/speed, not speaker waveform recording"}),
+        ) {
+            return;
+        }
         state.enabled = false;
         exit.write(AppExit::Success);
     }
@@ -101,12 +107,27 @@ fn captured(
     shots: Query<(), With<Shot>>,
     mut state: ResMut<Audit>,
     view: View,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(event.entity) {
         return;
     }
-    let image = event.image.clone().try_into_dynamic().unwrap();
-    image.save("validation/material-audio-world.png").unwrap();
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode material audio ui screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save material audio ui screenshot",
+        image.save("validation/material-audio-world.png"),
+    )
+    .is_none()
+    {
+        return;
+    }
     state.capture = Some(
         serde_json::json!({"clock":view.game.game_time,"sound":view.sound.report(),"size":[image.width(),image.height()]}),
     );

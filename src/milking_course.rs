@@ -7,7 +7,7 @@ use crate::{
 };
 use bevy::math::{IVec3, Vec3};
 pub fn prepare(core: &mut Core) -> Result<(), String> {
-    if core.config.save.exists() || !(core.simulation.player_count() == 0) {
+    if core.storage.save.exists() || !(core.simulation.player_count() == 0) {
         return Err("Milking course requires a fresh private world".into());
     }
     let (owner, _) = core.join("Player".into(), None)?;
@@ -51,7 +51,7 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
             health: 1.,
         },
     });
-    let course_survival = core.config.survival;
+    let course_survival = core.simulation.survival();
     for (i, player_id) in core
         .simulation
         .player_ids()
@@ -78,7 +78,7 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
             a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
         })?;
     }
-    core.spawn = [0.5, 65. + EYE, 3.5];
+    core.simulation.set_spawn_point([0.5, 65. + EYE, 3.5]);
     core.disconnect(owner);
     core.disconnect(observer);
     core.save()

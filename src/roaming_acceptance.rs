@@ -10,7 +10,6 @@ pub(super) fn setup(survival: bool, tcp: bool) -> Harness {
             flat: true,
             survival,
             save: dir.path().join("roaming.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -60,11 +59,11 @@ pub(super) fn save(h: &mut Harness) -> Value {
     h.peers[0].saved = false;
     inventory_command(h, 0, Intent::Save, true).unwrap();
     h.wait(|h| h.peers[0].saved).unwrap();
-    serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap()).unwrap()
 }
 pub(super) fn restart(h: Harness, tcp: bool) -> Harness {
-    let cfg = h.runtime.core.config.clone();
-    let cat = h.runtime.core.catalog.clone();
+    let cfg = h.runtime.core.launch_config();
+    let cat = h.runtime.core.simulation.catalog().clone();
     let tokens: Vec<_> = h.peers.iter().map(|p| p.token.clone()).collect();
     let Harness {
         runtime,
@@ -97,7 +96,8 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
         for tcp in [false, true] {
             let mut h = setup(survival, tcp);
             drive(&mut h, false, "warm", |h| {
-                h.runtime.core.lighting.settled() && h.runtime.core.world.light_dirty.is_empty()
+                h.runtime.core.simulation.lighting().settled()
+                    && h.runtime.core.simulation.terrain().light_dirty.is_empty()
             });
             assert_eq!(h.runtime.core.simulation.time().calendar.game_time, 0.);
             drive(&mut h, true, "flight and swim", |h| {
@@ -113,7 +113,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
                     })
             });
             let before = save(&mut h);
-            assert_eq!(before["version"], 13);
+            assert_eq!(before["version"], crate::authority::SAVE_VERSION);
             assert!(before["creatures"][0]["navigation"]["fly"].is_object());
             assert!(before["creatures"][1]["navigation"]["swim"].is_object());
             for p in &h.peers {
@@ -179,7 +179,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
             });
             assert!(h.runtime.core.creatures().all(|c| c.view.health > 0.));
             save(&mut h);
-            rows.push(json!({"survival":survival,"owner_tcp":tcp,"bird_airborne_and_fish_swimming":true,"two_replicas_exact":true,"pause_80_cycles_no_clock_or_roam_draws":true,"saved_random":rng,"actual_restart_retains_rng_ids_and_resets_only_transients":true,"both_resume_autonomously":true,"save_version":13,"post_runtime_injection":false}));
+            rows.push(json!({"survival":survival,"owner_tcp":tcp,"bird_airborne_and_fish_swimming":true,"two_replicas_exact":true,"pause_80_cycles_no_clock_or_roam_draws":true,"saved_random":rng,"actual_restart_retains_rng_ids_and_resets_only_transients":true,"both_resume_autonomously":true,"save_version":crate::authority::SAVE_VERSION,"post_runtime_injection":false}));
         }
     }
     std::fs::write(

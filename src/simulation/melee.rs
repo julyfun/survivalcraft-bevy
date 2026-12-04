@@ -1,7 +1,7 @@
 //! Server-validated melee commands retain source and target entities throughout
 //! swing preparation, shared damage, kill statistics and active-item wear.
 use super::{entities::*, *};
-use crate::combat;
+use crate::{combat, protocol::ServerMessage};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MeleeStep;
@@ -46,12 +46,14 @@ struct Active {
     damage: Option<strikes::Report>,
     error: Option<String>,
 }
+#[cfg(test)]
 pub struct Batch {
     pub requests: Vec<Request>,
     pub players: players::Input,
     pub creatures: residents::CreatureInput,
     pub policy: strikes::Policy,
 }
+#[cfg(test)]
 pub struct Output {
     #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
@@ -69,11 +71,14 @@ pub fn configure(app: &mut App) {
         .init_schedule(FinishStep)
         .add_systems(MeleeStep, execute)
         .add_systems(PrepareStep, prepare)
-        .add_systems(FinishStep, finish)
-        .add_systems(
-            AuthorityStep,
-            execute.in_set(Phase::Combat).after(strikes::Commands),
-        );
+        .add_systems(FinishStep, finish);
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        execute
+            .in_set(FixturePhase::Combat)
+            .after(strikes::Commands),
+    );
 }
 
 type PlayerData = (
@@ -310,24 +315,135 @@ fn execute(world: &mut World) {
     *world.resource_mut::<Events>() = events;
 }
 
+fn run_schedule(world: &mut World, requests: Vec<Request>, policy: strikes::Policy) -> Events {
+    world.insert_resource(policy);
+    world.resource_mut::<Requests>().0 = requests;
+    world.run_schedule(MeleeStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
+}
+
+fn publish_notice(world: &mut World, player: PlayerId, text: String) {
+    world.resource_mut::<effects::Outbox>().0.push((
+        player,
+        ServerMessage::VitalNotice {
+            text,
+            blinking: true,
+            notify: true,
+        },
+    ));
+}
+
+fn publish_hit(
+    world: &mut World,
+    seed: u32,
+    request: &Request,
+    attempt: &Attempt,
+    text: String,
+) -> Result<(), String> {
+    strikes::publish_hit_value(
+        world,
+        seed,
+        request.point + 0.75 * request.direction,
+        request.direction + attempt.source_velocity,
+        text,
+    )
+}
+
+pub(super) fn run_action(
+    world: &mut World,
+    request: Request,
+    policy: strikes::Policy,
+) -> Result<(), String> {
+    let events = run_schedule(world, vec![request], policy);
+    world
+        .resource_mut::<residents::Registry>()
+        .0
+        .sort_unstable();
+    let Report {
+        request,
+        attempt,
+        damage,
+    } = events
+        .results
+        .into_iter()
+        .next()
+        .ok_or("Melee result is missing")??;
+    let Some(attempt) = attempt else {
+        return Ok(());
+    };
+    if attempt.swing.insufficient {
+        let name = world
+            .resource::<Catalog>()
+            .blocks
+            .get(&((attempt.item & 1023) as u16))
+            .map_or("tool", |block| block.name.as_str());
+        let text = format!("Must be level {} to use {name}", attempt.required_level);
+        publish_notice(world, request.player, text);
+        return Ok(());
+    }
+    let seed = world.resource::<Rules>().seed;
+    if let Some(pitch) = attempt.swing.swoosh {
+        let clock = world.resource::<timeflow::WorldTime>().calendar.game_time;
+        let cue = world.resource::<combat::Profiles>().data().swoosh.clone();
+        let sound = effects::material_state(world, seed).fixed(
+            cue,
+            1.,
+            pitch,
+            attempt.target_position,
+            3.,
+            clock,
+        );
+        effects::publish_material(world, sound, false)?;
+    }
+    if !attempt.swing.hit {
+        return publish_hit(world, seed, &request, &attempt, "Miss".into());
+    }
+    let Some(mut damage) = damage else {
+        return Ok(());
+    };
+    strikes::publish_report(world, &mut damage)?;
+    if damage.blocked {
+        publish_notice(
+            world,
+            request.player,
+            "Player-on-player attacks are disabled".into(),
+        );
+    } else {
+        strikes::publish_impact(
+            world,
+            strikes::Impact {
+                source: BodyId::Player(request.player),
+                target: request.target,
+                source_position: attempt.source_position,
+                source_velocity: attempt.source_velocity,
+                point: request.point,
+                direction: request.direction,
+            },
+            &damage,
+        )?;
+        if damage.outcome.killed {
+            strikes::publish_kill(world, request.target, attempt.source_center, damage)?;
+        }
+    }
+    world.resource_mut::<SaveRequest>().record(true);
+    Ok(())
+}
+
 impl AuthorityWorld {
+    #[cfg(test)]
     pub fn melee(&mut self, rules: Rules, frame: Frame, batch: Batch) -> Result<Output, String> {
         let cohort = self.enter_players(batch.players)?;
         let (cohort, residents) =
             self.enter_creatures_with_players(cohort, batch.creatures, false)?;
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
-        self.world.insert_resource(batch.policy);
-        self.world.resource_mut::<Requests>().0 = batch.requests;
-        self.world.run_schedule(MeleeStep);
-        let _players = self.finish_players(cohort, true, false)?;
-        let _creatures = self.finish_creatures(residents, true, false)?;
+        let events = run_schedule(&mut self.world, batch.requests, batch.policy);
+        let players = self.finish_players(cohort, true)?;
+        let creatures = self.finish_creatures(residents, true, false)?;
         Ok(Output {
-            #[cfg(test)]
-            players: _players,
-            #[cfg(test)]
-            creatures: _creatures,
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
+            players,
+            creatures,
+            events,
         })
     }
 }

@@ -37,18 +37,37 @@ struct Data {
     palette: Vec<[u8; 4]>,
     fabric: Vec<[u8; 4]>,
 }
-fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("data/block-debris24.json"))
-            .expect("original block factory properties")
-    })
+impl Data {
+    fn profile(&self, value: u32) -> Option<&Profile> {
+        self.blocks.iter().find(|p| u32::from(p.id) == value & 1023)
+    }
+
+    fn map_color(&self, name: &str, temperature: i32, humidity: i32, y: i32) -> Option<[u8; 4]> {
+        let t = (temperature + crate::thermal::height_adjustment(y)).clamp(0, 15);
+        let h = humidity.clamp(0, 15);
+        self.maps.get(name)?.get((t + 16 * h) as usize).copied()
+    }
 }
+
+fn data() -> Result<&'static Data, &'static String> {
+    static DATA: OnceLock<Result<Data, String>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        let data: Data = serde_json::from_str(include_str!("data/block-debris24.json"))
+            .map_err(|error| format!("Cannot load block factory properties: {error}"))?;
+        if data.blocks.is_empty() || data.maps.values().any(|colors| colors.len() != 256) {
+            return Err("Invalid block factory properties or climate color map".into());
+        }
+        Ok(data)
+    })
+    .as_ref()
+}
+
+pub fn validate_metadata() -> Result<(), String> {
+    data().map(|_| ()).map_err(String::clone)
+}
+
 pub fn profile(value: u32) -> Option<&'static Profile> {
-    data()
-        .blocks
-        .iter()
-        .find(|p| u32::from(p.id) == value & 1023)
+    data().ok()?.profile(value)
 }
 pub fn is_leaf(value: u32) -> bool {
     profile(value).is_some_and(|p| p.leaf)
@@ -58,10 +77,8 @@ fn lerp_color(a: [u8; 4], b: [u8; 4], t: f32) -> [u8; 4] {
         (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t).clamp(0., 255.) as u8
     })
 }
-fn map_color(name: &str, temperature: i32, humidity: i32, y: i32) -> [u8; 4] {
-    let t = (temperature + crate::thermal::height_adjustment(y)).clamp(0, 15);
-    let h = humidity.clamp(0, 15);
-    data().maps[name][(t + 16 * h) as usize]
+fn variant<T>(values: &[T], bits: usize) -> Option<&T> {
+    values.get(bits.checked_rem(values.len())?)
 }
 /// Temperature/humidity are the original seasonal shaft values, before height adjustment.
 pub fn debris(
@@ -71,7 +88,8 @@ pub fn debris(
     temperature: i32,
     humidity: i32,
 ) -> Option<Spec> {
-    let p = profile(value)?;
+    let data = data().ok()?;
+    let p = data.profile(value)?;
     let bits = (value >> 14) as usize;
     let cell = position.floor().as_ivec3();
     let mut color = [255; 4];
@@ -80,18 +98,19 @@ pub fn debris(
             .binary_search_by_key(&(bits as i32), |v| v[0])
             .map_or(default, |i| p.slot_exceptions[i][1])
     } else {
-        p.slots[bits % p.slots.len()]
+        *variant(&p.slots, bits)?
     };
     let mut scale = p.scale;
     let mut strength = strength;
     if let Some(colors) = &p.colors {
-        let i = colors[bits % colors.len()];
+        let &i = variant(colors, bits)?;
         if i >= 0 {
-            color = if p.factory == "CarpetBlock" {
-                data().fabric[i as usize]
+            let palette = if p.factory == "CarpetBlock" {
+                &data.fabric
             } else {
-                data().palette[i as usize]
+                &data.palette
             };
+            color = *palette.get(i as usize)?;
             if let Some(colored) = p.colored_slot {
                 slot = colored;
             }
@@ -100,25 +119,24 @@ pub fn debris(
     match p.factory.as_str() {
         "GrassBlock" => slot = 2,
         "GrassTrapBlock" | "TallGrassBlock" => {
-            color = map_color("Grass", temperature, humidity, cell.y)
+            color = data.map_color("Grass", temperature, humidity, cell.y)?
         }
         "CottonBlock" | "RyeBlock" => {
-            let wild = p.wild.as_ref().expect("original wild-state table");
-            if wild[bits % wild.len()] {
-                color = map_color("Grass", temperature, humidity, cell.y);
+            if *variant(p.wild.as_deref()?, bits)? {
+                color = data.map_color("Grass", temperature, humidity, cell.y)?;
             }
         }
         "IvyBlock" => {
             slot = p.default_slot;
-            color = map_color("Ivy", temperature, humidity, cell.y);
+            color = data.map_color("Ivy", temperature, humidity, cell.y)?;
         }
         "ChristmasTreeBlock" => {
             slot = p.default_slot;
-            color = map_color("SpruceLeaves", temperature, humidity, cell.y);
+            color = data.map_color("SpruceLeaves", temperature, humidity, cell.y)?;
         }
         "LeavesBlock" => {
             if let Some(d) = &p.deciduous {
-                let base = map_color(&d.map, temperature, humidity, cell.y);
+                let base = data.map_color(&d.map, temperature, humidity, cell.y)?;
                 let progress = (bits & 7) as f32 / 7.;
                 color = match (bits >> 3) & 3 {
                     3 => lerp_color(d.spring, base, progress),
@@ -142,7 +160,7 @@ pub fn debris(
                     _ => base,
                 };
             } else {
-                color = map_color(
+                color = data.map_color(
                     if p.id == 14 {
                         "SpruceLeaves"
                     } else {
@@ -151,11 +169,11 @@ pub fn debris(
                     temperature,
                     humidity,
                     cell.y,
-                );
+                )?;
             }
         }
         "KelpBlock" | "SeagrassBlock" => {
-            color = map_color(
+            color = data.map_color(
                 if p.factory == "KelpBlock" {
                     "Kelp"
                 } else {
@@ -164,7 +182,7 @@ pub fn debris(
                 temperature,
                 humidity,
                 cell.y,
-            );
+            )?;
             strength *= 0.75;
             slot = 104;
         }
@@ -174,8 +192,7 @@ pub fn debris(
             color = [64, 64, 64, 255];
         }
         "BasePumpkinBlock" => {
-            let sizes = p.sizes.as_ref().expect("original pumpkin sizes");
-            let size = sizes[bits % sizes.len()];
+            let &size = variant(p.sizes.as_deref()?, bits)?;
             strength *= 1.5;
             scale *= 0.2 + (1. - 0.2) * (f32::from(size) / 7.);
             color = if size == 7 {
@@ -198,15 +215,14 @@ pub fn debris(
             );
         }
         "PressurePlateBlock" => {
-            let materials = p
-                .materials
-                .as_ref()
-                .expect("original pressure-plate materials");
-            slot = p.material_slots.as_ref().unwrap()[materials[bits % materials.len()]];
+            let &material = variant(p.materials.as_deref()?, bits)?;
+            slot = *p.material_slots.as_ref()?.get(material)?;
         }
         "CarpetBlock" | "FenceBlock" | "FenceGateBlock" | "AttachedSignBlock"
         | "PostedSignBlock"
-            if p.colors.as_ref().is_none_or(|v| v[bits % v.len()] < 0)
+            if p.colors
+                .as_ref()
+                .is_none_or(|v| variant(v, bits).is_none_or(|&color| color < 0))
                 || p.factory == "CarpetBlock" =>
         {
             slot = p.default_slot;
@@ -235,6 +251,7 @@ pub fn world_debris(world: &Terrain, value: u32, position: Vec3, strength: f32) 
     )
 }
 pub fn verify() -> Result<serde_json::Value, String> {
+    let profiles = data().map_err(String::clone)?;
     #[derive(Deserialize)]
     struct Input {
         value: u32,
@@ -313,7 +330,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 leaves: is_leaf(c.leaf),
                 value: 3,
             })
-            .unwrap();
+            .ok_or_else(|| format!("No fixture strike for leaf {}", c.leaf))?;
         if is_leaf(c.leaf) != c.source_leaf_type
             || state.random.state() != c.random_after
             || out.pressure != c.explosions.first().map(|e| e.pressure)
@@ -340,9 +357,9 @@ pub fn verify() -> Result<serde_json::Value, String> {
     let catalog =
         crate::catalog::Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
     let mut spread = crate::spread::Spread::default();
-    let before = serde_json::to_value(&spread).unwrap();
+    let before = serde_json::to_value(&spread).map_err(|error| error.to_string())?;
     spread.destroy(&mut world, &catalog, bevy::math::IVec3::new(0, 65, 0), 18);
-    let after = serde_json::to_value(&spread).unwrap();
+    let after = serde_json::to_value(&spread).map_err(|error| error.to_string())?;
     if air.old != 0
         || world.value(bevy::math::IVec3::new(0, 65, 0)) & 1023 != air.next & 1023
         || air.random_before != air.random_after
@@ -353,7 +370,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         differences.push("air destruction RNG/debris guard".into());
     }
     Ok(
-        serde_json::json!({"registered_profiles":data().blocks.len(),"air_destruction_guard":true,"leaf_strikes":leaves.cases.len(),"factory_cases":reference.cases.len(),"particle_states":particles,"differences":differences}),
+        serde_json::json!({"registered_profiles":profiles.blocks.len(),"air_destruction_guard":true,"leaf_strikes":leaves.cases.len(),"factory_cases":reference.cases.len(),"particle_states":particles,"differences":differences}),
     )
 }
 #[cfg(test)]
@@ -361,6 +378,7 @@ mod tests {
     #[test]
     fn original_all_registered_leaf_types() {
         let actual: Vec<_> = super::data()
+            .unwrap()
             .blocks
             .iter()
             .filter(|p| p.leaf)

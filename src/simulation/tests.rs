@@ -10,7 +10,7 @@ pub(super) fn fixture() -> (App, Actor) {
     let catalog = Catalog {
         blocks: Default::default(),
         recipes: Vec::new(),
-        bodies: crate::body_parity::reference_profiles().clone(),
+        bodies: crate::body_parity::reference_profiles().unwrap().clone(),
     };
     let core = Core::open(
         Config {
@@ -19,7 +19,6 @@ pub(super) fn fixture() -> (App, Actor) {
             flat: true,
             survival: true,
             save: directory.path().join("world.json"),
-            legacy: None,
             source: None,
         },
         catalog.clone(),
@@ -46,6 +45,7 @@ pub(super) fn fixture() -> (App, Actor) {
     let mut app = App::new();
     app.add_plugins(AuthorityPlugin)
         .insert_resource(crate::health::Profiles::load().unwrap())
+        .insert_resource(crate::body_profile::PlayerLookSpeed::load().unwrap())
         .insert_resource(crate::combat::Profiles::load().unwrap())
         .insert_resource(crate::miner::Profiles::load().unwrap())
         .insert_resource(crate::throwable::Profiles::load().unwrap())
@@ -219,7 +219,7 @@ fn ecs_input_rejects_invalid_values_and_preserves_edges_until_consumed() {
 }
 
 #[test]
-fn ecs_projection_cannot_overwrite_authoritative_health_or_inventory() {
+fn ecs_network_and_save_views_read_canonical_health_and_inventory() {
     let (mut app, actor) = fixture();
     let entity = entities::spawn_player(app.world_mut(), actor, true).unwrap();
     app.world_mut().get_mut::<Life>(entity).unwrap().health = 0.3;
@@ -228,21 +228,14 @@ fn ecs_projection_cannot_overwrite_authoritative_health_or_inventory() {
         .unwrap()
         .inventory
         .add_slot(0, 2, 7);
-    let mut projection = app
-        .world_mut()
-        .get_mut::<entities::PlayerProjection>(entity)
-        .unwrap();
-    projection.0.health = 999.;
-    projection.0.inventory = Default::default();
-    step(&mut app);
-    let view = &app
-        .world()
-        .get::<entities::PlayerProjection>(entity)
-        .unwrap()
-        .0;
-    assert_eq!(view.health, app.world().get::<Life>(entity).unwrap().health);
-    assert!(view.health < 0.31); // The health system may regenerate a small amount.
-    assert_eq!(view.inventory.slot(0).count, 7);
+    let player = players::read(app.world(), 1).unwrap();
+    let owner = player.network_view(0, true);
+    let observer = player.network_view(0, false);
+    assert_eq!(owner.health, 0.3);
+    assert_eq!(observer.health, 0.3);
+    assert_eq!(owner.inventory.slot(0).count, 7);
+    assert_eq!(observer.inventory.slot(0).count, 0);
+    assert_eq!(player.saved().view.inventory, owner.inventory);
 }
 
 #[test]
@@ -393,15 +386,15 @@ fn ecs_motion_moves_containers_without_copying_and_reuses_the_world() {
     let token = actor.token.clone();
     let position = actor.view.position;
     let mut authority = AuthorityWorld::new().unwrap();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    authority.set_terrain(terrain);
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    authority.set_catalog(catalog);
     let mut fluids = Fluids::default();
     for tick in 1..=6 {
         let driven = authority
             .motion(
                 motion::Environment {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
                     fluids: &mut fluids,
                 },
                 Rules::default(),
@@ -469,8 +462,8 @@ fn ecs_motion_matches_scalar_body_and_preserves_pre_integration_sounds() {
     let source_position = body.position;
     let listener_position = actor.view.position;
     let mut expected = actor.body.clone().unwrap();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let frame = Frame {
         tick: 1,
         age: 10.,
@@ -496,12 +489,12 @@ fn ecs_motion_matches_scalar_body_and_preserves_pre_integration_sounds() {
         frame.age,
     );
     let mut simulation = AuthorityWorld::new().unwrap();
+    simulation.set_terrain(terrain);
+    simulation.set_catalog(catalog);
     let mut fluids = Fluids::default();
     let output = simulation
         .motion(
             motion::Environment {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
                 fluids: &mut fluids,
             },
             Rules::default(),
@@ -599,14 +592,6 @@ fn ecs_contacts_use_canonical_bird_health_heading_and_species() {
         .get_mut::<entities::CreatureFacing>(bird)
         .unwrap()
         .0 = 0.7;
-    let mut projection = app
-        .world_mut()
-        .get_mut::<entities::CreatureProjection>(bird)
-        .unwrap();
-    projection.0.health = 1.;
-    projection.0.yaw = 2.;
-    projection.0.model = "Wolf_Gray".into();
-    projection.0.id = 999;
     app.world_mut().resource_mut::<motion::Events>().contacts = vec![
         (BodyId::Player(1), BodyId::Creature(7)),
         (BodyId::Creature(8), BodyId::Player(1)),
@@ -800,25 +785,24 @@ fn ecs_authority_fault_stops_runtime_and_preserves_the_previous_save() {
             flat: true,
             survival: true,
             save: directory.path().join("world.json"),
-            legacy: None,
             source: None,
         },
         app.world().resource::<Catalog>().clone(),
     )
     .unwrap();
     core.save().unwrap();
-    let before = std::fs::read(&core.config.save).unwrap();
+    let before = std::fs::read(&core.storage.save).unwrap();
     core.simulation.time_mut().elapsed += 120.;
     core.simulation_error = Some("Player components are incomplete".into());
     assert!(core.save().is_err());
     let stop = Arc::new(AtomicBool::new(false));
     let mut runtime = crate::server::Runtime::new(core, None, stop.clone(), None).unwrap();
-    let tick = runtime.core.tick;
+    let tick = runtime.core.tick();
     runtime.cycle();
-    assert_eq!(runtime.core.tick, tick);
+    assert_eq!(runtime.core.tick(), tick);
     assert!(stop.load(Ordering::Acquire));
     assert!(runtime.error.as_ref().unwrap().contains("incomplete"));
-    assert_eq!(before, std::fs::read(&runtime.core.config.save).unwrap());
+    assert_eq!(before, std::fs::read(&runtime.core.storage.save).unwrap());
 }
 
 #[test]
@@ -941,29 +925,25 @@ fn ecs_damage_before_first_body_frame_keeps_the_legacy_initialization_boundary()
     let (mut app, mut actor) = fixture();
     actor.body = None;
     let mut authority = AuthorityWorld::new().unwrap();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
-    let output = authority
-        .life(
-            &mut terrain,
-            &mut catalog,
-            Rules::default(),
-            Frame::default(),
-            life::Batch {
-                pass: life::Pass::Injury(life::Injury {
-                    target: BodyId::Player(1),
-                    amount: 0.2,
-                    ignore: false,
-                    cause: "test".into(),
-                }),
-                players: (BTreeMap::from([(1, actor)])).into(),
-                creatures: Vec::new().into(),
-                burning: BTreeSet::new(),
-                burning_loot: BTreeSet::new(),
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    authority.set_terrain(terrain);
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    authority.set_catalog(catalog);
+    authority
+        .restore_players(BTreeMap::from([(1, actor)]))
+        .unwrap();
+    authority
+        .injure_resident(
+            life::Injury {
+                target: BodyId::Player(1),
+                amount: 0.2,
+                ignore: false,
+                cause: "test".into(),
             },
+            true,
         )
         .unwrap();
-    let actor = &output.players[&1];
+    let actor = authority.player(1).unwrap();
     assert!(actor.body.is_none());
     assert_eq!(actor.view.health, 0.8);
     assert_eq!(actor.life.as_ref().unwrap().last, 1.);
@@ -1348,7 +1328,6 @@ fn ecs_gear_rejects_stale_slots_then_transfers_and_preserves_armor_random_state(
         .random
         .state();
     assert_ne!(random, before);
-    assert_eq!(events.randoms[0].1.state(), random);
 }
 
 #[test]
@@ -1986,8 +1965,9 @@ fn ecs_conditions_keep_owned_inventory_and_cold_body_across_all_five_stages() {
     actor.fatigue = Some(crate::sleep::Fatigue::new(0.));
     actor.view.food = 0.5;
     let slots = actor.view.inventory.slots.as_ptr();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
     let output = authority
         .player_update(
             Rules::default(),
@@ -1995,7 +1975,6 @@ fn ecs_conditions_keep_owned_inventory_and_cold_body_across_all_five_stages() {
             physiology::Pass::Conditions,
             (BTreeMap::from([(1, actor)])).into(),
             physiology::Context {
-                world: &mut terrain,
                 sleep_clock: Some(rest::Clock::default()),
             },
         )
@@ -2039,8 +2018,9 @@ fn ecs_conditions_stop_after_a_fault_and_restore_owned_state_before_reporting_it
     actor.metabolism = None;
     actor.fatigue = None;
     let slots = actor.view.inventory.slots.as_ptr();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
     let output = authority
         .player_update(
             Rules::default(),
@@ -2048,7 +2028,6 @@ fn ecs_conditions_stop_after_a_fault_and_restore_owned_state_before_reporting_it
             physiology::Pass::Conditions,
             (BTreeMap::from([(1, actor)])).into(),
             physiology::Context {
-                world: &mut terrain,
                 sleep_clock: Some(rest::Clock::default()),
             },
         )
@@ -2102,8 +2081,9 @@ pub(super) fn model_creature(id: u64, template: &str, position: [f32; 3]) -> Cre
 #[test]
 fn ecs_rig_update_matches_scalar_pose_and_preserves_saved_footstep_order() {
     let (mut app, _) = fixture();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
     let profile = &authority.model_profiles().quadrupeds.profiles["Cow"];
     let mut state = crate::creature_model::State::new(42, 8.);
     state.footsteps = 0.99;
@@ -2136,7 +2116,6 @@ fn ecs_rig_update_matches_scalar_pose_and_preserves_saved_footstep_order() {
     }
     let output = authority
         .creature_models(
-            &mut terrain,
             Rules::default(),
             Frame {
                 age: 10.,
@@ -2170,47 +2149,36 @@ fn ecs_rig_update_matches_scalar_pose_and_preserves_saved_footstep_order() {
 }
 
 #[test]
-fn ecs_model_components_ignore_forged_creature_health_heading_and_template_projection() {
+fn ecs_creature_snapshot_combines_pose_with_canonical_health_heading_and_template() {
     let (mut app, _) = fixture();
     let mut creature = model_creature(3, "Cow", [0.5, 65., 0.5]);
     creature.view.health = 0.;
     creature.body.as_mut().unwrap().velocity = [0.; 3];
     let entity = entities::spawn_creature(app.world_mut(), creature).unwrap();
-    {
-        let mut projection = app
-            .world_mut()
-            .get_mut::<entities::CreatureProjection>(entity)
-            .unwrap();
-        projection.0.id = 99;
-        projection.0.model = "Not the authoritative template".into();
-        projection.0.health = 1.;
-        projection.0.yaw = 2.;
-    }
     step(&mut app);
-    let projection = &app
-        .world()
-        .get::<entities::CreatureProjection>(entity)
+    let snapshot = entities::creature_snapshot(app.world(), entity)
         .unwrap()
-        .0;
-    assert_eq!(projection.id, 3);
-    assert_eq!(projection.model, "Cow");
-    assert_eq!(projection.health, 0.);
+        .view;
+    assert_eq!(snapshot.id, 3);
+    assert_eq!(snapshot.model, "Cow");
+    assert_eq!(snapshot.health, 0.);
     assert_eq!(
-        projection.yaw,
+        snapshot.yaw,
         app.world()
             .get::<entities::CreatureFacing>(entity)
             .unwrap()
             .0
     );
-    assert!(projection.pose.as_ref().unwrap().death > 0.);
+    assert!(snapshot.pose.as_ref().unwrap().death > 0.);
     assert_eq!(app.world().get::<Life>(entity).unwrap().health, 0.);
 }
 
 #[test]
 fn ecs_models_keep_cold_creatures_uninitialized_but_fade_unanimated_spawns() {
     let (mut app, _) = fixture();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
     let mut cow = model_creature(2, "Cow", [0.5, 65., 0.5]);
     cow.body = None;
     let mut unanimated = model_creature(1, "Unanimated test resident", [2.5, 65., 0.5]);
@@ -2220,7 +2188,6 @@ fn ecs_models_keep_cold_creatures_uninitialized_but_fade_unanimated_spawns() {
     unanimated.model_state = Some(state);
     let output = authority
         .creature_models(
-            &mut terrain,
             Rules::default(),
             Frame {
                 age: 0.125,
@@ -2244,12 +2211,12 @@ fn ecs_models_keep_cold_creatures_uninitialized_but_fade_unanimated_spawns() {
 #[test]
 fn ecs_death_side_request_preserves_its_choice_once_the_body_is_falling() {
     let (mut app, _) = fixture();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
     let creature = model_creature(3, "Cow", [0.5, 65., 0.5]);
     let output = authority
         .creature_models(
-            &mut terrain,
             Rules::default(),
             Frame::default(),
             models::Pass::DeathSide {
@@ -2264,7 +2231,6 @@ fn ecs_death_side_request_preserves_its_choice_once_the_body_is_falling() {
     creature.model_state.as_mut().unwrap().view.death = 0.1;
     let output = authority
         .creature_models(
-            &mut terrain,
             Rules::default(),
             Frame::default(),
             models::Pass::DeathSide {
@@ -2289,12 +2255,12 @@ fn ecs_death_side_request_preserves_its_choice_once_the_body_is_falling() {
 #[test]
 fn ecs_missing_death_side_target_reports_an_error_without_running_a_model_update() {
     let (mut app, _) = fixture();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
     let creature = model_creature(3, "Cow", [0.5, 65., 0.5]);
     let output = authority
         .creature_models(
-            &mut terrain,
             Rules::default(),
             Frame::default(),
             models::Pass::DeathSide {
@@ -2307,7 +2273,8 @@ fn ecs_missing_death_side_target_reports_an_error_without_running_a_model_update
     assert!(output.events.error.is_some());
     assert!(output.creatures[0].model_state.is_none());
     assert!(output.events.footsteps.is_empty());
-    app.world_mut().insert_resource(terrain);
+    app.world_mut()
+        .insert_resource(authority.world.remove_resource::<Terrain>().unwrap());
     let entity = entities::spawn_creature(
         app.world_mut(),
         output.creatures.into_iter().next().unwrap(),

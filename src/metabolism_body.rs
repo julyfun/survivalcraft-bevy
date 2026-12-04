@@ -128,7 +128,9 @@ pub fn verify() -> Result<serde_json::Value, String> {
         let mut body = Body {
             position: t.start,
             standing: if t.water { None } else { Some(3) },
-            profile: crate::body_parity::reference_profiles()["Player"],
+            profile: *crate::body_parity::reference_profiles()?
+                .get("Player")
+                .ok_or("Missing reference Player body")?,
             ..Default::default()
         };
         body.profile.density = t.initial_density;

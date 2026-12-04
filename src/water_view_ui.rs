@@ -106,7 +106,7 @@ pub fn update(
     mut display: ResMut<Presentation>,
     mut panel: Single<(&MaterialNode<SplashMaterial>, &mut Visibility), With<Panel>>,
     mut materials: ResMut<Assets<SplashMaterial>>,
-    audit: Res<Audit>,
+    (audit, mut exit): (Res<Audit>, MessageWriter<AppExit>),
 ) {
     display.eye = camera.translation;
     display.depths = water_view::depths(&world, camera.translation);
@@ -117,10 +117,16 @@ pub fn update(
         camera.forward().to_array(),
         camera.up().to_array(),
     );
-    let injected = if audit.render {
-        audit.case().and_then(Case::frame)
-    } else {
-        None
+    let Some(injected) = crate::capture_output::require_result(
+        &mut exit,
+        "Load water splash probe",
+        audit
+            .case()
+            .map(Case::frame)
+            .transpose()
+            .map(Option::flatten),
+    ) else {
+        return;
     };
     let frame = if audit.render {
         injected.as_ref()
@@ -199,28 +205,47 @@ const CASES: [Case; 8] = [
         size: [1180, 720],
     },
 ];
+#[derive(serde::Deserialize)]
+struct SplashVertex {
+    uv: [f32; 2],
+    color: [u8; 4],
+}
+#[derive(serde::Deserialize)]
+struct SplashFrame {
+    vertices: Vec<SplashVertex>,
+}
+#[derive(serde::Deserialize)]
+struct SplashCase {
+    name: String,
+    frames: Vec<SplashFrame>,
+}
 impl Case {
-    fn frame(&self) -> Option<Frame> {
-        static SOURCE: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-        let data = SOURCE.get_or_init(|| {
-            serde_json::from_reader(flate2::read::GzDecoder::new(
-                &include_bytes!("../tests/fixtures/splash24/reference.json.gz")[..],
-            ))
-            .expect("Original splash fixture")
-        });
-        let case = data["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["name"] == self.source)
-            .unwrap();
-        let vertices = case["frames"][self.frame]["vertices"].as_array().unwrap();
-        let first = vertices.first()?;
-        Some(Frame {
-            offset: serde_json::from_value(first["uv"].clone()).unwrap(),
-            color: serde_json::from_value(first["color"].clone()).unwrap(),
+    fn frame(&self) -> Result<Option<Frame>, String> {
+        #[derive(serde::Deserialize)]
+        struct Reference {
+            cases: Vec<SplashCase>,
+        }
+        static SOURCE: std::sync::OnceLock<Result<Reference, String>> = std::sync::OnceLock::new();
+        let frame = crate::capture_output::gzip_fixture(
+            &SOURCE,
+            "water splash fixture",
+            include_bytes!("../tests/fixtures/splash24/reference.json.gz"),
+        )?
+        .cases
+        .iter()
+        .find(|case| case.name == self.source)
+        .and_then(|case| case.frames.get(self.frame))
+        .ok_or_else(|| {
+            format!(
+                "Missing splash fixture frame {}:{}",
+                self.source, self.frame
+            )
+        })?;
+        Ok(frame.vertices.first().map(|first| Frame {
+            offset: first.uv,
+            color: first.color,
             factor: 0.,
-        })
+        }))
     }
 }
 #[derive(Resource, Default)]
@@ -279,6 +304,9 @@ pub fn audit(
         display.eye,
         display.depths
     );
+    if audit.render && !crate::capture_output::scene_ready(game) {
+        return;
+    }
     audit.frames += 1;
     if audit.route {
         client.input.active = true;
@@ -382,17 +410,20 @@ fn captured(
     environment: CaptureEnvironment,
     mut window: Single<&mut Window>,
     mut client: ResMut<crate::client::Client>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(capture.entity) {
         return;
     }
     let display = &environment.display;
     let game = &environment.game;
-    let image = capture
-        .image
-        .clone()
-        .try_into_dynamic()
-        .expect("Water splash native screenshot");
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode water view ui screenshot",
+        capture.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     if image
         .to_rgba8()
         .get_pixel(image.width() / 2, image.height() / 2)
@@ -404,10 +435,22 @@ fn captured(
         return;
     }
     if audit.render {
-        let case = audit.case().unwrap();
-        image
-            .save(format!("validation/splash-native-{}.png", case.name))
-            .expect("Save splash render capture");
+        let Some(case) = crate::capture_output::require_option(
+            &mut exit,
+            "Cannot get case for water view ui",
+            audit.case(),
+        ) else {
+            return;
+        };
+        if crate::capture_output::require_result(
+            &mut exit,
+            "Cannot save water view ui screenshot",
+            image.save(format!("validation/splash-native-{}.png", case.name)),
+        )
+        .is_none()
+        {
+            return;
+        }
         audit.reports.push(serde_json::json!({"name":case.name,"source_case":case.source,"source_frame":case.frame,"size":[image.width(),image.height()]}));
     } else {
         let name = if audit.deep {
@@ -420,9 +463,15 @@ fn captured(
         } else {
             "splash-route"
         };
-        image
-            .save(format!("validation/{prefix}-{name}.png"))
-            .expect("Save splash route capture");
+        if crate::capture_output::require_result(
+            &mut exit,
+            "Cannot save water view ui screenshot",
+            image.save(format!("validation/{prefix}-{name}.png")),
+        )
+        .is_none()
+        {
+            return;
+        }
         audit.reports.push(serde_json::json!({"name":name,"eye":display.eye.to_array(),"depths":display.depths,"underwater":display.crossing.underwater,"cross_time":display.crossing.cross_time,"time":game.elapsed,"frame":display.frame,"fog":environment.fog.active,"calendar":game.environment,"star_view":environment.sky_view.frame.as_ref().and_then(|f|f.stars.as_ref()),"star_layer_visible":environment.sky.iter().any(|(l,v)|l.0==5&&*v!=Visibility::Hidden),"visible_sky":environment.sky.iter().filter(|(_,v)|**v!=Visibility::Hidden).count(),"applied_falloff":environment.fog.applied_falloff,"applied_color":environment.fog.applied_color,"air_fog":environment.air.fog,"height_fog_enabled":environment.air.height_enabled,"terrain_fog_materials":environment.air.terrain_materials,"size":[image.width(),image.height()]}));
     }
     audit.phase += 1;
@@ -438,7 +487,13 @@ fn captured(
     {
         let name = if audit.render { "native" } else { "route" };
         let prefix = if audit.deep { "liquid-fog" } else { "splash" };
-        std::fs::write(format!("validation/{prefix}-{name}-report.json"),serde_json::to_vec_pretty(&serde_json::json!({"scope":if audit.render {"Render-only source-fixture uniform injection over controlled gray; Bevy linear additive compositing, not original GPU capture"}else{"Ordinary production input walking into water, diving, swimming/jumping out and waiting; no camera teleport or uniform injection"},"native_gpu_capture":true,"render_uniform_injection":audit.render,"cases":audit.reports})).unwrap()).expect("Save splash report");
+        if !crate::capture_output::json(
+            &mut exit,
+            format!("validation/{prefix}-{name}-report.json"),
+            &serde_json::json!({"scope":if audit.render {"Render-only source-fixture uniform injection over controlled gray; Bevy linear additive compositing, not original GPU capture"}else{"Ordinary production input walking into water, diving, swimming/jumping out and waiting; no camera teleport or uniform injection"},"native_gpu_capture":true,"render_uniform_injection":audit.render,"cases":audit.reports}),
+        ) {
+            return;
+        }
         client.queue(crate::protocol::Intent::Save);
         audit.done = true;
     }

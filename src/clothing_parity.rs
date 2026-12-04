@@ -291,7 +291,7 @@ pub fn verify_dynamics() -> Result<DynamicsReport, String> {
 }
 pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::inventory_parity::prepare_course(core)?;
-    core.naked_spawn = false;
+    core.simulation.set_naked_spawn(false);
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |a| {
             let state = clothing::State::starter(a.view.id as u32);

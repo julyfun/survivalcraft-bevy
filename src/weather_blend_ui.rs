@@ -132,13 +132,19 @@ fn captured(
     if shots.get(capture.entity).is_err() {
         return;
     }
-    capture
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save("validation/weather-blending-native.png")
-        .expect("Save native blend/depth capture");
-    std::fs::write("validation/weather-blending-native.json",serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"background":[99,99,99],"centers":[[120,300],[350,300],[590,300],[830,300],[1060,300]],"size":80,"cases":["shaft_premultiplied","splash_depth_write","shaft_depth_read","splash_zero_alpha_discard","splash_texture_cutout"],"front":[127,0,0,127],"behind":[0,180,0,255]})).unwrap()).unwrap();
+    if !crate::capture_output::screenshot(
+        &mut exit,
+        "validation/weather-blending-native.png",
+        &capture.image,
+    ) {
+        return;
+    }
+    if !crate::capture_output::json(
+        &mut exit,
+        "validation/weather-blending-native.json",
+        &serde_json::json!({"native_gpu_capture":true,"background":[99,99,99],"centers":[[120,300],[350,300],[590,300],[830,300],[1060,300]],"size":80,"cases":["shaft_premultiplied","splash_depth_write","shaft_depth_read","splash_zero_alpha_discard","splash_texture_cutout"],"front":[127,0,0,127],"behind":[0,180,0,255]}),
+    ) {
+        return;
+    }
     exit.write(AppExit::Success);
 }

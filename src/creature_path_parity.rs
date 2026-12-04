@@ -151,7 +151,7 @@ pub fn verify() -> std::result::Result<Value, String> {
     let report = json!({"traces":source.traces.len(),"frames":frames,"search_completions":completions,"queue_rejections":rejections,"phase_frames":phases,"maximum_error":maximum,"differences":differences});
     std::fs::write(
         "validation/path-states-source-report.json",
-        serde_json::to_string_pretty(&report).unwrap(),
+        serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     Ok(report)

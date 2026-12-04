@@ -1,5 +1,6 @@
 //! Private native resize course. Changes only the window, never world or camera state.
 use bevy::{
+    diagnostic::DiagnosticsStore,
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     window::PrimaryWindow,
@@ -10,6 +11,7 @@ pub struct Capture {
     enabled: bool,
     step: usize,
     frames: u32,
+    frame_samples_ms: Vec<f64>,
     pending: bool,
     records: Vec<serde_json::Value>,
 }
@@ -38,11 +40,13 @@ pub fn drive(
         return;
     }
     if state.step == SIZES.len() {
-        std::fs::write(
+        if !crate::capture_output::json(
+            &mut exit,
             "validation/performance-pixels.json",
-            serde_json::to_vec_pretty(&state.records).unwrap(),
-        )
-        .unwrap();
+            &state.records,
+        ) {
+            return;
+        }
         state.enabled = false;
         exit.write(AppExit::Success);
         return;
@@ -51,14 +55,20 @@ pub fn drive(
     if [window.physical_width(), window.physical_height()] != size {
         window.resolution.set_physical_resolution(size[0], size[1]);
         state.frames = 0;
+        state.frame_samples_ms.clear();
     } else if game.playing {
-        state.frames += 1;
+        let ms = time.delta_secs_f64() * 1000.;
+        if ms.is_finite() && ms > 0. {
+            state.frames += 1;
+            state.frame_samples_ms.push(ms);
+        }
     }
 }
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct View<'w, 's> {
     time: Res<'w, Time<Real>>,
     timing: Res<'w, crate::performance_ui::Timing>,
+    diagnostics: Res<'w, DiagnosticsStore>,
     scale: Res<'w, UiScale>,
     window: Single<'w, 's, &'static Window, With<PrimaryWindow>>,
     text: Caption<'w, 's>,
@@ -115,29 +125,46 @@ pub fn observe(mut state: ResMut<Capture>, v: View, mut commands: Commands) {
     if glyphs.is_empty() {
         return;
     }
+    state.frame_samples_ms.sort_unstable_by(f64::total_cmp);
+    let frames = &state.frame_samples_ms;
+    let percentile = |percent: usize| {
+        frames
+            .get((frames.len() * percent).div_ceil(100).saturating_sub(1))
+            .copied()
+    };
+    let frame_timing = serde_json::json!({
+        "samples": frames.len(),
+        "frame_ms_p50": percentile(50),
+        "frame_ms_p95": percentile(95),
+        "frame_ms_max": frames.last(),
+        "client_cpu_ms_ema": v.timing.cpu_ms,
+        "gpu_elapsed_ms": crate::performance_ui::gpu_time(&v.diagnostics),
+    });
     let path = format!("validation/performance-pixels-{}.png", state.step);
     state.records.push(serde_json::json!({
         "image":path,"resolution":[v.window.physical_width(),v.window.physical_height()],
         "dpi":v.window.scale_factor(),"root_scale":physical,"font_scale":v.text.0.scale,
         "text":v.text.0.value,"glyphs":glyphs,"font":v.text.0.font,
         "shadow":v.text.2.is_some(),"background_alpha":v.text.3.map_or(0.,|b|b.0.alpha()),
-        "world_or_camera_injection":false,
+        "world_or_camera_injection":false,"frame_timing":frame_timing,
     }));
     state.pending = true;
     commands
         .spawn(Screenshot::primary_window())
         .observe(captured);
 }
-fn captured(event: On<ScreenshotCaptured>, mut state: ResMut<Capture>) {
-    let path = state.records.last().unwrap()["image"].as_str().unwrap();
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(path)
-        .unwrap();
+fn captured(
+    event: On<ScreenshotCaptured>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let path = format!("validation/performance-pixels-{}.png", state.step);
+    if !crate::capture_output::screenshot(&mut exit, path, &event.image) {
+        state.enabled = false;
+        return;
+    }
     state.pending = false;
     state.step += 1;
     state.frames = 0;
+    state.frame_samples_ms.clear();
 }

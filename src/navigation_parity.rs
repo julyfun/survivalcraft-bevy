@@ -167,13 +167,19 @@ pub fn verify() -> Result<serde_json::Value, String> {
         let bodies: Vec<_> = space
             .nearby(initial)
             .into_iter()
-            .map(|id| bodies.iter().find(|b| b.id == id).unwrap().clone())
-            .collect();
+            .map(|id| {
+                bodies
+                    .iter()
+                    .find(|b| b.id == id)
+                    .cloned()
+                    .ok_or("Unknown navigation fixture body")
+            })
+            .collect::<Result<_, _>>()?;
         for (i, f) in t.frames.iter().enumerate() {
             let me = bodies
                 .iter()
                 .find(|b| b.id == BodyId::Creature(0))
-                .unwrap()
+                .ok_or("Missing navigation fixture focus body")?
                 .clone();
             if let Some(p) = f.retarget {
                 pilot.set(

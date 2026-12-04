@@ -187,21 +187,29 @@ pub fn update(
         density,
     };
     let refresh = qa.0.is_some() || display.cache.is_none_or(|old| old.refresh(key));
+    let Some(moon_texture) = display.moons.get(frame.moon as usize).cloned() else {
+        return;
+    };
     if refresh {
-        *meshes.get_mut(&display.meshes[0]).unwrap() =
-            mesh(&frame.vertices, &sky_parity::dome_indices());
-        display.cache = Some(key);
-        display.updates += 1;
+        let Some(mut dome_mesh) = meshes.get_mut(&display.meshes[0]) else {
+            return;
+        };
+        *dome_mesh = mesh(&frame.vertices, &sky_parity::dome_indices());
     } else if let Some(previous) = &display.frame {
         frame.vertices.clone_from(&previous.vertices);
     }
     let c = Color::srgb_u8(frame.fog_color[0], frame.fog_color[1], frame.fog_color[2]).to_linear();
     {
-        let mut dome = materials.get_mut(&display.materials[0]).unwrap();
+        let Some(mut dome) = materials.get_mut(&display.materials[0]) else {
+            return;
+        };
         dome.extension.fog_color = Vec4::new(c.red, c.green, c.blue, 1.);
         dome.extension.parameters.x = frame.sky_fog;
     }
     for (i, name) in ["Clouds", "SkyGlow", "Sun", "Moon"].into_iter().enumerate() {
+        let Some(mut layer_mesh) = meshes.get_mut(&display.meshes[i + 1]) else {
+            return;
+        };
         let batch = frame.batches.iter().find(|b| {
             if name == "Moon" {
                 b.texture.starts_with("Moon")
@@ -209,22 +217,26 @@ pub fn update(
                 b.texture == name
             }
         });
-        *meshes.get_mut(&display.meshes[i + 1]).unwrap() =
-            batch.map_or_else(|| mesh(&[], &[]), |b| mesh(&b.vertices, &b.indices));
+        *layer_mesh = batch.map_or_else(|| mesh(&[], &[]), |b| mesh(&b.vertices, &b.indices));
     }
-    materials
-        .get_mut(&display.materials[4])
-        .unwrap()
-        .base
-        .base_color_texture = Some(display.moons[frame.moon as usize].clone());
     {
-        let mut material = materials.get_mut(&display.materials[5]).unwrap();
-        material.base.base_color = Color::linear_rgba(
-            1.,
-            1.,
-            1.,
-            frame.stars.as_ref().map_or(0., |s| s.brightness),
-        );
+        let Some(mut moon) = materials.get_mut(&display.materials[4]) else {
+            return;
+        };
+        moon.base.base_color_texture = Some(moon_texture);
+    }
+    let Some(mut stars) = materials.get_mut(&display.materials[5]) else {
+        return;
+    };
+    stars.base.base_color = Color::linear_rgba(
+        1.,
+        1.,
+        1.,
+        frame.stars.as_ref().map_or(0., |s| s.brightness),
+    );
+    if refresh {
+        display.cache = Some(key);
+        display.updates += 1;
     }
     for (layer, mut transform, mut visibility) in &mut layers {
         if layer.0 == 5 {

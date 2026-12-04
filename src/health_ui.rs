@@ -15,12 +15,14 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             core.edit(IVec3::new(x, 90, z), 3);
         }
     }
-    core.spawn = [-1.5, 91. + crate::locomotion::EYE, 0.5];
+    core.simulation
+        .set_spawn_point([-1.5, 91. + crate::locomotion::EYE, 0.5]);
+    let course_spawn = core.simulation.spawn_point();
     let (owner, _) = core.join("Player".into(), None)?;
     core.disconnect(owner);
     core.local_owner = Some(owner);
     core.simulation.configure_player(owner, |a| {
-        a.view.position = core.spawn;
+        a.view.position = course_spawn;
         a.body = None;
         a.view.level = 10.;
         a.view.inventory.add_slot(0, 9, 7);
@@ -74,6 +76,9 @@ pub fn audit(
         yaw: 0.,
         ..default()
     };
+    if audit.phase == 0 && !crate::capture_output::scene_ready(&game) {
+        return;
+    }
     if time.elapsed_secs() > 4. {
         match audit.phase {
             0 => {
@@ -87,8 +92,15 @@ pub fn audit(
                 }
             }
             1 if time.elapsed_secs_f64() - audit.dead_at > 2. => {
-                assert!(game.life.as_ref().unwrap().respawn_ready);
-                assert_eq!(game.life.as_ref().unwrap().cause, "Impact with the ground");
+                let Some(life) = crate::capture_output::require_option(
+                    &mut exit,
+                    "Health capture did not receive a death snapshot",
+                    game.life.as_ref(),
+                ) else {
+                    return;
+                };
+                assert!(life.respawn_ready);
+                assert_eq!(life.cause, "Impact with the ground");
                 commands
                     .spawn((Screenshot::primary_window(), Shot))
                     .observe(captured);
@@ -109,11 +121,13 @@ pub fn audit(
                 input.active = false;
                 if client.saves_received > audit.saves {
                     let report = serde_json::json!({"route":"normal Input walk off a 26m course, server collision/health, read-only death view, normal Respawn and Save intents","death":audit.death,"respawn":{"health":game.health,"food":game.food,"air":game.air,"clothes":game.clothes,"inventory":game.inventory},"image":"validation/health-death-world.png"});
-                    std::fs::write(
+                    if !crate::capture_output::json(
+                        &mut exit,
                         "validation/health-native-report.json",
-                        serde_json::to_string_pretty(&report).unwrap(),
-                    )
-                    .unwrap();
+                        &report,
+                    ) {
+                        return;
+                    }
                     audit.enabled = false;
                     exit.write(AppExit::Success);
                 }
@@ -123,15 +137,20 @@ pub fn audit(
     }
     client.input = input;
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut audit: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut audit: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if shots.get(event.entity).is_ok() {
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save("validation/health-death-world.png")
-            .unwrap();
+        if !crate::capture_output::screenshot(
+            &mut exit,
+            "validation/health-death-world.png",
+            &event.image,
+        ) {
+            return;
+        }
         audit.shot = true;
     }
 }

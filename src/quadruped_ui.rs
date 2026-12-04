@@ -31,7 +31,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             // Declared momentum exercises real canter->trot->walk transitions;
             // the existing grazing controller and Body handle all deceleration.
             body: Some(crate::locomotion::Body {
-                profile: core.catalog.bodies[model],
+                profile: core.simulation.catalog().bodies[model],
                 position: [x, 71., 2.5],
                 velocity: [0., 0., -8.],
                 ..default()
@@ -49,7 +49,7 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             },
         });
     }
-    let seed = core.config.seed;
+    let seed = core.simulation.seed();
     let ids: Vec<_> = core.creatures().map(|animal| animal.view.id).collect();
     for id in ids {
         core.simulation.configure_creature(id, |animal| {
@@ -58,14 +58,16 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             animal.model_state = Some(state);
         })?;
     }
-    core.spawn = [0.5, 71. + crate::locomotion::EYE, -8.5];
+    core.simulation
+        .set_spawn_point([0.5, 71. + crate::locomotion::EYE, -8.5]);
+    let course_spawn = core.simulation.spawn_point();
     let player_ids: Vec<_> = core.simulation.player_ids().collect();
     for id in player_ids {
         core.simulation.configure_player(id, |actor| {
             actor.view.position = [
                 if id == 1 { 0.5 } else { 2.5 },
-                core.spawn[1],
-                core.spawn[2],
+                course_spawn[1],
+                course_spawn[2],
             ];
             actor.view.yaw = std::f32::consts::PI;
             actor.view.pitch = -0.08;
@@ -181,25 +183,30 @@ pub fn audit(
     }
     if audit.phase == 5 && client.saves_received > audit.saves {
         let report = serde_json::json!({"initialization_before_runtime":true,"post_transfer_state_injection":false,"only_ordinary_input_and_save":true,"states":audit.states,"maximum_injured_materials":audit.injury,"maximum_fading_materials":audit.fade,"maximum_living_bones":audit.living,"actual_audio_sinks":view.audio.observed,"audio":view.audio.report(),"particle_emissions":view.particles.emissions,"confirmed_save":true,"player_health":view.game.health,"images":["validation/quadruped-walk-world.png","validation/quadruped-injury-world.png","validation/quadruped-fade-world.png","validation/quadruped-removed-world.png"]});
-        std::fs::write(
+        if !crate::capture_output::json(
+            &mut exit,
             "validation/quadruped-native-report.json",
-            serde_json::to_string_pretty(&report).unwrap(),
-        )
-        .unwrap();
+            &report,
+        ) {
+            return;
+        }
         audit.enabled = false;
         exit.write(AppExit::Success);
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut audit: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut audit: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if let Ok(shot) = shots.get(event.entity) {
         audit.shots |= 1 << shot.0;
         let name = ["walk", "injury", "fade", "removed"][usize::from(shot.0)];
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save(format!("validation/quadruped-{name}-world.png"))
-            .unwrap();
+        crate::capture_output::screenshot(
+            &mut exit,
+            format!("validation/quadruped-{name}-world.png"),
+            &event.image,
+        );
     }
 }

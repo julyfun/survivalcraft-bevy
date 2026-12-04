@@ -127,7 +127,9 @@ pub fn verify() -> Result<serde_json::Value, String> {
             } else {
                 Some(3)
             },
-            profile: crate::body_parity::reference_profiles()["Player"],
+            profile: *crate::body_parity::reference_profiles()?
+                .get("Player")
+                .ok_or("Missing reference Player body")?,
             ..Default::default()
         };
         let mut fluids = crate::fluids::Fluids::default();

@@ -1,4 +1,5 @@
 //! Original Chase behavior, target scoring, attack geometry and callbacks.
+use crate::builtin::Json;
 use crate::{
     creature_motion::Rotation,
     creature_path::DirectPath,
@@ -9,7 +10,7 @@ use crate::{
 };
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 pub fn body_hash(id: BodyId) -> i32 {
     let encoded = match id {
         BodyId::Player(id) => id << 1,
@@ -32,9 +33,16 @@ pub struct Profile {
     pub auto_interact: f32,
     pub texture: String,
 }
+static DATA: Json<BTreeMap<String, Profile>> =
+    Json::new("chase metadata", include_bytes!("data/chase24.json"));
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn profiles() -> &'static BTreeMap<String, Profile> {
-    static DATA: OnceLock<BTreeMap<String, Profile>> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("data/chase24.json")).unwrap())
+    static EMPTY: BTreeMap<String, Profile> = BTreeMap::new();
+    DATA.get().unwrap_or(&EMPTY)
 }
 #[derive(Clone, Debug)]
 pub struct Body {
@@ -158,7 +166,7 @@ pub fn get_hit(
     if terrain.is_some_and(|h| h.distance <= distance) || distance >= 1.75 {
         return None;
     }
-    let b = bodies.iter().find(|b| b.id == id).unwrap();
+    let b = bodies.iter().find(|b| b.id == id)?;
     (id == target.id
         || child(b, target.id, bodies)
         || child(target, id, bodies)
@@ -480,9 +488,13 @@ impl State {
                 } else if self.remaining <= 0. {
                     self.suppression = float(&mut self.random, 10., 60.);
                     self.importance = 0.;
-                } else if self.target.is_none() {
+                } else if self.target.is_none() || self.last_target.is_none() {
                     self.importance = 0.;
-                } else if self.last_target.as_ref().unwrap().health <= 0. {
+                } else if self
+                    .last_target
+                    .as_ref()
+                    .is_some_and(|target| target.health <= 0.)
+                {
                     if p.feed && c.feed_available {
                         actions.feed_at = Some(c.time + f64::from(float(&mut self.random, 1., 3.)));
                     }
@@ -491,8 +503,7 @@ impl State {
                     self.importance = 0.;
                 } else if self.persistent && path.stuck {
                     self.transition(Phase::RandomMoving, path, pilot, c, actions);
-                } else {
-                    let target = self.last_target.as_ref().unwrap();
+                } else if let Some(target) = self.last_target.as_ref() {
                     if self.score(p, c, target) <= 0. {
                         self.unsuitable += self.dt;
                     } else {

@@ -1,5 +1,5 @@
 //! Placement geometry, support and inventory consumption on player components.
-//! Peer bounds are derived geometry until the remaining actors become resident.
+//! Peer bounds are derived from resident players.
 use super::{entities::*, *};
 
 #[derive(Clone, Copy, Debug)]
@@ -37,6 +37,38 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(PlacementStep)
         .add_systems(PlacementStep, place);
+}
+
+pub(super) fn run_action(
+    world: &mut World,
+    player: PlayerId,
+    request: Request,
+    loose_enabled: bool,
+) -> Result<bool, String> {
+    world.resource_mut::<Target>().0 = Some((player, request));
+    world.run_schedule(PlacementStep);
+    let effect = world
+        .resource_mut::<Events>()
+        .0
+        .take()
+        .ok_or("Placement result is missing")??;
+    let Some(effect) = effect else {
+        return Ok(false);
+    };
+    world
+        .resource_mut::<Terrain>()
+        .ensure(crate::terrain::key(effect.destination));
+    world
+        .run_system_cached_with(
+            terrain_changes::destroy_cell,
+            (effect.destination, effect.value, 0),
+        )
+        .map_err(|error| format!("Placement terrain mutation failed: {error}"))?;
+    let mut fault = None;
+    terrain_changes::flush_shapes(world, loose_enabled, &mut fault);
+    support::process_block_updates(world, loose_enabled, &mut fault);
+    interactions::publish_place(world, player);
+    fault.map_or(Ok(true), Err)
 }
 type PlayerData = (
     &'static mut Equipment,

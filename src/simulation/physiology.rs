@@ -63,12 +63,12 @@ pub struct Events {
     pub notices: Vec<(PlayerId, crate::protocol::ServerMessage)>,
     pub clothing: Vec<ClothingEffect>,
     pub results: Vec<Result<f32, String>>,
-    pub randoms: Vec<(PlayerId, crate::noise::Random)>,
     pub disease: Vec<super::disease::Effect>,
     pub blasts: Vec<crate::blast::Effect>,
     pub save_requested: bool,
     pub error: Option<String>,
 }
+#[cfg(test)]
 pub struct Output {
     #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
@@ -79,8 +79,8 @@ struct Stages {
     events: Vec<Events>,
     failed: bool,
 }
-pub struct Context<'a> {
-    pub world: &'a mut Terrain,
+#[cfg(test)]
+pub struct Context {
     pub sleep_clock: Option<super::rest::Clock>,
 }
 
@@ -137,31 +137,44 @@ pub fn configure(app: &mut App) {
         .add_systems(
             RestRequestStep,
             (clear_events, super::rest::process_requests).chain(),
+        );
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (
+            clear_events,
+            super::temperature::delayed_notices,
+            process_gear,
+            super::rest::process_requests,
         )
-        .add_systems(
-            AuthorityStep,
-            (
-                clear_events,
-                super::temperature::delayed_notices,
-                process_gear,
-                super::rest::process_requests,
-            )
-                .chain()
-                .in_set(Phase::Input)
-                .after(super::controls::Admission),
-        )
-        .add_systems(
-            AuthorityStep,
-            super::disease::update_sickness.in_set(Phase::Sickness),
-        )
-        .add_systems(AuthorityStep, update_metabolism.in_set(Phase::Metabolism))
-        .add_systems(AuthorityStep, super::rest::fatigue.in_set(Phase::Fatigue))
-        .add_systems(
-            AuthorityStep,
-            super::temperature::update.in_set(Phase::Vitals),
-        )
-        .add_systems(AuthorityStep, super::rest::sleeping.in_set(Phase::Sleep))
-        .add_systems(AuthorityStep, update_clothing.in_set(Phase::Clothing));
+            .chain()
+            .in_set(FixturePhase::Input)
+            .after(super::controls::Admission),
+    )
+    .add_systems(
+        AuthorityStep,
+        super::disease::update_sickness.in_set(FixturePhase::Sickness),
+    )
+    .add_systems(
+        AuthorityStep,
+        update_metabolism.in_set(FixturePhase::Metabolism),
+    )
+    .add_systems(
+        AuthorityStep,
+        super::rest::fatigue.in_set(FixturePhase::Fatigue),
+    )
+    .add_systems(
+        AuthorityStep,
+        super::temperature::update.in_set(FixturePhase::Vitals),
+    )
+    .add_systems(
+        AuthorityStep,
+        super::rest::sleeping.in_set(FixturePhase::Sleep),
+    )
+    .add_systems(
+        AuthorityStep,
+        update_clothing.in_set(FixturePhase::Clothing),
+    );
 }
 fn clear_events(mut events: ResMut<Events>) {
     *events = Events::default();
@@ -397,7 +410,6 @@ fn process_gear(
                         .as_mut()
                         .ok_or("Player clothing is missing")?;
                     let (power, changes) = state.armor(power, !rules.survival);
-                    events.randoms.push((request.player, state.random.clone()));
                     events.clothing.push(ClothingEffect {
                         player: request.player,
                         position: body.body.position,
@@ -466,7 +478,131 @@ fn process_gear(
     }
 }
 
+fn run_schedule(world: &mut World, pass: Pass) -> Vec<Events> {
+    let conditions = matches!(&pass, Pass::Conditions);
+    match pass {
+        Pass::Conditions => world.run_schedule(ConditionsStep),
+        #[cfg(test)]
+        Pass::Clothing => world.run_schedule(ClothingStep),
+        Pass::Sickness => world.run_schedule(SicknessStep),
+        #[cfg(test)]
+        Pass::Vitals => world.run_schedule(VitalsStep),
+        Pass::VitalNotices => world.run_schedule(VitalNoticesStep),
+        Pass::Rest(request) => {
+            world.resource_mut::<rest::Requests>().0.push(request);
+            world.run_schedule(RestRequestStep);
+        }
+        Pass::Gear(request) => {
+            world.resource_mut::<Requests>().0.push(request);
+            world.run_schedule(GearStep);
+        }
+    }
+    if conditions {
+        std::mem::take(&mut world.resource_mut::<Stages>().events)
+    } else {
+        vec![std::mem::take(&mut *world.resource_mut::<Events>())]
+    }
+}
+
+pub(super) fn update(world: &mut World, pass: Pass) -> Result<Vec<Result<f32, String>>, String> {
+    if matches!(pass, Pass::Conditions) {
+        let time = world.resource::<timeflow::WorldTime>();
+        let day = time.calendar.view(time.elapsed);
+        let clock = rest::Clock {
+            fade_dt: if time.policy.updates > 1 {
+                (1. / rest::REFERENCE_HZ) as f32
+            } else {
+                DT
+            },
+            day: day.time_of_day,
+            day_start: day.starts[1],
+            dusk_start: day.starts[2],
+        };
+        world.insert_resource(clock);
+    }
+    let mut results = Vec::new();
+    for events in run_schedule(world, pass) {
+        if let Some(error) = events.error {
+            return Err(error);
+        }
+        world
+            .resource_mut::<effects::Outbox>()
+            .0
+            .extend(events.notices);
+        for change in events.clothing {
+            effects::publish_clothing(world, change)?;
+        }
+        world
+            .resource_mut::<SaveRequest>()
+            .record(events.save_requested);
+        for effect in events.blasts {
+            effects::publish_blast(world, effect)?;
+        }
+        for effect in events.disease {
+            publish_disease_effect(world, effect)?;
+        }
+        results.extend(events.results);
+    }
+    Ok(results)
+}
+
+fn publish_disease_effect(world: &mut World, effect: disease::Effect) -> Result<(), String> {
+    match effect {
+        disease::Effect::Sound {
+            directory,
+            pitch,
+            position,
+            minimum,
+        } => {
+            let paths = crate::feeding_audio::paths(directory)?
+                .ok_or_else(|| format!("Unknown physiology sound directory: {directory}"))?;
+            let clock = world.resource::<timeflow::WorldTime>().calendar.game_time;
+            let seed = world.resource::<Rules>().seed;
+            let sound = effects::material_state(world, seed).select_paths(
+                paths,
+                1.,
+                pitch,
+                Vec3::from_array(position),
+                minimum,
+                clock,
+            );
+            if let Some(sound) = sound {
+                let result = effects::publish_material(world, sound, false);
+                world.resource_mut::<SaveRequest>().record(true);
+                result?;
+            }
+        }
+        disease::Effect::Notice(player, notice) => {
+            world.resource_mut::<effects::Outbox>().0.push((
+                player,
+                crate::protocol::ServerMessage::PhysiologyNotice(notice),
+            ))
+        }
+        disease::Effect::Noise { player, position } => reactions::publish_resident(
+            world,
+            reactions::Operation::Noise {
+                source: Some(BodyId::Player(player)),
+                position: Vec3::from_array(position),
+                loudness: 0.25,
+                range: 10.,
+            },
+        )?,
+    }
+    Ok(())
+}
+
 impl AuthorityWorld {
+    pub(crate) fn update_player_physiology(
+        &mut self,
+        rules: Rules,
+        pass: Pass,
+    ) -> Result<Vec<Result<f32, String>>, String> {
+        self.world.insert_resource(self.phase_frame());
+        self.world.insert_resource(rules);
+        update(&mut self.world, pass)
+    }
+
+    #[cfg(test)]
     pub fn player_update(
         &mut self,
         rules: Rules,
@@ -478,42 +614,11 @@ impl AuthorityWorld {
         let cohort = self.enter_players(players)?;
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
-        std::mem::swap(context.world, &mut self.world.resource_mut::<Terrain>());
         if let Some(clock) = context.sleep_clock {
             self.world.insert_resource(clock);
         }
-        let conditions = matches!(&pass, Pass::Conditions);
-        match pass {
-            Pass::Conditions => self.world.run_schedule(ConditionsStep),
-            #[cfg(test)]
-            Pass::Clothing => self.world.run_schedule(ClothingStep),
-            Pass::Sickness => self.world.run_schedule(SicknessStep),
-            #[cfg(test)]
-            Pass::Vitals => self.world.run_schedule(VitalsStep),
-            Pass::VitalNotices => self.world.run_schedule(VitalNoticesStep),
-            Pass::Rest(request) => {
-                self.world
-                    .resource_mut::<super::rest::Requests>()
-                    .0
-                    .push(request);
-                self.world.run_schedule(RestRequestStep);
-            }
-            Pass::Gear(request) => {
-                self.world.resource_mut::<Requests>().0.push(request);
-                self.world.run_schedule(GearStep);
-            }
-        }
-        std::mem::swap(context.world, &mut self.world.resource_mut::<Terrain>());
-        let _players = self.finish_players(cohort, true, false)?;
-        let events = if conditions {
-            std::mem::take(&mut self.world.resource_mut::<Stages>().events)
-        } else {
-            vec![std::mem::take(&mut *self.world.resource_mut::<Events>())]
-        };
-        Ok(Output {
-            #[cfg(test)]
-            players: _players,
-            events,
-        })
+        let events = run_schedule(&mut self.world, pass);
+        let players = self.finish_players(cohort, true)?;
+        Ok(Output { players, events })
     }
 }

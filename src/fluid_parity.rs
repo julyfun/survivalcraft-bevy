@@ -239,7 +239,9 @@ pub fn verify() -> Result<Vec<Report>, String> {
         let mut body = Body {
             position: c.position,
             velocity: c.velocity,
-            profile: reference_profiles()[&c.template],
+            profile: *reference_profiles()?
+                .get(&c.template)
+                .ok_or_else(|| format!("Missing reference fluid body {}", c.template))?,
             standing: if c.grounded { Some(3) } else { None },
             crouch: c.crouch,
             target_crouch: c.crouch,
@@ -355,8 +357,9 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
             );
         }
     }
-    core.spawn = [-3.5, 69. + crate::locomotion::EYE, 0.5];
-    let course_spawn = core.spawn;
+    core.simulation
+        .set_spawn_point([-3.5, 69. + crate::locomotion::EYE, 0.5]);
+    let course_spawn = core.simulation.spawn_point();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.configure_player(player_id, |a| {
             a.view.position = course_spawn;

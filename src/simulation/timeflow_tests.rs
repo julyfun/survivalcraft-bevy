@@ -257,12 +257,12 @@ fn climate_and_storm_resources_survive_interleaved_authority_phases() {
     let mut weather = authority.time().weather.clone();
     let mut storm = authority.storm().clone();
     let mut elapsed = authority.time().elapsed;
-    let mut terrain = Terrain::new(0, true);
-    let mut catalog = crate::simulation::tests::fixture()
+    let catalog = crate::simulation::tests::fixture()
         .0
         .world_mut()
         .remove_resource::<Catalog>()
         .unwrap();
+    authority.set_catalog(catalog);
     let mut frame = Frame {
         dt: 0.2,
         ..Default::default()
@@ -301,14 +301,11 @@ fn climate_and_storm_resources_survive_interleaved_authority_phases() {
         let output = authority
             .storms(
                 storms::Context {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
                     rules: Rules::default(),
                     frame: Frame { ..frame },
                 },
                 storms::Batch {
                     operation: storms::Operation::Finish,
-                    saved: ignition::Saved::default(),
                     players: (BTreeMap::new()).into(),
                     creatures: Vec::new().into(),
                 },

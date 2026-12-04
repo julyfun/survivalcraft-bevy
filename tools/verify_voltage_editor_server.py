@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from server_probe_client import Peer, wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -165,7 +165,7 @@ try:
     use()
     drive(lambda: all(level(peer) == 1 for peer in peers))
     restored = pause_save()
-    assert restored['version'] == 7
+    assert restored['version'] == SAVE_VERSION
     assert owner.you['inventory'] == before_inventory
     stop()
     report = dict(mode=a.mode, protocol=VERSION, save_version=restored['version'],

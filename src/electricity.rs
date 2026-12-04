@@ -73,40 +73,53 @@ struct Tables {
     wire: Vec<u8>,
     ports: Vec<u8>,
 }
-fn tables() -> &'static Tables {
-    static TABLES: OnceLock<Tables> = OnceLock::new();
-    TABLES.get_or_init(|| {
-        let mut raw = Vec::new();
-        flate2::read::GzDecoder::new(&include_bytes!("data/electricity24.bin.gz")[..])
-            .read_to_end(&mut raw)
-            .unwrap();
-        assert_eq!(&raw[..6], b"ECT24\0");
-        let ids = std::array::from_fn(|i| u16::from_le_bytes([raw[6 + i * 2], raw[7 + i * 2]]));
-        let mut at = 30;
-        let mut take = |n| {
-            let data = raw[at..at + n].to_vec();
-            at += n;
-            data
-        };
-        let paths = take(720)
-            .chunks_exact(6)
-            .map(|p| (p[0] != 128).then(|| std::array::from_fn(|i| p[i] as i8)))
-            .collect();
-        let _directions = take(36);
-        let _faces = take(30);
-        let wire = take(384);
-        let ports = take(110592);
-        assert_eq!(at, raw.len());
-        Tables {
-            ids,
-            paths,
-            directions: _directions,
-            #[cfg(test)]
-            faces: _faces,
-            wire,
-            ports,
-        }
-    })
+fn tables() -> Result<&'static Tables, &'static str> {
+    static TABLES: OnceLock<Result<Tables, String>> = OnceLock::new();
+    TABLES
+        .get_or_init(|| {
+            let mut raw = Vec::new();
+            flate2::read::GzDecoder::new(&include_bytes!("data/electricity24.bin.gz")[..])
+                .read_to_end(&mut raw)
+                .map_err(|error| format!("Cannot decompress electricity metadata: {error}"))?;
+            if raw.len() != 30 + 720 + 36 + 30 + 384 + 110592 || !raw.starts_with(b"ECT24\0") {
+                return Err("Invalid electricity metadata header or size".into());
+            }
+            let ids = std::array::from_fn(|i| u16::from_le_bytes([raw[6 + i * 2], raw[7 + i * 2]]));
+            let mut at = 30;
+            let mut take = |n| {
+                let data = raw[at..at + n].to_vec();
+                at += n;
+                data
+            };
+            let paths = take(720)
+                .chunks_exact(6)
+                .map(|p| (p[0] != 128).then(|| std::array::from_fn(|i| p[i] as i8)))
+                .collect();
+            let directions = take(36);
+            let _faces = take(30);
+            let wire = take(384);
+            let ports = take(110592);
+            if directions.iter().any(|&value| value > 4 && value != 255)
+                || ports.iter().any(|&value| value > 2 && value != 255)
+            {
+                return Err("Invalid electricity connection types".into());
+            }
+            Ok(Tables {
+                ids,
+                paths,
+                directions,
+                #[cfg(test)]
+                faces: _faces,
+                wire,
+                ports,
+            })
+        })
+        .as_ref()
+        .map_err(String::as_str)
+}
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    tables().map(|_| ())
 }
 pub fn connector(value: u32, mount: u8, face: u8) -> Option<u8> {
     if mount > 5 || face > 5 {
@@ -124,7 +137,7 @@ pub fn connector(value: u32, mount: u8, face: u8) -> Option<u8> {
     if crate::delay_gates::supported(value) {
         return crate::delay_gates::connector(value, mount, face);
     }
-    let t = tables();
+    let t = tables().ok()?;
     let index = t.ids.iter().position(|&id| u32::from(id) == value & 1023)?;
     let port = t.ports[index * 256 * 36
         + ((value >> 14) & 255) as usize * 36
@@ -136,10 +149,10 @@ pub fn connector_direction(mount: u8, rotation: u8, face: u8) -> Option<u8> {
     if mount > 5 || face > 5 {
         return None;
     }
-    let direction = tables().directions[mount as usize * 6 + face as usize];
+    let direction = tables().ok()?.directions[mount as usize * 6 + face as usize];
     (direction != 255).then(|| {
         if direction < 4 {
-            (direction + rotation) % 4
+            (direction + rotation % 4) % 4
         } else {
             direction
         }
@@ -147,7 +160,7 @@ pub fn connector_direction(mount: u8, rotation: u8, face: u8) -> Option<u8> {
 }
 #[cfg(test)]
 pub fn connector_face(mount: u8, direction: u8) -> u8 {
-    tables().faces[mount as usize * 5 + direction as usize]
+    tables().unwrap().faces[mount as usize * 5 + direction as usize]
 }
 pub fn connected_wire_faces(value: u32, face: u8) -> u8 {
     if face > 5 {
@@ -159,7 +172,9 @@ pub fn connected_wire_faces(value: u32, face: u8) -> u8 {
     if value & 1023 != 133 {
         return 0;
     }
-    tables().wire[((value >> 14) & 63) as usize * 6 + face as usize]
+    tables().map_or(0, |table| {
+        table.wire[((value >> 14) & 63) as usize * 6 + face as usize]
+    })
 }
 pub fn connection_mask(value: u32) -> u32 {
     let data = value >> 14;
@@ -265,11 +280,17 @@ pub(crate) fn connection_paths(
     from: CellFace,
     sample: impl Fn(Point) -> u32,
 ) -> Vec<([i8; 6], u8, u8)> {
+    let Ok(table) = tables() else {
+        return Vec::new();
+    };
+    if from.face > 5 {
+        return Vec::new();
+    }
     let mut found = Vec::new();
     let value = sample(from.cell);
     for direction in 0..5 {
         for i in 0..4 {
-            let Some(path) = tables().paths[from.face as usize * 20 + direction * 4 + i] else {
+            let Some(path) = table.paths[from.face as usize * 20 + direction * 4 + i] else {
                 break;
             };
             let Some(port) = connector(value, from.face, path[4] as u8) else {

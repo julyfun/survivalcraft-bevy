@@ -129,11 +129,6 @@ fn ecs_inventory_personal_recipe_consumption_and_remains_match_the_original_stor
     let mut expected_bag = actor.view.inventory.clone();
     let mut expected_table = actor.view.personal_crafting.clone();
     let entity = spawn_player(app.world_mut(), actor, true).unwrap();
-    app.world_mut()
-        .get_mut::<PlayerProjection>(entity)
-        .unwrap()
-        .0
-        .level = 1.;
     let first = slots(0, 26, sample(9, 3), Slot::default());
     {
         let mut oracle = crafting_table::Stores {
@@ -222,12 +217,6 @@ fn ecs_inventory_container_generations_open_state_and_canonical_bag_gate_transfe
         },
     );
     assert!(execute(&mut app)[0].is_err());
-    app.world_mut()
-        .get_mut::<PlayerProjection>(entity)
-        .unwrap()
-        .0
-        .inventory
-        .slots[0] = sample(9, 99);
     enqueue(
         &mut app,
         1,
@@ -423,12 +412,6 @@ fn ecs_inventory_parameter_edits_use_owned_slots_and_preserve_creative_replaceme
             actor.view.inventory.add_slot(0, value, 3);
             let expected = actor.view.inventory.slot(0);
             let entity = spawn_player(app.world_mut(), actor, true).unwrap();
-            app.world_mut()
-                .get_mut::<PlayerProjection>(entity)
-                .unwrap()
-                .0
-                .inventory
-                .slots[0] = Slot::default();
             for _ in 0..2 {
                 enqueue(
                     &mut app,
@@ -491,7 +474,7 @@ fn ecs_inventory_inspection_closes_container_and_drag_sessions_on_the_owned_enti
 fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_transactions() {
     for kind in 0..3 {
         let (app, mut actor) = fixture();
-        let mut catalog = app.world().resource::<Catalog>().clone();
+        let catalog = app.world().resource::<Catalog>().clone();
         let catalog_storage = std::ptr::from_ref(&catalog.bodies["Player"]);
         actor.view.inventory.add_slot(0, 9, 4);
         actor.body = None;
@@ -510,6 +493,7 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
             Contents::Furnace(c) => serde_json::to_value(c).unwrap(),
         };
         let mut world = AuthorityWorld::new().unwrap();
+        world.set_catalog(catalog);
         let output = world
             .inventory_changes(
                 Rules::default(),
@@ -529,7 +513,6 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
                         },
                     }],
                 },
-                &mut catalog,
             )
             .unwrap();
         assert!(output.events.0[0].is_err());
@@ -541,7 +524,7 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
             personal_storage
         );
         assert_eq!(
-            std::ptr::from_ref(&catalog.bodies["Player"]),
+            std::ptr::from_ref(&world.catalog().bodies["Player"]),
             catalog_storage
         );
         let restored = match &world.store(&cell).unwrap().contents {
@@ -567,7 +550,6 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
                         },
                     }],
                 },
-                &mut catalog,
             )
             .unwrap();
         assert_eq!(output.events.0, [Ok(true)]);

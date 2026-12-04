@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import time
 from server_probe_client import Peer
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -123,7 +123,7 @@ try:
         assert owner.you['level']==5. and owner.you['life']['cause']=='Choked'
         assert all(v['position']==drops[0]['position'] and v['creation_time']==100. for v in drops)
         command(owner,'Choke',False);command(owner,'Save');stored=pause_save(owner,save)
-        assert stored['elapsed']==100. and stored['version']==6
+        assert stored['elapsed']==100. and stored['version']==SAVE_VERSION
         normal,creative=families(stored['players'][str(who)],mode)
         assert all(s['count']==0 for s in normal['slots']) and creative['slots'][0]['value']==3 and creative['slots'][5]['value']==89
         assert stored['players'][str(who)]['clothing']['layers']==[[203|(32<<14)],[203|(37<<14)],[],[203|(26<<14)]]

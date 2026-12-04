@@ -89,9 +89,6 @@ impl State {
             self.initialized = true;
         }
     }
-    pub fn escaping(&self) -> bool {
-        self.fly_escape.is_some() || self.swim_escape.is_some()
-    }
     pub fn valid(&self) -> bool {
         let q = self.rotation.0;
         let len = q.iter().map(|v| v * v).sum::<f32>();

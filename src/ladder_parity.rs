@@ -1,48 +1,12 @@
 //! Replay actual original locomotion, body/model phases and ladder constructors.
 use crate::{
-    body_profile::BodyProfile,
+    body_parity::{Profile, profile},
     locomotion::{Body, Control},
     material_audio,
     terrain::{Chunk, Terrain},
 };
 use bevy::math::{IVec2, IVec3, Vec3};
 use serde::Deserialize;
-use std::collections::BTreeMap;
-#[derive(Deserialize)]
-struct Profile {
-    body: BTreeMap<String, String>,
-    locomotion: BTreeMap<String, String>,
-}
-fn profile(source: &Profile) -> BodyProfile {
-    let b = &source.body;
-    let l = &source.locomotion;
-    let number = |map: &BTreeMap<String, String>, key: &str| map[key].parse::<f32>().unwrap();
-    let v = |key: &str| {
-        b[key]
-            .split(',')
-            .map(|s| s.parse::<f32>().unwrap())
-            .collect::<Vec<_>>()
-    };
-    let size = v("BoxSize");
-    let air = v("AirDrag");
-    let water = v("WaterDrag");
-    BodyProfile {
-        size: [size[0], size[1], size[2]],
-        mass: number(b, "Mass"),
-        rise: number(b, "MaxSmoothRiseHeight"),
-        can_crouch: b["CanCrouch"] == "True",
-        can_embed_in_ice: b.get("CanEmbedInIce").is_some_and(|v| v == "True"),
-        walk: number(l, "WalkSpeed"),
-        jump: number(l, "JumpSpeed"),
-        ladder: number(l, "LadderSpeed"),
-        acceleration: number(l, "AccelerationFactor"),
-        air_walk: number(l, "InAirWalkFactor"),
-        min_friction: number(l, "MinFrictionFactor"),
-        air_drag: [air[0], air[1]],
-        density: number(b, "Density"),
-        water_drag: [water[0], water[1]],
-    }
-}
 #[derive(Deserialize, PartialEq, Debug)]
 struct Record {
     name: String,
@@ -166,7 +130,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         let mut world = Terrain::new(42, true);
         world.chunks.insert(IVec2::ZERO, Chunk::empty());
         let mut body = Body {
-            profile: profile(&r.profile),
+            profile: profile(&r.profile)?,
             stun_time: c.initial_stun,
             ..Default::default()
         };
@@ -308,7 +272,7 @@ pub fn verify_body() -> Result<serde_json::Value, String> {
         let mut body = Body {
             position: [0.5, 65., 1.1],
             standing: Some(3),
-            profile: profile(&r.profile),
+            profile: profile(&r.profile)?,
             ..Default::default()
         };
         let mut audio = material_audio::State::new(42, 59);

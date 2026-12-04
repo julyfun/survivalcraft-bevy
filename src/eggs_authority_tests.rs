@@ -8,7 +8,6 @@ fn open(path: std::path::PathBuf) -> Core {
             flat: true,
             survival: true,
             save: path,
-            legacy: None,
             source: None,
         },
         crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -29,7 +28,7 @@ fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save11_validation_and_
         assert_eq!(a.view.id, id);
         assert_eq!(
             a.body.as_ref().unwrap().profile,
-            c.catalog.bodies[&t.template]
+            c.simulation.catalog().bodies[&t.template]
         );
         assert!(
             c.simulation
@@ -49,7 +48,7 @@ fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save11_validation_and_
     c.simulation.remove_creature(last);
     c.save().unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 11);
+    assert_eq!(saved["version"], crate::authority::SAVE_VERSION);
     assert!(
         c.creatures()
             .any(|e| e.constant_spawn && crate::chase_server::template(e.view.model) == "Werewolf")
@@ -81,19 +80,19 @@ fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save11_validation_and_
         bad["next_creature"] = changed;
         std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
         assert!(
-            Core::open(loaded.config.clone(), loaded.catalog.clone()).is_err(),
+            Core::open(loaded.launch_config(), loaded.simulation.catalog().clone()).is_err(),
             "{label}"
         );
     }
     let mut bad = saved.clone();
     bad["version"] = json!(9);
     std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
-    assert!(Core::open(loaded.config.clone(), loaded.catalog.clone()).is_err());
+    assert!(Core::open(loaded.launch_config(), loaded.simulation.catalog().clone()).is_err());
     bad = saved;
     bad.as_object_mut().unwrap().remove("next_creature");
     std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
-    assert!(Core::open(loaded.config.clone(), loaded.catalog.clone()).is_err());
-    std::fs::write("validation/natural-authority-factory-schema.json",serde_json::to_vec_pretty(&json!({"full_domain_factories":50,"immediate_body_space_registration":true,"save_version":11,"counter_survives_entity_removal_and_reload":true,"duration_025_resets_to_2_on_reload":true,"invalid_counters_and_versions_rejected":true,"full_flying_swimming_humanoid_ai_claimed":false})).unwrap()).unwrap();
+    assert!(Core::open(loaded.launch_config(), loaded.simulation.catalog().clone()).is_err());
+    std::fs::write("validation/natural-authority-factory-schema.json",serde_json::to_vec_pretty(&json!({"full_domain_factories":50,"immediate_body_space_registration":true,"save_version":crate::authority::SAVE_VERSION,"counter_survives_entity_removal_and_reload":true,"duration_025_resets_to_2_on_reload":true,"invalid_counters_and_versions_rejected":true,"full_flying_swimming_humanoid_ai_claimed":false})).unwrap()).unwrap();
 }
 #[test]
 fn eggs_original_spawn_fade_025_duration_and_nonpositive_gate() {
@@ -143,7 +142,7 @@ fn natural_legacy_population_reserves_identity_before_any_successful_spawn_or_re
     c.replace_creatures(imported);
     c.simulation.set_next_creature(None);
     *c.simulation.body_space_mut() = Default::default();
-    c.config.natural_spawning = true;
+    c.simulation.set_natural_spawning(true);
     c.simulation.time_mut().calendar.game_time = 1.;
     c.simulation.time_mut().elapsed = 1.;
     c.update_natural_population().unwrap();
@@ -153,7 +152,7 @@ fn natural_legacy_population_reserves_identity_before_any_successful_spawn_or_re
     c.simulation.clear_creatures();
     *c.simulation.body_space_mut() = Default::default();
     c.save().unwrap();
-    let mut loaded = Core::open(c.config.clone(), c.catalog.clone()).unwrap();
+    let mut loaded = Core::open(c.launch_config(), c.simulation.catalog().clone()).unwrap();
     assert_eq!(loaded.simulation.next_creature(), Some(901));
     assert_eq!(
         loaded

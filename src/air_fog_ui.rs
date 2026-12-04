@@ -32,13 +32,13 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::calendar_ui::prepare_course(core, 0.125, 1)?;
     let elapsed = core.simulation.time().elapsed;
     let season = core.simulation.time().calendar.view(elapsed).season;
-    core.simulation.time_mut().weather = crate::weather::State::new(core.config.seed);
+    core.simulation.time_mut().weather = crate::weather::State::new(core.simulation.seed());
     core.simulation.time_mut().weather.manual_fog_start(0.);
     core.simulation
         .time_mut()
         .weather
         .update(elapsed, 25., season);
-    core.world.weather = core.simulation.time().weather.view();
+    core.simulation.terrain_mut().weather = core.simulation.time().weather.view();
     // Isolated course population is prepared before the same production server
     // takes ownership; the rendering client only receives creature snapshots.
     core.simulation.clear_creatures();
@@ -135,6 +135,7 @@ fn world_captured(
     view: Res<air_fog_view::Presentation>,
     game: Res<crate::Session>,
     state: WorldState,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(capture.entity) {
         return;
@@ -145,10 +146,30 @@ fn world_captured(
         camera,
         diagnostics,
     } = state;
-    let image = capture.image.clone().try_into_dynamic().unwrap();
-    image.save("validation/air-fog-world-native.png").unwrap();
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode air fog ui screenshot",
+        capture.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save air fog ui screenshot",
+        image.save("validation/air-fog-world-native.png"),
+    )
+    .is_none()
+    {
+        return;
+    }
     let uniforms:Vec<_>=materials.iter().filter(|(_,m)| !m.extension.fixed).map(|(_,m)|serde_json::json!({"model":m.extension.model,"color":m.extension.fog.color.to_array(),"haze":m.extension.fog.haze.to_array(),"layer":m.extension.fog.layer.to_array()})).collect();
-    std::fs::write("validation/air-fog-world-native.json",serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"render_uniform_injection":false,"production_authority":true,"world_models":diagnostics.report(client.creatures.len()),"weather":game.weather,"input":view.input,"fog":view.fog,"height_enabled":view.height_enabled,"material_uniforms":uniforms,"eye":camera.0.translation.to_array(),"camera_color":camera.1.color.to_srgba().to_f32_array(),"elapsed":game.elapsed,"size":[image.width(),image.height()]})).unwrap()).unwrap();
+    if !crate::capture_output::json(
+        &mut exit,
+        "validation/air-fog-world-native.json",
+        &serde_json::json!({"native_gpu_capture":true,"render_uniform_injection":false,"production_authority":true,"world_models":diagnostics.report(client.creatures.len()),"weather":game.weather,"input":view.input,"fog":view.fog,"height_enabled":view.height_enabled,"material_uniforms":uniforms,"eye":camera.0.translation.to_array(),"camera_color":camera.1.color.to_srgba().to_f32_array(),"elapsed":game.elapsed,"size":[image.width(),image.height()]}),
+    ) {
+        return;
+    }
     audit.phase = 1;
     audit.frames = 0;
 }
@@ -156,19 +177,34 @@ fn world_captured(
 pub struct CameraProbe;
 #[derive(Component)]
 struct Shot;
-fn source(index: usize) -> (Input, Fog) {
-    static DATA: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-    let data = DATA.get_or_init(|| {
-        serde_json::from_reader(flate2::read::GzDecoder::new(
-            &include_bytes!("../tests/fixtures/airfog24/reference.json.gz")[..],
-        ))
-        .unwrap()
-    });
-    let s = &data["samples"][CASES[index]];
-    (
-        serde_json::from_value(s.clone()).unwrap(),
-        serde_json::from_value(s.clone()).unwrap(),
-    )
+#[derive(serde::Deserialize)]
+struct AirFogSample {
+    #[serde(flatten)]
+    input: Input,
+    #[serde(flatten)]
+    fog: Fog,
+}
+
+pub(crate) fn source_sample(index: usize) -> Result<(Input, Fog), String> {
+    #[derive(serde::Deserialize)]
+    struct Reference {
+        samples: Vec<AirFogSample>,
+    }
+    static DATA: std::sync::OnceLock<Result<Reference, String>> = std::sync::OnceLock::new();
+    let sample = crate::capture_output::gzip_fixture(
+        &DATA,
+        "air fog fixture",
+        include_bytes!("../tests/fixtures/airfog24/reference.json.gz"),
+    )?
+    .samples
+    .get(index)
+    .ok_or_else(|| format!("Missing air fog sample {index}"))?;
+    Ok((sample.input, sample.fog.clone()))
+}
+
+fn source(phase: usize) -> Result<(Input, Fog), String> {
+    let &index = CASES.get(phase).ok_or("Missing air fog phase")?;
+    source_sample(index)
 }
 pub fn setup(
     mut commands: Commands,
@@ -239,7 +275,7 @@ pub struct Relative(Vec3);
 pub fn audit(
     mut commands: Commands,
     mut audit: ResMut<Audit>,
-    time: Res<Time<Real>>,
+    (time, game): crate::capture_output::ProbeClock,
     camera: Option<Single<&mut Transform, With<CameraProbe>>>,
     mut quads: Query<(&Relative, &mut Transform), Without<CameraProbe>>,
     mut materials: ResMut<Assets<FogMaterial>>,
@@ -257,14 +293,26 @@ pub fn audit(
         audit.pending = true;
         return;
     }
-    let (input, fog) = source(audit.phase);
+    let Some((input, fog)) =
+        crate::capture_output::require_result(&mut exit, "Load air fog probe", source(audit.phase))
+    else {
+        return;
+    };
     let eye = Vec3::from_array(input.eye);
     camera.translation = eye;
     for (relative, mut t) in &mut quads {
         t.translation = eye + relative.0;
     }
     for handle in &audit.materials {
-        materials.get_mut(handle).unwrap().extension.fog = Uniform::from_fog(&fog);
+        let Some(mut material) = materials.get_mut(handle) else {
+            crate::capture_output::fail(&mut exit, "Missing material for air fog probe");
+            return;
+        };
+        material.extension.fog = Uniform::from_fog(&fog);
+    }
+    if !crate::capture_output::scene_ready(&game) {
+        audit.frames = 0;
+        return;
     }
     audit.frames += 1;
     if audit.frames < 45 || time.elapsed_secs() < 3. {
@@ -279,30 +327,47 @@ fn captured(
     capture: On<ScreenshotCaptured>,
     shots: Query<(), With<Shot>>,
     mut audit: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(capture.entity) {
         return;
     }
-    let image = capture
-        .image
-        .clone()
-        .try_into_dynamic()
-        .expect("Air fog GPU capture");
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode air fog ui screenshot",
+        capture.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     if image.to_rgba8().get_pixel(590, 360).0[3] == 0 {
         audit.pending = false;
         audit.frames = 0;
         return;
     }
-    let (input, fog) = source(audit.phase);
+    let Some((input, fog)) =
+        crate::capture_output::require_result(&mut exit, "Load air fog probe", source(audit.phase))
+    else {
+        return;
+    };
     let name = format!("source-{}", CASES[audit.phase]);
-    image
-        .save(format!("validation/air-fog-native-{name}.png"))
-        .unwrap();
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save air fog ui screenshot",
+        image.save(format!("validation/air-fog-native-{name}.png")),
+    )
+    .is_none()
+    {
+        return;
+    }
     audit.reports.push(serde_json::json!({"name":name,"input":input,"fog":fog,"size":[image.width(),image.height()]}));
     audit.phase += 1;
     audit.frames = 0;
     audit.pending = false;
     if audit.phase == CASES.len() {
-        std::fs::write("validation/air-fog-native-report.json",serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"source_parameter_injection":true,"scope":"Actual production FogMaterial on 3D white geometry, source air-fog parameters and unfogged controls. Bevy GPU evidence, not original device pixels.","points":audit.points,"cases":audit.reports})).unwrap()).unwrap();
+        crate::capture_output::json(
+            &mut exit,
+            "validation/air-fog-native-report.json",
+            &serde_json::json!({"native_gpu_capture":true,"source_parameter_injection":true,"scope":"Actual production FogMaterial on 3D white geometry, source air-fog parameters and unfogged controls. Bevy GPU evidence, not original device pixels.","points":audit.points,"cases":audit.reports}),
+        );
     }
 }

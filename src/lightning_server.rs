@@ -1,88 +1,16 @@
 //! Server-only natural strikes. No client intent can choose a strike or a body.
-use crate::{
-    authority::Core,
-    lightning,
-    protocol::ServerMessage,
-    simulation::{
-        Frame, Rules, ignition,
-        storms::{self, Operation},
-    },
-};
-use bevy::math::{IVec2, IVec3, Vec3};
+#[cfg(test)]
+use crate::simulation::storms::Operation;
+use crate::{authority::Core, lightning};
+use bevy::math::{IVec2, IVec3};
+#[cfg(test)]
 impl Core {
     fn storm_action(&mut self, operation: Operation) -> Result<(), String> {
         if let Some(error) = &self.simulation_error {
             return Err(error.clone());
         }
-        let frame = Frame {
-            tick: self.tick,
-            age: self.simulation.time().elapsed,
-            game_time: self.simulation.time().calendar.game_time,
-            dt: self.sim_dt,
-        };
-        let rules = Rules {
-            seed: self.config.seed,
-            survival: self.config.survival,
-            mode: self.mode() as u8,
-            mechanics: self.mechanics(),
-        };
-        let need_bodies = matches!(operation, Operation::Sample)
-            && storms::can_sample(&self.simulation.time().weather, &frame);
-        let players = crate::simulation::players::Input::active(if need_bodies {
-            self.connected.iter().copied().collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        });
-        let output = self.simulation.storms(
-            storms::Context {
-                terrain: &mut self.world,
-                catalog: &mut self.catalog,
-                rules,
-                frame,
-            },
-            storms::Batch {
-                operation,
-                players,
-                creatures: crate::simulation::residents::CreatureInput::Residents,
-                saved: ignition::Saved {
-                    states: std::mem::take(&mut self.blast.on_fire),
-                    players: std::mem::take(&mut self.blast.player_fire),
-                    creatures: std::mem::take(&mut self.blast.creature_fire),
-                    matches: std::mem::replace(
-                        &mut self.blast.match_random,
-                        crate::noise::Random::new(0),
-                    ),
-                },
-            },
-        )?;
-        self.blast.on_fire = output.saved.states;
-        self.blast.player_fire = output.saved.players;
-        self.blast.creature_fire = output.saved.creatures;
-        self.blast.match_random = output.saved.matches;
-        if let Some(error) = output.events.error {
-            return Err(error);
-        }
-        if let Some(out) = output.events.outcome {
-            let cell = Vec3::from_array(out.view.position).floor().as_ivec3();
-            if let Some(pressure) = out.pressure {
-                self.queue_explosion(crate::explosions::Request {
-                    cell: (cell + IVec3::Y).to_array(),
-                    pressure,
-                    incendiary: false,
-                    silent: true,
-                });
-            }
-            if out.debris {
-                let point = cell.as_vec3() + Vec3::new(0.5, 1.5, 0.5);
-                self.emit_debris(self.world.value(cell), point, 2.5, point, 160.);
-            }
-            for &id in &self.connected {
-                self.events
-                    .push((id, ServerMessage::Lightning(out.view.clone())));
-            }
-            self.save_requested = true;
-        }
-        Ok(())
+        self.simulation
+            .run_resident_storm(self.tick_rules(), operation)
     }
     pub(crate) fn update_lightning(&mut self) -> Result<(), String> {
         self.storm_action(Operation::Sample)
@@ -98,19 +26,21 @@ impl Core {
 /// Explicit CLI course initial state, called before Runtime takes ownership.
 /// All subsequent ticks/actions use the ordinary simulation and transports.
 pub fn prepare_course(core: &mut Core, delay: f64, leaves: bool) -> Result<u32, String> {
-    if !core.config.flat {
+    if !core.simulation.flat() {
         return Err("Lightning course requires flat terrain".into());
     }
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 0.5]);
     core.simulation.clear_creatures();
     for x in -5..=5 {
         for z in -5..=5 {
-            core.world.ensure(IVec2::new(x, z));
+            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
     // Retire the generator's initial spawn-search cache before choosing the
     // isolated residency manifest. Ordinary Runtime culling keeps this same area.
-    core.world
+    core.simulation
+        .terrain_mut()
         .chunks
         .retain(|k, _| k.x.abs() <= 5 && k.y.abs() <= 5);
     let target = IVec3::new(2, 65, 0);
@@ -120,7 +50,8 @@ pub fn prepare_course(core: &mut Core, delay: f64, leaves: bool) -> Result<u32, 
         core.edit(IVec3::new(3, 65, 0), 12);
     }
     let mut chunks: Vec<_> = core
-        .world
+        .simulation
+        .terrain()
         .chunks
         .keys()
         .map(|k| (k.to_array(), true))
@@ -137,8 +68,9 @@ pub fn prepare_course(core: &mut Core, delay: f64, leaves: bool) -> Result<u32, 
                 &chunks,
                 |x, z| {
                     let k = IVec2::new(x >> 4, z >> 4);
-                    if core.world.chunks.contains_key(&k) {
-                        core.world
+                    if core.simulation.terrain().chunks.contains_key(&k) {
+                        core.simulation
+                            .terrain()
                             .column(k, x & 15, z & 15)
                             .iter()
                             .rposition(|v| *v != 0)

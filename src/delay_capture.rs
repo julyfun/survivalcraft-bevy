@@ -51,6 +51,7 @@ pub fn drive(
     mut events: MessageWriter<WindowEvent>,
     geometry: Query<(&Part, &ComputedNode, &UiGlobalTransform)>,
     ui: Res<State>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !s.enabled || s.pending {
         return;
@@ -142,7 +143,13 @@ pub fn drive(
             button = Some(true);
         }
         if f == 5 {
-            let kind = ui.kind().unwrap();
+            let Some(kind) = crate::capture_output::require_option(
+                &mut exit,
+                format!("Delay capture stage {} has no open editor", s.stage),
+                ui.kind(),
+            ) else {
+                return;
+            };
             let width = if kind == Kind::Delay { 540. } else { 320. };
             position = point(
                 Part::Track,
@@ -333,20 +340,39 @@ fn captured(
     window: Single<&Window, With<PrimaryWindow>>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("validation/{}", shots.get(event.entity).unwrap().0))
-        .unwrap();
+    let Ok(captured_shot) = shots.get(event.entity) else {
+        crate::capture_output::fail(&mut exit, "Screenshot destination is missing");
+        return;
+    };
+    if !crate::capture_output::screenshot(
+        &mut exit,
+        format!("validation/{}", captured_shot.0),
+        &event.image,
+    ) {
+        return;
+    }
     s.pending = false;
     s.stage += 1;
     s.frame = 0;
     s.saved = None;
     s.snapshot = None;
     if s.stage == 35 {
-        std::fs::write(format!("validation/delay-gates-native-{}-{}-dpi{}.json",if game.survival {"Survival"}else{"Creative"},locale.code(),window.scale_factor()),serde_json::to_vec_pretty(&serde_json::json!({"states":s.states,"normal_input_adapter":true,"physical_input_claimed":false,"post_runtime_authority_or_camera_writes":false,"legacy_voltage_in_inventory_regression":true})).unwrap()).unwrap();
+        if !crate::capture_output::json(
+            &mut exit,
+            format!(
+                "validation/delay-gates-native-{}-{}-dpi{}.json",
+                if game.survival {
+                    "Survival"
+                } else {
+                    "Creative"
+                },
+                locale.code(),
+                window.scale_factor()
+            ),
+            &serde_json::json!({"states":s.states,"normal_input_adapter":true,"physical_input_claimed":false,"post_runtime_authority_or_camera_writes":false,"legacy_voltage_in_inventory_regression":true}),
+        ) {
+            return;
+        }
         s.enabled = false;
         exit.write(AppExit::Success);
     }

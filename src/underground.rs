@@ -8,9 +8,19 @@ use crate::{
 use bevy::math::{IVec2, IVec3, Vec2, Vec3};
 use std::{collections::HashMap, sync::OnceLock};
 
-fn brushes() -> &'static Brushes {
-    static BRUSHES: OnceLock<Brushes> = OnceLock::new();
-    BRUSHES.get_or_init(|| crate::brush::decode(include_bytes!("data/terrain-brushes24.bin.gz")))
+fn brushes() -> Result<&'static Brushes, &'static str> {
+    static BRUSHES: OnceLock<Result<Brushes, String>> = OnceLock::new();
+    BRUSHES
+        .get_or_init(|| {
+            crate::brush::decode(include_bytes!("data/terrain-brushes24.bin.gz"), 23)
+                .map_err(|error| format!("Invalid underground brushes: {error}"))
+        })
+        .as_ref()
+        .map_err(String::as_str)
+}
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    brushes().map(|_| ())
 }
 
 fn seed_for(seed: u32, x: i32, z: i32, multiplier: i32) -> u32 {
@@ -56,9 +66,10 @@ fn ring(random: &mut Random) -> Vec2 {
 }
 
 pub(crate) fn generate(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk) {
-    caves(geo, seed, k, chunk);
-    pockets(geo, seed, k, chunk);
-    minerals(geo, seed, k, chunk);
+    let Ok(table) = brushes() else { return };
+    caves(geo, seed, k, chunk, table);
+    pockets(geo, seed, k, chunk, table);
+    minerals(geo, seed, k, chunk, table);
 }
 
 fn scatter(
@@ -67,9 +78,10 @@ fn scatter(
     k: IVec2,
     source: IVec2,
     deposit: (usize, i32, (i32, i32), u16),
+    table: &Brushes,
 ) {
     let (group, count, y_range, only) = deposit;
-    let brushes = &brushes()[group];
+    let brushes = &table[group];
     for _ in 0..count {
         let x = source.x * 16 + random.range(0, 15);
         let y = random.range(y_range.0, y_range.1);
@@ -79,7 +91,7 @@ fn scatter(
     }
 }
 
-fn minerals(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk) {
+fn minerals(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk, table: &Brushes) {
     for x in k.x - 1..=k.x + 1 {
         for z in k.y - 1..=k.y + 1 {
             let mut random = Random::new(seed_for(seed, x, z, 119));
@@ -105,13 +117,14 @@ fn minerals(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk) {
                     k,
                     IVec2::new(x, z),
                     (group, count, (lo, hi), only),
+                    table,
                 );
             }
         }
     }
 }
 
-fn pockets(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk) {
+fn pockets(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk, table: &Brushes) {
     for x in k.x - 1..=k.x + 1 {
         for z in k.y - 1..=k.y + 1 {
             let mut random = Random::new(seed_for(seed, x, z, 71));
@@ -136,6 +149,7 @@ fn pockets(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk) {
                     k,
                     IVec2::new(x, z),
                     (group, count, (lo, hi), only),
+                    table,
                 );
             }
             for (group, probability, lo, hi, count_max) in [
@@ -150,7 +164,7 @@ fn pockets(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk) {
                         let dx = 8 + v.x.round_ties_even() as i32;
                         let dy = if group == 15 { random.range(0, 1) } else { 0 };
                         let dz = 8 + v.y.round_ties_even() as i32;
-                        let brushes = &brushes()[group];
+                        let brushes = &table[group];
                         let brush = &brushes[random.range(0, brushes.len() as i32 - 1) as usize];
                         paint(
                             chunk,
@@ -174,8 +188,8 @@ struct CavePoint {
     steps: i32,
 }
 
-fn caves(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk) {
-    let types = &brushes()[16..];
+fn caves(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk, table: &Brushes) {
+    let types = &table[16..];
     // Use an immutable pass-2 halo, independent of streaming/player edits.
     let mut halo = HashMap::<IVec2, Chunk>::new();
     let height = |x: f32, z: f32| geo.height(x, z, Geography::shore(x, z));

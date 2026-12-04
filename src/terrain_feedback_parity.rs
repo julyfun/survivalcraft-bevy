@@ -97,31 +97,27 @@ fn triangles(vertices: &[[f32; 5]], indices: &[u32], original: bool) -> BTreeMap
                 }
             })
         });
-        let t = [t, [t[1], t[2], t[0]], [t[2], t[0], t[1]]]
-            .into_iter()
-            .min()
-            .unwrap();
+        let t = t.min([t[1], t[2], t[0]]).min([t[2], t[0], t[1]]);
         *map.entry(t).or_default() += 1;
     }
     map
 }
-fn actual(mesh: &Mesh) -> BTreeMap<Triangle, usize> {
-    let VertexAttributeValues::Float32x3(p) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap()
-    else {
-        panic!()
+fn actual(mesh: &Mesh) -> Result<BTreeMap<Triangle, usize>, String> {
+    let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        return Err("Terrain feedback mesh is missing positions".into());
     };
-    let VertexAttributeValues::Float32x2(uv) = mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap() else {
-        panic!()
+    let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else {
+        return Err("Terrain feedback mesh is missing UVs".into());
     };
     let v: Vec<_> = p
         .iter()
         .zip(uv)
         .map(|(p, t)| [p[0], p[1], p[2], t[0], t[1]])
         .collect();
-    let Indices::U32(i) = mesh.indices().unwrap() else {
-        panic!()
+    let Some(Indices::U32(i)) = mesh.indices() else {
+        return Err("Terrain feedback mesh is missing U32 indices".into());
     };
-    triangles(&v, i, false)
+    Ok(triangles(&v, i, false))
 }
 pub fn verify(directory: &Path) -> Result<serde_json::Value, String> {
     let r: Reference = serde_json::from_slice(
@@ -137,7 +133,8 @@ pub fn verify(directory: &Path) -> Result<serde_json::Value, String> {
         let mut world = empty(&catalog);
         set(&mut world, &c.cells);
         let expected = triangles(&c.mesh.vertices, &c.mesh.indices, true);
-        let got = actual(&crate::render::chunk_mesh(&world, IVec2::ZERO).0);
+        let got = actual(&crate::render::chunk_mesh(&world, IVec2::ZERO).0)
+            .map_err(|error| format!("{}: {error}", c.name))?;
         let isolated_volume = c.name.starts_with("92-") && c.name.ends_with("-0");
         mesh_reports.push(serde_json::json!({"name":c.name,"matches":got==expected,"isolated_source_volume_policy":isolated_volume,"expected_triangles":expected.values().sum::<usize>(),"actual_triangles":got.values().sum::<usize>(),"first_missing":expected.iter().find(|(k,v)|got.get(*k)!=Some(v)),"first_extra":got.iter().find(|(k,v)|expected.get(*k)!=Some(v))}));
     }
@@ -192,17 +189,16 @@ pub fn verify(directory: &Path) -> Result<serde_json::Value, String> {
                 flat: true,
                 survival: true,
                 save,
-                legacy: None,
                 source: None,
             },
             catalog.clone(),
         )?;
-        core.world = empty(&catalog);
-        set(&mut core.world, &c.initial);
+        *core.simulation.terrain_mut() = empty(&catalog);
+        set(core.simulation.terrain_mut(), &c.initial);
         let [x, y, z, v] = c.action;
         core.edit(IVec3::new(x, y, z), v as u32);
         core.process_block_updates();
-        let got = cells(&core.world);
+        let got = cells(core.simulation.terrain());
         let mut drops = BTreeMap::<u32, u32>::new();
         for d in &core.simulation.pickable_snapshot().items {
             *drops.entry(d.value).or_default() += d.count;
@@ -222,7 +218,7 @@ pub fn verify(directory: &Path) -> Result<serde_json::Value, String> {
     let report = serde_json::json!({"matches":matches,"meshes":mesh_reports,"flows":flow_reports,"leaf_probes":r.leaves.len(),"leaf_differences":leaf_differences,"support":support_reports});
     std::fs::write(
         directory.join("rust-report.json"),
-        serde_json::to_vec_pretty(&report).unwrap(),
+        serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     Ok(report)

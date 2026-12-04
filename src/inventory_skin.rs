@@ -18,32 +18,31 @@ pub struct Shape {
     #[serde(default)]
     pub line_indices: Vec<usize>,
 }
-pub fn shapes() -> &'static [Shape] {
-    static DATA: OnceLock<Vec<Shape>> = OnceLock::new();
+pub fn shapes() -> Result<&'static [Shape], &'static String> {
+    static DATA: OnceLock<Result<Vec<Shape>, String>> = OnceLock::new();
     DATA.get_or_init(|| {
-        let mut shapes: Vec<Shape> =
-            serde_json::from_str(include_str!("data/inventory-skin24.json")).unwrap();
-        shapes.extend(
-            serde_json::from_str::<Vec<Shape>>(include_str!("data/hotbar-skin24.json")).unwrap(),
-        );
-        shapes.extend(
-            serde_json::from_str::<Vec<Shape>>(include_str!("data/vital-stats-skin24.json"))
-                .unwrap(),
-        );
-        shapes.extend(
-            serde_json::from_str::<Vec<Shape>>(include_str!("data/inventory-panel24.json"))
-                .unwrap(),
-        );
-        shapes.extend(
-            serde_json::from_str::<Vec<Shape>>(include_str!("data/weapon-editor-skin24.json"))
-                .unwrap(),
-        );
-        shapes.extend(
-            serde_json::from_str::<Vec<Shape>>(include_str!("data/pause-menu-skin24.json"))
-                .unwrap(),
-        );
-        shapes
+        let mut shapes = Vec::new();
+        for (name, source) in [
+            ("inventory", include_str!("data/inventory-skin24.json")),
+            ("hotbar", include_str!("data/hotbar-skin24.json")),
+            ("vital stats", include_str!("data/vital-stats-skin24.json")),
+            (
+                "inventory panel",
+                include_str!("data/inventory-panel24.json"),
+            ),
+            (
+                "weapon editor",
+                include_str!("data/weapon-editor-skin24.json"),
+            ),
+            ("pause menu", include_str!("data/pause-menu-skin24.json")),
+        ] {
+            let decoded: Vec<Shape> = serde_json::from_str(source)
+                .map_err(|error| format!("Cannot load {name} skin: {error}"))?;
+            shapes.extend(decoded);
+        }
+        Ok(shapes)
     })
+    .as_deref()
 }
 fn edge(a: Vec2, b: Vec2, p: Vec2) -> f32 {
     (b - a).perp_dot(p - a)
@@ -185,15 +184,41 @@ pub struct Skin(pub &'static str);
 /// Optional logical dimensions for a reusable imported background.
 #[derive(Component)]
 pub struct SkinSize(pub Vec2);
-#[derive(Resource)]
-pub struct Images(BTreeMap<String, (Handle<Image>, Vec2, Vec2)>);
-pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+struct SkinImage {
+    handle: Handle<Image>,
+    origin: Vec2,
+    size: Vec2,
+    source_size: Vec2,
+}
+#[derive(Resource, Default)]
+pub struct Images(BTreeMap<String, SkinImage>);
+pub fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let shapes = match shapes() {
+        Ok(shapes) => shapes,
+        Err(error) => {
+            commands.init_resource::<Images>();
+            crate::capture_output::fail(&mut exit, error);
+            return;
+        }
+    };
     commands.insert_resource(Images(
-        shapes()
+        shapes
             .iter()
-            .map(|s| {
-                let (image, origin, size) = raster(s);
-                (s.name.clone(), (images.add(image), origin, size))
+            .map(|shape| {
+                let (image, origin, size) = raster(shape);
+                (
+                    shape.name.clone(),
+                    SkinImage {
+                        handle: images.add(image),
+                        origin,
+                        size,
+                        source_size: Vec2::new(shape.size[0] as f32, shape.size[1] as f32),
+                    },
+                )
             })
             .collect(),
     ));
@@ -211,19 +236,18 @@ type SkinNodes<'w, 's> = Query<
 >;
 pub fn update(images: Res<Images>, mut nodes: SkinNodes) {
     for (skin, mut image, mut node, desired) in &mut nodes {
-        let (handle, origin, size) = &images.0[skin.0];
-        image.image = handle.clone();
+        let Some(source) = images.0.get(skin.0) else {
+            continue;
+        };
+        image.image = source.handle.clone();
         if desired.is_some() {
             image.image_mode = bevy::ui::widget::NodeImageMode::Stretch;
         }
-        let base = shapes().iter().find(|s| s.name == skin.0).unwrap();
-        let scale = desired.map_or(Vec2::ONE, |d| {
-            d.0 / Vec2::new(base.size[0] as f32, base.size[1] as f32)
-        });
+        let scale = desired.map_or(Vec2::ONE, |d| d.0 / source.source_size);
         node.position_type = PositionType::Absolute;
-        node.left = Val::Px(origin.x * scale.x);
-        node.top = Val::Px(origin.y * scale.y);
-        node.width = Val::Px(size.x * scale.x);
-        node.height = Val::Px(size.y * scale.y);
+        node.left = Val::Px(source.origin.x * scale.x);
+        node.top = Val::Px(source.origin.y * scale.y);
+        node.width = Val::Px(source.size.x * scale.x);
+        node.height = Val::Px(source.size.y * scale.y);
     }
 }

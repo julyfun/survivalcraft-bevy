@@ -1,4 +1,5 @@
 """Fresh private native dark drops, neighbor-triggered falling and HUD acceptance."""
+from protocol_version import SAVE_VERSION
 import argparse, hashlib, json, os, shutil, subprocess, time
 from pathlib import Path
 from PIL import Image
@@ -82,7 +83,7 @@ for locale, dpi in [('zh-CN', 1), ('en-US', 2)]:
     saves = list((case / 'world').rglob('*.server.json'))
     assert len(saves) == 1
     saved = json.loads(saves[0].read_bytes())
-    assert saved['version'] == 15 and saved['moving_blocks']['sets'] == []
+    assert saved['version'] == SAVE_VERSION and saved['moving_blocks']['sets'] == []
     shutil.copy2(report, case / report.name)
     runs.append(dict(locale=locale, dpi=dpi, screenshots=4, moving_frames=len(shown), sub_tick_pairs=same_tick, landing_handoff_frames=len(landing), dark_drops_and_emissive=True))
     print(runs[-1], flush=True)

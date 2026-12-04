@@ -52,7 +52,13 @@ pub fn verify() -> Result<serde_json::Value, String> {
     let mut maximum = 0_f32;
     let mut bones = 0;
     for c in &source.cases {
-        let model = &source.models[&c.model];
+        let model = source
+            .models
+            .get(&c.model)
+            .ok_or_else(|| format!("Missing corpse model {}", c.model))?;
+        if model.len() != c.absolute.len() {
+            return Err(format!("Wrong corpse bone count for {}", c.model));
+        }
         let mut absolute = Vec::<Mat4>::new();
         let side = if c.yaw.cos() * c.offset > 0. { 1. } else { -1. };
         for (i, bone) in model.iter().enumerate() {
@@ -63,14 +69,23 @@ pub fn verify() -> Result<serde_json::Value, String> {
                         * body_delta(c.height, c.phase, side)
                 }
                 "Head" => head(c.phase),
-                name if name.starts_with("Leg") => Mat4::from_rotation_x(
-                    c.angles[name[3..].parse::<usize>().unwrap() - 1] * (1. - c.phase),
-                ),
+                name if name.starts_with("Leg") => {
+                    let angle = name
+                        .strip_prefix("Leg")
+                        .and_then(|index| index.parse::<usize>().ok())
+                        .and_then(|index| index.checked_sub(1))
+                        .and_then(|index| c.angles.get(index))
+                        .ok_or_else(|| format!("Invalid corpse bone {name} for {}", c.model))?;
+                    Mat4::from_rotation_x(angle * (1. - c.phase))
+                }
                 _ => Mat4::IDENTITY,
             };
             let local = apply(Mat4::from_cols_array(&bone.rest), delta);
             let result = if bone.parent >= 0 {
-                absolute[bone.parent as usize] * local
+                *absolute
+                    .get(bone.parent as usize)
+                    .ok_or_else(|| format!("Invalid parent for {} in {}", bone.name, c.model))?
+                    * local
             } else {
                 local
             };

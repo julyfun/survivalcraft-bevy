@@ -1,8 +1,9 @@
 //! Original material impact selection, source attenuation and timestamped queue records.
+use crate::builtin::Json;
 use crate::noise::Random;
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 #[derive(Deserialize)]
 struct Profile {
     id: u16,
@@ -15,12 +16,29 @@ struct Data {
     footsteps: BTreeMap<String, String>,
     directories: BTreeMap<String, Vec<String>>,
 }
+static DATA: Json<Data> = Json::new(
+    "material sound metadata",
+    include_bytes!("data/material-audio24.json"),
+)
+.checked(|data: &Data| {
+    if data.blocks.iter().any(|profile| profile.names.is_empty()) {
+        return Err("Missing block material names");
+    }
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("data/material-audio24.json"))
-            .expect("original sound properties")
-    })
+    static EMPTY: Data = Data {
+        blocks: Vec::new(),
+        impacts: BTreeMap::new(),
+        footsteps: BTreeMap::new(),
+        directories: BTreeMap::new(),
+    };
+    DATA.get().unwrap_or(&EMPTY)
 }
 pub fn material(value: u32) -> &'static str {
     let Some(p) = data()

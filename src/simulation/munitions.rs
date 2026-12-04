@@ -165,18 +165,63 @@ fn advance(world: &mut World) {
     let result = execute(world, operation);
     world.resource_mut::<Reply>().0 = Some(result);
 }
+fn run_step(world: &mut World, operation: Operation) -> Result<Events, String> {
+    world.resource_mut::<Request>().0 = Some(operation);
+    world.run_schedule(MunitionStep);
+    world
+        .resource_mut::<Reply>()
+        .0
+        .take()
+        .ok_or("Munition step produced no result")?
+}
+
+pub(super) fn ignite_fuse(world: &mut World, cell: [i32; 3], value: u32) -> Result<bool, String> {
+    run_step(world, Operation::Ignite { cell, value }).map(|events| events.ignited)
+}
+
+pub(super) fn remove_fuse(world: &mut World, cell: [i32; 3]) {
+    if let Some(removed) = world.resource_mut::<Fuses>().cells.remove(&cell) {
+        for &entity in &removed {
+            world.despawn(entity);
+        }
+        world
+            .resource_mut::<Fuses>()
+            .order
+            .retain(|e| !removed.contains(e));
+    }
+}
+
+pub(super) fn has_fuses(world: &World) -> bool {
+    !world.resource::<Fuses>().order.is_empty()
+}
+
+pub(super) fn fuse_random_mut(world: &mut World) -> &mut Random {
+    &mut world.resource_mut::<FuseRandom>().into_inner().0
+}
+
+pub(super) fn tick_fuses(world: &mut World, dt: f32) -> Result<Vec<[i32; 3]>, String> {
+    run_step(world, Operation::Tick(dt)).map(|events| events.fuses)
+}
+
+pub(super) fn poll_projectile_bombs(
+    world: &mut World,
+    clock: Option<Clock>,
+) -> Result<Vec<BombExpiry>, String> {
+    if let Some(clock) = clock {
+        clock.validate()?;
+    }
+    world.resource_mut::<Bombs>().order = world.resource::<flight::Registry>().order.clone();
+    let result = run_step(world, Operation::Bombs(clock));
+    world.resource_mut::<Bombs>().order.clear();
+    result.map(|events| events.bombs)
+}
+
 impl AuthorityWorld {
     fn munition_step(&mut self, operation: Operation) -> Result<Events, String> {
-        self.world.resource_mut::<Request>().0 = Some(operation);
-        self.world.run_schedule(MunitionStep);
-        self.world
-            .resource_mut::<Reply>()
-            .0
-            .take()
-            .ok_or("Munition step produced no result")?
+        run_step(&mut self.world, operation)
     }
     pub fn has_fuses(&self) -> bool {
-        !self.world.resource::<Fuses>().order.is_empty()
+        has_fuses(&self.world)
     }
     /// Save/UI projection only. Simulation mutates the resident components directly.
     pub fn fuses(&self) -> Vec<Fuse> {
@@ -187,17 +232,9 @@ impl AuthorityWorld {
             .filter_map(|&e| self.world.get::<FuseBody>(e).map(|f| f.0.clone()))
             .collect()
     }
+    #[cfg(test)]
     pub fn remove_fuse(&mut self, cell: [i32; 3]) {
-        let removed = self.world.resource_mut::<Fuses>().cells.remove(&cell);
-        if let Some(removed) = removed {
-            for &entity in &removed {
-                self.world.despawn(entity);
-            }
-            self.world
-                .resource_mut::<Fuses>()
-                .order
-                .retain(|e| !removed.contains(e));
-        }
+        remove_fuse(&mut self.world, cell);
     }
     pub fn clear_fuses(&mut self) {
         let registry = std::mem::take(&mut *self.world.resource_mut::<Fuses>());
@@ -218,35 +255,26 @@ impl AuthorityWorld {
         }
         Ok(())
     }
-    pub fn ignite_fuse(
-        &mut self,
-        cell: [i32; 3],
-        value: u32,
-        random: &mut Random,
-    ) -> Result<bool, String> {
-        std::mem::swap(random, &mut self.world.resource_mut::<FuseRandom>().0);
-        let result = self.munition_step(Operation::Ignite { cell, value });
-        std::mem::swap(random, &mut self.world.resource_mut::<FuseRandom>().0);
-        result.map(|e| e.ignited)
+    pub(crate) fn fuse_random(&self) -> &Random {
+        &self.world.resource::<FuseRandom>().0
     }
+    pub(crate) fn fuse_random_mut(&mut self) -> &mut Random {
+        fuse_random_mut(&mut self.world)
+    }
+    #[cfg(test)]
+    pub fn ignite_fuse(&mut self, cell: [i32; 3], value: u32) -> Result<bool, String> {
+        ignite_fuse(&mut self.world, cell, value)
+    }
+    #[cfg(test)]
     pub fn tick_fuses(&mut self, dt: f32) -> Result<Vec<[i32; 3]>, String> {
-        self.munition_step(Operation::Tick(dt)).map(|e| e.fuses)
+        tick_fuses(&mut self.world, dt)
     }
+    #[cfg(test)]
     pub fn poll_projectile_bombs(
         &mut self,
         clock: Option<Clock>,
     ) -> Result<Vec<BombExpiry>, String> {
-        if let Some(clock) = clock {
-            clock.validate()?;
-        }
-        self.world.resource_mut::<Bombs>().order = self
-            .world
-            .resource::<super::flight::Registry>()
-            .order
-            .clone();
-        let result = self.munition_step(Operation::Bombs(clock));
-        self.world.resource_mut::<Bombs>().order.clear();
-        result.map(|events| events.bombs)
+        poll_projectile_bombs(&mut self.world, clock)
     }
     /// Save import/source-oracle adapter. Live simulation uses resident entities.
     /// Uses the same ProjectileBody component as weapons; the adapter moves bodies

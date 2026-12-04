@@ -545,14 +545,14 @@ pub fn drive(
                         .iter()
                         .any(|(text, visible)| visible.get() && text.0 == expected)
                 );
-                let row: Vec<_> = [
+                let row: Option<Vec<_>> = [
                     crate::ui::Action::Resume,
                     crate::ui::Action::Leave,
                     crate::ui::Action::More,
                 ]
                 .into_iter()
                 .map(|expected| {
-                    let (node, transform, _, _, _, _) = targets
+                    targets
                         .iter()
                         .find(|(n, _, v, _, a, _)| {
                             v.get()
@@ -561,10 +561,10 @@ pub fn drive(
                                     std::mem::discriminant(a) == std::mem::discriminant(&expected)
                                 })
                         })
-                        .unwrap();
-                    (node.size(), transform.translation)
+                        .map(|(node, transform, _, _, _, _)| (node.size(), transform.translation))
                 })
                 .collect();
+                let Some(row) = row else { return };
                 assert!(row.windows(2).all(|v| (v[0].1.y - v[1].1.y).abs() < 1.
                     && ((v[1].1.x - v[0].1.x) / v[0].0.x - 1.1).abs() < 0.01));
             }
@@ -607,12 +607,21 @@ pub fn drive(
             if name == "options-draft" {
                 assert!(!browser.form.friendly_fire);
                 let path = browser.library.root.join("Worlds/World/world.server.json");
-                let saved: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                let Some(saved): Option<serde_json::Value> =
+                    crate::capture_output::read_report(&mut exit, path)
+                else {
+                    return;
+                };
                 assert_eq!(saved["world_settings"]["IsFriendlyFireEnabled"], true);
             }
             if game.page == Page::Properties {
-                let (text, editable) = seeds.single().unwrap();
+                let Some((text, editable)) = crate::capture_output::require_result(
+                    &mut exit,
+                    "Read world properties seed field",
+                    seeds.single(),
+                ) else {
+                    return;
+                };
                 assert!(!editable);
                 assert_eq!(text.0, if state.properties { "42" } else { "0" });
             }
@@ -669,8 +678,22 @@ pub fn drive(
                         | "cruel-renamed"
                 ) {
                     let path = browser.library.root.join("Worlds/World/world.server.json");
-                    let bytes = std::fs::read(&path).unwrap();
-                    let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                    let Some(bytes) = crate::capture_output::require_result(
+                        &mut exit,
+                        "Cannot get bytes for world menu capture",
+                        std::fs::read(&path),
+                    ) else {
+                        return;
+                    };
+                    let Some(saved): Option<serde_json::Value> =
+                        crate::capture_output::require_result(
+                            &mut exit,
+                            "Cannot get saved for world menu capture",
+                            serde_json::from_slice(&bytes),
+                        )
+                    else {
+                        return;
+                    };
                     let expected = match name {
                         "creative-saved" => 0,
                         "adventure" | "adventure-renamed" => 5,
@@ -691,17 +714,54 @@ pub fn drive(
                         name != "creative-saved"
                     );
                     let folder = browser.library.root.join("capture-stages");
-                    std::fs::create_dir_all(&folder).unwrap();
-                    std::fs::write(folder.join(format!("{name}.server.json")), bytes).unwrap();
+                    if crate::capture_output::require_result(
+                        &mut exit,
+                        "Create world-menu capture directory",
+                        std::fs::create_dir_all(&folder),
+                    )
+                    .is_none()
+                    {
+                        return;
+                    }
+                    if crate::capture_output::require_result(
+                        &mut exit,
+                        "Write captured world save",
+                        crate::save::write_bytes_atomic(
+                            &folder.join(format!("{name}.server.json")),
+                            &bytes,
+                        ),
+                    )
+                    .is_none()
+                    {
+                        return;
+                    }
                     let snapshot = path.with_extension("adventure-restart.json");
                     if name == "adventure" {
-                        state.snapshot = Some(std::fs::read(&snapshot).unwrap());
+                        let Some(data) = crate::capture_output::require_result(
+                            &mut exit,
+                            "Read initial adventure restart snapshot",
+                            std::fs::read(&snapshot),
+                        ) else {
+                            return;
+                        };
+                        state.snapshot = Some(data);
                     }
                     if name == "adventure-renamed" {
-                        assert_eq!(
-                            state.snapshot.as_ref().unwrap(),
-                            &std::fs::read(&snapshot).unwrap()
-                        );
+                        let Some(original) = crate::capture_output::require_option(
+                            &mut exit,
+                            "Missing initial adventure restart snapshot",
+                            state.snapshot.as_ref(),
+                        ) else {
+                            return;
+                        };
+                        let Some(renamed) = crate::capture_output::require_result(
+                            &mut exit,
+                            "Read renamed adventure restart snapshot",
+                            std::fs::read(&snapshot),
+                        ) else {
+                            return;
+                        };
+                        assert_eq!(original, &renamed);
                     }
                     if name == "cruel-renamed" {
                         assert!(!snapshot.exists());
@@ -740,10 +800,7 @@ pub fn drive(
                 assert!(world.chunks.is_empty());
             }
             state.states.push(serde_json::json!({"name":name,"connected":client.connected,"started":game.started,"playing":game.playing,"game_time":game.game_time,"world_elapsed":game.elapsed,"survival_days":game.elapsed/1200.,"world_seed":world.seed,"chunks":world.chunks.len(),"meshes":landscape.meshes.len(),"owner":client.id,"tick":client.tick,"rules":game.rules,"inventory_creative":game.inventory.creative,"entries":browser.entries.iter().map(|e|serde_json::json!({"name":e.name,"mode":e.mode,"players":e.players,"error":e.error})).collect::<Vec<_>>(),"form":browser.form}));
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
+            let stamp = crate::capture_output::timestamp_nanos();
             let filename = format!(
                 "{}-{}-{name}-{stamp}.png",
                 if state.server_setup.is_some() {
@@ -906,7 +963,8 @@ pub fn drive(
         }
         Step::Done => {
             let report = serde_json::json!({"locale":locale.code(),"images":state.images,"loading_image":state.loading_image,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties,"render_samples":state.render_samples,"editable_font_labels":state.editable_font_labels,"server_setup":state.server_setup});
-            std::fs::write(
+            if !crate::capture_output::json(
+                &mut exit,
                 format!(
                     "validation/{}-native-{}.json",
                     if state.server_setup.is_some() {
@@ -922,9 +980,10 @@ pub fn drive(
                     },
                     locale.code()
                 ),
-                serde_json::to_vec_pretty(&report).unwrap(),
-            )
-            .unwrap();
+                &report,
+            ) {
+                return;
+            }
             state.enabled = false;
             exit.write(AppExit::Success);
         }
@@ -939,23 +998,35 @@ fn loading_captured(
     event: On<ScreenshotCaptured>,
     shots: Query<(), With<LoadingShot>>,
     mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(event.entity) {
         return;
     }
-    let image = event.image.clone().try_into_dynamic().unwrap();
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode world menu capture screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     let rgb = image.to_rgb8();
     let black = rgb
         .pixels()
         .filter(|p| p[0] < 5 && p[1] < 5 && p[2] < 5)
         .count();
     if black > (rgb.width() * rgb.height()) as usize * 9 / 10 && rgb.pixels().any(|p| p[1] > 35) {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let stamp = crate::capture_output::timestamp_nanos();
         let filename = format!("world-loading-five-{stamp}.png");
-        image.save(format!("validation/{filename}")).unwrap();
+        if crate::capture_output::require_result(
+            &mut exit,
+            "Cannot save world menu capture screenshot",
+            image.save(format!("validation/{filename}")),
+        )
+        .is_none()
+        {
+            return;
+        }
         state.loading_image = Some(filename);
     }
     state.loading_pending = false;
@@ -976,12 +1047,12 @@ pub fn fonts(
         };
         let expected = native.source(size);
         let actual = match &font.font {
-            bevy::text::FontSource::List(list) => list.first().unwrap(),
-            source => source,
+            bevy::text::FontSource::List(list) => list.first(),
+            source => Some(source),
         };
         assert_eq!(
             actual,
-            &expected,
+            Some(&expected),
             "Editable field lost the original font: {}",
             text.value()
         );
@@ -989,8 +1060,19 @@ pub fn fonts(
     }
     state.editable_font_labels = count;
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
-    let image = event.image.clone().try_into_dynamic().unwrap();
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode world menu capture screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     // Shader/image preparation can outlive the first few native frames. A
     // completed readback alone is not evidence that the menu was rendered.
     if image
@@ -1005,7 +1087,13 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMu
         state.phase = 0;
         return;
     }
-    let shot = shots.get(event.entity).unwrap();
+    let Some(shot) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot get shot for world menu capture",
+        shots.get(event.entity),
+    ) else {
+        return;
+    };
     if matches!(
         shot.0.as_str(),
         "alpha" | "reloaded" | "beta" | "normal-before" | "creative" | "normal-restored"
@@ -1031,7 +1119,15 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMu
             return;
         }
     }
-    image.save(format!("validation/{}", shot.1)).unwrap();
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save world menu capture screenshot",
+        image.save(format!("validation/{}", shot.1)),
+    )
+    .is_none()
+    {
+        return;
+    }
     state.images.insert(shot.0.clone(), shot.1.clone());
     state.pending = false;
     state.step += 1;

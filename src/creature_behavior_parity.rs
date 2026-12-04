@@ -106,9 +106,11 @@ pub(crate) fn compare(
             {
                 a.as_f64() == b.as_f64()
             } else {
-                let error = (a.as_f64().unwrap() as f32 - b.as_f64().unwrap() as f32).abs();
-                *max = max.max(error);
-                error <= 0.00003
+                a.as_f64().zip(b.as_f64()).is_some_and(|(a, b)| {
+                    let error = (a as f32 - b as f32).abs();
+                    *max = max.max(error);
+                    error <= 0.00003
+                })
             };
             if !exact && differences.len() < 20 {
                 differences.push(format!("{path}: {a} / {b}"));
@@ -337,7 +339,7 @@ pub fn verify() -> Result<Value, String> {
     let report = json!({"destination_cases":source.destinations.len(),"traces":source.traces.len(),"frames":frames,"coupled_frames":coupled_frames,"look_state_frames":look_frames,"walk_state_frames":walk_frames,"queued_idle_sounds":queued,"maximum_error":max,"voices":voices,"differences":differences});
     std::fs::write(
         "validation/behavior-source-report.json",
-        serde_json::to_string_pretty(&report).unwrap(),
+        serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     Ok(report)

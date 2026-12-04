@@ -10,7 +10,6 @@ fn setup(survival: bool, tcp: bool, declare: impl FnOnce(&mut Core)) -> (Harness
             flat: true,
             survival,
             save: dir.path().join("animal-eating.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -59,11 +58,11 @@ fn save(h: &mut Harness) -> Value {
     h.peers[0].saved = false;
     inventory_command(h, 0, Intent::Save, true).unwrap();
     h.wait(|h| h.peers[0].saved).unwrap();
-    serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap()).unwrap()
 }
 fn restart(h: Harness, tcp: bool) -> Harness {
-    let cfg = h.runtime.core.config.clone();
-    let catalog = h.runtime.core.catalog.clone();
+    let cfg = h.runtime.core.launch_config();
+    let catalog = h.runtime.core.simulation.catalog().clone();
     let tokens: Vec<_> = h.peers.iter().map(|p| p.token.clone()).collect();
     let Harness {
         runtime,
@@ -131,7 +130,7 @@ fn drop_one(h: &mut Harness, who: usize) -> u64 {
         h,
         who,
         Intent::WorldDrop {
-            inventory: if h.runtime.core.config.survival {
+            inventory: if h.runtime.core.simulation.survival() {
                 WorldDropSource::Bag
             } else {
                 WorldDropSource::Creative
@@ -181,7 +180,7 @@ fn animal_eating_authority_real_drop_consume_two_replicas_actual_restart_modes_l
             let saved = save(&mut h);
             let state = saved["creatures"][0]["navigation"]["eating"].clone();
             assert_eq!(state.as_object().unwrap().len(), 1);
-            assert_eq!(saved["version"], 7);
+            assert_eq!(saved["version"], crate::authority::SAVE_VERSION);
             assert!(h.peers[who].pickables.iter().all(|p| p.id != id));
             assert!(h.peers[other].pickables.iter().all(|p| p.id != id));
             assert_eq!(count(&h, who), if survival { before - 1 } else { before });

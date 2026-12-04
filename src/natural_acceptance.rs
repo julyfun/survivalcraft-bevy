@@ -10,7 +10,6 @@ fn setup(survival: bool, tcp: bool) -> (Harness, u64) {
             flat: true,
             survival,
             save: dir.path().join("natural.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -20,7 +19,8 @@ fn setup(survival: bool, tcp: bool) -> (Harness, u64) {
         (c.simulation.creature_count() == 0),
         "Fresh worlds must not create synthetic resident animals"
     );
-    c.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
+    c.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 0.5]);
     c.simulation.time_mut().calendar.mode = 1;
     c.simulation.time_mut().weather.enabled = false;
     let id = c
@@ -82,11 +82,11 @@ fn save(h: &mut Harness) -> Value {
     h.peers[0].saved = false;
     inventory_command(h, 0, Intent::Save, true).unwrap();
     h.wait(|h| h.peers[0].saved).unwrap();
-    serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap()).unwrap()
 }
 fn restart(h: Harness, tcp: bool) -> Harness {
-    let cfg = h.runtime.core.config.clone();
-    let cat = h.runtime.core.catalog.clone();
+    let cfg = h.runtime.core.launch_config();
+    let cat = h.runtime.core.simulation.catalog().clone();
     let tokens: Vec<_> = h.peers.iter().map(|p| p.token.clone()).collect();
     let Harness {
         runtime,
@@ -119,7 +119,8 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
         for tcp in [false, true] {
             let (mut h, old) = setup(survival, tcp);
             drive(&mut h, Input::default(), |h| {
-                h.runtime.core.lighting.settled() && h.runtime.core.world.light_dirty.is_empty()
+                h.runtime.core.simulation.lighting().settled()
+                    && h.runtime.core.simulation.terrain().light_dirty.is_empty()
             });
             assert_eq!(h.runtime.core.simulation.time().calendar.game_time, 0.);
             assert_eq!(
@@ -173,7 +174,7 @@ fn natural_authority_spawn_ready_gate_descent_fade_storage_return_and_actual_res
                 "Production population loop must create animals without scene injection"
             );
             let before = save(&mut h);
-            assert_eq!(before["version"], 13);
+            assert_eq!(before["version"], crate::authority::SAVE_VERSION);
             let data = before["natural"].clone();
             h = restart(h, tcp);
             let after = save(&mut h);

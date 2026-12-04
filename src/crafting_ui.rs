@@ -1,11 +1,11 @@
 //! Source XML layout and original ArrowLineWidget triangles, rasterized into transparent UI images.
+use crate::builtin::Json;
 use bevy::{
     asset::RenderAssetUsages,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 use serde::Deserialize;
-use std::sync::OnceLock;
 #[derive(Deserialize)]
 pub struct Layout {
     pub size: u8,
@@ -20,23 +20,43 @@ pub struct Layout {
     arrow_vertices: Vec<[f32; 2]>,
     arrow_color: [u8; 4],
 }
-pub fn layouts() -> &'static [Layout] {
-    static DATA: OnceLock<Vec<Layout>> = OnceLock::new();
-    DATA.get_or_init(|| {
-        #[derive(Deserialize)]
-        struct Data {
-            views: Vec<Layout>,
-        }
-        serde_json::from_str::<Data>(include_str!("data/crafting-ui24.json"))
-            .expect("original crafting UI")
-            .views
-    })
+#[derive(Deserialize)]
+struct Data {
+    views: Vec<Layout>,
 }
-pub fn layout(size: u8) -> &'static Layout {
-    layouts()
+static DATA: Json<Data> = Json::new(
+    "crafting UI metadata",
+    include_bytes!("data/crafting-ui24.json"),
+)
+.checked(|data: &Data| {
+    if [2, 3, 4]
+        .into_iter()
+        .any(|size| !data.views.iter().any(|layout| layout.size == size))
+        || data.views.iter().any(|layout| {
+            layout
+                .panel
+                .iter()
+                .any(|dimension| !(1. ..=4096.).contains(dimension))
+        })
+    {
+        return Err("Missing or invalid crafting panel layout");
+    }
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
+pub fn layouts() -> &'static [Layout] {
+    DATA.get().map_or(&[], |data| data.views.as_slice())
+}
+pub fn layout(size: u8) -> Option<&'static Layout> {
+    let layouts = layouts();
+    layouts
         .iter()
-        .find(|v| v.size == size)
-        .unwrap_or(&layouts()[0])
+        .find(|layout| layout.size == size)
+        .or_else(|| layouts.first())
 }
 pub fn arrow(layout: &Layout) -> Image {
     let [width, height] = layout.panel.map(|v| v as u32);

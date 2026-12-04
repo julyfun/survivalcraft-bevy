@@ -101,31 +101,28 @@ pub fn valid_name(name: &str) -> bool {
 }
 impl crate::authority::Core {
     pub fn rules(&self) -> Rules {
-        self.world_rules
-            .clone()
-            .unwrap_or_else(|| Rules::legacy(self.config.survival))
+        self.simulation
+            .world_rules()
+            .cloned()
+            .unwrap_or_else(|| Rules::legacy(self.simulation.survival()))
     }
     pub fn mode(&self) -> Mode {
-        self.world_rules
-            .as_ref()
-            .map_or(Mode::legacy(self.config.survival), |r| r.mode)
+        self.simulation.play_mode()
     }
     pub fn mechanics(&self) -> bool {
-        self.world_rules
-            .as_ref()
-            .is_none_or(|r| r.survival_mechanics)
+        self.simulation.survival_mechanics()
     }
     pub fn apply_initial_rules(&mut self, rules: Rules) -> Result<(), String> {
-        if (rules.mode != Mode::Creative) != self.config.survival {
+        if (rules.mode != Mode::Creative) != self.simulation.survival() {
             return Err("Mode and inventory family mismatch".into());
         }
         if !rules.valid() {
             return Err("World name must contain 1..14 ASCII letters/digits/spaces, beginning and ending with a letter/digit".into());
         }
-        if self.config.save.exists() && self.rules() != rules {
+        if self.storage.save.exists() && self.rules() != rules {
             return Err("Saved world rules differ from the requested rules".into());
         }
-        self.world_rules = Some(rules);
+        self.simulation.set_world_rules(Some(rules));
         Ok(())
     }
 }
@@ -144,9 +141,7 @@ pub fn saved_config(path: &std::path::Path) -> Result<crate::authority::Config, 
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     let h: Header = serde_json::from_slice(&std::fs::read(&path).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    if !(2..=15).contains(&h.version) {
-        return Err("Unsupported server save version".into());
-    }
+    crate::authority::validate_save_version(h.version)?;
     Ok(crate::authority::Config {
         natural_spawning: true,
         seed: h.seed,
@@ -154,7 +149,6 @@ pub fn saved_config(path: &std::path::Path) -> Result<crate::authority::Config, 
         survival: h.survival,
         save: path,
         source: h.source,
-        legacy: None,
     })
 }
 pub fn import_rules(path: &std::path::Path) -> Result<Rules, String> {

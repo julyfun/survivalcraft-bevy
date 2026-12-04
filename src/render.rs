@@ -318,12 +318,11 @@ pub(crate) fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8
                         (data & 7) as u8,
                     ));
                 }
-                let fluid_surface = if crate::fluids::max_level(id).is_some() {
+                let fluid_surface = crate::fluids::level_height(value).and_then(|height| {
                     let p = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
                     let mut surface = crate::fluids::surface_shape(std::array::from_fn(|i| {
                         world.value(p + IVec3::new((i % 3) as i32 - 1, 0, (i / 3) as i32 - 1))
-                    }))
-                    .expect("fluid shape");
+                    }))?;
                     // The authority can publish an isolated source before its
                     // first periodic spread. Don't render that transient source
                     // as a zero-height sheet. Flow levels and physics stay intact.
@@ -341,12 +340,10 @@ pub(crate) fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8
                             })
                         })
                     {
-                        surface.heights = [crate::fluids::level_height(value).unwrap(); 4];
+                        surface.heights = [height; 4];
                     }
                     Some(surface)
-                } else {
-                    None
-                };
+                });
                 if let Some(shape) = crate::shapes::variant(value) {
                     let offset = pos.len() as u32;
                     let paint = crate::shapes::paint(value);

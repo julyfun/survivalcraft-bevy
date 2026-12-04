@@ -154,6 +154,9 @@ pub fn update(
         ));
         display.material = Some(material);
     }
+    let Some(particle_material) = display.material.clone() else {
+        return;
+    };
     let delta = display
         .clock
         .map_or(0., |t| (game.game_time - t).max(0.) as f32);
@@ -192,7 +195,7 @@ pub fn update(
             continue;
         }
         let handle = meshes.add(mesh(&pool, *camera.forward()));
-        let material = display.material.as_ref().unwrap().clone();
+        let material = particle_material.clone();
         let entity = commands
             .spawn((
                 Fragments,
@@ -213,7 +216,9 @@ pub fn update(
     }
     for s in display.systems.values() {
         if s.pool.particles.iter().any(|p| p.active) {
-            *meshes.get_mut(&s.mesh).unwrap() = mesh(&s.pool, *camera.forward());
+            if let Some(mut geometry) = meshes.get_mut(&s.mesh) {
+                *geometry = mesh(&s.pool, *camera.forward());
+            }
         } else {
             // Source retires the pool on the following simulation update.
             // Hide its last mesh in that interval instead of uploading empties.
@@ -222,8 +227,16 @@ pub fn update(
     }
 }
 impl Presentation {
+    pub fn active_particles(&self) -> usize {
+        self.systems
+            .values()
+            .flat_map(|system| &system.pool.particles)
+            .filter(|particle| particle.active)
+            .count()
+    }
+
     pub fn report(&self) -> serde_json::Value {
-        serde_json::json!({"received":self.received,"created_particles":self.created_particles,"partial_hits":self.partial_hits,"partial_particles":self.partial_particles,"completed_breaks":self.completed_breaks,"completed_particles":self.completed_particles,"systems":self.systems.len(),"active_particles":self.systems.values().flat_map(|s|&s.pool.particles).filter(|p|p.active).count(),"clock":self.clock,"last":self.last})
+        serde_json::json!({"received":self.received,"created_particles":self.created_particles,"partial_hits":self.partial_hits,"partial_particles":self.partial_particles,"completed_breaks":self.completed_breaks,"completed_particles":self.completed_particles,"systems":self.systems.len(),"active_particles":self.active_particles(),"clock":self.clock,"last":self.last})
     }
 }
 

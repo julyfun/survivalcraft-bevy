@@ -31,16 +31,17 @@ pub struct Events {
     pub flush: bool,
     pub error: Option<String>,
 }
-pub struct Context<'a> {
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
+#[cfg(test)]
+pub struct Context {
     pub rules: Rules,
     pub frame: Frame,
 }
+#[cfg(test)]
 pub struct Batch {
     pub operation: Operation,
     pub players: players::Input,
 }
+#[cfg(test)]
 pub struct Output {
     #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
@@ -52,12 +53,16 @@ pub fn configure(app: &mut App) {
         .init_resource::<Chunks>()
         .init_resource::<Events>()
         .init_schedule(CampfireStep)
-        .add_systems(CampfireStep, process)
-        .add_systems(
-            AuthorityStep,
-            (queue_tick, process).chain().in_set(Phase::Campfires),
-        );
+        .add_systems(CampfireStep, process);
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (queue_tick, process)
+            .chain()
+            .in_set(FixturePhase::Campfires),
+    );
 }
+#[cfg(test)]
 fn queue_tick(mut requests: ResMut<Requests>) {
     if !requests.0.iter().any(|op| matches!(op, Operation::Update)) {
         requests.0.push(Operation::Update);
@@ -158,10 +163,14 @@ fn process(resources: Resources, listeners: Query<&PlayerProjection, With<Simula
         return;
     }
     // Listener positions are a presentation read model, not a physics input.
-    let listeners: Vec<_> = listeners
-        .iter()
-        .map(|p| Vec3::from_array(p.0.position))
-        .collect();
+    let listeners: Vec<_> = if requests.0.iter().any(|op| matches!(op, Operation::Update)) {
+        listeners
+            .iter()
+            .map(|p| Vec3::from_array(p.0.position))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut effects = Vec::new();
     let mut flush = false;
     let mut results = Vec::new();
@@ -228,44 +237,122 @@ fn process(resources: Resources, listeners: Query<&PlayerProjection, With<Simula
         error: None,
     };
 }
+pub(super) fn notify_terrain_changed(world: &mut World, cell: IVec3, value: u32) {
+    if !world.resource::<Publishing>().0
+        && let Some(state) = world.resource_mut::<items::Campfire>().0.as_mut()
+    {
+        state.changed(cell, value);
+    }
+}
+
+fn run_schedule(world: &mut World, operation: Operation) -> Events {
+    world.resource_mut::<Requests>().0 = vec![operation];
+    world.run_schedule(CampfireStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
+}
+
+pub(super) fn run_action(
+    world: &mut World,
+    loose_enabled: bool,
+    operation: Operation,
+) -> Result<bool, String> {
+    let fuel = matches!(operation, Operation::Fuel { .. });
+    let events = run_schedule(world, operation);
+    if let Some(error) = events.error {
+        return Err(error);
+    }
+    let previous = std::mem::replace(&mut world.resource_mut::<Publishing>().0, true);
+    let mut fault = None;
+    if events.flush {
+        terrain_changes::flush(world, loose_enabled, &mut fault);
+    }
+    if fault.is_none() {
+        for effect in events.effects {
+            match effect {
+                Effect::Sound { cell, increase } => {
+                    if let Err(error) =
+                        effects::publish_blast(world, crate::blast::campfire_sound(cell, increase))
+                    {
+                        fault.get_or_insert(error);
+                    }
+                }
+                Effect::Explosion(request) => {
+                    if player_actions::is_active(world)
+                        || world
+                            .resource::<ConnectedPlayers>()
+                            .0
+                            .iter()
+                            .any(|&id| players::read(world, id).is_none())
+                    {
+                        world.resource_mut::<exploding::DeferredBlasts>().0.push(
+                            crate::furnace::ExplosionRequest {
+                                cell: request.cell,
+                                pressure: request.pressure,
+                                incendiary: request.incendiary,
+                            },
+                        );
+                    } else {
+                        let survival = fault
+                            .is_none()
+                            .then_some(world.resource::<Rules>().survival);
+                        if let Err(error) = exploding::admit_request(world, request, survival) {
+                            fault.get_or_insert(error);
+                        }
+                        world.resource_mut::<SaveRequest>().record(true);
+                    }
+                }
+            }
+        }
+    }
+    world.resource_mut::<Publishing>().0 = previous;
+    if let Some(error) = fault {
+        return Err(error);
+    }
+    let consumed = events
+        .results
+        .first()
+        .copied()
+        .ok_or("Campfire operation produced no result")?;
+    world.resource_mut::<SaveRequest>().record(fuel && consumed);
+    Ok(consumed)
+}
+
 impl AuthorityWorld {
     pub fn campfire_state(&self) -> &Option<State> {
         &self.world.resource::<items::Campfire>().0
     }
+    #[cfg(test)]
     pub fn campfire_mut(&mut self) -> Option<Mut<'_, State>> {
         self.world
             .resource_mut::<items::Campfire>()
             .filter_map_unchanged(|state| state.0.as_mut())
     }
-    pub fn campfire_chunks(&self) -> &BTreeSet<[i32; 2]> {
-        &self.world.resource::<Chunks>().0
-    }
+    #[cfg(test)]
     pub fn campfire_publishing(&self) -> bool {
         self.world.resource::<Publishing>().0
-    }
-    pub fn replace_campfire_publication(&mut self, publishing: bool) -> bool {
-        std::mem::replace(&mut self.world.resource_mut::<Publishing>().0, publishing)
     }
     pub fn restore_campfires(&mut self, state: Option<State>) {
         self.world.resource_mut::<items::Campfire>().0 = state;
         self.world.resource_mut::<Chunks>().0.clear();
     }
 
-    pub fn campfires(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
+    #[cfg(test)]
+    pub(crate) fn run_campfire_action(
+        &mut self,
+        rules: Rules,
+        loose_enabled: bool,
+        operation: Operation,
+    ) -> Result<bool, String> {
+        self.prepare_terrain_actions(rules);
+        run_action(&mut self.world, loose_enabled, operation)
+    }
+    #[cfg(test)]
+    pub fn campfires(&mut self, context: Context, batch: Batch) -> Result<Output, String> {
         let scope = self.enter_players(batch.players)?;
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
-        self.world.resource_mut::<Requests>().0 = vec![batch.operation];
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        self.world.run_schedule(CampfireStep);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        let _players = self.finish_players(scope, true, false)?;
-        Ok(Output {
-            #[cfg(test)]
-            players: _players,
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
-        })
+        let events = run_schedule(&mut self.world, batch.operation);
+        let players = self.finish_players(scope, true)?;
+        Ok(Output { players, events })
     }
 }

@@ -23,24 +23,23 @@ enum Key {
     Editor(u32),
 }
 impl Key {
-    fn model(self) -> &'static draw_models::Model {
-        match self {
-            Self::Item(v) => draw_models::model(v),
-            Self::Editor(v) => draw_models::editor_model(v),
-        }
-        .unwrap()
-    }
     fn editor(self) -> bool {
         matches!(self, Self::Editor(_))
     }
 }
+#[derive(Clone, Copy)]
+struct PendingIcon {
+    key: Key,
+    geometry: &'static draw_models::Geometry,
+}
+
 #[derive(Resource, Default)]
 pub struct Precache(pub bool);
 #[derive(Resource, Default)]
 pub struct Renderer {
     anticipation_inputs: BTreeSet<u32>,
     anticipated_outputs: BTreeSet<u32>,
-    queue: VecDeque<Key>,
+    queue: VecDeque<PendingIcon>,
     queued: BTreeSet<Key>,
     textures: BTreeMap<String, Handle<Image>>,
     materials: BTreeMap<String, Handle<StandardMaterial>>,
@@ -91,11 +90,22 @@ pub struct RequestView<'w> {
     precache: Res<'w, Precache>,
     assets: Res<'w, AssetServer>,
 }
-pub fn request(view: RequestView, icons: Res<Icons>, mut renderer: ResMut<Renderer>) {
+pub fn request(
+    view: RequestView,
+    icons: Res<Icons>,
+    mut renderer: ResMut<Renderer>,
+    mut exit: MessageWriter<AppExit>,
+) {
     renderer.audit = view.precache.0;
     let mut values: BTreeSet<u32> = BTreeSet::new();
     if view.precache.0 && !renderer.precache_complete {
-        values.extend(draw_models::data().models.iter().map(|m| m.value));
+        match draw_models::data() {
+            Ok(data) => values.extend(data.models.iter().map(|m| m.value)),
+            Err(error) => {
+                crate::capture_output::fail(&mut exit, error);
+                return;
+            }
+        }
     }
     for i in 0..10 {
         if let Some(v) = view.game.inventory.item(i) {
@@ -210,10 +220,11 @@ pub fn request(view: RequestView, icons: Res<Icons>, mut renderer: ResMut<Render
         for value in editor_values {
             if let Some(model) = draw_models::editor_model(value) {
                 let key = Key::Editor(model.value);
+                let geometry = model.projected();
                 if !icons.editors.contains_key(&model.value) && renderer.queued.insert(key) {
-                    renderer.queue.push_back(key);
+                    renderer.queue.push_back(PendingIcon { key, geometry });
                 }
-                let texture = &model.projected().texture;
+                let texture = &geometry.texture;
                 renderer
                     .textures
                     .entry(texture.clone())
@@ -223,12 +234,12 @@ pub fn request(view: RequestView, icons: Res<Icons>, mut renderer: ResMut<Render
     }
     for v in values {
         if let Some(model) = draw_models::model(v) {
-            if !icons.items.contains_key(&model.value)
-                && renderer.queued.insert(Key::Item(model.value))
-            {
-                renderer.queue.push_back(Key::Item(model.value));
+            let key = Key::Item(model.value);
+            let geometry = model.projected();
+            if !icons.items.contains_key(&model.value) && renderer.queued.insert(key) {
+                renderer.queue.push_back(PendingIcon { key, geometry });
             }
-            let texture = &model.projected().texture;
+            let texture = &geometry.texture;
             renderer
                 .textures
                 .entry(texture.clone())
@@ -252,10 +263,13 @@ pub fn render(
     for mut job in &mut jobs {
         job.frame += 1;
     }
-    if renderer.busy || renderer.queue.is_empty() {
+    if renderer.busy {
         return;
     }
-    let editor = renderer.queue[0].editor();
+    let Some(first) = renderer.queue.front() else {
+        return;
+    };
+    let editor = first.key.editor();
     let (cols, rows, cell, icon) = if editor {
         (4, 4, 384, 384)
     } else {
@@ -266,18 +280,24 @@ pub fn render(
     } else {
         (WIDTH, HEIGHT)
     };
-    let values: Vec<_> = renderer
+    let pending: Vec<_> = renderer
         .queue
         .iter()
-        .take_while(|key| key.editor() == editor)
+        .take_while(|item| item.key.editor() == editor)
         .take((cols * rows) as usize)
         .copied()
         .collect();
-    if values.iter().any(|&v| {
-        !view
-            .assets
-            .is_loaded_with_dependencies(&renderer.textures[&v.model().projected().texture])
-    }) {
+    let textures: Option<Vec<_>> = pending
+        .iter()
+        .map(|item| renderer.textures.get(&item.geometry.texture).cloned())
+        .collect();
+    let Some(textures) = textures else {
+        return;
+    };
+    if textures
+        .iter()
+        .any(|texture| !view.assets.is_loaded_with_dependencies(texture))
+    {
         return;
     }
     let mut image = Image::new_target_texture(
@@ -289,8 +309,9 @@ pub fn render(
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let target = view.images.add(image);
     let mut objects = Vec::new();
-    for (i, &value) in values.iter().enumerate() {
-        let g = value.model().projected();
+    for (i, (pending, texture)) in pending.iter().zip(textures).enumerate() {
+        let value = pending.key;
+        let g = pending.geometry;
         let mesh = renderer
             .meshes
             .entry(value)
@@ -300,7 +321,7 @@ pub fn render(
             m.clone()
         } else {
             let h = view.materials.add(StandardMaterial {
-                base_color_texture: Some(renderer.textures[&g.texture].clone()),
+                base_color_texture: Some(texture),
                 unlit: true,
                 alpha_mode: AlphaMode::Mask(0.001),
                 perceptual_roughness: 1.,
@@ -329,9 +350,11 @@ pub fn render(
                 .id(),
         );
     }
-    for _ in &values {
-        renderer.queue.pop_front();
-    }
+    let values = renderer
+        .queue
+        .drain(..pending.len())
+        .map(|pending| pending.key)
+        .collect();
     renderer.busy = true;
     // Every job has a fresh target/entity: late readbacks cannot be mistaken for the next page.
     commands
@@ -379,6 +402,7 @@ fn finish(
     mut renderer: ResMut<Renderer>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
+    mut exit: MessageWriter<AppExit>,
 ) {
     let Ok(mut job) = jobs.get_mut(event.entity) else {
         return;
@@ -459,15 +483,12 @@ fn finish(
         job.values.len(),
         icons.items.len()
     );
-    if renderer.audit && icons.items.len() == draw_models::data().models.len() {
+    if renderer.audit
+        && draw_models::data().is_ok_and(|data| icons.items.len() == data.models.len())
+    {
         renderer.precache_complete = true;
         let report = serde_json::json!({"values":icons.items.len(),"all_have_nontransparent_pixels":renderer.pixels.values().all(|(n,_)|*n>0),"fresh_targets_and_static_cache":true,"rgba_fnv1a64_and_opaque_pixels":renderer.pixels});
-        if let Err(e) = std::fs::write(
-            "validation/draw-icons-gpu-report.json",
-            serde_json::to_vec_pretty(&report).unwrap(),
-        ) {
-            warn!("Could not write icon acceptance report: {e}");
-        }
+        crate::capture_output::json(&mut exit, "validation/draw-icons-gpu-report.json", &report);
     }
     for &e in &job.objects {
         commands.entity(e).despawn();

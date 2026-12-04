@@ -84,7 +84,7 @@ fn real_sickness_update_nausea_and_delayed_callbacks() {
     assert_eq!(source.injury_cause, "Sickness");
     assert_eq!(source.eat_sound, "Audio/Creatures/HumanEat");
     assert_eq!(
-        crate::body_profile::look_speed("Player"),
+        crate::body_profile::PlayerLookSpeed::load().unwrap().0,
         source.player_look_speed
     );
     let mut frames = 0;

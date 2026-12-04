@@ -49,7 +49,6 @@ fn validate(path: &Path, saved: Stored, catalog: &Catalog) -> Result<Core, Strin
             survival: saved.survival,
             source: saved.source.clone(),
             save: path.into(),
-            legacy: None,
         },
         catalog.clone(),
         Some(saved),
@@ -72,9 +71,6 @@ pub fn recover(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<(), 
         return Err("World changed outside its pending edit transaction".into());
     }
     let after = parse(&transaction.after)?;
-    if !(2..=15).contains(&after.version) {
-        return Err("Unsupported edited save version".into());
-    }
     // Imported terrain snapshot-directory replacement needs a separate storage
     // transaction; keep that boundary closed rather than use an old baseline.
     if transaction.snapshot != Snapshot::Keep
@@ -107,8 +103,8 @@ pub fn read(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<Draft, 
         path: path.into(),
         before,
         rules: core.rules(),
-        seed: core.world_settings.as_ref().map_or_else(
-            || core.config.seed.to_string(),
+        seed: core.simulation.world_settings().map_or_else(
+            || core.simulation.seed().to_string(),
             |settings| String::from_utf16_lossy(&settings.seed.0),
         ),
     })
@@ -138,13 +134,6 @@ pub fn apply(
     if rules == original {
         return Ok(());
     }
-    if saved
-        .players
-        .values()
-        .any(|actor| !actor.view.inventory.overflow.is_empty())
-    {
-        return Err("Open and save this legacy world before changing its properties".into());
-    }
     let reset = !matches!(rules.mode, Mode::Creative | Mode::Adventure);
     if reset {
         if saved.flat {
@@ -152,15 +141,9 @@ pub fn apply(
         }
         rules.adventure_respawn = true;
         rules.survival_mechanics = true;
-        if let Some(calendar) = &mut saved.calendar {
-            calendar.mode = 0;
-        }
-        if let Some(weather) = &mut saved.weather {
-            weather.enabled = true;
-        }
-        if let Some(lightning) = &mut saved.lightning {
-            lightning.living = true;
-        }
+        saved.calendar.mode = 0;
+        saved.weather.enabled = true;
+        saved.lightning.living = true;
     }
     let snapshot = if original.mode == rules.mode {
         Snapshot::Keep
@@ -181,10 +164,6 @@ pub fn apply(
     let creative = rules.mode == Mode::Creative;
     if saved.survival == creative {
         for actor in saved.players.values_mut() {
-            // Legacy creative saves were normalized this way by Core::restore.
-            if !saved.survival && !actor.view.inventory.creative {
-                actor.view.inventory.enable_creative();
-            }
             crate::inventory_modes::select(
                 &mut actor.view.inventory,
                 &mut actor.view.selected,
@@ -206,33 +185,6 @@ pub fn apply(
         }
     }
     saved.world_rules = Some(rules);
-    // Administration preserves newer subsystem state verbatim. Never downgrade
-    // its format merely because inventories/settings also need an older feature.
-    saved.version = saved
-        .version
-        .max(if saved.creatures.iter().any(|a| a.udder.is_some()) {
-            9
-        } else if saved.electric_memory.is_some() {
-            8
-        } else if saved.players.values().any(|a| {
-            a.sleep.is_some()
-                || a.fatigue.is_some()
-                || a.personal_spawn.is_some()
-                || a.sleep_statistics.went != 0
-                || a.sleep_statistics.slept != 0.
-        }) {
-            7
-        } else if saved
-            .players
-            .values()
-            .any(|actor| actor.inactive_inventory.is_some())
-        {
-            6
-        } else if saved.world_settings.is_some() {
-            5
-        } else {
-            saved.version.max(4)
-        });
     let after = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
     validate(&draft.path, parse(&after)?, catalog)?;
     let journal = draft.path.with_extension("world-edit.json");

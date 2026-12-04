@@ -27,7 +27,6 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
                     flat: true,
                     survival,
                     save: path.clone(),
-                    legacy: None,
                     source: None,
                 },
                 Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -48,7 +47,7 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
             for (i, name) in ["Miner", "Observer"].into_iter().enumerate() {
                 let (id, token) = c.join(name.into(), None).unwrap();
                 c.disconnect(id);
-                let mut a = c.detach_player(id).unwrap();
+                let mut a = c.player(id).unwrap().saved();
                 a.view.position = [0.5 + 5. * i as f32, 91.65, 3.5];
                 a.view.level = 15.;
                 a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
@@ -83,7 +82,7 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
                 .send(Intent::Input(Input::default()))
                 .unwrap();
             for _ in 0..180 {
-                if h.runtime.core.world.get(sand) == 0 {
+                if h.runtime.core.simulation.terrain().get(sand) == 0 {
                     break;
                 }
                 let eye = Vec3::from_array(h.peers[who].you.as_ref().unwrap().position);
@@ -104,7 +103,7 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
                 h.pump().unwrap();
             }
             assert_eq!(
-                h.runtime.core.world.get(sand),
+                h.runtime.core.simulation.terrain().get(sand),
                 0,
                 "normal dig failed: survival={survival}, tcp={tcp}"
             );
@@ -115,7 +114,7 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
                 }))
                 .unwrap();
             h.wait(|h| {
-                (1..=3).all(|y| h.runtime.core.world.get(sand + IVec3::Y * y) == 0)
+                (1..=3).all(|y| h.runtime.core.simulation.terrain().get(sand + IVec3::Y * y) == 0)
                     && [who, other].iter().all(|&peer| {
                         (0..=3).all(|y| {
                             replica(h, peer, sand + IVec3::Y * y).is_some_and(|v| v & 1023 == 0)
@@ -176,8 +175,8 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
                 .unwrap();
             let flame = sand + IVec3::X + IVec3::Y;
             let result = h.wait(|h| {
-                h.runtime.core.world.get(sand) == 92
-                    && h.runtime.core.world.get(flame) == 104
+                h.runtime.core.simulation.terrain().get(sand) == 92
+                    && h.runtime.core.simulation.terrain().get(flame) == 104
                     && [who, other]
                         .iter()
                         .all(|&peer| replica(h, peer, flame).is_some_and(|v| v & 1023 == 104))
@@ -185,8 +184,8 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
             assert!(
                 result.is_ok(),
                 "magma placement: source={}, fire={}, bucket={:?}, results={:?}",
-                h.runtime.core.world.value(sand),
-                h.runtime.core.world.value(flame),
+                h.runtime.core.simulation.terrain().value(sand),
+                h.runtime.core.simulation.terrain().value(flame),
                 h.runtime
                     .core
                     .player(h.peers[who].id)
@@ -206,11 +205,11 @@ fn terrain_support_normal_mining_and_magma_bucket_replicate_local_tcp_and_save()
                 .unwrap();
             let reloaded = Core::open(
                 crate::world_rules::saved_config(&path).unwrap(),
-                h.runtime.core.catalog.clone(),
+                h.runtime.core.simulation.catalog().clone(),
             )
             .unwrap();
-            assert_eq!(reloaded.world.get(flame), 104);
-            assert!((1..=3).all(|y| reloaded.world.get(sand + IVec3::Y * y) != 127));
+            assert_eq!(reloaded.simulation.terrain().get(flame), 104);
+            assert!((1..=3).all(|y| reloaded.simulation.terrain().get(sand + IVec3::Y * y) != 127));
         }
     }
 }

@@ -59,9 +59,9 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
     let (core, lease) = library
         .create(settings("Alpha", 2, "42"), catalog(), 999)
         .unwrap();
-    let path = core.config.save.clone();
+    let path = core.storage.save.clone();
     assert!(path.ends_with("Worlds/World/world.server.json"));
-    assert_eq!(core.config.seed, 1552);
+    assert_eq!(core.simulation.seed(), 1552);
     assert!(WorldLock::acquire(&path).is_err());
     assert!(library.load(&path, catalog()).is_err());
     assert!(library.delete(&library.list().unwrap()[0]).is_err());
@@ -87,7 +87,7 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
     client.shutdown().unwrap();
     assert!(!client.connected);
     let stored: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(stored["version"], 5);
+    assert_eq!(stored["version"], crate::authority::SAVE_VERSION);
     assert_eq!(stored["local_owner"], owner);
     assert_eq!(stored["world_settings"]["WorldSeedString"], "42");
     assert!(
@@ -105,7 +105,7 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
     assert_eq!(pickables[0]["value"], 162);
     assert_eq!(pickables[0]["count"], 1);
     let (loaded, lease) = library.load(&path, catalog()).unwrap();
-    assert_eq!(loaded.config.seed, 1552);
+    assert_eq!(loaded.simulation.seed(), 1552);
     assert_eq!(loaded.rules().name, "Alpha");
     let (mut resumed, welcome) = Client::local_locked(loaded, None, lease).unwrap();
     assert_eq!(resumed.id, owner);
@@ -123,11 +123,11 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
         .create(settings("Beta", 0, "0"), catalog(), 999)
         .unwrap();
     assert!(
-        beta.config
+        beta.storage
             .save
             .ends_with("Worlds/World1/world.server.json")
     );
-    assert_eq!(beta.config.seed, 0);
+    assert_eq!(beta.simulation.seed(), 0);
     let (mut creative, welcome) = Client::local_locked(beta, None, lease).unwrap();
     assert!(welcome.you.inventory.creative);
     creative.shutdown().unwrap();
@@ -164,7 +164,7 @@ fn world_library_lists_corruption_without_replacing_it_and_enforces_capacity() {
 }
 
 #[test]
-fn world_library_rejects_settings_drift_and_preserves_old_versions() {
+fn world_library_rejects_settings_drift_and_unsupported_versions() {
     let directory = tempfile::tempdir().unwrap();
     let library = Library {
         root: directory.path().into(),
@@ -172,7 +172,7 @@ fn world_library_rejects_settings_drift_and_preserves_old_versions() {
     let (core, lease) = library
         .create(settings("Stable", 3, "42"), catalog(), 999)
         .unwrap();
-    let path = core.config.save.clone();
+    let path = core.storage.save.clone();
     drop(core);
     drop(lease);
     let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -180,19 +180,15 @@ fn world_library_rejects_settings_drift_and_preserves_old_versions() {
     fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
     assert!(library.load(&path, catalog()).is_err());
     saved["world_settings"]["GameMode"] = 3.into();
-    saved.as_object_mut().unwrap().remove("world_settings");
-    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
-    assert!(library.load(&path, catalog()).is_err());
-    saved["version"] = 4.into();
-    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
-    let (legacy, lease) = library.load(&path, catalog()).unwrap();
-    assert!(legacy.world_settings.is_none());
-    legacy.save().unwrap();
-    drop(legacy);
-    drop(lease);
-    let old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(old["version"], 4);
-    assert!(old.get("world_settings").is_none());
+    for version in [1, 2, 15, crate::authority::SAVE_VERSION + 1] {
+        saved["version"] = version.into();
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(library.list().unwrap()[0].error.is_some());
+        assert!(library.load(&path, catalog()).is_err());
+        assert!(library.properties(&path, &catalog()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
     // Deleted selections must fail, never generate a new world at the old path.
     fs::remove_file(&path).unwrap();
     assert!(library.load(&path, catalog()).is_err());
@@ -212,7 +208,7 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
     let mut form = settings("Network", 1, "42");
     form.friendly_fire = false;
     let (core, lease) = library.create(form, catalog(), 999).unwrap();
-    let path = core.config.save.clone();
+    let path = core.storage.save.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
@@ -259,7 +255,7 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
     owner.shutdown().unwrap();
     let (loaded, _lease) = library.load(&path, catalog()).unwrap();
     assert_eq!(loaded.simulation.player_count(), 3);
-    assert!(loaded.connected.is_empty());
+    assert!(loaded.simulation.connected().is_empty());
     assert!(!loaded.rules().friendly_fire);
 }
 
@@ -272,7 +268,7 @@ fn world_library_failed_exit_save_is_reported_and_server_still_releases_lease() 
     let (core, lease) = library
         .create(settings("Failure", 2, "42"), catalog(), 999)
         .unwrap();
-    let path = core.config.save.clone();
+    let path = core.storage.save.clone();
     let (mut client, _) = Client::local_locked(core, None, lease).unwrap();
     // Private fault injection at the filesystem boundary, not the simulation:
     // atomic rename cannot replace a directory with a saved world file.

@@ -1,7 +1,5 @@
 //! Continuous character simulation: decisions, bodies, animation and footsteps.
-//! Native ownership crosses this boundary once; entities survive every phase inside it.
 use super::{entities::*, *};
-use crate::material_audio;
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ActorsStep;
@@ -49,38 +47,43 @@ fn begin(
     *sounds = footfalls::Events::default();
 }
 
-pub struct Context<'a> {
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
-    pub lighting: &'a mut crate::lighting::State,
+#[cfg(test)]
+pub struct Context {
     pub frame: Frame,
     pub rules: Rules,
     pub sky: f32,
 }
+#[cfg(test)]
 pub struct Batch {
     pub players: players::Input,
     pub connected: BTreeSet<PlayerId>,
     pub creatures: residents::CreatureInput,
-    pub audio: Option<material_audio::State>,
     pub friendly_fire: bool,
 }
+#[cfg(test)]
 pub struct Output {
-    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
-    pub audio: Option<material_audio::State>,
     pub events: brains::Events,
-    pub motion: motion::Events,
-    pub sounds: footfalls::Events,
-    pub model_error: Option<String>,
 }
 impl AuthorityWorld {
-    pub fn actors(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
+    #[cfg(test)]
+    pub(crate) fn run_resident_actors(
+        &mut self,
+        rules: Rules,
+        friendly_fire: bool,
+    ) -> Result<(), String> {
+        self.world.insert_resource(self.phase_frame());
+        self.world.insert_resource(rules);
+        update_resident_actors(&mut self.world, friendly_fire)
+    }
+
+    #[cfg(test)]
+    pub fn actors(&mut self, context: Context, batch: Batch) -> Result<Output, String> {
         let cohort = self.enter_players(batch.players.roster(&batch.connected))?;
         for id in &batch.connected {
             if !self.world.resource::<Identities>().players.contains_key(id) {
-                self.finish_players(cohort, true, false)?;
+                self.finish_players(cohort, true)?;
                 return Err(format!("Connected player {id} is missing"));
             }
         }
@@ -88,42 +91,57 @@ impl AuthorityWorld {
             self.enter_creatures_with_players(cohort, batch.creatures, false)?;
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
-        self.world.insert_resource(brains::Policy {
-            enabled: true,
-            sky: context.sky,
-        });
-        self.world.insert_resource(strikes::Policy {
-            friendly_fire: batch.friendly_fire,
-        });
-        self.world.insert_resource(reactions::Audio(batch.audio));
-        self.world.resource_mut::<reactions::Audience>().0 = None;
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.lighting,
-            &mut self.world.resource_mut::<population::LogicalLight>().0,
-        );
-        self.world.run_schedule(ActorsStep);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.lighting,
-            &mut self.world.resource_mut::<population::LogicalLight>().0,
-        );
-        let _players = self.finish_players(cohort, false, false)?;
-        let _creatures = self.finish_creatures(residents, false, true)?;
+        run_actor_schedule(&mut self.world, context.sky, batch.friendly_fire);
+        let players = self.finish_players(cohort, false)?;
+        let creatures = self.finish_creatures(residents, false, true)?;
+        let events = collect_actor_events(&mut self.world);
         Ok(Output {
-            #[cfg(test)]
-            players: _players,
-            #[cfg(test)]
-            creatures: _creatures,
-            audio: self.world.resource_mut::<reactions::Audio>().0.take(),
-            events: std::mem::take(&mut *self.world.resource_mut::<brains::Events>()),
-            motion: std::mem::take(&mut *self.world.resource_mut::<motion::Events>()),
-            sounds: std::mem::take(&mut *self.world.resource_mut::<footfalls::Events>()),
-            model_error: self.world.resource_mut::<models::Events>().error.take(),
+            players,
+            creatures,
+            events,
         })
     }
+}
+
+pub(super) fn update_resident_actors(world: &mut World, friendly_fire: bool) -> Result<(), String> {
+    let identities = &world.resource::<Identities>().players;
+    for id in &world.resource::<ConnectedPlayers>().0 {
+        if !identities.contains_key(id) {
+            return Err(format!("Connected player {id} is missing"));
+        }
+    }
+    let clock = world.resource::<timeflow::WorldTime>();
+    let sky = clock.calendar.view(clock.elapsed).sky;
+    residents::set_creature_order(world, false)?;
+    run_actor_schedule(world, sky, friendly_fire);
+    world
+        .resource_mut::<residents::Registry>()
+        .0
+        .sort_unstable();
+    let events = collect_actor_events(world);
+    world.resource_mut::<SaveRequest>().record(events.save);
+    events.error.map_or(Ok(()), Err)
+}
+
+fn run_actor_schedule(world: &mut World, sky: f32, friendly_fire: bool) {
+    world.insert_resource(brains::Policy { enabled: true, sky });
+    world.insert_resource(strikes::Policy { friendly_fire });
+    world.run_schedule(ActorsStep);
+}
+
+fn collect_actor_events(world: &mut World) -> brains::Events {
+    let mut events = std::mem::take(&mut *world.resource_mut::<brains::Events>());
+    let sounds = std::mem::take(&mut *world.resource_mut::<footfalls::Events>());
+    let outbox = &mut world.resource_mut::<effects::Outbox>().0;
+    outbox.append(&mut events.messages);
+    outbox.extend(sounds.messages);
+    let mut blast = world.resource_mut::<blast_runtime::Runtime>();
+    blast.unsupported.append(&mut events.unsupported);
+    events.save |= sounds.save;
+    events.error = events
+        .error
+        .or(world.resource_mut::<models::Events>().error.take());
+    events
 }
 
 #[cfg(test)]

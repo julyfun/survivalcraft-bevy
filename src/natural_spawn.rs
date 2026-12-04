@@ -1,6 +1,7 @@
 //! Original natural-creature rules. Logical habitat only; no renderer or input device.
+use crate::builtin::Json;
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 #[derive(Debug, Deserialize)]
 pub struct Kind {
     pub name: String,
@@ -26,21 +27,49 @@ pub struct Data {
     pub traits: Vec<Material>,
     pub defaults: BTreeMap<String, Defaults>,
 }
+static DATA: Json<Data> = Json::new(
+    "natural creature metadata",
+    include_bytes!("data/natural-spawn24.json"),
+)
+.checked(|data: &Data| {
+    if data.metadata.len() != 58
+        || data.metadata.iter().any(|kind| kind.location > 2)
+        || data.traits.len() != 1024
+        || data
+            .traits
+            .iter()
+            .enumerate()
+            .any(|(i, material)| usize::from(material.id) != i)
+    {
+        return Err("Invalid spawn kind order or packed material table");
+    }
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn data() -> &'static Data {
-    static D: OnceLock<Data> = OnceLock::new();
-    D.get_or_init(|| {
-        let d: Data = serde_json::from_str(include_str!("data/natural-spawn24.json")).unwrap();
-        assert_eq!(d.metadata.len(), 58);
-        assert_eq!(d.traits.len(), 1024);
-        assert!(
-            d.traits
-                .iter()
-                .enumerate()
-                .all(|(i, m)| usize::from(m.id) == i)
-        );
-        assert!(d.metadata.iter().all(|k| k.location <= 2));
-        d
-    })
+    static EMPTY: Data = Data {
+        metadata: Vec::new(),
+        traits: Vec::new(),
+        defaults: BTreeMap::new(),
+    };
+    DATA.get().unwrap_or(&EMPTY)
+}
+
+pub(crate) fn material(value: u32) -> &'static Material {
+    static UNKNOWN: Material = Material {
+        id: 0,
+        collidable: true,
+        leaves: false,
+        water: false,
+    };
+    data()
+        .traits
+        .get((value & 1023) as usize)
+        .unwrap_or(&UNKNOWN)
 }
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub struct Habitat {
@@ -71,7 +100,7 @@ pub fn weight(kind: usize, h: Habitat) -> f32 {
     let sand = rock || b == 7;
     let snow = rock || b == 62;
     let cave = matches!(b, 3 | 67 | 4 | 66 | 2 | 7);
-    let leaf = data().traits[usize::from(b)].leaves;
+    let leaf = material(u32::from(b)).leaves;
     let night = sky < 0.1;
     let (ok, w) = match kind {
         0 => (
@@ -194,7 +223,7 @@ pub fn test_point(w: &impl Terrain, p: [i32; 3], location: u8) -> bool {
     if y <= 3 || y >= 253 {
         return false;
     }
-    let material = |p| &data().traits[(w.cell(p) & 1023) as usize];
+    let material = |p| material(w.cell(p));
     match location {
         0 | 1 => {
             let difference = i32::from(w.sky_value()) - i32::from(w.light(p));

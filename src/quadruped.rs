@@ -1,7 +1,8 @@
 //! Original four-legged model update and pose, evaluated by the shared authority.
+use crate::builtin::Json;
 pub use crate::creature_model::{State, View};
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 #[derive(Clone, Deserialize)]
 pub struct Profile {
     pub model: String,
@@ -23,9 +24,22 @@ pub struct Data {
     pub canter: Vec<String>,
     pub directories: BTreeMap<String, Vec<String>>,
 }
+static DATA: Json<Data> = Json::new(
+    "quadruped metadata",
+    include_bytes!("data/quadruped24.json"),
+);
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("data/quadruped24.json")).unwrap())
+    static EMPTY: Data = Data {
+        profiles: BTreeMap::new(),
+        canter: Vec::new(),
+        directories: BTreeMap::new(),
+    };
+    DATA.get().unwrap_or(&EMPTY)
 }
 #[derive(Clone, Deserialize)]
 pub struct Context {

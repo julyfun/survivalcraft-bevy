@@ -1,248 +1,27 @@
-//! Legacy transport/storage adapters for the ECS health and death systems.
-use crate::{
-    authority::Core,
-    locomotion::BodyId,
-    protocol::ServerMessage,
-    simulation::{
-        Frame, Rules,
-        life::{self, Batch, Pass, PlayerEffect},
-    },
-};
+//! Player respawn commands and external injuries.
+#[cfg(test)]
+use crate::simulation::life;
+use crate::{authority::Core, locomotion::BodyId};
 use bevy::math::Vec3;
-use std::collections::BTreeSet;
 
 impl Core {
-    fn run_life(&mut self, batch: Batch) -> Result<life::Events, String> {
-        let rules = Rules {
-            seed: self.config.seed,
-            survival: self.config.survival,
-            mode: self.mode() as u8,
-            mechanics: self.mechanics(),
-        };
-        let frame = Frame {
-            tick: self.tick,
-            age: self.simulation.time().elapsed,
-            game_time: self.simulation.time().calendar.game_time,
-            dt: self.sim_dt,
-        };
-        let output =
-            self.simulation
-                .life(&mut self.world, &mut self.catalog, rules, frame, batch)?;
-        self.simulation.sort_creatures();
-        Ok(output.events)
-    }
-    fn apply_life_events(&mut self, events: life::Events) {
-        for event in events.players {
-            match event {
-                PlayerEffect::Drop {
-                    value,
-                    count,
-                    position,
-                    velocity,
-                } => {
-                    self.simulation.add_pickable(
-                        value,
-                        count,
-                        position,
-                        Some(velocity),
-                        None,
-                        self.simulation.time().elapsed,
-                    );
-                }
-                PlayerEffect::Death(id) => self.emit_death_particles(id),
-                PlayerEffect::Blast(effect) => self.emit_blast(effect),
-                PlayerEffect::ComeBack(id) => self.events.push((
-                    id,
-                    ServerMessage::VitalNotice {
-                        text: "Come back!".into(),
-                        blinking: true,
-                        notify: false,
-                    },
-                )),
-            }
-        }
-        for id in events.creature_deaths {
-            self.emit_death_particles(id);
-        }
-        for id in events.creature_pains {
-            self.creature_pain(id);
-        }
-        for drop in events.loot {
-            self.simulation.add_pickable(
-                drop.value,
-                1,
-                drop.position,
-                None,
-                None,
-                self.simulation.time().elapsed,
-            );
-        }
-        for &id in &events.remove {
-            self.remove_creature_attacker(BodyId::Creature(id));
-        }
-        for id in events.remove {
-            self.simulation.remove_creature(id);
-        }
-    }
-    pub(crate) fn finish_pending_player_deaths(&mut self) {
-        if self.simulation_error.is_some() {
-            return;
-        }
-        let ids: Vec<_> = self
-            .player_entries()
-            .filter_map(|(id, a)| {
-                (a.view.health <= 0. && a.life.as_ref().is_none_or(|s| s.death_tick.is_none()))
-                    .then_some(id)
-            })
-            .collect();
-        if ids.is_empty() {
-            return;
-        }
-        let result = (|| -> Result<(), String> {
-            let players = crate::simulation::players::Input::active(ids);
-            let events = self.run_life(Batch {
-                pass: Pass::Finalize,
-                players,
-                creatures: crate::simulation::residents::CreatureInput::Residents,
-                burning: BTreeSet::new(),
-                burning_loot: BTreeSet::new(),
-            })?;
-            // Only player transactions run here, even when the world is paused.
-            for event in events.players {
-                match event {
-                    PlayerEffect::Drop {
-                        value,
-                        count,
-                        position,
-                        velocity,
-                    } => {
-                        self.simulation.add_pickable(
-                            value,
-                            count,
-                            position,
-                            Some(velocity),
-                            None,
-                            self.simulation.time().elapsed,
-                        );
-                    }
-                    PlayerEffect::Death(id) => self.emit_death_particles(id),
-                    PlayerEffect::Blast(effect) => self.emit_blast(effect),
-                    PlayerEffect::ComeBack(_) => {}
-                }
-            }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            self.simulation_error = Some(error);
-        }
-    }
+    #[cfg(test)]
     pub(crate) fn injure_body(&mut self, id: BodyId, amount: f32, ignore: bool, cause: &str) {
         if self.simulation_error.is_some() {
             return;
         }
-        let players = match id {
-            BodyId::Player(player) => {
-                if self.player(player).is_none() {
-                    return;
-                }
-                crate::simulation::players::Input::active([player])
-            }
-            BodyId::Creature(creature) => {
-                if self.simulation.creature(creature).is_none() {
-                    return;
-                }
-                crate::simulation::players::Input::active([])
-            }
-        };
         let injury = life::Injury {
             target: id,
             amount,
             ignore,
             cause: cause.into(),
         };
-        if let Err(error) = self.run_life(Batch {
-            pass: Pass::Injury(injury),
-            players,
-            creatures: crate::simulation::residents::CreatureInput::Residents,
-            burning: BTreeSet::new(),
-            burning_loot: BTreeSet::new(),
-        }) {
+        if let Err(error) = self
+            .simulation
+            .injure_resident(injury, self.simulation.survival())
+        {
             self.simulation_error = Some(error);
         }
-    }
-    pub(crate) fn update_health(&mut self) {
-        if self.simulation_error.is_some() {
-            return;
-        }
-        let result = (|| -> Result<(), String> {
-            let mut ids = Vec::new();
-            for &id in &self.connected {
-                if self
-                    .player(id)
-                    .ok_or("Connected player is missing")?
-                    .body
-                    .is_some()
-                {
-                    ids.push(id);
-                }
-            }
-            let players = crate::simulation::players::Input::active(ids);
-            let burning = self
-                .blast
-                .on_fire
-                .iter()
-                .filter_map(|(&encoded, state)| {
-                    if state.duration <= 0. && !state.touches {
-                        return None;
-                    }
-                    Some(if encoded & 1 == 0 {
-                        BodyId::Player(encoded >> 1)
-                    } else {
-                        BodyId::Creature(encoded >> 1)
-                    })
-                })
-                .collect();
-            let events = self.run_life(Batch {
-                pass: Pass::Update,
-                players,
-                creatures: crate::simulation::residents::CreatureInput::Residents,
-                burning,
-                burning_loot: self
-                    .blast
-                    .on_fire
-                    .iter()
-                    .filter_map(|(&encoded, state)| {
-                        (state.duration > 0.).then_some(if encoded & 1 == 0 {
-                            BodyId::Player(encoded >> 1)
-                        } else {
-                            BodyId::Creature(encoded >> 1)
-                        })
-                    })
-                    .collect(),
-            })?;
-            self.apply_life_events(events);
-            Ok(())
-        })();
-        if let Err(error) = result {
-            self.simulation_error = Some(error);
-        }
-    }
-    fn emit_death_particles(&mut self, id: BodyId) {
-        let Some(body) = self.body(id) else {
-            self.simulation_error = Some("Dead entity body is missing".into());
-            return;
-        };
-        let position =
-            (Vec3::from_array(body.position) + Vec3::Y * (body.height() / 2.)).to_array();
-        let size = body.profile.size[0];
-        let serial = self.blast.next_debris;
-        self.blast.next_debris += 1;
-        self.emit_blast(crate::blast::Effect::DeathParticles {
-            position,
-            size,
-            serial,
-            seed: self.config.seed ^ serial as u32 ^ 0x4b494c4c,
-        });
     }
     pub(crate) fn respawn(&mut self, id: u64) -> Result<(), String> {
         let a = self.player(id).ok_or("Unknown player")?;
@@ -252,7 +31,7 @@ impl Core {
         if !a
             .life
             .as_ref()
-            .is_some_and(|s| s.view(self.tick).respawn_ready)
+            .is_some_and(|s| s.view(self.tick()).respawn_ready)
         {
             return Err("Respawn delay".into());
         }
@@ -261,46 +40,24 @@ impl Core {
                 return Err("Cannot respawn in Cruel game mode".into());
             }
             crate::world_rules::DeathAction::RestartAdventure => {
-                self.restart_requested = true;
+                self.simulation.set_restart_requested(true);
                 return Ok(());
             }
             crate::world_rules::DeathAction::Respawn => {}
         }
-        // Entity recreation is server-owned. Identity and level belong to PlayerData.
-        let level = a.view.level;
-        let token = a.token.clone();
-        let acknowledged = a.view.acknowledged;
-        let name = a.view.name.clone();
-        let strikes = a.view.lightning_strikes;
-        let food_statistics = a.food_statistics.clone();
-        let sleep_statistics = a.sleep_statistics.clone();
-        let personal_spawn = a.personal_spawn;
-        let respawn_position = self.respawn_position(id);
-        let mut fresh = self.new_actor(id, name)?;
-        fresh.view.inventory = if self.config.survival {
-            Default::default()
-        } else {
-            crate::inventory::Inventory::creative()
-        };
-        fresh.token = token;
-        fresh.view.level = level;
-        fresh.view.acknowledged = acknowledged;
-        fresh.view.lightning_strikes = strikes;
-        fresh.food_statistics = food_statistics;
-        fresh.sleep_statistics = sleep_statistics;
-        fresh.personal_spawn = personal_spawn;
-        let clothing = crate::clothing::State::new(id as u32);
-        fresh.view.clothes = (&clothing).into();
-        fresh.clothing = Some(clothing);
-        fresh.view.position = respawn_position;
-        // A respawn creates a new entity. Remembered attacker bodies refer to
-        // the removed corpse, even though the player's network identity is reused.
+        let respawn_position = self.simulation.respawn_position(id);
+        // Attackers refer to the old body. Clear their references before
+        // installing the new body on the same stable player identity.
         self.remove_creature_attacker(BodyId::Player(id));
-        self.blast.on_fire.remove(&(id << 1));
-        self.blast.player_fire.remove(&id);
-        self.put_player(id, fresh);
+        self.simulation.clear_body_fire(BodyId::Player(id));
+        self.simulation.respawn_player(
+            id,
+            respawn_position,
+            self.simulation.seed(),
+            self.simulation.survival(),
+        )?;
         self.adopt_hotbar(id)?;
-        self.save_requested = true;
+        self.simulation.request_save(true);
         Ok(())
     }
 }

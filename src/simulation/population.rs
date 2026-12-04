@@ -49,11 +49,12 @@ pub fn configure(app: &mut App) {
         .init_resource::<Policy>()
         .init_resource::<Events>()
         .init_schedule(PopulationStep)
-        .add_systems(PopulationStep, (advance, retire).chain())
-        .add_systems(
-            AuthorityStep,
-            (advance, retire).chain().in_set(Phase::Population),
-        );
+        .add_systems(PopulationStep, (advance, retire).chain());
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (advance, retire).chain().in_set(FixturePhase::Population),
+    );
 }
 struct Resident {
     entity: Entity,
@@ -450,18 +451,18 @@ fn retire(
         commands.entity(entity).remove::<DespawnAt>();
     }
 }
-pub struct Context<'a> {
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
-    pub lighting: &'a mut crate::lighting::State,
+#[cfg(test)]
+pub struct Context {
     pub frame: Frame,
     pub rules: Rules,
     pub policy: Policy,
 }
+#[cfg(test)]
 pub struct Batch {
     pub players: players::Input,
     pub creatures: residents::CreatureInput,
 }
+#[cfg(test)]
 pub struct Output {
     #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
@@ -486,36 +487,62 @@ impl AuthorityWorld {
     pub fn set_next_creature(&mut self, next: Option<u64>) {
         self.world.resource_mut::<Allocation>().next = next;
     }
-    pub fn population(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
+    #[cfg(test)]
+    pub(crate) fn run_resident_population(
+        &mut self,
+        rules: Rules,
+        enabled: bool,
+        living: bool,
+    ) -> Result<(), String> {
+        self.world.insert_resource(self.phase_frame());
+        self.world.insert_resource(rules);
+        update_resident_population(&mut self.world, enabled, living)
+    }
+    #[cfg(test)]
+    pub fn population(&mut self, context: Context, batch: Batch) -> Result<Output, String> {
         let cohort = self.enter_players(batch.players)?;
         let (cohort, residents) =
             self.enter_creatures_with_players(cohort, batch.creatures, true)?;
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
-        self.world.insert_resource(context.policy);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.lighting,
-            &mut self.world.resource_mut::<LogicalLight>().0,
-        );
-        self.world.run_schedule(PopulationStep);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(
-            context.lighting,
-            &mut self.world.resource_mut::<LogicalLight>().0,
-        );
-        let _players = self.finish_players(cohort, true, false)?;
-        let _creatures = self.finish_creatures(residents, true, false)?;
+        let events = run_population_schedule(&mut self.world, context.policy);
+        let players = self.finish_players(cohort, true)?;
+        let creatures = self.finish_creatures(residents, true, false)?;
         Ok(Output {
-            #[cfg(test)]
-            players: _players,
-            #[cfg(test)]
-            creatures: _creatures,
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
+            players,
+            creatures,
+            events,
         })
     }
+}
+
+pub(super) fn update_resident_population(
+    world: &mut World,
+    enabled: bool,
+    living: bool,
+) -> Result<(), String> {
+    let clock = world.resource::<timeflow::WorldTime>();
+    if !enabled || (world.resource::<Population>().0.is_none() && clock.calendar.game_time < 1.) {
+        return Ok(());
+    }
+    let view = clock.calendar.view(clock.elapsed);
+    let policy = Policy {
+        enabled,
+        season: view.season,
+        sky: crate::lighting::sky(view.sky, view.moon),
+        intensity: view.sky,
+        living,
+    };
+    residents::set_creature_order(world, true)?;
+    let events = run_population_schedule(world, policy);
+    world.resource_mut::<SaveRequest>().record(events.save);
+    events.error.map_or(Ok(()), Err)
+}
+
+fn run_population_schedule(world: &mut World, policy: Policy) -> Events {
+    world.insert_resource(policy);
+    world.run_schedule(PopulationStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
 }
 
 #[cfg(test)]

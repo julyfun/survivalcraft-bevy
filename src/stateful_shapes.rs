@@ -1,17 +1,23 @@
 //! Original counter and SR latch meshes and mounting/rotation collision geometry.
 use crate::shapes::{BlockShape, Variant};
 use std::sync::OnceLock;
-fn data() -> &'static [BlockShape] {
-    static DATA: OnceLock<Vec<BlockShape>> = OnceLock::new();
+fn data() -> Result<&'static Vec<BlockShape>, &'static String> {
+    static DATA: OnceLock<Result<Vec<BlockShape>, String>> = OnceLock::new();
     DATA.get_or_init(|| {
-        serde_json::from_reader(flate2::read::GzDecoder::new(
-            &include_bytes!("data/stateful-electric-shapes24.json.gz")[..],
-        ))
-        .expect("original stateful electric geometry")
+        crate::shapes::load_mounted_shapes(
+            include_bytes!("data/stateful-electric-shapes24.json.gz"),
+            "stateful electric",
+        )
     })
+    .as_ref()
 }
+
+pub fn validate_metadata() -> Result<(), String> {
+    data().map(|_| ()).map_err(String::clone)
+}
+
 pub fn block(id: u16) -> Option<&'static BlockShape> {
-    data().iter().find(|b| b.id == id)
+    data().ok()?.iter().find(|b| b.id == id)
 }
 pub fn variant(value: u32) -> Option<&'static Variant> {
     block((value & 1023) as u16)?

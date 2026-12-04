@@ -1,11 +1,9 @@
 //! Server-owned clothing transfers, update and armor entry point.
 use crate::{
     authority::Core,
-    clothing::{self, Effect, State},
+    clothing::{self, State},
     inventory::{Inventory, Slot},
-    protocol::ServerMessage,
 };
-use bevy::math::Vec3;
 #[allow(clippy::too_many_arguments)] // Observed source and target are protocol invariants.
 pub fn transfer(
     state: &mut State,
@@ -98,34 +96,6 @@ pub fn transfer(
     false
 }
 impl Core {
-    pub(crate) fn clothing_effects(&mut self, id: u64, position: Vec3, effects: Vec<Effect>) {
-        for effect in effects {
-            match effect {
-                Effect::Drop(value) => {
-                    self.simulation.add_pickable(
-                        value,
-                        1,
-                        position.to_array(),
-                        None,
-                        None,
-                        self.simulation.time().elapsed,
-                    );
-                }
-                Effect::Message(text) => self.events.push((id, ServerMessage::Notification(text))),
-                Effect::Sound { directory, pitch } => {
-                    self.emit_blast(crate::blast::Effect::Sound {
-                        directory,
-                        pitch,
-                        position: position.to_array(),
-                        minimum: 4.,
-                    })
-                }
-                Effect::Debris => {
-                    self.blast.unsupported.insert("ClothingBreakDebris".into());
-                }
-            }
-        }
-    }
     #[cfg(test)]
     pub(crate) fn update_clothing(&mut self) {
         if self.simulation_error.is_some() {
@@ -135,6 +105,7 @@ impl Core {
             self.simulation_error = Some(error);
         }
     }
+    #[cfg(test)]
     pub(crate) fn armor_power(&mut self, id: u64, power: f32) -> f32 {
         use crate::simulation::physiology::{Operation, Request};
         let result = self.run_gear(Request {

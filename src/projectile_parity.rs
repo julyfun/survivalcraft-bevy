@@ -68,8 +68,11 @@ struct Pickable {
     creation_time: f64,
     stuck: Option<[f32; 16]>,
 }
-struct Space {
-    world: Terrain,
+struct Space<'a> {
+    world: &'a mut Terrain,
+    effects: &'a mut Effects,
+}
+struct Effects {
     invalid: bool,
     changed: Vec<IVec3>,
     pickables: Vec<Pickable>,
@@ -83,7 +86,7 @@ struct Space {
     audio: Vec<Sound>,
     removed_ids: Vec<u64>,
 }
-impl explosions::World for Space {
+impl explosions::World for Space<'_> {
     fn refresh_dynamics(&mut self, _dynamics: &mut explosions::Dynamics) {
         panic!("projectile oracle does not process explosions")
     }
@@ -98,8 +101,8 @@ impl explosions::World for Space {
             return;
         }
         self.world.edit(p, value);
-        if !self.changed.contains(&p) {
-            self.changed.push(p);
+        if !self.effects.changed.contains(&p) {
+            self.effects.changed.push(p);
         }
     }
     fn drops(&mut self, _value: u32, _next: u32, _tool: u32) -> Vec<Slot> {
@@ -128,18 +131,18 @@ impl explosions::World for Space {
         }
     }
 }
-impl projectiles::World for Space {
+impl projectiles::World for Space<'_> {
     fn ready(&self, p: IVec3) -> bool {
-        !self.invalid && self.world.chunks.contains_key(&key(p))
+        !self.effects.invalid && self.world.chunks.contains_key(&key(p))
     }
     #[cfg(test)]
     fn ray(&self, start: Vec3, end: Vec3, collidable: bool) -> Option<RayHit> {
-        crate::raycast::segment_matching(&self.world, start, end, |v| {
+        crate::raycast::segment_matching(self.world, start, end, |v| {
             !collidable || self.world.collidable[(v & 1023) as usize]
         })
     }
     fn body_ray(&self, start: Vec3, end: Vec3) -> Option<BodyHit> {
-        let body = self.body.as_ref()?;
+        let body = self.effects.body.as_ref()?;
         let distance = explosions::length(end - start);
         let direction = if distance > 0. {
             (end - start) * (1. / distance)
@@ -168,11 +171,17 @@ impl projectiles::World for Space {
         panic!("oracle bodies have no high-speed attack encounters")
     }
     fn can_burn_body(&self, _id: u64) -> bool {
-        self.body.as_ref().is_some_and(|b| b.fire.is_some())
+        self.effects.body.as_ref().is_some_and(|b| b.fire.is_some())
     }
     fn burn_body(&mut self, _id: u64, duration: f32, _owner: Option<u64>) {
-        let fire = self.body.as_mut().unwrap().fire.as_mut().unwrap();
-        *fire = fire.max(duration);
+        if let Some(fire) = self
+            .effects
+            .body
+            .as_mut()
+            .and_then(|body| body.fire.as_mut())
+        {
+            *fire = fire.max(duration);
+        }
     }
     fn destroy(&mut self, p: IVec3) {
         use explosions::World;
@@ -180,7 +189,7 @@ impl projectiles::World for Space {
     }
     #[cfg(test)]
     fn water_surface(&self, p: IVec3) -> Option<f32> {
-        crate::fluids::surface(&self.world, p).map(|v| v.0)
+        crate::fluids::surface(self.world, p).map(|v| v.0)
     }
     #[cfg(test)]
     fn on_fire(&self, p: IVec3) -> bool {
@@ -197,25 +206,27 @@ impl projectiles::World for Space {
         above & 1023 == 104 && above >> 14 == 0
     }
     fn pickable(&mut self, value: u32, position: [f32; 3], stuck: Option<[f32; 16]>) {
-        self.pickables.push(Pickable {
+        self.effects.pickables.push(Pickable {
             value,
             count: 1,
             position,
             velocity: [0.; 3],
-            creation_time: self.time,
+            creation_time: self.effects.time,
             stuck,
         });
     }
     fn effect(&mut self, effect: Effect) {
         match effect {
-            Effect::Removed { id } => self.removed_ids.push(id),
+            Effect::Removed { id } => self.effects.removed_ids.push(id),
             Effect::Debris { value, position } => {
                 let _ = (value, position);
-                self.particles.push("BlockDebrisParticleSystem".into());
+                self.effects
+                    .particles
+                    .push("BlockDebrisParticleSystem".into());
             }
             Effect::Splash { magma, position } => {
                 let _ = position;
-                self.particles.push(
+                self.effects.particles.push(
                     if magma {
                         "MagmaSplashParticleSystem"
                     } else {
@@ -224,10 +235,12 @@ impl projectiles::World for Space {
                     .into(),
                 );
             }
-            Effect::Explosion(r) => self.queued.push(r),
+            Effect::Explosion(r) => self.effects.queued.push(r),
             Effect::Trail { id, stopped } => {
-                if !stopped && self.trails.insert(id) {
-                    self.particles.push("SmokeTrailParticleSystem".into());
+                if !stopped && self.effects.trails.insert(id) {
+                    self.effects
+                        .particles
+                        .push("SmokeTrailParticleSystem".into());
                 }
             }
             Effect::Impact { value, position } => {
@@ -238,9 +251,10 @@ impl projectiles::World for Space {
                 pitch,
                 position,
             } => {
-                let choices = &self.audio_choices[kind];
-                let name =
-                    choices[self.audio_random.range(0, choices.len() as i32 - 1) as usize].clone();
+                let choices = &self.effects.audio_choices[kind];
+                let name = choices
+                    [self.effects.audio_random.range(0, choices.len() as i32 - 1) as usize]
+                    .clone();
                 let distance = explosions::length(position - Vec3::new(17., 73., -11.));
                 let minimum = if kind == "splash" { 6. } else { 3. };
                 let volume = if distance > minimum {
@@ -249,10 +263,10 @@ impl projectiles::World for Space {
                     1.
                 };
                 let delay = (distance / 120.).min(3.);
-                self.audio.push(Sound {
+                self.effects.audio.push(Sound {
                     name,
                     pitch,
-                    time: self.time + f64::from(delay),
+                    time: self.effects.time + f64::from(delay),
                     volume,
                     pan: 0.,
                 });
@@ -267,7 +281,7 @@ fn space(
     case: &Case,
     audio_choices: &BTreeMap<String, Vec<String>>,
     catalog: &crate::catalog::Catalog,
-) -> Space {
+) -> (Terrain, Effects) {
     let mut world = Terrain::new(42, true);
     if !case.unloaded {
         for x in -2..=2 {
@@ -291,8 +305,7 @@ fn space(
             }
         }
     }
-    Space {
-        world,
+    let effects = Effects {
         invalid: case.invalid,
         changed: Vec::new(),
         pickables: Vec::new(),
@@ -305,7 +318,8 @@ fn space(
         audio_random: crate::noise::Random::new(31415),
         audio: Vec::new(),
         removed_ids: Vec::new(),
-    }
+    };
+    (world, effects)
 }
 
 #[derive(Default, Serialize)]
@@ -327,11 +341,15 @@ pub fn verify() -> Result<Report, String> {
     let mut report = Report::default();
     for case in data.cases {
         report.cases += 1;
-        let mut space = space(&case, &data.audio_choices, &catalog);
+        let (terrain, mut space) = space(&case, &data.audio_choices, &catalog);
+        simulation.set_terrain(terrain);
         let mut state = projectiles::State::new(42);
         for item in case.initial {
             state.add(
-                &space,
+                &Space {
+                    world: simulation.terrain_mut(),
+                    effects: &mut space,
+                },
                 item.id,
                 explosions::Debris {
                     value: item.value,
@@ -392,8 +410,14 @@ pub fn verify() -> Result<Report, String> {
             space.time = expected.time;
             simulation.flight_begin(expected.time, data.dt)?;
             let mut resume = None;
-            while let Some(call) = simulation.flight_step(&mut space.world, resume.take())? {
-                resume = Some(crate::simulation::flight::dispatch(call, &mut space)?);
+            while let Some(call) = simulation.flight_step(resume.take())? {
+                resume = Some(crate::simulation::flight::dispatch(
+                    call,
+                    &mut Space {
+                        world: simulation.terrain_mut(),
+                        effects: &mut space,
+                    },
+                )?);
             }
             simulation.flight_finish()?;
             state = simulation.projectile_snapshot();
@@ -446,7 +470,7 @@ pub fn verify() -> Result<Report, String> {
             let changes: Vec<_> = space
                 .changed
                 .iter()
-                .map(|&p| (p.x, p.y, p.z, space.world.value(p)))
+                .map(|&p| (p.x, p.y, p.z, simulation.terrain().value(p)))
                 .collect();
             if changes != expected.changes {
                 differences.push(format!(
@@ -517,8 +541,10 @@ mod ecs_differential {
         let mut simulation = crate::simulation::AuthorityWorld::new().unwrap();
         let mut frames = 0;
         for case in &data.cases {
-            let mut actual_space = space(case, &data.audio_choices, &catalog);
-            let mut expected_space = space(case, &data.audio_choices, &catalog);
+            let (terrain, mut actual_space) = space(case, &data.audio_choices, &catalog);
+            let (mut expected_terrain, mut expected_space) =
+                space(case, &data.audio_choices, &catalog);
+            simulation.set_terrain(terrain);
             let mut actual = projectiles::State::new(42);
             actual.items = case.initial.clone();
             let mut expected = projectiles::State::new(42);
@@ -538,15 +564,28 @@ mod ecs_differential {
                 }
                 actual_space.time = frame.time;
                 expected_space.time = frame.time;
-                expected.update(&profiles, &mut expected_space, frame.time, data.dt);
+                expected.update(
+                    &profiles,
+                    &mut Space {
+                        world: &mut expected_terrain,
+                        effects: &mut expected_space,
+                    },
+                    frame.time,
+                    data.dt,
+                );
                 simulation.flight_begin(frame.time, data.dt).unwrap();
                 let mut resume = None;
-                while let Some(call) = simulation
-                    .flight_step(&mut actual_space.world, resume.take())
-                    .unwrap()
-                {
-                    resume =
-                        Some(crate::simulation::flight::dispatch(call, &mut actual_space).unwrap())
+                while let Some(call) = simulation.flight_step(resume.take()).unwrap() {
+                    resume = Some(
+                        crate::simulation::flight::dispatch(
+                            call,
+                            &mut Space {
+                                world: simulation.terrain_mut(),
+                                effects: &mut actual_space,
+                            },
+                        )
+                        .unwrap(),
+                    )
                 }
                 simulation.flight_finish().unwrap();
                 actual = simulation.projectile_snapshot();
@@ -567,8 +606,8 @@ mod ecs_differential {
                 assert_eq!(actual_space.changed, expected_space.changed);
                 for &point in &actual_space.changed {
                     assert_eq!(
-                        actual_space.world.value(point),
-                        expected_space.world.value(point)
+                        simulation.terrain().value(point),
+                        expected_terrain.value(point)
                     );
                 }
                 assert_eq!(actual_space.particles, expected_space.particles);

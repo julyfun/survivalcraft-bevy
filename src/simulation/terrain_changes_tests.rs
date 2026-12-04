@@ -279,11 +279,11 @@ fn ecs_complete_schedule_retains_real_terrain_drops_between_frames() {
 }
 
 #[test]
-fn ecs_fluid_adapter_moves_dense_terrain_without_cloning_and_preserves_idle_state() {
+fn ecs_fluid_phase_preserves_resident_terrain_and_idle_state() {
     let mut app = fixture();
     set(&mut app, IVec3::new(1, 65, 1), 18);
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let state = app
         .world_mut()
         .remove_resource::<items::SpreadState>()
@@ -291,35 +291,31 @@ fn ecs_fluid_adapter_moves_dense_terrain_without_cloning_and_preserves_idle_stat
         .0;
     let address = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_catalog(catalog);
+    authority.set_terrain(terrain);
+    let resident_address = std::ptr::from_ref(authority.terrain());
     *authority.spread_state_mut() = state;
     authority
-        .spread(
-            Frame {
-                age: 0.25,
-                ..Default::default()
-            },
-            &mut terrain,
-            &mut catalog,
-        )
+        .spread(Frame {
+            age: 0.25,
+            ..Default::default()
+        })
         .unwrap();
     assert_eq!(
-        std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
+        std::ptr::from_ref(authority.terrain().chunks.get(&IVec2::ZERO).unwrap()),
         address
     );
-    assert_eq!(terrain.get(IVec3::new(2, 65, 1)), 18);
+    assert_eq!(std::ptr::from_ref(authority.terrain()), resident_address);
+    assert_eq!(authority.terrain().get(IVec3::new(2, 65, 1)), 18);
     *authority.spread_state_mut() = Spread::default();
-    let before = edits(&terrain);
+    let before = edits(authority.terrain());
     authority
-        .spread(
-            Frame {
-                age: 3.,
-                ..Default::default()
-            },
-            &mut terrain,
-            &mut catalog,
-        )
+        .spread(Frame {
+            age: 3.,
+            ..Default::default()
+        })
         .unwrap();
-    assert_eq!(edits(&terrain), before);
+    assert_eq!(edits(authority.terrain()), before);
     assert!(!authority.spread_state().has_work());
 }
 
@@ -362,30 +358,28 @@ fn ecs_invalid_fluid_or_emission_clock_leaves_queued_work_and_pool_intact() {
 fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domains() {
     let mut app = fixture();
     let mut expected_app = fixture();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let mut reference = expected_app
         .world_mut()
         .remove_resource::<Terrain>()
         .unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_catalog(catalog.clone());
+    authority.set_terrain(terrain);
     let mut expected = Spread::default();
     let mut samples = Fluids::default();
     let mut drops = crate::pickables::Pickables::new(17);
     authority.restore_pickables(drops.clone()).unwrap();
     let queue_address = std::ptr::from_ref(authority.spread_state());
     let cache_address = std::ptr::from_ref(authority.fluid_samples());
-    let mut lighting = crate::lighting::State::default();
-    let mut furnace_chunks = BTreeSet::new();
     let mut emitted = 0;
     for (cell, value) in [
         (IVec3::new(1, 66, 1), 18),
         (IVec3::new(-4, 65, -4), 92),
         (IVec3::new(2, 65, 1), 4),
     ] {
-        authority
-            .spread_state_mut()
-            .change(&mut terrain, cell, value);
+        authority.change_terrain(cell, value);
         expected.change(&mut reference, cell, value);
     }
     for tick in 0..180 {
@@ -402,12 +396,12 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
             } else {
                 IVec3::new(-3, 64, -4)
             };
-            authority.spread_state_mut().change(&mut terrain, cell, 0);
+            authority.change_terrain(cell, 0);
             expected.change(&mut reference, cell, 0);
         }
         let point = IVec3::new(1, 65, 1);
         assert_eq!(
-            authority.fluid_samples_mut().flow(&terrain, point, age),
+            authority.sample_fluid_flow(point, age),
             samples.flow(&reference, point, age),
         );
         // These are the real production entry points, interleaved on one World.
@@ -415,11 +409,8 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
         authority
             .pickup(
                 items::Context {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
                     frame: frame(),
                     rules: Rules::default(),
-                    revision: 0,
                 },
                 (BTreeMap::new()).into(),
             )
@@ -428,12 +419,8 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
         let result = authority
             .process_furnaces(
                 inventories::processing::Context {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
-                    chunks: &mut furnace_chunks,
                     rules: Rules::default(),
                     frame: frame(),
-                    revision: 0,
                 },
                 (BTreeMap::new()).into(),
             )
@@ -441,24 +428,12 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
         assert!(result.events.error.is_none());
         let handle = authority.begin_support(IVec3::new(12, 90, 12));
         assert_eq!(
-            authority
-                .support(
-                    support::Context {
-                        terrain: &mut terrain,
-                        catalog: &mut catalog,
-                    },
-                    handle,
-                    None
-                )
-                .unwrap(),
+            authority.support(handle, None).unwrap(),
             support::Signal::Complete
         );
         authority
             .actors(
                 actors::Context {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
-                    lighting: &mut lighting,
                     frame: frame(),
                     rules: Rules::default(),
                     sky: 1.,
@@ -467,16 +442,17 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
                     players: (BTreeMap::new()).into(),
                     connected: BTreeSet::new(),
                     creatures: vec![].into(),
-                    audio: None,
                     friendly_fire: true,
                 },
             )
             .unwrap();
-        authority
-            .spread(frame(), &mut terrain, &mut catalog)
-            .unwrap();
+        authority.spread(frame()).unwrap();
         expected.update(&mut reference, &catalog, age, DT);
-        assert_eq!(edits(&terrain), edits(&reference), "grid at {tick}");
+        assert_eq!(
+            edits(authority.terrain()),
+            edits(&reference),
+            "grid at {tick}"
+        );
         assert_eq!(
             serde_json::to_value(authority.spread_state()).unwrap(),
             serde_json::to_value(&expected).unwrap(),
@@ -517,14 +493,10 @@ fn resident_fluid_queues_and_sampling_cache_survive_interleaved_authority_domain
     let before = serde_json::to_value(authority.spread_state()).unwrap();
     assert!(
         authority
-            .spread(
-                Frame {
-                    age: f64::NAN,
-                    ..Default::default()
-                },
-                &mut terrain,
-                &mut catalog
-            )
+            .spread(Frame {
+                age: f64::NAN,
+                ..Default::default()
+            },)
             .is_err()
     );
     assert!(
@@ -550,7 +522,6 @@ fn resident_fluid_queues_and_nonempty_flow_cache_round_trip_through_the_actual_s
         flat: true,
         survival: true,
         save: directory.path().join("resident-fluids.server.json"),
-        legacy: None,
         source: None,
     };
     let catalog = || Catalog::load(std::path::Path::new("assets")).unwrap();
@@ -563,12 +534,7 @@ fn resident_fluid_queues_and_nonempty_flow_cache_round_trip_through_the_actual_s
         }
     }
     core.edit(cell, 18);
-    assert!(
-        core.simulation
-            .fluid_samples_mut()
-            .flow(&core.world, cell, 0.)
-            .is_some()
-    );
+    assert!(core.simulation.sample_fluid_flow(cell, 0.).is_some());
     assert!(core.simulation.spread_state().has_work());
     let queue = serde_json::to_value(core.simulation.spread_state()).unwrap();
     let samples = serde_json::to_value(core.simulation.fluid_samples()).unwrap();
@@ -586,29 +552,23 @@ fn resident_fluid_queues_and_nonempty_flow_cache_round_trip_through_the_actual_s
     for tick in 1..=60 {
         let age = tick as f64 * f64::from(DT);
         assert_eq!(
-            core.simulation
-                .fluid_samples_mut()
-                .flow(&core.world, cell, age),
-            restored
-                .simulation
-                .fluid_samples_mut()
-                .flow(&restored.world, cell, age),
+            core.simulation.sample_fluid_flow(cell, age),
+            restored.simulation.sample_fluid_flow(cell, age),
         );
         for world in [&mut core, &mut restored] {
             world
                 .simulation
-                .spread(
-                    Frame {
-                        age,
-                        ..Default::default()
-                    },
-                    &mut world.world,
-                    &mut world.catalog,
-                )
+                .spread(Frame {
+                    age,
+                    ..Default::default()
+                })
                 .unwrap();
             world.flush_spread_writes();
         }
-        assert_eq!(edits(&core.world), edits(&restored.world));
+        assert_eq!(
+            edits(core.simulation.terrain()),
+            edits(restored.simulation.terrain())
+        );
         assert_eq!(
             serde_json::to_value(core.simulation.spread_state()).unwrap(),
             serde_json::to_value(restored.simulation.spread_state()).unwrap()

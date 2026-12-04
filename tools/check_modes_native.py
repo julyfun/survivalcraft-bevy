@@ -1,4 +1,5 @@
 """Check four real hidden-GPU death captures, localized state, cursor safety and acknowledged saves."""
+from protocol_version import SAVE_VERSION
 import argparse,hashlib,json
 from pathlib import Path
 from PIL import Image
@@ -12,7 +13,7 @@ for mode in ['Cruel','Adventure']:
   assert r['scripted_normal_input_and_GPU'] and not r['physical_input_claimed'] and not r['post_runtime_core_inventory_or_pose_injection'] and r['saved'] and r['native_cursor_grab']=='None'
   if locale=='zh-CN':assert r['font']=='fonts/NotoSansSC/NotoSansSC.ttf' and '你已死亡' in r['text'] and ('残酷模式无法重生' if mode=='Cruel' else '点击重新开始冒险') in r['text']
   else:assert 'YOU HAVE DIED' in r['text'] and ('Cannot respawn in "Cruel" game mode' if mode=='Cruel' else 'Tap to restart adventure') in r['text']
-  saved=json.loads((directory/f'{mode.lower()}-health-course-42.server.json').read_bytes());assert saved['version']==4 and saved['world_rules']==r['rules'] and saved['players'][str(saved['local_owner'])]['view']['health']==(1 if mode=='Adventure' else 0)
+  saved=json.loads((directory/f'{mode.lower()}-health-course-42.server.json').read_bytes());assert saved['version']==SAVE_VERSION and saved['world_rules']==r['rules'] and saved['players'][str(saved['local_owner'])]['view']['health']==(1 if mode=='Adventure' else 0)
   if mode=='Adventure':
    assert not r['rules']['adventure_respawn'] and r['restored']['world_resets']==1 and r['restored']['health']==1 and r['restored']['elapsed']==0 and r['restored']['terrain_meshes']>=20
    with Image.open(ROOT/'validation'/r['restored']['image']) as image:assert image.size==(1180,720)

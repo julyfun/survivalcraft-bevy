@@ -10,7 +10,6 @@ fn setup(survival: bool, tcp: bool, declare: impl FnOnce(&mut Core)) -> (Harness
             flat: true,
             survival,
             save: dir.path().join("random-feed.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -51,11 +50,11 @@ fn save(h: &mut Harness) -> Value {
     h.peers[0].saved = false;
     inventory_command(h, 0, Intent::Save, true).unwrap();
     h.wait(|h| h.peers[0].saved).unwrap();
-    serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap()).unwrap()
 }
 fn restart(h: Harness, tcp: bool) -> Harness {
-    let cfg = h.runtime.core.config.clone();
-    let catalog = h.runtime.core.catalog.clone();
+    let cfg = h.runtime.core.launch_config();
+    let catalog = h.runtime.core.simulation.catalog().clone();
     let tokens: Vec<_> = h.peers.iter().map(|p| p.token.clone()).collect();
     let Harness {
         runtime,
@@ -163,7 +162,7 @@ fn random_feed_authority_ostrich_pecks_walks_saves_and_reacquires_after_actual_r
             let saved = save(&mut h);
             let state = saved["creatures"][0]["navigation"]["random_feed"].clone();
             assert_eq!(state.as_object().unwrap().len(), 1);
-            assert_eq!(saved["version"], 7);
+            assert_eq!(saved["version"], crate::authority::SAVE_VERSION);
             assert!(h.peers[other].creatures[0].pose.is_some());
             h = restart(h, tcp);
             assert_eq!(feed(&h).phase, None);
@@ -207,7 +206,7 @@ fn random_feed_authority_cassowary_real_kick_damage_death_and_expired_target_cal
                 creature.view.model = "Cassowary".into();
             });
             let owner = c.local_owner.unwrap();
-            let mut a = c.detach_player(owner).unwrap();
+            let mut a = c.player(owner).unwrap().saved();
             a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.1];
             a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                 a.view.position,

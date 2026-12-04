@@ -4,26 +4,35 @@ use crate::{
     catalog::Catalog,
     craft::Inventory,
     fluids::Fluids,
-    locomotion::{Body, BodyId, EYE, HEIGHT, WIDTH},
+    locomotion::{Body, BodyId},
     pickables::Pickables,
     protocol::*,
     regions::SourceWorld,
     spread::Spread,
-    terrain::{Terrain, key, solid},
+    terrain::{Terrain, key},
 };
-use bevy::math::{IVec2, IVec3, Quat, Vec2, Vec3};
+use bevy::math::{IVec2, IVec3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::PathBuf,
 };
 #[path = "world_edit.rs"]
 pub mod edit;
-#[path = "player_action_server.rs"]
-mod player_action_adapter;
 #[path = "tick_server.rs"]
 mod tick_driver;
+
+pub(crate) const SAVE_VERSION: u32 = 16;
+
+pub(crate) fn validate_save_version(version: u32) -> Result<(), String> {
+    if version == SAVE_VERSION {
+        return Ok(());
+    }
+    Err(format!(
+        "Unsupported server save version {version}; this build requires {SAVE_VERSION}"
+    ))
+}
 
 #[derive(Clone)]
 pub struct Config {
@@ -33,7 +42,11 @@ pub struct Config {
     pub flat: bool,
     pub survival: bool,
     pub save: PathBuf,
-    pub legacy: Option<PathBuf>,
+    pub source: Option<PathBuf>,
+}
+
+pub struct WorldStorage {
+    pub save: PathBuf,
     pub source: Option<PathBuf>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -72,8 +85,6 @@ pub struct Actor {
     pub last_input: u64,
     #[serde(skip)]
     pub(crate) miner: crate::miner::State,
-    #[serde(default)]
-    pub(crate) step_distance: f32, // Retained legacy save field; original phase below replaces it.
     #[serde(skip)]
     pub(crate) footsteps: crate::footsteps::Phase,
     #[serde(skip)]
@@ -162,8 +173,8 @@ impl Actor {
 }
 #[derive(Serialize, Deserialize)]
 struct Stored {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    moving_blocks: Option<crate::moving_blocks::State>,
+    version: u32,
+    moving_blocks: crate::moving_blocks::State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     natural: Option<crate::natural_population::Saved>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,9 +187,6 @@ struct Stored {
     source: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     combat: Option<crate::combat::Shared>,
-    version: u32,
-    #[serde(default)]
-    physics_version: u32,
     seed: u32,
     flat: bool,
     survival: bool,
@@ -189,7 +197,7 @@ struct Stored {
     players: BTreeMap<PlayerId, Actor>,
     edits: Vec<([i32; 3], u32)>,
     creatures: Vec<Creature>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     next_creature: Option<u64>,
     #[serde(default)]
     local_owner: Option<PlayerId>,
@@ -199,8 +207,7 @@ struct Stored {
     fluids: Fluids,
     #[serde(default)]
     spread: Spread,
-    #[serde(default)]
-    loaded_chunks: Option<Vec<[i32; 2]>>,
+    loaded_chunks: Vec<[i32; 2]>,
     #[serde(default)]
     tables: Vec<([i32; 3], crate::crafting_table::Table)>,
     #[serde(default)]
@@ -209,45 +216,19 @@ struct Stored {
     chests: Vec<([i32; 3], crate::chest::Chest)>,
     #[serde(default)]
     pending_explosions: Vec<crate::furnace::ExplosionRequest>,
-    #[serde(default)]
-    pickables: Option<Pickables>,
-    #[serde(default)]
-    blast: Option<crate::blast::Saved>,
+    pickables: Pickables,
+    blast: crate::blast::Saved,
     #[serde(default)]
     meters: Option<crate::meters::State>,
-    #[serde(default)]
-    calendar: Option<crate::calendar::State>,
-    #[serde(default)]
-    weather: Option<crate::weather::State>,
-    #[serde(default)]
-    lightning: Option<crate::lightning::State>,
+    calendar: crate::calendar::State,
+    weather: crate::weather::State,
+    lightning: crate::lightning::State,
 }
 pub struct Core {
     pub(crate) simulation: crate::simulation::AuthorityWorld,
     pub(crate) simulation_error: Option<String>,
-    /// Trusted host session policy; never enabled by a client intent or save.
-    pub(crate) debug: Option<crate::debug_tools::Authority>,
-    pub lighting: crate::lighting::State,
-    pub(crate) sim_dt: f32,
-    pub world_settings: Option<crate::world_browser::Settings>,
-    pub(crate) restart_requested: bool,
-    pub world_rules: Option<crate::world_rules::Rules>,
-    pub blast: crate::blast::State,
-    pub config: Config,
-    pub world: Terrain,
-    pub catalog: Catalog,
-    pub connected: BTreeSet<PlayerId>,
-    pub tick: u64,
-    pub revision: u64,
-    pub spawn: [f32; 3],
-    pub chunk_revisions: HashMap<IVec2, u64>,
-    pub events: Vec<(PlayerId, ServerMessage)>,
-    pub save_requested: bool,
+    pub storage: WorldStorage,
     pub local_owner: Option<PlayerId>,
-    pub body_contacts: Vec<(BodyId, BodyId)>,
-    pub pending_explosions: Vec<crate::furnace::ExplosionRequest>,
-    pub(crate) furnace_chunks: BTreeSet<[i32; 2]>,
-    pub(crate) naked_spawn: bool,
 }
 fn token() -> Result<String, String> {
     let mut bytes = [0; 32];
@@ -255,6 +236,25 @@ fn token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 impl Core {
+    pub(crate) fn launch_config(&self) -> Config {
+        Config {
+            natural_spawning: self.simulation.natural_spawning(),
+            seed: self.simulation.seed(),
+            flat: self.simulation.flat(),
+            survival: self.simulation.survival(),
+            save: self.storage.save.clone(),
+            source: self.storage.source.clone(),
+        }
+    }
+
+    pub fn tick(&self) -> u64 {
+        self.simulation.tick()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.simulation.revision()
+    }
+
     pub(crate) fn player(&self, id: PlayerId) -> Option<crate::simulation::players::Read<'_>> {
         self.simulation.player(id)
     }
@@ -269,15 +269,6 @@ impl Core {
         self.players().map(|p| (p.view.id, p))
     }
     #[cfg(test)]
-    pub(crate) fn detach_player(&mut self, id: PlayerId) -> Option<Actor> {
-        match self.simulation.detach_player(id) {
-            Ok(actor) => actor,
-            Err(error) => {
-                self.simulation_error = Some(error);
-                None
-            }
-        }
-    }
     pub(crate) fn put_player(&mut self, id: PlayerId, actor: Actor) {
         if id != actor.view.id {
             self.simulation_error = Some("Returned player identity mismatch".into());
@@ -285,7 +276,7 @@ impl Core {
         }
         if let Err(error) = self
             .simulation
-            .return_player(actor, self.connected.contains(&id))
+            .return_player(actor, self.simulation.connected().contains(&id))
         {
             self.simulation_error = Some(error);
         }
@@ -328,6 +319,9 @@ impl Core {
         Self::restore(config, catalog, saved)
     }
     fn restore(config: Config, catalog: Catalog, saved: Option<Stored>) -> Result<Self, String> {
+        if let Some(save) = &saved {
+            validate_save_version(save.version)?;
+        }
         let mut world = Terrain::new(config.seed, config.flat);
         if let Some(path) = &config.source {
             let backup = config.save.with_extension("adventure-restart-source");
@@ -350,183 +344,106 @@ impl Core {
             world.no_smooth_rise[id as usize] = b.no_smooth_rise;
             world.ray_flags[id as usize] = b.ray_flags;
         }
-        let blast = crate::blast::State::new(config.seed);
         let mut simulation = crate::simulation::AuthorityWorld::new()?;
         simulation.seed_weapon_randoms(config.seed);
+        simulation.set_natural_spawning(config.natural_spawning);
+        simulation.set_survival(config.survival);
+        simulation.set_catalog(catalog);
+        simulation.set_terrain(world);
         let mut core = Self {
             simulation,
             simulation_error: None,
-            lighting: Default::default(),
-            sim_dt: DT,
-            debug: None,
-            world_settings: None,
-            restart_requested: false,
-            world_rules: None,
-            blast,
-            config,
-            world,
-            catalog,
-            connected: BTreeSet::new(),
-            tick: 0,
-            revision: 0,
-            spawn: [0.; 3],
-            chunk_revisions: HashMap::new(),
-            events: Vec::new(),
-            save_requested: false,
+            storage: WorldStorage {
+                save: config.save,
+                source: config.source,
+            },
             local_owner: None,
-            body_contacts: Vec::new(),
-            pending_explosions: Vec::new(),
-            furnace_chunks: BTreeSet::new(),
-            naked_spawn: false,
         };
-        *core.simulation.storm_mut() = crate::lightning::State::new(core.config.seed ^ 0x4c4954);
-        core.simulation.time_mut().weather = crate::weather::State::new(core.config.seed);
+        *core.simulation.storm_mut() =
+            crate::lightning::State::new(core.simulation.seed() ^ 0x4c4954);
+        core.simulation.time_mut().weather = crate::weather::State::new(core.simulation.seed());
         core.simulation
-            .restore_pickables(Pickables::new(core.config.seed))?;
-        core.import_blast_runtime()?;
-        if let Some(rows) = core
-            .world
-            .source
-            .as_ref()
-            .and_then(|s| s.electric_memory.clone())
+            .restore_pickables(Pickables::new(core.simulation.seed()))?;
+        core.simulation
+            .restore_blast_state(crate::blast::State::new(core.simulation.seed()))?;
+        if saved.is_none()
+            && let Some(rows) = core
+                .simulation
+                .terrain()
+                .source
+                .as_ref()
+                .and_then(|s| s.electric_memory.clone())
         {
             core.simulation.circuit_mut().state.persistent =
                 crate::electric_memory::Store::restore(rows)?;
         }
         if let Some(saved) = saved {
-            if (saved.version == 8 && saved.electric_memory.is_none())
-                || (saved.version < 8 && saved.electric_memory.is_some())
-            {
-                return Err("Saved electric memory/version mismatch".into());
+            if !saved.moving_blocks.valid() {
+                return Err("Invalid saved moving blocks".into());
             }
-            let natural_data =
-                saved.natural.is_some() || saved.creatures.iter().any(|c| c.constant_spawn);
-            let roaming_data = saved.creatures.iter().any(|c| {
-                c.navigation
-                    .as_ref()
-                    .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
-            });
-            let escape_data = saved.creatures.iter().any(|c| {
-                c.navigation
-                    .as_ref()
-                    .is_some_and(super::creature_navigation::State::escaping)
-            });
-            if (saved.version == 13 && !escape_data) || (saved.version < 13 && escape_data) {
-                return Err("Saved escape behavior/version mismatch".into());
-            }
-            let ice_data = saved
-                .creatures
-                .iter()
-                .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
-                || saved
-                    .players
-                    .values()
-                    .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0));
-            if saved.version < 15 && (saved.version == 14) != ice_data {
-                return Err("Saved ice body/version mismatch".into());
-            }
-            if (saved.version == 12 && !roaming_data) || (saved.version < 12 && roaming_data) {
-                return Err("Saved roaming behavior/version mismatch".into());
-            }
-            if (saved.version == 11 && !natural_data)
-                || (saved.version < 11 && natural_data)
-                || (saved.version >= 11 && saved.next_creature.is_none())
-            {
-                return Err("Saved natural population/version mismatch".into());
-            }
-            if (saved.version == 15) != saved.moving_blocks.is_some() {
-                return Err("Saved moving blocks/version mismatch".into());
-            }
-            if let Some(moving) = saved.moving_blocks {
-                if !moving.valid() {
-                    return Err("Invalid saved moving blocks".into());
-                }
-                core.simulation.restore_moving(moving)?;
-            }
+            core.simulation.restore_moving(saved.moving_blocks)?;
             *core.simulation.population_state_mut() = saved
                 .natural
                 .map(crate::natural_population::State::load)
                 .transpose()?;
-            let imported_memory = saved.electric_memory.is_none();
             if let Some(rows) = saved.electric_memory {
                 core.simulation.circuit_mut().state.persistent =
                     crate::electric_memory::Store::restore(rows)?;
             }
-            if !(2..=15).contains(&saved.version)
-                || saved.physics_version > 1
-                || (saved.seed, saved.flat, saved.survival)
-                    != (core.config.seed, core.config.flat, core.config.survival)
+            if (saved.seed, saved.flat, saved.survival)
+                != (
+                    core.simulation.seed(),
+                    core.simulation.flat(),
+                    core.simulation.survival(),
+                )
                 || !saved.elapsed.is_finite()
                 || !Vec3::from_array(saved.spawn).is_finite()
             {
                 return Err("Server save settings/version mismatch".into());
             }
             if saved.world_rules.as_ref().is_some_and(|r| {
-                !r.valid() || (r.mode != crate::world_rules::Mode::Creative) != core.config.survival
+                !r.valid()
+                    || (r.mode != crate::world_rules::Mode::Creative) != core.simulation.survival()
             }) {
                 return Err("Saved mode/inventory mismatch".into());
             }
             if saved
                 .source
                 .as_ref()
-                .is_some_and(|p| core.config.source.as_ref() != Some(p))
+                .is_some_and(|p| core.storage.source.as_ref() != Some(p))
             {
                 return Err("Original source world path mismatch".into());
             }
-            core.world_rules = saved.world_rules;
-            if (saved.version == 5 && saved.world_settings.is_none())
-                || (saved.version < 5 && saved.world_settings.is_some())
-            {
-                return Err("Saved world settings/version mismatch".into());
-            }
-            core.world_settings = saved.world_settings;
-            if let Some(settings) = &core.world_settings {
+            core.simulation.set_world_rules(saved.world_rules);
+            core.simulation.set_world_settings(saved.world_settings);
+            if let Some(settings) = core.simulation.world_settings() {
                 settings.validate_supported()?;
-                if saved.version < 5 || settings.rules()? != core.rules() {
+                if settings.rules()? != core.rules() {
                     return Err("Saved world settings/rules mismatch".into());
                 }
             }
             let mode = core.mode() as u8;
-            core.spawn = saved.spawn;
             *core.simulation.combat_state_mut() = saved.combat;
-            if saved.physics_version == 0 {
-                core.spawn[1] += EYE - 1.62;
-            }
-            core.tick = saved.tick;
+            core.simulation.set_spawn_point(saved.spawn);
+            core.simulation.set_tick(saved.tick);
             core.simulation.time_mut().elapsed = saved.elapsed;
-            core.simulation.time_mut().calendar = saved.calendar.unwrap_or_default();
+            core.simulation.time_mut().calendar = saved.calendar;
             if !core.simulation.time().calendar.valid() {
                 return Err("Invalid saved calendar".into());
             }
             core.simulation.time_mut().calendar.reload();
-            core.simulation.time_mut().weather = saved
-                .weather
-                .unwrap_or_else(|| crate::weather::State::new(core.config.seed));
+            core.simulation.time_mut().weather = saved.weather;
             if !core.simulation.time().weather.valid() {
                 return Err("Invalid saved weather".into());
             }
             core.simulation.time_mut().weather.reload();
-            *core.simulation.storm_mut() = saved
-                .lightning
-                .unwrap_or_else(|| crate::lightning::State::new(core.config.seed ^ 0x4c4954));
+            *core.simulation.storm_mut() = saved.lightning;
             if !core.simulation.storm().valid() {
                 return Err("Invalid saved lightning".into());
             }
-            core.revision = saved.revision;
+            core.simulation.set_revision(saved.revision);
             let mut players = saved.players;
             core.local_owner = saved.local_owner;
-            let udder = saved.creatures.iter().any(|a| a.udder.is_some());
-            if (saved.version < 9 && udder) || (saved.version == 9 && !udder) {
-                return Err("Saved udder/version mismatch".into());
-            }
-            let dynamic = saved.next_creature.is_some()
-                || saved
-                    .blast
-                    .as_ref()
-                    .is_some_and(super::blast::Saved::dynamic_entities);
-            if (saved.version == 10 && !dynamic) || (saved.version < 10 && dynamic) {
-                return Err("Saved dynamic entity/version mismatch".into());
-            }
             if let Some(next) = saved.next_creature
                 && (next == 0
                     || next > u64::MAX / 2
@@ -539,17 +456,9 @@ impl Core {
             core.simulation.restore_body_space(saved.body_space)?;
             *core.simulation.fluid_samples_mut() = saved.fluids;
             *core.simulation.spread_state_mut() = saved.spread;
-            if let Some(blast) = saved.blast {
-                core.blast = crate::blast::State::load(blast)?;
-                core.import_blast_runtime()?;
-                core.simulation
-                    .restore_fuses(std::mem::take(&mut core.blast.imported_fuses))?;
-            }
-            core.simulation.restore_pickables(
-                saved
-                    .pickables
-                    .unwrap_or_else(|| Pickables::new(core.config.seed)),
-            )?;
+            core.simulation
+                .restore_blast_state(crate::blast::State::load(saved.blast)?)?;
+            core.simulation.restore_pickables(saved.pickables)?;
             if !core.simulation.spread_state().valid() {
                 return Err("Invalid saved liquid updates".into());
             }
@@ -608,16 +517,9 @@ impl Core {
                 if actor
                     .inactive_inventory
                     .as_ref()
-                    .is_some_and(|other| saved.version < 6 || !other.valid(&actor.view.inventory))
+                    .is_some_and(|other| !other.valid(&actor.view.inventory))
                 {
                     return Err("Invalid saved inactive inventory".into());
-                }
-                if actor.clothing.is_none() {
-                    let mut state = crate::clothing::State::new(actor.view.id as u32);
-                    if let Some(random) = core.blast.clothing_random.get(&actor.view.id) {
-                        state.random = random.clone();
-                    }
-                    actor.clothing = Some(state);
                 }
                 let clothing = actor
                     .clothing
@@ -635,7 +537,7 @@ impl Core {
                 {
                     return Err("Invalid saved health".into());
                 }
-                actor.view.life = actor.life.as_ref().map(|s| s.view(core.tick));
+                actor.view.life = actor.life.as_ref().map(|s| s.view(core.tick()));
                 if !actor.vitals.valid() {
                     return Err("Invalid saved body temperature/wetness".into());
                 }
@@ -655,12 +557,6 @@ impl Core {
                     || actor
                         .personal_spawn
                         .is_some_and(|p| !Vec3::from_array(p).is_finite())
-                    || (saved.version < 7
-                        && (actor.sleep.is_some()
-                            || actor.fatigue.is_some()
-                            || actor.personal_spawn.is_some()
-                            || actor.sleep_statistics.went != 0
-                            || actor.sleep_statistics.slept != 0.))
                 {
                     return Err("Invalid saved sleep state".into());
                 }
@@ -684,7 +580,7 @@ impl Core {
                 }
                 let factors = actor.calculate_level_factors(mode);
                 actor.view.metabolism = actor.metabolism.as_ref().map(|s| s.view(factors));
-                if core.config.survival && actor.view.inventory.creative {
+                if core.simulation.survival() && actor.view.inventory.creative {
                     return Err("Creative inventory in survival save".into());
                 }
                 if !Vec3::from_array(actor.view.position).is_finite()
@@ -698,12 +594,8 @@ impl Core {
                 {
                     return Err("Invalid saved player".into());
                 }
-                if !core.config.survival {
+                if !core.simulation.survival() {
                     actor.view.inventory.enable_creative();
-                }
-                if saved.physics_version == 0 {
-                    actor.view.position[1] += EYE - 1.62;
-                    actor.body = None;
                 }
                 if actor.body.as_ref().is_some_and(|b| !b.valid()) {
                     return Err("Invalid saved body".into());
@@ -712,24 +604,13 @@ impl Core {
                 {
                     body.profile.density = state.density;
                 }
-                for extra in std::mem::take(&mut actor.view.inventory.overflow) {
-                    let position = Vec3::from_array(actor.view.position) - Vec3::Y * (EYE - 0.5);
-                    core.simulation.add_pickable(
-                        extra.value,
-                        extra.count,
-                        position.to_array(),
-                        None,
-                        None,
-                        core.simulation.time().elapsed,
-                    );
-                }
                 if !actor.view.personal_crafting.valid() || actor.view.personal_crafting.size != 2 {
                     return Err("Invalid personal crafting slots".into());
                 }
-                actor
-                    .view
-                    .personal_crafting
-                    .refresh(&core.catalog, actor.view.personal_crafting.level);
+                actor.view.personal_crafting.refresh(
+                    core.simulation.catalog(),
+                    actor.view.personal_crafting.level,
+                );
                 actor.input = Input::default();
                 actor.view.mining = None;
                 actor.view.poking = 0.;
@@ -745,15 +626,15 @@ impl Core {
                 {
                     return Err("Invalid saved edit".into());
                 }
-                if imported_memory {
-                    core.simulation
-                        .circuit_mut()
-                        .state
-                        .persistent
-                        .remove(p.to_array());
-                }
-                core.world.edits.entry(key(p)).or_default().insert(p, v);
-                core.chunk_revisions.insert(key(p), core.revision);
+                core.simulation
+                    .terrain_mut()
+                    .edits
+                    .entry(key(p))
+                    .or_default()
+                    .insert(p, v);
+                core.simulation
+                    .chunk_revisions_mut()
+                    .insert(key(p), saved.revision);
             }
             for (position, mut table) in saved.tables {
                 if !table.valid()
@@ -763,11 +644,13 @@ impl Core {
                 {
                     return Err("Invalid saved workbench".into());
                 }
-                core.world.ensure(key(IVec3::from_array(position)));
-                if core.world.get(IVec3::from_array(position)) != 27 {
+                core.simulation
+                    .terrain_mut()
+                    .ensure(key(IVec3::from_array(position)));
+                if core.simulation.terrain().get(IVec3::from_array(position)) != 27 {
                     return Err("Workbench block missing".into());
                 }
-                table.refresh(&core.catalog, table.level);
+                table.refresh(core.simulation.catalog(), table.level);
                 core.simulation.set_table(position, table)?;
             }
             for (position, chest) in saved.chests {
@@ -780,8 +663,8 @@ impl Core {
                 {
                     return Err("Invalid saved chest".into());
                 }
-                core.world.ensure(key(p));
-                if core.world.get(p) != 45 {
+                core.simulation.terrain_mut().ensure(key(p));
+                if core.simulation.terrain().get(p) != 45 {
                     return Err("Chest block missing".into());
                 }
                 core.simulation.set_chest(position, chest)?;
@@ -797,23 +680,19 @@ impl Core {
                 {
                     return Err("Invalid saved furnace".into());
                 }
-                core.world.ensure(key(IVec3::from_array(position)));
-                if !matches!(core.world.get(IVec3::from_array(position)), 64 | 65) {
+                core.simulation
+                    .terrain_mut()
+                    .ensure(key(IVec3::from_array(position)));
+                if !matches!(
+                    core.simulation.terrain().get(IVec3::from_array(position)),
+                    64 | 65
+                ) {
                     return Err("Furnace block missing".into());
                 }
                 core.simulation.set_furnace(position, furnace)?;
             }
-            for request in saved.pending_explosions {
-                if !(0..256).contains(&request.cell[1])
-                    || request.cell[0].unsigned_abs() > 1_000_000
-                    || request.cell[2].unsigned_abs() > 1_000_000
-                    || !request.pressure.is_finite()
-                    || request.pressure <= 0.
-                {
-                    return Err("Invalid saved explosion request".into());
-                }
-                core.pending_explosions.push(request);
-            }
+            core.simulation
+                .restore_deferred_blasts(saved.pending_explosions)?;
             if let Some(meters) = saved.meters {
                 if !meters.valid() {
                     return Err("Invalid saved thermometer state".into());
@@ -822,232 +701,101 @@ impl Core {
             }
             // Notifications read terrain before locomotion can request nearby chunks.
             // A saved in-progress propagation must see the same loaded boundaries.
-            if (core.simulation.time().weather.enabled
+            if core.simulation.time().weather.enabled
                 || core.simulation.spread_state().has_work()
                 || core.simulation.pickable_count() > 0
-                || core.blast.has_work()
+                || core.simulation.has_body_fire()
                 || core.simulation.has_terrain_fire()
                 || core.simulation.has_fuses()
                 || core.simulation.has_projectiles()
                 || core.simulation.has_explosions()
-                || core.simulation.has_meters())
-                && let Some(chunks) = saved.loaded_chunks
+                || !core.simulation.deferred_blasts().is_empty()
+                || core.simulation.has_meters()
             {
-                for [x, z] in chunks {
-                    if x.abs() > 62500 || z.abs() > 62500 {
+                for [x, z] in saved.loaded_chunks {
+                    if x.unsigned_abs() > 62500 || z.unsigned_abs() > 62500 {
                         return Err("Invalid saved loaded chunk".into());
                     }
-                    core.world.ensure(IVec2::new(x, z));
+                    core.simulation.terrain_mut().ensure(IVec2::new(x, z));
                 }
             }
         } else {
-            core.spawn = core.world.spawn().to_array();
-            core.migrate_legacy()?;
-            if let Some(source) = &core.config.source {
+            let spawn = core.simulation.terrain_mut().spawn().to_array();
+            core.simulation.set_spawn_point(spawn);
+            if let Some(source) = &core.storage.source {
                 for (cell, chest) in crate::chest::import_world(source)? {
                     let p = IVec3::from_array(cell);
-                    core.world.ensure(key(p));
-                    if core.world.get(p) != 45 {
+                    core.simulation.terrain_mut().ensure(key(p));
+                    if core.simulation.terrain().get(p) != 45 {
                         return Err("Original chest block missing".into());
                     }
                     core.simulation.set_chest(cell, chest)?;
                 }
             }
         }
-        core.world.set_environment(
-            core.simulation
-                .time()
-                .calendar
-                .view(core.simulation.time().elapsed),
-        );
-        core.world.weather = core.simulation.time().weather.view();
-        core.world.moving = crate::moving_blocks::colliders_from(core.simulation.moving_active());
+        let environment = core
+            .simulation
+            .time()
+            .calendar
+            .view(core.simulation.time().elapsed);
+        core.simulation.terrain_mut().set_environment(environment);
+        core.simulation.terrain_mut().weather = core.simulation.time().weather.view();
+        core.simulation.terrain_mut().moving =
+            crate::moving_blocks::colliders_from(core.simulation.moving_active());
         Ok(core)
     }
-    pub(crate) fn new_actor(&self, id: PlayerId, name: String) -> Result<Actor, String> {
-        let clothing = if !self.naked_spawn && self.catalog.blocks.contains_key(&203) {
+    fn new_player_spawn(
+        &self,
+        id: PlayerId,
+        name: String,
+        token: String,
+    ) -> crate::simulation::entities::PlayerSpawn {
+        let clothing = if !self.simulation.naked_spawn()
+            && self.simulation.catalog().blocks.contains_key(&203)
+        {
             crate::clothing::State::starter(id as u32)
         } else {
             crate::clothing::State::new(id as u32)
         };
-        let mut inventory = if self.config.survival {
+        let mut inventory = if self.simulation.survival() {
             Inventory::default()
         } else {
             Inventory::creative()
         };
-        if self.world_rules.is_some()
+        if self.simulation.world_rules().is_some()
             && self.mode() <= crate::world_rules::Mode::Survival
-            && self.catalog.blocks.contains_key(&162)
+            && self.simulation.catalog().blocks.contains_key(&162)
         {
             inventory.add_slot(1, 162, 1);
         }
-        Ok(Actor {
-            weapon: Default::default(),
-            ranged: None,
-            inspecting_stats: false,
-            sleep: None,
-            fatigue: None,
-            sleep_statistics: Default::default(),
-            personal_spawn: None,
-            sleep_overlay: Default::default(),
-            inactive_inventory: None,
-            combat: None,
-            life: None,
-            view: PlayerView {
-                aim: None,
-                ranged: None,
-                id,
-                name,
-                position: self.spawn,
-                yaw: -1.8,
-                pitch: -0.12,
-                flying: false,
-                crouch: 0.,
-                health: 1.,
-                food: 0.9,
-                level: 1.,
-                air: 1.,
-                selected: 0,
-                inventory,
-                personal_crafting: crate::crafting_table::Table::new(
-                    2,
-                    id,
-                    self.config.seed ^ id as u32,
-                ),
-                mining: None,
-                poking: 0.,
-                dig_time: 0.,
-                clothes: (&clothing).into(),
-                vitals: Default::default(),
-                metabolism: None,
-                sickness: None,
-                sleep: None,
-                life: None,
-                acknowledged: 0,
-                lightning_strikes: 0,
-            },
-            token: token()?,
-            body: None,
-            grounded: false,
-            input: Input::default(),
-            last_input: self.tick,
-            miner: Default::default(),
-            step_distance: 0.,
-            footsteps: Default::default(),
-            open_bench: None,
-            crossbow_drag: None,
-            clothing: Some(clothing),
-            clothing_motion: false,
-            vitals: Default::default(),
-            vital_sounds: None,
-            metabolism: None,
-            sickness: None,
-            food_statistics: Default::default(),
-        })
+        crate::simulation::entities::PlayerSpawn {
+            id,
+            name,
+            token,
+            position: self.simulation.spawn_point(),
+            inventory,
+            clothing,
+        }
     }
-    fn migrate_legacy(&mut self) -> Result<(), String> {
-        let Some(path) = &self.config.legacy else {
-            return Ok(());
-        };
-        let bytes = match fs::read(path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e.to_string()),
-        };
-        let s: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if s["version"] != 1 {
-            return Err("Unsupported legacy save".into());
-        }
-        let mut actor = self.new_actor(1, "Player".into())?;
-        actor.view.position =
-            serde_json::from_value(s["position"].clone()).map_err(|e| e.to_string())?;
-        if !Vec3::from_array(actor.view.position).is_finite() {
-            return Err("Invalid legacy position".into());
-        }
-        actor.view.position[1] += EYE - 1.62;
-        actor.view.yaw = s["yaw"].as_f64().unwrap_or(-1.8) as f32;
-        actor.view.pitch = s["pitch"].as_f64().unwrap_or(-0.12) as f32;
-        actor.view.selected = s["selected"].as_u64().unwrap_or(0).min(8) as u8;
-        actor.view.inventory = serde_json::from_value(s["inventory"].clone()).unwrap_or_default();
-        if !self.config.survival {
-            actor.view.inventory.enable_creative();
-        }
-        actor.view.health = s["health"].as_f64().unwrap_or(1.) as f32;
-        actor.view.food = s["food"].as_f64().unwrap_or(0.9) as f32;
-        self.simulation.time_mut().elapsed = s["elapsed"].as_f64().unwrap_or(0.);
-        for extra in std::mem::take(&mut actor.view.inventory.overflow) {
-            let position = Vec3::from_array(actor.view.position) - Vec3::Y * (EYE - 0.5);
-            self.simulation.add_pickable(
-                extra.value,
-                extra.count,
-                position.to_array(),
-                None,
-                None,
-                self.simulation.time().elapsed,
-            );
-        }
-        self.put_player(1, actor);
-        self.local_owner = Some(1);
-        let edits: Vec<([i32; 3], u32)> =
-            serde_json::from_value(s["edits"].clone()).map_err(|e| e.to_string())?;
-        for (p, v) in edits {
-            self.edit(IVec3::from_array(p), v);
-        }
-        // The original v1 file remains untouched; v2 has a separate filename.
-        Ok(())
-    }
-    pub(crate) fn free_spawn(&mut self) -> [f32; 3] {
-        let origin = Vec3::from_array(self.spawn);
-        for (dx, dz) in [
-            (0, 0),
-            (2, 0),
-            (-2, 0),
-            (0, 2),
-            (0, -2),
-            (2, 2),
-            (-2, -2),
-            (4, 0),
-            (0, 4),
-            (4, 4),
-            (-4, 0),
-            (0, -4),
-            (-4, -4),
-            (6, 0),
-            (0, 6),
-            (6, 6),
-        ] {
-            let x = origin.x + dx as f32;
-            let z = origin.z + dz as f32;
-            if self.connected.iter().any(|id| {
-                self.player(*id).is_some_and(|a| {
-                    let p = Vec3::from_array(a.view.position);
-                    (p.x - x).abs() < 0.9 && (p.z - z).abs() < 0.9
-                })
-            }) {
-                continue;
-            }
-            let foot = (origin.y - EYE).floor() as i32;
-            self.world
-                .ensure(key(Vec3::new(x, 0., z).floor().as_ivec3()));
-            for y in ((foot - 4).max(1)..=(foot + 4).min(252)).rev() {
-                let p = IVec3::new(x.floor() as i32, y, z.floor() as i32);
-                let id = self.world.get(p);
-                if id != 0 && id != 18 && self.world.collidable[id as usize] {
-                    let eye = Vec3::new(x, y as f32 + 1. + EYE + 0.01, z);
-                    if !blocked(eye, &self.world) {
-                        return eye.to_array();
-                    }
-                }
-            }
-        }
-        self.spawn
+
+    #[cfg(test)]
+    pub(crate) fn new_actor(&self, id: PlayerId, name: String) -> Result<Actor, String> {
+        let spawn = self.new_player_spawn(id, name, token()?);
+        let (mut actor, _) = crate::simulation::entities::PlayerBundle::born(
+            spawn,
+            self.tick(),
+            self.simulation.seed(),
+        )
+        .into_record()?;
+        actor.body = None;
+        Ok(actor)
     }
     pub fn join(
         &mut self,
         name: String,
         resume: Option<&str>,
     ) -> Result<(PlayerId, String), String> {
-        if self.connected.len() >= 16
+        if self.simulation.connected().len() >= 16
             || (resume.is_none() && self.simulation.player_count() >= 1024)
         {
             return Err("Server is full".into());
@@ -1062,31 +810,34 @@ impl Core {
                 .ok_or("Invalid resume credential")?
         } else {
             let id = self.simulation.player_ids().next_back().unwrap_or(0) + 1;
-            let mut actor = self.new_actor(id, name.to_owned())?;
-            actor.view.position = self.free_spawn();
-            self.put_player(id, actor);
+            let mut spawn = self.new_player_spawn(id, name.to_owned(), token()?);
+            spawn.position = self.simulation.free_spawn();
+            self.simulation
+                .spawn_new_player(spawn, self.simulation.seed())?;
             id
         };
-        if !self.connected.insert(id) {
+        if !self.simulation.set_player_connected(id, true)? {
             return Err("Player is already connected".into());
         }
         self.adopt_hotbar(id)?;
         self.control_connection(id, crate::simulation::controls::Connection::Joined)?;
         let token = self.player(id).ok_or("Unknown player")?.token.clone();
-        self.save_requested = true;
+        self.simulation.request_save(true);
         Ok((id, token))
     }
     pub fn disconnect(&mut self, id: PlayerId) {
         self.cancel_weapon(id);
         self.remove_creature_attacker(BodyId::Player(id));
-        self.connected.remove(&id);
+        if let Err(error) = self.simulation.set_player_connected(id, false) {
+            self.simulation_error.get_or_insert(error);
+        }
         self.simulation.body_space_mut().remove(BodyId::Player(id));
         if let Err(error) =
             self.control_connection(id, crate::simulation::controls::Connection::Left)
         {
             self.simulation_error = Some(error);
         }
-        self.save_requested = true;
+        self.simulation.request_save(true);
     }
     pub fn command(
         &mut self,
@@ -1109,14 +860,17 @@ impl Core {
             if self.mode() != crate::world_rules::Mode::Creative {
                 return Err("Time changes require Creative mode".into());
             }
-            let period = self.cycle_period()?;
-            self.save_requested = true;
-            self.events.push((id, ServerMessage::TimeNotice(period)));
-            return Ok(());
+            if let Some(error) = &self.simulation_error {
+                return Err(error.clone());
+            }
+            return self.simulation.cycle_period(id);
         }
         if matches!(intent, Intent::Choke) {
-            self.injure_body(BodyId::Player(id), 0.1, true, "Choked");
-            self.save_requested = true;
+            if self.simulation_error.is_none()
+                && let Err(error) = self.simulation.choke_player(id)
+            {
+                self.simulation_error = Some(error);
+            }
             return Ok(());
         }
         if matches!(intent, Intent::Sleep) {
@@ -1165,7 +919,7 @@ impl Core {
             | Intent::CreativeMove { .. }
             | Intent::ClothingMove { .. }
             | Intent::CloseCrafting => unreachable!("inventory handled by ECS transaction"),
-            Intent::Save => self.save_requested = true,
+            Intent::Save => self.simulation.request_save(true),
             Intent::Debug(_) => unreachable!("debug handled before inventory dispatch"),
             Intent::CycleTime => unreachable!("time change handled before inventory dispatch"),
             Intent::Respawn
@@ -1200,646 +954,83 @@ impl Core {
                 )?;
             }
             VoltageTarget::Block(target) => {
-                let actor = self.player(id).ok_or("Unknown player")?;
-                let eye = Vec3::from_array(actor.view.position);
-                let direction = Quat::from_euler(
-                    bevy::math::EulerRot::YXZ,
-                    actor.view.yaw,
-                    actor.view.pitch,
-                    0.,
-                ) * Vec3::NEG_Z;
-                let hit = self.world_cast(eye, direction, crate::raycast::Mode::Digging, 15.);
-                let (hit, body) =
-                    crate::raycast::select(hit, self.nearest_body(id, eye, direction, 15.));
-                let hit = hit
-                    .filter(|hit| hit.distance < 3.)
-                    .filter(|_| !body)
-                    .ok_or(kind.reach())?;
-                if hit.cell.to_array() != target.cell
-                    || self.world.value(hit.cell) != target.value
-                    || self
-                        .chunk_revisions
-                        .get(&key(hit.cell))
-                        .copied()
-                        .unwrap_or(0)
-                        != target.revision
-                {
-                    return Err(kind.changed().into());
-                }
-                if crate::electric_parameter::Kind::for_value(target.value) != Some(kind) {
-                    return Err(kind.invalid().into());
-                }
-                let next = kind.apply(target.value, level).ok_or(kind.invalid())?;
-                if next != target.value {
-                    self.edit(hit.cell, next);
-                    if kind == crate::electric_parameter::Kind::Delay {
-                        self.simulation.circuit_mut().state.queue_cell(
-                            crate::electricity::CellFace::new(
-                                hit.cell.to_array(),
-                                crate::electricity::mounted_face(target.value),
-                            ),
-                        );
-                    }
-                    self.save_requested = true;
-                }
+                self.simulation.edit_block_parameter(
+                    self.tick_rules(),
+                    self.loose_enabled(),
+                    crate::simulation::interactions::ParameterEdit {
+                        player: id,
+                        target: &target,
+                        level,
+                        kind,
+                    },
+                    &mut self.simulation_error,
+                )?;
             }
         }
         Ok(())
-    }
-    pub(crate) fn validate_bench(&self, id: PlayerId, bench: &BenchTarget) -> Result<f32, String> {
-        let actor = self.player(id).ok_or("Unknown player")?;
-        let p = IVec3::from_array(bench.cell);
-
-        let eye = Vec3::from_array(actor.view.position);
-        let forward = Quat::from_euler(
-            bevy::math::EulerRot::YXZ,
-            actor.view.yaw,
-            actor.view.pitch,
-            0.,
-        ) * Vec3::NEG_Z;
-        let visible = crate::raycast::cast(
-            &self.world,
-            eye,
-            forward,
-            crate::raycast::Mode::Interaction,
-            crate::raycast::reach(self.config.survival),
-        )
-        .is_some_and(|hit| hit.cell == p);
-        if !visible
-            || actor.open_bench != Some(bench.cell)
-            || Vec3::from_array(actor.view.position).distance(p.as_vec3() + Vec3::splat(0.5)) > 6.
-            || !(self.world.get(p) == 27
-                && self
-                    .simulation
-                    .table(&bench.cell)
-                    .is_some_and(|t| t.identity == bench.identity)
-                || matches!(self.world.get(p), 64 | 65)
-                    && self
-                        .simulation
-                        .furnace(&bench.cell)
-                        .is_some_and(|t| t.identity == bench.identity)
-                || self.world.get(p) == 45
-                    && self
-                        .simulation
-                        .chest(&bench.cell)
-                        .is_some_and(|c| c.identity == bench.identity))
-        {
-            return Err("Container closed, removed or out of reach".into());
-        }
-        Ok(self.interacting_level(bench.cell))
-    }
-    fn interacting_level(&self, cell: [i32; 3]) -> f32 {
-        let point = IVec3::from_array(cell).as_vec3();
-        self.connected
-            .iter()
-            .filter_map(|id| self.player(*id))
-            .min_by(|a, b| {
-                let feet = |a: &crate::simulation::players::Read<'_>| {
-                    a.body
-                        .as_ref()
-                        .map_or(Vec3::from_array(a.view.position) - Vec3::Y * EYE, |b| {
-                            Vec3::from_array(b.position)
-                        })
-                };
-                feet(a)
-                    .distance_squared(point)
-                    .total_cmp(&feet(b).distance_squared(point))
-            })
-            .map_or(1., |a| a.view.level)
     }
     pub(crate) fn add_chest(
         &mut self,
         p: IVec3,
     ) -> Result<bevy::prelude::Mut<'_, crate::chest::Chest>, String> {
-        let cell = p.to_array();
-        if self.simulation.chest(&cell).is_none() {
-            self.simulation.set_chest(
-                cell,
-                crate::chest::Chest::new(
-                    self.revision,
-                    self.config.seed ^ (p.x as u32).wrapping_mul(397) ^ p.z as u32,
-                ),
-            )?;
-        }
-        self.simulation
-            .chest_mut(&cell)
-            .ok_or_else(|| "Chest component is missing".into())
+        self.simulation.ensure_chest(p, self.simulation.seed())
     }
-    fn add_furnace(&mut self, p: IVec3) {
-        if self.simulation.furnace(&p.to_array()).is_none()
-            && let Err(error) = self.simulation.set_furnace(
-                p.to_array(),
-                crate::furnace::Furnace::new(
-                    2,
-                    self.revision,
-                    self.config.seed ^ (p.x as u32).wrapping_mul(397) ^ p.z as u32,
-                ),
-            )
-        {
-            self.simulation_error = Some(error);
-        }
+    #[cfg(test)]
+    pub(crate) fn interact_player(&mut self, player: PlayerId) -> Result<bool, String> {
+        self.simulation.run_world_interaction(
+            self.tick_rules(),
+            player,
+            self.loose_enabled(),
+            self.simulation.friendly_fire(),
+        )
     }
-    fn discard_distant_chunks(&mut self) {
-        // Keep only terrain near connected players; immutable generation can be rerun.
-        if self.tick.is_multiple_of(300) {
-            let centers: Vec<_> = self
-                .connected
-                .iter()
-                .filter_map(|id| self.player(*id))
-                .map(|actor| key(Vec3::from_array(actor.view.position).floor().as_ivec3()))
-                .collect();
-            let retained = self
-                .world
-                .chunks
-                .keys()
-                .filter(|k| {
-                    centers
-                        .iter()
-                        .any(|c| (**k - *c).abs().max_element() <= VIEW_RADIUS + 1)
-                })
-                .map(IVec2::to_array)
-                .collect();
-            self.discard_campfires(&retained);
-            self.discard_meters(&retained);
-            self.discard_electricity(&retained);
-            self.world
-                .chunks
-                .retain(|k, _| retained.contains(&k.to_array()));
-            self.sync_fire_chunks();
-        }
-    }
-    fn update_pickups(&mut self) -> Result<crate::simulation::items::Events, String> {
-        let players = crate::simulation::players::Input::active(self.connected.iter().copied());
-        let rules = crate::simulation::Rules {
-            seed: self.config.seed,
-            survival: self.config.survival,
-            mode: self.mode() as u8,
-            mechanics: self.mechanics(),
-        };
-        let frame = crate::simulation::Frame {
-            tick: self.tick,
-            age: self.simulation.time().elapsed,
-            game_time: self.simulation.time().calendar.game_time,
-            dt: self.sim_dt,
-        };
-        let output = self.simulation.pickup(
-            crate::simulation::items::Context {
-                terrain: &mut self.world,
-                catalog: &mut self.catalog,
-                rules,
-                frame,
-                revision: self.revision,
-            },
-            players,
-        )?;
-        let mut events = output.events;
-        if let Some(error) = events.error.take() {
-            return Err(error);
-        }
-        Ok(events)
-    }
-    pub(crate) fn interaction_edit(
-        &mut self,
-        player: PlayerId,
-        edit: crate::simulation::interactions::Edit,
-    ) -> bool {
-        match self.simulation.interaction_edit(player, edit) {
-            Ok(result) => result,
-            Err(error) => {
-                self.simulation_error = Some(error);
-                false
-            }
-        }
-    }
-    fn interact_player(
-        &mut self,
-        player: PlayerId,
-    ) -> Result<crate::simulation::player_actions::Feedback, String> {
-        let Some(context) = self.simulation.prepare_interaction(player)? else {
-            return Ok(crate::simulation::player_actions::Feedback::Interacted(
-                false,
-            ));
-        };
-        let mut melee = None;
-        let mut mining = None;
-        let mut placement = None;
-        let used = self.interact(&context, &mut melee, &mut mining, &mut placement);
-        if let Some(request) = melee {
-            self.player_melee(player, request)?;
-        }
-        Ok(if let Some(hit) = mining {
-            crate::simulation::player_actions::Feedback::Mine(hit)
-        } else if let Some(request) = placement {
-            crate::simulation::player_actions::Feedback::Place(request)
-        } else {
-            crate::simulation::player_actions::Feedback::Interacted(used)
-        })
-    }
-    fn interact(
-        &mut self,
-        a: &crate::simulation::interactions::Context,
-        melee: &mut Option<crate::simulation::melee::Request>,
-        mining: &mut Option<crate::terrain::RayHit>,
-        placement: &mut Option<crate::simulation::placement::Request>,
-    ) -> bool {
-        let held = a.held;
-        let eye = a.eye;
-        let dir = a.direction;
-        let reach = crate::raycast::reach(self.config.survival);
-        let nearest = self.nearest_body(a.player, eye, dir, reach);
-        if a.dig {
-            let (_, actor_hit) = crate::raycast::select(
-                self.world_cast(eye, dir, crate::raycast::Mode::Interaction, reach),
-                nearest,
-            );
-            if actor_hit
-                && let Some((target, distance)) = self.nearest_body_hit(a.player, eye, dir, reach)
-            {
-                let normalized = crate::navigation::normalize(dir);
-                let segment = crate::navigation::normalize((eye + normalized * 15.) - eye);
-                let point = eye + distance * segment;
-                *melee = Some(crate::simulation::melee::Request {
-                    player: a.player,
-                    target,
-                    point,
-                    direction: dir,
-                });
-                return false;
-            }
-            if a.dig_blocked {
-                self.interaction_edit(a.player, crate::simulation::interactions::Edit::ClearMiner);
-                return false;
-            }
-        }
-        if !a.dig && a.use_item && held.is_some_and(|v| matches!(v & 1023, 110 | 245 | 251 | 252)) {
-            return false;
-        }
-        if !a.dig
-            && a.use_item
-            && let Some(item) = held
-            && matches!(item & 1023, 90 | 91 | 93)
-        {
-            let (gather, body_gather) = crate::raycast::select(
-                self.world_cast(eye, dir, crate::raycast::Mode::Gathering, reach),
-                nearest,
-            );
-            let (interaction, body_interaction) = crate::raycast::select(
-                self.world_cast(eye, dir, crate::raycast::Mode::Interaction, reach),
-                nearest,
-            );
-            if item & 1023 == 90 && body_gather {
-                if let Some((id, _)) = self.nearest_body_hit(a.player, eye, dir, reach) {
-                    self.milk_body(a.player, id, item);
-                }
-                return false;
-            }
-            let observed = if item & 1023 == 90 {
-                gather
-                    .as_ref()
-                    .filter(|h| crate::raycast::source(self.world.value(h.cell)).is_some())
-            } else {
-                interaction.as_ref()
-            };
-            if observed.is_some_and(|h| !self.observed_target(a, h)) {
-                return false;
-            }
-            let result = match self.simulation.use_bucket(
-                &mut self.world,
-                &mut self.catalog,
-                crate::simulation::interactions::Bucket {
-                    player: a.player,
-                    item,
-                    gather,
-                    interaction,
-                    body_gather,
-                    body_interaction,
-                },
-            ) {
-                Ok(result) => result,
-                Err(error) => {
-                    self.simulation_error = Some(error);
-                    return false;
-                }
-            };
-            for p in self.flush_spread_writes() {
-                self.update_shapes(p);
-            }
-            if result.changed && item & 1023 != 90 {
-                self.events
-                    .push((a.player, ServerMessage::Effect("place".into())));
-            }
-            if result.handled {
-                return true;
-            }
-        }
-        let mode = if a.dig || held.is_some_and(|v| v & 1023 == 108) {
-            crate::raycast::Mode::Digging
-        } else {
-            crate::raycast::Mode::Interaction
-        };
-        let (hit, body_hit) =
-            crate::raycast::select(self.world_cast(eye, dir, mode, reach), nearest);
-        if body_hit
-            && a.use_item
-            && !a.dig
-            && held.is_some_and(|v| v & 1023 == 108)
-            && let Some((id, _)) = self.nearest_body_hit(a.player, eye, dir, reach)
-            && let Some(pitch) = self.match_body(id, a.player)
-        {
-            self.finish_match(a, Some(pitch));
-            return true;
-        }
-        let Some(hit) = hit else {
-            self.interaction_edit(a.player, crate::simulation::interactions::Edit::ClearMining);
-            return false;
-        };
-        let block = hit.cell;
-        let id = self.world.get(block);
-        // Validate the client's observed target as well as recasting on the server.
-        // A concurrent edit invalidates the old action instead of retargeting behind it.
-        if !self.observed_target(a, &hit) {
-            self.interaction_edit(a.player, crate::simulation::interactions::Edit::ClearMining);
-            return false;
-        }
-        if a.dig {
-            *mining = Some(hit);
-            return false;
-        }
-        if id == 209 {
-            if let Some(item) = held
-                && self.campfire_fuel(block, item, 1)
-            {
-                self.interaction_edit(
-                    a.player,
-                    crate::simulation::interactions::Edit::RemoveSelected(1),
-                );
-                return true;
-            }
-            return false;
-        }
-        if held.is_some_and(|v| v & 1023 == 108) && self.light_match(block) {
-            self.finish_match(a, None);
-            return true;
-        }
-        if self.electric_interact(block) {
-            return true;
-        }
-        if id == 45 {
-            if let Err(error) = self.add_chest(block) {
-                self.simulation_error = Some(error);
-                return false;
-            }
-            self.interaction_edit(
-                a.player,
-                crate::simulation::interactions::Edit::OpenBench(block.to_array()),
-            );
-            self.events
-                .push((a.player, ServerMessage::OpenChest(block.to_array())));
-            return true;
-        }
-        if matches!(id, 64 | 65) {
-            self.add_furnace(block);
-            self.interaction_edit(
-                a.player,
-                crate::simulation::interactions::Edit::OpenBench(block.to_array()),
-            );
-            self.events
-                .push((a.player, ServerMessage::OpenFurnace(block.to_array())));
-            return true;
-        }
-        if id == 27 {
-            let cell = block.to_array();
-            if self.simulation.table(&cell).is_none()
-                && let Err(error) = self.simulation.set_table(
-                    cell,
-                    crate::crafting_table::Table::new(
-                        3,
-                        self.revision,
-                        self.config.seed ^ (block.x as u32).wrapping_mul(397) ^ block.z as u32,
-                    ),
-                )
-            {
-                self.simulation_error = Some(error);
-                return false;
-            }
-            self.interaction_edit(
-                a.player,
-                crate::simulation::interactions::Edit::OpenBench(cell),
-            );
-            self.events
-                .push((a.player, ServerMessage::OpenBench(block.to_array())));
-            return true;
-        }
-        let Some(item) = held else { return false };
-        let peers = self
-            .connected
-            .iter()
-            .filter(|&&id| id != a.player)
-            .filter_map(|id| self.player(*id))
-            .map(|actor| {
-                let (min, max) = actor.bounds(0.2);
-                crate::simulation::placement::Bounds { min, max }
-            })
-            .collect();
-        *placement = Some(crate::simulation::placement::Request {
-            hit,
-            direction: dir,
-            item,
-            peers,
-        });
-        false
-    }
-    fn observed_target(
-        &self,
-        a: &crate::simulation::interactions::Context,
-        hit: &crate::terrain::RayHit,
-    ) -> bool {
-        a.target.as_ref().is_some_and(|t| {
-            t.cell == hit.cell.to_array()
-                && t.value == self.world.value(hit.cell)
-                && t.revision
-                    == self
-                        .chunk_revisions
-                        .get(&key(hit.cell))
-                        .copied()
-                        .unwrap_or(0)
-        })
-    }
-    fn world_cast(
-        &self,
-        eye: Vec3,
-        dir: Vec3,
-        mode: crate::raycast::Mode,
-        reach: f32,
-    ) -> Option<crate::terrain::RayHit> {
-        crate::raycast::cast(&self.world, eye, dir, mode, reach)
-    }
-    fn finish_match(&mut self, a: &crate::simulation::interactions::Context, pitch: Option<f32>) {
-        self.interaction_edit(
-            a.player,
-            crate::simulation::interactions::Edit::RemoveSelected(1),
-        );
-        let pitch = pitch.unwrap_or_else(|| -0.1 + 0.2 * self.blast.match_random.unit());
-        let sound = crate::blast::Effect::Sound {
-            directory: "Audio/Match".into(),
-            pitch,
-            position: a.eye.to_array(),
-            minimum: 1.,
-        };
-        self.emit_blast(sound);
-    }
-    fn nearest_body(&self, own: PlayerId, eye: Vec3, dir: Vec3, reach: f32) -> Option<f32> {
-        self.nearest_body_hit(own, eye, dir, reach).map(|(_, d)| d)
-    }
-    fn nearest_body_hit(
-        &self,
-        own: PlayerId,
-        eye: Vec3,
-        dir: Vec3,
-        reach: f32,
-    ) -> Option<(BodyId, f32)> {
-        self.connected
-            .iter()
-            .filter(|&&id| id != own)
-            .filter_map(|id| {
-                self.player(*id)?
-                    .body
-                    .as_ref()
-                    .map(|b| (BodyId::Player(*id), b))
-            })
-            .chain(
-                self.creatures()
-                    .filter_map(|c| c.body.as_ref().map(|b| (BodyId::Creature(c.view.id), b))),
-            )
-            .filter_map(|(id, b)| {
-                let (min, max) = b.bounds();
-                crate::raycast::body_distance(eye, dir, min, max, reach).map(|d| (id, d))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-    }
+
+    #[cfg(test)]
     pub fn destroy(&mut self, p: IVec3, value: u32) {
-        self.world.ensure(key(p));
-        self.simulation
-            .spread_state_mut()
-            .destroy(&mut self.world, &self.catalog, p, value);
+        self.simulation.terrain_mut().ensure(key(p));
+        if let Err(error) = self.simulation.destroy_terrain(p, value, 0) {
+            self.simulation_error = Some(error);
+            return;
+        }
         for cell in self.flush_spread_writes() {
             self.update_shapes(cell);
         }
         self.process_block_updates();
     }
     pub fn edit(&mut self, p: IVec3, value: u32) {
-        if !(0..256).contains(&p.y) || self.world.value(p) == value {
-            return;
-        }
-        self.write_edit(p, value);
-        self.update_shapes(p);
-        self.process_block_updates();
-    }
-    pub(crate) fn update_shapes(&mut self, p: IVec3) {
-        use crate::simulation::support::{Context, Signal};
-        let job = self.simulation.begin_support(p);
-        let mut completed = None;
-        loop {
-            match self.simulation.support(
-                Context {
-                    terrain: &mut self.world,
-                    catalog: &mut self.catalog,
-                },
-                job,
-                completed.take(),
-            ) {
-                Ok(Signal::Flush) => completed = Some(self.flush_spread_writes()),
-                Ok(Signal::Complete) => return,
-                Err(error) => {
-                    self.simulation.cancel_support(job);
-                    self.simulation_error = Some(error);
-                    return;
-                }
-            }
+        if self.simulation.stage_terrain_edit(p, value) {
+            self.publish_direct_edit(p);
         }
     }
-    fn write_edit(&mut self, p: IVec3, value: u32) {
-        self.world.ensure(key(p));
+    pub(crate) fn publish_direct_edit(&mut self, p: IVec3) {
+        let rules = self.tick_rules();
+        let loose_enabled = self.loose_enabled();
         self.simulation
-            .spread_state_mut()
-            .change(&mut self.world, p, value);
-        self.flush_spread_writes();
+            .publish_direct_edit(rules, p, loose_enabled, &mut self.simulation_error);
     }
-    pub(crate) fn flush_spread_writes(&mut self) -> Vec<IVec3> {
-        if !self.simulation.spread_state().has_emissions() {
-            return Vec::new();
-        }
-        let emissions = match self.simulation.terrain_emissions(crate::simulation::Frame {
-            tick: self.tick,
-            age: self.simulation.time().elapsed,
-            game_time: self.simulation.time().calendar.game_time,
-            dt: self.sim_dt,
-        }) {
-            Ok(emissions) => emissions,
-            Err(error) => {
-                self.simulation_error = Some(error);
-                return Vec::new();
-            }
-        };
-        for request in emissions.debris {
-            self.emit_debris(
-                request.value,
-                Vec3::from_array(request.position),
-                request.strength,
-                Vec3::from_array(request.position).floor(),
-                16.,
-            );
-        }
+    #[cfg(test)]
+    pub(crate) fn update_shapes(&mut self, cell: IVec3) {
+        let rules = self.tick_rules();
+        let loose_enabled = self.loose_enabled();
+        self.simulation.update_terrain_shapes(
+            rules,
+            cell,
+            loose_enabled,
+            &mut self.simulation_error,
+        );
+    }
 
-        let writes = emissions.writes;
-        self.simulation.added_magma(emissions.magma);
-        let mut cells = Vec::with_capacity(writes.len());
-        for p in writes {
-            self.simulation.changed_block(p);
-            let p = IVec3::from_array(p);
-            self.notify_loose(p);
-            if self.simulation.circuit().detached
-                || crate::electricity::supported(self.world.value(p))
-                || self.simulation.circuit().state.observes(p.to_array())
-                || self
-                    .simulation
-                    .circuit()
-                    .state
-                    .persistent
-                    .get(p.to_array())
-                    .is_some()
-            {
-                self.simulation.circuit_modified(p.to_array());
-            }
-            self.fire_changed(p);
-            self.campfire_changed(p);
-            self.meters_changed(p);
-            if !self.blast.modified.contains(&p.to_array()) {
-                self.blast.modified.push(p.to_array());
-            }
-            let props = crate::explosions::properties(self.world.value(p));
-            if !props.keg && !props.detonator {
-                self.simulation.remove_fuse(p.to_array());
-            }
-            if self.world.get(p) != 104 {
-                self.simulation
-                    .terrain_fire_mut()
-                    .legacy
-                    .retain(|(q, _)| *q != p.to_array());
-            }
-            if let Err(error) = self.reconcile_world_container(p) {
-                self.simulation_error = Some(error);
-                return cells;
-            }
-            self.revision += 1;
-            self.chunk_revisions.insert(key(p), self.revision);
-            cells.push(p);
-        }
-        cells
+    #[cfg(test)]
+    pub(crate) fn flush_spread_writes(&mut self) -> Vec<IVec3> {
+        let rules = self.tick_rules();
+        let loose_enabled = self.loose_enabled();
+        self.simulation
+            .flush_terrain_changes(rules, loose_enabled, &mut self.simulation_error)
     }
+
     pub fn chunk(&mut self, k: IVec2) -> ChunkData {
-        self.world.ensure(k);
-        let c = &self.world.chunks[&k];
+        self.simulation.terrain_mut().ensure(k);
+        let c = &self.simulation.terrain().chunks[&k];
         let mut runs: Vec<(u32, u32)> = Vec::new();
         for z in 0..16 {
             for x in 0..16 {
@@ -1856,7 +1047,12 @@ impl Core {
         }
         ChunkData {
             key: k.to_array(),
-            revision: self.chunk_revisions.get(&k).copied().unwrap_or(0),
+            revision: self
+                .simulation
+                .chunk_revisions()
+                .get(&k)
+                .copied()
+                .unwrap_or(0),
             runs,
             climate: c.climate.to_vec(),
         }
@@ -1867,7 +1063,7 @@ impl Core {
         };
         let center = Vec3::from_array(owner.view.position);
         ServerMessage::Snapshot {
-            debug_access: self.debug.is_some() && self.local_owner == Some(id),
+            debug_access: self.simulation.debug().is_some() && self.local_owner == Some(id),
             movement: owner
                 .body
                 .as_ref()
@@ -1880,7 +1076,7 @@ impl Core {
                         frame: actor.input.prediction_frame,
                         speed: actor.level_factors(self.mode() as u8).speed,
                         flying: actor.view.flying,
-                        allow_flight: !self.config.survival,
+                        allow_flight: !self.simulation.survival(),
                         phase: (id % 1000) as f64,
                         game_time: self.simulation.time().calendar.game_time,
                         elapsed: self.simulation.time().elapsed,
@@ -1896,22 +1092,23 @@ impl Core {
                 .time()
                 .calendar
                 .view(self.simulation.time().elapsed),
-            tick: self.tick,
+            tick: self.tick(),
             elapsed: self.simulation.time().elapsed,
-            revision: self.revision,
-            you: owner.network_view(self.tick),
+            revision: self.revision(),
+            you: owner.network_view(self.tick(), true),
             others: self
-                .connected
+                .simulation
+                .connected()
                 .iter()
                 .filter(|&&other| other != id)
                 .filter_map(|other| {
-                    let mut v = self.player(*other)?.network_view(self.tick);
-                    if center.distance_squared(Vec3::from_array(v.position)) > 128f32.powi(2) {
+                    let player = self.player(*other)?;
+                    if center.distance_squared(Vec3::from_array(player.view.position))
+                        > 128f32.powi(2)
+                    {
                         return None;
                     }
-                    v.inventory = Inventory::default();
-                    v.personal_crafting = Default::default();
-                    Some(v)
+                    Some(player.network_view(self.tick(), false))
                 })
                 .collect(),
             workbench: owner.open_bench.and_then(|cell| {
@@ -1966,129 +1163,44 @@ impl Core {
         let players = self.simulation.saved_players();
         let creatures = self.simulation.saved_creatures();
         let mut edits: Vec<_> = self
-            .world
+            .simulation
+            .terrain()
             .edits
             .values()
             .flat_map(|c| c.iter().map(|(p, v)| (p.to_array(), *v)))
             .collect();
         edits.sort_unstable();
         Stored {
-            moving_blocks: self
-                .simulation
-                .moving_populated()
-                .then(|| self.simulation.saved_moving()),
+            version: SAVE_VERSION,
+            moving_blocks: self.simulation.saved_moving(),
             natural: self
                 .simulation
                 .population_state()
                 .as_ref()
                 .map(crate::natural_population::State::save),
             electric_memory: self.simulation.circuit().state.persistent.save(),
-            world_settings: self.world_settings.clone(),
-            world_rules: self.world_rules.clone(),
-            source: self.config.source.clone(),
+            world_settings: self.simulation.world_settings().cloned(),
+            world_rules: self.simulation.world_rules().cloned(),
+            source: self.storage.source.clone(),
             combat: self.simulation.combat_state().clone(),
-            weather: Some(self.simulation.time().weather.clone()),
-            lightning: Some(self.simulation.storm().clone()),
-            calendar: Some(self.simulation.time().calendar.clone()),
-            version: if self.simulation.moving_populated() {
-                15
-            } else if creatures
-                .iter()
-                .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
-                || players
-                    .values()
-                    .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0))
-            {
-                14
-            } else if creatures.iter().any(|c| {
-                c.navigation
-                    .as_ref()
-                    .is_some_and(super::creature_navigation::State::escaping)
-            }) {
-                13
-            } else if creatures.iter().any(|c| {
-                c.navigation
-                    .as_ref()
-                    .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
-            }) {
-                12
-            } else if self.simulation.population_state().is_some()
-                || creatures.iter().any(|c| c.constant_spawn)
-            {
-                11
-            } else if self.simulation.next_creature().is_some()
-                || self.blast.egg_random.is_some()
-                || self.simulation.weapon_randoms().throwing.is_some()
-            {
-                10
-            } else if creatures.iter().any(|a| a.udder.is_some()) {
-                9
-            } else if self.simulation.circuit().state.persistent.active() {
-                8
-            } else if players.values().any(|a| {
-                a.sleep.is_some()
-                    || a.fatigue.is_some()
-                    || a.personal_spawn.is_some()
-                    || a.sleep_statistics.went != 0
-                    || a.sleep_statistics.slept != 0.
-            }) {
-                7
-            } else if players
-                .values()
-                .any(|actor| actor.inactive_inventory.is_some())
-            {
-                6
-            } else if self.world_settings.is_some() {
-                5
-            } else if self.world_rules.is_some() || self.config.source.is_some() {
-                4
-            } else if self.simulation.chests().next().is_none() {
-                2
-            } else {
-                3
-            },
-            physics_version: 1,
-            seed: self.config.seed,
-            flat: self.config.flat,
-            survival: self.config.survival,
-            tick: self.tick,
+            weather: self.simulation.time().weather.clone(),
+            lightning: self.simulation.storm().clone(),
+            calendar: self.simulation.time().calendar.clone(),
+            seed: self.simulation.seed(),
+            flat: self.simulation.flat(),
+            survival: self.simulation.survival(),
+            tick: self.tick(),
             elapsed: self.simulation.time().elapsed,
-            revision: self.revision,
-            spawn: self.spawn,
+            revision: self.revision(),
+            spawn: self.simulation.spawn_point(),
             edits,
-            next_creature: self.simulation.next_creature().or_else(|| {
-                (self.simulation.moving_populated()
-                    || creatures
-                        .iter()
-                        .any(|c| c.body.as_ref().is_some_and(|b| b.ice_counter != 0))
-                    || players
-                        .values()
-                        .any(|a| a.body.as_ref().is_some_and(|b| b.ice_counter != 0))
-                    || self.simulation.population_state().is_some()
-                    || creatures.iter().any(|c| {
-                        c.constant_spawn
-                            || c.navigation
-                                .as_ref()
-                                .is_some_and(super::creature_navigation::State::escaping)
-                            || c.navigation
-                                .as_ref()
-                                .is_some_and(|n| n.fly.is_some() || n.swim.is_some())
-                    }))
-                .then(|| {
-                    creatures
-                        .iter()
-                        .map(|c| c.view.id)
-                        .max()
-                        .unwrap_or(0)
-                        .saturating_add(1)
-                })
-            }),
+            next_creature: self.simulation.next_creature(),
             local_owner: self.local_owner,
             body_space: self.simulation.body_space().clone(),
             fluids: self.simulation.fluid_samples().clone(),
             spread: self.simulation.spread_state().clone(),
-            pickables: Some(self.simulation.pickable_snapshot()),
-            blast: Some(self.saved_blast()),
+            pickables: self.simulation.pickable_snapshot(),
+            blast: self.simulation.saved_blast(),
             meters: self.simulation.saved_meters(),
             chests: self
                 .simulation
@@ -2105,12 +1217,18 @@ impl Core {
                 .furnaces()
                 .map(|(&p, f)| (p, f.save()))
                 .collect(),
-            pending_explosions: self.pending_explosions.clone(),
-            loaded_chunks: Some({
-                let mut chunks: Vec<_> = self.world.chunks.keys().map(IVec2::to_array).collect();
+            pending_explosions: self.simulation.deferred_blasts().to_vec(),
+            loaded_chunks: {
+                let mut chunks: Vec<_> = self
+                    .simulation
+                    .terrain()
+                    .chunks
+                    .keys()
+                    .map(IVec2::to_array)
+                    .collect();
                 chunks.sort_unstable();
                 chunks
-            }),
+            },
             players,
             // Poses are wire projections; move the cold save records without a second clone.
             creatures: creatures
@@ -2123,28 +1241,29 @@ impl Core {
         }
     }
     pub fn save(&self) -> Result<(), String> {
-        if self.simulation.has_player_loans() || self.simulation.player_action_active() {
+        if self.simulation.player_action_active() {
             return Err("Cannot save during an unfinished player action".into());
         }
         if let Some(error) = &self.simulation_error {
             return Err(format!("Simulation failed; save preserved: {error}"));
         }
-        crate::save::write_atomic(&self.config.save, &self.stored())
+        crate::save::write_atomic(&self.storage.save, &self.stored())
     }
     pub(crate) fn ensure_adventure_snapshot(&mut self) -> Result<(), String> {
         if self.mode() != crate::world_rules::Mode::Adventure {
             return Ok(());
         }
-        let path = self.config.save.with_extension("adventure-restart.json");
-        if let Some(source) = &self.config.source {
-            let backup = self.config.save.with_extension("adventure-restart-source");
+        let path = self.storage.save.with_extension("adventure-restart.json");
+        if let Some(source) = &self.storage.source {
+            let backup = self.storage.save.with_extension("adventure-restart-source");
             if !backup.exists() {
                 if path.exists() {
                     return Err("Adventure snapshot source is missing".into());
                 }
                 crate::world_rules::freeze_source(source, &backup)?;
             }
-            self.world.source = Some(SourceWorld::open(&backup).map_err(|e| e.to_string())?);
+            self.simulation.terrain_mut().source =
+                Some(SourceWorld::open(&backup).map_err(|e| e.to_string())?);
         }
         if !path.exists() {
             // Runtime holds the exclusive world lock. Never replace the baseline on restart.
@@ -2153,8 +1272,8 @@ impl Core {
         Ok(())
     }
     pub(crate) fn restart_adventure(&mut self) -> Result<(), String> {
-        self.restart_requested = false;
-        let path = self.config.save.with_extension("adventure-restart.json");
+        self.simulation.set_restart_requested(false);
+        let path = self.storage.save.with_extension("adventure-restart.json");
         let bytes = fs::read(&path).map_err(|e| format!("Adventure snapshot: {e}"))?;
         let saved: Stored = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if self.mode() != crate::world_rules::Mode::Adventure
@@ -2165,47 +1284,46 @@ impl Core {
         {
             return Err("Adventure snapshot rules mismatch".into());
         }
-        let mut fresh = Self::restore(self.config.clone(), self.catalog.clone(), Some(saved))?;
+        let mut fresh = Self::restore(
+            self.launch_config(),
+            self.simulation.catalog().clone(),
+            Some(saved),
+        )?;
         fresh.local_owner = self.local_owner;
-        fresh.debug = self.debug.clone();
-        fresh.tick = self.tick;
-        fresh.revision = self
-            .revision
+        fresh.simulation.set_debug(self.simulation.debug().cloned());
+        fresh.simulation.set_tick(self.tick());
+        let revision = self
+            .revision()
             .checked_add(1)
             .ok_or("World revision exhausted")?;
+        fresh.simulation.set_revision(revision);
         // Transport identities and sequence acknowledgements outlive a world restoration.
         // Bodies, inventories, clocks, edits, containers and RNGs come from the snapshot.
         for (id, previous) in self.player_entries() {
             if fresh.player(id).is_none() {
-                let mut actor = fresh.new_actor(id, previous.view.name.clone())?;
-                actor.view.position = fresh.free_spawn();
-                fresh.put_player(id, actor);
+                let mut spawn =
+                    fresh.new_player_spawn(id, previous.view.name.clone(), previous.token.clone());
+                spawn.position = fresh.simulation.free_spawn();
+                fresh
+                    .simulation
+                    .spawn_new_player(spawn, fresh.simulation.seed())?;
             }
-            let tick = fresh.tick;
-            fresh.simulation.configure_player(id, |actor| {
-                actor.token = previous.token.clone();
-                actor.view.acknowledged = previous.view.acknowledged;
-                actor.input = Input::default();
-                actor.last_input = tick;
-                actor.open_bench = None;
-                actor.crossbow_drag = None;
-            })?;
-            if self.connected.contains(&id) {
-                fresh.connected.insert(id);
+            fresh.simulation.restore_transport_identity(
+                id,
+                previous.token,
+                previous.view.acknowledged,
+            )?;
+            if self.simulation.connected().contains(&id) {
+                fresh.simulation.set_player_connected(id, true)?;
             }
         }
         // Hotbar adoption mutably borrows the authority; retain this ID snapshot.
-        let connected: Vec<_> = fresh.connected.iter().copied().collect();
+        let connected: Vec<_> = fresh.simulation.connected().iter().copied().collect();
         for id in connected {
             fresh.adopt_hotbar(id)?;
         }
-        fresh.simulation.reidentify_stores(fresh.revision);
-        fresh.chunk_revisions = fresh
-            .world
-            .chunks
-            .keys()
-            .map(|&k| (k, fresh.revision))
-            .collect();
+        fresh.simulation.reidentify_stores(revision);
+        fresh.simulation.reindex_chunk_revisions();
         fresh.save()?;
         *self = fresh;
         Ok(())
@@ -2218,35 +1336,6 @@ impl Core {
         }
     }
 }
-fn blocked(eye: Vec3, world: &Terrain) -> bool {
-    let lo = (eye - Vec3::new(WIDTH / 2., EYE, WIDTH / 2.))
-        .floor()
-        .as_ivec3();
-    let hi = (eye + Vec3::new(WIDTH / 2., HEIGHT - EYE, WIDTH / 2.))
-        .floor()
-        .as_ivec3();
-    for x in lo.x..=hi.x {
-        for y in lo.y..=hi.y {
-            for z in lo.z..=hi.z {
-                let p = IVec3::new(x, y, z);
-                let id = world.get(p);
-                if solid(id)
-                    && world.collidable[id as usize]
-                    && crate::shapes::intersects(
-                        world.value(p),
-                        p,
-                        eye - Vec3::new(WIDTH / 2., EYE, WIDTH / 2.),
-                        eye + Vec3::new(WIDTH / 2., HEIGHT - EYE, WIDTH / 2.),
-                    )
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 #[path = "milking_authority_tests.rs"]
 mod milking_tests;

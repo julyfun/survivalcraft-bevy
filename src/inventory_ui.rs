@@ -84,12 +84,14 @@ fn placed(left: f32, top: f32) -> Node {
     }
 }
 pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let layout = crate::crafting_ui::layout(2);
+    commands.init_resource::<Gesture>();
+    let Some(layout) = crate::crafting_ui::layout(2) else {
+        return;
+    };
     let arrows: Vec<_> = crate::crafting_ui::layouts()
         .iter()
         .map(|v| (v.size, images.add(crate::crafting_ui::arrow(v))))
         .collect();
-    commands.init_resource::<Gesture>();
     commands
         .spawn((
             Panel,
@@ -293,7 +295,9 @@ pub fn crafting_labels(
     } else {
         game.crafting.size
     };
-    let layout = crate::crafting_ui::layout(size);
+    let Some(layout) = crate::crafting_ui::layout(size) else {
+        return;
+    };
     for (mut title, mut node) in &mut titles {
         let value = locale.text(match size {
             4 => "ui-furnace-title",
@@ -1110,7 +1114,6 @@ mod tests {
                 flat: true,
                 survival: true,
                 save: path.clone(),
-                legacy: None,
                 source: None,
             },
             Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -1119,7 +1122,7 @@ mod tests {
         let (id, _) = core.join("UI regression".into(), None).unwrap();
         core.disconnect(id);
         core.local_owner = Some(id);
-        let mut fixture_player = core.detach_player(id).unwrap();
+        let mut fixture_player = core.player(id).unwrap().saved();
         let inv = &mut fixture_player.view.inventory;
         inv.add_slot(0, 9, 5);
         inv.add_slot(2, 9, 39);

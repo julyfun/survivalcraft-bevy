@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 #[test]
-fn roaming_save12_legacy10_and11_library_headers_random_counter_and_template_validation() {
+fn roaming_save_library_headers_random_counter_and_template_validation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("roaming.server.json");
     let cfg = Config {
@@ -10,7 +10,6 @@ fn roaming_save12_legacy10_and11_library_headers_random_counter_and_template_val
         flat: true,
         survival: true,
         save: path.clone(),
-        legacy: None,
         source: None,
     };
     let cat = Catalog::load(std::path::Path::new("assets")).unwrap();
@@ -20,14 +19,14 @@ fn roaming_save12_legacy10_and11_library_headers_random_counter_and_template_val
     c.spawn_creature("Shark_Bull", Vec3::new(0.5, 65., -12.5), 0., 2.)
         .unwrap();
     c.save().unwrap();
-    let legacy10: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(legacy10["version"], 10);
+    let initial: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(initial["version"], crate::authority::SAVE_VERSION);
     Core::open(cfg.clone(), cat.clone()).unwrap();
     *c.simulation.population_state_mut() = Some(crate::natural_population::State::new(42));
     c.save().unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["version"],
-        11
+        crate::authority::SAVE_VERSION
     );
     Core::open(cfg.clone(), cat.clone()).unwrap();
     let resident_id = c.creatures().next().unwrap().view.id;
@@ -40,7 +39,7 @@ fn roaming_save12_legacy10_and11_library_headers_random_counter_and_template_val
     });
     c.save().unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 12);
+    assert_eq!(saved["version"], crate::authority::SAVE_VERSION);
     let loaded = Core::open(cfg.clone(), cat.clone()).unwrap();
     assert_eq!(
         loaded
@@ -87,5 +86,5 @@ fn roaming_save12_legacy10_and11_library_headers_random_counter_and_template_val
         assert!(Core::open(cfg.clone(), cat.clone()).is_err());
     }
     std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
-    std::fs::write("validation/roaming-save-schema.json",serde_json::to_vec_pretty(&json!({"maximum_version":12,"legacy10_and11_read":true,"natural_plus_roaming_roundtrip":true,"library_and_load_headers_accept12":true,"corruptions_rejected":corruptions.len(),"missing_counter_zero_random_downgrade_and_wrong_template_rejected":true,"component_probe_not_live_mutation":true})).unwrap()).unwrap();
+    std::fs::write("validation/roaming-save-schema.json",serde_json::to_vec_pretty(&json!({"maximum_version":crate::authority::SAVE_VERSION,"natural_plus_roaming_roundtrip":true,"library_and_load_headers_accept_current":true,"corruptions_rejected":corruptions.len(),"missing_counter_zero_random_downgrade_and_wrong_template_rejected":true,"component_probe_not_live_mutation":true})).unwrap()).unwrap();
 }

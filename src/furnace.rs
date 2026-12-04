@@ -1,4 +1,5 @@
 //! ComponentFurnace's ordered float32 update, storage and save/load semantics.
+use crate::builtin::Json;
 use crate::{
     catalog::{Catalog, Recipe},
     crafting_table::{Container, REMAINS, RESULT},
@@ -6,10 +7,9 @@ use crate::{
     noise::Random,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
 
 pub const FUEL: usize = 37;
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Fuel {
     pub heat: f32,
     pub duration: f32,
@@ -37,15 +37,23 @@ struct Metadata {
     fuels: Vec<Fuel>,
     clothing: Vec<Clothing>,
 }
-fn metadata() -> &'static Metadata {
-    static DATA: OnceLock<Metadata> = OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("data/furnace24.json"))
-            .expect("original furnace metadata")
-    })
+static DATA: Json<Metadata> = Json::new("furnace metadata", include_bytes!("data/furnace24.json"))
+    .checked(|data: &Metadata| {
+        if data.fuels.len() != 1024 {
+            return Err("Invalid packed fuel table");
+        }
+        Ok(())
+    });
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
 }
 pub fn fuel(value: u32) -> Fuel {
-    metadata().fuels[(value & 1023) as usize]
+    DATA.get()
+        .ok()
+        .and_then(|data| data.fuels.get((value & 1023) as usize))
+        .copied()
+        .unwrap_or_default()
 }
 
 /// Both heated GetAdHocCraftingRecipe overrides, in original block-index order.
@@ -68,7 +76,9 @@ pub fn dye_recipe(cat: &Catalog, grid: &[Option<u32>; 9], heat: f32) -> Option<R
     let clothes = target & 1023 == 203;
     let data = target >> 14;
     if clothes
-        && !metadata()
+        && !DATA
+            .get()
+            .ok()?
             .clothing
             .iter()
             .any(|c| c.index == (data & 255) as usize && c.can_dye)

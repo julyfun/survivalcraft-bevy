@@ -121,8 +121,11 @@ pub(crate) fn lit_mesh(
             light,
         ))
         .or_insert_with(|| {
-            let mut mesh = if crate::leaves::supported(value) {
-                crate::leaves::mesh(value, crate::draw_models::Mode::World, tint)
+            let mut mesh = if crate::leaves::supported(value)
+                && let Some(mesh) =
+                    crate::leaves::mesh(value, crate::draw_models::Mode::World, tint)
+            {
+                mesh
             } else if let Some(m) = crate::draw_models::model(value) {
                 m.geometry(crate::draw_models::Mode::World)
                     .world_mesh(value, tint)

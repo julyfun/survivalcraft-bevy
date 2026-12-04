@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from server_probe_client import Peer, wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -166,9 +166,9 @@ try:
     program(1)
     use();drive(lambda:all(level(peer)==15 for peer in peers))
     use();drive(lambda:all(level(peer)==0 for peer in peers))
-    restored=pause_save();assert restored['version']==7 and owner.you['inventory']==before_inventory
+    restored=pause_save();assert restored['version']==SAVE_VERSION and owner.you['inventory']==before_inventory
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=7,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,source_item_stack=True,stale_item_and_world_rejected=True,zero_and_255_delay_shared_lamp=True,saved_parameter_and_inventory=True,actual_restart_rebuilds_graph=True,post_restart_program_and_switch=True,no_click_replay=True,isolated_scene_natural_population_disabled=True, post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=SAVE_VERSION,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,source_item_stack=True,stale_item_and_world_rejected=True,zero_and_255_delay_shared_lamp=True,saved_parameter_and_inventory=True,actual_restart_rebuilds_graph=True,post_restart_program_and_switch=True,no_click_replay=True,isolated_scene_natural_population_disabled=True, post_runtime_state_injection=False)
     (ROOT/'validation'/f'delay-gates-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8')
     print(json.dumps(report))
 

@@ -127,7 +127,6 @@ fn original_stats_hotbar_window_events_local_tcp_and_dialog_boundaries() {
                         flat: true,
                         survival: !creative,
                         save: save.clone(),
-                        legacy: None,
                         source: None,
                     },
                     Catalog::load(std::path::Path::new("assets")).unwrap(),

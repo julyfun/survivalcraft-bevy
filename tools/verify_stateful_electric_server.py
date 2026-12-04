@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from server_probe_client import Peer, wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -144,7 +144,7 @@ try:
     levels([13,0,0]);inventory=json.loads(json.dumps(owner.you['inventory']))
     use([1,65,0]);levels([15,0,0]);use([1,65,0]);levels([0,15,0])
     use([5,65,0]);levels([0,15,0]);use([6,65,2]);levels([0,15,15]);use([6,65,2]);use([5,65,0]);levels([0,15,15])
-    state=pause_save();assert state['version']==8 and 'electricity' not in state
+    state=pause_save();assert state['version']==SAVE_VERSION and 'electricity' not in state
     assert memory(state,[0,65,0])==0 and math.copysign(1,memory(state,[0,65,0]))==-1
     assert memory(state,[6,65,0])==1
     stop()
@@ -154,10 +154,10 @@ try:
     use([-1,65,0]);levels([15,15,15]);use([-1,65,0]);levels([13,0,15])
     use([7,65,0]);levels([13,0,15]);use([6,65,2]);levels([13,0,0]);use([5,65,0]);levels([13,0,0])
     use([6,65,2]);use([6,65,2]);levels([13,0,15]);use([6,65,2]);use([5,65,0]);use([7,65,0]);levels([13,0,15])
-    restored=pause_save();assert restored['version']==8 and owner.you['inventory']==inventory
+    restored=pause_save();assert restored['version']==SAVE_VERSION and owner.you['inventory']==inventory
     assert abs(memory(restored,[0,65,0])-14/15)<1e-7 and memory(restored,[6,65,0])==1
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=8,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,states=states,signed_zero_original_reload_loses_overflow=True,underflow_and_recovery=True,latch_clock_presence_and_toggle=True,actual_restart_rebuilds_graph=True,post_restart_normal_input=True,saved_memory_and_inventory=True,no_click_replay=True,observer_moved_by_normal_input=True,isolated_scene_natural_population_disabled=True, post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=SAVE_VERSION,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,states=states,signed_zero_original_reload_loses_overflow=True,underflow_and_recovery=True,latch_clock_presence_and_toggle=True,actual_restart_rebuilds_graph=True,post_restart_normal_input=True,saved_memory_and_inventory=True,no_click_replay=True,observer_moved_by_normal_input=True,isolated_scene_natural_population_disabled=True, post_runtime_state_injection=False)
     (ROOT/'validation'/f'stateful-electric-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
     for peer in peers:

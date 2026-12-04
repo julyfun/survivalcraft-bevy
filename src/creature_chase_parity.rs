@@ -206,19 +206,17 @@ pub fn verify() -> Result<Value, String> {
                         );
                         hits += 1;
                         deaths += usize::from(result.killed);
-                        if let Some(pitch) = result.body_pitch {
-                            queued.push(sound(
-                                audio
-                                    .select_paths(
-                                        &combat_profiles.data().body_sounds,
-                                        1.,
-                                        pitch,
-                                        Vec3::from_array(f.target_position),
-                                        4.,
-                                        f.time,
-                                    )
-                                    .unwrap(),
-                            ));
+                        if let Some(pitch) = result.body_pitch
+                            && let Some(selected) = audio.select_paths(
+                                &combat_profiles.data().body_sounds,
+                                1.,
+                                pitch,
+                                Vec3::from_array(f.target_position),
+                                4.,
+                                f.time,
+                            )
+                        {
+                            queued.push(sound(selected));
                         }
                     }
                     health.health
@@ -242,11 +240,11 @@ pub fn verify() -> Result<Value, String> {
                         .directories
                         .get(directory)
                         .or_else(|| crate::creature_behavior::data().directories.get(directory))
-                        .unwrap();
+                        .ok_or_else(|| format!("Missing chase voice directory {directory}"))?;
                     queued.push(sound(
                         audio
                             .select_paths(paths, 1., pitch, position, minimum, f.time)
-                            .unwrap(),
+                            .ok_or_else(|| format!("No chase voice selected in {directory}"))?,
                     ));
                 }
             }
@@ -295,7 +293,7 @@ pub fn verify() -> Result<Value, String> {
     let report = json!({"traces":source.traces.len(),"frames":frames,"attack_hit_moments":moments,"miner_hits":hits,"player_deaths":deaths,"maximum_error":maximum,"differences":differences});
     std::fs::write(
         "validation/chase-source-report.json",
-        serde_json::to_string_pretty(&report).unwrap(),
+        serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     Ok(report)

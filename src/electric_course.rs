@@ -20,7 +20,7 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
     core.simulation.time_mut().calendar.mode = 1;
     for x in -2..=2 {
         for z in -2..=2 {
-            core.world.ensure(IVec2::new(x, z));
+            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
     for x in -10..=20 {
@@ -42,8 +42,8 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
     ] {
         core.edit(IVec3::from_array(p), v)
     }
-    core.spawn = [0.5, 65. + EYE, 3.5];
-    let course_survival = core.config.survival;
+    core.simulation.set_spawn_point([0.5, 65. + EYE, 3.5]);
+    let course_survival = core.simulation.survival();
     for (i, player_id) in core
         .simulation
         .player_ids()
@@ -107,7 +107,9 @@ pub fn prepare_logic(core: &mut Core) -> Result<(), String> {
 /// Declared pre-Runtime scene inside the original editor's strict three-metre reach.
 pub fn prepare_voltage(core: &mut Core) -> Result<(), String> {
     prepare(core)?;
-    core.spawn[2] = 2.5;
+    let mut spawn = core.simulation.spawn_point();
+    spawn[2] = 2.5;
+    core.simulation.set_spawn_point(spawn);
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |actor| {
             actor.view.position[2] = 2.5;
@@ -124,7 +126,9 @@ pub fn prepare_delay(core: &mut Core) -> Result<(), String> {
     core.edit(IVec3::new(2, 65, 0), 224 | ((17 | (20 << 5)) << 14));
     core.edit(IVec3::new(3, 65, 0), 133 | (16 << 14));
     core.edit(IVec3::new(4, 65, 0), 139 | (4 << 14));
-    core.spawn[0] = 2.5;
+    let mut spawn = core.simulation.spawn_point();
+    spawn[0] = 2.5;
+    core.simulation.set_spawn_point(spawn);
     for (i, player_id) in core
         .simulation
         .player_ids()
@@ -172,7 +176,7 @@ pub fn prepare_stateful(core: &mut Core) -> Result<(), String> {
     ] {
         core.edit(IVec3::from_array(p), v);
     }
-    core.spawn = [3.5, 65. + EYE, 2.5];
+    core.simulation.set_spawn_point([3.5, 65. + EYE, 2.5]);
     // Pending terrain edits must run before fixture memory is seeded, matching
     // source generated-chunk initialization instead of clearing this declared seed.
     core.simulation.circuit_mut().state.drain_notifications();
@@ -231,7 +235,7 @@ pub fn prepare_converters(core: &mut Core, through: u32) -> Result<(), String> {
     ] {
         core.edit(IVec3::from_array(p), v);
     }
-    core.spawn = [2.5, 65. + EYE, 3.5];
+    core.simulation.set_spawn_point([2.5, 65. + EYE, 3.5]);
     for (i, player_id) in core
         .simulation
         .player_ids()

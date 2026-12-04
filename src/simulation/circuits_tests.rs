@@ -50,24 +50,22 @@ impl kernel::World for Scalar {
         }
     }
 }
-fn apply(authority: &mut AuthorityWorld, terrain: &mut Terrain, write: kernel::Write) {
-    if TerrainView(terrain).read(write.cell) != write.value {
-        terrain.edit(IVec3::from_array(write.cell), write.value);
+fn apply(authority: &mut AuthorityWorld, write: kernel::Write) {
+    if TerrainView(authority.terrain()).read(write.cell) != write.value {
+        authority
+            .terrain_mut()
+            .edit(IVec3::from_array(write.cell), write.value);
         authority.circuit_modified(write.cell);
     }
 }
-fn run(
-    authority: &mut AuthorityWorld,
-    terrain: &mut Terrain,
-    dt: f32,
-) -> (Vec<kernel::Write>, bool) {
+fn run(authority: &mut AuthorityWorld, dt: f32) -> (Vec<kernel::Write>, bool) {
     let mut begin = Some(dt);
     let mut writes = Vec::new();
     loop {
-        match authority.circuit_step(terrain, begin.take()).unwrap() {
+        match authority.circuit_step(begin.take()).unwrap() {
             Signal::Write(write) => {
                 writes.push(write);
-                apply(authority, terrain, write);
+                apply(authority, write);
             }
             Signal::Complete { save } => return (writes, save),
         }
@@ -131,7 +129,7 @@ fn ecs_circuits_match_scalar_clock_topology_and_ordered_writes() {
             .collect();
         for dt in [trace["dt"].as_f64().unwrap() as f32, 0.004, 0.087, 0.35] {
             let mut authority = authority(true);
-            let mut actual = terrain(&initial);
+            authority.set_terrain(terrain(&initial));
             let mut scalar = Scalar {
                 terrain: Some(terrain(&initial)),
                 ..Default::default()
@@ -164,7 +162,7 @@ fn ecs_circuits_match_scalar_clock_topology_and_ordered_writes() {
                 };
                 if let Some((cell, value)) = edit {
                     scalar.change(cell, value);
-                    apply(&mut authority, &mut actual, kernel::Write { cell, value });
+                    apply(&mut authority, kernel::Write { cell, value });
                 }
                 for (cell, reset) in scalar.notifications.drain() {
                     expected.notify(cell, reset);
@@ -175,7 +173,7 @@ fn ecs_circuits_match_scalar_clock_topology_and_ordered_writes() {
                     expected.notify(cell, reset);
                 }
                 let save = expected.persistent.take_dirty();
-                let (writes, actual_save) = run(&mut authority, &mut actual, dt);
+                let (writes, actual_save) = run(&mut authority, dt);
                 assert_eq!(
                     writes, scalar.writes,
                     "{} dt={dt} frame={frame}",
@@ -188,7 +186,7 @@ fn ecs_circuits_match_scalar_clock_topology_and_ordered_writes() {
                 assert!(!authority.circuit().detached);
                 for x in 0..4 {
                     assert_eq!(
-                        TerrainView(&actual).read([x, 65, 0]),
+                        TerrainView(authority.terrain()).read([x, 65, 0]),
                         scalar.value([x, 65, 0])
                     );
                 }
@@ -200,13 +198,13 @@ fn ecs_circuits_match_scalar_clock_topology_and_ordered_writes() {
 #[test]
 fn ecs_circuits_preserve_deferred_notifications_and_resume_guards() {
     let mut authority = authority(true);
-    let mut terrain = terrain(&[131213, 262277, 262277, 65675]);
+    authority.set_terrain(terrain(&[131213, 262277, 262277, 65675]));
     for x in 0..4 {
         authority.circuit_mut().state.changed([x, 65, 0]);
     }
     let mut first = None;
     for _ in 0..20 {
-        if let Signal::Write(write) = authority.circuit_step(&mut terrain, Some(0.1)).unwrap() {
+        if let Signal::Write(write) = authority.circuit_step(Some(0.1)).unwrap() {
             first = Some(write);
             break;
         }
@@ -214,10 +212,10 @@ fn ecs_circuits_preserve_deferred_notifications_and_resume_guards() {
     let write = first.expect("Powered lamp must yield a terrain write");
     assert!(authority.circuit().detached);
     let step = authority.circuit().state.step;
-    assert!(authority.circuit_step(&mut terrain, Some(0.01)).is_err());
+    assert!(authority.circuit_step(Some(0.01)).is_err());
     assert_eq!(authority.circuit().state.step, step);
-    apply(&mut authority, &mut terrain, write);
-    terrain.edit(IVec3::new(0, 65, 0), 0);
+    apply(&mut authority, write);
+    authority.terrain_mut().edit(IVec3::new(0, 65, 0), 0);
     authority.circuit_modified([0, 65, 0]);
     assert!(authority.circuit().state.observes([0, 65, 0]));
     let entries = authority.world.resource_mut::<Inbox>().0.drain();
@@ -229,42 +227,43 @@ fn ecs_circuits_preserve_deferred_notifications_and_resume_guards() {
             .0
             .notify(cell, reset);
     }
-    while let Signal::Write(write) = authority.circuit_step(&mut terrain, None).unwrap() {
-        apply(&mut authority, &mut terrain, write);
+    while let Signal::Write(write) = authority.circuit_step(None).unwrap() {
+        apply(&mut authority, write);
     }
     // Native callbacks were merged only after the complete frame, never midtick.
     assert!(authority.circuit().state.observes([0, 65, 0]));
-    run(&mut authority, &mut terrain, 0.1);
+    run(&mut authority, 0.1);
     assert!(!authority.circuit().state.observes([0, 65, 0]));
-    assert!(authority.circuit_step(&mut terrain, None).is_err());
+    assert!(authority.circuit_step(None).is_err());
 }
 
 #[test]
 fn ecs_circuits_index_once_and_do_no_evaluation_for_quiet_networks() {
     let mut authority = authority(false);
-    let mut terrain = terrain(&[131213, 262277, 262277, 65675]);
+    authority.set_terrain(terrain(&[131213, 262277, 262277, 65675]));
     for _ in 0..100 {
-        run(&mut authority, &mut terrain, 0.1);
+        run(&mut authority, 0.1);
     }
     let indexed = authority.circuit().indexed_cells;
     let evaluated = authority.circuit().evaluated;
     let step = authority.circuit().state.step;
     assert!(indexed > 0 && evaluated > 0);
     for _ in 0..100 {
-        run(&mut authority, &mut terrain, 0.1);
+        run(&mut authority, 0.1);
     }
     assert_eq!(authority.circuit().indexed_cells, indexed);
     assert_eq!(authority.circuit().evaluated, evaluated);
     assert!(authority.circuit().state.step > step);
-    terrain.chunks.remove(&IVec2::ZERO);
+    authority.terrain_mut().chunks.remove(&IVec2::ZERO);
     authority.discard_circuits(&BTreeSet::new());
-    run(&mut authority, &mut terrain, 0.1);
+    run(&mut authority, 0.1);
     assert!(authority.circuit().state.nodes.is_empty());
-    terrain
+    authority
+        .terrain_mut()
         .chunks
         .insert(IVec2::ZERO, crate::terrain::Chunk::empty());
-    terrain.edit(IVec3::new(0, 65, 0), 131213);
-    run(&mut authority, &mut terrain, 0.1);
+    authority.terrain_mut().edit(IVec3::new(0, 65, 0), 131213);
+    run(&mut authority, 0.1);
     assert_eq!(authority.circuit().indexed_cells, indexed * 2);
     assert!(authority.circuit().state.observes([0, 65, 0]));
 }
@@ -272,14 +271,14 @@ fn ecs_circuits_index_once_and_do_no_evaluation_for_quiet_networks() {
 #[test]
 fn ecs_circuits_reject_invalid_delta_without_indexing_or_advancing() {
     let mut authority = authority(false);
-    let mut terrain = terrain(&[131213]);
+    authority.set_terrain(terrain(&[131213]));
     for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.01] {
-        assert!(authority.circuit_step(&mut terrain, Some(dt)).is_err());
+        assert!(authority.circuit_step(Some(dt)).is_err());
         assert_eq!(authority.circuit().indexed_cells, 0);
         assert_eq!(authority.circuit().state.step, 0);
         assert!(!authority.circuit().detached);
     }
-    assert_eq!(run(&mut authority, &mut terrain, 0.).0.len(), 0);
+    assert_eq!(run(&mut authority, 0.).0.len(), 0);
 }
 
 #[test]

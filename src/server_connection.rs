@@ -105,7 +105,6 @@ mod tests {
                 flat: true,
                 survival: true,
                 save: save.clone(),
-                legacy: None,
                 source: None,
             },
             Catalog::load(Path::new("assets")).unwrap(),

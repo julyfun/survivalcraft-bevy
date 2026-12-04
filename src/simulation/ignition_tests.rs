@@ -198,27 +198,17 @@ fn ecs_ignition_keeps_components_on_the_same_entities_and_publishes_health_input
         .inventory
         .slots
         .as_ptr();
-    let mut legacy = Saved::default();
-    legacy.players.insert(1, 7.);
-    legacy.players.insert(2, 11.);
-    app.world_mut().insert_resource(legacy);
+    let mut saved = Saved::default();
+    saved.states.insert(2, State::load_duration(17, 7.));
+    saved.states.insert(4, State::load_duration(19, 11.));
+    app.world_mut().insert_resource(saved);
     run(&mut app, Operation::Update);
     assert!(app.world().get::<BodyFire>(entity).is_some());
     assert!(app.world().get::<BodyPending>(entity).is_none());
-    assert!(
-        app.world()
-            .resource::<life::Burning>()
-            .0
-            .contains(&BodyId::Player(1))
-    );
-    assert!(
-        app.world()
-            .resource::<life::LootBurning>()
-            .0
-            .contains(&BodyId::Player(1))
-    );
-    assert!(!app.world().resource::<Saved>().players.contains_key(&1));
-    assert_eq!(app.world().resource::<Saved>().players[&2], 11.);
+    assert!(app.world().get::<BodyFire>(entity).unwrap().burning());
+    assert!(app.world().get::<BodyFire>(entity).unwrap().0.duration > 0.);
+    assert!(!app.world().resource::<Saved>().states.contains_key(&2));
+    assert_eq!(app.world().resource::<Saved>().states[&4].duration, 11.);
     for age in [1., 2., 3.] {
         app.world_mut().resource_mut::<Frame>().age = age;
         run(&mut app, Operation::Update);
@@ -233,7 +223,9 @@ fn ecs_ignition_keeps_components_on_the_same_entities_and_publishes_health_input
             before
         );
     }
-    assert!(app.world().resource::<Saved>().states.is_empty());
+    let pending = &app.world().resource::<Saved>().states;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[&4].duration, 11.);
 }
 
 #[test]
@@ -312,12 +304,7 @@ fn ecs_ignition_extinguishes_in_water_and_defers_particle_stop_one_update() {
     assert!(state.particles);
     assert_eq!(state.next, 2.);
     assert_eq!(app.world().resource::<Events>().effects.len(), 1);
-    assert!(
-        !app.world()
-            .resource::<life::Burning>()
-            .0
-            .contains(&BodyId::Player(1))
-    );
+    assert!(!app.world().get::<BodyFire>(entity).unwrap().burning());
     run(&mut app, Operation::Update);
     assert!(!app.world().get::<BodyFire>(entity).unwrap().0.particles);
     assert!(app.world().resource::<Events>().effects.is_empty());
@@ -397,13 +384,13 @@ fn ecs_ignition_capabilities_are_validated_injectable_and_stale_targets_do_not_c
 }
 
 #[test]
-fn ecs_ignition_invalid_requests_preserve_legacy_state_and_pending_body() {
+fn ecs_ignition_invalid_requests_preserve_saved_state_and_pending_body() {
     let (mut app, entity) = fixture();
     app.world_mut().entity_mut(entity).insert(BodyPending);
     app.world_mut()
         .resource_mut::<Saved>()
-        .players
-        .insert(1, 8.);
+        .states
+        .insert(2, State::load_duration(17, 8.));
     app.world_mut()
         .resource_mut::<Requests>()
         .0
@@ -416,7 +403,7 @@ fn ecs_ignition_invalid_requests_preserve_legacy_state_and_pending_body() {
     assert!(app.world().resource::<Events>().error.is_some());
     assert!(app.world().get::<BodyFire>(entity).is_none());
     assert!(app.world().get::<BodyPending>(entity).is_some());
-    assert_eq!(app.world().resource::<Saved>().players[&1], 8.);
+    assert_eq!(app.world().resource::<Saved>().states[&2].duration, 8.);
     assert_eq!(app.world().resource::<Requests>().0.len(), 1);
 }
 
@@ -462,6 +449,53 @@ fn ecs_ignition_registers_bodies_in_source_order_across_pending_archetypes() {
 }
 
 #[test]
+fn targeted_ignition_keeps_an_offline_player_out_of_periodic_body_updates() {
+    let (mut app, mut actor) = crate::simulation::tests::fixture();
+    actor.body = None;
+    let entity = spawn_player(app.world_mut(), actor, false).unwrap();
+    let mut authority = AuthorityWorld {
+        world: std::mem::take(app.world_mut()),
+    };
+    let context = Context {
+        frame: Frame::default(),
+        rules: Rules::default(),
+    };
+    let events = authority
+        .run_ignition(
+            context,
+            Operation::Set {
+                target: BodyId::Player(1),
+                attacker: None,
+                duration: 7.,
+            },
+        )
+        .unwrap();
+    assert!(events.error.is_none());
+    assert!(events.changed);
+    assert_eq!(authority.body_fire_duration(BodyId::Player(1)), 7.);
+    assert!(authority.world.get::<Simulated>(entity).is_none());
+    assert!(authority.world.get::<BodyPending>(entity).is_some());
+
+    let events = authority
+        .run_ignition(
+            Context {
+                frame: Frame {
+                    age: 1.,
+                    dt: 1.,
+                    ..Default::default()
+                },
+                rules: Rules::default(),
+            },
+            Operation::Update,
+        )
+        .unwrap();
+    assert!(events.error.is_none());
+    assert_eq!(authority.body_fire_duration(BodyId::Player(1)), 7.);
+    assert!(authority.world.get::<BodyPending>(entity).is_some());
+    assert!(authority.connected().is_empty());
+}
+
+#[test]
 fn native_ignition_preserves_offline_states_and_initializes_live_body_without_replacing_inventory()
 {
     let (mut app, actor) = crate::simulation::tests::fixture();
@@ -474,7 +508,6 @@ fn native_ignition_preserves_offline_states_and_initializes_live_body_without_re
             survival: true,
             natural_spawning: false,
             save: directory.path().join("world.json"),
-            legacy: None,
             source: None,
         },
         catalog,
@@ -488,11 +521,23 @@ fn native_ignition_preserves_offline_states_and_initializes_live_body_without_re
     core.simulation
         .restore_players(BTreeMap::from([(1, actor), (2, offline)]))
         .unwrap();
-    core.connected.insert(1);
-    core.blast.player_fire = BTreeMap::from([(1, 8.), (2, 11.)]);
+    core.simulation.set_player_connected(1, true).unwrap();
+    core.simulation.restore_body_fire(Saved {
+        states: BTreeMap::from([
+            (2, State::load_duration(17, 8.)),
+            (4, State::load_duration(19, 11.)),
+        ]),
+        ..Default::default()
+    });
     core.ignite_body(BodyId::Player(1), Some(9), 9.);
     assert!(core.player(1).unwrap().body.is_none());
-    assert_eq!(core.blast.on_fire[&2].attacker, None);
+    assert_eq!(
+        core.simulation
+            .body_fire(BodyId::Player(1))
+            .unwrap()
+            .attacker,
+        None
+    );
     core.update_on_fire().unwrap();
     assert!(core.player(1).unwrap().body.is_some());
     assert!(core.player(2).unwrap().body.is_none());
@@ -500,11 +545,14 @@ fn native_ignition_preserves_offline_states_and_initializes_live_body_without_re
         core.player(1).unwrap().view.inventory.slots.as_ptr(),
         pointer
     );
-    assert_eq!(core.blast.player_fire[&2], 11.);
+    assert_eq!(
+        core.simulation.world.resource::<Saved>().states[&4].duration,
+        11.
+    );
     assert_eq!(core.simulation.player_count(), 2);
-    assert!(core.simulation.world.resource::<Saved>().states.is_empty());
+    assert_eq!(core.simulation.world.resource::<Saved>().states.len(), 1);
     assert!(core.simulation_error.is_none());
-    let states = serde_json::to_value(&core.blast.on_fire).unwrap();
+    let states = serde_json::to_value(&core.simulation.saved_body_fire().states).unwrap();
     core.simulation
         .configure_player(1, |actor| {
             actor.body = None;
@@ -513,5 +561,151 @@ fn native_ignition_preserves_offline_states_and_initializes_live_body_without_re
     core.simulation.time_mut().elapsed = f64::NAN;
     assert!(core.update_on_fire().is_err());
     assert!(core.player(1).unwrap().body.is_none());
-    assert_eq!(serde_json::to_value(&core.blast.on_fire).unwrap(), states);
+    assert_eq!(
+        serde_json::to_value(&core.simulation.saved_body_fire().states).unwrap(),
+        states
+    );
+}
+
+#[test]
+fn resident_fire_and_match_stream_survive_callbacks_and_save_reload() {
+    let (mut app, _) = crate::simulation::tests::fixture();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = crate::authority::Core::open(
+        crate::authority::Config {
+            seed: 42,
+            flat: true,
+            survival: true,
+            natural_spawning: false,
+            save: directory.path().join("fire.server.json"),
+            source: None,
+        },
+        catalog,
+    )
+    .unwrap();
+    let (player, _) = core.join("Burning".into(), None).unwrap();
+    let (offline, _) = core.join("Offline".into(), None).unwrap();
+    core.disconnect(offline);
+    let mut imported = Saved::default();
+    imported
+        .states
+        .insert(player << 1, State::load_duration(17, 8.));
+    imported
+        .states
+        .insert(offline << 1, State::load_duration(19, 11.));
+    imported.matches = Random::new(42 ^ 0x4d4154);
+    core.simulation.restore_body_fire(imported);
+    core.update_on_fire().unwrap();
+    let entity = core.player(player).unwrap().entity;
+    // Observe removals independently of entity identity: removing/reinserting a
+    // component on the same Entity must fail this regression test too.
+    fn removed_fires(mut fires: RemovedComponents<BodyFire>) -> Vec<Entity> {
+        fires.read().collect()
+    }
+    core.simulation
+        .world
+        .run_system_cached(removed_fires)
+        .unwrap();
+    let mut expected = Random::new(42 ^ 0x4d4154);
+    let mut expected_state = core
+        .simulation
+        .body_fire(BodyId::Player(player))
+        .unwrap()
+        .clone();
+    for _ in 0..8 {
+        let pitch = core.match_body(BodyId::Player(player), player).unwrap();
+        assert_eq!(
+            pitch,
+            on_fire::use_match(&mut expected, &mut expected_state, Some(player << 1), false)
+        );
+        core.synchronize_lightning().unwrap();
+        core.finish_lightning_frame().unwrap();
+        core.update_on_fire().unwrap();
+        assert_eq!(core.player(player).unwrap().entity, entity);
+        assert!(core.simulation.world.get::<BodyFire>(entity).is_some());
+        assert_eq!(core.simulation.world.resource::<Saved>().states.len(), 1);
+        assert!(
+            !core
+                .simulation
+                .world
+                .resource::<Saved>()
+                .states
+                .contains_key(&(player << 1))
+        );
+        assert_eq!(
+            core.simulation.world.resource::<Saved>().states[&(offline << 1)].duration,
+            11.
+        );
+        assert!(
+            core.simulation
+                .world
+                .run_system_cached(removed_fires)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        core.simulation.world.resource::<Saved>().matches.state(),
+        expected.state()
+    );
+    let before = core.simulation.saved_body_fire();
+    core.simulation.time_mut().weather.enabled = false;
+    assert!(!core.simulation.spread_state().has_work());
+    let distant_chunk = IVec2::new(16, -16);
+    core.simulation.terrain_mut().ensure(distant_chunk);
+    core.save().unwrap();
+    assert!(
+        core.simulation
+            .world
+            .run_system_cached(removed_fires)
+            .unwrap()
+            .is_empty()
+    );
+    let document: Value =
+        serde_json::from_slice(&std::fs::read(&core.storage.save).unwrap()).unwrap();
+    assert!(document["blast"]["state"]["on_fire"].is_object());
+    assert!(document["blast"]["state"].get("player_fire").is_none());
+    assert_eq!(
+        document["blast"]["state"]["match_random"],
+        serde_json::to_value(&before.matches).unwrap()
+    );
+    let mut loaded =
+        crate::authority::Core::open(core.launch_config(), core.simulation.catalog().clone())
+            .unwrap();
+    assert!(
+        loaded
+            .simulation
+            .terrain()
+            .chunks
+            .contains_key(&distant_chunk)
+    );
+    let restored = loaded.simulation.saved_body_fire();
+    assert_eq!(
+        serde_json::to_value(&before.states).unwrap(),
+        serde_json::to_value(&restored.states).unwrap()
+    );
+    assert_eq!(before.matches.state(), restored.matches.state());
+    loaded
+        .simulation
+        .set_player_connected(player, true)
+        .unwrap();
+    assert_eq!(
+        core.match_body(BodyId::Player(player), player),
+        loaded.match_body(BodyId::Player(player), player)
+    );
+    assert_eq!(
+        serde_json::to_value(core.simulation.body_fire(BodyId::Player(player))).unwrap(),
+        serde_json::to_value(loaded.simulation.body_fire(BodyId::Player(player))).unwrap()
+    );
+    core.simulation.clear_body_fire(BodyId::Player(player));
+    assert!(core.simulation.body_fire(BodyId::Player(player)).is_none());
+    assert_eq!(
+        core.simulation.body_fire_duration(BodyId::Player(player)),
+        0.
+    );
+    assert_eq!(
+        core.simulation.body_fire_duration(BodyId::Player(offline)),
+        11.
+    );
 }

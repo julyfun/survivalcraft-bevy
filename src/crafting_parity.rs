@@ -238,13 +238,14 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     }
     core.simulation.clear_tables();
     core.edit(IVec3::new(0, 65, 1), 27);
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 4.5]);
     if core.simulation.player_count() == 0 {
         let (id, _) = core.join("Player".into(), None)?;
         core.disconnect(id);
         core.local_owner = Some(id);
     }
-    let course_spawn = core.spawn;
+    let course_spawn = core.simulation.spawn_point();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |a| {
             a.view.position = course_spawn;

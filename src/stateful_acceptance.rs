@@ -6,12 +6,12 @@ fn p(x: i32, z: i32) -> IVec3 {
 }
 #[track_caller]
 fn settled(h: &mut Harness, who: usize) {
-    let tick = h.runtime.core.tick;
+    let tick = h.runtime.core.tick();
     drive(
         h,
         who,
         |h| aim(h, who, p(0, 0), false, false, 0),
-        |h| h.runtime.core.tick >= tick + 15,
+        |h| h.runtime.core.tick() >= tick + 15,
     );
 }
 #[track_caller]
@@ -94,9 +94,9 @@ fn stateful_authority_counter_overflow_latch_clock_actual_restart_local_tcp_mode
             inventory_command(&mut h, who, Intent::Save, true).unwrap();
             h.wait(|h| h.peers[who].saved).unwrap();
             let save: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap())
+                serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap())
                     .unwrap();
-            assert_eq!(save["version"], 8);
+            assert_eq!(save["version"], crate::authority::SAVE_VERSION);
             assert!(save.get("electricity").is_none());
             assert!(save["electric_memory"].is_array());
             let (mut h, who, other) = super::gates::reopen(h, who, other, tcp);
@@ -112,7 +112,7 @@ fn stateful_authority_counter_overflow_latch_clock_actual_restart_local_tcp_mode
             press(&mut h, who, p(0, 0));
             assert_eq!(value(&h, who, p(0, 0)) >> 14 & 3, 1);
             assert_eq!(memory(&h, p(0, 0)), None);
-            reports.push(json!({"survival":survival,"tcp":tcp,"counter_two_face_outputs":true,"signed_zero_overflow":true,"underflow_and_recovery":true,"latch_clock_toggle":true,"saved_version":8,"actual_runtime_restart":true,"post_restart_button":true,"rotation_clears_memory":true,"settled_evaluations":0,"inventory_unchanged":true,"post_runtime_state_injection":false}));
+            reports.push(json!({"survival":survival,"tcp":tcp,"counter_two_face_outputs":true,"signed_zero_overflow":true,"underflow_and_recovery":true,"latch_clock_toggle":true,"saved_version":crate::authority::SAVE_VERSION,"actual_runtime_restart":true,"post_restart_button":true,"rotation_clears_memory":true,"settled_evaluations":0,"inventory_unchanged":true,"post_runtime_state_injection":false}));
         }
     }
     std::fs::write(
@@ -136,7 +136,7 @@ fn stateful_authority_normal_rotations_mining_placement_support_and_fresh_memory
                     c.edit(p(3, 0), 133 | (16 << 14));
                     c.edit(p(4, 0), 139 | (4 << 14));
                     let fixture_id = c.simulation.player_ids().next().unwrap();
-                    let mut actor = c.detach_player(fixture_id).unwrap();
+                    let mut actor = c.player(fixture_id).unwrap().saved();
                     actor.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
                     actor.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                         actor.view.position,

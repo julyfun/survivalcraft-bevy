@@ -39,14 +39,16 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             },
         });
     }
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 2.5];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 2.5]);
+    let course_spawn = core.simulation.spawn_point();
     let (owner, _) = core.join("Player".into(), None)?;
     core.disconnect(owner);
     core.local_owner = Some(owner);
     for (id, x) in [(owner, 0.5), (core.join("Observer".into(), None)?.0, 8.5)] {
         core.disconnect(id);
         core.simulation.configure_player(id, |a| {
-            a.view.position = [x, core.spawn[1], 2.5];
+            a.view.position = [x, course_spawn[1], 2.5];
             a.view.yaw = 0.;
             a.view.pitch = -0.23;
             a.body = None;
@@ -145,25 +147,26 @@ pub fn audit(
     }
     if audit.phase == 4 && client.saves_received > audit.saves {
         let report = serde_json::json!({"initialization_before_runtime":true,"post_transfer_state_injection":false,"only_ordinary_input_and_save":true,"states":audit.states,"peak_speed":audit.peak,"player_health":view.game.health,"audio":view.audio.report(),"confirmed_save":true,"images":["validation/fear-hit-world.png","validation/fear-running-world.png","validation/fear-escaped-world.png"]});
-        std::fs::write(
-            "validation/fear-native-report.json",
-            serde_json::to_string_pretty(&report).unwrap(),
-        )
-        .unwrap();
+        if !crate::capture_output::json(&mut exit, "validation/fear-native-report.json", &report) {
+            return;
+        }
         audit.enabled = false;
         exit.write(AppExit::Success);
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut audit: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut audit: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if let Ok(shot) = shots.get(event.entity) {
         audit.shots |= 1 << shot.0;
         let name = ["hit", "running", "escaped"][usize::from(shot.0)];
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save(format!("validation/fear-{name}-world.png"))
-            .unwrap();
+        crate::capture_output::screenshot(
+            &mut exit,
+            format!("validation/fear-{name}-world.png"),
+            &event.image,
+        );
     }
 }

@@ -85,8 +85,6 @@ fn ecs_strikes_match_scalar_damage_impulse_death_cause_and_experience_random() {
         .world_mut()
         .get_mut::<CreatureProjection>(entity)
         .unwrap();
-    projection.0.health = 999.;
-    projection.0.model = "Shark_Tiger".into();
     projection.0.position = [999.; 3];
     let report = run(
         &mut app,
@@ -488,15 +486,14 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
             flat: true,
             survival: true,
             save: directory.path().join("resident-combat.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
     )
     .unwrap();
-    core.world = app.world_mut().remove_resource::<Terrain>().unwrap();
+    *core.simulation.terrain_mut() = app.world_mut().remove_resource::<Terrain>().unwrap();
     let (player, _) = core.join("Observer".into(), None).unwrap();
-    let mut actor = core.detach_player(player).unwrap();
+    let mut actor = core.player(player).unwrap().saved();
     let body = crate::locomotion::Body {
         position: [0.5, 65., 0.5],
         ..Default::default()
@@ -521,7 +518,7 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
         .get("Cow_Brown")
         .attack;
     for tick in 1..=180 {
-        core.tick = tick;
+        core.simulation.set_tick(tick);
         core.simulation.time_mut().elapsed = tick as f64 * f64::from(DT);
         core.simulation.time_mut().calendar.game_time = tick as f64 * f64::from(DT);
         core.initialize_blast_bodies();
@@ -552,8 +549,13 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
                 friendly_disabled: false,
             },
         );
-        let report = core
-            .attack_target(Request {
+        let frame = core.simulation.phase_frame();
+        let rules = core.tick_rules();
+        core.simulation.world.insert_resource(frame);
+        core.simulation.world.insert_resource(rules);
+        let mut report = apply(
+            &mut core.simulation.world,
+            Request {
                 target: BodyId::Creature(cow),
                 source: (tick % 2 == 0).then(|| Source {
                     id: BodyId::Player(player),
@@ -565,8 +567,11 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
                 direction: Vec3::NEG_Z,
                 melee: tick % 3 == 0,
                 experience: false,
-            })
-            .unwrap();
+            },
+        )
+        .unwrap()
+        .unwrap();
+        publish_report(&mut core.simulation.world, &mut report).unwrap();
         assert_eq!(report.outcome.damage, expected_hit.damage);
         assert_eq!(report.outcome.knockback, expected_hit.knockback);
         assert_eq!(report.health, target.health);
@@ -581,9 +586,11 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
             time,
             &mut expected.particles,
         );
-        core.events.clear();
-        core.hit_value(position, Vec3::Y, text);
-        let [(_, crate::protocol::ServerMessage::HitValue(actual))] = core.events.as_slice() else {
+        core.simulation.outbox_mut().clear();
+        publish_hit_value(&mut core.simulation.world, 42, position, Vec3::Y, text).unwrap();
+        let [(_, crate::protocol::ServerMessage::HitValue(actual))] =
+            core.simulation.outbox().as_slice()
+        else {
             panic!("Expected one owner-visible hit value");
         };
         assert_eq!(
@@ -605,7 +612,7 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
                 },
                 melee::Batch {
                     requests: Vec::new(),
-                    players: players::Input::active([]),
+                    players: players::Input::Residents,
                     creatures: residents::CreatureInput::Residents,
                     policy: Policy::default(),
                 },
@@ -629,15 +636,21 @@ fn resident_combat_streams_match_scalar_hits_and_particles_across_actor_melee_an
         if tick == 90 {
             core.save().unwrap();
             let saved: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&core.config.save).unwrap()).unwrap();
+                serde_json::from_slice(&std::fs::read(&core.storage.save).unwrap()).unwrap();
             assert_eq!(saved["combat"], serde_json::to_value(&expected).unwrap());
-            let mut loaded =
-                crate::authority::Core::open(core.config.clone(), core.catalog.clone()).unwrap();
+            let mut loaded = crate::authority::Core::open(
+                core.launch_config(),
+                core.simulation.catalog().clone(),
+            )
+            .unwrap();
             assert_eq!(
                 serde_json::to_value(loaded.simulation.combat_state()).unwrap(),
                 saved["combat"]
             );
-            loaded.connected = core.connected.clone();
+            loaded
+                .simulation
+                .restore_connections(core.simulation.connected())
+                .unwrap();
             core = loaded;
             address = std::ptr::from_ref(core.simulation.combat_state().as_ref().unwrap());
         }

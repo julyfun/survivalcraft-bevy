@@ -113,7 +113,7 @@ fn catalog() -> Catalog {
             },
         );
     }
-    let mut bodies = crate::body_parity::reference_profiles().clone();
+    let mut bodies = crate::body_parity::reference_profiles().unwrap().clone();
     // This small transport fixture includes the concrete default-skin aliases
     // used by the legacy resident migration. Their inherited Body is unchanged.
     for (base, variant) in [("Cow", "Cow_Brown"), ("Horse", "Horse_Bay")] {
@@ -144,12 +144,12 @@ fn core(dir: &std::path::Path, survival: bool) -> Result<Core, String> {
             flat: true,
             survival,
             save: dir.join("world.server.json"),
-            legacy: None,
             source: None,
         },
         catalog(),
     )?;
-    c.spawn = [0.5, 65.0 + crate::locomotion::EYE, 0.5];
+    c.simulation
+        .set_spawn_point([0.5, 65.0 + crate::locomotion::EYE, 0.5]);
     c.simulation.time_mut().weather.enabled = false;
     Ok(c)
 }
@@ -431,7 +431,10 @@ impl Harness {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.runtime.cycle();
-        let tick = self.runtime.core.tick;
+        let tick = self.runtime.core.tick();
+        if let Some(error) = self.runtime.core.simulation_error.as_ref() {
+            return Err(format!("Test simulation failed at tick {tick}: {error}"));
+        }
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             for p in &mut self.peers {
@@ -473,11 +476,12 @@ impl Harness {
     fn target(&self, p: IVec3) -> Target {
         Target {
             cell: p.to_array(),
-            value: self.runtime.core.world.value(p),
+            value: self.runtime.core.simulation.terrain().value(p),
             revision: self
                 .runtime
                 .core
-                .chunk_revisions
+                .simulation
+                .chunk_revisions()
                 .get(&key(p))
                 .copied()
                 .unwrap_or(0),
@@ -569,7 +573,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     let b = h.peers[1].send(Intent::Input(request))?;
     h.wait(|h| h.peers[0].accepted(a).is_some() && h.peers[1].accepted(b).is_some())?;
     // Even this deliberately soft fixture completes only on a source poke hit.
-    h.wait(|h| h.runtime.core.world.get(target) == 0)?;
+    h.wait(|h| h.runtime.core.simulation.terrain().get(target) == 0)?;
     // Digging spawns a point-body item. Both peers approach it through normal
     // input while the original half-second collection delay elapses.
     for _ in 0..45 {
@@ -630,7 +634,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
         )
     })?;
     require(
-        h.runtime.core.world.get(target) == 0,
+        h.runtime.core.simulation.terrain().get(target) == 0,
         "Concurrent dig did not remove target",
     )?;
     let total = h
@@ -760,7 +764,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     )?;
     // Server-owned fixture grants one building material to each player.
     for p in &h.peers {
-        let mut a = h.runtime.core.detach_player(p.id).unwrap();
+        let mut a = h.runtime.core.player(p.id).unwrap().saved();
         a.view.inventory.add(21, 1);
         assert!(a.view.inventory.equip(0, 21));
         h.runtime.core.put_player(a.view.id, a);
@@ -796,7 +800,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     let b = h.peers[1].send(Intent::Input(requests[1].clone()))?;
     h.wait(|h| h.peers[0].accepted(a).is_some() && h.peers[1].accepted(b).is_some())?;
     require(
-        h.runtime.core.world.get(target) == 21,
+        h.runtime.core.simulation.terrain().get(target) == 21,
         "Concurrent place failed",
     )?;
     let after: u32 = h
@@ -809,7 +813,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
         before - after == 1,
         &format!(
             "Concurrent placement material count: before {before}, after {after}; target {}",
-            h.runtime.core.world.value(target)
+            h.runtime.core.simulation.terrain().value(target)
         ),
     )?;
     for p in &mut h.peers {
@@ -818,7 +822,7 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
             ..Default::default()
         }))?;
     }
-    let revision = h.runtime.core.chunk_revisions[&key(target)];
+    let revision = h.runtime.core.simulation.chunk_revisions()[&key(target)];
     h.wait(|h| {
         h.peers.iter().all(|p| {
             p.chunks
@@ -844,22 +848,23 @@ fn concurrency(tcp_first: bool) -> Result<serde_json::Value, String> {
     h.peers[winner].io.send(&ClientMessage::Goodbye)?;
     // Remove disconnected client; the production runtime retains its offline actor.
     h.peers.remove(winner);
-    h.wait(|h| !h.runtime.core.connected.contains(&id))?;
+    h.wait(|h| !h.runtime.core.simulation.connected().contains(&id))?;
     let rejoined = h.add(true, Some(token))?;
     require(
         h.peers[rejoined].id == id && h.peers[rejoined].you.as_ref().unwrap().inventory == expected,
         "Reconnect lost identity/inventory",
     )?;
     h.runtime.core.save()?;
-    let reloaded = Core::open(h.runtime.core.config.clone(), catalog())?;
+    let reloaded = Core::open(h.runtime.core.launch_config(), catalog())?;
     require(
         *reloaded.player(id).unwrap().view.inventory == expected,
         "Reload lost inventory",
     )?;
     let mut reloaded = reloaded;
-    reloaded.world.ensure(key(target));
+    reloaded.simulation.terrain_mut().ensure(key(target));
     require(
-        reloaded.world.value(target) == 21 && reloaded.revision == h.runtime.core.revision,
+        reloaded.simulation.terrain().value(target) == 21
+            && reloaded.revision() == h.runtime.core.revision(),
         "Reload lost authoritative edits",
     )?;
     Ok(
@@ -873,7 +878,7 @@ fn validation() -> Result<serde_json::Value, String> {
     let mut seq = 0;
     let mut send = |c: &mut Core, intent: Intent| {
         seq += 1;
-        c.command(id, seq, c.tick, intent)
+        c.command(id, seq, c.tick(), intent)
     };
     require(
         send(
@@ -938,7 +943,7 @@ fn validation() -> Result<serde_json::Value, String> {
         "Movement is not fixed-step bounded",
     )?;
     // Stale commands are rejected but consume their envelope sequence, allowing recovery.
-    c.tick += 200;
+    c.simulation.set_tick(c.tick() + 200);
     let stale = send(&mut c, Intent::Input(Input::default()));
     require(stale.is_ok(), "Fresh command unexpectedly rejected")?;
     seq += 1;
@@ -947,7 +952,7 @@ fn validation() -> Result<serde_json::Value, String> {
         "Stale tick accepted",
     )?;
     seq += 1;
-    c.command(id, seq, c.tick, Intent::Save)?;
+    c.command(id, seq, c.tick(), Intent::Save)?;
     require(
         c.join("duplicate".into(), Some(&credential)).is_err(),
         "Concurrent reuse of resume credential",
@@ -958,7 +963,7 @@ fn validation() -> Result<serde_json::Value, String> {
     )?;
     let mut forged = serde_json::to_value(ClientMessage::Command {
         sequence: seq + 1,
-        tick: c.tick,
+        tick: c.tick(),
         intent: Intent::Input(Input::default()),
     })
     .unwrap();
@@ -970,11 +975,11 @@ fn validation() -> Result<serde_json::Value, String> {
     )?;
     seq += 1;
     require(
-        c.command(id, seq, c.tick + 121, Intent::Save).is_err(),
+        c.command(id, seq, c.tick() + 121, Intent::Save).is_err(),
         "Future tick accepted",
     )?;
     seq += 1;
-    c.command(id, seq, c.tick, Intent::Save)?;
+    c.command(id, seq, c.tick(), Intent::Save)?;
     // Body collision remains authoritative even with a continuous legal movement input.
     let pos = Vec3::from_array(c.player(id).unwrap().view.position);
     let wall_x = pos.x.floor() as i32 + 2;
@@ -986,7 +991,7 @@ fn validation() -> Result<serde_json::Value, String> {
         c.command(
             id,
             seq,
-            c.tick,
+            c.tick(),
             Intent::Input(Input {
                 active: true,
                 axes: [1., 0., 0.],
@@ -1027,12 +1032,12 @@ fn deterministic() -> Result<serde_json::Value, String> {
         };
         let message = ClientMessage::Command {
             sequence: i,
-            tick: local.tick,
+            tick: local.tick(),
             intent: Intent::Input(input.clone()),
         };
         let decoded: ClientMessage =
             serde_json::from_slice(&serde_json::to_vec(&message).unwrap()).unwrap();
-        local.command(1, i, local.tick, Intent::Input(input))?;
+        local.command(1, i, local.tick(), Intent::Input(input))?;
         if let ClientMessage::Command {
             sequence,
             tick,
@@ -1071,7 +1076,7 @@ fn malformed_transport() -> Result<serde_json::Value, String> {
     let seq = h.peers[0].send(Intent::Save)?;
     h.wait(|h| h.peers[0].accepted(seq) == Some(true))?;
     require(
-        h.runtime.core.connected.len() == 1,
+        h.runtime.core.simulation.connected().len() == 1,
         "Malformed peer disturbed existing connection",
     )?;
     Ok(
@@ -1137,7 +1142,7 @@ fn framing_and_startup() -> Result<serde_json::Value, String> {
     )?;
     h.peers[0].send(Intent::Input(Input::default()))?;
     h.wait(|h| !h.peers[0].chunks.is_empty())?;
-    let second = Core::open(h.runtime.core.config.clone(), catalog())?;
+    let second = Core::open(h.runtime.core.launch_config(), catalog())?;
     require(
         Runtime::new(second, None, Arc::new(AtomicBool::new(false)), None).is_err(),
         "Second server acquired same world",
@@ -1181,30 +1186,30 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
         .unwrap();
     let request = container_intent(&c, id, None, 0, 34, true, false);
     require(
-        c.command(id, 1, c.tick, request).is_err(),
+        c.command(id, 1, c.tick(), request).is_err(),
         "3x3 cell used without bench",
     )?;
     c.edit(IVec3::new(0, 66, -2), 3);
     let request = container_intent(&c, id, Some(bench.to_array()), 0, 34, true, false);
     require(
-        c.command(id, 2, c.tick, request).is_err(),
+        c.command(id, 2, c.tick(), request).is_err(),
         "Crafted through occluding wall",
     )?;
     c.edit(IVec3::new(0, 66, -2), 0);
     let request = container_intent(&c, id, Some(bench.to_array()), 0, 34, true, false);
-    c.command(id, 3, c.tick, request)?;
+    c.command(id, 3, c.tick(), request)?;
     let request = container_intent(&c, id, Some(bench.to_array()), 35, 1, false, false);
-    c.command(id, 4, c.tick, request)?;
+    c.command(id, 4, c.tick(), request)?;
     require(
         c.player(id).unwrap().view.inventory.count(21) == 4,
         "Visible 3x3 bench failed",
     )?;
-    let mut a = c.detach_player(id).unwrap();
+    let mut a = c.player(id).unwrap().saved();
     a.view.inventory.add(131, 1);
     assert!(a.view.inventory.equip(0, 131));
     a.view.food = 0.5;
     c.put_player(a.view.id, a);
-    c.command(id, 5, c.tick, Intent::CloseCrafting)?;
+    c.command(id, 5, c.tick(), Intent::CloseCrafting)?;
     let actor = &c.player(id).unwrap();
     let food_request = Intent::ClothingMove {
         from: 0,
@@ -1214,7 +1219,7 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
         single: true,
         split: false,
     };
-    c.command(id, 6, c.tick, food_request)?;
+    c.command(id, 6, c.tick(), food_request)?;
     c.step();
     require(
         c.player(id).unwrap().view.food > 0.64
@@ -1230,7 +1235,7 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
     c.command(
         id,
         7,
-        c.tick,
+        c.tick(),
         Intent::Input(Input {
             active: true,
             target: Some(Target {
@@ -1245,7 +1250,7 @@ fn workbench_and_food() -> Result<serde_json::Value, String> {
     )?;
     c.step();
     require(
-        c.world.get(bench) == 27 && c.player(id).unwrap().view.position[0] == pos[0],
+        c.simulation.terrain().get(bench) == 27 && c.player(id).unwrap().view.position[0] == pos[0],
         "Forged remote target altered world",
     )?;
     Ok(
@@ -1269,7 +1274,7 @@ pub fn movement() -> Result<serde_json::Value, String> {
                 h.runtime.core.edit(IVec3::new(x, 65, z), 3);
             }
         }
-        let mut a = h.runtime.core.detach_player(id).unwrap();
+        let mut a = h.runtime.core.player(id).unwrap().saved();
         a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
         a.body = Some(crate::locomotion::Body {
             position: [0.5, 65., 0.5],
@@ -1295,7 +1300,7 @@ pub fn movement() -> Result<serde_json::Value, String> {
                 let velocity = body.velocity;
                 require(velocity[1] > 0., "Jump fixture was not airborne")?;
                 h.runtime.core.save()?;
-                let restored = Core::open(h.runtime.core.config.clone(), catalog())?;
+                let restored = Core::open(h.runtime.core.launch_config(), catalog())?;
                 require(
                     restored.player(id).unwrap().body.as_ref().unwrap().velocity == velocity,
                     "Airborne velocity lost on reload",
@@ -1332,7 +1337,7 @@ pub fn movement() -> Result<serde_json::Value, String> {
             .unwrap()
             .clone();
         h.runtime.core.save()?;
-        let reloaded = Core::open(h.runtime.core.config.clone(), catalog())?;
+        let reloaded = Core::open(h.runtime.core.launch_config(), catalog())?;
         let restored = reloaded.player(id).unwrap().body.as_ref().unwrap();
         require(
             body.position == restored.position
@@ -1349,11 +1354,14 @@ pub fn spreading() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.friction[id as usize] = b.friction;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().friction[id as usize] = b.friction;
         }
         crate::movement_parity::prepare_course(&mut h.runtime.core);
         h.runtime.core.simulation.time_mut().elapsed = 0.;
@@ -1372,7 +1380,7 @@ pub fn spreading() -> Result<serde_json::Value, String> {
         let observer = h.add(!tcp, None)?;
         let ids = [h.peers[owner].id, h.peers[observer].id];
         for (id, x) in ids.into_iter().zip([0.5, 12.5]) {
-            let mut a = h.runtime.core.detach_player(id).unwrap();
+            let mut a = h.runtime.core.player(id).unwrap().saved();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
@@ -1400,7 +1408,7 @@ pub fn spreading() -> Result<serde_json::Value, String> {
         h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
         let source = IVec3::new(0, 66, -2);
         require(
-            h.runtime.core.world.get(source) == 18,
+            h.runtime.core.simulation.terrain().get(source) == 18,
             "Normal input did not place the carried fluid",
         )?;
         require(
@@ -1416,17 +1424,20 @@ pub fn spreading() -> Result<serde_json::Value, String> {
         )?;
         h.runtime.core.save()?;
         let mut restored = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        restored.connected = h.runtime.core.connected.clone();
+        restored
+            .simulation
+            .restore_connections(h.runtime.core.simulation.connected())
+            .unwrap();
         for _ in 0..100 {
             for c in [&mut h.runtime.core, &mut restored] {
                 for id in ids {
                     c.command(
                         id,
                         c.player(id).unwrap().view.acknowledged + 1,
-                        c.tick,
+                        c.tick(),
                         Intent::Input(Input {
                             active: true,
                             ..Default::default()
@@ -1455,7 +1466,8 @@ pub fn spreading() -> Result<serde_json::Value, String> {
                     for z in -10..=5 {
                         let p = IVec3::new(x, y, z);
                         require(
-                            h.runtime.core.world.value(p) == restored.world.value(p),
+                            h.runtime.core.simulation.terrain().value(p)
+                                == restored.simulation.terrain().value(p),
                             "Reloaded fluid cells diverged",
                         )?;
                     }
@@ -1464,7 +1476,7 @@ pub fn spreading() -> Result<serde_json::Value, String> {
         }
         let edge = IVec3::new(4, 65, -2);
         require(
-            h.runtime.core.world.get(edge) == 18,
+            h.runtime.core.simulation.terrain().get(edge) == 18,
             "Placed water did not fall and spread horizontally",
         )?;
         for i in [owner, observer] {
@@ -1481,13 +1493,13 @@ pub fn spreading() -> Result<serde_json::Value, String> {
             h.peers[observer]
                 .chunks
                 .get(&k)
-                .is_some_and(|c| c.revision == h.runtime.core.chunk_revisions[&k])
+                .is_some_and(|c| c.revision == h.runtime.core.simulation.chunk_revisions()[&k])
         })?;
         let mut replica = Terrain::new(0, false);
         replica.replica = true;
         apply_chunk(&mut replica, h.peers[observer].chunks[&k].clone())?;
         require(
-            replica.value(edge) == h.runtime.core.world.value(edge),
+            replica.value(edge) == h.runtime.core.simulation.terrain().value(edge),
             "Observer did not receive authoritative fluid level/top data",
         )?;
         reports.push(serde_json::json!({"transport":if tcp{"TCP owner + local observer"}else{"local owner + TCP observer"},"normal_input_places_fluid":true,"one_item_consumed":true,"fall_and_horizontal_spread":true,"observer_level_top_revision_match":true,"exact_clock_and_queue_100_tick_reload":true}));
@@ -1499,16 +1511,19 @@ pub fn fluids() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.friction[id as usize] = b.friction;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().friction[id as usize] = b.friction;
         }
         crate::fluid_parity::prepare_course(&mut h.runtime.core);
         let i = h.add(tcp, None)?;
         let id = h.peers[i].id;
-        let mut a = h.runtime.core.detach_player(id).unwrap();
+        let mut a = h.runtime.core.player(id).unwrap().saved();
         a.view.position = [0.5, 66. + EYE, 0.5];
         a.body = Some(Body {
             position: [0.5, 66., 0.5],
@@ -1604,17 +1619,23 @@ pub fn fluids() -> Result<serde_json::Value, String> {
         )?;
         h.runtime.core.save()?;
         let mut restored = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        restored.connected = h.runtime.core.connected.clone();
+        restored
+            .simulation
+            .restore_connections(h.runtime.core.simulation.connected())
+            .unwrap();
         // Source load clears LastWalkOrder/LastJumpOrder; compare two real loads,
         // rather than expecting an uninterrupted live actor to keep the same fatigue.
         let mut loaded_twin = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        loaded_twin.connected = restored.connected.clone();
+        loaded_twin
+            .simulation
+            .restore_connections(restored.simulation.connected())
+            .unwrap();
         require(
             serde_json::to_value(restored.simulation.fluid_samples()).unwrap()
                 == serde_json::to_value(h.runtime.core.simulation.fluid_samples()).unwrap(),
@@ -1625,7 +1646,7 @@ pub fn fluids() -> Result<serde_json::Value, String> {
                 c.command(
                     id,
                     c.player(id).unwrap().view.acknowledged + 1,
-                    c.tick,
+                    c.tick(),
                     Intent::Input(Input {
                         active: true,
                         axes: [0.2, 0., -0.3],
@@ -1647,7 +1668,7 @@ pub fn fluids() -> Result<serde_json::Value, String> {
             )?;
         }
         let mut old: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(&h.runtime.core.config.save).map_err(|e| e.to_string())?,
+            &std::fs::read(&h.runtime.core.storage.save).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         old.as_object_mut().unwrap().remove("fluids");
@@ -1660,7 +1681,7 @@ pub fn fluids() -> Result<serde_json::Value, String> {
             profile.remove("density");
             profile.remove("water_drag");
         }
-        let mut old_config = h.runtime.core.config.clone();
+        let mut old_config = h.runtime.core.launch_config();
         old_config.save = old_config.save.with_file_name("pre-fluid.server.json");
         crate::save::write_atomic(&old_config.save, &old)?;
         let migrated = Core::open(
@@ -1692,7 +1713,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
         let b = h.add(tcp, None)?;
         let ids = [h.peers[a].id, h.peers[b].id];
         for (id, x) in ids.into_iter().zip([0.5, 2.5]) {
-            let mut actor = h.runtime.core.detach_player(id).unwrap();
+            let mut actor = h.runtime.core.player(id).unwrap().saved();
             actor.view.position = [x, 65. + EYE, 0.5];
             actor.body = Some(Body {
                 position: [x, 65., 0.5],
@@ -1715,7 +1736,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
             h.wait(|h| {
                 h.peers[a].accepted(sa) == Some(true) && h.peers[b].accepted(sb) == Some(true)
             })?;
-            contacts += h.runtime.core.body_contacts.len();
+            contacts += h.runtime.core.simulation.body_contacts().len();
             let bodies = ids.map(|id| h.runtime.core.player(id).unwrap().body.as_ref().unwrap());
             require(
                 bodies[1].position[0] - bodies[0].position[0] >= 0.49998,
@@ -1761,8 +1782,11 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
             )?;
         }
         h.runtime.core.save()?;
-        let mut restored = Core::open(h.runtime.core.config.clone(), catalog())?;
-        restored.connected = h.runtime.core.connected.clone();
+        let mut restored = Core::open(h.runtime.core.launch_config(), catalog())?;
+        restored
+            .simulation
+            .restore_connections(h.runtime.core.simulation.connected())
+            .unwrap();
         require(
             serde_json::to_value(restored.simulation.body_space()).map_err(|e| e.to_string())?
                 == serde_json::to_value(h.runtime.core.simulation.body_space())
@@ -1777,7 +1801,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
                     core.command(
                         *id,
                         seq,
-                        core.tick,
+                        core.tick(),
                         Intent::Input(Input {
                             active: true,
                             axes: [if j == 0 { 1. } else { 0. }, 0., 0.],
@@ -1804,7 +1828,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
     let mut h = Harness::new()?;
     let i = h.add(true, None)?;
     let id = h.peers[i].id;
-    let mut a = h.runtime.core.detach_player(id).unwrap();
+    let mut a = h.runtime.core.player(id).unwrap().saved();
     a.view.position = [0.5, 65. + EYE, 0.5];
     a.body = Some(Body {
         position: [0.5, 65., 0.5],
@@ -1843,7 +1867,8 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
         contacts += h
             .runtime
             .core
-            .body_contacts
+            .simulation
+            .body_contacts()
             .iter()
             .filter(|(a, b)| *a == BodyId::Creature(700) || *b == BodyId::Creature(700))
             .count();
@@ -1858,7 +1883,7 @@ pub fn body_dynamics() -> Result<serde_json::Value, String> {
         "Actual server Cow did not use original physical profile",
     )?;
     h.runtime.core.save()?;
-    let loaded = Core::open(h.runtime.core.config.clone(), catalog())?;
+    let loaded = Core::open(h.runtime.core.launch_config(), catalog())?;
     require(
         serde_json::to_value(&loaded.creatures().next().unwrap().body).unwrap()
             == serde_json::to_value(&cow.body).unwrap(),
@@ -1878,7 +1903,7 @@ pub fn stance() -> Result<serde_json::Value, String> {
                 h.runtime.core.edit(IVec3::new(x, 66, z), 3);
             }
         }
-        let mut a = h.runtime.core.detach_player(id).unwrap();
+        let mut a = h.runtime.core.player(id).unwrap().saved();
         a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
         a.body = Some(crate::locomotion::Body {
             position: [0.5, 65., 0.5],
@@ -1925,7 +1950,7 @@ pub fn stance() -> Result<serde_json::Value, String> {
                     "Stance fixture did not capture a transition",
                 )?;
                 h.runtime.core.save()?;
-                let c = Core::open(h.runtime.core.config.clone(), catalog())?;
+                let c = Core::open(h.runtime.core.launch_config(), catalog())?;
                 let after = c.player(id).unwrap().body.as_ref().unwrap();
                 require(
                     after.crouch == before.crouch
@@ -2019,7 +2044,7 @@ pub fn stance() -> Result<serde_json::Value, String> {
                 h.runtime.core.edit(IVec3::new(x, 64, z), 0);
             }
         }
-        let mut a = h.runtime.core.detach_player(id).unwrap();
+        let mut a = h.runtime.core.player(id).unwrap().saved();
         a.view.position = [9.5, 65. + crate::locomotion::EYE, 0.5];
         a.body = Some(crate::locomotion::Body {
             position: [9.5, 65., 0.5],
@@ -2049,7 +2074,7 @@ pub fn stance() -> Result<serde_json::Value, String> {
                 }
             }
         }
-        let mut a = h.runtime.core.detach_player(id).unwrap();
+        let mut a = h.runtime.core.player(id).unwrap().saved();
         a.view.position = [23.5, 65. + crate::locomotion::EYE, 0.5];
         a.view.health = 1.;
         a.body = Some(crate::locomotion::Body {
@@ -2091,7 +2116,7 @@ pub fn shapes() -> Result<serde_json::Value, String> {
                 }
             }
         }
-        let mut a = h.runtime.core.detach_player(id).unwrap();
+        let mut a = h.runtime.core.player(id).unwrap().saved();
         a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
         a.body = Some(crate::locomotion::Body {
             position: [0.5, 65., 0.5],
@@ -2116,7 +2141,7 @@ pub fn shapes() -> Result<serde_json::Value, String> {
         // A top-face click merges two slabs into one full block, consuming exactly one item.
         let target = IVec3::new(12, 65, 0);
         h.runtime.core.edit(target, 52);
-        let mut a = h.runtime.core.detach_player(id).unwrap();
+        let mut a = h.runtime.core.player(id).unwrap().saved();
         a.view.position = [10.5, 67. + crate::locomotion::EYE, 0.5];
         a.body = Some(crate::locomotion::Body {
             position: [10.5, 67., 0.5],
@@ -2139,7 +2164,7 @@ pub fn shapes() -> Result<serde_json::Value, String> {
         let seq = h.peers[i].send(Intent::Input(request))?;
         h.wait(|h| h.peers[i].accepted(seq) == Some(true))?;
         require(
-            h.runtime.core.world.value(target) == 4,
+            h.runtime.core.simulation.terrain().value(target) == 4,
             "Authority did not merge slabs into sandstone",
         )?;
         require(
@@ -2161,15 +2186,15 @@ pub fn shapes() -> Result<serde_json::Value, String> {
         h.runtime.core.edit(front, 49 | (1 << 14));
         let expected = 49 | (9 << 14);
         require(
-            h.runtime.core.world.value(corner) == expected,
+            h.runtime.core.simulation.terrain().value(corner) == expected,
             "Stair outer corner failed across chunk boundary",
         )?;
         h.runtime.core.edit(front, 0);
         require(
-            h.runtime.core.world.value(corner) == expected,
+            h.runtime.core.simulation.terrain().value(corner) == expected,
             "Original persistent corner shape was lost",
         )?;
-        let revision = h.runtime.core.chunk_revisions[&key(corner)];
+        let revision = h.runtime.core.simulation.chunk_revisions()[&key(corner)];
         h.wait(|h| {
             h.peers[i]
                 .chunks
@@ -2184,113 +2209,28 @@ pub fn shapes() -> Result<serde_json::Value, String> {
             "Client lost packed slab/corner state",
         )?;
         h.runtime.core.save()?;
-        let mut reloaded = Core::open(h.runtime.core.config.clone(), catalog())?;
-        reloaded.world.ensure(key(corner));
+        let mut reloaded = Core::open(h.runtime.core.launch_config(), catalog())?;
+        reloaded.simulation.terrain_mut().ensure(key(corner));
         require(
-            reloaded.world.value(corner) == expected && reloaded.world.value(target) == 4,
+            reloaded.simulation.terrain().value(corner) == expected
+                && reloaded.simulation.terrain().value(target) == 4,
             "Slab/corner state did not survive reload",
         )?;
         reports.push(serde_json::json!({"transport":if tcp {"TCP"} else {"in-process"},"walk_up_two_metres_without_jump":true,"slab_merge_single_consumption":true,"corner_across_chunk_seam":true,"packed_replica_matches":true,"saved_shape_state":true}));
     }
     Ok(serde_json::json!(reports))
 }
-fn legacy_migration() -> Result<serde_json::Value, String> {
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let legacy = dir.path().join("world.json");
-    let server = dir.path().join("world.server.json");
-    let mut inventory = crate::craft::Inventory::default();
-    inventory.add(9, 2);
-    let old = serde_json::json!({"version":1,"position":[1.5,66.63,2.5],"inventory":inventory,"health":0.7,"food":0.4,"yaw":0.5,"pitch":-0.3,"elapsed":300.,"selected":2,"edits":[[[1,67,2],73|(3<<14)]]});
-    let bytes = serde_json::to_vec(&old).unwrap();
-    std::fs::write(&legacy, &bytes).map_err(|e| e.to_string())?;
-    let config = Config {
-        natural_spawning: false,
-        seed: 42,
-        flat: true,
-        survival: true,
-        save: server,
-        legacy: Some(legacy.clone()),
-        source: None,
-    };
-    let c = Core::open(config.clone(), catalog())?;
-    require(
-        c.local_owner == Some(1)
-            && *c.player(1).unwrap().view.inventory == inventory
-            && (c.player(1).unwrap().view.position[1] - crate::locomotion::EYE - (66.63 - 1.62))
-                .abs()
-                < 0.00002,
-        "Legacy player state was not migrated",
-    )?;
-    c.save()?;
-    let mut reloaded = Core::open(config, catalog())?;
-    reloaded.world.ensure(IVec2::ZERO);
-    require(
-        reloaded.world.value(IVec3::new(1, 67, 2)) == 73 | (3 << 14),
-        "Legacy packed edit was lost",
-    )?;
-    require(
-        std::fs::read(legacy).map_err(|e| e.to_string())? == bytes,
-        "Original v1 save was modified",
-    )?;
-    // Upgrade pre-physics v2 camera coordinates once, preserving the feet position.
-    let mut old: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&reloaded.config.save).map_err(|e| e.to_string())?)
-            .unwrap();
-    old.as_object_mut().unwrap().remove("physics_version");
-    old["players"]["1"].as_object_mut().unwrap().remove("body");
-    old["players"]["1"]["view"]["position"] = serde_json::json!([1.5, 66.63, 2.5]);
-    old["spawn"] = serde_json::json!([0.5, 66.63, 0.5]);
-    std::fs::write(&reloaded.config.save, serde_json::to_vec(&old).unwrap())
-        .map_err(|e| e.to_string())?;
-    let upgraded = Core::open(reloaded.config.clone(), catalog())?;
-    let eye = upgraded.player(1).unwrap().view.position;
-    require(
-        (eye[1] - crate::locomotion::EYE - (66.63 - 1.62)).abs() < 0.00002,
-        "Old v2 feet moved during eye-height upgrade",
-    )?;
-    upgraded.save()?;
-    let twice = Core::open(upgraded.config, catalog())?;
-    require(
-        twice.player(1).unwrap().view.position == eye,
-        "Eye-height upgrade was applied twice",
-    )?;
-    // Pre-stance v2 files already stored feet/velocity, but had no stance fields.
-    let mut old: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&twice.config.save).map_err(|e| e.to_string())?)
-            .unwrap();
-    old["players"]["1"]["view"]
-        .as_object_mut()
-        .unwrap()
-        .remove("crouch");
-    old["players"]["1"]["body"] =
-        serde_json::json!({"position":[1.5,65.01,2.5],"velocity":[0.,0.,0.],"standing":3});
-    std::fs::write(&twice.config.save, serde_json::to_vec(&old).unwrap())
-        .map_err(|e| e.to_string())?;
-    let restored = Core::open(twice.config, catalog())?;
-    let body = restored.player(1).unwrap().body.as_ref().unwrap();
-    require(
-        body.position == [1.5, 65.01, 2.5]
-            && body.crouch == 0.
-            && body.target_crouch == 0.
-            && body.crushed == 0.
-            && restored.player(1).unwrap().view.crouch == 0.,
-        "Old v2 body did not default to standing",
-    )?;
-    Ok(
-        serde_json::json!({"v1_player_inventory_and_packed_edits_preserved":true,"v1_file_untouched":true,"local_owner_restored":true,"old_v2_feet_preserved_once":true,"pre_stance_body_defaults_preserve_feet":true}),
-    )
-}
 fn lifecycle() -> Result<serde_json::Value, String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let c = core(dir.path(), true)?;
-    let path = c.config.save.clone();
+    let path = c.storage.save.clone();
     let runtime = Runtime::new(c, None, Arc::new(AtomicBool::new(false)), Some(3))?;
     crate::server::run(runtime, false)?;
     let stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     require(
-        stored["tick"] == 3 && stored["version"] == 2,
+        stored["tick"] == 3 && stored["version"] == crate::authority::SAVE_VERSION,
         "ServerApp did not save on graceful shutdown",
     )?;
     Ok(
@@ -2321,12 +2261,15 @@ pub fn buckets() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.friction[id as usize] = b.friction;
-            h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().friction[id as usize] = b.friction;
+            h.runtime.core.simulation.terrain_mut().ray_flags[id as usize] = b.ray_flags;
         }
         crate::bucket_parity::prepare_course(&mut h.runtime.core)?;
         h.runtime
@@ -2340,7 +2283,7 @@ pub fn buckets() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (id, x, foot, z) in [(id, 0.5, 66., -1.5), (other, 8.5, 65., 0.5)] {
-            let mut a = h.runtime.core.detach_player(id).unwrap();
+            let mut a = h.runtime.core.player(id).unwrap().saved();
             a.view.position = [x, foot + EYE, z];
             a.body = Some(Body {
                 position: [x, foot, z],
@@ -2369,7 +2312,7 @@ pub fn buckets() -> Result<serde_json::Value, String> {
                 .is_some_and(|p| p.inventory.item(0) == Some(91))
         })?;
         require(
-            h.runtime.core.world.get(source) == 0,
+            h.runtime.core.simulation.terrain().get(source) == 0,
             "Bucket did not remove source water",
         )?;
         require(
@@ -2393,7 +2336,7 @@ pub fn buckets() -> Result<serde_json::Value, String> {
                     == Some(&1),
             "Gather did not swap exactly one bucket in the selected slot",
         )?;
-        let revision = h.runtime.core.chunk_revisions[&key(source)];
+        let revision = h.runtime.core.simulation.chunk_revisions()[&key(source)];
         h.wait(|h| {
             h.peers[observer]
                 .chunks
@@ -2424,20 +2367,23 @@ pub fn buckets() -> Result<serde_json::Value, String> {
         let stale_seq = h.peers[owner].send(Intent::Input(stale_request))?;
         h.wait(|h| h.peers[owner].accepted(stale_seq) == Some(true))?;
         require(
-            h.runtime.core.world.get(source) == 0
+            h.runtime.core.simulation.terrain().get(source) == 0
                 && h.runtime.core.player(id).unwrap().view.inventory.item(0) == Some(91),
             "Stale observation poured/consumed a bucket",
         )?;
         h.runtime.core.save()?;
         let mut restored = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        restored.connected = h.runtime.core.connected.clone();
-        restored.world.ensure(key(source));
+        restored
+            .simulation
+            .restore_connections(h.runtime.core.simulation.connected())
+            .unwrap();
+        restored.simulation.terrain_mut().ensure(key(source));
         require(
             restored.player(id).unwrap().view.inventory.item(0) == Some(91)
-                && restored.world.get(source) == 0,
+                && restored.simulation.terrain().get(source) == 0,
             "Filled bucket/source did not survive save",
         )?;
         h.runtime.core = restored;
@@ -2445,11 +2391,11 @@ pub fn buckets() -> Result<serde_json::Value, String> {
         let poured = h.peers[owner].send(Intent::Input(input))?;
         h.wait(|h| h.peers[owner].accepted(poured) == Some(true))?;
         require(
-            h.runtime.core.world.get(source) == 18
+            h.runtime.core.simulation.terrain().get(source) == 18
                 && h.runtime.core.player(id).unwrap().view.inventory.item(0) == Some(90),
             "Saved filled bucket did not pour through normal input",
         )?;
-        let revision = h.runtime.core.chunk_revisions[&key(source)];
+        let revision = h.runtime.core.simulation.chunk_revisions()[&key(source)];
         h.wait(|h| {
             h.peers[observer]
                 .chunks
@@ -2462,7 +2408,7 @@ pub fn buckets() -> Result<serde_json::Value, String> {
             "Observer did not receive poured source",
         )?;
         // Two real peers race for one source with legal empty buckets.
-        let mut a = h.runtime.core.detach_player(other).unwrap();
+        let mut a = h.runtime.core.player(other).unwrap().saved();
         a.view.position = [1.5, 66. + EYE, -1.5];
         a.body = Some(Body {
             position: [1.5, 66., -1.5],
@@ -2497,7 +2443,9 @@ pub fn buckets() -> Result<serde_json::Value, String> {
                 .sum::<u32>()
         };
         require(
-            count(91) == 1 && count(90) == 1 && h.runtime.core.world.get(source) == 0,
+            count(91) == 1
+                && count(90) == 1
+                && h.runtime.core.simulation.terrain().get(source) == 0,
             "Concurrent gathering duplicated water or consumed both buckets",
         )?;
         reports.push(serde_json::json!({"transport":if tcp {"TCP"}else{"in-process"},"gather_source":true,"same_quick_slot":true,"observer_gather_and_pour":true,"replay_rejected":true,"stale_observation_no_mutation":true,"saved_filled_bucket_pours":true,"concurrent_single_source":true}));
@@ -2509,11 +2457,14 @@ pub fn pickables() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().ray_flags[id as usize] = b.ray_flags;
         }
         crate::movement_parity::prepare_course(&mut h.runtime.core);
         h.runtime.core.simulation.time_mut().elapsed = 0.;
@@ -2530,7 +2481,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (id, x) in [(id, 0.5), (other, 4.5)] {
-            let mut a = h.runtime.core.detach_player(id).unwrap();
+            let mut a = h.runtime.core.player(id).unwrap().saved();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
@@ -2553,12 +2504,12 @@ pub fn pickables() -> Result<serde_json::Value, String> {
                 ..Default::default()
             }))?;
             h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
-            if h.runtime.core.world.get(block) == 0 {
+            if h.runtime.core.simulation.terrain().get(block) == 0 {
                 break;
             }
         }
         require(
-            h.runtime.core.world.get(block) == 0,
+            h.runtime.core.simulation.terrain().get(block) == 0,
             "Normal mining did not destroy dirt",
         )?;
         require(
@@ -2598,17 +2549,20 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         )?;
         h.runtime.core.save()?;
         let mut restored = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        restored.connected = h.runtime.core.connected.clone();
+        restored
+            .simulation
+            .restore_connections(h.runtime.core.simulation.connected())
+            .unwrap();
         for _ in 0..90 {
             for core in [&mut h.runtime.core, &mut restored] {
                 for id in [id, other] {
                     core.command(
                         id,
                         core.player(id).unwrap().view.acknowledged + 1,
-                        core.tick,
+                        core.tick(),
                         Intent::Input(Input {
                             active: true,
                             ..Default::default()
@@ -2628,7 +2582,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         h.runtime.core = restored;
         for p in &mut h.peers {
             p.seq = h.runtime.core.player(p.id).unwrap().view.acknowledged;
-            p.tick = h.runtime.core.tick;
+            p.tick = h.runtime.core.tick();
         }
         let drop_pos = h
             .runtime
@@ -2639,7 +2593,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             .unwrap()
             .position;
         for (id, x) in [(id, drop_pos[0] - 0.25), (other, drop_pos[0] + 0.25)] {
-            let mut a = h.runtime.core.detach_player(id).unwrap();
+            let mut a = h.runtime.core.player(id).unwrap().saved();
             a.view.position = [x, 65. + EYE, drop_pos[2] + 1.];
             a.body = Some(Body {
                 position: [x, 65., drop_pos[2] + 1.],
@@ -2681,9 +2635,10 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             h.peers[owner].pickables.iter().all(|p| p.id != drop_id)
                 && h.peers[observer].pickables.iter().all(|p| p.id != drop_id)
         })?;
-        let mut a = h.runtime.core.detach_player(other).unwrap();
-        a.view.position = [10.5, 65. + EYE, 0.5];
-        a.body = None;
+        h.runtime.core.configure_player(other, |actor| {
+            actor.view.position = [10.5, 65. + EYE, 0.5];
+            actor.body = None;
+        });
         let pos = h
             .runtime
             .core
@@ -2715,7 +2670,7 @@ pub fn pickables() -> Result<serde_json::Value, String> {
         )?;
         h.runtime.core.save()?;
         let loaded = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
@@ -2723,15 +2678,14 @@ pub fn pickables() -> Result<serde_json::Value, String> {
             "Collected experience did not survive save",
         )?;
         let mut old: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(&h.runtime.core.config.save).map_err(|e| e.to_string())?,
+            &std::fs::read(&h.runtime.core.storage.save).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         old.as_object_mut().unwrap().remove("pickables");
         for (_, a) in old["players"].as_object_mut().unwrap() {
             a["view"].as_object_mut().unwrap().remove("level");
         }
-        h.runtime.core.put_player(a.view.id, a);
-        let mut config = h.runtime.core.config.clone();
+        let mut config = h.runtime.core.launch_config();
         config.save = config.save.with_file_name("pre-pickable-v2.server.json");
         std::fs::write(&config.save, serde_json::to_vec(&old).unwrap())
             .map_err(|e| e.to_string())?;
@@ -2753,11 +2707,14 @@ pub fn drop_overrides() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().ray_flags[id as usize] = b.ray_flags;
         }
         crate::movement_parity::prepare_course(&mut h.runtime.core);
         let peer = h.add(tcp, None)?;
@@ -2765,7 +2722,7 @@ pub fn drop_overrides() -> Result<serde_json::Value, String> {
         let id = h.peers[peer].id;
         let other = h.peers[observer].id;
         for (id, x) in [(id, 0.5), (other, 7.5)] {
-            let mut a = h.runtime.core.detach_player(id).unwrap();
+            let mut a = h.runtime.core.player(id).unwrap().saved();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
@@ -2793,12 +2750,12 @@ pub fn drop_overrides() -> Result<serde_json::Value, String> {
                     ..Default::default()
                 }))?;
                 h.wait(|h| h.peers[peer].accepted(sequence) == Some(true))?;
-                if h.runtime.core.world.get(cell) == 0 {
+                if h.runtime.core.simulation.terrain().get(cell) == 0 {
                     break;
                 }
             }
             require(
-                h.runtime.core.world.get(cell) == 0,
+                h.runtime.core.simulation.terrain().get(cell) == 0,
                 "Normal input did not harvest mature cotton",
             )?;
             let drops = &h.runtime.core.simulation.pickable_snapshot().items;
@@ -2825,26 +2782,14 @@ pub fn drop_overrides() -> Result<serde_json::Value, String> {
         )?;
         h.runtime.core.save()?;
         let mut restored = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         for _ in 0..16 {
             for value in [204 | (2 << 14), 13, 258 | (3 << 14), 133 | (2047 << 14)] {
                 let current = &mut h.runtime.core;
-                let a = current.simulation.spread_state_mut().drop_values(
-                    &current.world,
-                    &current.catalog,
-                    value,
-                    0,
-                    0,
-                );
-                let b = restored.simulation.spread_state_mut().drop_values(
-                    &restored.world,
-                    &restored.catalog,
-                    value,
-                    0,
-                    0,
-                );
+                let a = current.simulation.terrain_drop_values(value, 0, 0);
+                let b = restored.simulation.terrain_drop_values(value, 0, 0);
                 require(
                     a == b
                         && serde_json::to_value(current.simulation.spread_state()).unwrap()
@@ -2853,27 +2798,7 @@ pub fn drop_overrides() -> Result<serde_json::Value, String> {
                 )?;
             }
         }
-        // Pre-overrides saves have only the old per-block Random map.
-        let mut old = serde_json::to_value(h.runtime.core.simulation.spread_state()).unwrap();
-        let old_base = old["block_drops"]["base"].clone();
-        old["random"] = old_base;
-        old.as_object_mut().unwrap().remove("block_drops");
-        let mut migrated: crate::spread::Spread =
-            serde_json::from_value(old).map_err(|e| e.to_string())?;
-        let c = &mut h.runtime.core;
-        let a = c.simulation.spread_state_mut().drop_values(
-            &c.world,
-            &c.catalog,
-            204 | (2 << 14),
-            0,
-            0,
-        );
-        let b = migrated.drop_values(&c.world, &c.catalog, 204 | (2 << 14), 0, 0);
-        require(
-            a == b,
-            "Pre-overrides base RNG migration restarted the stream",
-        )?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"normal_input_harvests":8,"cotton_seeds_lint_xp":true,"multi_count_seed_entity":true,"observer_values_and_counts_match":true,"reload_continuation_operations":64,"complete_shared_rng_state_equal":true,"old_base_rng_migrates":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"normal_input_harvests":8,"cotton_seeds_lint_xp":true,"multi_count_seed_entity":true,"observer_values_and_counts_match":true,"reload_continuation_operations":64,"complete_shared_rng_state_equal":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -2914,7 +2839,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
             })
             .unwrap();
         {
-            let mut a = c.detach_player(id).unwrap();
+            let mut a = c.player(id).unwrap().saved();
             a.view.yaw = 0.;
             a.view.pitch = 0.;
             a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
@@ -2924,7 +2849,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
             c.put_player(a.view.id, a);
         }
         let max = crate::pickables::properties(9).max_stack;
-        let mut fixture_player = c.detach_player(id).unwrap();
+        let mut fixture_player = c.player(id).unwrap().saved();
         let inv = &mut fixture_player.view.inventory;
         inv.add_slot(0, 9, 5);
         inv.add_slot(1, 3, 12);
@@ -3064,14 +2989,14 @@ pub fn inventory() -> Result<serde_json::Value, String> {
             }),
             true,
         )?;
-        h.wait(|h| h.runtime.core.world.get(block) == 0)?;
+        h.wait(|h| h.runtime.core.simulation.terrain().get(block) == 0)?;
         let inv = &h.runtime.core.player(id).unwrap().view.inventory;
         require(
             item_damage::get(inv.slot(6).value) == 40 && inv.slot(6).count == 1,
             "Tool broke at Durability rather than after it",
         )?;
         h.runtime.core.save()?;
-        let config = h.runtime.core.config.clone();
+        let config = h.runtime.core.launch_config();
         let restored = Core::open(config.clone(), catalog())?;
         require(
             restored.player(id).unwrap().view.inventory
@@ -3094,7 +3019,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
             }),
             true,
         )?;
-        h.wait(|h| h.runtime.core.world.get(block) == 0)?;
+        h.wait(|h| h.runtime.core.simulation.terrain().get(block) == 0)?;
         require(
             h.runtime
                 .core
@@ -3109,7 +3034,7 @@ pub fn inventory() -> Result<serde_json::Value, String> {
         )?;
         inventory_command(&mut h, peer, Intent::Input(Input::default()), true)?;
         // A full inventory must reject a craft atomically when its output cannot fit.
-        let mut a = h.runtime.core.detach_player(id).unwrap();
+        let mut a = h.runtime.core.player(id).unwrap().saved();
         a.view.inventory = Inventory::default();
         for i in 0..26 {
             a.view.inventory.add_slot(i, 9, max);
@@ -3133,31 +3058,13 @@ pub fn inventory() -> Result<serde_json::Value, String> {
                 && *h.runtime.core.player(id).unwrap().view.personal_crafting == table_before,
             "Full result transfer consumed staged ingredients",
         )?;
-        // Convert a real v2 save back to the earlier aggregate representation, including overflow.
         h.runtime.core.save()?;
-        let mut saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&config.save).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-        saved["players"][id.to_string()]["view"]["inventory"] = serde_json::json!({"bag":{"9":max*27},"quick":[9,9,null,null,null,null,null,null,null]});
-        std::fs::write(&config.save, serde_json::to_vec(&saved).unwrap())
-            .map_err(|e| e.to_string())?;
-        let migrated = Core::open(config, catalog())?;
+        let reloaded = Core::open(config, catalog())?;
         require(
-            migrated.player(id).unwrap().view.inventory.count(9) == max * 26
-                && migrated
-                    .simulation
-                    .pickables()
-                    .any(|p| p.value == 9 && p.count == max)
-                && migrated
-                    .player(id)
-                    .unwrap()
-                    .view
-                    .inventory
-                    .overflow
-                    .is_empty(),
-            "Aggregate migration lost or duplicated items",
+            *reloaded.player(id).unwrap().view.inventory == before,
+            "Inventory changed after reopening its save",
         )?;
-        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"merge_split_swap":true,"stale_slot_rejected":true,"single_drag_cannot_swap_partial_stack":true,"whole_stack_Q_drop_and_observer":true,"tool_boundary_and_save":true,"craft_output_capacity_without_consumption":true,"legacy_layout_and_overflow_conserved":true}));
+        reports.push(serde_json::json!({"transport":if tcp{"TCP"}else{"in-process"},"merge_split_swap":true,"stale_slot_rejected":true,"single_drag_cannot_swap_partial_stack":true,"whole_stack_Q_drop_and_observer":true,"tool_boundary_and_save":true,"craft_output_capacity_without_consumption":true,"inventory_slots_survive_reload":true}));
     }
     Ok(serde_json::json!(reports))
 }
@@ -3174,7 +3081,7 @@ pub fn creative() -> Result<serde_json::Value, String> {
     };
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.config.survival = false;
+        h.runtime.core.simulation.set_survival(false);
         let owner = h.add(tcp, None)?;
         let other = h.add(!tcp, None)?;
         inventory_command(&mut h, other, Intent::Input(Input::default()), true)?;
@@ -3321,7 +3228,7 @@ pub fn creative() -> Result<serde_json::Value, String> {
         let pitch = -0.65f32;
         let dir = bevy::math::Quat::from_rotation_x(pitch) * Vec3::NEG_Z;
         let hit = crate::raycast::cast(
-            &h.runtime.core.world,
+            h.runtime.core.simulation.terrain(),
             eye,
             dir,
             crate::raycast::Mode::Interaction,
@@ -3343,7 +3250,7 @@ pub fn creative() -> Result<serde_json::Value, String> {
             }),
             true,
         )?;
-        h.wait(|h| h.runtime.core.world.get(destination) == 9).map_err(|e|format!("{e}: creative placement at {destination:?}, eye {eye:?}, hit {:?}, now {:?}, value {}",hit.cell,h.runtime.core.player(id).unwrap().view.position,h.runtime.core.world.value(destination)))?;
+        h.wait(|h| h.runtime.core.simulation.terrain().get(destination) == 9).map_err(|e|format!("{e}: creative placement at {destination:?}, eye {eye:?}, hit {:?}, now {:?}, value {}",hit.cell,h.runtime.core.player(id).unwrap().view.position,h.runtime.core.simulation.terrain().value(destination)))?;
         require(
             h.runtime
                 .core
@@ -3388,7 +3295,7 @@ pub fn creative() -> Result<serde_json::Value, String> {
                 .any(|p| p.value == 9 && p.count == 1)
         })?;
         h.runtime.core.save()?;
-        let config = h.runtime.core.config.clone();
+        let config = h.runtime.core.launch_config();
         let restored = Core::open(config.clone(), catalog())?;
         require(
             restored.player(id).unwrap().view.inventory
@@ -3440,8 +3347,10 @@ pub fn crafting() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
         crate::movement_parity::prepare_course(&mut h.runtime.core);
         for x in -4..=5 {
             for z in -5..=3 {
@@ -3456,7 +3365,7 @@ pub fn crafting() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other_id = h.peers[other].id;
         for (who, x) in [(id, 0.5), (other_id, 2.5)] {
-            let mut a = h.runtime.core.detach_player(who).unwrap();
+            let mut a = h.runtime.core.player(who).unwrap().saved();
             a.view.position = [x, 65. + EYE, 0.5];
             a.view.yaw = 0.;
             a.view.pitch = 0.;
@@ -3554,7 +3463,7 @@ pub fn crafting() -> Result<serde_json::Value, String> {
             "Partial result capacity did not craft one exact batch",
         )?;
         h.runtime.core.save()?;
-        let config = h.runtime.core.config.clone();
+        let config = h.runtime.core.launch_config();
         let restored = Core::open(
             config.clone(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
@@ -3693,8 +3602,10 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
         crate::movement_parity::prepare_course(&mut h.runtime.core);
         for x in -4..=5 {
             for z in -5..=3 {
@@ -3709,7 +3620,7 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other_id = h.peers[other].id;
         for (who, x) in [(id, 0.5), (other_id, 2.5)] {
-            let mut a = h.runtime.core.detach_player(who).unwrap();
+            let mut a = h.runtime.core.player(who).unwrap().saved();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = None;
             a.view.inventory = Inventory::default();
@@ -3737,7 +3648,7 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
             )?;
         }
         h.wait(|h| h.peers[owner].furnace.is_some() && h.peers[other].furnace.is_some())?;
-        let mut fixture_player = h.runtime.core.detach_player(id).unwrap();
+        let mut fixture_player = h.runtime.core.player(id).unwrap().saved();
         let inv = &mut fixture_player.view.inventory;
         inv.add_slot(0, 249, 3);
         inv.add_slot(1, 22, 2);
@@ -3774,12 +3685,13 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
             "Furnace failed to start once with one coal",
         )?;
         require(
-            h.runtime.core.world.value(cell) == 65 | (3 << 14) && furnace.identity == identity,
+            h.runtime.core.simulation.terrain().value(cell) == 65 | (3 << 14)
+                && furnace.identity == identity,
             "Lit furnace lost orientation or container identity",
         )?;
         // Original reload retains fuel burn time and materials but discards partial progress.
         h.runtime.core.save()?;
-        let config = h.runtime.core.config.clone();
+        let config = h.runtime.core.launch_config();
         let restored = Core::open(
             config.clone(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
@@ -3905,7 +3817,8 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
         let iron = h
             .runtime
             .core
-            .catalog
+            .simulation
+            .catalog_mut()
             .recipes
             .iter_mut()
             .find(|r| r.result == 40 && r.heat > 0.)
@@ -3925,7 +3838,7 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
                 actor.view.level = 10.;
             })
             .unwrap();
-        let mut fixture_player = h.runtime.core.detach_player(id).unwrap();
+        let mut fixture_player = h.runtime.core.player(id).unwrap().saved();
         let inv = &mut fixture_player.view.inventory;
         inv.add_slot(3, 249, 1);
         inv.add_slot(4, 22, 1);
@@ -3947,7 +3860,7 @@ pub fn furnaces() -> Result<serde_json::Value, String> {
                     == 1,
             "Distant high-level player incorrectly bypassed nearest player's gate",
         )?;
-        let mut a = h.runtime.core.detach_player(other_id).unwrap();
+        let mut a = h.runtime.core.player(other_id).unwrap().saved();
         a.view.position = [0.5, 65. + EYE, -2.];
         a.body = None;
         h.runtime.core.put_player(a.view.id, a);
@@ -3989,11 +3902,14 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().ray_flags[id as usize] = b.ray_flags;
         }
         crate::movement_parity::prepare_course(&mut h.runtime.core);
         h.runtime.core.simulation.time_mut().elapsed = 0.;
@@ -4010,7 +3926,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (who, x) in [(id, 0.5), (other, -3.5)] {
-            let mut a = h.runtime.core.detach_player(who).unwrap();
+            let mut a = h.runtime.core.player(who).unwrap().saved();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
@@ -4035,7 +3951,12 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
                 ..Default::default()
             }))?;
             h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
-            let s = &h.runtime.core.blast.on_fire[&(id << 1)];
+            let s = h
+                .runtime
+                .core
+                .simulation
+                .body_fire(crate::locomotion::BodyId::Player(id))
+                .unwrap();
             let health = h.runtime.core.player(id).unwrap().view.health;
             walked |= h.runtime.core.player(id).unwrap().view.position[0] > 2.;
             contact_hurt_before_ignition |= s.touches && s.duration == 0. && health < 1.;
@@ -4048,7 +3969,13 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             "Contact fire did not hurt before five-check ignition",
         )?;
         require(
-            h.runtime.core.blast.on_fire[&(id << 1)].duration > 0.,
+            h.runtime
+                .core
+                .simulation
+                .body_fire(crate::locomotion::BodyId::Player(id))
+                .unwrap()
+                .duration
+                > 0.,
             "Sustained contact did not ignite player",
         )?;
         h.wait(|h| {
@@ -4059,26 +3986,31 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
         })?;
         h.runtime.core.save()?;
         let mut a = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         let mut b = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            serde_json::to_value(&a.blast.on_fire).unwrap()
-                == serde_json::to_value(&h.runtime.core.blast.on_fire).unwrap(),
+            serde_json::to_value(&a.simulation.saved_body_fire().states).unwrap()
+                == serde_json::to_value(&h.runtime.core.simulation.saved_body_fire().states)
+                    .unwrap(),
             "Saved body fire state lost",
         )?;
-        a.connected = h.runtime.core.connected.clone();
-        b.connected = a.connected.clone();
+        a.simulation
+            .restore_connections(h.runtime.core.simulation.connected())
+            .unwrap();
+        b.simulation
+            .restore_connections(a.simulation.connected())
+            .unwrap();
         for _ in 0..90 {
             for c in [&mut a, &mut b] {
                 c.command(
                     id,
                     c.player(id).unwrap().view.acknowledged + 1,
-                    c.tick,
+                    c.tick(),
                     Intent::Input(Input {
                         active: true,
                         ..Default::default()
@@ -4087,8 +4019,8 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
                 c.step();
             }
             require(
-                serde_json::to_value(&a.blast.on_fire).unwrap()
-                    == serde_json::to_value(&b.blast.on_fire).unwrap()
+                serde_json::to_value(&a.simulation.saved_body_fire().states).unwrap()
+                    == serde_json::to_value(&b.simulation.saved_body_fire().states).unwrap()
                     && a.player(id).unwrap().view.health == b.player(id).unwrap().view.health,
                 "Restored burning bodies diverged",
             )?;
@@ -4112,7 +4044,13 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             let body = h.runtime.core.player(id).unwrap().body.as_ref().unwrap();
             if body.immersion_factor > 0.5
                 && body.immersion_fluid.is_some_and(crate::fluids::is_water)
-                && h.runtime.core.blast.on_fire[&(id << 1)].duration == 0.
+                && h.runtime
+                    .core
+                    .simulation
+                    .body_fire(crate::locomotion::BodyId::Player(id))
+                    .unwrap()
+                    .duration
+                    == 0.
             {
                 wet = true;
                 break;
@@ -4128,12 +4066,17 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
         }
         require(
-            !h.runtime.core.blast.on_fire[&(id << 1)].touches,
+            !h.runtime
+                .core
+                .simulation
+                .body_fire(crate::locomotion::BodyId::Player(id))
+                .unwrap()
+                .touches,
             "Stale fire contact did not clear away from fuel",
         )?;
         // Ordinary body use, with no terrain target, follows the same authoritative raycast.
         {
-            let mut a = h.runtime.core.detach_player(id).unwrap();
+            let mut a = h.runtime.core.player(id).unwrap().saved();
             a.view.position = [0.5, 65. + EYE, -2.5];
             a.body = Some(Body {
                 position: [0.5, 65., -2.5],
@@ -4181,9 +4124,13 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
         )?;
         let cow = (900 << 1) | 1;
         require(
-            h.runtime.core.blast.on_fire.get(&cow).is_some_and(|s| {
-                s.duration > 5.8 && s.duration <= 8. && s.attacker == Some(id << 1)
-            }),
+            h.runtime
+                .core
+                .simulation
+                .body_fire(BodyId::Creature(cow >> 1))
+                .is_some_and(|s| {
+                    s.duration > 5.8 && s.duration <= 8. && s.attacker == Some(id << 1)
+                }),
             "Body match duration or attacker differs",
         )?;
         h.wait(|h| {
@@ -4233,7 +4180,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
             h.runtime.core.player(id).unwrap().view.inventory.count(108) == 1,
             "Occluded cow was ignited through stone",
         )?;
-        h.runtime.core.config.survival = false;
+        h.runtime.core.simulation.set_survival(false);
         h.runtime
             .core
             .simulation
@@ -4241,13 +4188,7 @@ pub fn body_fire() -> Result<serde_json::Value, String> {
                 actor.view.health = 1.;
             })
             .unwrap();
-        h.runtime
-            .core
-            .blast
-            .on_fire
-            .get_mut(&(id << 1))
-            .unwrap()
-            .set(None, 2.);
+        h.runtime.core.ignite_body(BodyId::Player(id), None, 2.);
         for _ in 0..35 {
             let seq = h.peers[owner].send(Intent::Input(Input {
                 active: true,
@@ -4275,11 +4216,14 @@ pub fn fires() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().ray_flags[id as usize] = b.ray_flags;
         }
         crate::movement_parity::prepare_course(&mut h.runtime.core);
         h.runtime.core.simulation.time_mut().elapsed = 0.;
@@ -4296,7 +4240,7 @@ pub fn fires() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (who, x) in [(id, 0.5), (other, 6.5)] {
-            let mut a = h.runtime.core.detach_player(who).unwrap();
+            let mut a = h.runtime.core.player(who).unwrap().saved();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
@@ -4317,8 +4261,15 @@ pub fn fires() -> Result<serde_json::Value, String> {
         let table = wood + IVec3::X;
         h.runtime.core.edit(wood, 9);
         h.runtime.core.edit(table, 27);
-        let mut slots = crate::crafting_table::Table::new(3, h.runtime.core.revision, 42);
-        crate::crafting_table::Container::add(&mut slots, 0, 249, 3, &h.runtime.core.catalog, 1.);
+        let mut slots = crate::crafting_table::Table::new(3, h.runtime.core.revision(), 42);
+        crate::crafting_table::Container::add(
+            &mut slots,
+            0,
+            249,
+            3,
+            h.runtime.core.simulation.catalog(),
+            1.,
+        );
         h.runtime
             .core
             .simulation
@@ -4354,16 +4305,15 @@ pub fn fires() -> Result<serde_json::Value, String> {
             "Match did not create authoritative face fires",
         )?;
         let fire_point = wood - IVec3::Z;
-        let initial = h.runtime.core.world.value(fire_point);
+        let initial = h.runtime.core.simulation.terrain().value(fire_point);
         require(
             initial & 1023 == 104 && initial >> 14 == 1,
             "Initial fire face data differs",
         )?;
         h.wait(|h| {
-            h.peers[observer]
-                .chunks
-                .get(&key(wood))
-                .is_some_and(|c| c.revision == h.runtime.core.chunk_revisions[&key(wood)])
+            h.peers[observer].chunks.get(&key(wood)).is_some_and(|c| {
+                c.revision == h.runtime.core.simulation.chunk_revisions()[&key(wood)]
+            })
         })?;
         let mut replica = Terrain::new(42, true);
         apply_chunk(&mut replica, h.peers[observer].chunks[&key(wood)].clone())?;
@@ -4382,41 +4332,12 @@ pub fn fires() -> Result<serde_json::Value, String> {
                 .unwrap(),
         )
         .unwrap();
-        let mut legacy: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(&h.runtime.core.config.save).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        legacy["blast"]["state"]
-            .as_object_mut()
-            .unwrap()
-            .remove("fire");
-        legacy["blast"]["state"]["fires"] = serde_json::json!([[fire_point.to_array(), 0.425]]);
-        let mut legacy_config = h.runtime.core.config.clone();
-        legacy_config.save = h._dir.path().join("legacy-fire.server.json");
-        std::fs::write(&legacy_config.save, serde_json::to_vec(&legacy).unwrap())
-            .map_err(|e| e.to_string())?;
-        let mut migrated = Core::open(
-            legacy_config,
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
-        )?;
-        migrated.update_fire()?;
-        require(
-            migrated
-                .simulation
-                .terrain_fire()
-                .state
-                .as_ref()
-                .unwrap()
-                .cells()
-                .any(|f| f.point == fire_point.to_array() && f.expand == 0.425),
-            "Legacy fire expansion overwritten by chunk generation",
-        )?;
         let mut a = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         let mut b = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
@@ -4424,14 +4345,18 @@ pub fn fires() -> Result<serde_json::Value, String> {
                 == original,
             "Fire timers/scan/RNG reset on authority reload",
         )?;
-        a.connected = h.runtime.core.connected.clone();
-        b.connected = a.connected.clone();
+        a.simulation
+            .restore_connections(h.runtime.core.simulation.connected())
+            .unwrap();
+        b.simulation
+            .restore_connections(a.simulation.connected())
+            .unwrap();
         for _ in 0..180 {
             for c in [&mut a, &mut b] {
                 c.command(
                     id,
                     c.player(id).unwrap().view.acknowledged + 1,
-                    c.tick,
+                    c.tick(),
                     Intent::Input(Input {
                         active: true,
                         ..Default::default()
@@ -4443,7 +4368,7 @@ pub fn fires() -> Result<serde_json::Value, String> {
                 serde_json::to_value(a.simulation.terrain_fire().state.as_ref().unwrap()).unwrap()
                     == serde_json::to_value(b.simulation.terrain_fire().state.as_ref().unwrap())
                         .unwrap()
-                    && a.world.edits == b.world.edits,
+                    && a.simulation.terrain().edits == b.simulation.terrain().edits,
                 "Restored fire worlds diverged",
             )?;
         }
@@ -4463,8 +4388,8 @@ pub fn fires() -> Result<serde_json::Value, String> {
                 .simulation
                 .pickables()
                 .any(|p| p.value == 249 && p.count == 3);
-            burnt_wood |= h.runtime.core.world.get(wood) == 0;
-            burnt_table |= h.runtime.core.world.get(table) == 0;
+            burnt_wood |= h.runtime.core.simulation.terrain().get(wood) == 0;
+            burnt_table |= h.runtime.core.simulation.terrain().get(table) == 0;
             if burnt_wood
                 && burnt_table
                 && contents_dropped
@@ -4497,10 +4422,9 @@ pub fn fires() -> Result<serde_json::Value, String> {
             "Burnt container did not drop real slots",
         )?;
         h.wait(|h| {
-            h.peers[observer]
-                .chunks
-                .get(&key(wood))
-                .is_some_and(|c| c.revision == h.runtime.core.chunk_revisions[&key(wood)])
+            h.peers[observer].chunks.get(&key(wood)).is_some_and(|c| {
+                c.revision == h.runtime.core.simulation.chunk_revisions()[&key(wood)]
+            })
         })?;
         apply_chunk(&mut replica, h.peers[observer].chunks[&key(wood)].clone())?;
         require(
@@ -4519,11 +4443,14 @@ pub fn explosions() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().ray_flags[id as usize] = b.ray_flags;
         }
         crate::movement_parity::prepare_course(&mut h.runtime.core);
         h.runtime.core.simulation.time_mut().elapsed = 0.;
@@ -4540,7 +4467,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (who, x) in [(id, 0.5), (other, 5.5)] {
-            let mut a = h.runtime.core.detach_player(who).unwrap();
+            let mut a = h.runtime.core.player(who).unwrap().saved();
             a.view.position = [x, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [x, 65., 0.5],
@@ -4597,7 +4524,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
                 0,
                 105,
                 1,
-                &h.runtime.core.catalog,
+                h.runtime.core.simulation.catalog(),
                 1.,
             ),
             "Could not prepare nested explosive in workbench",
@@ -4607,7 +4534,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             .simulation
             .set_table(table.to_array(), storage)
             .unwrap_or_else(|error| h.runtime.core.simulation_error = Some(error));
-        let mut fixture_player = h.runtime.core.detach_player(id).unwrap();
+        let mut fixture_player = h.runtime.core.player(id).unwrap().saved();
         let inv = &mut fixture_player.view.inventory;
         inv.add_slot(0, 249, 3);
         inv.add_slot(1, 105, 1);
@@ -4635,7 +4562,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         );
         inventory_command(&mut h, owner, fuel, true)?;
         h.wait(|h| {
-            h.runtime.core.world.get(furnace) == 0
+            h.runtime.core.simulation.terrain().get(furnace) == 0
                 && !h
                     .runtime
                     .core
@@ -4686,7 +4613,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
                     .unwrap()
                     .life
                     .as_ref()
-                    .is_some_and(|s| s.view(h.runtime.core.tick).respawn_ready)
+                    .is_some_and(|s| s.view(h.runtime.core.tick()).respawn_ready)
                 {
                     break;
                 }
@@ -4708,7 +4635,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         }
         h.runtime.core.edit(furnace, 105);
         {
-            let mut a = h.runtime.core.detach_player(id).unwrap();
+            let mut a = h.runtime.core.player(id).unwrap().saved();
             a.view.position = [0.5, 65. + EYE, 0.5];
             a.body = Some(Body {
                 position: [0.5, 65., 0.5],
@@ -4773,7 +4700,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             "Repeated match reset fuse or consumed wrong amount",
         )?;
         for _ in 0..240 {
-            if h.runtime.core.world.get(furnace) == 0 {
+            if h.runtime.core.simulation.terrain().get(furnace) == 0 {
                 break;
             }
             let seq = h.peers[owner].send(Intent::Input(Input {
@@ -4784,7 +4711,7 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[owner].accepted(seq) == Some(true))?;
         }
         require(
-            h.runtime.core.world.get(furnace) == 0,
+            h.runtime.core.simulation.terrain().get(furnace) == 0,
             "Lit fuse did not detonate on server",
         )?;
         h.wait(|h|h.peers[observer].blasts.iter().any(|e|matches!(e,crate::blast::Effect::Explosion{center,..}if *center==furnace.to_array())))?;
@@ -4797,11 +4724,11 @@ pub fn explosions() -> Result<serde_json::Value, String> {
         h.runtime.core.save()?;
         let saved_entities = h.runtime.core.simulation.saved_projectiles();
         let mut a = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         let mut b = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
@@ -4816,15 +4743,19 @@ pub fn explosions() -> Result<serde_json::Value, String> {
                 }),
             "Original projectile Load fields or reset semantics differ",
         )?;
-        a.connected = h.runtime.core.connected.clone();
-        b.connected = a.connected.clone();
+        a.simulation
+            .restore_connections(h.runtime.core.simulation.connected())
+            .unwrap();
+        b.simulation
+            .restore_connections(a.simulation.connected())
+            .unwrap();
         for _ in 0..60 {
             for c in [&mut a, &mut b] {
                 for player in [id, other] {
                     c.command(
                         player,
                         c.player(player).unwrap().view.acknowledged + 1,
-                        c.tick,
+                        c.tick(),
                         Intent::Input(Input {
                             active: true,
                             ..Default::default()
@@ -4836,8 +4767,8 @@ pub fn explosions() -> Result<serde_json::Value, String> {
             require(
                 serde_json::to_value(a.snapshot(id)).unwrap()
                     == serde_json::to_value(b.snapshot(id)).unwrap()
-                    && serde_json::to_value(a.saved_blast()).unwrap()
-                        == serde_json::to_value(b.saved_blast()).unwrap(),
+                    && serde_json::to_value(a.simulation.saved_blast()).unwrap()
+                        == serde_json::to_value(b.simulation.saved_blast()).unwrap(),
                 "Two restored authoritative blast worlds diverged",
             )?;
         }
@@ -4857,11 +4788,14 @@ pub fn campfires() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().ray_flags[id as usize] = b.ray_flags;
         }
         crate::campfire_parity::prepare_course(&mut h.runtime.core)?;
         let owner = h.add(tcp, None)?;
@@ -4869,7 +4803,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
         let id = h.peers[owner].id;
         let other = h.peers[observer].id;
         for (who, pos) in [(id, [0.5, 65., 4.5]), (other, [2.5, 65., 3.5])] {
-            let mut a = h.runtime.core.detach_player(who).unwrap();
+            let mut a = h.runtime.core.player(who).unwrap().saved();
             a.view.position = [pos[0], pos[1] + EYE, pos[2]];
             a.body = Some(Body {
                 position: pos,
@@ -4908,10 +4842,10 @@ pub fn campfires() -> Result<serde_json::Value, String> {
             let use_input = input(&h, id, slot);
             inventory_command(&mut h, owner, Intent::Input(use_input), true)?;
             require(
-                h.runtime.core.world.value(p) >> 14 == expected,
+                h.runtime.core.simulation.terrain().value(p) >> 14 == expected,
                 &format!(
                     "Campfire input slot {slot}: expected {expected}, actual {}, pose {:?}, input {:?}",
-                    h.runtime.core.world.value(p) >> 14,
+                    h.runtime.core.simulation.terrain().value(p) >> 14,
                     h.runtime.core.player(id).unwrap().view.position,
                     h.runtime.core.player(id).unwrap().input
                 ),
@@ -4933,13 +4867,13 @@ pub fn campfires() -> Result<serde_json::Value, String> {
             h.peers[observer]
                 .chunks
                 .get(&key(p))
-                .is_some_and(|c| c.revision == h.runtime.core.chunk_revisions[&key(p)])
+                .is_some_and(|c| c.revision == h.runtime.core.simulation.chunk_revisions()[&key(p)])
         })?;
 
         let mut replica = Terrain::new(42, true);
         apply_chunk(&mut replica, h.peers[observer].chunks[&key(p)].clone())?;
         require(
-            replica.value(p) == h.runtime.core.world.value(p),
+            replica.value(p) == h.runtime.core.simulation.terrain().value(p),
             "Observer campfire data differs",
         )?;
 
@@ -4957,7 +4891,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
                 .count;
             inventory_command(&mut h, owner, Intent::Input(use_input), true)?;
             require(
-                h.runtime.core.world.value(p) >> 14 == level
+                h.runtime.core.simulation.terrain().value(p) >> 14 == level
                     && h.runtime
                         .core
                         .player(id)
@@ -4972,7 +4906,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
         }
         h.runtime.core.edit(p, 209 | (3 << 14));
         for who in [id, other] {
-            let mut a = h.runtime.core.detach_player(who).unwrap();
+            let mut a = h.runtime.core.player(who).unwrap().saved();
             a.view.inventory = Inventory::default();
             a.view.inventory.add_slot(0, 9, 1);
             h.runtime.core.put_player(a.view.id, a);
@@ -4985,7 +4919,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
             h.peers[owner].accepted(sa).is_some() && h.peers[observer].accepted(sb).is_some()
         })?;
         require(
-            h.runtime.core.world.value(p) >> 14 == 7
+            h.runtime.core.simulation.terrain().value(p) >> 14 == 7
                 && [id, other]
                     .iter()
                     .map(|id| h.runtime.core.player(*id).unwrap().view.inventory.count(9))
@@ -5005,11 +4939,11 @@ pub fn campfires() -> Result<serde_json::Value, String> {
             None,
             now,
         );
-        h.wait(|h| h.runtime.core.world.value(p) >> 14 == 11)
+        h.wait(|h| h.runtime.core.simulation.terrain().value(p) >> 14 == 11)
             .map_err(|e| {
                 format!(
                     "{e}: pickable fuel {}, items {:?}",
-                    h.runtime.core.world.value(p) >> 14,
+                    h.runtime.core.simulation.terrain().value(p) >> 14,
                     h.runtime.core.simulation.pickable_snapshot().items
                 )
             })?;
@@ -5029,22 +4963,22 @@ pub fn campfires() -> Result<serde_json::Value, String> {
 
         // Source periodic decay is global, not a fresh 30-second timer for each placement.
         h.runtime.core.simulation.time_mut().elapsed = 29.99;
-        let mut keep = h.runtime.core.detach_player(id).unwrap();
+        let mut keep = h.runtime.core.player(id).unwrap().saved();
         keep.input = Input {
             active: true,
             ..Default::default()
         };
-        keep.last_input = h.runtime.core.tick;
+        keep.last_input = h.runtime.core.tick();
         h.runtime.core.put_player(keep.view.id, keep);
         h.runtime.core.simulation.campfire_mut().unwrap().index = 5;
         h.runtime.core.step();
         require(
-            h.runtime.core.world.value(p) >> 14 == 10,
+            h.runtime.core.simulation.terrain().value(p) >> 14 == 10,
             "Dry campfire did not decay on sixth global five-second event",
         )?;
         h.runtime.core.save()?;
         let mut restored = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
@@ -5057,7 +4991,7 @@ pub fn campfires() -> Result<serde_json::Value, String> {
         )?;
         restored.update_campfires()?;
         require(
-            restored.world.value(p) >> 14 == 10,
+            restored.simulation.terrain().value(p) >> 14 == 10,
             "Campfire changed when loading saved chunks",
         )?;
         let projectiles = crate::projectiles::State::load_entities(
@@ -5074,11 +5008,11 @@ pub fn campfires() -> Result<serde_json::Value, String> {
             .core
             .simulation
             .restore_projectiles(projectiles, 2, Default::default())?;
-        h.wait(|h| h.runtime.core.world.value(p) >> 14 == 9)
+        h.wait(|h| h.runtime.core.simulation.terrain().value(p) >> 14 == 9)
             .map_err(|e| {
                 format!(
                     "{e}: ice projectile fuel {}, items {:?}",
-                    h.runtime.core.world.value(p) >> 14,
+                    h.runtime.core.simulation.terrain().value(p) >> 14,
                     h.runtime.core.simulation.projectiles().collect::<Vec<_>>()
                 )
             })?;
@@ -5086,20 +5020,20 @@ pub fn campfires() -> Result<serde_json::Value, String> {
         // Chunk unload deliberately extinguishes live campfires, as in OnChunkDiscarding.
         h.runtime.core.discard_campfires(&Default::default());
         require(
-            h.runtime.core.world.value(p) == 209,
+            h.runtime.core.simulation.terrain().value(p) == 209,
             "Discard did not leave ashes",
         )?;
         h.runtime.core.edit(p, 209 | (3 << 14));
         h.runtime.core.edit(p - IVec3::Y, 0);
         h.runtime.core.campfires_modified();
         require(
-            h.runtime.core.world.value(p) == 0,
+            h.runtime.core.simulation.terrain().value(p) == 0,
             "Unsupported campfire did not break",
         )?;
         h.runtime.core.edit(p - IVec3::Y, 1);
         h.runtime.core.edit(p, 209 | (3 << 14));
         {
-            let mut a = h.runtime.core.detach_player(id).unwrap();
+            let mut a = h.runtime.core.player(id).unwrap().saved();
             a.view.inventory = Inventory::default();
             a.view.inventory.add_slot(0, 105, 1);
             h.runtime.core.put_player(a.view.id, a);
@@ -5132,18 +5066,21 @@ pub fn world_fire_effects() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().ray_flags[id as usize] = b.ray_flags;
         }
         crate::fire_parity::prepare_course(&mut h.runtime.core)?;
         let owner = h.add(tcp, None)?;
         let observer = h.add(!tcp, None)?;
         let ids = [h.peers[owner].id, h.peers[observer].id];
         for (id, x) in [(ids[0], 0.5), (ids[1], 100.5)] {
-            let mut a = h.runtime.core.detach_player(id).unwrap();
+            let mut a = h.runtime.core.player(id).unwrap().saved();
             a.view.position = [x, 65. + EYE, 4.5];
             a.body = Some(Body {
                 position: [x, 65., 4.5],
@@ -5173,8 +5110,8 @@ pub fn world_fire_effects() -> Result<serde_json::Value, String> {
             .burn = points.iter().map(|p| (p.to_array(), 0.)).collect();
         h.runtime.core.simulation.time_mut().elapsed = 4.99;
         {
-            let tick = h.runtime.core.tick;
-            let mut a = h.runtime.core.detach_player(ids[0]).unwrap();
+            let tick = h.runtime.core.tick();
+            let mut a = h.runtime.core.player(ids[0]).unwrap().saved();
             a.input = Input {
                 active: true,
                 ..Default::default()
@@ -5184,7 +5121,9 @@ pub fn world_fire_effects() -> Result<serde_json::Value, String> {
         }
         h.runtime.core.step();
         require(
-            points.iter().all(|p| h.runtime.core.world.value(*p) == 0),
+            points
+                .iter()
+                .all(|p| h.runtime.core.simulation.terrain().value(*p) == 0),
             "Authoritative burn-away did not remove wood",
         )?;
         h.wait(|h| {
@@ -5223,7 +5162,7 @@ pub fn world_fire_effects() -> Result<serde_json::Value, String> {
         }
         h.runtime.core.save()?;
         let restored = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
@@ -5247,11 +5186,14 @@ pub fn thermal() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().ray_flags[id as usize] = b.ray_flags;
         }
         crate::thermometer::prepare_course(&mut h.runtime.core)?;
         let owner = h.add(tcp, None)?;
@@ -5268,7 +5210,9 @@ pub fn thermal() -> Result<serde_json::Value, String> {
                 "{e}: initial gauge snapshots {:?} / {:?}; server {:?}",
                 h.peers[owner].thermometers,
                 h.peers[observer].thermometers,
-                h.runtime.core.meter_views(h.runtime.core.spawn)
+                h.runtime
+                    .core
+                    .meter_views(h.runtime.core.simulation.spawn_point())
             )
         })?;
         require(
@@ -5280,11 +5224,11 @@ pub fn thermal() -> Result<serde_json::Value, String> {
         let warm = meters.reading(IVec3::new(2, 65, 0));
         let cold = meters.reading(IVec3::new(-2, 65, 0));
         require(warm > cold, "Campfire did not warm the nearer gauge")?;
-        let revision = h.runtime.core.revision;
+        let revision = h.runtime.core.revision();
         h.runtime.core.simulation.time_mut().elapsed += 4.;
         h.runtime.core.update_meters();
         require(
-            h.runtime.core.revision == revision,
+            h.runtime.core.revision() == revision,
             "Reading refresh changed logical terrain revision",
         )?;
         h.runtime.core.edit(IVec3::new(3, 65, 0), 209);
@@ -5303,7 +5247,7 @@ pub fn thermal() -> Result<serde_json::Value, String> {
         require(cooled < warm, "Gauge did not cool after removing heat")?;
         h.runtime.core.save()?;
         let mut restored = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         let meter_json =
@@ -5325,7 +5269,12 @@ pub fn thermal() -> Result<serde_json::Value, String> {
         h.runtime.core.edit(IVec3::new(2, 65, -1), 0);
         h.runtime.core.meters_modified();
         require(
-            h.runtime.core.world.value(IVec3::new(2, 65, 0)) == 0,
+            h.runtime
+                .core
+                .simulation
+                .terrain()
+                .value(IVec3::new(2, 65, 0))
+                == 0,
             "Unsupported gauge survived",
         )?;
         require(
@@ -5344,7 +5293,9 @@ pub fn thermal() -> Result<serde_json::Value, String> {
                 "{e}: removed gauge snapshots {:?} / {:?}; server {:?}",
                 h.peers[owner].thermometers,
                 h.peers[observer].thermometers,
-                h.runtime.core.meter_views(h.runtime.core.spawn)
+                h.runtime
+                    .core
+                    .meter_views(h.runtime.core.simulation.spawn_point())
             )
         })?;
         require(serde_json::from_value::<Intent>(serde_json::json!({"Input":{"active":true,"thermometers":[{"cell":[2,65,0],"reading":100}]}})).is_err(),"Client can forge temperature")?;
@@ -5356,8 +5307,10 @@ pub fn clothing() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
         let owner = h.add(tcp, None)?;
         let observer = h.add(!tcp, None)?;
         let id = h.peers[owner].id;
@@ -5443,7 +5396,7 @@ pub fn clothing() -> Result<serde_json::Value, String> {
             .ok_or("No authoritative body")?;
         require(
             body.profile.density == worn.density
-                && body.profile.walk == h.runtime.core.catalog.bodies["Player"].walk
+                && body.profile.walk == h.runtime.core.simulation.catalog().bodies["Player"].walk
                 && h.runtime.core.player(id).unwrap().level_factors(2).speed == worn.movement,
             "Clothing density / separate authoritative speed factor diverged",
         )?;
@@ -5507,7 +5460,7 @@ pub fn clothing() -> Result<serde_json::Value, String> {
         )?;
         h.runtime.core.save()?;
         let mut restored = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
@@ -5548,20 +5501,23 @@ pub fn vitals() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-        for (&id, b) in &h.runtime.core.catalog.blocks {
-            h.runtime.core.world.collidable[id as usize] = b.collidable;
-            h.runtime.core.world.friction[id as usize] = b.friction;
-            h.runtime.core.world.no_smooth_rise[id as usize] = b.no_smooth_rise;
-            h.runtime.core.world.ray_flags[id as usize] = b.ray_flags;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
+        let catalog = h.runtime.core.simulation.catalog().clone();
+        for (&id, b) in &catalog.blocks {
+            h.runtime.core.simulation.terrain_mut().collidable[id as usize] = b.collidable;
+            h.runtime.core.simulation.terrain_mut().friction[id as usize] = b.friction;
+            h.runtime.core.simulation.terrain_mut().no_smooth_rise[id as usize] = b.no_smooth_rise;
+            h.runtime.core.simulation.terrain_mut().ray_flags[id as usize] = b.ray_flags;
         }
         let owner = h.add(tcp, None)?;
         let observer = h.add(!tcp, None)?;
         let id = h.peers[owner].id;
         crate::vitals_server::prepare_course(&mut h.runtime.core)?;
         let observer_id = h.peers[observer].id;
-        let side = h.runtime.core.spawn;
+        let side = h.runtime.core.simulation.spawn_point();
         h.runtime
             .core
             .simulation
@@ -5639,7 +5595,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
         )?;
         h.runtime.core.save()?;
         let mut restored = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         let state_json = |c: &Core| serde_json::to_value(c.player(id).unwrap().vitals).unwrap();
@@ -5647,11 +5603,14 @@ pub fn vitals() -> Result<serde_json::Value, String> {
             state_json(&restored) == state_json(&h.runtime.core),
             "Body temperature/wetness save state diverged",
         )?;
-        restored.connected = h.runtime.core.connected.clone();
+        restored
+            .simulation
+            .restore_connections(h.runtime.core.simulation.connected())
+            .unwrap();
         for _ in 0..90 {
             for c in [&mut restored, &mut h.runtime.core] {
-                let tick = c.tick;
-                let mut a = c.detach_player(id).unwrap();
+                let tick = c.tick();
+                let mut a = c.player(id).unwrap().saved();
                 a.input = Input {
                     active: true,
                     ..Default::default()
@@ -5667,7 +5626,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
         }
         // Runtime wetness, rather than a constant, must select the wet wear period.
         let c = &mut h.runtime.core;
-        let mut a = c.detach_player(id).unwrap();
+        let mut a = c.player(id).unwrap().saved();
         a.clothing_motion = true;
         a.clothing.as_mut().unwrap().last_time = Some(749.5);
         let mut wet = a.clothing.clone().unwrap();
@@ -5687,7 +5646,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
             "Production clothing update ignored runtime wetness",
         )?;
         // Temperature injuries enter general health directly, never the armor roll.
-        let mut a = c.detach_player(id).unwrap();
+        let mut a = c.player(id).unwrap().saved();
         a.view.health = 1.;
         a.vitals.temperature = 2.;
         let armor_random = a.clothing.as_ref().unwrap().random.state();
@@ -5724,7 +5683,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
             }
         }
         c.edit(IVec3::new(21, 65, 0), 92);
-        let mut a = c.detach_player(id).unwrap();
+        let mut a = c.player(id).unwrap().saved();
         a.body = Some(crate::locomotion::Body::from_eye(Vec3::new(
             20.5,
             65. + crate::locomotion::EYE,
@@ -5765,8 +5724,10 @@ pub fn weather() -> Result<serde_json::Value, String> {
     let mut reports = Vec::new();
     for tcp in [false, true] {
         let mut h = Harness::new()?;
-        h.runtime.core.catalog =
-            Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+        h.runtime
+            .core
+            .simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
         crate::weather_ui::prepare_course(&mut h.runtime.core, 0.125, 1)?;
         let owner = h.add(tcp, None)?;
         let observer = h.add(!tcp, None)?;
@@ -5813,12 +5774,12 @@ pub fn weather() -> Result<serde_json::Value, String> {
         let open = IVec3::new(-2, 65, 1);
         let roof = IVec3::new(7, 65, 4);
         require(
-            h.runtime.core.world.value(open) >> 14 == 14
-                && h.runtime.core.world.value(roof) >> 14 == 15,
+            h.runtime.core.simulation.terrain().value(open) >> 14 == 14
+                && h.runtime.core.simulation.terrain().value(roof) >> 14 == 15,
             &format!(
                 "Rain does not distinguish exposed/sheltered campfires: {} {}",
-                h.runtime.core.world.value(open),
-                h.runtime.core.world.value(roof)
+                h.runtime.core.simulation.terrain().value(open),
+                h.runtime.core.simulation.terrain().value(roof)
             ),
         )?;
         h.wait(|h| {
@@ -5882,17 +5843,17 @@ pub fn weather() -> Result<serde_json::Value, String> {
             h.pump()?;
         }
         require(
-            crate::weather::column(&h.runtime.core.world, 0, 6).kind == 1
+            crate::weather::column(h.runtime.core.simulation.terrain(), 0, 6).kind == 1
                 && h.runtime.core.player(id).unwrap().vitals.wetness < before_snow,
             "Snow incorrectly wets the player",
         )?;
         h.runtime.core.save()?;
         let mut a = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         let mut b = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
@@ -5902,14 +5863,18 @@ pub fn weather() -> Result<serde_json::Value, String> {
                     == h.runtime.core.simulation.time().weather.random.state(),
             "Original load fade reset / manual infinity / server RNG save differ",
         )?;
-        a.connected = h.runtime.core.connected.clone();
-        b.connected = a.connected.clone();
+        a.simulation
+            .restore_connections(h.runtime.core.simulation.connected())
+            .unwrap();
+        b.simulation
+            .restore_connections(a.simulation.connected())
+            .unwrap();
         for _ in 0..90 {
             for c in [&mut a, &mut b] {
                 c.command(
                     id,
                     c.player(id).unwrap().view.acknowledged + 1,
-                    c.tick,
+                    c.tick(),
                     Intent::Input(Input {
                         active: true,
                         ..Default::default()
@@ -6011,8 +5976,8 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             .as_ref()
             .unwrap()
             .reading(gauge);
-        let before_revision = h.runtime.core.revision;
-        let before_edits = h.runtime.core.world.edits.clone();
+        let before_revision = h.runtime.core.revision();
+        let before_edits = h.runtime.core.simulation.terrain().edits.clone();
         let mut replica = Terrain::new(42, true);
         for chunk in h.peers[observer].chunks.values() {
             apply_chunk(&mut replica, chunk.clone())?;
@@ -6034,7 +5999,11 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             .time()
             .calendar
             .view(h.runtime.core.simulation.time().elapsed);
-        h.runtime.core.world.set_environment(winter.clone());
+        h.runtime
+            .core
+            .simulation
+            .terrain_mut()
+            .set_environment(winter.clone());
         h.wait(|h| h.peers[observer].environment.as_ref() == Some(&winter))
             .map_err(|e| {
                 format!(
@@ -6052,7 +6021,7 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             "Winter climate does not recolor client terrain",
         )?;
         let world = crate::thermal::TerrainWorld {
-            world: &h.runtime.core.world,
+            world: h.runtime.core.simulation.terrain(),
             time: h.runtime.core.simulation.time().elapsed,
         };
         require(
@@ -6080,8 +6049,8 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             "Production gauge ignored the seasonal environment",
         )?;
         require(
-            h.runtime.core.revision == before_revision
-                && h.runtime.core.world.edits == before_edits,
+            h.runtime.core.revision() == before_revision
+                && h.runtime.core.simulation.terrain().edits == before_edits,
             "Season color changes mutate logical terrain",
         )?;
         // Original cached starts survive a live year change, then rebuild on Load.
@@ -6100,8 +6069,8 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             .view(h.runtime.core.simulation.time().elapsed);
         h.runtime.core.simulation.time_mut().calendar.game_time = 23.;
         h.runtime.core.save()?;
-        let mut a = Core::open(h.runtime.core.config.clone(), catalog())?;
-        let mut b = Core::open(h.runtime.core.config.clone(), catalog())?;
+        let mut a = Core::open(h.runtime.core.launch_config(), catalog())?;
+        let mut b = Core::open(h.runtime.core.launch_config(), catalog())?;
         let loaded = a
             .simulation
             .time()
@@ -6114,14 +6083,18 @@ pub fn calendar() -> Result<serde_json::Value, String> {
                 && cached.sky - loaded.sky > 0.5,
             "Original load-cached day boundaries or session clock reset differ",
         )?;
-        a.connected = h.runtime.core.connected.clone();
-        b.connected = a.connected.clone();
+        a.simulation
+            .restore_connections(h.runtime.core.simulation.connected())
+            .unwrap();
+        b.simulation
+            .restore_connections(a.simulation.connected())
+            .unwrap();
         for _ in 0..90 {
             for c in [&mut a, &mut b] {
                 c.command(
                     id,
                     c.player(id).unwrap().view.acknowledged + 1,
-                    c.tick,
+                    c.tick(),
                     Intent::Input(Input {
                         active: true,
                         ..Default::default()
@@ -6177,12 +6150,12 @@ pub fn sky_clock() -> Result<serde_json::Value, String> {
             && h.peers[owner].game_time == clock
             && h.peers[late].game_time == clock
     })?;
-    let before_tick = h.runtime.core.tick;
+    let before_tick = h.runtime.core.tick();
     for _ in 0..20 {
         h.pump()?;
     }
     require(
-        h.runtime.core.tick > before_tick
+        h.runtime.core.tick() > before_tick
             && h.runtime.core.simulation.time().calendar.game_time == clock,
         "Paused sky clock follows transport tick",
     )?;
@@ -6216,7 +6189,7 @@ pub fn sky_clock() -> Result<serde_json::Value, String> {
     )?;
     h.runtime.core.save()?;
     let elapsed = h.runtime.core.simulation.time().elapsed;
-    let loaded = Core::open(h.runtime.core.config.clone(), catalog())?;
+    let loaded = Core::open(h.runtime.core.launch_config(), catalog())?;
     require(
         loaded.simulation.time().elapsed == elapsed
             && loaded.simulation.time().calendar.game_time == 0.,
@@ -6240,7 +6213,9 @@ pub fn lightning() -> Result<serde_json::Value, String> {
         for leaves in [true, false] {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut c = core(dir.path(), true)?;
-            c.catalog = Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+            c.simulation.set_catalog(
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            );
             let seed = crate::lightning_server::prepare_course(&mut c, 0., leaves)?;
             let target = IVec3::new(2, 65, 0);
             let mut tokens = Vec::new();
@@ -6347,15 +6322,13 @@ pub fn lightning() -> Result<serde_json::Value, String> {
                 require(
                     h.runtime
                         .core
-                        .blast
-                        .on_fire
-                        .get(&(id << 1))
+                        .simulation
+                        .body_fire(crate::locomotion::BodyId::Player(id))
                         .is_some_and(|s| s.duration > 0.)
                         && h.runtime
                             .core
-                            .blast
-                            .on_fire
-                            .get(&(other << 1))
+                            .simulation
+                            .body_fire(crate::locomotion::BodyId::Player(other))
                             .is_some_and(|s| s.duration > 0.),
                     "Leaf-suppressed strike did not leave both nearby bodies burning",
                 )?;
@@ -6363,7 +6336,7 @@ pub fn lightning() -> Result<serde_json::Value, String> {
                 require(h.peers[owner].blasts.iter().any(|effect| matches!(effect,crate::blast::Effect::Explosion {center,..} if *center==[2,66,0])), "Natural lightning did not execute server explosion")?;
             }
             require(
-                h.runtime.core.world.value(target) == if leaves { 15 } else { 0 },
+                h.runtime.core.simulation.terrain().value(target) == if leaves { 15 } else { 0 },
                 "Natural leaves suppression/explosion not applied",
             )?;
             let paused = serde_json::to_value(h.runtime.core.simulation.storm()).unwrap();
@@ -6387,7 +6360,7 @@ pub fn lightning() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[late].accepted(command) == Some(true))?;
             h.runtime.core.save()?;
             let loaded = Core::open(
-                h.runtime.core.config.clone(),
+                h.runtime.core.launch_config(),
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
             require(
@@ -6401,7 +6374,8 @@ pub fn lightning() -> Result<serde_json::Value, String> {
             )?;
             require(
                 loaded.player(id).unwrap().view.lightning_strikes == 1
-                    && loaded.world.chunks.len() == h.runtime.core.world.chunks.len(),
+                    && loaded.simulation.terrain().chunks.len()
+                        == h.runtime.core.simulation.terrain().chunks.len(),
                 "Lightning stats/chunk residency not saved",
             )?;
             for _ in 0..50 {
@@ -6447,8 +6421,11 @@ pub fn block_fragments() -> Result<serde_json::Value, String> {
         ] {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut c = core(dir.path(), false)?;
-            c.catalog = Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
-            c.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
+            c.simulation.set_catalog(
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            );
+            c.simulation
+                .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 4.5]);
             c.simulation.clear_creatures();
             let target = IVec3::new(0, 66, 1);
             c.edit(target, value);
@@ -6470,7 +6447,7 @@ pub fn block_fragments() -> Result<serde_json::Value, String> {
                 tokens.push(token);
             }
             let expected = crate::block_properties::world_debris(
-                &c.world,
+                c.simulation.terrain(),
                 value,
                 target.as_vec3() + Vec3::splat(0.5),
                 1.,
@@ -6502,7 +6479,7 @@ pub fn block_fragments() -> Result<serde_json::Value, String> {
             }))?;
             h.wait(|h| {
                 h.peers[owner].accepted(action) == Some(true)
-                    && h.runtime.core.world.value(target) == 0
+                    && h.runtime.core.simulation.terrain().value(target) == 0
             })?;
             let stop = h.peers[owner].send(Intent::Input(Input::default()))?;
             h.wait(|h| h.peers[owner].accepted(stop) == Some(true))?;
@@ -6551,11 +6528,12 @@ pub fn block_fragments() -> Result<serde_json::Value, String> {
             )?;
             h.runtime.core.save()?;
             let loaded = Core::open(
-                h.runtime.core.config.clone(),
+                h.runtime.core.launch_config(),
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
             require(
-                loaded.blast.next_debris == 2 && loaded.world.value(target) == 0,
+                loaded.simulation.visual_sequence() == 2
+                    && loaded.simulation.terrain().value(target) == 0,
                 "Fragment sequence or terrain not saved",
             )?;
             require(
@@ -6591,7 +6569,8 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
     for tcp in [false, true] {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let mut c = core(dir.path(), true)?;
-        c.catalog = Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+        c.simulation
+            .set_catalog(Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?);
         crate::block_debris_ui::prepare_course(&mut c)?;
         let target = IVec3::new(0, 66, 1);
         let mut tokens = Vec::new();
@@ -6668,7 +6647,7 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
                 "Authoritative elapsed-time dig progress differs from original",
             )?;
             trace.push(serde_json::json!({"frame":relative+1,"phase":view.poking,"progress":view.mining.map_or(0.,|(_,p)|p)}));
-            if core.world.value(target) == 0 {
+            if core.simulation.terrain().value(target) == 0 {
                 break;
             }
         }
@@ -6753,12 +6732,12 @@ pub fn mining_phase() -> Result<serde_json::Value, String> {
         let save = h.peers[owner].send(Intent::Save)?;
         h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(save) == Some(true))?;
         let loaded = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
         require(
-            loaded.world.value(target) == 0
-                && loaded.blast.next_debris == 14
+            loaded.simulation.terrain().value(target) == 0
+                && loaded.simulation.visual_sequence() == 14
                 && loaded.player(h.peers[owner].id).unwrap().view.poking == 0.
                 && loaded
                     .player(h.peers[owner].id)
@@ -6802,7 +6781,9 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
         for x in [3.5, 10.5, 400.5] {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut c = core(dir.path(), true)?;
-            c.catalog = Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+            c.simulation.set_catalog(
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            );
             crate::block_debris_ui::prepare_course(&mut c)?;
             let listeners = [
                 [0.5, 65. + crate::locomotion::EYE, 4.5],
@@ -6856,7 +6837,7 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
                     ..Default::default()
                 }))?;
                 h.pump()?;
-                if h.runtime.core.world.value(target) == 0 {
+                if h.runtime.core.simulation.terrain().value(target) == 0 {
                     break;
                 }
             }
@@ -6903,7 +6884,7 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
                     "Far sounds should be below source audible gate",
                 )?;
             }
-            let before = h.runtime.core.blast.material_audio.as_ref().unwrap();
+            let before = h.runtime.core.simulation.material_audio().unwrap();
             require(
                 before.next == 14
                     && before.pitch.state() == expected.pitch.state()
@@ -6916,10 +6897,10 @@ pub fn material_impacts() -> Result<serde_json::Value, String> {
             let seq = h.peers[owner].send(Intent::Save)?;
             h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(seq) == Some(true))?;
             let loaded = Core::open(
-                h.runtime.core.config.clone(),
+                h.runtime.core.launch_config(),
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
-            let state = loaded.blast.material_audio.as_ref().unwrap();
+            let state = loaded.simulation.material_audio().unwrap();
             require(
                 state.next == 14 && state.pitch.state() == pitch && state.clips.state() == clips,
                 "Sound sequence or RNG not saved",
@@ -6949,7 +6930,6 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
                 flat: true,
                 survival: true,
                 save: dir.path().join("world.server.json"),
-                legacy: None,
                 source: None,
             },
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
@@ -7027,7 +7007,8 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
                     let cell = h
                         .runtime
                         .core
-                        .world
+                        .simulation
+                        .terrain()
                         .value((position + Vec3::Y * 0.1).floor().as_ivec3());
                     let name = crate::footsteps::material(
                         cell,
@@ -7098,7 +7079,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
                 &format!("Missing authority footstep {name}"),
             )?;
         }
-        let before = h.runtime.core.blast.material_audio.as_ref().unwrap();
+        let before = h.runtime.core.simulation.material_audio().unwrap();
         require(
             before.next == random.next
                 && before.pitch.state() == random.pitch.state()
@@ -7114,7 +7095,7 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
                 == (
                     h.runtime.core.simulation.time().calendar.game_time,
                     h.runtime.core.player(id).unwrap().footsteps.phase,
-                    h.runtime.core.blast.material_audio.as_ref().unwrap().next,
+                    h.runtime.core.simulation.material_audio().unwrap().next,
                 ),
             "Paused footsteps advanced",
         )?;
@@ -7123,10 +7104,10 @@ pub fn footsteps() -> Result<serde_json::Value, String> {
         h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(save) == Some(true))
             .map_err(|e| format!("footstep save wait: {e}"))?;
         let loaded = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
         )?;
-        let restored = loaded.blast.material_audio.as_ref().unwrap();
+        let restored = loaded.simulation.material_audio().unwrap();
         require(
             restored.next == random.next
                 && restored.pitch.state() == random.pitch.state()
@@ -7160,14 +7141,13 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                     flat: true,
                     survival: true,
                     save: dir.path().join("metabolism.server.json"),
-                    legacy: None,
                     source: None,
                 },
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
             crate::level_ui::prepare_course(&mut c)?;
             if water {
-                c.naked_spawn = true;
+                c.simulation.set_naked_spawn(true);
                 for x in 0..=12 {
                     for z in 0..=12 {
                         for y in 65..=68 {
@@ -7178,7 +7158,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
             }
             let (id, token) = c.join("Metabolism owner".into(), None)?;
             if water {
-                let mut a = c.detach_player(id).unwrap();
+                let mut a = c.player(id).unwrap().saved();
                 a.view.position = [4.5, 66. + EYE, 4.5];
                 a.body = Some(Body {
                     position: [4.5, 66., 4.5],
@@ -7199,7 +7179,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
             }
             c.disconnect(id);
             let (observer_id, observer_token) = c.join("Metabolism observer".into(), None)?;
-            let mut a = c.detach_player(observer_id).unwrap();
+            let mut a = c.player(observer_id).unwrap().saved();
             a.view.position = [-5.5, 65. + EYE, -5.5];
             a.body = Some(Body {
                 position: [-5.5, 65., -5.5],
@@ -7464,7 +7444,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
             let saved = &h.runtime.core.player(id).unwrap();
             let old = saved.metabolism.as_ref().unwrap();
             let loaded = Core::open(
-                h.runtime.core.config.clone(),
+                h.runtime.core.launch_config(),
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
             let new = loaded.player(id).unwrap().metabolism.as_ref().unwrap();
@@ -7541,14 +7521,13 @@ pub fn levels() -> Result<serde_json::Value, String> {
                         flat: true,
                         survival: false, // Source fixed-factor movement world is Creative.
                         save: dir.path().join("world.server.json"),
-                        legacy: None,
                         source: None,
                     },
                     Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
                 )?;
                 crate::level_ui::prepare_course(&mut c)?;
                 let (id, token) = c.join("Level owner".into(), None)?;
-                let mut a = c.detach_player(id).unwrap();
+                let mut a = c.player(id).unwrap().saved();
                 a.view.level = trace["level"].as_f64().unwrap() as f32;
                 let layers: [Vec<u32>; 4] =
                     serde_json::from_value(trace["layers"].clone()).unwrap();
@@ -7568,7 +7547,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                 c.put_player(a.view.id, a);
                 c.disconnect(id);
                 let (observer_id, observer_token) = c.join("Level observer".into(), None)?;
-                let mut observer = c.detach_player(observer_id).unwrap();
+                let mut observer = c.player(observer_id).unwrap().saved();
                 observer.view.position = [-5.5, 65. + EYE, -5.5];
                 observer.body = Some(Body {
                     position: [-5.5, 65., -5.5],
@@ -7656,7 +7635,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                 let seq = h.peers[owner].send(Intent::Save)?;
                 h.wait(|h| h.peers[owner].accepted(seq) == Some(true) && h.peers[owner].saved)?;
                 let loaded = Core::open(
-                    h.runtime.core.config.clone(),
+                    h.runtime.core.launch_config(),
                     Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
                 )?;
                 require(
@@ -7685,7 +7664,6 @@ pub fn levels() -> Result<serde_json::Value, String> {
                     flat: true,
                     survival: true,
                     save: dir.path().join("mining.server.json"),
-                    legacy: None,
                     source: None,
                 },
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
@@ -7750,7 +7728,7 @@ pub fn levels() -> Result<serde_json::Value, String> {
                     checks += 1;
                     last_progress = progress;
                 }
-                if h.runtime.core.world.value(cell) == 0 {
+                if h.runtime.core.simulation.terrain().value(cell) == 0 {
                     broken = true;
                     break;
                 }
@@ -7797,14 +7775,13 @@ pub fn ladders() -> Result<serde_json::Value, String> {
                     flat: true,
                     survival: false, // Original full-body ladder fixture uses Creative mode.
                     save: dir.path().join("world.server.json"),
-                    legacy: None,
                     source: None,
                 },
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
             // Original numeric course uses SpeedFactor=1 and no garments.
             // This initial state is prepared before Runtime takes ownership.
-            c.naked_spawn = true;
+            c.simulation.set_naked_spawn(true);
             crate::ladder_ui::prepare_course(&mut c)?;
             let x = if material == 59 { 0.5 } else { 3.5 };
             let mut tokens = Vec::new();
@@ -7816,7 +7793,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
             .enumerate()
             {
                 let (id, token) = c.join(format!("Ladder {i}"), None)?;
-                let mut a = c.detach_player(id).unwrap();
+                let mut a = c.player(id).unwrap().saved();
                 a.view.position = p;
                 a.body = Some(crate::locomotion::Body {
                     position: [p[0], 65., p[2]],
@@ -7937,7 +7914,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
             let seq = h.peers[owner].send(Intent::Save)?;
             h.wait(|h| h.peers[owner].saved && h.peers[owner].accepted(seq) == Some(true))?;
             let loaded = Core::open(
-                h.runtime.core.config.clone(),
+                h.runtime.core.launch_config(),
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
             )?;
             require(
@@ -7970,7 +7947,6 @@ pub fn ladders() -> Result<serde_json::Value, String> {
                 flat: true,
                 survival: true,
                 save: dir.path().join("world.server.json"),
-                legacy: None,
                 source: None,
             },
             Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
@@ -7978,7 +7954,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
         crate::ladder_ui::prepare_course(&mut c)?;
         let (id, token) = c.join("Ladder builder".into(), None)?;
         let p = [7.5, 65. + crate::locomotion::EYE, 3.5];
-        let mut a = c.detach_player(id).unwrap();
+        let mut a = c.player(id).unwrap().saved();
         a.view.position = p;
         a.view.inventory.add_slot(0, 59, 1);
         c.put_player(a.view.id, a);
@@ -8015,10 +7991,10 @@ pub fn ladders() -> Result<serde_json::Value, String> {
             target: Some(observed),
             ..Default::default()
         }))?;
-        h.wait(|h| h.runtime.core.world.value(placed) == 59 | (1 << 14))?;
+        h.wait(|h| h.runtime.core.simulation.terrain().value(placed) == 59 | (1 << 14))?;
         for target in [placed, wall] {
             for _ in 0..180 {
-                if h.runtime.core.world.value(target) == 0 {
+                if h.runtime.core.simulation.terrain().value(target) == 0 {
                     break;
                 }
                 let observed = Target {
@@ -8036,12 +8012,17 @@ pub fn ladders() -> Result<serde_json::Value, String> {
                 h.pump()?;
             }
             require(
-                h.runtime.core.world.value(target) == 0,
+                h.runtime.core.simulation.terrain().value(target) == 0,
                 "Normal input failed to break placed ladder/support",
             )?;
         }
         require(
-            h.runtime.core.world.value(IVec3::new(6, 66, 4)) == 0,
+            h.runtime
+                .core
+                .simulation
+                .terrain()
+                .value(IVec3::new(6, 66, 4))
+                == 0,
             "Unsupported ladder did not drop after neighbor changed",
         )?;
         let seq = h.peers[owner].send(Intent::Input(Input {
@@ -8058,7 +8039,7 @@ pub fn ladders() -> Result<serde_json::Value, String> {
 }
 
 pub fn run() -> Result<(), String> {
-    let mut report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"legacy_migration":legacy_migration()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"material_impacts":material_impacts()?,"footsteps":footsteps()?,"ladders":ladders()?,"creative":creative()?});
+    let mut report = serde_json::json!({"protocol":VERSION,"tick_hz":HZ,"concurrency_local_tcp":concurrency(false)?,"concurrency_tcp_tcp":concurrency(true)?,"validation":validation()?,"determinism":deterministic()?,"transport":malformed_transport()?,"framing_and_startup":framing_and_startup()?,"workbench_and_food":workbench_and_food()?,"server_app_lifecycle":lifecycle()?,"movement_course":movement()?,"shape_course":shapes()?,"stance_course":stance()?,"body_dynamics":body_dynamics()?,"fluids":fluids()?,"spreading":spreading()?,"buckets":buckets()?,"pickables":pickables()?,"drop_overrides":drop_overrides()?,"inventory":inventory()?,"crafting":crafting()?,"furnaces":furnaces()?,"explosions":explosions()?,"fires":fires()?,"body_fire":body_fire()?,"campfires":campfires()?,"world_fire_effects":world_fire_effects()?,"thermal":thermal()?,"clothing":clothing()?,"vitals":vitals()?,"calendar":calendar()?,"sky_clock":sky_clock()?,"weather":weather()?,"lightning":lightning()?,"block_fragments":block_fragments()?,"mining_phase":mining_phase()?,"material_impacts":material_impacts()?,"footsteps":footsteps()?,"ladders":ladders()?,"creative":creative()?});
     report["levels"] = levels()?;
     report["metabolism"] = metabolism()?;
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
@@ -8087,7 +8068,7 @@ pub fn chests() -> Result<serde_json::Value, String> {
         c.disconnect(id);
         let (other_id, other_token) = c.join("Observer".into(), None)?;
         {
-            let mut a = c.detach_player(other_id).unwrap();
+            let mut a = c.player(other_id).unwrap().saved();
             a.view.position = [2.5, 65. + crate::locomotion::EYE, 0.5];
             a.body = None;
             a.view.inventory = Inventory::default();
@@ -8160,11 +8141,11 @@ pub fn chests() -> Result<serde_json::Value, String> {
         )?;
         let saved = h.runtime.core.simulation.chests_snapshot()[&p].saved();
         h.runtime.core.save()?;
-        let config = h.runtime.core.config.clone();
+        let config = h.runtime.core.launch_config();
         let bytes = std::fs::read(&config.save).map_err(|e| e.to_string())?;
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         require(
-            value["version"] == 7,
+            value["version"] == crate::authority::SAVE_VERSION,
             "Chest and fatigue save must reject older readers",
         )?;
         let mut reloaded = Core::open(config.clone(), catalog())?;
@@ -8199,16 +8180,16 @@ pub fn chests() -> Result<serde_json::Value, String> {
         )?;
         std::fs::write(&config.save, bytes).map_err(|e| e.to_string())?;
         // No-container old worlds retain schema 2 and load without any chest side effects.
-        let legacy = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let old = core(legacy.path(), true)?;
+        let empty = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let old = core(empty.path(), true)?;
         old.save()?;
         let v: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&old.config.save).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(&old.storage.save).unwrap()).unwrap();
         require(
-            v["version"] == 2 && v.get("chests").is_none(),
+            v["version"] == crate::authority::SAVE_VERSION && v.get("chests").is_none(),
             "Old empty world changed format",
         )?;
-        reports.push(serde_json::json!({"owner":if tcp_owner{"TCP"}else{"local"},"observer":"TCP","initialization_before_runtime":true,"normal_input_opens_chest":true,"shared_stack_consumed_once":true,"stale_request_rejected":true,"split":true,"save_load_slots_rng_identity":true,"chest_save_version":7,"empty_legacy_save_version":2,"demolition_drops_once":true,"replacement_identity_changes":true,"invalid_saved_stack_rejected":true}));
+        reports.push(serde_json::json!({"owner":if tcp_owner{"TCP"}else{"local"},"observer":"TCP","initialization_before_runtime":true,"normal_input_opens_chest":true,"shared_stack_consumed_once":true,"stale_request_rejected":true,"split":true,"save_load_slots_rng_identity":true,"chest_save_version":crate::authority::SAVE_VERSION,"empty_save_version":crate::authority::SAVE_VERSION,"demolition_drops_once":true,"replacement_identity_changes":true,"invalid_saved_stack_rejected":true}));
     }
     let report = serde_json::json!({"cases":reports});
     std::fs::write(
@@ -8246,11 +8227,15 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
                     "table" => {
                         if c.simulation.table(&p).is_none() {
                             c.simulation
-                                .set_table(p, crate::crafting_table::Table::new(3, c.revision, 42))
+                                .set_table(
+                                    p,
+                                    crate::crafting_table::Table::new(3, c.revision(), 42),
+                                )
                                 .unwrap_or_else(|error| c.simulation_error = Some(error));
                         }
+                        let catalog = c.simulation.catalog().clone();
                         if let Some(mut t) = c.simulation.table_mut(&p) {
-                            t.add(0, 9, 5, &c.catalog, 1.);
+                            t.add(0, 9, 5, &catalog, 1.);
                         }
                     }
                     "furnace" => {
@@ -8266,14 +8251,16 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
             }
             let (id, token) = c.join("World drop owner".into(), None)?;
             {
-                let mut a = c.detach_player(id).unwrap();
+                let mut a = c.player(id).unwrap().saved();
                 a.view.inventory = if kind == "creative" {
                     Inventory::creative()
                 } else {
                     Inventory::default()
                 };
                 a.view.inventory.add_slot(0, 9, 5);
-                a.view.personal_crafting.add(0, 9, 5, &c.catalog, 1.);
+                a.view
+                    .personal_crafting
+                    .add(0, 9, 5, c.simulation.catalog(), 1.);
                 let mut state = crate::clothing::State::new(42);
                 state.set(1, vec![203 | (37 << 14), 203 | (1 << 14)]);
                 a.view.clothes = (&state).into();
@@ -8283,7 +8270,7 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
             c.disconnect(id);
             let (observer_id, observer_token) = c.join("Observer".into(), None)?;
             {
-                let mut a = c.detach_player(observer_id).unwrap();
+                let mut a = c.player(observer_id).unwrap().saved();
                 a.view.position = [2.5, 65. + crate::locomotion::EYE, 0.5];
                 a.body = None;
                 c.put_player(a.view.id, a);
@@ -8486,7 +8473,7 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
             let drops = h.peers[owner].pickables.clone();
             inventory_command(&mut h, owner, Intent::Save, true)?;
             h.wait(|h| h.peers[owner].saved)?;
-            let saved = Core::open(h.runtime.core.config.clone(), catalog())?;
+            let saved = Core::open(h.runtime.core.launch_config(), catalog())?;
             require(
                 saved.simulation.pickable_snapshot().items == drops
                     && serde_json::to_value(saved.simulation.pickable_snapshot()).unwrap()["random"]
@@ -8529,7 +8516,7 @@ pub fn hotbars() -> Result<serde_json::Value, String> {
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut c = core(dir.path(), !creative)?;
             let (id, token) = c.join("Legacy toolbar".into(), None)?;
-            let mut a = c.detach_player(id).unwrap();
+            let mut a = c.player(id).unwrap().saved();
             a.view.inventory = if creative {
                 Inventory::creative()
             } else {
@@ -8549,7 +8536,7 @@ pub fn hotbars() -> Result<serde_json::Value, String> {
             c.simulation.time_mut().elapsed = 123.5;
             c.disconnect(id);
             c.save()?;
-            let c = Core::open(c.config.clone(), catalog())?;
+            let c = Core::open(c.launch_config(), catalog())?;
             require(
                 c.player(id).unwrap().view.inventory.visible == 10,
                 "Legacy reader must retain stored slots until authority adoption",
@@ -8642,14 +8629,14 @@ pub fn hotbars() -> Result<serde_json::Value, String> {
                 "Repeated layout duplicated hidden items",
             )?;
             inventory_command(&mut h, owner, Intent::Save, true)?;
-            let saved = Core::open(h.runtime.core.config.clone(), catalog())?;
+            let saved = Core::open(h.runtime.core.launch_config(), catalog())?;
             require(
                 saved.player(id).unwrap().view.inventory.visible == 7
                     && saved.simulation.pickable_count() == 3
                     && *saved.player(id).unwrap().token == token,
                 "Migration save/identity readback",
             )?;
-            cases.push(serde_json::json!({"creative":creative,"owner_transport":if tcp{"TCP"}else{"local"},"observer_transport":"TCP","legacy_actual_save_read_before_runtime":true,"post_runtime_simulation_injection":false,"visible":7,"active":6,"fixed_velocity_hidden_drops":expected_counts,"repeat_layout_no_duplicate":true,"hidden_target_rejected":true,"saved_inventory_and_credentials":true}));
+            cases.push(serde_json::json!({"creative":creative,"owner_transport":if tcp{"TCP"}else{"local"},"observer_transport":"TCP","actual_save_read_before_runtime":true,"post_runtime_simulation_injection":false,"visible":7,"active":6,"fixed_velocity_hidden_drops":expected_counts,"repeat_layout_no_duplicate":true,"hidden_target_rejected":true,"saved_inventory_and_credentials":true}));
         }
     }
     let r = serde_json::json!({"cases":cases});
@@ -8668,7 +8655,9 @@ pub fn modes() -> Result<serde_json::Value, String> {
             let adventure_respawn = mode == Mode::Adventure && reports.len() >= 12;
             let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
             let mut c = core(dir.path(), mode != Mode::Creative)?;
-            c.catalog = Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?;
+            c.simulation.set_catalog(
+                Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
+            );
             let rules = Rules {
                 mode,
                 name: "Mode 42".into(),
@@ -8695,7 +8684,7 @@ pub fn modes() -> Result<serde_json::Value, String> {
                 "Mode initial cooked fish count",
             )?;
             {
-                let mut a = c.detach_player(owner_id).unwrap();
+                let mut a = c.player(owner_id).unwrap().saved();
                 a.view.position = [0.5, 100. + crate::locomotion::EYE, 0.5];
                 a.view.inventory.add_slot(0, 9, 5);
                 c.put_player(a.view.id, a);
@@ -8703,7 +8692,7 @@ pub fn modes() -> Result<serde_json::Value, String> {
             c.disconnect(owner_id);
             let (observer_id, observer_token) = c.join("Observer".into(), None)?;
             {
-                let mut a = c.detach_player(observer_id).unwrap();
+                let mut a = c.player(observer_id).unwrap().saved();
                 a.view.position = [4.5, 65. + crate::locomotion::EYE, 1.5];
                 a.view.inventory.add_slot(0, 9, 3);
                 c.put_player(a.view.id, a);
@@ -8717,7 +8706,7 @@ pub fn modes() -> Result<serde_json::Value, String> {
             )?;
             let baseline_path = runtime
                 .core
-                .config
+                .storage
                 .save
                 .with_extension("adventure-restart.json");
             let baseline = std::fs::read(&baseline_path).ok();
@@ -8855,7 +8844,7 @@ pub fn modes() -> Result<serde_json::Value, String> {
                 }
             }
             inventory_command(&mut h, observer, Intent::Save, true)?;
-            let config = crate::world_rules::saved_config(&h.runtime.core.config.save)?;
+            let config = crate::world_rules::saved_config(&h.runtime.core.storage.save)?;
             let loaded = Core::open(
                 config,
                 Catalog::load(std::path::Path::new("assets")).map_err(|e| e.to_string())?,
@@ -8865,17 +8854,12 @@ pub fn modes() -> Result<serde_json::Value, String> {
                 "Saved rules/identity do not reload",
             )?;
             let saved: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(&loaded.config.save).map_err(|e| e.to_string())?,
+                &std::fs::read(&loaded.storage.save).map_err(|e| e.to_string())?,
             )
             .unwrap();
-            let has_sleep = saved["players"]
-                .as_object()
-                .unwrap()
-                .values()
-                .any(|a| a.get("sleep").is_some());
             require(
-                saved["version"] == if has_sleep { 7 } else { 4 },
-                "Persisted sleep fields require the new reader; untouched snapshots retain their original format",
+                saved["version"] == crate::authority::SAVE_VERSION,
+                "World rules were written with an unexpected save version",
             )?;
             let mut forged = serde_json::to_value(Intent::Input(Input::default())).unwrap();
             forged["Input"]["mode"] = serde_json::json!("Creative");
@@ -8918,7 +8902,7 @@ mod tests {
         super::world_drops().unwrap();
     }
     #[test]
-    fn authority_hotbar_legacy_resize_drops_capacity_local_and_tcp() {
+    fn authority_hotbar_resize_drops_capacity_local_and_tcp() {
         super::hotbars().unwrap();
     }
     #[test]
@@ -8938,7 +8922,8 @@ mod tests {
                 c.edit(IVec3::new(x, 90, z), 3);
             }
         }
-        c.spawn = [-1.5, 91. + crate::locomotion::EYE, 0.5];
+        c.simulation
+            .set_spawn_point([-1.5, 91. + crate::locomotion::EYE, 0.5]);
         let runtime = Runtime::new(
             c,
             Some("127.0.0.1:0".parse().unwrap()),
@@ -8949,7 +8934,7 @@ mod tests {
         let snapshot = std::fs::read(
             runtime
                 .core
-                .config
+                .storage
                 .save
                 .with_extension("adventure-restart.json"),
         )
@@ -9007,7 +8992,7 @@ mod tests {
                 std::fs::read(
                     h.runtime
                         .core
-                        .config
+                        .storage
                         .save
                         .with_extension("adventure-restart.json")
                 )
@@ -9096,7 +9081,12 @@ mod tests {
                 .all(|s| s.value != 9 && s.value != 21)
         );
         assert!(c.simulation.projectiles().next().is_none());
-        assert!(!c.blast.unsupported.contains("ChestBlockBehavior"));
+        assert!(
+            !c.simulation
+                .blast_runtime()
+                .unsupported
+                .contains("ChestBlockBehavior")
+        );
         let sounds=h.peers[owner].blasts.iter().filter(|e|matches!(e,crate::blast::Effect::Sound{directory,..} if directory=="Audio/PickableCollected")).count();
         assert_eq!(sounds, 2);
         let report = serde_json::json!({"TCP":true,"initial_flight_before_runtime":true,"post_runtime_simulation_injection":false,"only_normal_active_input":true,"pickable_count":3,"projectile_count":1,"stored_count":4,"collect_sounds":sounds,"no_extra_pickable_or_projectile":true});
@@ -9279,7 +9269,7 @@ mod tests {
     }
     #[test]
     #[ignore = "requires original imported block metadata"]
-    fn authority_original_drop_overrides_replication_and_rng_migration() {
+    fn authority_original_drop_overrides_replication_and_rng_reload() {
         let report = drop_overrides().unwrap();
         write_report(
             "validation/block-drops-authority-report.json",
@@ -9317,7 +9307,7 @@ mod tests {
         .unwrap();
     }
     #[test]
-    fn authority_inventory_slots_stale_moves_drops_durability_and_migration() {
+    fn authority_inventory_slots_stale_moves_drops_durability_and_reload() {
         let report = inventory().unwrap();
         write_report(
             "validation/inventory-authority-report.json",
@@ -9397,7 +9387,6 @@ mod tests {
     #[test]
     fn authority_actual_server_app_saves_on_exit() {
         lifecycle().unwrap();
-        legacy_migration().unwrap();
     }
     #[test]
     fn authority_frames_startup_and_world_lock() {

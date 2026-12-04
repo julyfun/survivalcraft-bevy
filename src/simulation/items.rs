@@ -17,8 +17,6 @@ pub struct SpreadState(pub crate::spread::Spread);
 #[derive(Resource, Default)]
 pub struct Campfire(pub Option<crate::campfire::State>);
 #[derive(Resource, Default)]
-pub struct Revision(pub u64);
-#[derive(Resource, Default)]
 pub struct Events {
     pub error: Option<String>,
     pub campfire_requests: Vec<crate::explosions::Request>,
@@ -31,13 +29,12 @@ pub struct Events {
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PickupStep;
 
-pub struct Context<'a> {
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
+#[cfg(test)]
+pub struct Context {
     pub frame: Frame,
     pub rules: Rules,
-    pub revision: u64,
 }
+#[cfg(test)]
 pub struct Output {
     pub events: Events,
 }
@@ -47,24 +44,28 @@ pub fn configure(app: &mut App) {
         .init_resource::<Registry>()
         .init_resource::<SpreadState>()
         .init_resource::<Campfire>()
-        .init_resource::<Revision>()
         .init_resource::<Events>()
         .init_schedule(PickupStep)
-        .add_systems(PickupStep, update_pickables)
-        .add_systems(
-            AuthorityStep,
-            (
-                spawn_corpse_loot,
-                flush_pending,
-                remove_corpses,
-                update_pickables,
-            )
-                .chain()
-                .in_set(Phase::Items),
-        );
+        .add_systems(PickupStep, update_pickables);
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (
+            spawn_corpse_loot,
+            flush_pending,
+            remove_corpses,
+            update_pickables,
+        )
+            .chain()
+            .in_set(FixturePhase::Items),
+    );
 }
 
-fn spawn_corpse_loot(mut effects: ResMut<life::Events>, mut pool: ResMut<Pool>, frame: Res<Frame>) {
+pub(super) fn spawn_corpse_loot(
+    mut effects: ResMut<life::Events>,
+    mut pool: ResMut<Pool>,
+    frame: Res<Frame>,
+) {
     for effect in &effects.players {
         if let life::PlayerEffect::Drop {
             value,
@@ -97,6 +98,7 @@ pub(super) fn flush_pending(
     }
 }
 
+#[cfg(test)]
 fn remove_corpses(
     effects: Res<life::Events>,
     mut identities: ResMut<Identities>,
@@ -121,7 +123,7 @@ struct Environment<'w> {
     spread: ResMut<'w, SpreadState>,
     campfire: ResMut<'w, Campfire>,
     campfire_profiles: Res<'w, crate::campfire::Profiles>,
-    revision: Res<'w, Revision>,
+    revision: Res<'w, terrain_changes::Revision>,
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
     catalog: Res<'w, Catalog>,
@@ -291,23 +293,66 @@ fn update_pickables(
     }
 }
 
+fn run_pickups(world: &mut World) -> Events {
+    world.run_schedule(PickupStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
+}
+
+pub(super) fn run_action(world: &mut World, loose_enabled: bool) -> Result<(), String> {
+    let pickup = run_pickups(world);
+    if let Some(error) = pickup.error {
+        return Err(error);
+    }
+    let rules = world.resource::<Rules>();
+    let (seed, survival) = (rules.seed, rules.survival);
+    let mut fault = None;
+    for cell in pickup.buttons {
+        if let Err(error) = circuits::projectile_hit(world, seed, cell) {
+            fault.get_or_insert(error);
+        }
+    }
+    for position in pickup.chest_sounds {
+        if let Err(error) = effects::publish_blast(
+            world,
+            crate::blast::Effect::Sound {
+                directory: "Audio/PickableCollected".into(),
+                pitch: 0.,
+                position,
+                minimum: 3.,
+            },
+        ) {
+            fault.get_or_insert(error);
+        }
+    }
+    for request in pickup.campfire_requests {
+        if let Err(error) =
+            exploding::admit_request(world, request, fault.is_none().then_some(survival))
+        {
+            fault.get_or_insert(error);
+        }
+        world.resource_mut::<SaveRequest>().record(true);
+    }
+    for effect in pickup.campfire_effects {
+        if let Err(error) = effects::publish_blast(world, effect) {
+            fault.get_or_insert(error);
+        }
+    }
+    world
+        .resource_mut::<SaveRequest>()
+        .record(pickup.save_requested);
+    terrain_changes::flush_shapes(world, loose_enabled, &mut fault);
+    let publication = effects::publish_pickables(world);
+    publication.and(fault.map_or(Ok(()), Err))
+}
+
+#[cfg(test)]
 impl AuthorityWorld {
-    pub fn pickup(
-        &mut self,
-        context: Context<'_>,
-        players: players::Input,
-    ) -> Result<Output, String> {
+    pub fn pickup(&mut self, context: Context, players: players::Input) -> Result<Output, String> {
         let cohort = self.enter_players(players)?;
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
-        self.world.insert_resource(Revision(context.revision));
-        self.world.run_schedule(PickupStep);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        let _players = self.finish_players(cohort, true, false)?;
-        let events = std::mem::take(&mut *self.world.resource_mut::<Events>());
+        let events = run_pickups(&mut self.world);
+        self.finish_players(cohort, true)?;
         Ok(Output { events })
     }
 }
@@ -315,16 +360,7 @@ impl AuthorityWorld {
 impl AuthorityWorld {
     /// Read the canonical objects in insertion order without copying their state.
     pub fn pickables(&self) -> impl Iterator<Item = &Pickable> {
-        self.world
-            .resource::<Registry>()
-            .0
-            .values()
-            .filter_map(|&entity| {
-                self.world
-                    .get::<DroppedItem>(entity)
-                    .map(|item| &item.state)
-            })
-            .chain(self.world.resource::<Pool>().0.items.iter())
+        pickables(&self.world)
     }
     pub fn pickable_count(&self) -> usize {
         self.world.resource::<Registry>().0.len() + self.world.resource::<Pool>().0.items.len()
@@ -368,40 +404,23 @@ impl AuthorityWorld {
         stuck: Option<[f32; 16]>,
         time: f64,
     ) -> u64 {
-        let state = self
-            .world
-            .resource_mut::<Pool>()
-            .0
-            .create(value, count, position, velocity, stuck, time);
-        let id = state.id;
-        let order = self
-            .world
-            .resource::<Registry>()
-            .0
-            .last_key_value()
-            .map_or(0, |(&order, _)| order + 1);
-        let entity = self.world.spawn(DroppedItem { state, order }).id();
-        self.world
-            .resource_mut::<Registry>()
-            .0
-            .insert(order, entity);
-        id
+        spawn_pickable(
+            &mut self.world,
+            value,
+            count,
+            position,
+            velocity,
+            stuck,
+            time,
+        )
     }
+    #[cfg(test)]
     pub(crate) fn take_pickable_events(&mut self) -> Vec<crate::pickables::Event> {
         std::mem::take(&mut self.world.resource_mut::<Pool>().0.events)
     }
-    pub fn take_pickable_effects(&mut self) -> Vec<crate::pickables::Effect> {
-        std::mem::take(&mut self.world.resource_mut::<Pool>().0.effects)
-    }
+    #[cfg(test)]
     pub fn apply_pickable_dynamics(&mut self, dynamics: &[crate::explosions::BlastPickable]) {
-        self.world.resource_scope(|world, registry: Mut<Registry>| {
-            for (&entity, after) in registry.0.values().zip(dynamics) {
-                if let Some(mut item) = world.get_mut::<DroppedItem>(entity) {
-                    item.state.velocity = after.velocity;
-                    item.state.removed = after.to_remove;
-                }
-            }
-        });
+        apply_pickable_dynamics(&mut self.world, dynamics);
     }
 
     #[cfg(test)]
@@ -417,6 +436,53 @@ impl AuthorityWorld {
         self.world.resource_mut::<Registry>().0.clear();
         self.world.resource_mut::<Pool>().0.items.clear();
     }
+}
+
+pub(super) fn pickables(world: &World) -> impl Iterator<Item = &Pickable> {
+    world
+        .resource::<Registry>()
+        .0
+        .values()
+        .filter_map(|&entity| world.get::<DroppedItem>(entity).map(|item| &item.state))
+        .chain(world.resource::<Pool>().0.items.iter())
+}
+
+pub(super) fn apply_pickable_dynamics(
+    world: &mut World,
+    dynamics: &[crate::explosions::BlastPickable],
+) {
+    world.resource_scope(|world, registry: Mut<Registry>| {
+        for (&entity, after) in registry.0.values().zip(dynamics) {
+            if let Some(mut item) = world.get_mut::<DroppedItem>(entity) {
+                item.state.velocity = after.velocity;
+                item.state.removed = after.to_remove;
+            }
+        }
+    });
+}
+
+pub(super) fn spawn_pickable(
+    world: &mut World,
+    value: u32,
+    count: u32,
+    position: [f32; 3],
+    velocity: Option<[f32; 3]>,
+    stuck: Option<[f32; 16]>,
+    time: f64,
+) -> u64 {
+    let state = world
+        .resource_mut::<Pool>()
+        .0
+        .create(value, count, position, velocity, stuck, time);
+    let id = state.id;
+    let order = world
+        .resource::<Registry>()
+        .0
+        .last_key_value()
+        .map_or(0, |(&order, _)| order + 1);
+    let entity = world.spawn(DroppedItem { state, order }).id();
+    world.resource_mut::<Registry>().0.insert(order, entity);
+    id
 }
 
 #[cfg(test)]

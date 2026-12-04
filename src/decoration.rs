@@ -87,9 +87,19 @@ fn tree_type(
     };
     (rng.unit() < density * chance).then_some(kind)
 }
-fn trees_table() -> &'static Brushes {
-    static TREES: OnceLock<Brushes> = OnceLock::new();
-    TREES.get_or_init(|| crate::brush::decode(include_bytes!("data/tree-brushes24.bin.gz")))
+fn trees_table() -> Result<&'static Brushes, &'static str> {
+    static TREES: OnceLock<Result<Brushes, String>> = OnceLock::new();
+    TREES
+        .get_or_init(|| {
+            crate::brush::decode(include_bytes!("data/tree-brushes24.bin.gz"), 6)
+                .map_err(|error| format!("Invalid tree brushes: {error}"))
+        })
+        .as_ref()
+        .map_err(String::as_str)
+}
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    trees_table().map(|_| ())
 }
 
 pub(crate) fn generate(seed: u32, k: IVec2, c: &mut Chunk) {
@@ -209,6 +219,7 @@ fn logs(seed: u32, k: IVec2, c: &mut Chunk) {
 }
 
 fn trees(seed: u32, k: IVec2, c: &mut Chunk) {
+    let Ok(table) = trees_table() else { return };
     let mut rng = random(seed, k, 3943);
     let (temp, hum) = c.climate[0];
     let bonus = if hash(k.x.wrapping_add(1000i32.wrapping_mul(k.y)) as u32) % 1000 < 300 {
@@ -238,7 +249,7 @@ fn trees(seed: u32, k: IVec2, c: &mut Chunk) {
             continue;
         }
         if let Some(kind) = tree_type(&mut rng, temp as i32 + adjustment(y), hum, y, 1.) {
-            let group = &trees_table()[kind];
+            let group = &table[kind];
             let index = rng.range(0, group.len() as i32 - 1) as usize;
             paint(
                 c,
@@ -580,7 +591,8 @@ fn graves(seed: u32, k: IVec2, c: &mut Chunk) {
             for i in 0..4 {
                 let face = (start + i) % 4;
                 let p = FACES[face];
-                let side = IVec3::new(-p.z, 0, p.x);
+                let side_face = (face + 3) % 4;
+                let side = FACES[side_face];
                 let x1 = if p.x < 0 { px - 2 } else { px - 1 };
                 let x2 = if p.x > 0 { px + 2 } else { px + 1 };
                 let z1 = if p.z < 0 { pz - 2 } else { pz - 1 };
@@ -628,7 +640,6 @@ fn graves(seed: u32, k: IVec2, c: &mut Chunk) {
                 let last = rng.range(1, 2);
                 let height = if raised { y + 2 } else { y + 1 };
                 c.set_value(px, height, pz, 189 | (data << 14));
-                let side_face = FACES.iter().position(|&v| v == side).unwrap();
                 for step in first..=last {
                     let bx = px + p.x * step;
                     let bz = pz + p.z * step;

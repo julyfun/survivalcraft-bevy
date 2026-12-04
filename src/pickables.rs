@@ -1,4 +1,5 @@
 //! Original point-body pickables, deferred removal, attraction and collection.
+use crate::builtin::Json;
 use crate::{
     craft::Inventory,
     fluids::{self, Fluids},
@@ -8,7 +9,6 @@ use crate::{
 };
 use bevy::math::{IVec3, Mat4, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
 
 #[derive(Deserialize, Serialize, Debug, PartialEq)]
 pub struct Properties {
@@ -22,17 +22,48 @@ pub struct Properties {
     pub category_mask: u32,
     pub non_food_mask: u32,
 }
-pub fn properties(value: u32) -> &'static Properties {
-    #[derive(Deserialize)]
-    struct Table {
-        items: Vec<Properties>,
-    }
-    static TABLE: OnceLock<Vec<Properties>> = OnceLock::new();
-    &TABLE.get_or_init(|| {
-        serde_json::from_slice::<Table>(include_bytes!("data/pickable-properties24.json"))
-            .expect("original pickable properties")
+#[derive(Deserialize)]
+struct Table {
+    items: Vec<Properties>,
+}
+static TABLE: Json<Table> = Json::new(
+    "pickable-properties metadata",
+    include_bytes!("data/pickable-properties24.json"),
+)
+.checked(|table| {
+    if table.items.len() != 1024
+        || table
             .items
-    })[(value & 1023) as usize]
+            .iter()
+            .enumerate()
+            .any(|(id, item)| usize::from(item.id) != id)
+    {
+        return Err("Invalid packed block table");
+    }
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    TABLE.validate()
+}
+
+pub fn properties(value: u32) -> &'static Properties {
+    static DEFAULT: Properties = Properties {
+        id: 0,
+        density: 1.,
+        category: String::new(),
+        nutrition: 0.,
+        egg: false,
+        max_stack: 1,
+        tip: 0.,
+        category_mask: 0,
+        non_food_mask: 0,
+    };
+    TABLE
+        .get()
+        .ok()
+        .and_then(|table| table.items.get((value & 1023) as usize))
+        .unwrap_or(&DEFAULT)
 }
 fn lifetime(value: u32, population: usize) -> f32 {
     let p = properties(value);

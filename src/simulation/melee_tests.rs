@@ -222,10 +222,6 @@ fn ecs_melee_reads_component_inventory_and_injected_tool_requirements() {
         .unwrap();
     block["level"] = 50.into();
     app.insert_resource(crate::miner::Profiles::from_json(&json.to_string()).unwrap());
-    let mut projection = app.world_mut().get_mut::<PlayerProjection>(source).unwrap();
-    projection.0.level = 999.;
-    projection.0.selected = 9;
-    projection.0.health = 0.;
     let failed = run(&mut app, request(1, BodyId::Creature(7)));
     let attempt = failed.attempt.unwrap();
     assert!(attempt.swing.insufficient);

@@ -33,15 +33,39 @@ impl Audit {
 pub struct CameraProbe;
 #[derive(Component)]
 struct Shot;
-fn source(phase: usize) -> serde_json::Value {
-    static DATA: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_reader(flate2::read::GzDecoder::new(
-            &include_bytes!("../tests/fixtures/lightning24/draw.json.gz")[..],
-        ))
-        .unwrap()
-    })["samples"][phase]
-        .clone()
+#[derive(serde::Deserialize)]
+struct SourceInput {
+    name: String,
+    seed: i64,
+    position: [f32; 3],
+    brightness: f64,
+    direction: [f32; 3],
+}
+
+#[derive(serde::Deserialize)]
+struct SourceSample {
+    input: SourceInput,
+    width: f64,
+    projection_x: f64,
+    clip_w: f64,
+    sky_fog: f64,
+    vertices: Vec<serde::de::IgnoredAny>,
+}
+
+fn source(phase: usize) -> Result<&'static SourceSample, String> {
+    #[derive(serde::Deserialize)]
+    struct Reference {
+        samples: Vec<SourceSample>,
+    }
+    static DATA: std::sync::OnceLock<Result<Reference, String>> = std::sync::OnceLock::new();
+    crate::capture_output::gzip_fixture(
+        &DATA,
+        "lightning draw fixture",
+        include_bytes!("../tests/fixtures/lightning24/draw.json.gz"),
+    )?
+    .samples
+    .get(phase)
+    .ok_or_else(|| format!("Missing lightning source sample {phase}"))
 }
 pub fn setup(mut commands: Commands, state: Res<Audit>) {
     if !state.enabled {
@@ -74,7 +98,7 @@ pub fn audit(
     mut qa: ResMut<lightning_view::Override>,
     camera: Option<Single<&mut Transform, With<CameraProbe>>>,
     bolts: Query<Entity, With<lightning_view::Bolt>>,
-    time: Res<Time<Real>>,
+    (time, game): crate::capture_output::ProbeClock,
     mut exit: MessageWriter<AppExit>,
 ) {
     if !state.enabled || state.pending {
@@ -93,8 +117,14 @@ pub fn audit(
     let Some(mut camera) = camera else {
         return;
     };
-    let s = source(state.phase);
-    let position: [f32; 3] = serde_json::from_value(s["input"]["position"].clone()).unwrap();
+    let Some(sample) = crate::capture_output::require_result(
+        &mut exit,
+        "Load lightning probe",
+        source(state.phase),
+    ) else {
+        return;
+    };
+    let position = sample.input.position;
     let p = Vec3::from_array(position);
     let eye = p + Vec3::new(-20., 80., -180.);
     **camera = Transform::from_translation(eye).looking_at(p + Vec3::Y * 90., Vec3::Y);
@@ -104,15 +134,18 @@ pub fn audit(
     qa.0 = Some(Probe {
         input: Input {
             position,
-            brightness: s["input"]["brightness"].as_f64().unwrap() as f32,
-            direction: serde_json::from_value(s["input"]["direction"].clone()).unwrap(),
-            scale: (s["clip_w"].as_f64().unwrap() as f32) * 2.
-                / ((s["width"].as_f64().unwrap() as f32)
-                    * (s["projection_x"].as_f64().unwrap() as f32)),
-            sky_fog: s["sky_fog"].as_f64().unwrap() as f32,
+            brightness: sample.input.brightness as f32,
+            direction: sample.input.direction,
+            scale: (sample.clip_w as f32) * 2.
+                / ((sample.width as f32) * (sample.projection_x as f32)),
+            sky_fog: sample.sky_fog as f32,
         },
-        seed: s["input"]["seed"].as_i64().unwrap() as u32,
+        seed: sample.input.seed as u32,
     });
+    if !crate::capture_output::scene_ready(&game) {
+        state.frames = 0;
+        return;
+    }
     state.frames += 1;
     if state.frames < 45 || time.elapsed_secs() < 4. {
         return;
@@ -127,23 +160,46 @@ fn captured(
     shots: Query<(), With<Shot>>,
     mut state: ResMut<Audit>,
     display: Res<lightning_view::Presentation>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(event.entity) {
         return;
     }
     let phase = state.phase;
-    let image = event.image.clone().try_into_dynamic().unwrap();
-    image
-        .save(format!("validation/lightning-native-{phase}.png"))
-        .unwrap();
-    let s = source(phase);
-    assert_eq!(display.vertices, s["vertices"].as_array().unwrap().len());
-    state.reports.push(serde_json::json!({"source_case":phase,"name":s["input"]["name"],"vertices":display.vertices,"size":[image.width(),image.height()],"line_list":true,"source_geometry_injection":false}));
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode lightning ui screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save lightning ui screenshot",
+        image.save(format!("validation/lightning-native-{phase}.png")),
+    )
+    .is_none()
+    {
+        return;
+    }
+    let Some(sample) = crate::capture_output::require_result(
+        &mut exit,
+        "Load lightning capture reference",
+        source(phase),
+    ) else {
+        return;
+    };
+    assert_eq!(display.vertices, sample.vertices.len());
+    state.reports.push(serde_json::json!({"source_case":phase,"name":sample.input.name,"vertices":display.vertices,"size":[image.width(),image.height()],"line_list":true,"source_geometry_injection":false}));
     state.phase += 1;
     state.frames = 0;
     state.pending = false;
     if state.phase == 6 {
-        std::fs::write("validation/lightning-native-report.json",serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"source_uniform_injection":true,"production_authority":false,"scope":"Production generated line mesh and depth-read/no-write additive material with isolated source input and fixed visual RNG. Original DrawLightning managed vertices are a separate oracle. Seed zero preserves original Gaussian nonfinite edge case.","cases":state.reports})).unwrap()).unwrap();
+        crate::capture_output::json(
+            &mut exit,
+            "validation/lightning-native-report.json",
+            &serde_json::json!({"native_gpu_capture":true,"source_uniform_injection":true,"production_authority":false,"scope":"Production generated line mesh and depth-read/no-write additive material with isolated source input and fixed visual RNG. Original DrawLightning managed vertices are a separate oracle. Seed zero preserves original Gaussian nonfinite edge case.","cases":state.reports}),
+        );
     }
 }
 
@@ -194,8 +250,11 @@ pub fn world_audit(
                 "Thunder did not reach native AudioSink"
             );
             let path = "validation/lightning-world-report.json";
-            let mut report: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let Some(mut report): Option<serde_json::Value> =
+                crate::capture_output::read_report(&mut exit, path)
+            else {
+                return;
+            };
             report["final_audio"] = serde_json::json!({"sounds_spawned":state.display.sounds,"native_audio_sink_observed":state.display.audio_sink_observed,"last_sound":state.display.last_sound});
             assert_eq!(
                 state.fragments.created_particles, 125,
@@ -205,7 +264,9 @@ pub fn world_audit(
             assert_eq!(fragments["active_particles"], 0);
             assert_eq!(fragments["systems"], 0);
             report["final_fragments"] = fragments;
-            std::fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+            if !crate::capture_output::json(&mut exit, path, &report) {
+                return;
+            }
             client.queue(crate::protocol::Intent::Save);
             exit.write(AppExit::Success);
             audit.world = false;
@@ -237,13 +298,34 @@ fn world_captured(
     shots: Query<(), With<WorldShot>>,
     mut audit: ResMut<Audit>,
     state: WorldState,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(event.entity) {
         return;
     }
-    let image = event.image.clone().try_into_dynamic().unwrap();
-    image.save("validation/lightning-world.png").unwrap();
-    std::fs::write("validation/lightning-world-report.json",serde_json::to_vec_pretty(&serde_json::json!({"native_gpu_capture":true,"production_authority":true,"render_override":false,"position_injection_after_transfer":false,"course_initialization":"controlled terrain/weather/RNG before Runtime ownership, subsequent ordinary stationary/look inputs only","submission":audit.submitted,"capture_callback":{"game_time":state.game.game_time,"lightning":state.game.lightning,"sounds_spawned":state.display.sounds,"received_events":state.display.received},"size":[image.width(),image.height()]})).unwrap()).unwrap();
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode lightning ui screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save lightning ui screenshot",
+        image.save("validation/lightning-world.png"),
+    )
+    .is_none()
+    {
+        return;
+    }
+    if !crate::capture_output::json(
+        &mut exit,
+        "validation/lightning-world-report.json",
+        &serde_json::json!({"native_gpu_capture":true,"production_authority":true,"render_override":false,"position_injection_after_transfer":false,"course_initialization":"controlled terrain/weather/RNG before Runtime ownership, subsequent ordinary stationary/look inputs only","submission":audit.submitted,"capture_callback":{"game_time":state.game.game_time,"lightning":state.game.lightning,"sounds_spawned":state.display.sounds,"received_events":state.display.received},"size":[image.width(),image.height()]}),
+    ) {
+        return;
+    }
     audit.phase = 1;
     audit.finished_at = state.time.elapsed_secs();
     audit.pending = false;

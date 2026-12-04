@@ -1,6 +1,6 @@
 //! Ordered pressure fronts and postprocessing. Terrain callbacks yield at their
 //! source locations; the queue and RNG remain in the shared ECS authority.
-use super::*;
+use super::{entities::*, *};
 use crate::{
     explosions::{
         self as kernel, Dynamics, Grid, Kernel, Postprocess, ReadWorld, Request as BlastRequest,
@@ -74,6 +74,7 @@ struct Runtime {
     complete: bool,
     job: Option<Entity>,
     output: Option<Output>,
+    terrain_changes: Vec<[i32; 3]>,
     ticket: u64,
 }
 impl Default for Runtime {
@@ -84,10 +85,14 @@ impl Default for Runtime {
             complete: false,
             job: None,
             output: None,
+            terrain_changes: Vec::new(),
             ticket: 0,
         }
     }
 }
+#[derive(Resource, Default)]
+pub(super) struct DeferredBlasts(pub Vec<crate::furnace::ExplosionRequest>);
+
 #[derive(Resource, Default)]
 struct Input(Option<Resume>);
 #[derive(Resource, Default)]
@@ -96,6 +101,7 @@ struct Reply(Option<Result<Option<Call>, String>>);
 pub struct ExplosionStep;
 pub fn configure(app: &mut App) {
     app.init_resource::<Runtime>()
+        .init_resource::<DeferredBlasts>()
         .init_resource::<Input>()
         .init_resource::<Reply>()
         .init_schedule(ExplosionStep)
@@ -624,13 +630,217 @@ fn advance(world: &mut World) {
     })();
     world.resource_mut::<Reply>().0 = Some(result);
 }
+#[derive(bevy::ecs::system::SystemParam)]
+struct BlastBodies<'w, 's> {
+    connected: Res<'w, ConnectedPlayers>,
+    identities: Res<'w, Identities>,
+    residents: ResMut<'w, residents::Registry>,
+    catalog: Res<'w, Catalog>,
+    space: ResMut<'w, SpatialIndex>,
+    bodies: Query<
+        'w,
+        's,
+        (
+            &'static mut PhysicalBody,
+            &'static mut Life,
+            Option<&'static CreatureIdentity>,
+            Has<BodyPending>,
+        ),
+    >,
+    commands: Commands<'w, 's>,
+}
+impl BlastBodies<'_, '_> {
+    fn prepare(
+        &mut self,
+        shake: Option<&kernel::Shake>,
+        survival: Option<bool>,
+    ) -> Result<(), String> {
+        let order = self
+            .connected
+            .0
+            .iter()
+            .map(|&id| (BodyId::Player(id), self.identities.players.get(&id)))
+            .chain(
+                self.residents
+                    .0
+                    .iter()
+                    .map(|&id| (BodyId::Creature(id), self.identities.creatures.get(&id))),
+            );
+        for (id, entity) in order {
+            let entity = entity.copied().ok_or("Blast body identity is missing")?;
+            let (mut physical, mut life, creature, pending) = self
+                .bodies
+                .get_mut(entity)
+                .map_err(|_| "Blast body is missing")?;
+            let name = match id {
+                BodyId::Player(_) => "Player",
+                BodyId::Creature(_) => &creature.ok_or("Blast creature template is missing")?.model,
+            };
+            let body = &mut physical.body;
+            body.profile = self.catalog.bodies.get(name).copied().unwrap_or_default();
+            let position = Vec3::from_array(body.position);
+            self.space.0.update(id, position);
+            if pending {
+                self.commands.entity(entity).remove::<BodyPending>();
+            }
+            if let Some(shake) = shake {
+                body.shaking += shake.at(position);
+            }
+            if let Some(survival) = survival {
+                // Admission used the health path with a zero amount; preserve initial
+                // health state and leave actual damage to the pressure batch.
+                life::injure(
+                    &mut life,
+                    0.,
+                    matches!(id, BodyId::Player(_)) && !survival,
+                    false,
+                    "Blasted by explosion",
+                );
+            }
+        }
+        if survival.is_some() {
+            self.residents.0.sort_unstable();
+        }
+        Ok(())
+    }
+}
+fn prepare_blast_bodies(mut bodies: BlastBodies) -> Result<(), String> {
+    bodies.prepare(None, None)
+}
+fn admit_blast(
+    In((request, survival)): In<(BlastRequest, Option<bool>)>,
+    mut bodies: BlastBodies,
+    mut runtime: ResMut<Runtime>,
+) -> Result<(), String> {
+    let shake = (request.pressure > 0.).then(|| kernel::Shake::new(&request));
+    bodies.prepare(shake.as_ref(), survival)?;
+    if shake.is_some() {
+        runtime.state.queued.push(request);
+    }
+    Ok(())
+}
+pub(super) fn admit_request(
+    world: &mut World,
+    request: BlastRequest,
+    survival: Option<bool>,
+) -> Result<(), String> {
+    world
+        .run_system_cached_with(admit_blast, (request, survival))
+        .map_err(|error| format!("Blast admission failed: {error}"))?
+}
+
+pub(super) fn admit_deferred_blasts(
+    world: &mut World,
+    survival: Option<bool>,
+) -> Result<bool, String> {
+    let pending = std::mem::take(&mut world.resource_mut::<DeferredBlasts>().0);
+    let admitted = !pending.is_empty();
+    for entry in pending {
+        admit_request(
+            world,
+            BlastRequest {
+                cell: entry.cell,
+                pressure: entry.pressure,
+                incendiary: entry.incendiary,
+                silent: false,
+            },
+            survival,
+        )?;
+    }
+    world.resource_mut::<SaveRequest>().record(admitted);
+    Ok(admitted)
+}
+
+pub(super) fn notify_terrain_changed(world: &mut World, cell: [i32; 3]) {
+    let mut runtime = world.resource_mut::<Runtime>();
+    if !runtime.terrain_changes.contains(&cell) {
+        runtime.terrain_changes.push(cell);
+    }
+}
+
+pub(super) fn apply_terrain_changes(world: &mut World, loose_enabled: bool) -> Result<(), String> {
+    let changes = std::mem::take(&mut world.resource_mut::<Runtime>().terrain_changes);
+    let mut fault = None;
+    for change in changes {
+        let cell = IVec3::from_array(change);
+        support::update_shapes(world, cell, loose_enabled, &mut fault);
+        for offset in [
+            IVec3::NEG_X,
+            IVec3::X,
+            IVec3::NEG_Y,
+            IVec3::Y,
+            IVec3::NEG_Z,
+            IVec3::Z,
+        ] {
+            let cell = cell + offset;
+            let terrain = world.resource::<Terrain>();
+            let value = terrain.value(cell);
+            let block = kernel::properties(value);
+            if (block.keg || block.detonator)
+                && crate::blast::terrain_on_fire(terrain, cell)
+                && let Err(error) = munitions::ignite_fuse(world, cell.to_array(), value)
+            {
+                fault = Some(error);
+            }
+        }
+    }
+    fault.map_or(Ok(()), Err)
+}
+
 impl AuthorityWorld {
+    #[cfg(test)]
+    pub fn prepare_blast_bodies(&mut self) -> Result<(), String> {
+        prepare_bodies(&mut self.world)
+    }
+    #[cfg(test)]
+    pub fn admit_blast(
+        &mut self,
+        request: BlastRequest,
+        survival: Option<bool>,
+    ) -> Result<(), String> {
+        admit_request(&mut self.world, request, survival)
+    }
+    #[cfg(test)]
+    pub fn admit_deferred_blasts(&mut self, survival: Option<bool>) -> Result<bool, String> {
+        admit_deferred_blasts(&mut self.world, survival)
+    }
+
+    pub fn deferred_blasts(&self) -> &[crate::furnace::ExplosionRequest] {
+        &self.world.resource::<DeferredBlasts>().0
+    }
+    #[cfg(test)]
+    pub fn defer_blast(&mut self, request: crate::furnace::ExplosionRequest) {
+        self.world.resource_mut::<DeferredBlasts>().0.push(request);
+    }
+    #[cfg(test)]
+    pub fn take_deferred_blasts(&mut self) -> Vec<crate::furnace::ExplosionRequest> {
+        std::mem::take(&mut self.world.resource_mut::<DeferredBlasts>().0)
+    }
+    pub fn restore_deferred_blasts(
+        &mut self,
+        requests: Vec<crate::furnace::ExplosionRequest>,
+    ) -> Result<(), String> {
+        if requests.iter().any(|request| {
+            let [x, y, z] = request.cell;
+            !(0..256).contains(&y)
+                || x.unsigned_abs() > 1_000_000
+                || z.unsigned_abs() > 1_000_000
+                || !request.pressure.is_finite()
+                || request.pressure <= 0.
+        }) {
+            return Err("Invalid saved explosion request".into());
+        }
+        self.world.resource_mut::<DeferredBlasts>().0 = requests;
+        Ok(())
+    }
+    pub fn clear_deferred_blasts(&mut self) {
+        self.world.resource_mut::<DeferredBlasts>().0.clear();
+    }
     pub fn explosion_state(&self) -> &kernel::State {
         &self.world.resource::<Runtime>().state
     }
     pub fn has_explosions(&self) -> bool {
-        let runtime = self.world.resource::<Runtime>();
-        runtime.active || !runtime.state.queued.is_empty()
+        has_work(&self.world)
     }
     pub fn restore_explosions(&mut self, state: kernel::State) -> Result<(), String> {
         if self.world.resource::<Runtime>().active {
@@ -643,65 +853,93 @@ impl AuthorityWorld {
         {
             return Err("Invalid saved explosion queue".into());
         }
-        self.world.resource_mut::<Runtime>().state = state;
+        let mut runtime = self.world.resource_mut::<Runtime>();
+        runtime.state = state;
+        runtime.terrain_changes.clear();
         Ok(())
     }
+    pub fn take_explosion_terrain_changes(&mut self) -> Vec<[i32; 3]> {
+        std::mem::take(&mut self.world.resource_mut::<Runtime>().terrain_changes)
+    }
+    #[cfg(test)]
     pub fn queue_explosion(&mut self, request: BlastRequest, dynamics: &mut Dynamics) -> bool {
         self.world
             .resource_mut::<Runtime>()
             .state
             .add(request, dynamics)
     }
+    #[cfg(test)]
     pub fn explosion_begin(
         &mut self,
         dynamics: &mut Dynamics,
         listener: Vec3,
     ) -> Result<(), String> {
-        if self.world.resource::<Runtime>().active {
-            return Err("Explosion batch is already active".into());
-        }
-        if !listener.is_finite() {
-            return Err("Explosion listener must be finite".into());
-        }
-        let mut runtime = self.world.resource_mut::<Runtime>();
-        runtime.active = true;
-        runtime.complete = runtime.state.queued.is_empty();
-        runtime.output = None;
-        if runtime.complete {
-            return Ok(());
-        }
-        let state = std::mem::replace(&mut runtime.state, kernel::State::new(0));
-        let ticket = runtime.ticket;
-        let job = Job::new(state, std::mem::take(dynamics), listener, ticket)?;
-        let entity = self.world.spawn(job).id();
-        self.world.resource_mut::<Runtime>().job = Some(entity);
-        Ok(())
+        begin(&mut self.world, dynamics, listener)
     }
-    pub fn explosion_step(
-        &mut self,
-        terrain: &mut Terrain,
-        resume: Option<Resume>,
-    ) -> Result<Option<Call>, String> {
-        self.world.resource_mut::<Input>().0 = resume;
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        self.world.run_schedule(ExplosionStep);
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        self.world
-            .resource_mut::<Reply>()
-            .0
-            .take()
-            .ok_or("Explosion step produced no result")?
+    #[cfg(test)]
+    pub fn explosion_step(&mut self, resume: Option<Resume>) -> Result<Option<Call>, String> {
+        step(&mut self.world, resume)
     }
+    #[cfg(test)]
     pub fn explosion_finish(&mut self) -> Result<Option<Output>, String> {
-        let mut runtime = self.world.resource_mut::<Runtime>();
-        if !runtime.active || !runtime.complete {
-            return Err("Explosion batch is not complete".into());
-        }
-        runtime.active = false;
-        runtime.complete = false;
-        Ok(runtime.output.take())
+        finish(&mut self.world)
     }
 }
+
+pub(super) fn prepare_bodies(world: &mut World) -> Result<(), String> {
+    world
+        .run_system_cached(prepare_blast_bodies)
+        .map_err(|error| format!("Blast body preparation failed: {error}"))?
+}
+
+pub(super) fn has_work(world: &World) -> bool {
+    let runtime = world.resource::<Runtime>();
+    runtime.active || !runtime.state.queued.is_empty()
+}
+pub(super) fn begin(
+    world: &mut World,
+    dynamics: &mut Dynamics,
+    listener: Vec3,
+) -> Result<(), String> {
+    if world.resource::<Runtime>().active {
+        return Err("Explosion batch is already active".into());
+    }
+    if !listener.is_finite() {
+        return Err("Explosion listener must be finite".into());
+    }
+    let mut runtime = world.resource_mut::<Runtime>();
+    runtime.active = true;
+    runtime.complete = runtime.state.queued.is_empty();
+    runtime.output = None;
+    if runtime.complete {
+        return Ok(());
+    }
+    let state = std::mem::replace(&mut runtime.state, kernel::State::new(0));
+    let ticket = runtime.ticket;
+    let job = Job::new(state, std::mem::take(dynamics), listener, ticket)?;
+    let entity = world.spawn(job).id();
+    world.resource_mut::<Runtime>().job = Some(entity);
+    Ok(())
+}
+pub(super) fn step(world: &mut World, resume: Option<Resume>) -> Result<Option<Call>, String> {
+    world.resource_mut::<Input>().0 = resume;
+    world.run_schedule(ExplosionStep);
+    world
+        .resource_mut::<Reply>()
+        .0
+        .take()
+        .ok_or("Explosion step produced no result")?
+}
+pub(super) fn finish(world: &mut World) -> Result<Option<Output>, String> {
+    let mut runtime = world.resource_mut::<Runtime>();
+    if !runtime.active || !runtime.complete {
+        return Err("Explosion batch is not complete".into());
+    }
+    runtime.active = false;
+    runtime.complete = false;
+    Ok(runtime.output.take())
+}
+
 #[cfg(test)]
 #[path = "exploding_tests.rs"]
 mod tests;

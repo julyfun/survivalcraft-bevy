@@ -28,7 +28,6 @@ impl Default for Policy {
 #[derive(Resource, Default)]
 pub struct Events {
     pub messages: Vec<(PlayerId, ServerMessage)>,
-    pub clothing_random: BTreeMap<PlayerId, crate::noise::Random>,
     pub unsupported: BTreeSet<String>,
     pub save: bool,
     pub error: Option<String>,
@@ -41,10 +40,11 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(BrainStep)
         .add_systems(BrainStep, advance)
-        .add_systems(actors::ActorsStep, advance.in_set(Phase::Brains))
-        .add_systems(AuthorityStep, advance.in_set(Phase::Brains));
+        .add_systems(actors::ActorsStep, advance.in_set(Phase::Brains));
+    #[cfg(test)]
+    app.add_systems(AuthorityStep, advance.in_set(FixturePhase::Brains));
 }
-fn entity(world: &World, id: BodyId) -> Option<Entity> {
+pub(super) fn entity(world: &World, id: BodyId) -> Option<Entity> {
     let ids = world.resource::<Identities>();
     match id {
         BodyId::Player(id) => ids.players.get(&id),
@@ -178,11 +178,6 @@ fn prepare(world: &mut World) -> Result<Vec<(u64, Entity)>, String> {
                 .get_mut::<Identity>(entity)
                 .ok_or("Brain identity missing")?
                 .name = name.into();
-            world
-                .get_mut::<CreatureProjection>(entity)
-                .ok_or("Brain projection missing")?
-                .0
-                .model = name.into();
             world.resource_mut::<Events>().save = true;
         }
         let profile = world.resource::<Catalog>().bodies.get(name).copied();
@@ -1277,9 +1272,6 @@ impl Engine<'_> {
                     }
                 }
             }
-        }
-        if let Some((id, random)) = report.clothing_random {
-            self.events.clothing_random.insert(id, random);
         }
         self.events.save |= report.save_requested;
         if report.outcome.attacked

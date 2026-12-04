@@ -148,17 +148,26 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 q.push(r.sound(id));
                 id += 1;
             }
-            let _admitted = q.update(
+            let mut missing_clock = None;
+            q.update(
                 f.game_time,
                 f.settings,
                 f.factor == 1. && !f.fixed,
                 |name| {
-                    f.congestions
-                        .get(name)
-                        .expect("actual in-method clock")
-                        .last_update
+                    if let Some(congestion) = f.congestions.get(name) {
+                        congestion.last_update
+                    } else {
+                        missing_clock = Some(name.to_owned());
+                        0.
+                    }
                 },
             );
+            if let Some(name) = missing_clock {
+                return Err(format!(
+                    "{} frame {frames}: missing captured clock for {name}",
+                    trace.name
+                ));
+            }
             let actual: Vec<_> = q
                 .sounds
                 .iter()

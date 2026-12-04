@@ -47,10 +47,10 @@ impl Kind {
     }
 }
 pub fn prepare(core: &mut Core, kind: Kind) -> Result<(), String> {
-    if !(core.simulation.player_count() == 0) || core.config.save.exists() {
+    if !(core.simulation.player_count() == 0) || core.storage.save.exists() {
         return Err("Feeding acceptance requires a fresh private save".into());
     }
-    if core.config.survival == (kind == Kind::Creative) {
+    if core.simulation.survival() == (kind == Kind::Creative) {
         return Err("Feeding scene mode mismatch".into());
     }
     crate::world_drop_capture::prepare(

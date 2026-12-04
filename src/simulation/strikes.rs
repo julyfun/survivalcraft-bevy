@@ -4,6 +4,7 @@ use crate::combat as kernel;
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct StrikeStep;
+#[cfg(test)]
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Commands;
 
@@ -47,16 +48,17 @@ pub struct Report {
     pub health: f32,
     pub position: [f32; 3],
     pub clothing: Option<physiology::ClothingEffect>,
-    pub clothing_random: Option<(PlayerId, crate::noise::Random)>,
     pub experience: Vec<Vec3>,
     pub save_requested: bool,
 }
+#[cfg(test)]
 pub struct Batch {
     pub requests: Vec<Request>,
     pub policy: Policy,
     pub players: players::Input,
     pub creatures: residents::CreatureInput,
 }
+#[cfg(test)]
 pub struct Output {
     #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
@@ -71,11 +73,12 @@ pub fn configure(app: &mut App) {
         .init_resource::<Requests>()
         .init_resource::<Events>()
         .init_schedule(StrikeStep)
-        .add_systems(StrikeStep, process)
-        .add_systems(
-            AuthorityStep,
-            process.in_set(Phase::Combat).in_set(Commands),
-        );
+        .add_systems(StrikeStep, process);
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        process.in_set(FixturePhase::Combat).in_set(Commands),
+    );
 }
 
 /// Synchronous NPC hits do not consume actions queued for the combat phase.
@@ -195,7 +198,6 @@ fn process(
                 health: health.health,
                 position: physical.body.position,
                 clothing: None,
-                clothing_random: None,
                 experience: Vec::new(),
                 save_requested: false,
             };
@@ -214,7 +216,6 @@ fn process(
                     .as_mut()
                     .ok_or("Strike clothing is missing")?;
                 let (remaining, effects) = clothing.armor(power, !rules.survival);
-                report.clothing_random = Some((id, clothing.random.clone()));
                 report.clothing = Some(physiology::ClothingEffect {
                     player: id,
                     position: physical.body.position,
@@ -329,26 +330,109 @@ fn emit_hit_value(
         &mut shared.particles,
     )
 }
-impl AuthorityWorld {
-    pub fn hit_value(
-        &mut self,
-        seed: u32,
-        position: Vec3,
-        velocity: Vec3,
-        text: String,
-    ) -> Result<crate::hit_values::Emission, String> {
-        self.world
-            .run_system_cached_with(
-                emit_hit_value,
-                HitValue {
-                    seed,
-                    position,
-                    velocity,
-                    text,
-                },
-            )
-            .map_err(|error| format!("Hit-value system failed: {error}"))
+
+pub(super) fn publish_hit_value(
+    world: &mut World,
+    seed: u32,
+    position: Vec3,
+    velocity: Vec3,
+    text: String,
+) -> Result<(), String> {
+    let value = world
+        .run_system_cached_with(
+            emit_hit_value,
+            HitValue {
+                seed,
+                position,
+                velocity,
+                text,
+            },
+        )
+        .map_err(|error| format!("Hit-value system failed: {error}"))?;
+    effects::broadcast(world, crate::protocol::ServerMessage::HitValue(value));
+    Ok(())
+}
+
+pub(super) fn publish_report(world: &mut World, report: &mut Report) -> Result<(), String> {
+    let clothing_result = report
+        .clothing
+        .take()
+        .map_or(Ok(()), |change| effects::publish_clothing(world, change));
+    world
+        .resource_mut::<SaveRequest>()
+        .record(report.save_requested);
+    clothing_result
+}
+
+pub(super) struct Impact {
+    pub source: BodyId,
+    pub target: BodyId,
+    pub source_position: Vec3,
+    pub source_velocity: Vec3,
+    pub point: Vec3,
+    pub direction: Vec3,
+}
+
+pub(super) fn publish_impact(
+    world: &mut World,
+    impact: Impact,
+    report: &Report,
+) -> Result<(), String> {
+    let seed = world.resource::<Rules>().seed;
+    if report.outcome.attacked
+        && let BodyId::Creature(creature) = impact.target
+    {
+        let frame = brains::body_frame(world, impact.source);
+        reactions::publish_resident(
+            world,
+            reactions::Operation::Attacked {
+                creature,
+                attacker: impact.source,
+                position: impact.source_position,
+                frame,
+            },
+        )?;
     }
+    if let Some(pitch) = report.outcome.body_pitch {
+        effects::publish_body_hit(world, seed, pitch, Vec3::from_array(report.position))?;
+    }
+    if matches!(impact.source, BodyId::Player(_)) && report.outcome.damage > 0. {
+        publish_hit_value(
+            world,
+            seed,
+            impact.point + 0.75 * impact.direction,
+            impact.direction + impact.source_velocity,
+            format!("{:.0}", -report.outcome.damage),
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn publish_kill(
+    world: &mut World,
+    target: BodyId,
+    attacker_center: Vec3,
+    report: Report,
+) -> Result<(), String> {
+    if let BodyId::Creature(creature) = target {
+        models::apply_death_side(world, creature, attacker_center)?;
+    }
+    let time = world.resource::<timeflow::WorldTime>().elapsed;
+    for velocity in report.experience {
+        items::spawn_pickable(
+            world,
+            248,
+            1,
+            report.position,
+            Some(velocity.to_array()),
+            None,
+            time,
+        );
+    }
+    Ok(())
+}
+
+impl AuthorityWorld {
     pub fn combat_state(&self) -> &Option<kernel::Shared> {
         &self.world.resource::<State>().0
     }
@@ -360,23 +444,34 @@ impl AuthorityWorld {
             .map_unchanged(|state| &mut state.0)
     }
 
+    #[cfg(test)]
+    fn run_strikes(
+        &mut self,
+        rules: Rules,
+        frame: Frame,
+        requests: Vec<Request>,
+        policy: Policy,
+    ) -> Events {
+        self.world.insert_resource(rules);
+        self.world.insert_resource(frame);
+        self.world.insert_resource(policy);
+        self.world.resource_mut::<Requests>().0 = requests;
+        self.world.run_schedule(StrikeStep);
+        std::mem::take(&mut *self.world.resource_mut::<Events>())
+    }
+
+    #[cfg(test)]
     pub fn strike(&mut self, rules: Rules, frame: Frame, batch: Batch) -> Result<Output, String> {
         let cohort = self.enter_players(batch.players)?;
         let (cohort, residents) =
             self.enter_creatures_with_players(cohort, batch.creatures, false)?;
-        self.world.insert_resource(frame);
-        self.world.insert_resource(rules);
-        self.world.insert_resource(batch.policy);
-        self.world.resource_mut::<Requests>().0 = batch.requests;
-        self.world.run_schedule(StrikeStep);
-        let _players = self.finish_players(cohort, true, false)?;
-        let _creatures = self.finish_creatures(residents, true, false)?;
+        let events = self.run_strikes(rules, frame, batch.requests, batch.policy);
+        let players = self.finish_players(cohort, true)?;
+        let creatures = self.finish_creatures(residents, true, false)?;
         Ok(Output {
-            #[cfg(test)]
-            players: _players,
-            #[cfg(test)]
-            creatures: _creatures,
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
+            players,
+            creatures,
+            events,
         })
     }
 }

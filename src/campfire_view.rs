@@ -75,6 +75,9 @@ pub fn update(
             ..default()
         })));
     }
+    let Some(particle_material) = display.material.clone() else {
+        return;
+    };
     display.cached.retain(|k, _| world.chunks.contains_key(k));
     for (&k, chunk) in &world.chunks {
         let revision = client.revision(k);
@@ -207,7 +210,7 @@ pub fn update(
             commands.spawn((
                 Flame(e.serial, i),
                 Mesh3d(display.meshes[p.slot.min(8)].clone()),
-                MeshMaterial3d(display.material.as_ref().unwrap().clone()),
+                MeshMaterial3d(particle_material.clone()),
                 Transform::from_translation(Vec3::from_array(p.position))
                     .with_rotation(camera.rotation)
                     .with_scale(Vec3::new(

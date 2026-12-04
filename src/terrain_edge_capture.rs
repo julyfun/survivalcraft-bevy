@@ -189,7 +189,13 @@ pub fn drive(
             if let Some(before) = state.save {
                 if client.saves_received > before {
                     let path = format!("validation/terrain-edge-{id}-{}.json", locale.code());
-                    std::fs::write(path,serde_json::to_vec_pretty(&serde_json::json!({"fluid":id,"records":state.records,"ordinary_inputs":true,"post_runtime_injection":false,"saved":true})).unwrap()).unwrap();
+                    if !crate::capture_output::json(
+                        &mut exit,
+                        path,
+                        &serde_json::json!({"fluid":id,"records":state.records,"ordinary_inputs":true,"post_runtime_injection":false,"saved":true}),
+                    ) {
+                        return;
+                    }
                     state.id = None;
                     exit.write(AppExit::Success);
                 }
@@ -247,17 +253,18 @@ pub fn drive(
             .observe(captured);
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
     let Ok(shot) = shots.get(event.entity) else {
         return;
     };
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(&shot.0)
-        .unwrap();
+    if !crate::capture_output::screenshot(&mut exit, &shot.0, &event.image) {
+        return;
+    }
     state.pending = false;
     state.phase += 1;
 }

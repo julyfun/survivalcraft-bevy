@@ -132,12 +132,9 @@ pub fn update(
         display.mesh = Some(mesh);
         display.material = Some(material);
     }
-    if let Some(mesh) = &display.mesh {
-        meshes
-            .insert(
-                mesh.id(),
-                crate::block_debris_view::vertices_mesh(&vertices, *camera.forward()),
-            )
-            .unwrap();
+    if let Some(mesh) = &display.mesh
+        && let Some(mut geometry) = meshes.get_mut(mesh.id())
+    {
+        *geometry = crate::block_debris_view::vertices_mesh(&vertices, *camera.forward());
     }
 }

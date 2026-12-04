@@ -262,7 +262,8 @@ pub fn observe(
     state.states.push(row);
     if stage == 19 {
         let data = serde_json::json!({"states":state.states,"images":state.images,"mode":if game.survival{"Survival"}else{"Creative"},"locale":locale.code(),"dpi":window.scale_factor(),"normal_keyboard_mouse_adapter":true,"physical_input_claimed":false,"post_runtime_core_inventory_or_camera_writes":false,"ordered_save_snapshot_barriers":20});
-        std::fs::write(
+        if !crate::capture_output::json(
+            &mut exit,
             format!(
                 "validation/ranged-native-{}-{}-dpi{}.json",
                 if game.survival {
@@ -273,9 +274,10 @@ pub fn observe(
                 locale.code(),
                 window.scale_factor()
             ),
-            serde_json::to_vec_pretty(&data).unwrap(),
-        )
-        .unwrap();
+            &data,
+        ) {
+            return;
+        }
         state.enabled = false;
         exit.write(AppExit::Success);
         return;
@@ -284,10 +286,7 @@ pub fn observe(
         advance(&mut state);
         return;
     }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let stamp = crate::capture_output::timestamp_nanos();
     let file = format!(
         "ranged-ui-{}-{}-dpi{}-{stage}-{stamp}.png",
         if game.survival {
@@ -310,14 +309,23 @@ fn advance(state: &mut Capture) {
     state.saved = None;
     state.snapshot = None;
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("validation/{}", shots.get(event.entity).unwrap().0))
-        .unwrap();
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Ok(captured_shot) = shots.get(event.entity) else {
+        crate::capture_output::fail(&mut exit, "Screenshot destination is missing");
+        return;
+    };
+    if !crate::capture_output::screenshot(
+        &mut exit,
+        format!("validation/{}", captured_shot.0),
+        &event.image,
+    ) {
+        return;
+    }
     state.pending = false;
     advance(&mut state);
 }

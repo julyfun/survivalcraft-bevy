@@ -8,16 +8,18 @@ pub fn prepare_escape(c: &mut Core) -> Result<(), String> {
     prepare_scene(c, true)
 }
 fn prepare_scene(c: &mut Core, escape: bool) -> Result<(), String> {
-    if c.config.save.exists() || !(c.simulation.player_count() == 0) || c.config.source.is_some() {
+    if c.storage.save.exists() || !(c.simulation.player_count() == 0) || c.storage.source.is_some()
+    {
         return Err("Roaming course requires a fresh private world".into());
     }
-    c.config.natural_spawning = false;
+    c.simulation.set_natural_spawning(false);
     c.simulation.time_mut().calendar.mode = 1;
     c.simulation.time_mut().weather.enabled = false;
-    c.spawn = [0.5, 65. + EYE, if escape { 0.5 } else { 30.5 }];
+    c.simulation
+        .set_spawn_point([0.5, 65. + EYE, if escape { 0.5 } else { 30.5 }]);
     for x in -1..=1 {
         for z in -1..=1 {
-            c.world.ensure(IVec2::new(x, z));
+            c.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
     for x in -25i32..=25 {

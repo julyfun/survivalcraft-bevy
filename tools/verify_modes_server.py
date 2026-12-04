@@ -2,7 +2,7 @@
 import argparse,json,os,re,subprocess,time
 from pathlib import Path
 from server_probe_client import Peer,wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 ROOT=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Path,required=True);p.add_argument('--save-dir',type=Path,required=True);p.add_argument('--older-binary',type=Path);a=p.parse_args()
 binary=a.binary.resolve();directory=a.save_dir.resolve();directory.mkdir(parents=True,exist_ok=True)
@@ -56,7 +56,7 @@ try:
    assert owner.you['inventory']['slots'][0]['count']==7 and owner.you['inventory']['slots'][10]['count']==4 and owner.you['inventory']['slots'][11]['count']==0
    assert all(p.view['rules']['mode']==mode for p in peers)
   else:assert owner.you['health']==0 and not owner.world_resets
-  saved=pause_save();assert saved['version']==4 and saved['world_rules']['mode']==mode
+  saved=pause_save();assert saved['version']==SAVE_VERSION and saved['world_rules']['mode']==mode
   if mode=='Adventure':
    baseline=json.loads(save.with_suffix('.adventure-restart.json').read_bytes());assert saved['edits']==baseline['edits'] and saved['pickables']['items']==baseline['pickables']['items']
   before=owner.you.copy();close(proc)

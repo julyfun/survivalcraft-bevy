@@ -3,7 +3,7 @@ use crate::{
     authority::Core,
     protocol::{Intent, PlayerId},
     simulation::{
-        Frame, Rules,
+        Rules,
         inventories::{self, Operation, Transfer},
     },
 };
@@ -128,47 +128,31 @@ impl Core {
             _ => None,
         };
         if let Some(bench) = bench {
-            let level = self.validate_bench(id, bench)?;
+            let level = self
+                .simulation
+                .validate_bench(id, bench, self.simulation.survival())?;
             self.simulation.set_store_level(&bench.cell, level)?;
         }
         let rules = Rules {
-            seed: self.config.seed,
-            survival: self.config.survival,
+            seed: self.simulation.seed(),
+            survival: self.simulation.survival(),
             mode: self.mode() as u8,
             mechanics: self.mechanics(),
         };
-        let output = self.simulation.inventory_changes(
+        let events = self.simulation.run_inventory(
             rules,
-            Frame {
-                tick: self.tick,
-                age: self.simulation.time().elapsed,
-                game_time: self.simulation.time().calendar.game_time,
-                dt: self.sim_dt,
-            },
-            inventories::Batch {
-                requests: vec![inventories::Request {
-                    player: id,
-                    operation,
-                }],
-                players: crate::simulation::players::Input::active([id]),
-                stores: Vec::new(),
-            },
-            &mut self.catalog,
+            self.simulation.phase_frame(),
+            vec![inventories::Request {
+                player: id,
+                operation,
+            }],
         );
-        let output = match output {
-            Ok(output) => output,
-            Err(error) => {
-                self.simulation_error = Some(error.clone());
-                return Err(error);
-            }
-        };
-        let changed = output
-            .events
+        let changed = events
             .0
             .into_iter()
             .next()
             .ok_or("Inventory transaction result is missing")??;
-        self.save_requested |= changed;
+        self.simulation.request_save(changed);
         Ok(())
     }
     pub(crate) fn adopt_hotbar(&mut self, id: PlayerId) -> Result<(), String> {

@@ -80,7 +80,7 @@ pub fn verify() -> Result<Value, String> {
     let report = json!({"routes":source.routes.len(),"positions_checked":checked,"smoothed_waypoints":waypoints,"maximum_error":maximum,"differences":differences});
     std::fs::write(
         "validation/pathfinding-source-report.json",
-        serde_json::to_string_pretty(&report).unwrap(),
+        serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     Ok(report)

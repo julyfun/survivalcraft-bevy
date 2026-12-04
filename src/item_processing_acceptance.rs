@@ -13,7 +13,6 @@ fn setup(survival: bool, tcp: bool, cocked: bool) -> (Harness, Vec<usize>) {
             flat: true,
             survival,
             save: dir.path().join("world.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -45,7 +44,7 @@ fn setup(survival: bool, tcp: bool, cocked: bool) -> (Harness, Vec<usize>) {
 
     for (i, token) in tokens.iter().enumerate() {
         let actor_id = c.players().find(|a| a.token == token).unwrap().view.id;
-        let mut actor = c.detach_player(actor_id).unwrap();
+        let mut actor = c.player(actor_id).unwrap().saved();
         actor.view.position[0] = 0.35 + i as f32 * 0.3;
         actor.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
             actor.view.position,
@@ -61,7 +60,7 @@ fn setup(survival: bool, tcp: bool, cocked: bool) -> (Harness, Vec<usize>) {
         };
         match block {
             27 => {
-                let mut t = Table::new(3, c.revision, 42);
+                let mut t = Table::new(3, c.revision(), 42);
                 t.slots[0] = slot;
                 c.simulation
                     .set_table(p.to_array(), t)
@@ -73,7 +72,7 @@ fn setup(survival: bool, tcp: bool, cocked: bool) -> (Harness, Vec<usize>) {
                     .unwrap_or_else(|error| c.simulation_error = Some(error));
             }
             _ => {
-                let mut f = crate::furnace::Furnace::new(2, c.revision, 42);
+                let mut f = crate::furnace::Furnace::new(2, c.revision(), 42);
                 assert!(f.add(0, slot.value, 1));
                 c.simulation
                     .set_furnace(p.to_array(), f)
@@ -256,7 +255,7 @@ fn weapon_editor_authority_pull_release_load_stale_permissions_and_reload() {
             synchronized(&mut h, owner, Intent::Save, true);
             h.wait(|h| h.peers[owner].saved).unwrap();
             let restored = Core::open(
-                h.runtime.core.config.clone(),
+                h.runtime.core.launch_config(),
                 Catalog::load(std::path::Path::new("assets")).unwrap(),
             )
             .unwrap();
@@ -270,7 +269,7 @@ fn weapon_editor_authority_pull_release_load_stale_permissions_and_reload() {
                 h.runtime.core.player(other_id).unwrap().view.inventory
             );
             assert!(restored.players().all(|a| a.crossbow_drag.is_none()));
-            let stored = std::fs::read_to_string(&h.runtime.core.config.save).unwrap();
+            let stored = std::fs::read_to_string(&h.runtime.core.storage.save).unwrap();
             assert!(!stored.contains("crossbow_drag"));
             reports.push(serde_json::json!({"survival":survival,"primary_tcp":tcp,"other_tcp":true,"partial_release_resets":true,"partial_close_preserves":true,"full_pull_then_actual_bolt_load":true,"stale_or_unbegun_or_ready_or_out_of_range_rejected":true,"movement_clears_drag":true,"active_modal_world_preserves_drag":true,"other_player_unmodified":true,"save_reload":true,"transient_drag_not_saved":true,"post_runtime_core_writes":false}));
         }
@@ -416,7 +415,7 @@ fn item_processing_authority_local_tcp_races_stale_intents_and_save_reload() {
             h.wait(|h| h.peers[owner].saved).unwrap();
             let snapshot_tick = h.peers[owner].tick;
             h.wait(|h| h.peers[owner].tick > snapshot_tick).unwrap();
-            let config = h.runtime.core.config.clone();
+            let config = h.runtime.core.launch_config();
             let expected = h.runtime.core.player(id).unwrap().view.inventory.clone();
             let tables = h.runtime.core.simulation.tables_snapshot().clone();
             let chests = h.runtime.core.simulation.chests_snapshot().clone();

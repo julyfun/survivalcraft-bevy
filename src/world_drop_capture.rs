@@ -51,7 +51,9 @@ impl Kind {
 }
 pub fn prepare(core: &mut crate::authority::Core, kind: Kind) -> Result<(), String> {
     use crate::inventory::{Inventory, Slot};
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 0.5]);
+    let course_spawn = core.simulation.spawn_point();
     core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
@@ -62,13 +64,14 @@ pub fn prepare(core: &mut crate::authority::Core, kind: Kind) -> Result<(), Stri
             if core.simulation.table(&cell.to_array()).is_none() {
                 core.simulation.set_table(
                     cell.to_array(),
-                    crate::crafting_table::Table::new(3, core.revision, 42),
+                    crate::crafting_table::Table::new(3, core.revision(), 42),
                 )?;
             }
+            let catalog = core.simulation.catalog().clone();
             core.simulation
                 .table_mut(&cell.to_array())
                 .ok_or("Throw course table is missing")?
-                .add(0, 9, 5, &core.catalog, 1.);
+                .add(0, 9, 5, &catalog, 1.);
         }
         Kind::Furnace => {
             core.edit(cell, 64);
@@ -92,24 +95,25 @@ pub fn prepare(core: &mut crate::authority::Core, kind: Kind) -> Result<(), Stri
     let (id, _) = core.join("World throw".into(), None)?;
     core.disconnect(id);
     core.local_owner = Some(id);
-    core.simulation.configure_player(id, |a| {
-        a.view.position = core.spawn;
-        a.body = None;
-        a.view.yaw = 0.;
-        a.view.pitch = -0.3;
-        a.view.inventory = if kind == Kind::Creative {
-            Inventory::creative()
-        } else {
-            Inventory::default()
-        };
-        a.view.inventory.add_slot(0, 9, 5);
-        a.view.inventory.add_slot(10, 9, 3);
-        a.view.personal_crafting.add(0, 9, 5, &core.catalog, 1.);
-        let mut clothing = crate::clothing::State::new(42);
-        clothing.set(1, vec![203 | (37 << 14), 203 | (1 << 14)]);
-        a.view.clothes = (&clothing).into();
-        a.clothing = Some(clothing);
-    })?;
+    core.simulation
+        .configure_player_with_catalog(id, |a, catalog| {
+            a.view.position = course_spawn;
+            a.body = None;
+            a.view.yaw = 0.;
+            a.view.pitch = -0.3;
+            a.view.inventory = if kind == Kind::Creative {
+                Inventory::creative()
+            } else {
+                Inventory::default()
+            };
+            a.view.inventory.add_slot(0, 9, 5);
+            a.view.inventory.add_slot(10, 9, 3);
+            a.view.personal_crafting.add(0, 9, 5, catalog, 1.);
+            let mut clothing = crate::clothing::State::new(42);
+            clothing.set(1, vec![203 | (37 << 14), 203 | (1 << 14)]);
+            a.view.clothes = (&clothing).into();
+            a.clothing = Some(clothing);
+        })?;
     let (observer, _) = core.join("World throw observer".into(), None)?;
     core.disconnect(observer);
     core.simulation.configure_player(observer, |a| {
@@ -285,21 +289,39 @@ pub fn observe(
         .filter(|(_, v, view, _)| **v == Visibility::Visible && view.get())
         .map(|(d, _, _, _)| d.id)
         .collect();
-    let model_distances:Vec<_>=drops.iter().map(|(d,_,_,t)|serde_json::json!({"id":d.id,"distance":t.translation().distance(camera.translation())})).collect();
+    #[derive(serde::Serialize)]
+    struct ModelDistance {
+        id: u64,
+        distance: f32,
+    }
+    let model_distances: Vec<_> = drops
+        .iter()
+        .map(|(d, _, _, transform)| ModelDistance {
+            id: d.id,
+            distance: transform.translation().distance(camera.translation()),
+        })
+        .collect();
     let ready = match stage {
         0 => true,
         1 => drag.visible && drag.from == Some(kind.cell()) && drag.over.is_none(),
         2 => {
+            let Some(before) = crate::capture_output::require_option(
+                &mut exit,
+                "Missing item before world drop",
+                state.before,
+            ) else {
+                return;
+            };
             let now = game.inventory_slot(kind.cell());
-            now != state.before.unwrap()
+            now != before
                 && client.pickables.iter().any(|p| {
                     visible_meshes.contains(&p.id)
                         && model_distances
                             .iter()
-                            .any(|m| m["id"] == p.id && m["distance"].as_f64().unwrap() > 1.5)
-                        && p.value == state.before.unwrap().value
+                            .any(|m| m.id == p.id && m.distance > 1.5)
+                        && p.value == before.value
                         && p.count
-                            == state.before.unwrap().count.min(
+                            == before.count.min(
                                 if matches!(kind, Kind::Creative | Kind::Clothing) {
                                     1
                                 } else {
@@ -317,24 +339,23 @@ pub fn observe(
     assert_eq!(window.1.grab_mode, CursorGrabMode::None);
     if stage == 3 {
         let report = serde_json::json!({"kind":kind.name(),"dpi":window.0.scale_factor(),"physical_size":[window.0.physical_width(),window.0.physical_height()],"states":state.states,"images":state.images,"saved":true,"normal_keyboard_state_and_window_events":true,"modal_q_while_inventory_open":kind==Kind::Bag,"post_runtime_core_inventory_pose_injection":false,"physical_input_claimed":false,"native_cursor_grab":"None"});
-        std::fs::write(
+        if !crate::capture_output::json_line(
+            &mut exit,
             format!(
                 "validation/world-drop-ui-{}-dpi{}.json",
                 kind.name(),
                 window.0.scale_factor()
             ),
-            serde_json::to_string_pretty(&report).unwrap() + "\n",
-        )
-        .unwrap();
+            &report,
+        ) {
+            return;
+        }
         state.kind = None;
         exit.write(AppExit::Success);
         return;
     }
     state.states.push(serde_json::json!({"stage":stage,"tick":client.tick,"inventory":game.inventory,"personal_crafting":game.personal_crafting,"clothes":game.clothes,"bench":game.bench.target,"crafting":game.crafting,"chest":game.chest,"furnace":game.furnace,"source":game.inventory_slot(kind.cell()),"pickables":client.pickables,"visible_pickable_meshes":visible_meshes,"pickable_model_distances":model_distances,"drag":{"visible":drag.visible,"count":drag.count,"from":drag.from,"over":drag.over,"target_ring":drag.target_ring}}));
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let stamp = crate::capture_output::timestamp_nanos();
     let name = format!(
         "world-drop-ui-{}-dpi{}-{stage}-{stamp}.png",
         kind.name(),
@@ -350,8 +371,18 @@ fn captured(
     shots: Query<&Shot>,
     mut state: ResMut<Capture>,
     mut client: ResMut<Client>,
+    mut exit: MessageWriter<AppExit>,
 ) {
-    let image = event.image.clone().try_into_dynamic().unwrap();
+    let Ok(shot) = shots.get(event.entity) else {
+        return;
+    };
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode world drop capture screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     let rgb = image.to_rgb8();
     let grass = rgb
         .enumerate_pixels()
@@ -369,8 +400,16 @@ fn captured(
         return;
     }
     let stage = state.stage;
-    let name = shots.get(event.entity).unwrap().0.clone();
-    image.save(format!("validation/{name}")).unwrap();
+    let name = shot.0.clone();
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save world drop capture screenshot",
+        image.save(format!("validation/{name}")),
+    )
+    .is_none()
+    {
+        return;
+    }
     state.images.insert(stage, name);
     state.stage += 1;
     state.frames = 0;

@@ -13,6 +13,7 @@ fn six_original_inventory_backgrounds_and_opaque_raster() {
     let panels = source["panels"].as_array().unwrap();
     assert_eq!(panels.len(), 6);
     let actual = shapes()
+        .unwrap()
         .iter()
         .find(|s| s.name == "inventory-panel")
         .unwrap();
@@ -36,7 +37,11 @@ fn six_original_inventory_backgrounds_and_opaque_raster() {
     for (x, y) in [(300, 190), (80, 360), (530, 360)] {
         assert_eq!(pixel(x, y), [108, 103, 92, 255]);
     }
-    let historical = shapes().iter().find(|s| s.name == "panel").unwrap();
+    let historical = shapes()
+        .unwrap()
+        .iter()
+        .find(|s| s.name == "panel")
+        .unwrap();
     let (legacy, legacy_origin, legacy_size) = raster(historical);
     let index = (((190. - legacy_origin.y) as usize * legacy_size.x as usize)
         + (300. - legacy_origin.x) as usize)

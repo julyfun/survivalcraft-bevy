@@ -1,4 +1,5 @@
 """Run one functional hidden native replay against a fresh private world."""
+from protocol_version import SAVE_VERSION
 import argparse
 import hashlib
 import json
@@ -64,6 +65,6 @@ for r in states:
     image=Image.open(path).convert('RGB');assert image.size==(1180,720) and len(image.getcolors(2000000))>1000
     images.append(dict(file=r['image'],sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
 saved=json.loads(next(directory.glob('*.server.json')).read_bytes())
-assert saved['version']==7 and 'electric_memory' not in saved
+assert saved['version']==SAVE_VERSION and 'electric_memory' not in saved
 check=dict(binary_sha256=binary_sha,states=23,images=images,save_snapshot_barriers=23,source_gray_combinations=16,four_separate_outputs=True,normal_walk_around_wall=True,normal_adc_rotation=True,inventory_unchanged=True,renderer_ran=True,pixel_parity_claimed=False)
 report.with_name(report.stem+'-check.json').write_text(json.dumps(check,indent=2)+'\n',encoding='utf8');print(json.dumps(check))

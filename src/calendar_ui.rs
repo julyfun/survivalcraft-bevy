@@ -40,11 +40,12 @@ pub fn prepare_course(core: &mut Core, year: f32, mode: u8) -> Result<(), String
     }
     core.edit(IVec3::new(3, 65, -1), 3);
     core.edit(IVec3::new(3, 65, 0), 120);
-    for chunk in core.world.chunks.values_mut() {
+    for chunk in core.simulation.terrain_mut().chunks.values_mut() {
         chunk.climate.fill((12, 12));
     }
-    core.spawn = [3.5, 65. + crate::locomotion::EYE, 6.5];
-    let course_spawn = core.spawn;
+    core.simulation
+        .set_spawn_point([3.5, 65. + crate::locomotion::EYE, 6.5]);
+    let course_spawn = core.simulation.spawn_point();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |actor| {
             actor.view.position = course_spawn;
@@ -62,12 +63,12 @@ pub fn prepare_course(core: &mut Core, year: f32, mode: u8) -> Result<(), String
         ..Default::default()
     };
     core.simulation.time_mut().calendar.reload();
-    core.world.set_environment(
-        core.simulation
-            .time()
-            .calendar
-            .view(core.simulation.time().elapsed),
-    );
+    let environment = core
+        .simulation
+        .time()
+        .calendar
+        .view(core.simulation.time().elapsed);
+    core.simulation.terrain_mut().set_environment(environment);
     core.update_meters();
     core.save()
 }
@@ -140,6 +141,7 @@ fn captured(
     mut audit: ResMut<Audit>,
     time: Res<Time<Real>>,
     mut client: ResMut<Client>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if state.shots.get(capture.entity).is_err() {
         return;
@@ -149,14 +151,22 @@ fn captured(
         "validation/calendar-native-{}-{}",
         game.environment.season, game.environment.mode
     );
-    let image = capture
-        .image
-        .clone()
-        .try_into_dynamic()
-        .expect("Native calendar screenshot");
-    image
-        .save(format!("{stem}.png"))
-        .expect("Save calendar screenshot");
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode calendar ui screenshot",
+        capture.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save calendar ui screenshot",
+        image.save(format!("{stem}.png")),
+    )
+    .is_none()
+    {
+        return;
+    }
     let expected = crate::thermal::calculate(
         &crate::thermal::TerrainWorld {
             world: &state.world,
@@ -178,11 +188,9 @@ fn captured(
         "camera":state.camera.0.translation.to_array(), "tints":colors,
         "window_pixels":[image.width(),image.height()],
     });
-    std::fs::write(
-        format!("{stem}.json"),
-        serde_json::to_vec_pretty(&report).unwrap(),
-    )
-    .expect("Save calendar report");
+    if !crate::capture_output::json(&mut exit, format!("{stem}.json"), &report) {
+        return;
+    }
     client.queue(crate::protocol::Intent::Save);
     audit.captured = true;
     audit.finish_at = time.elapsed_secs_f64() + 0.8;

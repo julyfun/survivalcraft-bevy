@@ -40,9 +40,14 @@ pub struct View<'w, 's> {
     hand: Query<'w, 's, &'static Transform, (With<crate::first_person::Hand>, Without<Player>)>,
     cracks: Query<'w, 's, &'static Visibility, With<crate::first_person::DiggingCracks>>,
 }
-fn pose(view: &View) -> serde_json::Value {
-    let hand = view.hand.single().unwrap();
-    serde_json::json!({"clock":view.game.game_time,"poking":view.game.poking,"dig_time":view.game.dig_time,"cracks_visible":*view.cracks.single().unwrap()!=Visibility::Hidden,"mining":view.game.mining.map(|(p,n)|(p.to_array(),n)),"hand_translation":hand.translation.to_array(),"hand_rotation":hand.rotation.to_array(),"display":view.display.report()})
+fn pose(view: &View, exit: &mut MessageWriter<AppExit>) -> Option<serde_json::Value> {
+    let hand =
+        crate::capture_output::require_result(exit, "Read the miner hand", view.hand.single())?;
+    let cracks =
+        crate::capture_output::require_result(exit, "Read the miner cracks", view.cracks.single())?;
+    Some(
+        serde_json::json!({"clock":view.game.game_time,"poking":view.game.poking,"dig_time":view.game.dig_time,"cracks_visible":*cracks!=Visibility::Hidden,"mining":view.game.mining.map(|(p,n)|(p.to_array(),n)),"hand_translation":hand.translation.to_array(),"hand_rotation":hand.rotation.to_array(),"display":view.display.report()}),
+    )
 }
 pub fn audit(
     mut commands: Commands,
@@ -59,6 +64,9 @@ pub fn audit(
         view.time.elapsed_secs() < 45.,
         "Production miner capture timed out"
     );
+    if !crate::capture_output::scene_ready(&view.game) {
+        return;
+    }
     camera.1.yaw = 0.;
     camera.1.pitch = 0.;
     camera.0.rotation = Quat::IDENTITY;
@@ -80,11 +88,20 @@ pub fn audit(
             assert_eq!(view.game.poking, 0.);
             assert!(state.partial_captured);
             let path = "validation/miner-world-report.json";
-            let mut data: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            data["final"] = pose(&view);
-            data["crack_visibility_samples"] = serde_json::to_value(&state.gates).unwrap();
-            std::fs::write(path, serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+            let Some(mut data): Option<serde_json::Value> =
+                crate::capture_output::read_report(&mut exit, path)
+            else {
+                return;
+            };
+            let Some(pose) = pose(&view, &mut exit) else {
+                return;
+            };
+            data["final"] = pose;
+            data["crack_visibility_samples"] =
+                serde_json::Value::Array(std::mem::take(&mut state.gates));
+            if !crate::capture_output::json(&mut exit, path, &data) {
+                return;
+            }
             client.queue(Intent::Save);
             exit.write(AppExit::Success);
             state.enabled = false;
@@ -121,11 +138,14 @@ pub fn audit(
             .completed_at
             .is_some_and(|t| view.game.game_time - t > 0.2)
         && value == 0
-        && view.display.report()["active_particles"].as_u64().unwrap() > 20
+        && view.display.active_particles() > 20
     {
+        let Some(pose) = pose(&view, &mut exit) else {
+            return;
+        };
         state.pending = true;
         state.submitted = Some(
-            serde_json::json!({"pose":pose(&view),"camera":camera.0.translation.to_array(),"direction":camera.0.forward().to_array(),"target_removed":true}),
+            serde_json::json!({"pose":pose,"camera":camera.0.translation.to_array(),"direction":camera.0.forward().to_array(),"target_removed":true}),
         );
         commands
             .spawn((Screenshot::primary_window(), CompleteShot))
@@ -138,15 +158,18 @@ pub fn observe_gate(
     game: Res<Session>,
     cracks: Single<&Visibility, With<crate::first_person::DiggingCracks>>,
 ) {
-    if !state.enabled || game.mining.is_none() {
+    if !state.enabled {
         return;
     }
+    let Some((_, progress)) = game.mining else {
+        return;
+    };
     if state
         .gates
         .last()
         .is_none_or(|s| s["clock"].as_f64() != Some(game.game_time))
     {
-        state.gates.push(serde_json::json!({"clock":game.game_time,"dig_time":game.dig_time,"progress":game.mining.unwrap().1,"visible":**cracks!=Visibility::Hidden}));
+        state.gates.push(serde_json::json!({"clock":game.game_time,"dig_time":game.dig_time,"progress":progress,"visible":**cracks!=Visibility::Hidden}));
     }
 }
 fn partial_captured(
@@ -154,22 +177,37 @@ fn partial_captured(
     shots: Query<(), With<PartialShot>>,
     mut state: ResMut<Audit>,
     view: View,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(event.entity) {
         return;
     }
-    let image = event.image.clone().try_into_dynamic().unwrap();
-    image.save("validation/miner-partial.png").unwrap();
-    let mut report = pose(&view);
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode miner ui screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save miner ui screenshot",
+        image.save("validation/miner-partial.png"),
+    )
+    .is_none()
+    {
+        return;
+    }
+    let Some(mut report) = pose(&view, &mut exit) else {
+        return;
+    };
     report["production_authority"] = serde_json::json!(true);
     report["render_injection"] = serde_json::json!(false);
     report["target_still_present"] =
         serde_json::json!(view.world.value(IVec3::new(0, 66, 1)) & 1023 == 15);
-    std::fs::write(
-        "validation/miner-partial-report.json",
-        serde_json::to_vec_pretty(&report).unwrap(),
-    )
-    .unwrap();
+    if !crate::capture_output::json(&mut exit, "validation/miner-partial-report.json", &report) {
+        return;
+    }
     state.partial_captured = true;
     state.partial_pending = false;
 }
@@ -178,13 +216,37 @@ fn completed_captured(
     shots: Query<(), With<CompleteShot>>,
     mut state: ResMut<Audit>,
     view: View,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(event.entity) {
         return;
     }
-    let image = event.image.clone().try_into_dynamic().unwrap();
-    image.save("validation/miner-world.png").unwrap();
-    std::fs::write("validation/miner-world-report.json",serde_json::to_vec_pretty(&serde_json::json!({"production_authority":true,"render_injection":false,"post_transfer_position_injection":false,"actions":"normal Input/Save; initial course state before Runtime ownership","scope":"Original miner phase and first-person poke increment, not full first-person animation or original GPU pixels","submission":state.submitted,"capture":pose(&view),"size":[image.width(),image.height()]})).unwrap()).unwrap();
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode miner ui screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save miner ui screenshot",
+        image.save("validation/miner-world.png"),
+    )
+    .is_none()
+    {
+        return;
+    }
+    let Some(pose) = pose(&view, &mut exit) else {
+        return;
+    };
+    if !crate::capture_output::json(
+        &mut exit,
+        "validation/miner-world-report.json",
+        &serde_json::json!({"production_authority":true,"render_injection":false,"post_transfer_position_injection":false,"actions":"normal Input/Save; initial course state before Runtime ownership","scope":"Original miner phase and first-person poke increment, not full first-person animation or original GPU pixels","submission":state.submitted,"capture":pose,"size":[image.width(),image.height()]}),
+    ) {
+        return;
+    }
     state.phase = 1;
     state.pending = false;
     state.finished = view.time.elapsed_secs();

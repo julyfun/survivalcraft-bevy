@@ -171,8 +171,9 @@ pub fn prepare_course(core: &mut crate::authority::Core) {
             core.edit(IVec3::new(x, y, z), 49);
         }
     }
-    core.spawn = [-3.5, 68. + crate::locomotion::EYE, -10.5];
-    let course_spawn = core.spawn;
+    core.simulation
+        .set_spawn_point([-3.5, 68. + crate::locomotion::EYE, -10.5]);
+    let course_spawn = core.simulation.spawn_point();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.configure_player(player_id, |actor| {
             actor.view.position = course_spawn;

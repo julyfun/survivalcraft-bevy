@@ -17,7 +17,6 @@ fn setup_with(
             flat: true,
             survival,
             save: dir.path().join("world.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -72,9 +71,9 @@ fn stats(h: &Harness, who: usize) -> Statistics {
 fn until(h: &mut Harness, who: usize, request: Input, condition: impl Fn(&Harness) -> bool) {
     let mut sent = None;
     for _ in 0..1600 {
-        if sent.is_none_or(|tick| h.runtime.core.tick >= tick + 4) {
+        if sent.is_none_or(|tick| h.runtime.core.tick() >= tick + 4) {
             h.peers[who].send(Intent::Input(request.clone())).unwrap();
-            sent = Some(h.runtime.core.tick);
+            sent = Some(h.runtime.core.tick());
         }
         h.pump().unwrap();
         if condition(h) {
@@ -83,7 +82,7 @@ fn until(h: &mut Harness, who: usize, request: Input, condition: impl Fn(&Harnes
     }
     panic!(
         "Ranged course timed out: tick {} slot {} aim {} current {:?}",
-        h.runtime.core.tick,
+        h.runtime.core.tick(),
         request.selected,
         request.aim,
         h.peers[who].you.as_ref().map(|a| (
@@ -287,9 +286,9 @@ fn ranged_authority_wall_water_blind_level_chest_lease_disconnect() {
                 h.peers[who].io.send(&ClientMessage::Goodbye).unwrap();
                 h.peers.remove(who);
             }
-            let tick = h.runtime.core.tick;
+            let tick = h.runtime.core.tick();
             h.wait(|h| {
-                h.runtime.core.tick > tick + 20
+                h.runtime.core.tick() > tick + 20
                     && h.runtime.core.player(id).unwrap().weapon.binding.is_none()
             })
             .unwrap();
@@ -413,9 +412,9 @@ fn ranged_authority_bow_crossbow_musket_shotgun_cancel_timeout_save_local_tcp() 
             until(&mut h, who, input(5, true), |h| {
                 h.peers[who].you.as_ref().unwrap().aim.is_none()
             });
-            let timeout_tick = h.runtime.core.tick;
+            let timeout_tick = h.runtime.core.tick();
             until(&mut h, who, input(5, true), |h| {
-                h.runtime.core.tick > timeout_tick + 25
+                h.runtime.core.tick() > timeout_tick + 25
             });
             assert!(h.peers[who].you.as_ref().unwrap().aim.is_none());
             assert_eq!(stats(&h, who), before);
@@ -449,7 +448,7 @@ fn ranged_authority_bow_crossbow_musket_shotgun_cancel_timeout_save_local_tcp() 
             let inv = current.inventory.clone();
             let final_stats = current.ranged.clone();
             let reloaded = Core::open(
-                h.runtime.core.config.clone(),
+                h.runtime.core.launch_config(),
                 Catalog::load(std::path::Path::new("assets")).unwrap(),
             )
             .unwrap();
@@ -508,8 +507,10 @@ fn track_and_fire(
         inventory_command(h, who, Intent::Input(request.clone()), true).unwrap();
         if ready {
             // Let at least one accepted ordinary aim sample reach the shared actor phase.
-            let tick = h.runtime.core.tick;
-            until(h, who, request.clone(), |h| h.runtime.core.tick > tick + 5);
+            let tick = h.runtime.core.tick();
+            until(h, who, request.clone(), |h| {
+                h.runtime.core.tick() > tick + 5
+            });
             let mut release = request;
             release.aim = false;
             inventory_command(h, who, Intent::Input(release.clone()), true).unwrap();
@@ -612,7 +613,7 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
         inventory_command(&mut h, who, Intent::Save, true).unwrap();
         h.wait(|h| h.peers[who].saved).unwrap();
         let saved = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).unwrap(),
         )
         .unwrap();
@@ -640,8 +641,8 @@ fn ranged_authority_owned_animal_damage_aggro_kill_experience_and_pvp_policy() {
             let (mut h, who, target) = setup_with(true, tcp, |c| {
                 let mut rules = c.rules();
                 rules.friendly_fire = friendly;
-                c.world_rules = Some(rules);
-                let mut target = c.detach_player(2).unwrap();
+                c.simulation.set_world_rules(Some(rules));
+                let mut target = c.player(2).unwrap().saved();
                 target.view.position = [0.5, 65. + crate::locomotion::EYE, -5.5];
                 target.view.level = 1.;
                 target.body = Some(Body::from_eye(Vec3::from_array(target.view.position)));

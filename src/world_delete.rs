@@ -589,7 +589,6 @@ mod tests {
                     flat: true,
                     survival: true,
                     save: path.clone(),
-                    legacy: None,
                     source: None,
                     natural_spawning: false,
                 },

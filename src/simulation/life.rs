@@ -9,11 +9,8 @@ pub struct LifeStep;
 pub struct PendingDeathsStep;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct InjuryStep;
-
-#[derive(Resource, Default)]
-pub struct Burning(pub BTreeSet<BodyId>);
-#[derive(Resource, Default)]
-pub struct LootBurning(pub BTreeSet<BodyId>);
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct HealthEffectsStep;
 
 pub struct LootDrop {
     pub value: u32,
@@ -47,36 +44,45 @@ pub struct Events {
     pub creature_pains: Vec<u64>,
     pub remove: Vec<u64>,
     pub loot: Vec<LootDrop>,
+    pub error: Option<String>,
 }
 
 pub enum Pass {
     Update,
     Finalize,
+    #[cfg(test)]
     Injury(Injury),
 }
+#[cfg(test)]
+impl Pass {
+    pub(super) fn publishes_health_effects(&self) -> bool {
+        match self {
+            Self::Update | Self::Finalize => true,
+            #[cfg(test)]
+            Self::Injury(_) => false,
+        }
+    }
+}
+#[cfg(test)]
 pub struct Batch {
     pub pass: Pass,
     pub players: players::Input,
     pub creatures: residents::CreatureInput,
-    pub burning: BTreeSet<BodyId>,
-    pub burning_loot: BTreeSet<BodyId>,
 }
+#[cfg(test)]
 pub struct Output {
-    #[cfg(test)]
-    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
     pub events: Events,
 }
 
 pub fn configure(app: &mut App) {
-    app.init_resource::<Burning>()
-        .init_resource::<LootBurning>()
-        .init_resource::<Events>()
+    app.init_resource::<Events>()
         .init_resource::<Injuries>()
         .init_schedule(LifeStep)
         .init_schedule(PendingDeathsStep)
         .init_schedule(InjuryStep)
+        .init_schedule(HealthEffectsStep)
         .add_systems(
             LifeStep,
             (
@@ -90,52 +96,246 @@ pub fn configure(app: &mut App) {
         .add_systems(PendingDeathsStep, (clear_events, finalize_deaths).chain())
         .add_systems(InjuryStep, (clear_events, apply_injuries).chain())
         .add_systems(
-            AuthorityStep,
+            HealthEffectsStep,
             (
-                clear_events,
-                apply_injuries,
-                finalize_deaths,
-                update_players,
-                update_creatures,
-                drop_creature_loot,
+                items::spawn_corpse_loot,
+                items::flush_pending,
+                publish_health_effects,
             )
-                .chain()
-                .in_set(Phase::Life),
+                .chain(),
         );
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (
+            clear_events,
+            apply_injuries,
+            finalize_deaths,
+            update_players,
+            update_creatures,
+            drop_creature_loot,
+        )
+            .chain()
+            .in_set(FixturePhase::Life),
+    );
 }
 
 fn clear_events(mut events: ResMut<Events>) {
-    events.players.clear();
-    events.creature_deaths.clear();
-    events.creature_pains.clear();
-    events.remove.clear();
-    events.loot.clear();
+    *events = Events::default();
 }
 
-fn apply_injuries(
-    mut requests: ResMut<Injuries>,
+fn run_schedule(world: &mut World, pass: Pass) {
+    match pass {
+        Pass::Update => world.run_schedule(LifeStep),
+        Pass::Finalize => world.run_schedule(PendingDeathsStep),
+        #[cfg(test)]
+        Pass::Injury(injury) => {
+            world.resource_mut::<Injuries>().0.push(injury);
+            world.run_schedule(InjuryStep);
+        }
+    }
+}
+
+pub(super) fn update(world: &mut World, pass: Pass) -> Result<(), String> {
+    if matches!(pass, Pass::Finalize)
+        && !world
+            .resource::<Identities>()
+            .players
+            .values()
+            .any(|&entity| {
+                world.get::<Life>(entity).is_some_and(|life| {
+                    life.health <= 0. && life.state.as_ref().is_none_or(|s| s.death_tick.is_none())
+                })
+            })
+    {
+        return Ok(());
+    }
+    residents::set_creature_order(world, false)?;
+    run_schedule(world, pass);
+    world
+        .resource_mut::<residents::Registry>()
+        .0
+        .sort_unstable();
+    world.run_schedule(HealthEffectsStep);
+    let events = std::mem::take(&mut *world.resource_mut::<Events>());
+    let result = events.error.map_or_else(
+        || {
+            for creature in events.creature_pains {
+                reactions::publish_resident(
+                    world,
+                    reactions::Operation::Voice {
+                        creature,
+                        call: crate::creature_reactions::VoiceCall::Pain,
+                    },
+                )?;
+            }
+            for &id in &events.remove {
+                let id = BodyId::Creature(id);
+                let last = brains::body_frame(world, id);
+                reactions::publish_resident(world, reactions::Operation::Removed { id, last })?;
+            }
+            Ok(())
+        },
+        Err,
+    );
+    for id in events.remove {
+        residents::remove_creature(world, id);
+    }
+    result
+}
+
+#[cfg(test)]
+impl AuthorityWorld {
+    pub fn life(&mut self, rules: Rules, frame: Frame, batch: Batch) -> Result<Output, String> {
+        let preserve_uninitialized = !batch.pass.publishes_health_effects();
+        let cohort = self.enter_players(batch.players)?;
+        let (cohort, residents) =
+            self.enter_creatures_with_players(cohort, batch.creatures, false)?;
+        self.world.insert_resource(frame);
+        self.world.insert_resource(rules);
+        run_schedule(&mut self.world, batch.pass);
+        self.finish_players(cohort, preserve_uninitialized)?;
+        let creatures = self.finish_creatures(residents, preserve_uninitialized, true)?;
+        if !preserve_uninitialized {
+            self.world.run_schedule(HealthEffectsStep);
+        }
+        let events = std::mem::take(&mut *self.world.resource_mut::<Events>());
+        Ok(Output { creatures, events })
+    }
+}
+
+fn publish_health_effects(
+    mut events: ResMut<Events>,
     identities: Res<Identities>,
     rules: Res<Rules>,
-    mut lives: Query<&mut Life>,
+    bodies: Query<&PhysicalBody>,
+    audience: effects::Audience,
+    mut outbox: ResMut<effects::Outbox>,
+    mut sequence: ResMut<effects::VisualSequence>,
 ) {
-    for request in requests.0.drain(..) {
-        let entity = match request.target {
+    let mut error = None;
+    let mut emit = |id, outbox: &mut effects::Outbox| {
+        let entity = match id {
             BodyId::Player(id) => identities.players.get(&id),
             BodyId::Creature(id) => identities.creatures.get(&id),
         };
-        let Some(&entity) = entity else {
-            continue;
-        }; // A delayed hit can outlive its target.
-        let Ok(mut life) = lives.get_mut(entity) else {
-            continue;
+        let Some(physical) = entity.and_then(|&entity| bodies.get(entity).ok()) else {
+            error = Some("Dead entity body is missing".into());
+            return;
+        };
+        let body = &physical.body;
+        let position =
+            (Vec3::from_array(body.position) + Vec3::Y * (body.height() / 2.)).to_array();
+        let serial = sequence.allocate();
+        audience.blast(
+            outbox,
+            crate::blast::Effect::DeathParticles {
+                position,
+                size: body.profile.size[0],
+                serial,
+                seed: rules.seed ^ serial as u32 ^ 0x4b494c4c,
+            },
+        );
+    };
+    for effect in events.players.drain(..) {
+        match effect {
+            PlayerEffect::Death(id) => emit(id, &mut outbox),
+            PlayerEffect::Blast(effect) => audience.blast(&mut outbox, effect),
+            PlayerEffect::ComeBack(id) => outbox.0.push((
+                id,
+                crate::protocol::ServerMessage::VitalNotice {
+                    text: "Come back!".into(),
+                    blinking: true,
+                    notify: false,
+                },
+            )),
+            PlayerEffect::Drop { .. } => {}
+        }
+    }
+    for id in events.creature_deaths.drain(..) {
+        emit(id, &mut outbox);
+    }
+    events.error = error;
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct DamageTargets<'w, 's> {
+    identities: Res<'w, Identities>,
+    lives: Query<'w, 's, &'static mut Life>,
+}
+
+impl DamageTargets<'_, '_> {
+    fn apply(&mut self, request: &Injury, survival: bool) -> bool {
+        let entity = match request.target {
+            BodyId::Player(id) => self.identities.players.get(&id),
+            BodyId::Creature(id) => self.identities.creatures.get(&id),
+        };
+        // A delayed hit can outlive its target.
+        let Some(&entity) = entity else { return false };
+        let Ok(mut life) = self.lives.get_mut(entity) else {
+            return false;
         };
         injure(
             &mut life,
             request.amount,
-            matches!(request.target, BodyId::Player(_)) && !rules.survival,
+            matches!(request.target, BodyId::Player(_)) && !survival,
             request.ignore,
             &request.cause,
         );
+        true
+    }
+}
+
+fn apply_injuries(mut requests: ResMut<Injuries>, rules: Res<Rules>, mut targets: DamageTargets) {
+    for request in requests.0.drain(..) {
+        targets.apply(&request, rules.survival);
+    }
+}
+
+fn apply_immediate_injury(
+    In((injury, survival)): In<(Injury, bool)>,
+    mut targets: DamageTargets,
+) -> bool {
+    targets.apply(&injury, survival)
+}
+
+pub(super) fn injure_resident(
+    world: &mut World,
+    injury: Injury,
+    survival: bool,
+) -> Result<(), String> {
+    let affected = world
+        .run_system_cached_with(apply_immediate_injury, (injury, survival))
+        .map_err(|error| format!("Damage system failed: {error}"))?;
+    if affected {
+        world
+            .resource_mut::<residents::Registry>()
+            .0
+            .sort_unstable();
+    }
+    Ok(())
+}
+
+impl AuthorityWorld {
+    pub(crate) fn choke_player(&mut self, player: PlayerId) -> Result<(), String> {
+        let survival = self.survival();
+        let result = injure_resident(
+            &mut self.world,
+            Injury {
+                target: BodyId::Player(player),
+                amount: 0.1,
+                ignore: true,
+                cause: "Choked".into(),
+            },
+            survival,
+        );
+        self.request_save(true);
+        result
+    }
+
+    #[cfg(test)]
+    pub fn injure_resident(&mut self, injury: Injury, survival: bool) -> Result<(), String> {
+        injure_resident(&mut self.world, injury, survival)
     }
 }
 
@@ -322,12 +522,12 @@ struct Environment<'w> {
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
     profiles: Res<'w, Profiles>,
-    burning: Res<'w, Burning>,
     catalog: Res<'w, Catalog>,
 }
 fn update_players(
     environment: Environment,
-    mut players: Query<PlayerData, With<Simulated>>,
+    mut players: Query<PlayerData, (With<Simulated>, Without<BodyPending>)>,
+    fires: Query<&ignition::BodyFire>,
     mut events: ResMut<Events>,
 ) {
     let Environment {
@@ -335,7 +535,6 @@ fn update_players(
         frame,
         rules,
         profiles,
-        burning,
         catalog,
     } = environment;
     let mut ids: Vec<_> = players.iter().map(|(e, id, ..)| (id.id, e)).collect();
@@ -364,7 +563,7 @@ fn update_players(
             &frame,
             &physical.body,
             physical.body.eye_with_yaw(values.yaw).y,
-            burning.0.contains(&identity.id),
+            fires.get(entity).is_ok_and(ignition::BodyFire::burning),
         );
         c.player = true;
         c.mode = i32::from(rules.mode);
@@ -440,6 +639,7 @@ type CreatureHealthData = (
     &'static mut Life,
 );
 type CreatureLootData = (
+    Entity,
     &'static Identity,
     &'static PhysicalBody,
     &'static CreatureIdentity,
@@ -450,7 +650,7 @@ fn update_creatures(
     terrain: Res<Terrain>,
     frame: Res<Frame>,
     profiles: Res<Profiles>,
-    burning: Res<Burning>,
+    fires: Query<&ignition::BodyFire>,
     mut creatures: Query<CreatureHealthData, WarmCreatures>,
     mut events: ResMut<Events>,
 ) {
@@ -469,7 +669,7 @@ fn update_creatures(
             &frame,
             body,
             body.position[1] + body.profile.size[1] * 0.95,
-            burning.0.contains(&identity.id),
+            fires.get(entity).is_ok_and(ignition::BodyFire::burning),
         );
         let life = &mut *life;
         let state = life.state.get_or_insert_with(Default::default);
@@ -500,12 +700,12 @@ fn drop_creature_loot(
     rules: Res<Rules>,
     profiles: Res<crate::loot::Profiles>,
     health: Res<crate::health::Profiles>,
-    burning: Res<LootBurning>,
+    fires: Query<&ignition::BodyFire>,
     mut creatures: Query<CreatureLootData, WarmCreatures>,
     mut events: ResMut<Events>,
 ) {
     let mut drops = Vec::new();
-    for (identity, physical, creature, life, mut behavior) in &mut creatures {
+    for (entity, identity, physical, creature, life, mut behavior) in &mut creatures {
         let Some(profile) = profiles.get(&creature.model) else {
             continue;
         };
@@ -526,7 +726,7 @@ fn drop_creature_loot(
             frame.age,
             life.death_time,
             health.get(&creature.model).corpse,
-            burning.0.contains(&identity.id),
+            fires.get(entity).is_ok_and(|fire| fire.0.duration > 0.),
         );
         let (min, max) = physical.body.bounds();
         let position = ((min + max) / 2.).to_array();

@@ -2,7 +2,7 @@
 import argparse, hashlib, json, math, os, re, shutil, subprocess, time
 from pathlib import Path
 from server_probe_client import Peer
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 from native_runtime import environment
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,7 +116,7 @@ for stage in ['save-mid-fall', 'resume-after-restart']:
             peers[0].command('Save')
             pump(lambda: len(peers[0].saved_ticks) > saved_count)
             stored = json.loads(save.read_bytes())
-            assert stored['version'] == 15 and stored['moving_blocks']['sets'] == frozen
+            assert stored['version'] == SAVE_VERSION and stored['moving_blocks']['sets'] == frozen
             if before is None:
                 assert len(frozen) == 1 and 39 < frozen[0]['position'][1] < 40
             else:

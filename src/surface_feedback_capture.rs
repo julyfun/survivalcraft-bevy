@@ -192,7 +192,13 @@ pub fn drive(
             8 => {
                 if let Some(before) = state.save {
                     if client.saves_received > before {
-                        std::fs::write("validation/surface-feedback.json",serde_json::to_vec_pretty(&serde_json::json!({"records":state.records,"drop_frames":state.drops,"loading_frames":state.loading_frames,"saved":true,"ordinary_inputs":true,"post_runtime_state_injection":false})).unwrap()).unwrap();
+                        if !crate::capture_output::json(
+                            &mut exit,
+                            "validation/surface-feedback.json",
+                            &serde_json::json!({"records":state.records,"drop_frames":state.drops,"loading_frames":state.loading_frames,"saved":true,"ordinary_inputs":true,"post_runtime_state_injection":false}),
+                        ) {
+                            return;
+                        }
                         state.enabled = false;
                         exit.write(AppExit::Success);
                     }
@@ -261,18 +267,18 @@ fn digest(bytes: &[u8]) -> u64 {
         (a ^ u64::from(*b)).wrapping_mul(1099511628211)
     })
 }
-fn tile_hash(image: &Image, slot: usize) -> u64 {
+fn tile_hash(image: &Image, slot: usize) -> Option<u64> {
     let side = image.texture_descriptor.size.width as usize;
     let tile = side / 16;
-    let data = image.data.as_ref().unwrap();
+    let data = image.data.as_ref()?;
     let mut bytes = Vec::new();
     for y in slot / 16 * tile..(slot / 16 + 1) * tile {
         let i = (y * side + slot % 16 * tile) * 4;
-        bytes.extend_from_slice(&data[i..i + tile * 4]);
+        bytes.extend_from_slice(data.get(i..i + tile * 4)?);
     }
-    digest(&bytes)
+    Some(digest(&bytes))
 }
-pub fn observe(mut state: ResMut<Capture>, o: Observations) {
+pub fn observe(mut state: ResMut<Capture>, o: Observations, mut exit: MessageWriter<AppExit>) {
     if !state.enabled {
         return;
     }
@@ -305,13 +311,30 @@ pub fn observe(mut state: ResMut<Capture>, o: Observations) {
         }
     }
     if state.pending {
-        let entry = state.records.last_mut().unwrap();
+        let Some(entry) = crate::capture_output::require_option(
+            &mut exit,
+            "Missing pending surface capture record",
+            state.records.last_mut(),
+        ) else {
+            return;
+        };
         entry["captions"] = serde_json::json!(o.captions.iter().count());
         entry["camera"] = serde_json::json!(o.camera.1.translation().to_array());
         if let (Some(source), Some(world)) =
             (o.images.get(&o.atlas.source), o.images.get(&o.atlas.image))
         {
-            entry["atlas"] = serde_json::json!({"source_hash":digest(source.data.as_ref().unwrap()),"water":tile_hash(world,189),"magma":tile_hash(world,141),"updates":o.animation.updates,"mips":world.texture_descriptor.mip_level_count});
+            let Some(((source, water), magma)) = crate::capture_output::require_option(
+                &mut exit,
+                "Surface atlas is missing CPU pixels for the source, water or magma",
+                source
+                    .data
+                    .as_deref()
+                    .zip(tile_hash(world, 189))
+                    .zip(tile_hash(world, 141)),
+            ) else {
+                return;
+            };
+            entry["atlas"] = serde_json::json!({"source_hash":digest(source),"water":water,"magma":magma,"updates":o.animation.updates,"mips":world.texture_descriptor.mip_level_count});
         }
         let mut points = serde_json::Map::new();
         for (name, p) in [
@@ -338,17 +361,18 @@ pub fn observe(mut state: ResMut<Capture>, o: Observations) {
         entry["tool_icons"]=serde_json::json!(o.game.chest.slots.iter().filter(|s|s.count>0).filter_map(|s|o.icons.image(s.value).and_then(|h|o.images.get(h.id())).map(|image|serde_json::json!({"value":s.value,"width":image.texture_descriptor.size.width,"height":image.texture_descriptor.size.height}))).collect::<Vec<_>>());
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
     let Ok(shot) = shots.get(event.entity) else {
         return;
     };
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(&shot.path)
-        .unwrap();
+    if !crate::capture_output::screenshot(&mut exit, &shot.path, &event.image) {
+        return;
+    }
     state.pending = false;
     if shot.advance {
         state.phase += 1;

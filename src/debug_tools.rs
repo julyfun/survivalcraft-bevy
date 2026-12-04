@@ -25,15 +25,17 @@ impl Authority {
 }
 impl Core {
     pub(crate) fn debug_command(&mut self, id: PlayerId, action: Action) -> Result<(), String> {
-        if self.local_owner != Some(id) || self.debug.is_none() {
-            return Err("Debug commands require the enabled local host".into());
-        }
+        const AUTH_REQUIRED: &str = "Debug commands require the enabled local host";
+        let debug = self
+            .simulation
+            .debug()
+            .filter(|_| self.local_owner == Some(id))
+            .ok_or(AUTH_REQUIRED)?;
         match action {
             Action::Supplies => {
-                let debug = self.debug.as_ref().unwrap();
                 if debug
                     .last_supplies
-                    .is_some_and(|tick| self.tick.saturating_sub(tick) < 30)
+                    .is_some_and(|tick| self.tick().saturating_sub(tick) < 30)
                 {
                     return Err(
                         "Resume play for a second before spawning more debug supplies".into(),
@@ -48,22 +50,22 @@ impl Core {
                     .ok_or("Missing player body")?;
                 let position = Vec3::from_array(body.position).floor().as_ivec3();
                 manifest.place_near(self, position)?;
-                self.debug.as_mut().unwrap().last_supplies = Some(self.tick);
+                let tick = self.tick();
+                self.simulation
+                    .debug_mut()
+                    .ok_or(AUTH_REQUIRED)?
+                    .last_supplies = Some(tick);
             }
             Action::LevelUp | Action::LevelDown => {
-                let catalog = &self.catalog;
-                self.simulation.configure_player(id, |a| {
-                    let delta = if matches!(action, Action::LevelUp) {
-                        1.
-                    } else {
-                        -1.
-                    };
-                    a.view.level = (a.view.level.floor() + delta).clamp(1., 100.);
-                    a.view.personal_crafting.refresh(catalog, a.view.level);
-                })?;
+                let delta = if matches!(action, Action::LevelUp) {
+                    1.
+                } else {
+                    -1.
+                };
+                self.simulation.adjust_player_level(id, delta)?;
             }
         }
-        self.save_requested = true;
+        self.simulation.request_save(true);
         Ok(())
     }
 }

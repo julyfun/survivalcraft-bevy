@@ -69,8 +69,9 @@ impl Profiles {
     }
 }
 
+#[cfg(test)]
 pub fn configure(app: &mut App) {
-    app.add_systems(AuthorityStep, react.in_set(Phase::Contacts));
+    app.add_systems(AuthorityStep, react.in_set(FixturePhase::Contacts));
 }
 
 type FrameData = (

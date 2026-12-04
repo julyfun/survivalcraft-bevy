@@ -73,6 +73,9 @@ pub fn update(
             })),
         );
     }
+    let Some(particle_material) = display.material.clone() else {
+        return;
+    };
     let desired: BTreeMap<_, _> = client
         .thermometers
         .iter()
@@ -105,7 +108,7 @@ pub fn update(
         let e = commands
             .spawn((
                 Mesh3d(handle),
-                MeshMaterial3d(display.material.as_ref().unwrap().clone()),
+                MeshMaterial3d(particle_material.clone()),
                 Transform::from_translation(IVec3::from_array(point).as_vec3()),
             ))
             .id();
@@ -115,7 +118,7 @@ pub fn update(
 
 /// End the view lifetime before a different world can reuse its IDs.
 pub fn clear(world: &mut World) {
-    let old = world.remove_resource::<Presentation>().unwrap();
+    let old = world.remove_resource::<Presentation>().unwrap_or_default();
     for entity in old.entities.into_values().map(|(entity, _, _)| entity) {
         world.despawn(entity);
     }

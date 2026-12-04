@@ -133,7 +133,8 @@ pub fn verify() -> Result<Report, String> {
 pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     use bevy::math::IVec3;
     crate::movement_parity::prepare_course(core);
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 4.5]);
     for x in -6..=6 {
         for z in -8..=8 {
             core.edit(IVec3::new(x, 64, z), 3);
@@ -148,7 +149,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         core.disconnect(id);
         core.local_owner = Some(id);
     }
-    let course_spawn = core.spawn;
+    let course_spawn = core.simulation.spawn_point();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |a| {
             a.view.position = course_spawn;

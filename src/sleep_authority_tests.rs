@@ -14,7 +14,6 @@ fn course(kind: Kind) -> (tempfile::TempDir, Core, u64, String) {
             flat: true,
             survival: true,
             save: dir.path().join("world.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(Path::new("assets")).unwrap(),
@@ -30,7 +29,7 @@ fn command(core: &mut Core, id: u64, intent: Intent) -> Result<(), String> {
     core.command(
         id,
         core.player(id).unwrap().view.acknowledged + 1,
-        core.tick,
+        core.tick(),
         intent,
     )
 }
@@ -60,7 +59,7 @@ fn sleep_authority_checks_roof_locks_orders_and_advances_the_whole_world() {
     core.step();
     command(&mut core, id, Intent::Sleep).unwrap();
     assert!(!core.player(id).unwrap().sleep.as_ref().unwrap().sleeping());
-    assert!(core.events.iter().any(|(_, e)| matches!(
+    assert!(core.simulation.outbox().iter().any(|(_, e)| matches!(
         e,
         crate::protocol::ServerMessage::SleepNotice {
             reason: crate::sleep::Notice::Shelter,
@@ -98,7 +97,7 @@ fn sleep_authority_checks_roof_locks_orders_and_advances_the_whole_world() {
             && (a.view.position[2] - before[2]).abs() < 0.01
     );
     assert_eq!(a.sleep_statistics.went, 1);
-    assert!(core.simulation.time().elapsed > 130. && core.tick < 140);
+    assert!(core.simulation.time().elapsed > 130. && core.tick() < 140);
     assert!(a.view.health > 0.64 && a.fatigue.as_ref().unwrap().rest > 0.9);
     assert!(
         core.simulation.furnaces_snapshot()[&[3, 65, 0]]
@@ -106,7 +105,13 @@ fn sleep_authority_checks_roof_locks_orders_and_advances_the_whole_world() {
             .count
             >= 4
     );
-    assert!(core.world.value(bevy::math::IVec3::new(4, 65, 0)) >> 14 < 3);
+    assert!(
+        core.simulation
+            .terrain()
+            .value(bevy::math::IVec3::new(4, 65, 0))
+            >> 14
+            < 3
+    );
     command(&mut core, id, Intent::WakeUp).unwrap();
     assert!(!core.player(id).unwrap().sleep.as_ref().unwrap().sleeping());
     advance(&mut core, &[id], 45);
@@ -122,7 +127,7 @@ fn sleep_authority_requires_every_connected_living_player_to_be_fully_asleep() {
     let (other, _) = core.join("Other".into(), None).unwrap();
     // Both course bodies are initialized before the first simulation update.
     {
-        let mut a = core.detach_player(other).unwrap();
+        let mut a = core.player(other).unwrap().saved();
         a.view.position = [2.5, 65. + crate::locomotion::EYE, 0.5];
         let mut body =
             crate::locomotion::Body::from_eye(bevy::math::Vec3::from_array(a.view.position));
@@ -215,9 +220,9 @@ fn sleep_authority_persists_sleep_resets_transients_and_rejects_corruption() {
     advance(&mut core, &[id], 105);
     core.save().unwrap();
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&core.config.save).unwrap()).unwrap();
-    assert_eq!(saved["version"], 7);
-    let config = core.config.clone();
+        serde_json::from_slice(&std::fs::read(&core.storage.save).unwrap()).unwrap();
+    assert_eq!(saved["version"], crate::authority::SAVE_VERSION);
+    let config = core.launch_config();
     let rest = core.player(id).unwrap().fatigue.as_ref().unwrap().rest;
     drop(core);
     let mut core = Core::open(config.clone(), Catalog::load(Path::new("assets")).unwrap()).unwrap();
@@ -259,7 +264,7 @@ fn forced_sleep_and_death_respawn_keep_player_owned_statistics_and_spawn() {
     assert!(command(&mut core, id, Intent::WakeUp).is_err());
     let (_dir, mut core, id, _) = course(Kind::Manual);
     {
-        let mut a = core.detach_player(id).unwrap();
+        let mut a = core.player(id).unwrap().saved();
         a.view.health = 0.;
         let life = a.life.get_or_insert_with(Default::default);
         life.death_tick = Some(0);
@@ -270,7 +275,7 @@ fn forced_sleep_and_death_respawn_keep_player_owned_statistics_and_spawn() {
         a.sleep.as_mut().unwrap().start = Some(100.);
         core.put_player(a.view.id, a);
     }
-    core.tick = 100;
+    core.simulation.set_tick(100);
     command(&mut core, id, Intent::Respawn).unwrap();
     let a = &core.player(id).unwrap();
     assert_eq!(a.sleep_statistics.went, 3);

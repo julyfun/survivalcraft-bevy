@@ -221,19 +221,20 @@ fn strike(
     }
     events.outcome = Some(outcome);
 }
-pub struct Context<'a> {
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
+#[cfg(test)]
+pub struct Context {
     pub rules: Rules,
     pub frame: Frame,
 }
+#[cfg(test)]
 pub struct Batch {
     pub operation: Operation,
-    pub saved: ignition::Saved,
     pub players: players::Input,
     pub creatures: residents::CreatureInput,
 }
+#[cfg(test)]
 pub struct Output {
+    #[cfg(test)]
     pub saved: ignition::Saved,
     pub events: Events,
     #[cfg(test)]
@@ -250,58 +251,89 @@ impl AuthorityWorld {
             .resource_mut::<Storm>()
             .map_unchanged(|storm| &mut storm.0)
     }
-    pub fn storms(&mut self, context: Context<'_>, batch: Batch) -> Result<Output, String> {
+    #[cfg(test)]
+    pub(crate) fn run_resident_storm(
+        &mut self,
+        rules: Rules,
+        operation: Operation,
+    ) -> Result<(), String> {
+        self.world.insert_resource(self.phase_frame());
+        self.world.insert_resource(rules);
+        update_storm(&mut self.world, operation)
+    }
+    #[cfg(test)]
+    pub fn storms(&mut self, context: Context, batch: Batch) -> Result<Output, String> {
         let cohort = self.enter_players(batch.players)?;
         let (cohort, residents) =
             self.enter_creatures_with_players(cohort, batch.creatures, true)?;
-        self.world.insert_resource(batch.operation);
-        self.world.insert_resource(batch.saved);
         self.world.insert_resource(context.frame);
         self.world.insert_resource(context.rules);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        self.world.run_schedule(StormStep);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        let initialized = self.world.resource::<Events>().prepared;
-        let ids: Vec<_> = self
-            .world
-            .resource::<Identities>()
-            .players
-            .keys()
-            .copied()
-            .collect();
-        for id in ids {
-            let entity = *self
-                .world
-                .resource::<Identities>()
-                .players
-                .get(&id)
-                .ok_or("Fire player is missing")?;
-            self.export_body_fire(entity, BodyId::Player(id))?;
-        }
-        let _players = self.finish_players(cohort, !initialized, false)?;
-        let ids = self.world.resource::<residents::Registry>().0.clone();
-        for id in ids {
-            let entity = *self
-                .world
-                .resource::<Identities>()
-                .creatures
-                .get(&id)
-                .ok_or("Storm creature is missing")?;
-            self.export_body_fire(entity, BodyId::Creature(id))?;
-        }
-        let _output_creatures = self.finish_creatures(residents, !initialized, false)?;
+        let events = run_storm_step(&mut self.world, batch.operation);
+        let saved = self.saved_body_fire();
+        let players = self.finish_players(cohort, !events.prepared)?;
+        let creatures = self.finish_creatures(residents, !events.prepared, false)?;
         Ok(Output {
-            saved: std::mem::take(&mut *self.world.resource_mut::<ignition::Saved>()),
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
-            #[cfg(test)]
-            players: _players,
-            #[cfg(test)]
-            creatures: _output_creatures,
+            saved,
+            events,
+            players,
+            creatures,
         })
     }
 }
+fn run_storm_step(world: &mut World, operation: Operation) -> Events {
+    world.insert_resource(operation);
+    world.run_schedule(StormStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
+}
+
+pub(super) fn update_storm(world: &mut World, operation: Operation) -> Result<(), String> {
+    residents::set_creature_order(world, true)?;
+    let events = run_storm_step(world, operation);
+    if let Some(error) = events.error {
+        return Err(error);
+    }
+    let Some(outcome) = events.outcome else {
+        return Ok(());
+    };
+    let cell = Vec3::from_array(outcome.view.position).floor().as_ivec3();
+    let rules = world.resource::<Rules>();
+    let (seed, survival) = (rules.seed, rules.survival);
+    let admission = outcome.pressure.map_or(Ok(()), |pressure| {
+        exploding::admit_request(
+            world,
+            crate::explosions::Request {
+                cell: (cell + IVec3::Y).to_array(),
+                pressure,
+                incendiary: false,
+                silent: true,
+            },
+            Some(survival),
+        )
+    });
+    let debris = if outcome.debris {
+        let point = cell.as_vec3() + Vec3::new(0.5, 1.5, 0.5);
+        let request = effects::Debris {
+            value: world.resource::<Terrain>().value(cell),
+            position: point,
+            strength: 2.5,
+            distance_origin: point,
+            radius: 160.,
+        };
+        world
+            .run_system_cached_with(effects::debris, (request, seed))
+            .map(|_| ())
+            .map_err(|error| format!("Debris publication failed: {error}"))
+    } else {
+        Ok(())
+    };
+    effects::broadcast(
+        world,
+        crate::protocol::ServerMessage::Lightning(outcome.view),
+    );
+    world.resource_mut::<SaveRequest>().record(true);
+    admission.and(debris)
+}
+
 #[cfg(test)]
 #[path = "storms_tests.rs"]
 mod tests;

@@ -33,7 +33,8 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
     let (id, token) = c.join("Owner".into(), None).unwrap();
     c.disconnect(id);
     c.local_owner = Some(id);
-    c.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
+    c.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 0.5]);
     c.simulation.clear_creatures();
     c.simulation.time_mut().weather.enabled = false;
     for x in -4..=4 {
@@ -44,12 +45,14 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
             }
         }
     }
-    let mut a = c.detach_player(id).unwrap();
-    a.view.position = c.spawn;
+    let mut a = c.player(id).unwrap().saved();
+    a.view.position = c.simulation.spawn_point();
     a.view.level = 10.75;
     a.view.health = 0.05;
     a.life = None;
-    a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(c.spawn)));
+    a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
+        c.simulation.spawn_point(),
+    )));
     a.view.inventory = Inventory::default();
     for (slot, value, count) in [(0, 9, 7), (10, 3, 4), (25, 37 | (7 << 14), 1)] {
         assert!(a.view.inventory.add_slot(slot, value, count));
@@ -71,7 +74,7 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
     a.view.clothes = (&clothes).into();
     a.clothing = Some(clothes);
     c.put_player(a.view.id, a);
-    let path = c.config.save.clone();
+    let path = c.storage.save.clone();
     c.save().unwrap();
     drop(c);
     drop(lease);
@@ -93,7 +96,7 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
             .count,
         4
     );
-    let mut a = c.detach_player(id).unwrap();
+    let mut a = c.player(id).unwrap().saved();
     assert!(a.view.inventory.add_slot(0, 3, 1));
     assert!(a.view.inventory.add_slot(5, 89, 1));
     c.put_player(a.view.id, a);
@@ -203,7 +206,7 @@ fn death_inventory_authority_actual_mode_edits_local_tcp_save_reload_and_respawn
                 .iter()
                 .map(|p| p.id)
                 .collect::<Vec<_>>();
-            let config = h.runtime.core.config.clone();
+            let config = h.runtime.core.launch_config();
             let Harness {
                 runtime,
                 peers,

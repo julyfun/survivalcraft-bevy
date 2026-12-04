@@ -1,4 +1,4 @@
-//! Authoritative ECS components and adapters for the legacy actor/save format.
+//! Authoritative ECS components and persistence records.
 //! Stable identities cross the wire; Bevy Entity values stay inside this world.
 use crate::{
     authority::{Actor, Creature},
@@ -19,16 +19,16 @@ pub struct PhysicalBody {
     pub body: Body,
     pub grounded: bool,
 }
-/// The legacy spawn has no prior Body frame until the preparation phase.
+/// A new spawn has no Body frame until the preparation phase.
 #[derive(Component)]
 pub struct BodyPending;
-#[derive(Component, Clone)]
+#[derive(Component, Clone, Debug)]
 pub struct Life {
     pub health: f32,
     pub air: f32,
     pub state: Option<crate::health::State>,
 }
-#[derive(Component, Clone)]
+#[derive(Component, Clone, Debug)]
 pub struct CharacterValues {
     pub lightning_strikes: u64,
     pub food: f32,
@@ -38,10 +38,93 @@ pub struct CharacterValues {
     pub yaw: f32,
     pub pitch: f32,
 }
-/// Derived protocol read model, refreshed after gameplay systems. It is never
-/// queried as the source of physics, health, inventory or controller state.
+/// Published pose and feedback. Wire and save records combine these fields
+/// with the canonical player components at their respective boundaries.
 #[derive(Component, Clone)]
-pub struct PlayerProjection(pub(crate) PlayerView);
+pub struct PlayerProjection(pub(crate) PlayerPresentation);
+
+#[derive(Clone, Debug)]
+pub struct PlayerPresentation {
+    pub position: [f32; 3],
+    pub crouch: f32,
+    pub aim: Option<crate::weapon_aim::View>,
+    pub ranged: Option<crate::weapon_aim::Statistics>,
+    pub life: Option<crate::health::View>,
+    pub vitals: crate::vitals::View,
+    pub metabolism: Option<crate::metabolism::View>,
+    pub sickness: Option<crate::sickness::View>,
+    pub sleep: Option<crate::sleep::View>,
+    pub mining: Option<([i32; 3], f32)>,
+    pub poking: f32,
+    pub dig_time: f32,
+}
+
+impl From<PlayerView> for PlayerPresentation {
+    fn from(view: PlayerView) -> Self {
+        Self {
+            position: view.position,
+            crouch: view.crouch,
+            aim: view.aim,
+            ranged: view.ranged,
+            life: view.life,
+            vitals: view.vitals,
+            metabolism: view.metabolism,
+            sickness: view.sickness,
+            sleep: view.sleep,
+            mining: view.mining,
+            poking: view.poking,
+            dig_time: view.dig_time,
+        }
+    }
+}
+
+pub(super) struct ViewEquipment {
+    pub inventory: crate::inventory::Inventory,
+    pub personal_crafting: crate::crafting_table::Table,
+    pub clothes: crate::clothing::View,
+}
+
+impl PlayerPresentation {
+    pub(super) fn into_view(
+        self,
+        id: PlayerId,
+        name: String,
+        life: &Life,
+        values: &CharacterValues,
+        acknowledged: u64,
+        gear: ViewEquipment,
+    ) -> PlayerView {
+        PlayerView {
+            aim: self.aim,
+            ranged: self.ranged,
+            id,
+            name,
+            position: self.position,
+            yaw: values.yaw,
+            pitch: values.pitch,
+            flying: values.flying,
+            crouch: self.crouch,
+            health: life.health,
+            life: self.life,
+            food: values.food,
+            level: values.level,
+            air: life.air,
+            selected: values.selected,
+            inventory: gear.inventory,
+            personal_crafting: gear.personal_crafting,
+            clothes: gear.clothes,
+            vitals: self.vitals,
+            metabolism: self.metabolism,
+            sickness: self.sickness,
+            sleep: self.sleep,
+            mining: self.mining,
+            poking: self.poking,
+            dig_time: self.dig_time,
+            acknowledged,
+            lightning_strikes: values.lightning_strikes,
+        }
+    }
+}
 #[derive(Resource, Default)]
 pub struct Identities {
     pub players: BTreeMap<PlayerId, Entity>,
@@ -147,7 +230,6 @@ pub struct Actions {
     pub inspecting_stats: bool,
     pub combat: Option<crate::combat::Miner>,
     pub miner: crate::miner::State,
-    pub step_distance: f32,
     pub footsteps: crate::footsteps::Phase,
     pub open_bench: Option<[i32; 3]>,
     pub crossbow_drag: Option<usize>,
@@ -175,6 +257,102 @@ pub struct PlayerBundle {
     pub control: super::MotorControl,
     pub result: super::IntegrationResult,
 }
+
+pub(crate) struct PlayerSpawn {
+    pub id: PlayerId,
+    pub name: String,
+    pub token: String,
+    pub position: [f32; 3],
+    pub inventory: crate::inventory::Inventory,
+    pub clothing: crate::clothing::State,
+}
+
+impl PlayerBundle {
+    pub(crate) fn born(spawn: PlayerSpawn, tick: u64, seed: u32) -> Self {
+        let clothes = (&spawn.clothing).into();
+        Self {
+            identity: Identity {
+                id: BodyId::Player(spawn.id),
+                name: spawn.name,
+                token: spawn.token,
+            },
+            body: PhysicalBody {
+                body: Body::from_eye(Vec3::from_array(spawn.position)),
+                grounded: false,
+            },
+            life: Life {
+                health: 1.,
+                air: 1.,
+                state: None,
+            },
+            values: CharacterValues {
+                lightning_strikes: 0,
+                food: 0.9,
+                level: 1.,
+                selected: 0,
+                flying: false,
+                yaw: -1.8,
+                pitch: -0.12,
+            },
+            equipment: Equipment {
+                inactive_inventory: None,
+                clothing: Some(spawn.clothing),
+                clothing_motion: false,
+                inventory: spawn.inventory,
+                personal_crafting: crate::crafting_table::Table::new(
+                    2,
+                    spawn.id,
+                    seed ^ spawn.id as u32,
+                ),
+                clothes,
+            },
+            conditions: Conditions {
+                sleep: None,
+                fatigue: None,
+                sleep_statistics: Default::default(),
+                personal_spawn: None,
+                sleep_overlay: Default::default(),
+                vitals: Default::default(),
+                vital_sounds: None,
+                sickness: None,
+                food_statistics: Default::default(),
+            },
+            metabolism: Metabolism(None),
+            actions: Actions {
+                weapon: Default::default(),
+                ranged: None,
+                inspecting_stats: false,
+                combat: None,
+                miner: Default::default(),
+                footsteps: Default::default(),
+                open_bench: None,
+                crossbow_drag: None,
+            },
+            controller: Controller {
+                input: Input::default(),
+                last_input: tick,
+                acknowledged: 0,
+            },
+            projection: PlayerProjection(PlayerPresentation {
+                position: spawn.position,
+                crouch: 0.,
+                aim: None,
+                ranged: None,
+                life: None,
+                vitals: Default::default(),
+                metabolism: None,
+                sickness: None,
+                sleep: None,
+                mining: None,
+                poking: 0.,
+                dig_time: 0.,
+            }),
+            control: Default::default(),
+            result: Default::default(),
+        }
+    }
+}
+
 impl From<Actor> for PlayerBundle {
     fn from(actor: Actor) -> Self {
         let body = actor
@@ -220,7 +398,6 @@ impl From<Actor> for PlayerBundle {
             inspecting_stats: actor.inspecting_stats,
             combat: actor.combat,
             miner: actor.miner,
-            step_distance: actor.step_distance,
             footsteps: actor.footsteps,
             open_bench: actor.open_bench,
             crossbow_drag: actor.crossbow_drag,
@@ -247,7 +424,7 @@ impl From<Actor> for PlayerBundle {
             conditions,
             actions,
             controller,
-            projection: PlayerProjection(view),
+            projection: PlayerProjection(view.into()),
             control: super::MotorControl::default(),
             result: super::IntegrationResult::default(),
         }
@@ -257,26 +434,24 @@ impl From<Actor> for PlayerBundle {
 impl PlayerBundle {
     /// Export real component values into the cold save/edit DTO. The pose
     /// projection is published by Project, after Body, rather than during Drive.
-    pub fn into_legacy(self) -> Result<(Actor, super::MotorControl), String> {
-        let mut view = self.projection.0;
-        view.id = match self.identity.id {
+    #[cfg(test)]
+    pub fn into_record(self) -> Result<(Actor, super::MotorControl), String> {
+        let id = match self.identity.id {
             BodyId::Player(id) => id,
             BodyId::Creature(_) => return Err("Creature used as player".into()),
         };
-        view.name = self.identity.name;
-        view.health = self.life.health;
-        view.food = self.values.food;
-        view.air = self.life.air;
-        view.level = self.values.level;
-        view.lightning_strikes = self.values.lightning_strikes;
-        view.selected = self.values.selected;
-        view.flying = self.values.flying;
-        view.yaw = self.values.yaw;
-        view.pitch = self.values.pitch;
-        view.acknowledged = self.controller.acknowledged;
-        view.inventory = self.equipment.inventory;
-        view.personal_crafting = self.equipment.personal_crafting;
-        view.clothes = self.equipment.clothes;
+        let view = self.projection.0.into_view(
+            id,
+            self.identity.name,
+            &self.life,
+            &self.values,
+            self.controller.acknowledged,
+            ViewEquipment {
+                inventory: self.equipment.inventory,
+                personal_crafting: self.equipment.personal_crafting,
+                clothes: self.equipment.clothes,
+            },
+        );
         let actor = Actor {
             view,
             token: self.identity.token,
@@ -301,7 +476,6 @@ impl PlayerBundle {
             inspecting_stats: self.actions.inspecting_stats,
             combat: self.actions.combat,
             miner: self.actions.miner,
-            step_distance: self.actions.step_distance,
             footsteps: self.actions.footsteps,
             open_bench: self.actions.open_bench,
             crossbow_drag: self.actions.crossbow_drag,
@@ -312,6 +486,7 @@ impl PlayerBundle {
     }
 }
 
+#[cfg(test)]
 pub fn take_player(
     world: &mut World,
     id: PlayerId,
@@ -328,75 +503,9 @@ pub fn take_player(
         .ok_or("Player components are incomplete")?;
     world.despawn(entity);
     world.resource_mut::<Identities>().players.remove(&id);
-    bundle.into_legacy()
+    bundle.into_record()
 }
 
-/// Trusted cold scene/import edits can borrow the save DTO on the same entity.
-/// Per-frame gameplay and native effect publication keep these components resident.
-pub(super) struct PlayerLoan {
-    entity: Entity,
-    id: PlayerId,
-    control: super::MotorControl,
-    result: super::IntegrationResult,
-}
-pub(super) fn lend_player(world: &mut World, id: PlayerId) -> Result<(Actor, PlayerLoan), String> {
-    let entity = *world
-        .resource::<Identities>()
-        .players
-        .get(&id)
-        .ok_or("Unknown loaned player")?;
-    let pending = world.get::<BodyPending>(entity).is_some();
-    let mut bundle = world
-        .get_entity_mut(entity)
-        .map_err(|_| "Loaned player entity is missing")?
-        .take::<PlayerBundle>()
-        .ok_or("Loaned player components are incomplete")?;
-    let result = std::mem::take(&mut bundle.result);
-    let (mut actor, control) = bundle.into_legacy()?;
-    if pending {
-        actor.body = None;
-    }
-    world.resource_mut::<Identities>().players.remove(&id);
-    Ok((
-        actor,
-        PlayerLoan {
-            entity,
-            id,
-            control,
-            result,
-        },
-    ))
-}
-impl PlayerLoan {
-    pub(super) fn restore(self, world: &mut World, actor: Actor) -> Result<(), String> {
-        if actor.view.id != self.id
-            || world
-                .resource::<Identities>()
-                .players
-                .contains_key(&self.id)
-        {
-            return Err("Loaned player identity does not match its entity".into());
-        }
-        let pending = actor.body.is_none();
-        let mut bundle = PlayerBundle::from(actor);
-        bundle.control = self.control;
-        bundle.result = self.result;
-        let mut entity = world
-            .get_entity_mut(self.entity)
-            .map_err(|_| "Loaned player entity was removed")?;
-        entity.insert(bundle);
-        if pending {
-            entity.insert(BodyPending);
-        } else {
-            entity.remove::<BodyPending>();
-        }
-        world
-            .resource_mut::<Identities>()
-            .players
-            .insert(self.id, self.entity);
-        Ok(())
-    }
-}
 #[cfg(test)]
 pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
     let identity = world
@@ -424,31 +533,29 @@ pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
     let controller = world
         .get::<Controller>(entity)
         .ok_or("Player controller is missing")?;
-    let mut view = world
+    let projection = world
         .get::<PlayerProjection>(entity)
         .ok_or("Player projection is missing")?
         .0
         .clone();
-    view.id = match identity.id {
+    let id = match identity.id {
         BodyId::Player(id) => id,
         BodyId::Creature(_) => return Err("Creature used as player".into()),
     };
-    view.name = identity.name.clone();
+    let mut view = projection.into_view(
+        id,
+        identity.name.clone(),
+        life,
+        values,
+        controller.acknowledged,
+        ViewEquipment {
+            inventory: equipment.inventory.clone(),
+            personal_crafting: equipment.personal_crafting.clone(),
+            clothes: equipment.clothes.clone(),
+        },
+    );
     view.position = body.body.eye_with_yaw(values.yaw).to_array();
-    view.health = life.health;
-    view.food = values.food;
-    view.air = life.air;
-    view.level = values.level;
-    view.lightning_strikes = values.lightning_strikes;
-    view.selected = values.selected;
-    view.flying = values.flying;
-    view.yaw = values.yaw;
-    view.pitch = values.pitch;
     view.crouch = body.body.crouch;
-    view.acknowledged = controller.acknowledged;
-    view.inventory = equipment.inventory.clone();
-    view.personal_crafting = equipment.personal_crafting.clone();
-    view.clothes = equipment.clothes.clone();
     Ok(Actor {
         view,
         token: identity.token.clone(),
@@ -473,7 +580,6 @@ pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
         inspecting_stats: actions.inspecting_stats,
         combat: actions.combat.clone(),
         miner: actions.miner.clone(),
-        step_distance: actions.step_distance,
         footsteps: actions.footsteps.clone(),
         open_bench: actions.open_bench,
         crossbow_drag: actions.crossbow_drag,
@@ -498,7 +604,31 @@ pub struct CreatureModel(pub Option<crate::creature_model::State>);
 #[derive(Component, Clone)]
 pub struct CreatureFacing(pub f32);
 #[derive(Component, Clone)]
-pub struct CreatureProjection(pub(crate) CreatureView);
+pub struct CreatureProjection(pub(crate) CreaturePresentation);
+
+#[derive(Clone)]
+pub struct CreaturePresentation {
+    pub position: [f32; 3],
+    pub phase: f32,
+    pub speed: f32,
+    pub pose: Option<crate::creature_model::View>,
+}
+
+impl CreaturePresentation {
+    #[cfg(test)]
+    fn into_view(self, id: u64, model: String, yaw: f32, health: f32) -> CreatureView {
+        CreatureView {
+            id,
+            model,
+            position: self.position,
+            yaw,
+            phase: self.phase,
+            speed: self.speed,
+            health,
+            pose: self.pose,
+        }
+    }
+}
 /// Preserve saved resident/sound order without relying on archetype iteration.
 #[derive(Component, Clone)]
 pub struct CreatureOrder(pub u64);
@@ -598,14 +728,10 @@ impl CreatureBundle {
                 navigation: Some(navigation),
                 loot: None,
             },
-            projection: CreatureProjection(CreatureView {
-                id,
-                model: template.into(),
+            projection: CreatureProjection(CreaturePresentation {
                 position: position.to_array(),
-                yaw,
                 phase: 0.,
                 speed: 0.,
-                health: 1.,
                 pose: Some(model.view.clone()),
             }),
             model: CreatureModel(Some(model)),
@@ -659,7 +785,12 @@ impl From<Creature> for CreatureBundle {
             model: CreatureModel(c.model_state),
             facing: CreatureFacing(c.view.yaw),
             order: CreatureOrder(c.view.id),
-            projection: CreatureProjection(c.view),
+            projection: CreatureProjection(CreaturePresentation {
+                position: c.view.position,
+                phase: c.view.phase,
+                speed: c.view.speed,
+                pose: c.view.pose,
+            }),
             life,
             body: PhysicalBody {
                 body,
@@ -672,15 +803,16 @@ impl From<Creature> for CreatureBundle {
 }
 
 impl CreatureBundle {
-    pub fn into_legacy(self) -> Result<(Creature, super::MotorControl), String> {
-        let mut view = self.projection.0;
-        view.id = match self.identity.id {
+    #[cfg(test)]
+    pub fn into_record(self) -> Result<(Creature, super::MotorControl), String> {
+        let id = match self.identity.id {
             BodyId::Creature(id) => id,
             BodyId::Player(_) => return Err("Player used as creature".into()),
         };
-        view.model = self.creature.model;
-        view.health = self.life.health;
-        view.yaw = self.facing.0;
+        let view =
+            self.projection
+                .0
+                .into_view(id, self.creature.model, self.facing.0, self.life.health);
         Ok((
             Creature {
                 constant_spawn: self.creature.constant_spawn,
@@ -698,6 +830,7 @@ impl CreatureBundle {
     }
 }
 
+#[cfg(test)]
 pub fn take_creature(
     world: &mut World,
     id: u64,
@@ -718,7 +851,7 @@ pub fn take_creature(
         .resource_mut::<super::residents::Registry>()
         .0
         .retain(|other| *other != id);
-    bundle.into_legacy()
+    bundle.into_record()
 }
 
 #[cfg(test)]
@@ -744,19 +877,17 @@ pub fn creature_snapshot(world: &World, entity: Entity) -> Result<Creature, Stri
     let facing = world
         .get::<CreatureFacing>(entity)
         .ok_or("Creature facing is missing")?;
-    let mut view = world
+    let projection = world
         .get::<CreatureProjection>(entity)
         .ok_or("Creature projection is missing")?
         .0
         .clone();
-    view.id = match stable.id {
+    let id = match stable.id {
         BodyId::Creature(id) => id,
         BodyId::Player(_) => return Err("Player used as creature".into()),
     };
+    let mut view = projection.into_view(id, identity.model.clone(), facing.0, life.health);
     view.position = body.body.position;
-    view.health = life.health;
-    view.model.clone_from(&identity.model);
-    view.yaw = facing.0;
     Ok(Creature {
         constant_spawn: identity.constant_spawn,
         home: identity.home,
@@ -771,12 +902,23 @@ pub fn creature_snapshot(world: &World, entity: Entity) -> Result<Creature, Stri
 }
 
 pub fn spawn_player(world: &mut World, actor: Actor, simulated: bool) -> Result<Entity, String> {
-    let id = actor.view.id;
     let pending = actor.body.is_none();
+    spawn_player_bundle(world, PlayerBundle::from(actor), pending, simulated)
+}
+
+pub(super) fn spawn_player_bundle(
+    world: &mut World,
+    bundle: PlayerBundle,
+    pending: bool,
+    simulated: bool,
+) -> Result<Entity, String> {
+    let BodyId::Player(id) = bundle.identity.id else {
+        return Err("Creature used as player".into());
+    };
     if world.resource::<Identities>().players.contains_key(&id) {
         return Err(format!("Duplicate player identity {id}"));
     }
-    let mut entity = world.spawn(PlayerBundle::from(actor));
+    let mut entity = world.spawn(bundle);
     if pending {
         entity.insert(BodyPending);
     }
@@ -792,12 +934,22 @@ pub fn spawn_player(world: &mut World, actor: Actor, simulated: bool) -> Result<
 }
 
 pub fn spawn_creature(world: &mut World, creature: Creature) -> Result<Entity, String> {
-    let id = creature.view.id;
     let pending = creature.body.is_none();
+    spawn_creature_bundle(world, CreatureBundle::from(creature), pending)
+}
+
+pub(super) fn spawn_creature_bundle(
+    world: &mut World,
+    bundle: CreatureBundle,
+    pending: bool,
+) -> Result<Entity, String> {
+    let BodyId::Creature(id) = bundle.identity.id else {
+        return Err("Player used as creature".into());
+    };
     if world.resource::<Identities>().creatures.contains_key(&id) {
         return Err(format!("Duplicate creature identity {id}"));
     }
-    let mut entity = world.spawn((CreatureBundle::from(creature), super::Simulated));
+    let mut entity = world.spawn((bundle, super::Simulated));
     if pending {
         entity.insert(BodyPending);
     }

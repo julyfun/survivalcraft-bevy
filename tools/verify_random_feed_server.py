@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from server_probe_client import Peer, wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -88,7 +88,7 @@ try:
     keys=sorted(initial['players'],key=int);tokens=[initial['players'][k]['token'] for k in keys]
     attach(address,tokens);start_position=list(cow(owner));inventory=json.loads(json.dumps(owner.you['inventory']))
     tick=owner.tick;drive(lambda:owner.tick>tick+15 and head(owner)<-.95)
-    pecking=list(cow(owner));saved=save_world();assert saved['version']==7 and 'electric_memory' not in saved and saved.get('natural') is None
+    pecking=list(cow(owner));saved=save_world();assert saved['version']==SAVE_VERSION and 'electric_memory' not in saved and saved.get('natural') is None
     random_state=saved['creatures'][0]['navigation']['random_feed'];assert set(random_state)=={'random'}
     without_external_food(saved['pickables']['items'])
     for peer in peers:without_external_food(peer.view['pickables'])
@@ -104,7 +104,7 @@ try:
     assert all(final_eggs.get(id)==item for id,item in eggs.items())
     for peer in peers:without_external_food(peer.view['pickables'])
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=7,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,initial=start_position,pecking=pecking,actual_restart_reacquires=True,only_random_state_saved=True,inventory_unchanged=True,no_external_food_required=True,incidental_laid_eggs_preserved=True,laid_eggs_before_restart=len(eggs),pose_replicated=True,no_sound_replay=True,post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=SAVE_VERSION,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,initial=start_position,pecking=pecking,actual_restart_reacquires=True,only_random_state_saved=True,inventory_unchanged=True,no_external_food_required=True,incidental_laid_eggs_preserved=True,laid_eggs_before_restart=len(eggs),pose_replicated=True,no_sound_replay=True,post_runtime_state_injection=False)
     (ROOT/'validation'/f'random-feed-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
     for peer in peers:

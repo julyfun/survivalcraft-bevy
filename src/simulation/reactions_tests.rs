@@ -23,7 +23,7 @@ fn creature(app: &mut App, id: u64, name: &str, position: Vec3) -> Entity {
         age: 0.,
         profile,
     })
-    .into_legacy()
+    .into_record()
     .unwrap();
     let entity = spawn_creature(app.world_mut(), creature).unwrap();
     app.world_mut()
@@ -82,11 +82,6 @@ fn ecs_noise_preserves_original_thresholds_strict_3d_radius_and_body_registratio
     let cold = creature(&mut app, 6, "Duck", Vec3::X);
     app.world_mut().entity_mut(cold).insert(BodyPending);
     app.world_mut().get_mut::<Life>(bird).unwrap().health = 0.2;
-    app.world_mut()
-        .get_mut::<CreatureProjection>(bird)
-        .unwrap()
-        .0
-        .health = 1.;
     queue(
         &mut app,
         vec![Operation::Noise {
@@ -515,7 +510,6 @@ fn reaction_adapter_preserves_resident_order_uninitialized_bodies_and_shared_aud
                     call: VoiceCall::Pain,
                 }],
                 creatures: vec![first, second].into(),
-                audio: None,
                 audience: BTreeMap::from([(4, Vec3::ZERO)]),
             },
         )
@@ -534,10 +528,11 @@ fn reaction_adapter_preserves_resident_order_uninitialized_bodies_and_shared_aud
             .voice
             .is_some()
     );
-    assert_eq!(out.events.sounds.len(), 1);
-    assert_eq!(out.events.sounds[0].0, 4);
-    assert!(out.audio.is_some());
-    assert!(authority.world.resource::<Audio>().0.is_none());
+    assert!(matches!(
+        authority.outbox().as_slice(),
+        [(4, crate::protocol::ServerMessage::MaterialSound(_))]
+    ));
+    assert!(authority.world.resource::<Audio>().0.is_some());
     assert!(authority.world.resource::<Audience>().0.is_none());
     assert!(
         authority

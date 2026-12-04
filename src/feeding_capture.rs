@@ -175,13 +175,17 @@ pub fn observe(
             .observe(portrait);
         state.portrait_started = true;
     }
-    let before = state.before.unwrap();
-    let body_center = cells
-        .iter()
-        .find(|(cell, _)| cell.0 == 49)
-        .unwrap()
-        .1
-        .translation;
+    let Some(before) = crate::capture_output::require_option(
+        &mut exit,
+        "Cannot get before for feeding capture",
+        state.before,
+    ) else {
+        return;
+    };
+    let Some((_, body)) = cells.iter().find(|(cell, _)| cell.0 == 49) else {
+        return;
+    };
+    let body_center = body.translation;
     let visual_alignment_error = drag_root
         .translation
         .distance(body_center)
@@ -192,13 +196,12 @@ pub fn observe(
         _ => None,
     };
     let audio_report = audio.report();
-    let ate = audio_report["recent"].as_array().is_some_and(|sounds| {
-        sounds.iter().any(|s| {
-            s["path"].as_str().is_some_and(|p| p.contains("/HumanEat/"))
-                && audio_report["observed_sinks"]
-                    .as_array()
-                    .is_some_and(|sinks| sinks.iter().any(|v| v["id"] == s["id"]))
-        })
+    let ate = audio.recent().iter().any(|sound| {
+        sound.path.contains("/HumanEat/")
+            && audio
+                .observed_sinks()
+                .iter()
+                .any(|sink| sink.id == sound.id)
     });
     let ready = match stage {
         0 => state.portrait_ready,
@@ -237,25 +240,24 @@ pub fn observe(
     assert_eq!(window.1.grab_mode, CursorGrabMode::None);
     if stage == 3 {
         let report = serde_json::json!({"kind":kind.name(),"locale":locale.code(),"dpi":window.0.scale_factor(),"physical_size":[window.0.physical_width(),window.0.physical_height()],"images":state.images,"states":state.states,"saved":true,"normal_keyboard_state_and_window_events":true,"post_runtime_actor_inventory_or_camera_injection":false,"physical_input_claimed":false,"native_cursor_grab":"None","particle_geometry_claimed":false});
-        std::fs::write(
+        if !crate::capture_output::json_line(
+            &mut exit,
             format!(
                 "validation/feeding-ui-{}-{}-dpi{}.json",
                 kind.name(),
                 locale.code(),
                 window.0.scale_factor()
             ),
-            serde_json::to_string_pretty(&report).unwrap() + "\n",
-        )
-        .unwrap();
+            &report,
+        ) {
+            return;
+        }
         state.kind = None;
         exit.write(AppExit::Success);
         return;
     }
     state.states.push(serde_json::json!({"stage":stage,"tick":client.tick,"food":game.food,"health":game.health,"inventory":game.inventory,"clothes":game.clothes,"source":game.inventory_slot(kind.cell()),"sickness":game.sickness,"notice":game.notice,"audio":audio_report,"camera_pitch":camera.0.pitch,"camera_position":camera.1.translation().to_array(),"drag":{"visible":drag.visible,"from":drag.from,"over":drag.over,"count":drag.count,"target_ring":drag.target_ring,"root_center":drag_root.translation.to_array(),"target_center":drag_target.translation.to_array(),"body_center":body_center.to_array(),"visual_alignment_error":visual_alignment_error}}));
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let stamp = crate::capture_output::timestamp_nanos();
     let name = format!(
         "feeding-ui-{}-{}-dpi{}-{stage}-{stamp}.png",
         kind.name(),
@@ -267,7 +269,11 @@ pub fn observe(
         .observe(captured);
     state.pending = true;
 }
-fn portrait(event: On<bevy::render::gpu_readback::ReadbackComplete>, mut state: ResMut<Capture>) {
+fn portrait(
+    event: On<bevy::render::gpu_readback::ReadbackComplete>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
     let Some(kind) = state.kind else {
         return;
     };
@@ -291,20 +297,36 @@ fn portrait(event: On<bevy::render::gpu_readback::ReadbackComplete>, mut state: 
         bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
         bevy::asset::RenderAssetUsages::default(),
     );
-    image
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("target/feeding-portrait-{}.png", kind.name()))
-        .unwrap();
-    std::fs::write(format!("target/feeding-portrait-{}.json",kind.name()),serde_json::to_vec_pretty(&serde_json::json!({"opaque":pixels.len(),"colors":colors.len(),"ready":state.portrait_ready,"readbacks":state.portrait_reads})).unwrap()).unwrap();
+    if !crate::capture_output::screenshot(
+        &mut exit,
+        format!("target/feeding-portrait-{}.png", kind.name()),
+        &image,
+    ) {
+        return;
+    }
+    crate::capture_output::json(
+        &mut exit,
+        format!("target/feeding-portrait-{}.json", kind.name()),
+        &serde_json::json!({"opaque":pixels.len(),"colors":colors.len(),"ready":state.portrait_ready,"readbacks":state.portrait_reads}),
+    );
 }
 fn captured(
     event: On<ScreenshotCaptured>,
     shots: Query<&Shot>,
     mut state: ResMut<Capture>,
     mut client: ResMut<Client>,
+    mut exit: MessageWriter<AppExit>,
 ) {
-    let image = event.image.clone().try_into_dynamic().unwrap();
+    let Ok(shot) = shots.get(event.entity) else {
+        return;
+    };
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode feeding capture screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     let rgb = image.to_rgb8();
     let grass = rgb
         .enumerate_pixels()
@@ -321,8 +343,16 @@ fn captured(
         state.pending = false;
         return;
     }
-    let name = shots.get(event.entity).unwrap().0.clone();
-    image.save(format!("validation/{name}")).unwrap();
+    let name = shot.0.clone();
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save feeding capture screenshot",
+        image.save(format!("validation/{name}")),
+    )
+    .is_none()
+    {
+        return;
+    }
     let stage = state.stage;
     state.images.insert(stage, name);
     state.stage += 1;

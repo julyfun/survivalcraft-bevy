@@ -13,17 +13,33 @@ pub struct Gauge {
 struct Reference {
     cases: Vec<Gauge>,
 }
-pub fn gauge(data: u32, reading: i32) -> Option<&'static Gauge> {
-    static DATA: OnceLock<Reference> = OnceLock::new();
-    let table = DATA.get_or_init(|| {
-        serde_json::from_reader(flate2::read::GzDecoder::new(
+fn data() -> Result<&'static Reference, &'static String> {
+    static DATA: OnceLock<Result<Reference, String>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        let data: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
             include_bytes!("data/thermometer24.json.gz").as_slice(),
         ))
-        .expect("original thermometer geometry")
-    });
-    table
-        .cases
-        .get(data as usize * 21 + reading.clamp(0, 20) as usize)
+        .map_err(|error| format!("Cannot load thermometer geometry: {error}"))?;
+        if data.cases.len() != 84
+            || data.cases.iter().enumerate().any(|(index, gauge)| {
+                gauge.data as usize != index / 21 || gauge.reading as usize != index % 21
+            })
+        {
+            return Err("Thermometer geometry does not cover all faces and readings".into());
+        }
+        Ok(data)
+    })
+    .as_ref()
+}
+
+pub fn validate_metadata() -> Result<(), String> {
+    data().map(|_| ()).map_err(String::clone)
+}
+
+pub fn gauge(data_bits: u32, reading: i32) -> Option<&'static Gauge> {
+    let table = data().ok()?;
+    let face = (data_bits < 4).then_some(data_bits as usize)?;
+    table.cases.get(face * 21 + reading.clamp(0, 20) as usize)
 }
 pub fn boxes(value: u32) -> Option<&'static [[f32; 6]]> {
     (value & 1023 == 120).then(|| gauge(value >> 14, 8).map_or(&[][..], |g| g.boxes.as_slice()))
@@ -49,8 +65,9 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         core.edit(IVec3::new(x, 65, -1), 3);
         core.edit(IVec3::new(x, 65, 0), 120);
     }
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 3.5];
-    let course_spawn = core.spawn;
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 3.5]);
+    let course_spawn = core.simulation.spawn_point();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |a| {
             a.view.position = course_spawn;

@@ -88,8 +88,9 @@ fn ecs_munitions_match_all_120_original_bomb_registration_and_expiry_boundaries(
 #[test]
 fn ecs_fuses_keep_entity_identity_countdown_bits_and_duplicate_match_random_order() {
     let mut authority = authority();
-    let mut random = Random::new(83);
-    let mut expected_random = random.clone();
+    let mut expected_random = Random::new(83);
+    *authority.fuse_random_mut() = expected_random.clone();
+    let random = std::ptr::from_ref(authority.fuse_random());
     let mut expected = Vec::<Fuse>::new();
     for (cell, value) in [
         ([2, 65, 0], 105),
@@ -111,10 +112,11 @@ fn ecs_fuses_keep_entity_identity_countdown_bits_and_duplicate_match_random_orde
             expected.push(Fuse { cell, remaining });
         }
         assert_eq!(
-            authority.ignite_fuse(cell, value, &mut random).unwrap(),
+            authority.ignite_fuse(cell, value).unwrap(),
             remaining.is_some()
         );
-        assert_eq!(random.state(), expected_random.state());
+        assert_eq!(authority.fuse_random().state(), expected_random.state());
+        assert_eq!(std::ptr::from_ref(authority.fuse_random()), random);
         assert_eq!(authority.fuses(), expected);
     }
     let identities = authority.world.resource::<Fuses>().order.clone();
@@ -254,13 +256,13 @@ fn ecs_bombs_preserve_registration_once_expiry_order_and_invalid_clock_ownership
 }
 
 #[test]
-fn resident_fuses_keep_legacy_save_schema_loaded_chunks_and_exact_rng_on_actual_reload() {
+fn resident_fuses_keep_save_schema_loaded_chunks_and_exact_rng_on_actual_reload() {
     use crate::authority::{Config, Core};
     let directory = tempfile::tempdir().unwrap();
     let catalog = Catalog {
         blocks: Default::default(),
         recipes: Vec::new(),
-        bodies: crate::body_parity::reference_profiles().clone(),
+        bodies: crate::body_parity::reference_profiles().unwrap().clone(),
     };
     let config = Config {
         natural_spawning: false,
@@ -268,7 +270,6 @@ fn resident_fuses_keep_legacy_save_schema_loaded_chunks_and_exact_rng_on_actual_
         flat: true,
         survival: true,
         save: directory.path().join("world.json"),
-        legacy: None,
         source: None,
     };
     let mut core = Core::open(config.clone(), catalog.clone()).unwrap();
@@ -278,11 +279,17 @@ fn resident_fuses_keep_legacy_save_schema_loaded_chunks_and_exact_rng_on_actual_
     assert!(core.ignite_fuse(IVec3::new(1, 65, 0)));
     core.simulation.tick_fuses(0.125).unwrap();
     let expected = core.simulation.fuses();
-    let random = core.blast.fuse_random.state();
-    assert!(
-        core.blast.imported_fuses.is_empty(),
-        "The old save vector must not own live fuses"
-    );
+    let random = core.simulation.fuse_random().state();
+    fn draw_impacts(simulation: &mut AuthorityWorld) -> [u32; 4] {
+        let mut streams = simulation.blast_runtime_mut();
+        [
+            streams.grass_random.unit().to_bits(),
+            streams.arrow_random.unit().to_bits(),
+            streams.bullet_random.unit().to_bits(),
+            streams.attack_random.unit().to_bits(),
+        ]
+    }
+    draw_impacts(&mut core.simulation);
     core.save().unwrap();
     let bytes = std::fs::read(&config.save).unwrap();
     let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -291,13 +298,21 @@ fn resident_fuses_keep_legacy_save_schema_loaded_chunks_and_exact_rng_on_actual_
         expected
     );
     assert!(saved["blast"]["state"].get("imported_fuses").is_none());
-    let loaded = Core::open(config.clone(), catalog).unwrap();
+    let mut loaded = Core::open(config.clone(), catalog).unwrap();
     assert_eq!(loaded.simulation.fuses(), expected);
-    assert!(loaded.blast.imported_fuses.is_empty());
-    assert_eq!(loaded.blast.fuse_random.state(), random);
-    assert_eq!(loaded.world.chunks.len(), core.world.chunks.len());
+    assert_eq!(loaded.simulation.fuse_random().state(), random);
+    assert_eq!(
+        loaded.simulation.terrain().chunks.len(),
+        core.simulation.terrain().chunks.len()
+    );
     loaded.save().unwrap();
     let after: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&config.save).unwrap()).unwrap();
     assert_eq!(saved["blast"], after["blast"]);
+    for _ in 0..32 {
+        assert_eq!(
+            draw_impacts(&mut core.simulation),
+            draw_impacts(&mut loaded.simulation)
+        );
+    }
 }

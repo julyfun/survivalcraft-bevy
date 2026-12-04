@@ -1,61 +1,20 @@
 //! Transport/save publication for authoritative ECS thermometer components.
-use crate::{
-    authority::Core,
-    meters,
-    simulation::{
-        Frame,
-        gauges::{self, Operation},
-    },
-};
+use crate::{authority::Core, meters, simulation::gauges::Operation};
 use bevy::math::{IVec3, Vec3};
-use std::collections::BTreeSet;
 impl Core {
     fn meter_action(&mut self, operation: Operation) -> Result<(), String> {
         if let Some(error) = &self.simulation_error {
             return Err(error.clone());
         }
-        let events = self.simulation.gauges(
-            gauges::Context {
-                terrain: &mut self.world,
-                catalog: &mut self.catalog,
-                frame: Frame {
-                    tick: self.tick,
-                    age: self.simulation.time().elapsed,
-                    game_time: self.simulation.time().calendar.game_time,
-                    dt: self.sim_dt,
-                },
-            },
-            operation,
-        )?;
-        self.save_requested |= events.invalidate;
-        let previous = self.simulation.replace_meter_publication(true);
-        if events.flush {
-            self.flush_spread_writes();
-        }
-        self.simulation.replace_meter_publication(previous);
-        if let Some(error) = &self.simulation_error {
-            return Err(error.clone());
-        }
-        Ok(())
-    }
-    pub(crate) fn discard_meters(&mut self, retained: &BTreeSet<[i32; 2]>) {
-        if let Err(error) = self.meter_action(Operation::Discard(retained.clone())) {
-            self.simulation_error = Some(error);
-        }
-    }
-    pub(crate) fn meters_changed(&mut self, point: IVec3) {
-        if !self.simulation.meters_publishing()
-            && self.simulation.meters_initialized()
-            && let Err(error) = self.meter_action(Operation::Changed(point))
-        {
-            self.simulation_error = Some(error);
-        }
+        self.simulation
+            .run_meter_action(self.tick_rules(), self.loose_enabled(), operation)
     }
     pub(crate) fn update_meters(&mut self) {
         if let Err(error) = self.meter_action(Operation::Update) {
             self.simulation_error = Some(error);
         }
     }
+    #[cfg(test)]
     pub(crate) fn meters_modified(&mut self) {
         if let Err(error) = self.meter_action(Operation::Modified) {
             self.simulation_error = Some(error);

@@ -2,7 +2,7 @@
 import argparse,json,math,os,re,shutil,socket,subprocess,time
 from pathlib import Path
 from server_probe_client import Peer,wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 ROOT=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Path,required=True);p.add_argument('--save-dir',type=Path,required=True);p.add_argument('--older-binary',type=Path);a=p.parse_args()
 binary=a.binary.resolve();directory=a.save_dir.resolve();directory.mkdir(parents=True,exist_ok=True)
@@ -59,7 +59,7 @@ try:
   command(owner,input_value(owner))
   if axis==1:command(owner,transfer(owner,26,0),False)
  cached=owner.view['chest'];command(owner,'CloseCrafting');wait(peers,lambda:owner.view.get('chest') is None);command(owner,transfer(owner,26,0,chest=cached),False);open_chest(owner)
- saved=pause_save(course);assert saved['version']==3;assert stored_slots(saved['chests'][0][1]['slots'])==stored_slots(owner.view['chest']['chest']['slots'])
+ saved=pause_save(course);assert saved['version']==SAVE_VERSION;assert stored_slots(saved['chests'][0][1]['slots'])==stored_slots(owner.view['chest']['chest']['slots'])
  left={s['tick']:s['chest'] for s in owner.snapshots if s.get('chest')};right={s['tick']:s['chest'] for s in observer.snapshots if s.get('chest')};common=left.keys()&right.keys();assert len(common)>=3 and all(left[t]==right[t] for t in common)
  tokens=[p.welcome['token'] for p in peers];stop();shutil.copyfile(course,flat)
  address=start(False,900);owner,observer=[Peer(address,t) for t in tokens];peers=[owner,observer];wait(peers,lambda:all(p.welcome for p in peers));open_chest(owner);open_chest(observer)

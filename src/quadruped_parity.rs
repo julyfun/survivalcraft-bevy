@@ -74,14 +74,20 @@ pub fn verify() -> Result<serde_json::Value, String> {
     }
     let (mut differences, mut frames, mut matrices, mut sounds, mut scalar, mut matrix_error) =
         (Vec::new(), 0, 0, 0, 0_f32, 0_f32);
-    let math: serde_json::Value =
-        serde_json::from_str(include_str!("../tests/fixtures/quadruped24/math.json"))
-            .map_err(|e| e.to_string())?;
-    for case in math["cases"].as_array().unwrap() {
-        if crate::quadruped::radians(case["degrees"].as_f64().unwrap() as f32).to_bits()
-            != case["bits"].as_i64().unwrap() as i32 as u32
-        {
-            differences.push(format!("original radians {}", case["degrees"]));
+    #[derive(Deserialize)]
+    struct MathCase {
+        degrees: f64,
+        bits: i64,
+    }
+    #[derive(Deserialize)]
+    struct Math {
+        cases: Vec<MathCase>,
+    }
+    let math: Math = serde_json::from_str(include_str!("../tests/fixtures/quadruped24/math.json"))
+        .map_err(|e| e.to_string())?;
+    for case in &math.cases {
+        if crate::quadruped::radians(case.degrees as f32).to_bits() != case.bits as i32 as u32 {
+            differences.push(format!("original radians {}", case.degrees));
         }
     }
     let mut gaits = std::collections::BTreeSet::new();
@@ -119,8 +125,9 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 Vec::new()
             };
             if tick == 89 {
+                let snapshot = serde_json::to_value(&state).map_err(|error| error.to_string())?;
                 let loaded: State =
-                    serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+                    serde_json::from_value(snapshot).map_err(|error| error.to_string())?;
                 let reset = serde_json::json!({"phase":loaded.view.phase,"footsteps":loaded.footsteps,"bob":loaded.view.bob,"feed":loaded.feed,"butt":loaded.butt,"butt_phase":loaded.butt_phase,"death":loaded.view.death,"injury":loaded.view.injury,"legs":loaded.legs,"head":loaded.head_angle});
                 if reset != t.initial && differences.len() < 20 {
                     differences.push(format!("{} original load-reset scalar fields", t.name));
@@ -237,7 +244,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         }
     }
     Ok(
-        serde_json::json!({"original_math_cases":math["cases"].as_array().unwrap().len(),"original_load_reset_cases":source.traces.len(),"profiles":data().profiles.len(),"traces":source.traces.len(),"frames":frames,"absolute_bone_matrices":matrices,"queued_sounds":sounds,"gaits":gaits,"maximum_scalar_error":scalar,"maximum_matrix_error":matrix_error,"maximum_linear_matrix_error":maximum_linear_error,"translation_tolerance":0.000008,"linear_matrix_tolerance":0.000001,"differences":differences}),
+        serde_json::json!({"original_math_cases":math.cases.len(),"original_load_reset_cases":source.traces.len(),"profiles":data().profiles.len(),"traces":source.traces.len(),"frames":frames,"absolute_bone_matrices":matrices,"queued_sounds":sounds,"gaits":gaits,"maximum_scalar_error":scalar,"maximum_matrix_error":matrix_error,"maximum_linear_matrix_error":maximum_linear_error,"translation_tolerance":0.000008,"linear_matrix_tolerance":0.000001,"differences":differences}),
     )
 }
 #[cfg(test)]

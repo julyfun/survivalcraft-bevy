@@ -18,7 +18,6 @@ fn make_core(path: &std::path::Path) -> Core {
             flat: true,
             survival: true,
             save: path.join("world.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -151,29 +150,34 @@ fn original_loose_support_destructibility_neighbor_trigger_and_motion_traces() {
         let mut core = make_core(dir.path());
         for x in -2..=2 {
             for z in -2..=2 {
-                core.world.edit(IVec3::new(x, 64, z), 3);
+                core.simulation.terrain_mut().edit(IVec3::new(x, 64, z), 3);
             }
         }
         for (y, v) in [(70, 7), (71, 6), (72, 7)] {
-            core.world.edit(IVec3::new(0, y, 0), v);
+            core.simulation.terrain_mut().edit(IVec3::new(0, y, 0), v);
         }
         if let Some(v) = c["support"].as_u64() {
-            core.world.edit(IVec3::new(0, 69, 0), v as u32);
+            core.simulation
+                .terrain_mut()
+                .edit(IVec3::new(0, 69, 0), v as u32);
         }
         if let Some(v) = c["obstacle"].as_u64() {
-            core.world.edit(IVec3::new(0, 67, 0), v as u32);
+            core.simulation
+                .terrain_mut()
+                .edit(IVec3::new(0, 67, 0), v as u32);
         }
         if !c["living"].as_bool().unwrap() {
-            core.world_settings = Some(crate::world_browser::Settings {
-                environment: 1,
-                ..Default::default()
-            });
+            core.simulation
+                .set_world_settings(Some(crate::world_browser::Settings {
+                    environment: 1,
+                    ..Default::default()
+                }));
         }
         if let Some(y) = c["notify"].as_i64() {
             core.notify_loose(IVec3::new(1, y as i32, 0));
         }
         for tick in 1..=150 {
-            core.tick = tick;
+            core.simulation.set_tick(tick);
             core.update_moving_blocks().unwrap();
             if let Some(frame) = c["frames"]
                 .as_array()
@@ -203,7 +207,7 @@ fn original_loose_support_destructibility_neighbor_trigger_and_motion_traces() {
                 }
                 for y in 64..=73 {
                     assert_eq!(
-                        core.world.get(IVec3::new(0, y, 0)),
+                        core.simulation.terrain().get(IVec3::new(0, y, 0)),
                         frame["column"][(y - 64) as usize].as_u64().unwrap() as u16,
                         "{} tick{tick} y{y}",
                         c["name"]
@@ -296,8 +300,8 @@ fn original_moving_geometry_uses_velocity_side_anchor_and_shadow_halo() {
 fn falling_state_survives_save_reload_and_rejects_inconsistent_legacy_headers() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = make_core(dir.path());
-    c.world.edit(IVec3::new(0, 70, 0), 7);
-    c.world.edit(IVec3::new(0, 71, 0), 6);
+    c.simulation.terrain_mut().edit(IVec3::new(0, 70, 0), 7);
+    c.simulation.terrain_mut().edit(IVec3::new(0, 71, 0), 6);
     c.edit(IVec3::new(1, 70, 0), 3);
     c.update_moving_blocks().unwrap();
     assert_eq!(c.simulation.moving_active().count(), 1);
@@ -305,7 +309,7 @@ fn falling_state_survives_save_reload_and_rejects_inconsistent_legacy_headers() 
     c.save().unwrap();
     let p = dir.path().join("world.server.json");
     let d: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-    assert_eq!(d["version"], 15);
+    assert_eq!(d["version"], crate::authority::SAVE_VERSION);
     let library = crate::world_library::Library {
         root: dir.path().into(),
     };
@@ -323,14 +327,14 @@ fn falling_state_survives_save_reload_and_rejects_inconsistent_legacy_headers() 
         expected
     );
     for tick in 1..=150 {
-        c.tick = tick;
-        reloaded.tick = tick;
+        c.simulation.set_tick(tick);
+        reloaded.simulation.set_tick(tick);
         c.update_moving_blocks().unwrap();
         reloaded.update_moving_blocks().unwrap();
     }
     assert_eq!(
-        c.world.value(IVec3::new(0, 65, 0)),
-        reloaded.world.value(IVec3::new(0, 65, 0))
+        c.simulation.terrain().value(IVec3::new(0, 65, 0)),
+        reloaded.simulation.terrain().value(IVec3::new(0, 65, 0))
     );
     assert!(reloaded.simulation.moving_active().next().is_none());
     let mut bad = d;
@@ -342,7 +346,6 @@ fn falling_state_survives_save_reload_and_rejects_inconsistent_legacy_headers() 
         flat: true,
         survival: true,
         save: p,
-        legacy: None,
         source: None,
     };
     assert!(Core::open(cfg, Catalog::load(std::path::Path::new("assets")).unwrap()).is_err());
@@ -359,20 +362,21 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
     };
     let dir = tempfile::tempdir().unwrap();
     let mut core = make_core(dir.path());
-    core.spawn = [2.5, 68. + crate::locomotion::EYE, 3.5];
+    core.simulation
+        .set_spawn_point([2.5, 68. + crate::locomotion::EYE, 3.5]);
     let (id, token) = core.join("Miner".into(), None).unwrap();
     core.disconnect(id);
     core.local_owner = Some(id);
-    core.world.edit(IVec3::new(0, 69, 0), 3);
+    core.simulation.terrain_mut().edit(IVec3::new(0, 69, 0), 3);
     for (y, v) in [(70, 7), (71, 6), (72, 7)] {
-        core.world.edit(IVec3::new(0, y, 0), v);
+        core.simulation.terrain_mut().edit(IVec3::new(0, y, 0), v);
     }
     for x in -2..=2 {
         for z in -2..=4 {
-            core.world.edit(IVec3::new(x, 67, z), 3);
+            core.simulation.terrain_mut().edit(IVec3::new(x, 67, z), 3);
         }
     }
-    let mut a = core.detach_player(id).unwrap();
+    let mut a = core.player(id).unwrap().saved();
     a.view.position = [0.5, 68. + crate::locomotion::EYE, 3.5];
     a.body = Some(crate::locomotion::Body {
         position: [0.5, 68., 3.5],
@@ -445,22 +449,23 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
             - Vec3::from_array(runtime.core.player(id).unwrap().view.position);
         let input = Input {
             active: true,
-            dig: runtime.core.world.get(p) != 0,
+            dig: runtime.core.simulation.terrain().get(p) != 0,
             yaw: (-delta.x).atan2(-delta.z),
             pitch: delta.y.atan2(delta.xz().length()),
             target: Some(Target {
                 cell: p.to_array(),
-                value: runtime.core.world.value(p),
+                value: runtime.core.simulation.terrain().value(p),
                 revision: runtime
                     .core
-                    .chunk_revisions
+                    .simulation
+                    .chunk_revisions()
                     .get(&IVec2::ZERO)
                     .copied()
                     .unwrap_or(0),
             }),
             ..default()
         };
-        let tick = runtime.core.tick;
+        let tick = runtime.core.tick();
         local
             .send(&ClientMessage::Command {
                 sequence,
@@ -511,13 +516,16 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
     }
     assert!(began, "ordinary mining must start a fall");
     assert!(runtime.core.simulation.moving_active().next().is_none());
-    assert_eq!(runtime.core.world.get(IVec3::new(0, 68, 0)), 7);
+    assert_eq!(
+        runtime.core.simulation.terrain().get(IVec3::new(0, 68, 0)),
+        7
+    );
     assert!(local_frames.len() > 20);
     assert_eq!(local_frames, remote_frames);
     local
         .send(&ClientMessage::Command {
             sequence: 111,
-            tick: runtime.core.tick,
+            tick: runtime.core.tick(),
             intent: Intent::Save,
         })
         .unwrap();
@@ -531,7 +539,7 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
     );
     drop(runtime);
     let restored = make_core(dir.path());
-    assert_eq!(restored.world.get(IVec3::new(0, 68, 0)), 7);
+    assert_eq!(restored.simulation.terrain().get(IVec3::new(0, 68, 0)), 7);
     assert!(
         serde_json::from_value::<ClientMessage>(serde_json::json!({"MovingBlocks":{"active":[]}}))
             .is_err()

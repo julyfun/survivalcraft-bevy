@@ -2,7 +2,7 @@
 import argparse,hashlib,json,math,os,re,subprocess,time
 from pathlib import Path
 from server_probe_client import Peer,wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 ROOT=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Path,required=True);p.add_argument('--save-dir',type=Path,required=True);p.add_argument('--mode',choices=['Survival','Creative'],default='Survival');p.add_argument('--output',type=Path);a=p.parse_args()
 binary=a.binary.resolve();directory=a.save_dir.resolve();assert directory.is_relative_to(ROOT/'target')and not directory.exists()
@@ -72,7 +72,7 @@ try:
  seq=peers[1].input(active=False);wait(peers,lambda:seq in peers[1].results)
  drive(lambda:all(math.dist(c['position'],initial_positions[c['id']])>2. for c in peers[0].view['creatures']))
  assert all(any('Wings' in s['name']for s in p.material_sounds)for p in peers)
- before=save_world();assert before['version']==13
+ before=save_world();assert before['version']==SAVE_VERSION
  assert [c['id']for c in peers[0].view['creatures']]==[c['id']for c in peers[1].view['creatures']]
  for c in before['creatures']:
   state=c['navigation']['fly_escape'if c['view']['model']=='Seagull'else'swim_escape'];assert set(state)=={'random'}
@@ -83,7 +83,7 @@ try:
  positions={c['view']['id']:c['view']['position']for c in after['creatures']}
  drive(lambda:all(math.dist(c['position'],positions[c['id']])>1. for c in peers[0].view['creatures']))
  final=save_world();assert all(c['view']['health']>0 for c in final['creatures']);stop()
- report=dict(mode=a.mode,protocol=VERSION,save_version=13,binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),declared_scene_sha256=declared,bootstrap_processes=1,gameplay_server_processes=2,independent_tcp_clients=2,normal_melee_fish_flees_and_bird_alarm_with_wings=True,two_replica_ids_identical=True,actual_restart_retains_component_random_ids_and_body_positions=True,only_random_serialized_for_escape_components=True,both_resume_autonomously=True,post_runtime_injection=False,maximum_observed_ack_seconds=max(ack),maximum_save_ack_seconds=max(v['seconds']for v in ack_details if v['kind']=='Save'),maximum_idle_input_ack_seconds=max(v['seconds']for v in ack_details if v['kind']=='IdleInput'),ack_observations=ack_details)
+ report=dict(mode=a.mode,protocol=VERSION,save_version=SAVE_VERSION,binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),declared_scene_sha256=declared,bootstrap_processes=1,gameplay_server_processes=2,independent_tcp_clients=2,normal_melee_fish_flees_and_bird_alarm_with_wings=True,two_replica_ids_identical=True,actual_restart_retains_component_random_ids_and_body_positions=True,only_random_serialized_for_escape_components=True,both_resume_autonomously=True,post_runtime_injection=False,maximum_observed_ack_seconds=max(ack),maximum_save_ack_seconds=max(v['seconds']for v in ack_details if v['kind']=='Save'),maximum_idle_input_ack_seconds=max(v['seconds']for v in ack_details if v['kind']=='IdleInput'),ack_observations=ack_details)
  report.update(save_ack_scope='Command acceptance only; durable observations additionally require Saved tick and persisted player acknowledgement.',maximum_durable_save_seconds=max(v['seconds']for v in durable_saves),durable_save_observations=durable_saves)
  output=a.output or ROOT/'validation'/('escape-server-'+a.mode+'.json');output.parent.mkdir(parents=True,exist_ok=True)
  output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))

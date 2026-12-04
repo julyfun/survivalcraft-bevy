@@ -2,7 +2,7 @@
 use crate::{authority::Core, inventory::Inventory};
 pub fn prepare(core: &mut Core) -> Result<(), String> {
     crate::sleep_course::prepare(core, crate::sleep_course::Kind::Manual)?;
-    let course_survival = core.config.survival;
+    let course_survival = core.simulation.survival();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |actor| {
             let mut bag = if course_survival {

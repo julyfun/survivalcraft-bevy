@@ -1,10 +1,11 @@
 //! Original axis-front pressure propagation and debris generation, in original traversal order.
+use crate::builtin::Json;
 #[cfg(test)]
 use crate::noise;
 use crate::{inventory::Slot, noise::Random};
 use bevy::math::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 #[derive(Deserialize)]
 pub struct Properties {
     pub behaviors: String,
@@ -13,7 +14,7 @@ pub struct Properties {
     #[serde(deserialize_with = "resilience")]
     pub resilience: f32,
     pub keeps: bool,
-    pub pressure: Vec<f32>,
+    pub pressure: [f32; 16],
     pub incendiary: bool,
     pub fire_duration: f32,
     pub collidable: bool,
@@ -34,17 +35,43 @@ fn resilience<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
         )),
     }
 }
-pub fn properties(value: u32) -> &'static Properties {
-    static DATA: OnceLock<Vec<Properties>> = OnceLock::new();
-    #[derive(Deserialize)]
-    struct Data {
-        blocks: Vec<Properties>,
+#[derive(Deserialize)]
+struct Table {
+    blocks: Vec<Properties>,
+}
+static TABLE: Json<Table> = Json::new(
+    "explosion-properties metadata",
+    include_bytes!("data/explosion-properties24.json"),
+)
+.checked(|table| {
+    if table.blocks.len() != 1024 {
+        return Err("Invalid packed block table");
     }
-    &DATA.get_or_init(|| {
-        serde_json::from_str::<Data>(include_str!("data/explosion-properties24.json"))
-            .expect("original explosion properties")
-            .blocks
-    })[(value & 1023) as usize]
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    TABLE.validate()
+}
+
+pub fn properties(value: u32) -> &'static Properties {
+    static DEFAULT: Properties = Properties {
+        behaviors: String::new(),
+        keg: false,
+        detonator: false,
+        resilience: f32::INFINITY,
+        keeps: true,
+        pressure: [0.; 16],
+        incendiary: false,
+        fire_duration: 0.,
+        collidable: true,
+        fluid: false,
+    };
+    TABLE
+        .get()
+        .ok()
+        .and_then(|table| table.blocks.get((value & 1023) as usize))
+        .unwrap_or(&DEFAULT)
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Request {
@@ -152,6 +179,7 @@ impl State {
             queued: Vec::new(),
         }
     }
+    #[cfg(test)]
     pub fn add(&mut self, request: Request, dynamics: &mut Dynamics) -> bool {
         if request.pressure > 0. {
             apply_shaking(&request, &mut dynamics.bodies);
@@ -203,12 +231,27 @@ impl State {
         })
     }
 }
+pub(crate) struct Shake {
+    center: Vec3,
+    root: f32,
+}
+impl Shake {
+    pub(crate) fn new(request: &Request) -> Self {
+        Self {
+            center: IVec3::from_array(request.cell).as_vec3() + Vec3::splat(0.5),
+            root: request.pressure.sqrt(),
+        }
+    }
+
+    pub(crate) fn at(&self, position: Vec3) -> f32 {
+        let distance = length(position - self.center);
+        (5. * self.root) / (distance / self.root + 1.)
+    }
+}
 fn apply_shaking(request: &Request, bodies: &mut [BlastBody]) {
-    let center = IVec3::from_array(request.cell).as_vec3() + Vec3::splat(0.5);
-    let root = request.pressure.sqrt();
+    let shake = Shake::new(request);
     for body in bodies {
-        let distance = length(Vec3::from_array(body.position) - center);
-        body.shaking += (5. * root) / (distance / root + 1.);
+        body.shaking += shake.at(Vec3::from_array(body.position));
     }
 }
 #[derive(Clone)]

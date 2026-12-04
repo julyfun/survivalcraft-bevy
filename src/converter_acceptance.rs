@@ -46,12 +46,12 @@ fn request(h: &Harness, who: usize, cell: IVec3, use_item: bool, dig: bool, slot
 }
 #[track_caller]
 fn settled(h: &mut Harness, who: usize) {
-    let tick = h.runtime.core.tick;
+    let tick = h.runtime.core.tick();
     drive(
         h,
         who,
         |h| request(h, who, p(INPUTS[0]), false, false, 0),
-        |h| h.runtime.core.tick >= tick + 15,
+        |h| h.runtime.core.tick() >= tick + 15,
     );
 }
 fn press(h: &mut Harness, who: usize, cell: IVec3) {
@@ -146,9 +146,9 @@ fn converters_authority_all_materials_gray_codes_rotations_and_actual_restarts_l
                 inventory_command(&mut h, who, Intent::Save, true).unwrap();
                 h.wait(|h| h.peers[who].saved).unwrap();
                 let saved: Value =
-                    serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap())
+                    serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap())
                         .unwrap();
-                assert_eq!(saved["version"], 7);
+                assert_eq!(saved["version"], crate::authority::SAVE_VERSION);
                 assert!(saved.get("electric_memory").is_none());
                 let (mut h, who, other) = super::gates::reopen(h, who, other, tcp);
                 settled(&mut h, who);
@@ -159,7 +159,7 @@ fn converters_authority_all_materials_gray_codes_rotations_and_actual_restarts_l
                 }
                 levels(&mut h, who, other, [0; 4]);
                 assert_eq!(h.peers[who].you.as_ref().unwrap().inventory, inventory);
-                reports.push(json!({"through":id,"rotation":rotation,"survival":survival,"tcp":tcp,"source_gray_combinations":16,"separate_four_output_faces":true,"settled_evaluations":0,"actual_runtime_restart":true,"post_restart_normal_switches":true,"inventory_unchanged":true,"save_version":7,"transient_converter_state_not_saved":true,"post_runtime_state_injection":false}));
+                reports.push(json!({"through":id,"rotation":rotation,"survival":survival,"tcp":tcp,"source_gray_combinations":16,"separate_four_output_faces":true,"settled_evaluations":0,"actual_runtime_restart":true,"post_restart_normal_switches":true,"inventory_unchanged":true,"save_version":crate::authority::SAVE_VERSION,"transient_converter_state_not_saved":true,"post_runtime_state_injection":false}));
             }
         }
     }
@@ -182,7 +182,7 @@ fn converter_authority_normal_rotations_mine_place_and_support_local_tcp_modes()
                     }
                     c.edit(gate, id | (17 << 14));
                     let fixture_id = c.simulation.player_ids().next().unwrap();
-                    let mut a = c.detach_player(fixture_id).unwrap();
+                    let mut a = c.player(fixture_id).unwrap().saved();
                     a.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
                     a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                         a.view.position,
@@ -281,7 +281,7 @@ fn through_wire_authority_three_eye_axes_all_materials_normal_placement_and_mini
                     c.edit(p([x, 65, 0]), 0);
                 }
                 let fixture_id = c.simulation.player_ids().next().unwrap();
-                let mut a = c.detach_player(fixture_id).unwrap();
+                let mut a = c.player(fixture_id).unwrap().saved();
                 a.view.position = match axis {
                     0 => [2.5, 65. + crate::locomotion::EYE, 3.5],
                     1 => [0.5, 65. + crate::locomotion::EYE, 0.5],
@@ -380,7 +380,7 @@ fn through_wire_authority_signal_three_axes_actual_restart_and_support_collapse(
                     c.edit(p([2, 67, 2]), 3);
                 }
                 let fixture_id = c.simulation.player_ids().next().unwrap();
-                let mut a = c.detach_player(fixture_id).unwrap();
+                let mut a = c.player(fixture_id).unwrap().saved();
                 a.view.position = match axis {
                     0 => [2.5, 65. + crate::locomotion::EYE, 3.5],
                     1 => [3.5, 65. + crate::locomotion::EYE, 2.5],

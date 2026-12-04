@@ -1,5 +1,6 @@
 //! Original TerrainUpdater sunlight, height shafts and ordered light propagation.
 //! Derived simulation state; no renderer, input device, transport or persistence.
+use crate::builtin::Json;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,36 +20,55 @@ pub struct Data {
     pub normal: [u8; 6],
     pub moonless: [u8; 6],
 }
-pub fn data() -> &'static Data {
-    static D: OnceLock<Data> = OnceLock::new();
-    D.get_or_init(|| {
-        let d: Data = serde_json::from_str(include_str!("data/lighting24.json")).unwrap();
-        assert_eq!(d.items.len(), 1024);
-        assert!(
-            d.items
-                .iter()
-                .enumerate()
-                .all(|(i, p)| usize::from(p.id) == i
-                    && (0..=15).contains(&p.attenuation)
-                    && (0..=15).contains(&p.emission)
-                    && matches!(
-                        p.kind.as_str(),
-                        "Block"
-                            | "LightbulbBlock"
-                            | "CampfireBlock"
-                            | "ChristmasTreeBlock"
-                            | "FurnitureBlock"
-                    ))
-        );
-        d
-    })
+static DATA: Json<Data> = Json::new(
+    "terrain lighting metadata",
+    include_bytes!("data/lighting24.json"),
+)
+.checked(|data: &Data| {
+    if data.items.len() != 1024
+        || !data.items.iter().enumerate().all(|(i, p)| {
+            usize::from(p.id) == i
+                && (0..=15).contains(&p.attenuation)
+                && (0..=15).contains(&p.emission)
+                && matches!(
+                    p.kind.as_str(),
+                    "Block"
+                        | "LightbulbBlock"
+                        | "CampfireBlock"
+                        | "ChristmasTreeBlock"
+                        | "FurnitureBlock"
+                )
+        })
+    {
+        return Err("Invalid lighting property table");
+    }
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
+pub(crate) fn block(value: u32) -> &'static Properties {
+    static UNKNOWN: Properties = Properties {
+        id: 0,
+        transparent: false,
+        attenuation: 15,
+        emission: 0,
+        kind: String::new(),
+    };
+    DATA.get()
+        .ok()
+        .and_then(|data| data.items.get((value & 1023) as usize))
+        .unwrap_or(&UNKNOWN)
 }
 pub fn sky(intensity: f32, moon: i32) -> u8 {
     let i = (5. * intensity).round_ties_even() as usize;
+    let Ok(data) = DATA.get() else { return 0 };
     if moon == 4 {
-        data().moonless[i]
+        data.moonless.get(i).copied().unwrap_or(0)
     } else {
-        data().normal[i]
+        data.normal.get(i).copied().unwrap_or(0)
     }
 }
 /// Original LightingManager curve at default brightness .5. Rebuild work uses
@@ -59,7 +79,7 @@ pub fn intensity(level: u8) -> f32 {
         [usize::from(level.min(15))]
 }
 pub fn emitted(value: u32) -> u8 {
-    let p = &data().items[(value & 1023) as usize];
+    let p = block(value);
     let bits = value >> 14;
     let n = match p.kind.as_str() {
         "Block" => p.emission,
@@ -68,21 +88,9 @@ pub fn emitted(value: u32) -> u8 {
             let d = bits as i32;
             if d > 0 { (8 + d / 2).min(15) } else { 0 }
         }
-        "ChristmasTreeBlock" => {
-            if bits & 1 != 0 {
-                p.emission
-            } else {
-                0
-            }
-        }
-        "FurnitureBlock" => {
-            if bits >> 14 & 1 != 0 {
-                15
-            } else {
-                0
-            }
-        }
-        _ => unreachable!(),
+        "ChristmasTreeBlock" if bits & 1 != 0 => p.emission,
+        "FurnitureBlock" if bits >> 14 & 1 != 0 => 15,
+        _ => 0,
     };
     n as u8
 }
@@ -240,7 +248,7 @@ impl State {
                 i = index(x, 0, z) as i32;
                 while y <= top + 1 {
                     let v = read(i as usize)?;
-                    if data().items[(v & 1023) as usize].transparent {
+                    if block(v).transparent {
                         bottom = y;
                         break;
                     }
@@ -255,7 +263,7 @@ impl State {
                     while y >= bottom {
                         let v = read(i as usize)?;
                         if v & 1023 != 0 {
-                            let p = &data().items[(v & 1023) as usize];
+                            let p = block(v);
                             if !p.transparent || p.attenuation >= level {
                                 break;
                             }
@@ -295,7 +303,7 @@ impl State {
                 for y in bottom..=top {
                     let p = [px, y, pz];
                     let value = w.value(p);
-                    if data().items[(value & 1023) as usize].emission > 0 {
+                    if block(value).emission > 0 {
                         let light = emitted(value);
                         if light > self.level(p) {
                             self.set(p, light);
@@ -319,7 +327,7 @@ impl State {
                 for y in min..=top {
                     let p = [px, y, pz];
                     let value = w.value(p);
-                    let prop = &data().items[(value & 1023) as usize];
+                    let prop = block(value);
                     if prop.transparent {
                         let light = i32::from(
                             neighbors
@@ -367,7 +375,7 @@ impl State {
             let bottom = ((shaft >> 16) & 255) as i32;
             for y in bottom..256 {
                 let p = [k[0] * 16 + x, y, k[1] * 16 + z];
-                if !data().items[(w.value(p) & 1023) as usize].transparent {
+                if !block(w.value(p)).transparent {
                     continue;
                 }
                 let level = i32::from(self.level([n[0] * 16 + nx, y, n[1] * 16 + nz])) - 1;
@@ -387,7 +395,7 @@ impl State {
         if !self.chunks.contains_key(&key(p)) {
             return;
         }
-        let prop = &data().items[(w.value(p) & 1023) as usize];
+        let prop = block(w.value(p));
         if !prop.transparent {
             return;
         }

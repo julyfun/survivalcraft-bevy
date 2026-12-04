@@ -1,14 +1,12 @@
 //! Original terrain A-star, heap ordering and six-ray path smoothing.
+use crate::builtin::Json;
 use crate::{
     navigation,
     terrain::{Terrain, key},
 };
 use bevy::math::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::OnceLock,
-};
+use std::collections::{HashMap, VecDeque};
 #[derive(Deserialize)]
 struct Property {
     walk_zero: bool,
@@ -16,10 +14,30 @@ struct Property {
     wrap: bool,
     boxes: Vec<Vec<[f32; 6]>>,
 }
+static DATA: Json<Vec<Property>> = Json::new(
+    "pathfinding metadata",
+    include_bytes!("data/pathfinding24.json"),
+)
+.checked(|data: &Vec<Property>| {
+    if data.len() != 1024 {
+        return Err("Invalid packed pathfinding table");
+    }
+    Ok(())
+});
+pub(crate) fn validate_metadata() -> std::result::Result<(), &'static str> {
+    DATA.validate()
+}
 fn property(value: u32) -> &'static Property {
-    static DATA: OnceLock<Vec<Property>> = OnceLock::new();
-    &DATA.get_or_init(|| serde_json::from_str(include_str!("data/pathfinding24.json")).unwrap())
-        [(value & 1023) as usize]
+    static DEFAULT: Property = Property {
+        walk_zero: false,
+        ignore_door: false,
+        wrap: false,
+        boxes: Vec::new(),
+    };
+    DATA.get()
+        .ok()
+        .and_then(|data| data.get((value & 1023) as usize))
+        .unwrap_or(&DEFAULT)
 }
 pub fn extra_boxes(value: u32) -> Option<&'static [[f32; 6]]> {
     let p = property(value);

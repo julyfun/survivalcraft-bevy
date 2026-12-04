@@ -1,7 +1,7 @@
 //! Original Meters.CalculateTemperature: ordered flood search, heat rays and float32 mixing.
+use crate::builtin::Json;
 use bevy::math::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
 #[derive(Deserialize)]
 pub struct Property {
     pub heat: f32,
@@ -14,12 +14,34 @@ pub struct Property {
     pub collidable: bool,
     pub collision: Vec<Vec<[f32; 6]>>,
 }
+static DATA: Json<Vec<Property>> =
+    Json::new("thermal metadata", include_bytes!("data/thermal24.json")).checked(
+        |data: &Vec<Property>| {
+            if data.len() != 1024 {
+                return Err("Invalid packed thermal table");
+            }
+            Ok(())
+        },
+    );
+pub(crate) fn validate_metadata() -> std::result::Result<(), &'static str> {
+    DATA.validate()
+}
 pub fn properties(value: u32) -> &'static Property {
-    static DATA: OnceLock<Vec<Property>> = OnceLock::new();
-    &DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("data/thermal24.json"))
-            .expect("original thermal properties")
-    })[(value & 1023) as usize]
+    static DEFAULT: Property = Property {
+        heat: 0.,
+        heat_zero: 0.,
+        blocker: true,
+        blocker_open: true,
+        water: false,
+        ice: false,
+        transparent: false,
+        collidable: true,
+        collision: Vec::new(),
+    };
+    DATA.get()
+        .ok()
+        .and_then(|data| data.get((value & 1023) as usize))
+        .unwrap_or(&DEFAULT)
 }
 pub fn heat(value: u32) -> f32 {
     let p = properties(value);

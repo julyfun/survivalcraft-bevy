@@ -39,6 +39,20 @@ pub struct Catalog {
     pub recipes: Vec<Recipe>,
     pub bodies: std::collections::BTreeMap<String, crate::body_profile::BodyProfile>,
 }
+
+pub(crate) fn block_classes() -> Result<HashMap<&'static str, u16>, String> {
+    include_str!("block_ids.txt")
+        .lines()
+        .map(|row| {
+            let (id, class) = row.split_once(' ').ok_or("Invalid block index row")?;
+            let id = id
+                .parse::<u16>()
+                .map_err(|error| format!("Invalid block index: {error}"))?;
+            Ok((class, id))
+        })
+        .collect()
+}
+
 impl Catalog {
     pub fn icon_tint(&self, value: u32) -> Color {
         crate::creative::catalog()
@@ -64,17 +78,14 @@ impl Catalog {
             )
     }
     pub fn load(assets: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        crate::block_properties::validate_metadata()?;
+        crate::clothing::validate_metadata()?;
+        crate::food::validate_metadata()?;
+        crate::shapes::validate_metadata()?;
+        crate::thermometer::validate_metadata()?;
+        crate::torch::validate_metadata()?;
         let mining = crate::miner::Profiles::load()?;
-        let classes: HashMap<_, _> = include_str!("block_ids.txt")
-            .lines()
-            .map(|row| -> Result<_, String> {
-                let (id, class) = row.split_once(' ').ok_or("Invalid block index row")?;
-                let id = id
-                    .parse::<u16>()
-                    .map_err(|e| format!("Invalid block index: {e}"))?;
-                Ok((class, id))
-            })
-            .collect::<Result<_, _>>()?;
+        let classes = block_classes()?;
         let data = fs::read_to_string(assets.join("imported/BlocksData.txt"))?;
         let mut lines = data.lines();
         let names: Vec<_> = lines.next().ok_or("Empty BlocksData")?.split(';').collect();
@@ -295,7 +306,7 @@ mod tests {
         assert_eq!(catalog.recipes.len(), 594);
         assert_eq!(catalog.blocks[&8].drop_id, 2);
         assert_eq!(crate::food::properties(131).unwrap().nutrition, 0.15);
-        for (name, expected) in crate::body_parity::reference_profiles() {
+        for (name, expected) in crate::body_parity::reference_profiles().unwrap() {
             assert_eq!(
                 &catalog.bodies[name], expected,
                 "Original {name} physical profile inheritance"

@@ -156,7 +156,13 @@ pub fn drive(
         5 => {
             if let Some(before) = state.save {
                 if client.saves_received > before {
-                    std::fs::write("validation/loose-feedback.json",serde_json::to_vec_pretty(&serde_json::json!({"records":state.records,"motion":state.motion,"saved":true,"ordinary_inputs":true,"post_runtime_state_injection":false})).unwrap()).unwrap();
+                    if !crate::capture_output::json(
+                        &mut exit,
+                        "validation/loose-feedback.json",
+                        &serde_json::json!({"records":state.records,"motion":state.motion,"saved":true,"ordinary_inputs":true,"post_runtime_state_injection":false}),
+                    ) {
+                        return;
+                    }
                     state.enabled = false;
                     exit.write(AppExit::Success);
                 }
@@ -254,7 +260,7 @@ type Performance<'w, 's> = Single<
     ),
     With<crate::performance_ui::Display>,
 >;
-pub fn observe(mut state: ResMut<Capture>, o: Observations) {
+pub fn observe(mut state: ResMut<Capture>, o: Observations, mut exit: MessageWriter<AppExit>) {
     if !state.enabled {
         return;
     }
@@ -264,7 +270,13 @@ pub fn observe(mut state: ResMut<Capture>, o: Observations) {
     }
     if state.pending {
         let drops:Vec<_>=o.drops.iter().map(|(d,t,m)|serde_json::json!({"id":d.id,"position":t.translation.to_array(),"colors":mesh_colors(o.meshes.get(&m.0))})).collect();
-        let entry = state.records.last_mut().unwrap();
+        let Some(entry) = crate::capture_output::require_option(
+            &mut exit,
+            "Missing pending loose-item capture record",
+            state.records.last_mut(),
+        ) else {
+            return;
+        };
         entry["drops"] = serde_json::json!(drops);
         entry["pickables"] = serde_json::json!(o.client.pickables);
         entry["moving"] = serde_json::json!(moving);
@@ -272,17 +284,18 @@ pub fn observe(mut state: ResMut<Capture>, o: Observations) {
         entry["hud"] = serde_json::json!({"physical_scale":o.scale.0*o.window.scale_factor(),"row_center":o.row.1.translation.to_array(),"row_size":o.row.0.size().to_array(),"temperature_center":o.temperature.1.translation.to_array(),"temperature_size":o.temperature.0.size().to_array(),"level_center":o.level.1.translation.to_array(),"level_size":o.level.0.size().to_array(),"performance_font":o.perf.0.font,"performance_text":o.perf.0.value,"performance_background_alpha":o.perf.1.map_or(0.,|b|b.0.alpha()),"performance_shadow":o.perf.2.is_some()});
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
     let Ok(shot) = shots.get(event.entity) else {
         return;
     };
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(&shot.0)
-        .unwrap();
+    if !crate::capture_output::screenshot(&mut exit, &shot.0, &event.image) {
+        return;
+    }
     state.pending = false;
     state.phase += 1;
     state.frames = 0;

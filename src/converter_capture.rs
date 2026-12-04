@@ -203,20 +203,39 @@ fn captured(
     window: Single<&Window, With<PrimaryWindow>>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("validation/{}", shots.get(event.entity).unwrap().0))
-        .unwrap();
+    let Ok(captured_shot) = shots.get(event.entity) else {
+        crate::capture_output::fail(&mut exit, "Screenshot destination is missing");
+        return;
+    };
+    if !crate::capture_output::screenshot(
+        &mut exit,
+        format!("validation/{}", captured_shot.0),
+        &event.image,
+    ) {
+        return;
+    }
     s.pending = false;
     s.stage += 1;
     s.frame = 0;
     s.saved = None;
     s.snapshot = None;
     if s.stage == 23 {
-        std::fs::write(format!("validation/converters-native-{}-{}-dpi{}.json",if game.survival {"Survival"}else{"Creative"},locale.code(),window.scale_factor()),serde_json::to_vec_pretty(&serde_json::json!({"states":s.states,"normal_input_adapter":true,"physical_input_claimed":false,"post_runtime_authority_or_camera_writes":false,"normal_walk_to_other_side":true})).unwrap()).unwrap();
+        if !crate::capture_output::json(
+            &mut exit,
+            format!(
+                "validation/converters-native-{}-{}-dpi{}.json",
+                if game.survival {
+                    "Survival"
+                } else {
+                    "Creative"
+                },
+                locale.code(),
+                window.scale_factor()
+            ),
+            &serde_json::json!({"states":s.states,"normal_input_adapter":true,"physical_input_claimed":false,"post_runtime_authority_or_camera_writes":false,"normal_walk_to_other_side":true}),
+        ) {
+            return;
+        }
         s.enabled = false;
         exit.write(AppExit::Success);
     }

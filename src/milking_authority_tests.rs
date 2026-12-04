@@ -14,7 +14,6 @@ fn open(path: PathBuf, survival: bool) -> Core {
             flat: true,
             survival,
             save: path,
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -64,7 +63,7 @@ fn original_bucket_on_use_all_132_normal_creative_body_fluid_occlusion_and_full_
         c.simulation.time_mut().elapsed = 100.;
         c.simulation.time_mut().calendar.game_time = 100.;
         let (id, _) = c.join("Milker".into(), None).unwrap();
-        let mut a = c.detach_player(id).unwrap();
+        let mut a = c.player(id).unwrap().saved();
         a.view.position = serde_json::from_value(row["eye"].clone()).unwrap();
         a.body = Some(Body::from_eye(Vec3::from_array(a.view.position)));
         a.view.inventory = if row["creative"] == true {
@@ -118,8 +117,13 @@ fn original_bucket_on_use_all_132_normal_creative_body_fluid_occlusion_and_full_
             use_item: true,
             target: Some(Target {
                 cell: cell.to_array(),
-                value: c.world.value(cell),
-                revision: c.chunk_revisions.get(&key(cell)).copied().unwrap_or(0),
+                value: c.simulation.terrain().value(cell),
+                revision: c
+                    .simulation
+                    .chunk_revisions()
+                    .get(&key(cell))
+                    .copied()
+                    .unwrap_or(0),
             }),
             ..Default::default()
         };
@@ -138,7 +142,7 @@ fn original_bucket_on_use_all_132_normal_creative_body_fluid_occlusion_and_full_
             "{row}"
         );
         assert_eq!(
-            c.world.value(cell),
+            c.simulation.terrain().value(cell),
             row["terrain"].as_u64().unwrap() as u32,
             "{row}"
         );
@@ -155,7 +159,8 @@ fn original_bucket_on_use_all_132_normal_creative_body_fluid_occlusion_and_full_
             );
         }
         let milk = c
-            .events
+            .simulation
+            .outbox()
             .iter()
             .filter(|(owner, event)| {
                 *owner == id
@@ -171,7 +176,7 @@ fn original_bucket_on_use_all_132_normal_creative_body_fluid_occlusion_and_full_
     fs::write("validation/milking-bucket-source-parity.json",serde_json::to_vec_pretty(&json!({"actual_original_OnUse_rows":count,"differences":0,"normal_and_creative":true,"production_interact":true,"runtime_claimed":false})).unwrap()).unwrap();
 }
 #[test]
-fn udder_save_version_nine_legacy_default_optional_electric_memory_and_corruption() {
+fn udder_save_optional_electric_memory_and_corruption() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.json");
     let mut c = open(path.clone(), true);
@@ -184,8 +189,8 @@ fn udder_save_version_nine_legacy_default_optional_electric_memory_and_corruptio
         1.,
     ));
     c.save().unwrap();
-    let legacy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_ne!(legacy["version"], 9);
+    let without_udder: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(without_udder["version"], crate::authority::SAVE_VERSION);
     assert!(
         open(path.clone(), true)
             .creatures()
@@ -208,9 +213,9 @@ fn udder_save_version_nine_legacy_default_optional_electric_memory_and_corruptio
         }
         c.save().unwrap();
         let good: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(good["version"], 9);
-        let cfg = c.config.clone();
-        let reloaded = Core::open(cfg.clone(), c.catalog.clone()).unwrap();
+        assert_eq!(good["version"], crate::authority::SAVE_VERSION);
+        let cfg = c.launch_config();
+        let reloaded = Core::open(cfg.clone(), c.simulation.catalog().clone()).unwrap();
         assert_eq!(
             reloaded
                 .creatures()
@@ -226,24 +231,21 @@ fn udder_save_version_nine_legacy_default_optional_electric_memory_and_corruptio
             reloaded.simulation.circuit().state.persistent.active(),
             electric
         );
-        for kind in 0..4 {
+        for kind in 0..3 {
             let mut bad = good.clone();
             match kind {
                 0 => bad["version"] = 8.into(),
-                1 => {
-                    bad["creatures"][0].as_object_mut().unwrap().remove("udder");
-                }
-                2 => bad["creatures"][0]["view"]["model"] = "Horse_Bay".into(),
+                1 => bad["creatures"][0]["view"]["model"] = "Horse_Bay".into(),
                 _ => bad["creatures"][0]["udder"]["last"] = Value::Null,
             }
             fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
             assert!(
-                Core::open(cfg.clone(), c.catalog.clone()).is_err(),
+                Core::open(cfg.clone(), c.simulation.catalog().clone()).is_err(),
                 "{kind}/{electric}"
             );
         }
     }
-    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    fs::write(&path, serde_json::to_vec(&without_udder).unwrap()).unwrap();
     assert!(open(path, true).creatures().next().unwrap().udder.is_none());
 }
 
@@ -285,7 +287,7 @@ fn udder_world_library_mode_conversion_and_adventure_restart_preserve_cooldown_a
         .persistent
         .write([1, 65, 0], -1.);
     c.save().unwrap();
-    let path = c.config.save.clone();
+    let path = c.storage.save.clone();
     drop(c);
     drop(lease);
     for mode in [Mode::Creative, Mode::Survival, Mode::Adventure] {
@@ -334,7 +336,7 @@ fn health_attacked_callback_recruits_matching_bull_for_thirty_seconds() {
         c.import_creature(creature(id, model, [x, 65., 0.], [1.3, 1.4, 1.3], 1.));
     }
     let (id, _) = c.join("Attacker".into(), None).unwrap();
-    let mut a = c.detach_player(id).unwrap();
+    let mut a = c.player(id).unwrap().saved();
     a.body = Some(Body {
         position: [0., 65., 0.],
         ..Default::default()

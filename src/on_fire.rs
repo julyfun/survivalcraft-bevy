@@ -188,6 +188,7 @@ impl State {
             sound_volume: 0.,
         }
     }
+    #[cfg(test)]
     pub fn load_duration(seed: u32, duration: f32) -> Self {
         let mut s = Self::new(seed);
         if duration > 0. {

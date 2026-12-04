@@ -20,7 +20,7 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
     core.simulation.time_mut().elapsed = 50.;
     for x in -2..=2 {
         for z in -2..=2 {
-            core.world.ensure(IVec2::new(x, z));
+            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
     for x in -16..=16 {
@@ -31,8 +31,8 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
             }
         }
     }
-    core.spawn = [0.5, 65. + EYE, 0.5];
-    let course_survival = core.config.survival;
+    core.simulation.set_spawn_point([0.5, 65. + EYE, 0.5]);
+    let course_survival = core.simulation.survival();
     for (i, player_id) in core
         .simulation
         .player_ids()

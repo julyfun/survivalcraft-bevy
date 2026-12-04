@@ -13,11 +13,16 @@ assert r['hidden_private_window'] and not r['client_preferences_written']
 assert r['settings_L_used_production_input_handler'] and not r['server_or_inventory_injection']
 assert [x['locale'] for x in s]==['en-US','zh-CN','zh-CN','zh-CN','en-US','en-US']
 assert all(x['inventory']==s[0]['inventory'] for x in s)
+def has_han(text):
+ return any('\u3400'<=letter<='\u9fff' for letter in text)
 for state in s:
+ layouts=state['unicode_layouts']
+ assert state['fallback_font_nodes']==sum(layout['fallback'] for layout in layouts)
  if state['locale']=='zh-CN':
-  assert state['fallback_font_nodes']>0
-  assert any(x['glyphs']>0 for x in state['unicode_layouts'])
- else:assert state['fallback_font_nodes']==0 and not state['unicode_layouts']
+  assert any(layout['glyphs']>0 and layout['fallback'] and has_han(layout['text']) for layout in layouts)
+ else:
+  assert all(not has_han(layout['text']) for layout in layouts)
+assert s[0]['unicode_layouts']==s[-1]['unicode_layouts']
 for label in ['Handcrafting','Inventory']:
  before=next(x for x in s[0]['bitmap_labels'] if x['text']==label)
  after=next(x for x in s[-1]['bitmap_labels'] if x['text']==label)

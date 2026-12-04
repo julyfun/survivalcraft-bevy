@@ -153,13 +153,6 @@ fn ecs_admission_masks_locked_input_and_uses_canonical_health_angles_and_visible
     actor.combat.as_mut().unwrap().dig_blocked = true;
     actor.crossbow_drag = Some(4);
     let entity = spawn_player(app.world_mut(), actor, true).unwrap();
-    {
-        let mut projection = app.world_mut().get_mut::<PlayerProjection>(entity).unwrap();
-        projection.0.health = 1.;
-        projection.0.yaw = 9.;
-        projection.0.selected = 9;
-        projection.0.acknowledged = 99;
-    }
     queue(
         &mut app,
         1,
@@ -421,6 +414,7 @@ fn ecs_control_adapter_moves_containers_and_keeps_rejected_acknowledgements_on_c
         )
         .unwrap();
     assert!(output.commands.0[0].2.is_err());
+    assert!(output.connections.0.is_empty());
     let actor = output.players.into_values().next().unwrap();
     assert_eq!(actor.view.acknowledged, 1);
     assert!(actor.body.is_none());
@@ -442,7 +436,6 @@ fn native_command_admission_keeps_ack_cancel_disconnect_and_resume_behavior() {
             flat: true,
             survival: true,
             save: directory.path().join("world.json"),
-            legacy: None,
             source: None,
         },
         app.world().resource::<Catalog>().clone(),

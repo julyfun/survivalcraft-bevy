@@ -12,7 +12,6 @@ fn config(path: &Path) -> Config {
         survival: true,
         save: path.into(),
         source: None,
-        legacy: None,
     }
 }
 fn open(c: Config) -> Result<Core, String> {
@@ -22,15 +21,15 @@ fn saved(path: &Path) -> serde_json::Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 #[test]
-fn electric_memory_save_versions_empty_state_corruption_and_old_compatibility() {
+fn electric_memory_save_empty_state_and_corruption() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("world.server.json");
     let cfg = config(&path);
     let mut core = open(cfg.clone()).unwrap();
     core.save().unwrap();
-    let legacy = saved(&path);
-    assert_eq!(legacy["version"], 2);
-    assert!(legacy.get("electric_memory").is_none());
+    let empty = saved(&path);
+    assert_eq!(empty["version"], crate::authority::SAVE_VERSION);
+    assert!(empty.get("electric_memory").is_none());
     core.simulation
         .circuit_mut()
         .state
@@ -38,7 +37,7 @@ fn electric_memory_save_versions_empty_state_corruption_and_old_compatibility() 
         .write([1, 65, 0], -0f32);
     core.save().unwrap();
     let v8 = saved(&path);
-    assert_eq!(v8["version"], 8);
+    assert_eq!(v8["version"], crate::authority::SAVE_VERSION);
     assert_eq!(
         open(cfg.clone())
             .unwrap()
@@ -51,15 +50,12 @@ fn electric_memory_save_versions_empty_state_corruption_and_old_compatibility() 
             .to_bits(),
         (-0f32).to_bits()
     );
-    for kind in 0..5 {
+    for kind in 0..4 {
         let mut bad = v8.clone();
         match kind {
             0 => bad["version"] = 7.into(),
-            1 => {
-                bad.as_object_mut().unwrap().remove("electric_memory");
-            }
-            2 => bad["electric_memory"] = serde_json::json!([[[0, 65, 0], 2.]]),
-            3 => bad["electric_memory"] = serde_json::json!([[[0, -1, 0], 1.]]),
+            1 => bad["electric_memory"] = serde_json::json!([[[0, 65, 0], 2.]]),
+            2 => bad["electric_memory"] = serde_json::json!([[[0, -1, 0], 1.]]),
             _ => bad["version"] = 9.into(),
         };
         fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
@@ -75,7 +71,7 @@ fn electric_memory_save_versions_empty_state_corruption_and_old_compatibility() 
     let loaded = open(cfg.clone()).unwrap();
     assert!(loaded.simulation.circuit().state.persistent.active());
     assert!(loaded.simulation.circuit().state.nodes.is_empty());
-    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    fs::write(&path, serde_json::to_vec(&empty).unwrap()).unwrap();
     assert!(
         !open(cfg)
             .unwrap()
@@ -87,7 +83,7 @@ fn electric_memory_save_versions_empty_state_corruption_and_old_compatibility() 
     );
 }
 #[test]
-fn electric_memory_original_import_scope_legacy_edits_and_explicit_empty_override() {
+fn electric_memory_original_import_only_runs_on_world_creation() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("original");
     fs::create_dir_all(source.join("Regions")).unwrap();
@@ -105,16 +101,7 @@ fn electric_memory_original_import_scope_legacy_edits_and_explicit_empty_overrid
         Some(1.)
     );
     core.save().unwrap();
-    let mut legacy = saved(&path);
-    legacy["version"] = 4.into();
-    legacy.as_object_mut().unwrap().remove("electric_memory");
-    legacy["edits"] = serde_json::json!([[[0, 65, 0], 0]]);
-    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
     let loaded = open(cfg.clone()).unwrap();
-    assert_eq!(
-        loaded.simulation.circuit().state.persistent.get([0, 65, 0]),
-        None
-    );
     assert_eq!(
         loaded.simulation.circuit().state.persistent.get([1, 65, 0]),
         Some(1.)
@@ -133,7 +120,7 @@ fn electric_memory_original_import_scope_legacy_edits_and_explicit_empty_overrid
     );
 }
 #[test]
-fn electric_memory_mode_conversion_library_and_adventure_snapshot_preserve_version_eight() {
+fn electric_memory_mode_conversion_library_and_adventure_snapshot_preserve_save() {
     use crate::{world_browser::Settings, world_library::Library, world_rules::Mode};
     let dir = tempfile::tempdir().unwrap();
     let library = Library {
@@ -158,7 +145,7 @@ fn electric_memory_mode_conversion_library_and_adventure_snapshot_preserve_versi
         .persistent
         .write([1, 65, 0], -1.);
     core.save().unwrap();
-    let path = core.config.save.clone();
+    let path = core.storage.save.clone();
     drop(core);
     drop(lease);
     for mode in [Mode::Creative, Mode::Survival, Mode::Adventure] {
@@ -167,7 +154,7 @@ fn electric_memory_mode_conversion_library_and_adventure_snapshot_preserve_versi
         let mut rules = draft.rules.clone();
         rules.mode = mode;
         library.apply_properties(&draft, rules, &cat).unwrap();
-        assert_eq!(saved(&path)["version"], 8);
+        assert_eq!(saved(&path)["version"], crate::authority::SAVE_VERSION);
         let cfg = crate::world_rules::saved_config(&path).unwrap();
         let mut loaded = open(cfg).unwrap();
         assert_eq!(
@@ -204,16 +191,16 @@ fn electric_memory_chunk_discard_and_rescan_preserve_state_without_retaining_gra
     assert_eq!(before, Some(14. / 15.));
     let retained = std::collections::BTreeSet::new();
     core.discard_electricity(&retained);
-    core.world.chunks.clear();
+    core.simulation.terrain_mut().chunks.clear();
     core.update_electricity();
     assert!(core.simulation.circuit().state.nodes.is_empty());
     assert_eq!(
         core.simulation.circuit().state.persistent.get([0, 65, 0]),
         before
     );
-    core.world.ensure(IVec2::ZERO);
-    core.world.ensure(IVec2::new(-1, 0));
-    core.world.ensure(IVec2::new(0, -1));
+    core.simulation.terrain_mut().ensure(IVec2::ZERO);
+    core.simulation.terrain_mut().ensure(IVec2::new(-1, 0));
+    core.simulation.terrain_mut().ensure(IVec2::new(0, -1));
     for _ in 0..20 {
         core.update_electricity();
     }
@@ -222,7 +209,7 @@ fn electric_memory_chunk_discard_and_rescan_preserve_state_without_retaining_gra
         before
     );
     assert_eq!(
-        crate::electricity::intensity(core.world.value(IVec3::new(0, 65, -2))),
+        crate::electricity::intensity(core.simulation.terrain().value(IVec3::new(0, 65, -2))),
         13
     );
 }

@@ -15,7 +15,10 @@ pub fn is_water(id: u16) -> bool {
 }
 pub fn level_height(value: u32) -> Option<f32> {
     let max = max_level((value & 1023) as u16)?;
-    Some(0.875 * (1. - ((value >> 14) & 15) as f32 / max).clamp(0., 1.))
+    Some(height_at_level((value >> 14) & 15, max))
+}
+fn height_at_level(level: u32, max: f32) -> f32 {
+    0.875 * (1. - level as f32 / max).clamp(0., 1.)
 }
 pub fn interaction_boxes(value: u32) -> Option<&'static [[f32; 6]]> {
     let id = (value & 1023) as u16;
@@ -31,17 +34,26 @@ pub fn interaction_boxes(value: u32) -> Option<&'static [[f32; 6]]> {
         struct Data {
             shapes: Vec<Entry>,
         }
-        static ATTACHED: std::sync::OnceLock<std::collections::BTreeMap<u32, Vec<[f32; 6]>>> =
-            std::sync::OnceLock::new();
-        let all = ATTACHED.get_or_init(|| {
-            let data: Data =
-                serde_json::from_slice(include_bytes!("data/fluid-interaction24.json"))
-                    .expect("original attached fluid geometry");
-            data.shapes
-                .into_iter()
-                .map(|e| (e.id | e.data << 14, e.boxes))
-                .collect()
-        });
+        type AttachedShapes = std::collections::BTreeMap<u32, Vec<[f32; 6]>>;
+        static ATTACHED: std::sync::OnceLock<Option<AttachedShapes>> = std::sync::OnceLock::new();
+        let all = ATTACHED
+            .get_or_init(|| {
+                match serde_json::from_slice::<Data>(include_bytes!(
+                    "data/fluid-interaction24.json"
+                )) {
+                    Ok(data) => Some(
+                        data.shapes
+                            .into_iter()
+                            .map(|e| (e.id | e.data << 14, e.boxes))
+                            .collect(),
+                    ),
+                    Err(error) => {
+                        bevy::log::error!("Invalid attached fluid geometry: {error}");
+                        None
+                    }
+                }
+            })
+            .as_ref()?;
         return all
             .get(&(u32::from(id) | ((value >> 14) & 0x1f00) << 14))
             .map(Vec::as_slice);
@@ -49,8 +61,8 @@ pub fn interaction_boxes(value: u32) -> Option<&'static [[f32; 6]]> {
     static LEVELS: std::sync::OnceLock<[[[f32; 6]; 1]; 32]> = std::sync::OnceLock::new();
     let all = LEVELS.get_or_init(|| {
         std::array::from_fn(|i| {
-            let value = if i < 16 { 18 } else { 92 } | ((i % 16) as u32) << 14;
-            [[0., 0., 0., 1., level_height(value).unwrap(), 1.]]
+            let max = if i < 16 { 7. } else { 4. };
+            [[0., 0., 0., 1., height_at_level((i % 16) as u32, max), 1.]]
         })
     });
     Some(&all[if id == 92 { 16 } else { 0 } + ((value >> 14) & 15) as usize])
@@ -78,7 +90,8 @@ pub fn atlas_uv(slot: u32, u: f32, v: f32, quantized: bool) -> [f32; 2] {
 pub fn surface_shape(values: [u32; 9]) -> Option<SurfaceShape> {
     let center = values[4];
     let id = (center & 1023) as u16;
-    let height = level_height(center)?;
+    let max = max_level(id)?;
+    let height = height_at_level((center >> 14) & 15, max);
     if (center >> 14) & 16 == 0 {
         return Some(SurfaceShape {
             heights: [1.; 4],
@@ -87,9 +100,9 @@ pub fn surface_shape(values: [u32; 9]) -> Option<SurfaceShape> {
     }
     let mut h = values.map(|v| {
         let neighbor = (v & 1023) as u16;
-        if same_family(id, neighbor) {
+        if max_level(neighbor) == Some(max) {
             if (v >> 14) & 16 != 0 {
-                level_height(v).unwrap()
+                height_at_level((v >> 14) & 15, max)
             } else {
                 1.
             }

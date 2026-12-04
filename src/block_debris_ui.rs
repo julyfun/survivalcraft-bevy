@@ -9,16 +9,17 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    if !core.config.flat {
+    if !core.simulation.flat() {
         return Err("Fragment course requires flat terrain".into());
     }
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 4.5]);
     core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
     for x in -2..=2 {
         for z in -2..=2 {
-            core.world.ensure(IVec2::new(x, z));
+            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
     core.edit(IVec3::new(0, 66, 1), 15);
@@ -67,6 +68,9 @@ pub fn audit(
         view.time.elapsed_secs() < 40.,
         "Production fragment capture timed out"
     );
+    if !crate::capture_output::scene_ready(&view.game) {
+        return;
+    }
     camera.1.yaw = 0.;
     camera.1.pitch = 0.;
     camera.0.rotation = Quat::from_euler(EulerRot::YXZ, 0., 0., 0.);
@@ -82,10 +86,15 @@ pub fn audit(
             assert_eq!(report["active_particles"], 0);
             assert_eq!(report["systems"], 0);
             let path = "validation/block-debris-world-report.json";
-            let mut saved: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let Some(mut saved): Option<serde_json::Value> =
+                crate::capture_output::read_report(&mut exit, path)
+            else {
+                return;
+            };
             saved["final"] = report;
-            std::fs::write(path, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+            if !crate::capture_output::json(&mut exit, path, &saved) {
+                return;
+            }
             client.queue(Intent::Save);
             exit.write(AppExit::Success);
             state.enabled = false;
@@ -102,17 +111,17 @@ pub fn audit(
             revision: client.revision(crate::terrain::key(target)),
         });
     }
-    let display = view.display.report();
-    if display["received"].as_u64().unwrap() > 0 && state.appeared.is_none() {
+    if view.display.received > 0 && state.appeared.is_none() {
         state.appeared = Some(view.game.game_time);
     }
     if !state.pending
         && state
             .appeared
             .is_some_and(|t| view.game.game_time - t > 0.2)
-        && display["active_particles"].as_u64().unwrap() > 20
+        && view.display.active_particles() > 20
         && view.world.value(target) == 0
     {
+        let display = view.display.report();
         state.submitted = Some(
             serde_json::json!({"clock":view.game.game_time,"display":display,"target_removed":true,"camera":camera.0.translation.to_array(),"direction":camera.0.forward().to_array()}),
         );
@@ -127,13 +136,34 @@ fn captured(
     shots: Query<(), With<Shot>>,
     mut state: ResMut<Audit>,
     view: View,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(event.entity) {
         return;
     }
-    let image = event.image.clone().try_into_dynamic().unwrap();
-    image.save("validation/block-debris-world.png").unwrap();
-    std::fs::write("validation/block-debris-world-report.json",serde_json::to_vec_pretty(&serde_json::json!({"production_authority":true,"render_injection":false,"post_transfer_position_injection":false,"actions":"normal look and dig Input; initial course state before Runtime ownership","submission":state.submitted,"capture":view.display.report(),"size":[image.width(),image.height()]})).unwrap()).unwrap();
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode block debris ui screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save block debris ui screenshot",
+        image.save("validation/block-debris-world.png"),
+    )
+    .is_none()
+    {
+        return;
+    }
+    if !crate::capture_output::json(
+        &mut exit,
+        "validation/block-debris-world-report.json",
+        &serde_json::json!({"production_authority":true,"render_injection":false,"post_transfer_position_injection":false,"actions":"normal look and dig Input; initial course state before Runtime ownership","submission":state.submitted,"capture":view.display.report(),"size":[image.width(),image.height()]}),
+    ) {
+        return;
+    }
     state.phase = 1;
     state.pending = false;
     state.finished = view.time.elapsed_secs();

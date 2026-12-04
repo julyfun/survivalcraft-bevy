@@ -30,16 +30,27 @@ impl Capture {
 }
 #[derive(Component)]
 struct Shot;
+#[derive(serde::Serialize)]
+struct Species<'a> {
+    template: &'a str,
+    model: &'a str,
+    texture: String,
+    meshes: usize,
+}
 
 pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::hotbar_capture::prepare(core)?;
     core.simulation.clear_creatures();
-    core.config.natural_spawning = false;
-    core.spawn = [0.5, 67. + crate::locomotion::EYE, 17.5];
+    core.simulation.set_natural_spawning(false);
+    core.simulation
+        .set_spawn_point([0.5, 67. + crate::locomotion::EYE, 17.5]);
+    let course_spawn = core.simulation.spawn_point();
     core.edit(IVec3::new(0, 66, 17), 3);
-    let owner = core.local_owner.unwrap();
+    let owner = core
+        .local_owner
+        .ok_or("Cannot get owner for creature visual capture")?;
     core.simulation.configure_player(owner, |a| {
-        a.view.position = core.spawn;
+        a.view.position = course_spawn;
         a.view.yaw = 0.;
         a.view.pitch = -0.2;
         a.body = Some(crate::locomotion::Body {
@@ -80,6 +91,7 @@ pub fn observe(
     roots: Roots,
     parents: Query<&ChildOf>,
     mut commands: Commands,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !state.enabled || state.shot {
         return;
@@ -96,7 +108,13 @@ pub fn observe(
         if !assets.is_loaded_with_dependencies(root.0.id()) {
             return;
         }
-        let expected = crate::creature_visual::texture(name.as_str()).unwrap();
+        let Some(expected) = crate::capture_output::require_option(
+            &mut exit,
+            format!("Missing creature visual texture for {name}"),
+            crate::creature_visual::texture(name.as_str()),
+        ) else {
+            return;
+        };
         let expected = format!("imported/{expected}.png");
         let mut count = 0;
         for (mesh, handle) in &meshes {
@@ -124,9 +142,14 @@ pub fn observe(
         if count == 0 {
             return;
         }
-        records.push(serde_json::json!({"template":name.as_str(),"model":crate::creature_visual::model(name.as_str()),"texture":expected,"meshes":count}));
+        records.push(Species {
+            template: name.as_str(),
+            model: crate::creature_visual::model(name.as_str()),
+            texture: expected,
+            meshes: count,
+        });
     }
-    records.sort_by_key(|r| r["template"].as_str().unwrap().to_owned());
+    records.sort_by_key(|r| r.template);
     state.report = Some(
         serde_json::json!({"species":records,"scope":"Actual native models and per-species textures in an explicitly paused gallery, not live aquatic behavior or original frame parity.","runtime_core_injection":false,"physical_input_claimed":false}),
     );
@@ -144,17 +167,22 @@ fn captured(
     if !shots.contains(event.entity) {
         return;
     }
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save("validation/creature-models-native.png")
-        .unwrap();
-    std::fs::write(
-        "validation/creature-models-native.json",
-        serde_json::to_string_pretty(state.report.as_ref().unwrap()).unwrap(),
-    )
-    .unwrap();
+    if !crate::capture_output::screenshot(
+        &mut exit,
+        "validation/creature-models-native.png",
+        &event.image,
+    ) {
+        return;
+    }
+    let Some(report) = crate::capture_output::require_option(
+        &mut exit,
+        "Creature visual capture is missing its report",
+        state.report.as_ref(),
+    ) else {
+        return;
+    };
+    if !crate::capture_output::json(&mut exit, "validation/creature-models-native.json", report) {
+        return;
+    }
     exit.write(AppExit::Success);
 }

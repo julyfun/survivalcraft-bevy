@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from server_probe_client import Peer, wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -155,7 +155,7 @@ try:
     drive(lambda: all(level(peer) == 0 for peer in peers))
     drive(lambda: all(len([s for s in peer.material_sounds if s['name'] == 'Audio/Click']) == 2 for peer in peers))
     restored = pause_save()
-    assert restored['version'] == 7
+    assert restored['version'] == SAVE_VERSION
     stop()
     report = dict(mode=a.mode, protocol=VERSION, save_version=restored['version'],
         binary_sha256=binary_sha, server_processes=2, independent_tcp_clients=2,

@@ -1,6 +1,7 @@
 //! Original udder clock and herd recruitment rules, independent of UI/transport.
+use crate::builtin::Json;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 pub struct Profile {
@@ -17,9 +18,16 @@ pub struct Herd {
     pub name: String,
     pub auto_help: bool,
 }
+static DATA: Json<BTreeMap<String, Profile>> =
+    Json::new("milking metadata", include_bytes!("data/milking24.json"));
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn profiles() -> &'static BTreeMap<String, Profile> {
-    static DATA: OnceLock<BTreeMap<String, Profile>> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("data/milking24.json")).unwrap())
+    static EMPTY: BTreeMap<String, Profile> = BTreeMap::new();
+    DATA.get().unwrap_or(&EMPTY)
 }
 pub fn profile(template: &str) -> Option<&'static Profile> {
     profiles().get(crate::chase_server::template(template))

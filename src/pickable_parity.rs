@@ -339,7 +339,8 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         }
     }
     core.simulation.time_mut().elapsed = 0.;
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 4.5];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 4.5]);
     for x in [0, 6] {
         for dx in -2i32..=2 {
             for dz in -2i32..=2 {
@@ -357,7 +358,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         }
     }
     core.simulation
-        .restore_pickables(Pickables::new(core.config.seed))?;
+        .restore_pickables(Pickables::new(core.simulation.seed()))?;
     for (index, value) in [3, 9, 52, 49, 90, 91, 93, 19, 232, 248]
         .into_iter()
         .enumerate()
@@ -379,7 +380,7 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
         core.disconnect(id);
         core.local_owner = Some(id);
     }
-    let course_spawn = core.spawn;
+    let course_spawn = core.simulation.spawn_point();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |a| {
             a.view.position = course_spawn;

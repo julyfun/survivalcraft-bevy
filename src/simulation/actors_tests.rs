@@ -45,7 +45,7 @@ fn populate(app: &mut App, actor: Actor) {
             age: 0.,
             profile,
         })
-        .into_legacy()
+        .into_record()
         .unwrap();
         creature.body.as_mut().unwrap().standing = Some(2);
         spawn_creature(app.world_mut(), creature).unwrap();

@@ -184,7 +184,7 @@ impl Presentation {
 
 /// End the view lifetime before a different world can reuse its IDs.
 pub fn clear(world: &mut World) {
-    let old = world.remove_resource::<Presentation>().unwrap();
+    let old = world.remove_resource::<Presentation>().unwrap_or_default();
     for entity in old.entities {
         world.despawn(entity);
     }

@@ -1,84 +1,18 @@
-//! Native body/save boundary for ECS ignition; transport consumes emitted effects.
-use crate::{
-    authority::Core,
-    locomotion::BodyId,
-    simulation::{
-        Frame, Rules,
-        ignition::{self, Operation},
-    },
-};
+//! Body ignition from external sources.
+use crate::{authority::Core, locomotion::BodyId, simulation::ignition::Operation};
+
 impl Core {
-    fn on_fire_action(&mut self, operation: Operation) -> Result<ignition::Events, String> {
+    fn on_fire_action(&mut self, operation: Operation) -> Result<Option<f32>, String> {
         if let Some(error) = &self.simulation_error {
             return Err(error.clone());
         }
-        let rules = Rules {
-            seed: self.config.seed,
-            survival: self.config.survival,
-            mode: self.mode() as u8,
-            mechanics: self.mechanics(),
-        };
-        let target = match &operation {
-            Operation::Update => None,
-            Operation::Set { target, .. } | Operation::Match { target, .. } => Some(*target),
-        };
-        let ids: Vec<_> = match target {
-            Some(BodyId::Player(id)) => self.player(id).map(|_| vec![id]).unwrap_or_default(),
-            None => self.connected.iter().copied().collect(),
-            _ => Vec::new(),
-        };
-        let players = crate::simulation::players::Input::active(ids);
-        let output = self.simulation.ignition(
-            ignition::Context {
-                terrain: &mut self.world,
-                catalog: &mut self.catalog,
-                rules,
-                frame: Frame {
-                    tick: self.tick,
-                    age: self.simulation.time().elapsed,
-                    dt: self.sim_dt,
-                    game_time: self.simulation.time().calendar.game_time,
-                },
-            },
-            ignition::Batch {
-                operation,
-                players,
-                creatures: crate::simulation::residents::CreatureInput::Residents,
-                saved: ignition::Saved {
-                    states: std::mem::take(&mut self.blast.on_fire),
-                    players: std::mem::take(&mut self.blast.player_fire),
-                    creatures: std::mem::take(&mut self.blast.creature_fire),
-                    matches: std::mem::replace(
-                        &mut self.blast.match_random,
-                        crate::noise::Random::new(0),
-                    ),
-                },
-            },
-        )?;
-        self.blast.on_fire = output.saved.states;
-        self.blast.player_fire = output.saved.players;
-        self.blast.creature_fire = output.saved.creatures;
-        self.blast.match_random = output.saved.matches;
-        let mut events = output.events;
-        if let Some(error) = events.error.take() {
-            return Err(error);
-        }
-        for effect in std::mem::take(&mut events.effects) {
-            self.emit_blast(effect);
-        }
-        self.save_requested |= events.pitch.is_some();
-        Ok(events)
+        self.simulation.run_body_fire_action(operation)
     }
+
     pub(crate) fn body_fire_supported(&self, id: BodyId) -> bool {
-        let profiles = self.simulation.on_fire_profiles();
-        match id {
-            BodyId::Player(_) => profiles.supports("Player"),
-            BodyId::Creature(id) => self
-                .creatures()
-                .find(|c| c.view.id == id)
-                .is_some_and(|c| profiles.supports(c.view.model)),
-        }
+        self.simulation.body_fire_supported(id)
     }
+
     pub(crate) fn ignite_body(&mut self, target: BodyId, attacker: Option<u64>, duration: f32) {
         if let Err(error) = self.on_fire_action(Operation::Set {
             target,
@@ -88,18 +22,22 @@ impl Core {
             self.simulation_error = Some(error);
         }
     }
+
+    #[cfg(test)]
     pub(crate) fn match_body(&mut self, target: BodyId, attacker: u64) -> Option<f32> {
         if !self.body_fire_supported(target) {
             return None;
         }
         match self.on_fire_action(Operation::Match { target, attacker }) {
-            Ok(events) => events.pitch,
+            Ok(pitch) => pitch,
             Err(error) => {
                 self.simulation_error = Some(error);
                 None
             }
         }
     }
+
+    #[cfg(test)]
     pub(crate) fn update_on_fire(&mut self) -> Result<(), String> {
         self.on_fire_action(Operation::Update).map(|_| ())
     }

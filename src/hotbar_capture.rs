@@ -32,7 +32,9 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
         inventory::Inventory,
         locomotion::{Body, EYE},
     };
-    core.spawn = [0.5, 65. + EYE, 0.5];
+    core.simulation.set_spawn_point([0.5, 65. + EYE, 0.5]);
+    let course_spawn = core.simulation.spawn_point();
+    let survival = core.simulation.survival();
     core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
@@ -40,7 +42,7 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
     core.disconnect(id);
     core.local_owner = Some(id);
     core.simulation.configure_player(id, |a| {
-        a.view.inventory = if core.config.survival {
+        a.view.inventory = if survival {
             Inventory::default()
         } else {
             Inventory::creative()
@@ -50,7 +52,7 @@ pub fn prepare(core: &mut crate::authority::Core) -> Result<(), String> {
         }
         a.view.selected = 9;
         a.view.yaw = 0.7;
-        a.view.position = core.spawn;
+        a.view.position = course_spawn;
         a.body = Some(Body {
             position: [0.5, 65., 0.5],
             ..Default::default()
@@ -83,14 +85,24 @@ pub fn drive(
         state.phase = 3;
     }
     if state.phase == 3 && client.saves_received > state.saves {
-        let report = state.report.as_mut().unwrap();
+        let Some(report) = crate::capture_output::require_option(
+            &mut exit,
+            "Cannot get report for hotbar capture",
+            state.report.as_mut(),
+        ) else {
+            return;
+        };
         report["saved"] = serde_json::json!(true);
-        let name = report["artifact"].as_str().unwrap().to_owned();
-        std::fs::write(
-            format!("validation/{name}.json"),
-            serde_json::to_string_pretty(report).unwrap() + "\n",
-        )
-        .unwrap();
+        let Some(name) = crate::capture_output::require_option(
+            &mut exit,
+            "Missing hotbar capture filename",
+            report["artifact"].as_str(),
+        ) else {
+            return;
+        };
+        if !crate::capture_output::json_line(&mut exit, format!("validation/{name}.json"), report) {
+            return;
+        }
         state.phase = 4;
         exit.write(AppExit::Success);
     }
@@ -155,10 +167,7 @@ pub fn observe(
         settings.scale,
         window.0.scale_factor()
     );
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let stamp = crate::capture_output::timestamp_nanos();
     let shot = format!("{artifact}-{stamp}");
     state.report = Some(
         serde_json::json!({"artifact":artifact,"image":format!("{shot}.png"),"physical_size":[window.0.physical_width(),window.0.physical_height()],"dpi":window.0.scale_factor(),"ui_scale":settings.scale,"source_root_scale":physical,"source_available":available.to_array(),"visible":count,"inventory":game.inventory,"selected":game.selected,"cells":shown,"pickables":client.pickables,"terrain_meshes":landscape.meshes.len(),"center_terrain_mesh_present":true,"legacy_fixture_before_runtime":true,"scripted_normal_inactive_input":true,"post_runtime_inventory_core_pose_injection":false,"physical_input_claimed":false,"native_cursor_grab":"None","saved":false}),
@@ -168,8 +177,22 @@ pub fn observe(
         .observe(captured);
     state.phase = 1;
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
-    let image = event.image.clone().try_into_dynamic().unwrap();
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Ok(shot) = shots.get(event.entity) else {
+        return;
+    };
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode hotbar capture screenshot",
+        event.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     // Mesh entities can precede asynchronous material pipelines. Accept the actual
     // private flat-course framebuffer only when its grass is rendered, then Save.
     let rgb = image.to_rgb8();
@@ -188,12 +211,22 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMu
         state.phase = 0;
         return;
     }
-    state.report.as_mut().unwrap()["actual_terrain_grass_pixels"] = serde_json::json!(grass);
-    image
-        .save(format!(
-            "validation/{}.png",
-            shots.get(event.entity).unwrap().0
-        ))
-        .unwrap();
+    let Some(report) = crate::capture_output::require_option(
+        &mut exit,
+        "Missing report for hotbar screenshot",
+        state.report.as_mut(),
+    ) else {
+        return;
+    };
+    report["actual_terrain_grass_pixels"] = serde_json::json!(grass);
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Save hotbar screenshot",
+        image.save(format!("validation/{}.png", shot.0)),
+    )
+    .is_none()
+    {
+        return;
+    }
     state.phase = 2;
 }

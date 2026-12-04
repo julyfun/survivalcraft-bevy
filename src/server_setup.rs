@@ -8,15 +8,11 @@ use crate::{
     wire::Wire,
     world_browser::Settings,
 };
-use bevy::{
-    app::{ScheduleRunnerPlugin, TerminalCtrlCHandlerPlugin},
-    prelude::*,
-};
 use std::{
     net::{SocketAddr, TcpListener},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -44,13 +40,11 @@ enum State {
     Lobby(Box<Lobby>),
     Running(Box<Runtime>),
 }
-#[derive(Resource)]
 pub struct Service {
     address: SocketAddr,
     state: Option<State>,
     stop: Arc<AtomicBool>,
     ticks: Option<u64>,
-    error: Option<String>,
 }
 impl Service {
     pub fn open(
@@ -66,8 +60,9 @@ impl Service {
         crate::authority::edit::recover(&save, &lease, &catalog)?;
         let state = if save.try_exists().map_err(|e| e.to_string())? {
             let mut core = Core::open(crate::world_rules::saved_config(&save)?, catalog)?;
-            core.config.natural_spawning = natural_spawning;
-            core.debug = debug.map(crate::debug_tools::Authority::new);
+            core.simulation.set_natural_spawning(natural_spawning);
+            core.simulation
+                .set_debug(debug.map(crate::debug_tools::Authority::new));
             State::Running(Box::new(Runtime::with_lock(
                 core,
                 Some(bind),
@@ -110,13 +105,15 @@ impl Service {
             state: Some(state),
             stop,
             ticks,
-            error: None,
         })
     }
     pub fn address(&self) -> SocketAddr {
         self.address
     }
-    fn cycle(&mut self) -> Result<(), String> {
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+    pub(crate) fn cycle(&mut self) -> Result<(), String> {
         if let Some(State::Lobby(lobby)) = &mut self.state {
             if let Some(core) = lobby.poll()? {
                 let listener = lobby
@@ -148,14 +145,11 @@ impl Service {
         }
         Ok(())
     }
-    fn finish(&self) -> Result<(), String> {
+    pub(crate) fn finish(&self) -> Result<(), String> {
         if let Some(State::Running(runtime)) = &self.state {
-            runtime.core.save()?;
-            if let Some(error) = &runtime.error {
-                return Err(error.clone());
-            }
+            return runtime.finish();
         }
-        self.error.clone().map_or(Ok(()), Err)
+        Ok(())
     }
 }
 impl Lobby {
@@ -363,75 +357,19 @@ impl Lobby {
                 flat: false,
                 survival: settings.mode != 0,
                 save: self.save.clone(),
-                legacy: None,
                 source: None,
             },
             self.catalog.clone(),
         )?;
         core.apply_initial_rules(settings.rules()?)?;
-        core.world_settings = Some(settings);
-        core.debug = self.debug.clone().map(crate::debug_tools::Authority::new);
+        core.simulation.set_world_settings(Some(settings));
+        core.simulation
+            .set_debug(self.debug.clone().map(crate::debug_tools::Authority::new));
         core.ensure_adventure_snapshot()?;
         core.save()?;
         Ok(core)
     }
 }
-#[derive(Resource)]
-struct Finished(Arc<Mutex<Option<Result<(), String>>>>);
-impl Finished {
-    fn record(&self, result: Result<(), String>) {
-        // Only the shutdown report is behind this mutex; saving still runs even
-        // if a previous reporter unwound while holding the result channel.
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
-    }
-    fn take(&self) -> Result<(), String> {
-        self.0
-            .lock()
-            .map_err(|_| "Server shutdown report mutex was poisoned")?
-            .take()
-            .unwrap_or_else(|| Err("Server exited before shutdown".into()))
-    }
-}
-pub fn run(service: Service) -> Result<(), String> {
-    let result = Arc::new(Mutex::new(None));
-    let mut app = App::new();
-    app.add_plugins(
-        MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
-            1. / HZ,
-        ))),
-    )
-    .add_plugins(TerminalCtrlCHandlerPlugin)
-    .insert_resource(Time::<Fixed>::from_hz(HZ))
-    .insert_resource(service)
-    .insert_resource(Finished(result.clone()))
-    .add_systems(
-        FixedUpdate,
-        |mut service: ResMut<Service>, mut exit: MessageWriter<AppExit>| {
-            if service.stop.load(Ordering::Acquire) {
-                exit.write(AppExit::Success);
-                return;
-            }
-            if let Err(error) = service.cycle() {
-                service.error = Some(error);
-                exit.write(AppExit::error());
-            }
-        },
-    )
-    .add_systems(
-        Last,
-        |service: Res<Service>, mut exits: MessageReader<AppExit>, result: Res<Finished>| {
-            if exits.read().next().is_some() {
-                result.record(service.finish());
-            }
-        },
-    );
-    app.run();
-    Finished(result).take()
-}
-
 #[cfg(test)]
 #[path = "server_setup_tests.rs"]
 mod tests;

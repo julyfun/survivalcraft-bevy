@@ -16,33 +16,54 @@ pub struct Face {
     pub font: Font,
     pub alpha_rle: Vec<[u32; 2]>,
 }
-pub fn faces() -> &'static [Face] {
-    static DATA: OnceLock<Vec<Face>> = OnceLock::new();
+fn faces() -> Result<&'static [Face], &'static String> {
+    static DATA: OnceLock<Result<Vec<Face>, String>> = OnceLock::new();
     DATA.get_or_init(|| {
-        let mut faces: Vec<Face> =
-            serde_json::from_str(include_str!("data/ui-fonts24.json")).unwrap();
-        faces.extend(
-            serde_json::from_str::<Vec<Face>>(include_str!("data/sleep-fonts24.json")).unwrap(),
-        );
-        faces.extend(
-            serde_json::from_str::<Vec<Face>>(include_str!("data/vital-stats-fonts24.json"))
-                .unwrap(),
-        );
-        faces.extend(
-            serde_json::from_str::<Vec<Face>>(include_str!("data/debug-font24.json")).unwrap(),
-        );
-        faces
+        let mut faces = Vec::new();
+        for (name, source) in [
+            ("UI", include_str!("data/ui-fonts24.json")),
+            ("sleep", include_str!("data/sleep-fonts24.json")),
+            ("vital stats", include_str!("data/vital-stats-fonts24.json")),
+            ("debug", include_str!("data/debug-font24.json")),
+        ] {
+            let decoded: Vec<Face> = serde_json::from_str(source)
+                .map_err(|error| format!("Cannot load {name} bitmap fonts: {error}"))?;
+            for face in &decoded {
+                let size = u64::from(face.font.texture_width) * u64::from(face.font.texture_height);
+                if size == 0
+                    || size > u64::from(u32::MAX / 4)
+                    || face.alpha_rle.iter().any(|&[_, alpha]| alpha > 255)
+                    || face
+                        .alpha_rle
+                        .iter()
+                        .map(|&[count, _]| u64::from(count))
+                        .sum::<u64>()
+                        != size
+                {
+                    return Err(format!("Invalid bitmap font atlas for {name}"));
+                }
+            }
+            faces.extend(decoded);
+        }
+        if faces.len() < 2 {
+            return Err("Missing fallback bitmap font".into());
+        }
+        Ok(faces)
     })
+    .as_deref()
 }
+
 #[cfg(test)]
 pub fn face(size: u8) -> &'static Face {
-    face_for(size, false)
+    face_for(size, false).unwrap()
 }
-pub fn face_for(size: u8, underlined: bool) -> &'static Face {
-    faces()
+
+pub fn face_for(size: u8, underlined: bool) -> Option<&'static Face> {
+    let faces = faces().ok()?;
+    faces
         .iter()
         .find(|f| f.size == size && f.underlined == underlined)
-        .unwrap_or(&faces()[1])
+        .or(faces.get(1))
 }
 pub fn measure(font: &Font, text: &str, scale: f32, spacing: Vec2) -> Vec2 {
     let chars: Vec<_> = text.chars().collect();
@@ -60,7 +81,8 @@ pub fn measure(font: &Font, text: &str, scale: f32, spacing: Vec2) -> Vec2 {
             '\r' | '\u{200b}' => {}
             _ => {
                 let c = if c == '\u{a0}' { ' ' } else { c };
-                p.x += font.glyph(c).width - font.kerning(c, chars.get(i + 1).copied()) + spacing.x;
+                let Some(glyph) = font.glyph(c) else { continue };
+                p.x += glyph.width - font.kerning(c, chars.get(i + 1).copied()) + spacing.x;
                 maximum.x = maximum.x.max(p.x);
             }
         }
@@ -123,7 +145,7 @@ pub fn quads(
                     continue;
                 }
                 let c = if c == '\u{a0}' { ' ' } else { c };
-                let g = font.glyph(c);
+                let Some(g) = font.glyph(c) else { continue };
                 if g.uv1 != g.uv2 {
                     let size = Vec2::new(
                         (s * (g.uv2[0] - g.uv1[0])) * font.texture_width as f32,
@@ -194,8 +216,8 @@ pub fn wrap_ascii(font: &Font, text: &str, width: f32, scale: f32, spacing: Vec2
                 let kern = chars
                     .get(i + 1)
                     .map_or(0., |next| font.kerning(c, Some(*next)));
-                used +=
-                    (font.glyph(c).width - kern + font.spacing[0] + spacing.x) * scale * font.scale;
+                let Some(glyph) = font.glyph(c) else { continue };
+                used += (glyph.width - kern + font.spacing[0] + spacing.x) * scale * font.scale;
                 if used > width + 0.1 {
                     fit = i;
                     break;
@@ -283,11 +305,23 @@ impl BitmapText {
         }
     }
 }
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub struct Atlases(std::collections::BTreeMap<(u8, bool), Handle<Image>>);
-pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+pub fn setup(
+    mut commands: Commands,
+    mut images: ResMut<Assets<Image>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let faces = match faces() {
+        Ok(faces) => faces,
+        Err(error) => {
+            commands.init_resource::<Atlases>();
+            crate::capture_output::fail(&mut exit, error);
+            return;
+        }
+    };
     commands.insert_resource(Atlases(
-        faces()
+        faces
             .iter()
             .map(|f| ((f.size, f.underlined), images.add(atlas(f))))
             .collect(),
@@ -333,7 +367,9 @@ pub fn update(
     mut unicode: UnicodeLabels,
 ) {
     'labels: for (entity, label, color, shadow, mut node, children) in &mut labels {
-        let face = face_for(label.font, label.underlined);
+        let Some(face) = face_for(label.font, label.underlined) else {
+            continue;
+        };
         let f = &face.font;
         if crate::i18n::needs_unicode(&label.value) {
             if label.autosize {
@@ -469,7 +505,9 @@ pub fn update(
         } else if label.anchor.y == 1. {
             anchor |= 8;
         }
-        let atlas = atlases.0[&(face.size, face.underlined)].clone();
+        let Some(atlas) = atlases.0.get(&(face.size, face.underlined)) else {
+            continue;
+        };
         commands.entity(entity).with_children(|p| {
             let quads = quads(f, &value, origin, label.scale, label.spacing, anchor);
             for (offset, tint) in shadow

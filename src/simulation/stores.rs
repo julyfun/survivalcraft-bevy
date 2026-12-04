@@ -51,36 +51,83 @@ macro_rules! access {
         }
     };
 }
+pub(super) fn get<'w>(world: &'w World, cell: &[i32; 3]) -> Option<&'w Store> {
+    world.get::<Store>(*world.resource::<Stores>().0.get(cell)?)
+}
+
+pub(super) fn ensure_chest(
+    world: &mut World,
+    cell: IVec3,
+    seed: u32,
+) -> Result<Mut<'_, crate::chest::Chest>, String> {
+    let point = cell.to_array();
+    if !matches!(
+        get(world, &point).map(|store| &store.contents),
+        Some(Contents::Chest(_))
+    ) {
+        let revision = world.resource::<terrain_changes::Revision>().0;
+        let seed = seed ^ (cell.x as u32).wrapping_mul(397) ^ cell.z as u32;
+        set(
+            world,
+            Store {
+                cell: point,
+                level: 1.,
+                contents: Contents::Chest(crate::chest::Chest::new(revision, seed)),
+            },
+        )?;
+    }
+    let entity = *world
+        .resource::<Stores>()
+        .0
+        .get(&point)
+        .ok_or("Chest component is missing")?;
+    world
+        .get_mut::<Store>(entity)
+        .and_then(|store| {
+            store.filter_map_unchanged(|store| match &mut store.contents {
+                Contents::Chest(chest) => Some(chest),
+                _ => None,
+            })
+        })
+        .ok_or_else(|| "Chest component is missing".into())
+}
+
+pub(super) fn set(world: &mut World, store: Store) -> Result<(), String> {
+    let cell = store.cell;
+    if let Some(&entity) = world.resource::<Stores>().0.get(&cell) {
+        let furnace = matches!(store.contents, Contents::Furnace(_));
+        let mut resident = world
+            .get_entity_mut(entity)
+            .map_err(|_| "Container entity is missing")?;
+        resident.insert(store);
+        if furnace {
+            resident.insert(inventories::processing::FurnaceNode);
+            world.resource_mut::<Stores>().1.insert(cell);
+        } else {
+            resident.remove::<inventories::processing::FurnaceNode>();
+            world.resource_mut::<Stores>().1.remove(&cell);
+        }
+        Ok(())
+    } else {
+        inventories::spawn_store(world, store).map(|_| ())
+    }
+}
+
 impl AuthorityWorld {
+    pub(crate) fn ensure_chest(
+        &mut self,
+        cell: IVec3,
+        seed: u32,
+    ) -> Result<Mut<'_, crate::chest::Chest>, String> {
+        ensure_chest(&mut self.world, cell, seed)
+    }
     pub fn store(&self, cell: &[i32; 3]) -> Option<&Store> {
-        self.world
-            .get::<Store>(*self.world.resource::<Stores>().0.get(cell)?)
+        get(&self.world, cell)
     }
     /// Cold import/replacement. Gameplay block changes reconcile contents and
     /// viewers before creating a new generation instead of replacing it here.
     pub fn set_store(&mut self, store: Store) -> Result<(), String> {
-        let cell = store.cell;
-        if let Some(&entity) = self.world.resource::<Stores>().0.get(&cell) {
-            let furnace = matches!(store.contents, Contents::Furnace(_));
-            let mut resident = self
-                .world
-                .get_entity_mut(entity)
-                .map_err(|_| "Container entity is missing")?;
-            resident.insert(store);
-            if furnace {
-                resident.insert(inventories::processing::FurnaceNode);
-            } else {
-                resident.remove::<inventories::processing::FurnaceNode>();
-            }
-            if furnace {
-                self.world.resource_mut::<Stores>().1.insert(cell);
-            } else {
-                self.world.resource_mut::<Stores>().1.remove(&cell);
-            }
-            Ok(())
-        } else {
-            inventories::spawn_store(&mut self.world, store).map(|_| ())
-        }
+        set(&mut self.world, store)
     }
     pub fn set_store_level(&mut self, cell: &[i32; 3], level: f32) -> Result<(), String> {
         let entity = *self
@@ -94,9 +141,6 @@ impl AuthorityWorld {
             .ok_or("Container component is missing")?
             .level = level;
         Ok(())
-    }
-    pub fn has_furnaces(&self) -> bool {
-        !self.world.resource::<Stores>().1.is_empty()
     }
     pub fn reidentify_stores(&mut self, revision: u64) {
         for mut store in self.world.query::<&mut Store>().iter_mut(&mut self.world) {

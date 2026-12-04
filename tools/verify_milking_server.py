@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from server_probe_client import Peer, wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -93,7 +93,7 @@ try:
     wait(peers,lambda:winner.results.get(seq)is True);settled(winner)
     assert item(winner,0)==90 and (a.mode=='Creative' or winner.you['food']>food)
     milk(winner,0,90);milk(loser,1,90)
-    saved=save_world();assert saved['version']==9
+    saved=save_world();assert saved['version']==SAVE_VERSION
     stamp=next(c for c in saved['creatures'] if c['view']['id']==900)['udder']['last']
     stop();proc,log,address=start(True);owner,observer=[Peer(address,t) for t in tokens];peers=[owner,observer]
     wait(peers,lambda:all(p.welcome for p in peers))
@@ -104,7 +104,7 @@ try:
     after=save_world();assert next(c for c in after['creatures'] if c['view']['id']==900)['udder']['last']==stamp
     assert not any(s['name']=='Audio/Milked' for p in peers for s in p.material_sounds)
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=9,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,competing_clients_one_milk=True,same_sound_event=True,drink_returns_bucket=True,dry_does_not_consume=True,actual_restart_keeps_cooldown=True,no_sound_replay=True,post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=SAVE_VERSION,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,competing_clients_one_milk=True,same_sound_event=True,drink_returns_bucket=True,dry_does_not_consume=True,actual_restart_keeps_cooldown=True,no_sound_replay=True,post_runtime_state_injection=False)
     (ROOT/'validation'/f'milking-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
     for peer in peers:

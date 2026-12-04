@@ -2,7 +2,7 @@
 import argparse,hashlib,json,os,re,shutil,subprocess,time
 from pathlib import Path
 from server_probe_client import Peer,wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 ROOT=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Path,required=True);p.add_argument('--native-save-dir',type=Path,required=True);p.add_argument('--save-dir',type=Path,required=True);a=p.parse_args()
 binary=a.binary.resolve();source=a.native_save_dir.resolve();directory=a.save_dir.resolve()
@@ -41,7 +41,7 @@ try:
     observations=[dict(player=peer.welcome['player'],chunks=len(peer.chunks)) for peer in peers]
     for peer in peers:peer.close()
     peers.clear();assert proc.wait(timeout=12)==0
-   saved=json.loads(save.read_bytes());assert saved['version']==5 and len(saved['players'])==2 and saved['local_owner']==owner
+   saved=json.loads(save.read_bytes());assert saved['version']==SAVE_VERSION and len(saved['players'])==2 and saved['local_owner']==owner
    assert saved['world_settings']==stored['world_settings'] and saved['seed']==seed
    cases.append(dict(world=name,mode=mode,seed=seed,restart=restart,players=observations,duplicate_server_rejected=not restart,metadata_retained=True))
   assert hashlib.sha256(original.read_bytes()).hexdigest()==original_sha

@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from server_probe_client import Peer, wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -87,7 +87,7 @@ try:
     attach(address,tokens)
     before=owner.you['inventory']['slots'][0]['count']
     food=drop();drive(lambda:gone(food))
-    saved=save_world();assert saved['version']==7 and not saved['pickables']['items'] and saved.get('natural') is None
+    saved=save_world();assert saved['version']==SAVE_VERSION and not saved['pickables']['items'] and saved.get('natural') is None
     state=saved['creatures'][0]['navigation']['eating'];assert set(state)=={'random'}
     assert owner.you['inventory']['slots'][0]['count']==(before-1 if a.mode=='Survival' else before)
     assert all(not p.view['pickables'] for p in peers)
@@ -95,7 +95,7 @@ try:
     after=save_world();assert after['creatures'][0]['navigation']['eating']==state and after.get('natural') is None
     assert all(not p.view['pickables'] for p in peers)
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=7,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,ordinary_world_drop=True,animal_consumed=True,replicas_agree=True,actual_restart=True,only_random_state_saved=True,random_preserved=True,isolated_scene_natural_population_disabled=True,post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=SAVE_VERSION,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,ordinary_world_drop=True,animal_consumed=True,replicas_agree=True,actual_restart=True,only_random_state_saved=True,random_preserved=True,isolated_scene_natural_population_disabled=True,post_runtime_state_injection=False)
     (ROOT/'validation'/f'eating-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
     for peer in peers:

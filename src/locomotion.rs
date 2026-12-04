@@ -651,6 +651,15 @@ fn terrain_boxes(world: &Terrain, b: Box3) -> Vec<Box3> {
 fn intersects(a: Box3, b: Box3) -> bool {
     a.max.cmpge(b.min).all() && a.min.cmple(b.max).all()
 }
+static RECOVERY_OFFSETS: crate::builtin::Json<Vec<[f32; 3]>> = crate::builtin::Json::new(
+    "body recovery offsets",
+    include_bytes!("data/free-space-offsets24.json"),
+);
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    RECOVERY_OFFSETS.validate()
+}
+
 fn move_to_free_space(
     world: &Terrain,
     position: Vec3,
@@ -659,11 +668,7 @@ fn move_to_free_space(
     fraction: f32,
     bodies: &[Box3],
 ) -> Option<Vec3> {
-    static OFFSETS: std::sync::OnceLock<Vec<[f32; 3]>> = std::sync::OnceLock::new();
-    let offsets = OFFSETS.get_or_init(|| {
-        serde_json::from_slice(include_bytes!("data/free-space-offsets24.json"))
-            .expect("original recovery offsets")
-    });
+    let offsets = RECOVERY_OFFSETS.get().ok()?;
     let recovery_box = |p, epsilon| {
         let mut b = body_box(p, Vec3::ZERO, size);
         b.min += Vec3::new(epsilon, rise + epsilon, epsilon);

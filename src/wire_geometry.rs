@@ -69,10 +69,11 @@ fn center_size(id: u32) -> f32 {
     }
 }
 fn wire_color(value: u32) -> [u8; 3] {
+    const DEFAULT: [u8; 3] = [79, 36, 21];
     if value & 1023 == 133 && value >> 14 & 64 != 0 {
-        crate::shapes::palette(((value >> 21) & 15) as usize)
+        crate::shapes::palette(((value >> 21) & 15) as usize).unwrap_or(DEFAULT)
     } else {
-        [79, 36, 21]
+        DEFAULT
     }
 }
 pub fn generate(world: &Terrain, p: IVec3, value: u32) -> Geometry {

@@ -1,4 +1,5 @@
 """Hidden native sleep UI/GPU replay, followed by inspection of the real saved world."""
+from protocol_version import SAVE_VERSION
 import argparse
 import hashlib
 import json
@@ -45,7 +46,7 @@ for entry in report['images']:
         else:assert mean>10,(entry,mean)
     images.append(dict(name=entry['name'],file=entry['file'],sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
 save=next(directory.glob('*.server.json'));stored=json.loads(save.read_bytes());owner=str(stored['local_owner']);actor=stored['players'][owner]
-assert stored['version']==7 and actor['sleep']['start'] is None
+assert stored['version']==SAVE_VERSION and actor['sleep']['start'] is None
 if a.kind=='open':
     assert actor['sleep_statistics']['went']==0 and actor.get('personal_spawn') is None
 else:

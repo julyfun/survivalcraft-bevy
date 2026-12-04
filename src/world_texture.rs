@@ -104,7 +104,9 @@ pub fn loaded(
         let mut filtered = image.clone();
         match prepare(&mut filtered) {
             Ok(()) => {
-                images.insert(atlas.image.id(), filtered).unwrap();
+                if let Err(error) = images.insert(atlas.image.id(), filtered) {
+                    warn!("Cannot replace filtered terrain atlas: {error}");
+                }
             }
             Err(error) => warn!("{error}"),
         }

@@ -70,14 +70,24 @@ pub fn drive(
         state.phase = 4;
     }
     if state.phase == 4 && client.saves_received > state.saved_before {
-        let report = state.report.as_mut().unwrap();
+        let Some(report) = crate::capture_output::require_option(
+            &mut exit,
+            "Cannot get report for modes capture",
+            state.report.as_mut(),
+        ) else {
+            return;
+        };
         report["saved"] = serde_json::json!(true);
-        let name = report["artifact"].as_str().unwrap().to_owned();
-        std::fs::write(
-            format!("validation/{name}.json"),
-            serde_json::to_string_pretty(report).unwrap() + "\n",
-        )
-        .unwrap();
+        let Some(name) = crate::capture_output::require_option(
+            &mut exit,
+            "Missing mode capture filename",
+            report["artifact"].as_str(),
+        ) else {
+            return;
+        };
+        if !crate::capture_output::json_line(&mut exit, format!("validation/{name}.json"), report) {
+            return;
+        }
         state.phase = 5;
         exit.write(AppExit::Success);
     }
@@ -94,6 +104,7 @@ pub fn observe(
     fonts: Res<Assets<Font>>,
     landscape: Res<crate::render::Landscape>,
     camera: Single<&Transform, With<crate::Player>>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if state.enabled
         && state.phase == 6
@@ -105,8 +116,20 @@ pub fn observe(
         assert_eq!(cursor.grab_mode, CursorGrabMode::None);
         state.ready_frames += 1;
         if state.ready_frames >= 30 {
-            let report = state.report.as_mut().unwrap();
-            let artifact = report["artifact"].as_str().unwrap().to_owned();
+            let Some(report) = crate::capture_output::require_option(
+                &mut exit,
+                "Missing mode capture report",
+                state.report.as_mut(),
+            ) else {
+                return;
+            };
+            let Some(artifact) = crate::capture_output::require_option(
+                &mut exit,
+                "Missing mode capture filename",
+                report["artifact"].as_str(),
+            ) else {
+                return;
+            };
             let shot = unique_shot(&format!("{artifact}-restored"));
             report["restored"] = serde_json::json!({"image":format!("{shot}.png"),"health":game.health,"elapsed":game.elapsed,"world_resets":client.world_resets,"terrain_meshes":landscape.meshes.len(),"camera":camera.translation.to_array(),"complete_visual_project_reset_claimed":false});
             commands
@@ -116,13 +139,12 @@ pub fn observe(
         }
         return;
     }
-    if !state.enabled
-        || state.phase != 1
-        || !game.life.as_ref().is_some_and(|l| l.respawn_ready)
-        || *message.1 != Visibility::Visible
-    {
+    if !state.enabled || state.phase != 1 || *message.1 != Visibility::Visible {
         return;
     }
+    let Some(life) = game.life.as_ref().filter(|life| life.respawn_ready) else {
+        return;
+    };
     state.ready_frames += 1;
     if state.ready_frames < 30 {
         return;
@@ -133,18 +155,30 @@ pub fn observe(
         DeathAction::Respawn => "ui-death-respawn",
     });
     let mut args = fluent_bundle::FluentArgs::new();
-    args.set("cause", game.life.as_ref().unwrap().cause.as_str());
+    args.set("cause", life.cause.as_str());
     args.set("action", action);
     assert_eq!(message.0.0, locale.format("ui-death-message", Some(&args)));
     assert_eq!(cursor.grab_mode, CursorGrabMode::None);
     let unicode = crate::i18n::needs_unicode(&message.0.0);
     let font_path = if unicode {
-        let handle = crate::native_fonts::asset(&message.2.font, locale.unicode_font())
-            .expect("Localized death message lacks configured Unicode fallback");
+        let Some(handle) = crate::capture_output::require_option(
+            &mut exit,
+            "Localized death message lacks configured Unicode fallback",
+            crate::native_fonts::asset(&message.2.font, locale.unicode_font()),
+        ) else {
+            return;
+        };
         if !fonts.contains(handle.id()) {
             return;
         }
-        handle.path().unwrap().to_string()
+        let Some(path) = crate::capture_output::require_option(
+            &mut exit,
+            "Localized death message font lacks an asset path",
+            handle.path(),
+        ) else {
+            return;
+        };
+        path.to_string()
     } else {
         "Original Pericles bitmap font".into()
     };
@@ -160,26 +194,25 @@ pub fn observe(
 }
 fn unique_shot(artifact: &str) -> String {
     // Windows previewers may map an image. Never truncate or replace a previously viewed PNG.
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let stamp = crate::capture_output::timestamp_nanos();
     format!("{artifact}-{stamp}")
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!(
-            "validation/{}.png",
-            shots.get(event.entity).unwrap().0
-        ))
-        .unwrap();
-    state.phase = if shots.get(event.entity).unwrap().1 {
-        7
-    } else {
-        3
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Ok(captured_shot) = shots.get(event.entity) else {
+        crate::capture_output::fail(&mut exit, "Screenshot destination is missing");
+        return;
     };
+    if !crate::capture_output::screenshot(
+        &mut exit,
+        format!("validation/{}.png", captured_shot.0),
+        &event.image,
+    ) {
+        return;
+    }
+    state.phase = if captured_shot.1 { 7 } else { 3 };
 }

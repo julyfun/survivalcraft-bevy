@@ -28,11 +28,11 @@ fn create(library: &Library, mode: u8) -> std::path::PathBuf {
     let (id, _) = core.join("Owner".into(), None).unwrap();
     core.disconnect(id);
     core.local_owner = Some(id);
-    let mut actor = core.detach_player(id).unwrap();
+    let mut actor = core.player(id).unwrap().saved();
     actor.view.inventory.add_slot(10, 9, 12);
     actor.view.selected = 3;
     core.put_player(actor.view.id, actor);
-    let path = core.config.save.clone();
+    let path = core.storage.save.clone();
     core.save().unwrap();
     drop(core);
     drop(lease);
@@ -111,7 +111,7 @@ fn world_edit_preserves_both_families_and_all_unrelated_persistent_state() {
     }
     change(&library, &path, Mode::Creative, "Creative");
     let creative = json(&path);
-    assert_eq!(creative["version"], 6);
+    assert_eq!(creative["version"], crate::authority::SAVE_VERSION);
     let actor = &creative["players"]["1"];
     assert_eq!(actor["view"]["inventory"]["creative"], true);
     assert_eq!(actor["view"]["inventory"]["slots"][10]["count"], 0);
@@ -131,7 +131,7 @@ fn world_edit_preserves_both_families_and_all_unrelated_persistent_state() {
         assert_eq!(actor[key], before["players"]["1"][key]);
     }
     let (mut core, lease) = library.load(&path, catalog()).unwrap();
-    let mut a = core.detach_player(1).unwrap();
+    let mut a = core.player(1).unwrap().saved();
     a.view.inventory.add_slot(10, 21, 9999);
     a.view.inventory.category = 4;
     a.view.inventory.page = 2;
@@ -154,7 +154,7 @@ fn world_edit_preserves_both_families_and_all_unrelated_persistent_state() {
     core.command(
         id,
         core.player(id).unwrap().view.acknowledged + 1,
-        core.tick,
+        core.tick(),
         crate::protocol::Intent::Input(crate::protocol::Input {
             active: true,
             selected: 3,

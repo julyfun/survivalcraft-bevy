@@ -1,6 +1,5 @@
 //! Event-driven terrain support jobs and the canonical changed-cell reaction queue.
-//! A write yields before notifications, so synchronous legacy observers can run
-//! without delaying changes or keeping a second authoritative terrain copy.
+//! Each write publishes its notifications before the next support check.
 use super::*;
 use crate::electricity;
 use bevy::ecs::schedule::SingleThreadedExecutor;
@@ -284,45 +283,176 @@ fn electric_replacement(terrain: &Terrain, cell: IVec3, value: u32) -> Option<u3
     Some(next)
 }
 
-pub struct Context<'a> {
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
+fn begin_support(world: &mut World, cell: IVec3) -> Handle {
+    Handle(
+        world
+            .spawn(Job {
+                pending: std::iter::once((cell, false))
+                    .chain(NEIGHBORS.map(|d| (cell + d, true)))
+                    .collect(),
+                waiting: None,
+            })
+            .id(),
+    )
 }
+
+fn cancel_support(world: &mut World, handle: Handle) {
+    if world.get::<Job>(handle.0).is_some() {
+        world.despawn(handle.0);
+    }
+}
+
+fn support_step(
+    world: &mut World,
+    handle: Handle,
+    completed: Option<Vec<IVec3>>,
+) -> Result<Signal, String> {
+    world.resource_mut::<Request>().0 = Some((handle, completed));
+    world.run_schedule(SupportStep);
+    world
+        .resource_mut::<Reply>()
+        .0
+        .take()
+        .ok_or("Support step produced no result")?
+}
+
+fn next_block_reaction(world: &mut World) -> Result<Reaction, String> {
+    world.run_schedule(ReactionStep);
+    world
+        .resource_mut::<ReactionReply>()
+        .0
+        .take()
+        .ok_or("Block reaction produced no result")?
+}
+
+pub(super) fn update_shapes(
+    world: &mut World,
+    cell: IVec3,
+    loose_enabled: bool,
+    fault: &mut Option<String>,
+) {
+    let handle = begin_support(world, cell);
+    let mut completed = None;
+    loop {
+        match support_step(world, handle, completed.take()) {
+            Ok(Signal::Flush) => {
+                completed = Some(terrain_changes::flush(world, loose_enabled, fault))
+            }
+            Ok(Signal::Complete) => return,
+            Err(error) => {
+                cancel_support(world, handle);
+                *fault = Some(error);
+                return;
+            }
+        }
+    }
+}
+
+fn magma_effect(world: &mut World, cell: IVec3, loose_enabled: bool, fault: &mut Option<String>) {
+    if !(0..256).contains(&cell.y)
+        || !world
+            .resource::<Terrain>()
+            .chunks
+            .contains_key(&crate::terrain::key(cell))
+    {
+        return;
+    }
+    if fault.is_none()
+        && let Err(error) = fires::run_action(
+            world,
+            loose_enabled,
+            fires::Operation::Ignite { cell, expand: 1. },
+        )
+    {
+        *fault = Some(error);
+    }
+    match world.resource::<Terrain>().get(cell) {
+        61 | 62 => {
+            if let Err(error) =
+                world.run_system_cached_with(terrain_changes::destroy_cell, (cell, 0, 0))
+            {
+                *fault = Some(format!("Terrain destruction system failed: {error}"));
+                return;
+            }
+        }
+        8 => terrain_changes::change_terrain(world, cell, 2),
+        _ => return,
+    }
+    terrain_changes::flush(world, loose_enabled, fault);
+    let batch = (world.resource::<timeflow::WorldTime>().elapsed / 5.).floor() as u64;
+    if let Err(error) = effects::publish_blast(
+        world,
+        crate::blast::Effect::BurntDebris {
+            cell: cell.to_array(),
+            batch,
+        },
+    ) {
+        fault.get_or_insert(error);
+    }
+}
+
+pub(super) fn process_block_updates(
+    world: &mut World,
+    loose_enabled: bool,
+    fault: &mut Option<String>,
+) {
+    if !world.resource_mut::<Pending>().begin() {
+        return;
+    }
+    loop {
+        match next_block_reaction(world) {
+            Ok(Reaction::Support(cell)) => update_shapes(world, cell, loose_enabled, fault),
+            Ok(Reaction::Magma(cells)) => {
+                for cell in cells {
+                    magma_effect(world, cell, loose_enabled, fault);
+                }
+            }
+            Ok(Reaction::Complete) => return,
+            Err(error) => {
+                let mut pending = world.resource_mut::<Pending>();
+                pending.running = false;
+                pending.heat = None;
+                *fault = Some(error);
+                return;
+            }
+        }
+    }
+}
+
+impl AuthorityWorld {
+    #[cfg(test)]
+    pub(crate) fn update_terrain_shapes(
+        &mut self,
+        rules: Rules,
+        cell: IVec3,
+        loose_enabled: bool,
+        fault: &mut Option<String>,
+    ) {
+        self.prepare_terrain_actions(rules);
+        update_shapes(&mut self.world, cell, loose_enabled, fault);
+    }
+    pub(crate) fn process_block_updates(
+        &mut self,
+        rules: Rules,
+        loose_enabled: bool,
+        fault: &mut Option<String>,
+    ) {
+        self.prepare_terrain_actions(rules);
+        process_block_updates(&mut self.world, loose_enabled, fault);
+    }
+}
+
+#[cfg(test)]
 impl AuthorityWorld {
     pub fn begin_support(&mut self, cell: IVec3) -> Handle {
-        Handle(
-            self.world
-                .spawn(Job {
-                    pending: std::iter::once((cell, false))
-                        .chain(NEIGHBORS.map(|d| (cell + d, true)))
-                        .collect(),
-                    waiting: None,
-                })
-                .id(),
-        )
-    }
-    pub fn cancel_support(&mut self, handle: Handle) {
-        if self.world.get::<Job>(handle.0).is_some() {
-            self.world.despawn(handle.0);
-        }
+        begin_support(&mut self.world, cell)
     }
     pub fn support(
         &mut self,
-        context: Context<'_>,
         handle: Handle,
         completed: Option<Vec<IVec3>>,
     ) -> Result<Signal, String> {
-        self.world.resource_mut::<Request>().0 = Some((handle, completed));
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        self.world.run_schedule(SupportStep);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        self.world
-            .resource_mut::<Reply>()
-            .0
-            .take()
-            .ok_or("Support step produced no result")?
+        support_step(&mut self.world, handle, completed)
     }
     pub fn changed_block(&mut self, cell: [i32; 3]) {
         self.world.resource_mut::<Pending>().changed(cell);
@@ -333,24 +463,11 @@ impl AuthorityWorld {
     pub fn begin_block_updates(&mut self) -> bool {
         self.world.resource_mut::<Pending>().begin()
     }
-    pub fn abort_block_updates(&mut self) {
-        let mut pending = self.world.resource_mut::<Pending>();
-        pending.running = false;
-        pending.heat = None;
-    }
-    #[cfg(test)]
     pub fn block_updates(&self) -> &Pending {
         self.world.resource::<Pending>()
     }
-    pub fn next_block_reaction(&mut self, terrain: &mut Terrain) -> Result<Reaction, String> {
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        self.world.run_schedule(ReactionStep);
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        self.world
-            .resource_mut::<ReactionReply>()
-            .0
-            .take()
-            .ok_or("Block reaction produced no result")?
+    pub fn next_block_reaction(&mut self) -> Result<Reaction, String> {
+        next_block_reaction(&mut self.world)
     }
 }
 

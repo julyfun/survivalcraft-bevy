@@ -66,14 +66,20 @@ pub struct Geometry {
     pub camera_target: [f32; 3],
     pub camera_fov: f32,
 }
-pub fn geometry() -> &'static Geometry {
-    static DATA: OnceLock<Geometry> = OnceLock::new();
+pub fn geometry() -> Result<&'static Geometry, String> {
+    static DATA: OnceLock<Result<Geometry, String>> = OnceLock::new();
     DATA.get_or_init(|| {
-        serde_json::from_reader(flate2::read::GzDecoder::new(
+        let geometry: Geometry = serde_json::from_reader(flate2::read::GzDecoder::new(
             include_bytes!("data/clothing-geometry24.json.gz").as_slice(),
         ))
-        .expect("original clothing geometry")
+        .map_err(|error| format!("Invalid clothing geometry: {error}"))?;
+        if geometry.models.len() != 2 {
+            return Err("Clothing geometry requires inner and outer models".into());
+        }
+        Ok(geometry)
     })
+    .as_ref()
+    .map_err(Clone::clone)
 }
 pub fn model_mesh(m: &Model) -> Mesh {
     Mesh::new(
@@ -154,12 +160,17 @@ fn compose(
     textures: &BTreeMap<String, Handle<Image>>,
     images: &Assets<Image>,
 ) -> Option<Image> {
-    let skin = images.get(&textures[SKIN])?;
+    let geometry = geometry().ok()?;
+    let skin = images.get(textures.get(SKIN)?)?;
     let width = skin.width();
     let height = skin.height();
     let mut data = vec![0u8; (width * height * 4) as usize];
     if !outer {
-        data.copy_from_slice(skin.data.as_ref()?);
+        let pixels = skin
+            .data
+            .as_ref()
+            .filter(|pixels| pixels.len() == data.len())?;
+        data.copy_from_slice(pixels);
     }
     for slot in if outer { [0, 1, 2, 3] } else { [0, 1, 3, 2] } {
         for &value in &layers[slot] {
@@ -167,12 +178,12 @@ fn compose(
             if g.outer != outer {
                 continue;
             }
-            let texture = images.get(&textures[&g.texture])?;
+            let texture = images.get(textures.get(&g.texture)?)?;
             let raw = texture.data.as_ref()?;
             if texture.width() != width || texture.height() != height || raw.len() != data.len() {
                 return None;
             }
-            let tint = geometry().fabric[((value >> 26) & 15) as usize];
+            let tint = geometry.fabric[((value >> 26) & 15) as usize];
             for (target, source) in data.chunks_exact_mut(4).zip(raw.chunks_exact(4)) {
                 blend(target, source, tint);
             }
@@ -245,6 +256,9 @@ fn refresh(
     textures: &BTreeMap<String, Handle<Image>>,
     images: &mut Assets<Image>,
 ) -> bool {
+    if !v.textures.iter().all(|handle| images.contains(handle.id())) {
+        return false;
+    }
     let Some(inner) = compose(layers, false, textures, images) else {
         return false;
     };
@@ -252,7 +266,9 @@ fn refresh(
         return false;
     };
     for (handle, image) in v.textures.iter().zip([inner, outer]) {
-        *images.get_mut(handle).expect("live clothing texture") = image;
+        if let Some(mut target) = images.get_mut(handle) {
+            *target = image;
+        }
     }
     v.layers = layers.clone();
     true
@@ -279,13 +295,16 @@ pub fn update(
         assets,
         mut display,
     } = view;
+    let Ok(geometry) = geometry() else {
+        return;
+    };
     let active = game.clothing_open;
     if display.was_open != active {
         display.audit_frames = 0;
         display.was_open = active;
     }
     if display.meshes.is_empty() {
-        display.meshes = geometry()
+        display.meshes = geometry
             .models
             .iter()
             .map(|m| meshes.add(model_mesh(m)))
@@ -309,7 +328,7 @@ pub fn update(
         target_image.texture_descriptor.usage |=
             bevy::render::render_resource::TextureUsages::COPY_SRC;
         let target = images.add(target_image);
-        let g = geometry();
+        let g = geometry;
         let camera = commands
             .spawn((
                 Camera3d::default(),
@@ -487,10 +506,22 @@ fn capture(
         let _ = image.save("validation/clothing-preview-debug.png");
     }
     let mut counts: BTreeMap<[u8; 4], usize> = BTreeMap::new();
-    for p in event.data.chunks_exact(4) {
-        *counts.entry(p.try_into().unwrap()).or_default() += 1;
+    for &p in event.data.as_chunks::<4>().0 {
+        *counts.entry(p).or_default() += 1;
     }
     let mut counts: Vec<_> = counts.into_iter().collect();
     counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-    let _=std::fs::write("validation/clothing-preview-debug.json",serde_json::to_vec_pretty(&serde_json::json!({"colors":counts.into_iter().take(12).collect::<Vec<_>>(),"layers":game.clothes.layers})).unwrap());
+    let report = serde_json::json!({
+        "colors": counts.into_iter().take(12).collect::<Vec<_>>(),
+        "layers": game.clothes.layers,
+    });
+    if let Err(error) = serde_json::to_vec_pretty(&report)
+        .map_err(|error| error.to_string())
+        .and_then(|data| {
+            std::fs::write("validation/clothing-preview-debug.json", data)
+                .map_err(|error| error.to_string())
+        })
+    {
+        warn!("Cannot write clothing portrait debug report: {error}");
+    }
 }

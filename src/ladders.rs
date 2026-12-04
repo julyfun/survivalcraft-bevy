@@ -2,16 +2,17 @@
 use crate::shapes::BlockShape;
 use serde::Deserialize;
 use std::sync::OnceLock;
+fn geometry() -> Result<&'static [BlockShape; 2], &'static serde_json::Error> {
+    static DATA: OnceLock<Result<[BlockShape; 2], serde_json::Error>> = OnceLock::new();
+    DATA.get_or_init(|| serde_json::from_str(include_str!("data/ladder-shapes24.json")))
+        .as_ref()
+}
+
 pub fn block(id: u16) -> Option<&'static BlockShape> {
     if !matches!(id, 59 | 213) {
         return None;
     }
-    static DATA: OnceLock<Vec<BlockShape>> = OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("data/ladder-shapes24.json")).expect("original ladders")
-    })
-    .iter()
-    .find(|b| b.id == id)
+    geometry().ok()?.iter().find(|b| b.id == id)
 }
 #[derive(Deserialize, PartialEq)]
 pub struct Faces {
@@ -19,21 +20,44 @@ pub struct Faces {
     pub period: u32,
     pub runs: Vec<[u32; 2]>,
 }
-fn profiles() -> &'static [Faces] {
-    static DATA: OnceLock<Vec<Faces>> = OnceLock::new();
+fn profiles() -> Result<&'static Vec<Faces>, &'static String> {
+    static DATA: OnceLock<Result<Vec<Faces>, String>> = OnceLock::new();
     DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("data/face-transparency24.json"))
-            .expect("original face getters")
+        let profiles: Vec<Faces> =
+            serde_json::from_str(include_str!("data/face-transparency24.json"))
+                .map_err(|error| format!("Cannot load face transparency: {error}"))?;
+        for p in &profiles {
+            if p.period == 0
+                || p.runs.last().is_none_or(|run| run[0] != p.period)
+                || p.runs.windows(2).any(|runs| runs[0][0] >= runs[1][0])
+            {
+                return Err(format!(
+                    "Invalid face transparency table for block {}",
+                    p.id
+                ));
+            }
+        }
+        Ok(profiles)
     })
+    .as_ref()
 }
+
+pub fn validate_metadata() -> Result<(), String> {
+    geometry().map_err(|error| format!("Cannot load ladder geometry: {error}"))?;
+    profiles().map(|_| ()).map_err(String::clone)
+}
+
 pub fn face_transparent(value: u32, face: usize) -> Option<bool> {
+    if face >= 6 {
+        return None;
+    }
     let id = (value & 1023) as u16;
-    let Some(p) = profiles().iter().find(|p| p.id == id) else {
+    let Some(p) = profiles().ok()?.iter().find(|p| p.id == id) else {
         return Some(true);
     };
     let data = (value >> 14) % p.period;
     let i = p.runs.partition_point(|r| r[0] <= data);
-    let mask = p.runs[i][1];
+    let mask = p.runs.get(i)?[1];
     if mask & (1 << (face + 6)) != 0 {
         return None;
     }
@@ -52,7 +76,7 @@ pub fn verify_faces() -> Result<serde_json::Value, String> {
     let mut differences = Vec::new();
     let mut queries = 0;
     let mut invalid = 0u64;
-    if profiles() != source.face_profiles {
+    if profiles().map_err(String::clone)? != &source.face_profiles {
         differences.push("Source transparency table differs".to_string());
     }
     for p in &source.face_profiles {

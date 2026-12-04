@@ -17,25 +17,26 @@ pub fn configure(app: &mut App) {
         .init_schedule(ModelSoundStep)
         .add_systems(FootfallStep, (clear, drive, players).chain())
         .add_systems(ModelSoundStep, model_sounds)
-        .add_systems(AuthorityStep, clear.in_set(Phase::Input))
-        .add_systems(
-            AuthorityStep,
-            (drive, players).chain().in_set(Phase::Footsteps),
-        )
         .add_systems(
             actors::ActorsStep,
             (drive, players).chain().in_set(Phase::Footsteps),
         )
         .add_systems(
-            AuthorityStep,
+            actors::ActorsStep,
             model_sounds
                 .in_set(Phase::Models)
                 .after(models::Controllers),
+        );
+    #[cfg(test)]
+    app.add_systems(AuthorityStep, clear.in_set(FixturePhase::Input))
+        .add_systems(
+            AuthorityStep,
+            (drive, players).chain().in_set(FixturePhase::Footsteps),
         )
         .add_systems(
-            actors::ActorsStep,
+            AuthorityStep,
             model_sounds
-                .in_set(Phase::Models)
+                .in_set(FixturePhase::Models)
                 .after(models::Controllers),
         );
 }

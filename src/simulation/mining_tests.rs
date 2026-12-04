@@ -221,11 +221,6 @@ fn ecs_mining_uses_component_level_and_rules_and_preserves_partial_wire_faces() 
         .unwrap(),
     );
     let entity = spawn_player(app.world_mut(), actor, true).unwrap();
-    app.world_mut()
-        .get_mut::<PlayerProjection>(entity)
-        .unwrap()
-        .0
-        .level = 99.;
     let cell = [0, 65, 0];
     app.world_mut()
         .resource_mut::<Terrain>()

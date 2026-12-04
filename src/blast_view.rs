@@ -33,42 +33,51 @@ pub struct Presentation {
     pool: Pool,
     graphics: Option<Graphics>,
     audio: Vec<PendingSound>,
-    choices: BTreeMap<String, Vec<String>>,
     random: crate::noise::Random,
 }
 impl Default for Presentation {
     fn default() -> Self {
+        Self {
+            pool: Pool::new(9217),
+            graphics: None,
+            audio: Vec::new(),
+            random: crate::noise::Random::new(31415),
+        }
+    }
+}
+#[derive(Resource, Default)]
+pub struct SoundChoices(BTreeMap<String, Vec<String>>);
+impl SoundChoices {
+    pub fn load(asset_directory: &std::path::Path) -> Result<Self, String> {
         #[derive(serde::Deserialize)]
         struct Asset {
             name: String,
             file: String,
         }
         let mut choices: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        if let Ok(bytes) = std::fs::read("assets/imported/catalog.json")
-            && let Ok(assets) = serde_json::from_slice::<Vec<Asset>>(&bytes)
-        {
-            for a in assets {
-                if a.name.starts_with("Audio/") {
-                    let directory = a
-                        .name
-                        .rsplit_once('/')
-                        .map(|(p, _)| p)
-                        .unwrap_or("")
-                        .to_owned();
-                    choices
-                        .entry(directory)
-                        .or_default()
-                        .push(format!("imported/{}", a.file));
-                }
+        let path = asset_directory.join("imported/catalog.json");
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
             }
+            Err(error) => return Err(format!("Cannot read {}: {error}", path.display())),
+        };
+        let assets: Vec<Asset> = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Invalid {}: {error}", path.display()))?;
+        for asset in assets
+            .into_iter()
+            .filter(|asset| asset.name.starts_with("Audio/"))
+        {
+            let Some((directory, _)) = asset.name.rsplit_once('/') else {
+                continue;
+            };
+            choices
+                .entry(directory.to_owned())
+                .or_default()
+                .push(format!("imported/{}", asset.file));
         }
-        Self {
-            pool: Pool::new(9217),
-            graphics: None,
-            audio: Vec::new(),
-            choices,
-            random: crate::noise::Random::new(31415),
-        }
+        Ok(Self(choices))
     }
 }
 #[derive(SystemParam)]
@@ -78,6 +87,7 @@ pub struct View<'w> {
     game: Res<'w, Session>,
     catalog: Res<'w, crate::catalog::Catalog>,
     assets: Res<'w, AssetServer>,
+    sound_choices: Res<'w, SoundChoices>,
     time: Res<'w, Time>,
     display: ResMut<'w, Presentation>,
     burnt: ResMut<'w, crate::burnt_view::Presentation>,
@@ -176,6 +186,7 @@ pub fn update(
         game,
         catalog,
         assets,
+        sound_choices,
         time,
         mut display,
         mut burnt,
@@ -254,13 +265,15 @@ pub fn update(
                 position,
                 minimum,
             } => {
-                let paths = display
-                    .choices
-                    .get(&directory)
-                    .cloned()
-                    .unwrap_or_else(|| vec![format!("imported/{directory}.wav")]);
+                let fallback;
+                let paths = if let Some(paths) = sound_choices.0.get(&directory) {
+                    paths.as_slice()
+                } else {
+                    fallback = [format!("imported/{directory}.wav")];
+                    &fallback
+                };
                 if !paths.is_empty() {
-                    let i = display.random.range(0, paths.len() as i32 - 1) as usize;
+                    let index = display.random.range(0, paths.len() as i32 - 1) as usize;
                     let distance =
                         crate::explosions::length(Vec3::from_array(position) - camera.translation);
                     let volume = if distance > minimum {
@@ -275,7 +288,7 @@ pub fn update(
                             } else {
                                 f64::from((distance / 120.).min(3.))
                             },
-                        path: paths[i].clone(),
+                        path: paths[index].clone(),
                         pitch,
                         volume,
                     });
@@ -303,7 +316,9 @@ pub fn update(
     if game.playing {
         display.pool.simulate(time.delta_secs());
     }
-    let graphics = display.graphics.as_ref().unwrap();
+    let Some(graphics) = display.graphics.as_ref() else {
+        return;
+    };
     let mut existing = BTreeSet::new();
     for (entity, flight, mut transform, mut visibility) in &mut queries.p0() {
         if let Some(p) = client.projectiles.iter().find(|p| p.id == flight.0) {

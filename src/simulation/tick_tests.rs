@@ -1,250 +1,227 @@
 use super::*;
 
-fn feedback(operation: &Operation, active: bool, budget: u32) -> Feedback {
-    match operation {
-        Operation::AdvanceNetworkTick => Feedback::Expired(vec![2, 9]),
-        Operation::Activity => Feedback::Active(active),
-        Operation::NextSubstep { completed } => Feedback::Simulate(*completed < budget),
-        Operation::PrepareEnvironment => Feedback::Environment(crate::calendar::View {
-            season: 2,
-            ..Default::default()
-        }),
-        Operation::PreparePlayers => Feedback::Players(vec![2, 9]),
-        _ => Feedback::Done,
-    }
-}
-fn run(
-    world: &mut AuthorityWorld,
-    active: bool,
-    budget: u32,
-    fail: Option<usize>,
-) -> (Vec<Operation>, Result<(), String>) {
-    world.begin_tick().unwrap();
-    let mut trace = Vec::new();
-    let mut resume = None;
-    let result = loop {
-        match world.tick_step(resume.take()) {
-            Ok(Some(call)) => {
-                let index = trace.len();
-                trace.push(call.operation.clone());
-                resume = Some(call.dispatch(|operation| {
-                    if fail == Some(index) {
-                        Err("injected boundary failure".into())
-                    } else {
-                        Ok(feedback(&operation, active, budget))
-                    }
-                }));
-            }
-            Ok(None) => break Ok(()),
-            Err(error) => break Err(error),
-        }
+#[test]
+fn resident_tick_processes_pause_death_and_lighting() {
+    let (mut app, mut player) = crate::simulation::tests::fixture();
+    player.view.health = 0.;
+    player.view.inventory.add_slot(0, 2, 3);
+    let bow = 191 | ((15 | 16) << 14);
+    player.view.inventory.add_slot(1, bow, 1);
+    player.weapon.binding = Some((1, bow));
+    player.weapon.state.start = Some(0.);
+    let mut world = AuthorityWorld {
+        world: std::mem::take(app.world_mut()),
     };
-    (trace, result)
+    let entity = entities::spawn_player(&mut world.world, player, false).unwrap();
+    world.set_player_connected(1, true).unwrap();
+    let unsupported = IVec3::new(5, 90, 5);
+    world.terrain_mut().edit(unsupported, 127);
+    world.changed_block(unsupported.to_array());
+    world.set_tick(41);
+    world.run_authority_tick().unwrap();
+    assert_eq!(world.tick(), 42);
+    assert_eq!(world.time().elapsed, 0.);
+    assert_eq!(world.player(1).unwrap().entity, entity);
+    assert!(world.player(1).unwrap().weapon.binding.is_none());
+    assert_eq!(world.terrain().value(unsupported), 0);
+    assert_eq!(world.revision(), 1);
+    assert_eq!(
+        world.player(1).unwrap().life.as_ref().unwrap().death_tick,
+        Some(42)
+    );
+    assert_eq!(
+        world
+            .pickables()
+            .filter(|p| p.value == 2)
+            .map(|p| p.count)
+            .sum::<u32>(),
+        3
+    );
+    assert!(world.outbox().iter().any(|(player, message)| {
+        *player == 1
+            && matches!(
+                message,
+                crate::protocol::ServerMessage::BlastEffect(
+                    crate::blast::Effect::DeathParticles { .. }
+                )
+            )
+    }));
+    let drop_count = world.pickable_count();
+    life::update(&mut world.world, life::Pass::Finalize).unwrap();
+    assert_eq!(world.pickable_count(), drop_count);
+    let view = world.time().calendar.view(0.);
+    assert_eq!(
+        world.lighting().last_sky,
+        Some(crate::lighting::sky(view.sky, view.moon))
+    );
 }
 
 #[test]
-fn paused_tick_still_expires_aim_finishes_deaths_and_updates_derived_lighting() {
-    let mut world = AuthorityWorld::new().unwrap();
-    let (trace, result) = run(&mut world, false, 10, None);
-    result.unwrap();
-    assert_eq!(
-        trace,
-        [
-            Operation::InitialBlockUpdates,
-            Operation::AdvanceNetworkTick,
-            Operation::CancelWeapon(2),
-            Operation::CancelWeapon(9),
-            Operation::VitalNotices,
-            Operation::SynchronizeLightning,
-            Operation::PendingDeaths,
-            Operation::Activity,
-            Operation::Lighting,
-        ]
-    );
-    assert!(!world.world.resource::<Runtime>().active);
+fn active_tick_consumes_pending_blast_and_keeps_the_save_request_until_acknowledged() {
+    let (mut app, mut player) = crate::simulation::tests::fixture();
+    player.input.active = true;
+    let mut authority = AuthorityWorld {
+        world: std::mem::take(app.world_mut()),
+    };
+    let entity = entities::spawn_player(&mut authority.world, player, false).unwrap();
+    authority.set_player_connected(1, true).unwrap();
+    authority.defer_blast(crate::furnace::ExplosionRequest {
+        cell: [1, 65, 0],
+        pressure: 60.,
+        incendiary: false,
+    });
+    authority.set_natural_spawning(false);
+    authority.run_authority_tick().unwrap();
+
+    assert!(authority.outbox().iter().any(|(player, message)| {
+        *player == 1
+            && matches!(
+                message,
+                crate::protocol::ServerMessage::BlastEffect(crate::blast::Effect::Explosion {
+                    center: [1, 65, 0],
+                    ..
+                })
+            )
+    }));
+    assert!(authority.deferred_blasts().is_empty());
+    assert_eq!(authority.explosion_state().queued.len(), 0);
+    assert_eq!(authority.player(1).unwrap().entity, entity);
+    assert!(authority.save_requested());
+    authority.request_save(false);
+    assert!(authority.save_requested());
+    authority.acknowledge_save();
+    assert!(!authority.save_requested());
+}
+
+fn active_fixture() -> AuthorityWorld {
+    let (mut app, mut player) = crate::simulation::tests::fixture();
+    player.input.active = true;
+    let mut authority = AuthorityWorld {
+        world: std::mem::take(app.world_mut()),
+    };
+    entities::spawn_player(&mut authority.world, player, false).unwrap();
+    authority.set_player_connected(1, true).unwrap();
+    authority
+}
+
+fn run_tick(authority: &mut AuthorityWorld) -> Result<(), String> {
+    authority.set_natural_spawning(false);
+    authority.run_authority_tick()
 }
 
 #[test]
-fn sleep_substeps_readmit_time_and_rebuild_player_order_without_advancing_network_ticks() {
-    let mut world = AuthorityWorld::new().unwrap();
-    let (trace, result) = run(&mut world, true, 2, None);
-    result.unwrap();
-    assert_eq!(
-        trace
-            .iter()
-            .filter(|op| **op == Operation::AdvanceNetworkTick)
-            .count(),
-        1
-    );
-    let steps: Vec<_> = trace
-        .iter()
-        .filter_map(|op| {
-            if let Operation::NextSubstep { completed } = op {
-                Some(*completed)
+fn a_paused_tick_omits_substeps_but_an_active_tick_runs_all_phases_in_order() {
+    #[derive(Resource, Default)]
+    struct Trace(Vec<(u64, SubstepPhase)>);
+
+    let mut authority = active_fixture();
+    authority.world.init_resource::<Trace>();
+    let phases = [
+        SubstepPhase::Environment,
+        SubstepPhase::World,
+        SubstepPhase::Characters,
+        SubstepPhase::Changes,
+    ];
+    authority.world.schedule_scope(Substep, |_, schedule| {
+        for (index, phase) in phases.into_iter().enumerate() {
+            let probe = move |frame: Res<Frame>, mut trace: ResMut<Trace>| {
+                trace.0.push((frame.tick, phase));
+            };
+            let probe = probe.after(phase);
+            if let Some(&next) = phases.get(index + 1) {
+                schedule.add_systems(probe.before(next));
             } else {
-                None
+                schedule.add_systems(probe);
             }
-        })
-        .collect();
-    assert_eq!(steps, [0, 1, 2]);
-    let players: Vec<_> = trace
-        .iter()
-        .filter_map(|op| {
-            if let Operation::PlayerAction(id) = op {
-                Some(*id)
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert_eq!(players, [2, 9, 2, 9]);
-    assert_eq!(
-        trace
-            .iter()
-            .filter(|op| **op == Operation::SubstepBlockUpdates)
-            .count(),
-        2
-    );
-    assert!(trace.ends_with(&[
-        Operation::FinishLightning,
-        Operation::DiscardChunks,
-        Operation::Lighting
-    ]));
-    let mut start = 0;
-    for _ in 0..2 {
-        let mut previous = start;
-        // Source dependencies: climate before processing, damage before pickup,
-        // AI/movement before player actions, world notifications before readmission.
-        for expected in [
-            Operation::PrepareEnvironment,
-            Operation::Lightning,
-            Operation::FinishEnvironment { season: 2 },
-            Operation::Furnaces,
-            Operation::Explosions,
-            Operation::Fire,
-            Operation::Health,
-            Operation::Fluids,
-            Operation::Electricity,
-            Operation::Conditions,
-            Operation::Pickups,
-            Operation::PreparePlayers,
-            Operation::Population,
-            Operation::Actors,
-            Operation::PlayerAction(2),
-            Operation::PlayerAction(9),
-            Operation::PendingExplosions,
-            Operation::FoodAfterSubstep,
-            Operation::SubstepBlockUpdates,
-        ] {
-            previous += trace[previous..]
-                .iter()
-                .position(|op| *op == expected)
-                .unwrap()
-                + 1;
         }
-        start = previous;
-    }
-    let environments: Vec<_> = trace
-        .iter()
-        .filter_map(|op| {
-            if let Operation::PublishEnvironment(view) = op {
-                Some(view.season)
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert_eq!(environments, [2, 2]);
-    // A fresh admission can decide that no substep remains at all.
-    let (trace, result) = run(&mut world, true, 0, None);
-    result.unwrap();
-    assert!(trace.contains(&Operation::NextSubstep { completed: 0 }));
-    assert!(!trace.contains(&Operation::PrepareEnvironment));
+    });
+
+    let entity = authority.player(1).unwrap().entity;
+    authority
+        .world
+        .get_mut::<Controller>(entity)
+        .unwrap()
+        .input
+        .active = false;
+    run_tick(&mut authority).unwrap();
+    assert!(authority.world.resource::<Trace>().0.is_empty());
+    assert_eq!(authority.tick(), 1);
+    assert_eq!(authority.time().elapsed, 0.);
+
+    authority
+        .world
+        .get_mut::<Controller>(entity)
+        .unwrap()
+        .input
+        .active = true;
+    run_tick(&mut authority).unwrap();
+    assert_eq!(
+        authority.world.resource::<Trace>().0,
+        phases.map(|phase| (2, phase)),
+    );
+    assert_eq!(authority.tick(), 2);
+    assert_eq!(authority.time().elapsed, f64::from(DT));
 }
 
 #[test]
-fn mismatched_missing_and_wrongly_typed_callbacks_preserve_the_pending_boundary() {
-    let mut world = AuthorityWorld::new().unwrap();
-    world.begin_tick().unwrap();
-    assert!(world.begin_tick().is_err());
-    let first = world.tick_step(None).unwrap().unwrap();
-    assert!(world.tick_step(None).is_err());
-    for (ticket, result) in [
-        (first.ticket + 1, Feedback::Done),
-        (first.ticket, Feedback::Active(false)),
-    ] {
-        assert!(
-            world
-                .tick_step(Some(Resume {
-                    ticket,
-                    result: Ok(result)
-                }))
-                .is_err()
+fn a_failed_substep_stops_later_phases_and_the_next_tick_recovers() {
+    #[derive(Resource)]
+    struct FailOnce(bool);
+
+    let mut authority = active_fixture();
+    authority.world.insert_resource(FailOnce(true));
+    authority.world.schedule_scope(Substep, |_, schedule| {
+        schedule.add_systems(
+            stage(
+                |mut fail: ResMut<FailOnce>, mut blasts: ResMut<exploding::DeferredBlasts>| {
+                    if std::mem::take(&mut fail.0) {
+                        blasts.0.push(crate::furnace::ExplosionRequest {
+                            cell: [1, 65, 0],
+                            pressure: 60.,
+                            incendiary: false,
+                        });
+                        Err("Injected failure after characters".into())
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .after(SubstepPhase::Characters)
+            .before(SubstepPhase::Changes)
+            .run_if(healthy),
         );
-    }
-    let tick = world
-        .tick_step(Some(first.dispatch(|_| Ok(Feedback::Done))))
-        .unwrap()
-        .unwrap();
-    assert_eq!(tick.operation, Operation::AdvanceNetworkTick);
-    let ticket = tick.ticket;
-    assert!(
-        world
-            .tick_step(Some(Resume {
-                ticket,
-                result: Ok(Feedback::Expired(vec![9, 2]))
-            }))
-            .is_err()
+    });
+    let sky = authority.lighting().last_sky;
+    assert_eq!(
+        run_tick(&mut authority).unwrap_err(),
+        "Injected failure after characters"
     );
-    assert!(
-        world
-            .tick_step(Some(Resume {
-                ticket,
-                result: Ok(Feedback::Expired(vec![2, 2]))
-            }))
-            .is_err()
-    );
-    let cancel = world
-        .tick_step(Some(tick.dispatch(|_| Ok(Feedback::Expired(vec![2, 9])))))
-        .unwrap()
-        .unwrap();
-    assert_eq!(cancel.operation, Operation::CancelWeapon(2));
-    assert!(
-        world
-            .tick_step(Some(cancel.dispatch(|_| Err("stop".into()))))
-            .is_err()
-    );
-    assert!(world.tick_step(None).is_err());
-    world.begin_tick().unwrap();
-    let new_tick = world.tick_step(None).unwrap().unwrap();
-    assert_eq!(new_tick.operation, Operation::InitialBlockUpdates);
-    assert!(
-        world
-            .tick_step(Some(Resume {
-                ticket,
-                result: Ok(Feedback::Done)
-            }))
-            .is_err()
-    );
-    assert!(new_tick.ticket > ticket);
+    assert_eq!(authority.tick(), 1);
+    assert_eq!(authority.time().elapsed, f64::from(DT));
+    assert_eq!(authority.deferred_blasts().len(), 1);
+    assert_eq!(authority.lighting().last_sky, sky);
+
+    run_tick(&mut authority).unwrap();
+    assert_eq!(authority.tick(), 2);
+    assert!(authority.deferred_blasts().is_empty());
+    assert!(authority.lighting().last_sky.is_some());
 }
 
 #[test]
-fn failures_at_every_boundary_stop_later_phases_and_release_transient_tick_state() {
-    let mut world = AuthorityWorld::new().unwrap();
-    let (reference, result) = run(&mut world, true, 2, None);
-    result.unwrap();
-    for index in 0..reference.len() {
-        let (trace, result) = run(&mut world, true, 2, Some(index));
-        assert_eq!(result.unwrap_err(), "injected boundary failure");
-        assert_eq!(trace, reference[..=index]);
-        let runtime = world.world.resource::<Runtime>();
-        assert!(!runtime.active);
-        assert!(runtime.next.is_none() && runtime.waiting.is_none());
-        assert!(
-            runtime.expired.is_empty()
-                && runtime.players.is_empty()
-                && runtime.environment.is_none()
-        );
-    }
+fn tick_counter_error_skips_later_tick_phases_and_is_cleared_on_retry() {
+    let mut authority = active_fixture();
+    authority.set_tick(u64::MAX);
+    let sky = authority.lighting().last_sky;
+    assert_eq!(
+        run_tick(&mut authority).unwrap_err(),
+        "Authority tick counter exhausted"
+    );
+    assert_eq!(authority.time().elapsed, 0.);
+    assert_eq!(authority.lighting().last_sky, sky);
+
+    authority.set_tick(0);
+    run_tick(&mut authority).unwrap();
+    assert_eq!(authority.tick(), 1);
+    assert_eq!(authority.time().elapsed, f64::from(DT));
+    assert!(authority.lighting().last_sky.is_some());
 }

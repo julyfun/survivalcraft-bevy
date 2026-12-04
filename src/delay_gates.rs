@@ -42,17 +42,22 @@ impl Timing {
         }
     }
     pub fn requires_predecessors(&self, step: i32) -> bool {
-        self.configured.is_none() && (self.cached.is_none() || step - self.last_calculation > 50)
+        self.configured.is_none()
+            && (self.cached.is_none() || step.saturating_sub(self.last_calculation) > 50)
     }
     pub fn delay(&mut self, step: i32, predecessors: usize) -> i32 {
         if let Some(delay) = self.configured {
             return i32::from(delay);
         }
-        if self.requires_predecessors(step) {
-            self.cached = Some([20, 80, 400][predecessors.min(2)]);
-            self.last_calculation = step;
+        if let Some(delay) = self.cached
+            && !self.requires_predecessors(step)
+        {
+            return delay;
         }
-        self.cached.unwrap()
+        let delay = [20, 80, 400][predecessors.min(2)];
+        self.cached = Some(delay);
+        self.last_calculation = step;
+        delay
     }
     /// Return the one future step that must be queued. A full history drops the
     /// edge while remembering its input, exactly like the original element.

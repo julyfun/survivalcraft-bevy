@@ -6,7 +6,6 @@ mod air_fog_view;
 mod animal_eating;
 mod animal_eating_capture;
 mod animal_eating_course;
-mod animal_eating_server;
 mod animated_texture;
 mod audio_queue;
 mod authority;
@@ -19,7 +18,6 @@ mod bitmap_ui;
 mod blast;
 mod blast_view;
 mod block_debris;
-mod block_debris_server;
 mod block_debris_ui;
 mod block_debris_view;
 mod block_drops;
@@ -32,6 +30,7 @@ mod bomb;
 mod brush;
 mod bucket;
 mod bucket_parity;
+mod builtin;
 mod burnt_debris;
 mod burnt_view;
 mod calendar;
@@ -40,8 +39,10 @@ mod camera_motion;
 mod campfire;
 mod campfire_parity;
 mod campfire_particles;
+#[cfg(test)]
 mod campfire_server;
 mod campfire_view;
+mod capture_output;
 mod catalog;
 mod chase_server;
 mod chase_ui;
@@ -60,9 +61,7 @@ mod clothing_view;
 mod collapse;
 mod combat;
 mod combat_parity;
-mod combat_server;
 mod combat_ui;
-mod container_server;
 mod control_server;
 mod converter_capture;
 mod converter_shapes;
@@ -83,7 +82,6 @@ mod creature_escape;
 mod creature_fear;
 mod creature_fear_parity;
 mod creature_model;
-mod creature_model_server;
 mod creature_motion;
 mod creature_motion_parity;
 mod creature_navigation;
@@ -113,6 +111,7 @@ mod electric_capture;
 mod electric_course;
 mod electric_memory;
 mod electric_parameter;
+#[cfg(test)]
 mod electric_server;
 mod electric_shapes;
 mod electricity;
@@ -132,6 +131,7 @@ mod fire;
 mod fire_atlas;
 mod fire_geometry;
 mod fire_parity;
+#[cfg(test)]
 mod fire_server;
 mod fire_sound;
 mod first_person;
@@ -223,7 +223,6 @@ mod logic_shapes;
 mod loose_feedback_capture;
 mod loot;
 mod material_audio;
-mod material_audio_server;
 mod material_audio_ui;
 mod material_audio_view;
 mod messages_ui;
@@ -239,13 +238,11 @@ mod meters_server;
 mod milking;
 mod milking_capture;
 mod milking_course;
-mod milking_server;
 mod miner;
 mod miner_ui;
 mod modes_capture;
 #[cfg(test)]
 mod modes_parity;
-mod motion_server;
 mod movement_parity;
 mod movement_prediction;
 mod moving_blocks;
@@ -254,7 +251,6 @@ mod native_fonts;
 mod natural_groups;
 mod natural_import;
 mod natural_population;
-mod natural_server;
 mod natural_spawn;
 mod navigation;
 mod navigation_parity;
@@ -265,6 +261,7 @@ mod npc_combat;
 mod on_fire;
 mod on_fire_parity;
 mod on_fire_particles;
+#[cfg(test)]
 mod on_fire_server;
 mod on_fire_view;
 mod parity;
@@ -292,7 +289,6 @@ mod random_feed;
 mod random_feed_capture;
 mod random_feed_course;
 mod ranged_capture;
-mod ranged_combat;
 mod ranged_course;
 mod raycast;
 mod regions;
@@ -342,7 +338,6 @@ mod stateful_electric;
 mod stateful_shapes;
 mod stats_inventory_capture;
 mod stats_inventory_course;
-mod strike_server;
 mod surface_feedback_capture;
 #[cfg(test)]
 mod surface_feedback_tests;
@@ -356,7 +351,6 @@ mod thermometer;
 mod thermometer_view;
 mod throwable;
 mod time_controls;
-mod time_server;
 mod torch;
 mod ui;
 mod ui_layout;
@@ -385,7 +379,6 @@ mod weapon_aim;
 mod weapon_editor;
 mod weapon_editor_capture;
 mod weapon_presentation;
-mod weapon_server;
 mod weapon_ui;
 mod weapon_view;
 mod weather;
@@ -568,6 +561,8 @@ struct Sun;
 struct CaptureWindow(bool);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    builtin::validate_authority()?;
+    builtin::validate_presentation()?;
     let mut seed = 9217;
     let mut explicit_seed = false;
     let mut flat = false;
@@ -784,6 +779,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--capture-lightning" => {
                 capture_lightning = true;
                 movement_course = true;
+                play = true;
             }
             "--block-debris-course" | "--capture-block-debris-world" => {
                 block_debris_course = true;
@@ -1254,7 +1250,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "--verify-stars" => {
-                let report = stars::verify();
+                let report = stars::verify()?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
                 if report["difference_count"] != 0 {
                     return Err("Star parity differences".into());
@@ -1891,7 +1887,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "  --verify-world-drop  Source view throws, perspective and authoritative inventory drops\n  --world-drop-course KIND  Isolated bag|creative|personal|clothing|table|furnace|chest course\n  --capture-world-drop-ui KIND [--capture-world-drop-dpi 1..3]  Hidden normal UI drag-to-world replay"
                 );
                 println!(
-                    "  --ui-scale SCALE  Original virtual UI scale, 0.5..1 (default 0.7)\n  --hotbar-course  Isolated legacy toolbar migration course\n  --capture-hotbar-ui [--creative] [--capture-hotbar-dpi 1..3]  Hidden private toolbar GPU acceptance"
+                    "  --ui-scale SCALE  Original virtual UI scale, 0.5..1 (default 0.7)\n  --hotbar-course  Isolated toolbar resize course\n  --capture-hotbar-ui [--creative] [--capture-hotbar-dpi 1..3]  Hidden private toolbar GPU acceptance"
                 );
                 println!(
                     "  --verify-modes  Original settings/miner modes and authoritative death/restart checks\n  --capture-modes-ui  Hidden private fall/death UI capture [--mode Cruel|Adventure] [--locale CODE]"
@@ -2437,11 +2433,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Choose only one of --server, --host or --connect".into());
     }
-    let options_path = save_directory.as_ref().map_or_else(
-        || dirs.config_dir().join("client-options.json"),
-        |p| p.join("client-options.json"),
-    );
-    let client_options = client_options::Options::load(&options_path)?;
+    let isolated_render_probe = capture_lightning
+        || capture_air_fog
+        || capture_liquid_fog
+        || capture_world_fog
+        || capture_splash
+        || capture_sky
+        || capture_stars;
+    let client_options = if isolated_render_probe {
+        client_options::Options::render_probe()
+    } else {
+        let options_path = save_directory.as_ref().map_or_else(
+            || dirs.config_dir().join("client-options.json"),
+            |p| p.join("client-options.json"),
+        );
+        client_options::Options::load(&options_path)?
+    };
     let make_core = || {
         let mut config = load_config.clone().unwrap_or_else(|| authority::Config {
             natural_spawning: true,
@@ -2449,7 +2456,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             flat,
             survival,
             save: save_path.with_extension("server.json"),
-            legacy: Some(save_path.clone()),
             source: source.as_ref().map(|s| s.path.clone()),
         });
         let lease = server::WorldLock::acquire(&config.save)?;
@@ -2461,12 +2467,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.natural_spawning = !movement_course && !disable_natural_spawning;
         let mut core = authority::Core::open(config, core_catalog)?;
         if client_options.debug_mode {
-            core.debug = Some(debug_tools::Authority::new(
+            core.simulation.set_debug(Some(debug_tools::Authority::new(
                 starter_supplies::Manifest::load(&assets.join("config/debug-starter-chests.json"))?,
-            ));
+            )));
         }
         let mut rules = imported_rules.clone().unwrap_or_else(|| core.rules());
-        if rules.name.is_empty() && !movement_course && !core.config.save.exists() {
+        if rules.name.is_empty() && !movement_course && !core.storage.save.exists() {
             rules.name = "New World".into();
         }
         if let Some(mode) = requested_mode {
@@ -2490,13 +2496,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || requested_respawn.is_some()
             || requested_mechanics.is_some()
             || requested_friendly_fire.is_some()
-            || (!movement_course && !core.config.save.exists())
+            || (!movement_course && !core.storage.save.exists())
         {
             core.apply_initial_rules(rules)?;
         }
         if movement_course {
             if electricity_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     if roaming_course {
                         if escape_course {
                             roaming_course::prepare_escape(&mut core)?;
@@ -2528,41 +2534,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             } else if ranged_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     ranged_course::prepare(&mut core)?;
                 }
             } else if chase_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     chase_ui::prepare_course(&mut core)?;
                 }
             } else if fear_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     fear_ui::prepare_course(&mut core)?;
                 }
             } else if combat_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     combat_ui::prepare_course(&mut core)?;
                 }
             } else if behavior_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     behavior_ui::prepare_course(&mut core)?;
                 }
             } else if navigation_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     navigation_ui::prepare_course(&mut core)?;
                 }
             } else if quadruped_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     quadruped_ui::prepare_course(&mut core)?;
                 }
             } else if death_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     death_ui::prepare_course(&mut core)?;
                 }
             } else if death_inventory_course {
                 death_inventory_course::prepare(&mut core)?;
             } else if stats_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     if weapon_editor_course {
                         item_processing_course::prepare_editor(&mut core)?;
                     } else if item_processing_course {
@@ -2584,36 +2590,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             } else if let Some(kind) = sleep_kind {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     sleep_course::prepare(&mut core, kind)?;
                 }
             } else if health_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     health_ui::prepare_course(&mut core)?;
                 }
             } else if metabolism_course || levels_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     level_ui::prepare_course(&mut core)?;
                 }
             } else if ladders_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     ladder_ui::prepare_course(&mut core)?;
                 }
             } else if footsteps_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     footsteps_ui::prepare_course(&mut core)?;
                 }
             } else if material_audio_course || block_debris_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     block_debris_ui::prepare_course(&mut core)?;
                     if let Some(kind) = capture_mining_audio {
-                        core.config.natural_spawning = false;
-                        core.naked_spawn = true;
+                        core.simulation.set_natural_spawning(false);
+                        core.simulation.set_naked_spawn(true);
                         core.edit(IVec3::new(0, 66, 1), u32::from(kind));
                     }
                 }
             } else if lightning_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     lightning_server::prepare_course(&mut core, 9., true)?;
                 }
             } else if weather_course {
@@ -2687,15 +2693,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else if chest_course {
                 chest_parity::prepare_course(&mut core)?;
             } else if let Some(kind) = feeding_kind {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     feeding_course::prepare(&mut core, kind)?;
                 }
             } else if let Some(kind) = world_drop_kind {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     world_drop_capture::prepare(&mut core, kind)?;
                 }
             } else if hotbar_course {
-                if !core.config.save.exists() {
+                if !core.storage.save.exists() {
                     if let Some(template) = &capture_bird {
                         bird_capture::prepare(&mut core, template)?;
                     } else if let Some(template) = &capture_fish {
@@ -2759,15 +2765,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let root = save_directory
                 .as_deref()
                 .unwrap_or_else(|| dirs.data_local_dir());
-            let dedicated = root.join("dedicated.server.json");
-            // Preserve the former default server save when upgrading an existing
-            // deployment. Never replace an existing world with a fresh lobby.
-            let legacy = save_path.with_extension("server.json");
-            let save = if !dedicated.try_exists()? && legacy.try_exists()? {
-                legacy
-            } else {
-                dedicated
-            };
+            let save = root.join("dedicated.server.json");
             let debug = if client_options.debug_mode {
                 Some(starter_supplies::Manifest::load(
                     &assets.join("config/debug-starter-chests.json"),
@@ -2785,7 +2783,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 server_ticks,
             )?;
             eprintln!("Dedicated server endpoint: {}", service.address());
-            server_setup::run(service)?;
+            server::run_setup(service)?;
             return Ok(());
         }
         let (core, lease) = make_core()?;
@@ -2802,6 +2800,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if server_ticks.is_some() {
         return Err("--server-ticks requires --server".into());
     }
+    creature_visual::profiles()?;
+    clothing_view::geometry()?;
+    hit_values::font()?;
+    vitals_ui::temperature_regions()?;
+    let blast_sounds = blast_view::SoundChoices::load(&assets)?;
     let (connection, welcome) = if connect_address.is_some() {
         // CLI connections use the same asynchronous Join Server path as the UI,
         // including first-visitor world creation and cancellation.
@@ -2891,6 +2894,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else if capture_feeding {
         resolution.set_scale_factor_override(Some(feeding_dpi));
     }
+    let capture_controls_window = isolated_render_probe
+        || capture_miner_world
+        || capture_block_debris_world
+        || capture_health
+        || capture_i18n
+        || capture_mining_audio.is_some()
+        || capture_chest
+        || capture_modes
+        || capture_hotbar
+        || capture_world_drop
+        || capture_feeding
+        || capture_world_menu
+        || capture_sleep
+        || capture_stats
+        || capture_stats_inventory
+        || capture_item_processing
+        || capture_weapon_editor
+        || capture_ranged
+        || capture_electricity
+        || capture_voltage
+        || capture_delay
+        || capture_stateful
+        || capture_eggs
+        || capture_random_feed
+        || capture_animal_eating
+        || capture_herding
+        || capture_milking
+        || capture_converters;
+    let show_window = cfg!(target_os = "macos") || !(capture_controls_window || capture_loose);
     App::new()
         .insert_resource(simulation::models::Profiles::load()?)
         .insert_resource(voltage_capture::Capture::new(capture_voltage))
@@ -3001,32 +3033,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             None
         }))
-        .insert_resource(CaptureWindow(
-            capture_i18n
-                || capture_mining_audio.is_some()
-                || capture_chest
-                || capture_modes
-                || capture_hotbar
-                || capture_world_drop
-                || capture_feeding
-                || capture_world_menu
-                || capture_sleep
-                || capture_stats
-                || capture_stats_inventory
-                || capture_item_processing
-                || capture_weapon_editor
-                || capture_ranged
-                || capture_electricity
-                || capture_voltage
-                || capture_delay
-                || capture_stateful
-                || capture_eggs
-                || capture_random_feed
-                || capture_animal_eating
-                || capture_herding
-                || capture_milking
-                || capture_converters,
-        ))
+        .insert_resource(CaptureWindow(capture_controls_window))
         .insert_resource(browser)
         .insert_resource(connection)
         .insert_resource(game)
@@ -3057,6 +3064,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(projectiles::Profiles::load()?)
         .init_resource::<dropped::DropMeshes>()
         .init_resource::<blast_view::Presentation>()
+        .insert_resource(blast_sounds)
         .init_resource::<burnt_view::Presentation>()
         .init_resource::<block_debris_view::Presentation>()
         .init_resource::<material_audio_view::Presentation>()
@@ -3153,58 +3161,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         resolution,
                         // Metal needs a visible drawable for render-readiness
                         // and screenshot courses; hidden Cocoa windows stall.
-                        visible: cfg!(target_os = "macos")
-                            || !capture_i18n
-                                && capture_mining_audio.is_none()
-                                && !capture_chest
-                                && !capture_modes
-                                && !capture_hotbar
-                                && !capture_world_drop
-                                && !capture_loose
-                                && !capture_feeding
-                                && !capture_world_menu
-                                && !capture_sleep
-                                && !capture_stats
-                                && !capture_stats_inventory
-                                && !capture_item_processing
-                                && !capture_weapon_editor
-                                && !capture_ranged
-                                && !capture_electricity
-                                && !capture_voltage
-                                && !capture_delay
-                                && !capture_stateful
-                                && !capture_eggs
-                                && !capture_random_feed
-                                && !capture_animal_eating
-                                && !capture_herding
-                                && !capture_milking
-                                && !capture_converters,
-                        focused: cfg!(target_os = "macos")
-                            || !capture_i18n
-                                && capture_mining_audio.is_none()
-                                && !capture_chest
-                                && !capture_modes
-                                && !capture_hotbar
-                                && !capture_world_drop
-                                && !capture_loose
-                                && !capture_feeding
-                                && !capture_world_menu
-                                && !capture_sleep
-                                && !capture_stats
-                                && !capture_stats_inventory
-                                && !capture_item_processing
-                                && !capture_weapon_editor
-                                && !capture_ranged
-                                && !capture_electricity
-                                && !capture_voltage
-                                && !capture_delay
-                                && !capture_stateful
-                                && !capture_eggs
-                                && !capture_random_feed
-                                && !capture_animal_eating
-                                && !capture_herding
-                                && !capture_milking
-                                && !capture_converters,
+                        visible: show_window,
+                        focused: show_window,
                         ..default()
                     }),
                     ..default()

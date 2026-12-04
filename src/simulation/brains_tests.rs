@@ -29,7 +29,7 @@ fn creature(app: &mut App, id: u64, name: &str, position: Vec3) -> Entity {
         age: 0.,
         profile,
     })
-    .into_legacy()
+    .into_record()
     .unwrap();
     c.body.as_mut().unwrap().standing = Some(2);
     spawn_creature(app.world_mut(), c).unwrap()
@@ -77,7 +77,7 @@ fn ecs_brains_keep_resident_entities_and_initialize_aliases_and_loaded_motion_on
         "Cow_Brown"
     );
     assert_eq!(
-        app.world().get::<CreatureProjection>(cow).unwrap().0.model,
+        creature_snapshot(app.world(), cow).unwrap().view.model,
         "Cow_Brown"
     );
     assert!(app.world().resource::<Events>().save);
@@ -134,7 +134,6 @@ fn ecs_brain_geometry_matches_native_read_models_for_players_quadrupeds_birds_an
             flat: true,
             survival: true,
             save: dir.path().join("frames.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -144,7 +143,7 @@ fn ecs_brain_geometry_matches_native_read_models_for_players_quadrupeds_birds_an
     actor.view.yaw = 0.4;
     actor.view.health = 0.35;
     actor.body.as_mut().unwrap().velocity = [1., 2., 3.];
-    let player = spawn_player(app.world_mut(), actor.clone(), false).unwrap();
+    spawn_player(app.world_mut(), actor.clone(), false).unwrap();
     core.put_player(1, actor);
     let first = body_frame(app.world(), BodyId::Player(1)).unwrap();
     let expected = core
@@ -158,11 +157,6 @@ fn ecs_brain_geometry_matches_native_read_models_for_players_quadrupeds_birds_an
     );
     assert_eq!(first.health, 0.35);
     assert_eq!(first.velocity, expected.velocity);
-    app.world_mut()
-        .get_mut::<PlayerProjection>(player)
-        .unwrap()
-        .0
-        .health = 999.;
     assert_eq!(
         body_frame(app.world(), BodyId::Player(1)).unwrap().health,
         0.35
@@ -458,22 +452,19 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
     creature(&mut app, 2, "Cow_Brown", Vec3::new(0.5, 65., 0.5));
     let (bird, _) = take_creature(app.world_mut(), 9).unwrap();
     let (cow, _) = take_creature(app.world_mut(), 2).unwrap();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let chunk = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
-    let mut lighting = crate::lighting::State::default();
     let mut pickables = crate::pickables::Pickables::new(42);
     pickables.add(2, 3, [5., 65., 5.], Some([0.; 3]), None, 0.);
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
+    authority.set_catalog(catalog);
     authority.restore_pickables(pickables).unwrap();
     let retained = authority.pickable_entity(1);
     let out = authority
         .actors(
             actors::Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
-                lighting: &mut lighting,
-
                 frame: Frame {
                     game_time: 2.,
                     age: 2.,
@@ -489,7 +480,6 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
                 players: (BTreeMap::from([(1, actor)])).into(),
                 connected: BTreeSet::new(),
                 creatures: vec![bird, cow].into(),
-                audio: None,
                 friendly_fire: true,
             },
         )
@@ -501,7 +491,7 @@ fn actor_adapter_moves_actual_records_offline_players_items_and_dense_resource_s
     );
     assert_eq!(out.players[&1].view.inventory.slots.as_ptr(), inventory);
     assert_eq!(
-        std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
+        std::ptr::from_ref(authority.terrain().chunks.get(&IVec2::ZERO).unwrap()),
         chunk
     );
     assert_eq!(

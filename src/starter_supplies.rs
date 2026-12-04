@@ -3,7 +3,7 @@
 use crate::authority::Core;
 use bevy::{math::IVec3, prelude::Resource};
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -29,13 +29,7 @@ impl Manifest {
         if self.version != 1 || self.chests.is_empty() || self.chests.len() > 8 {
             return Err("Unsupported starter chest manifest".into());
         }
-        let ids: BTreeMap<_, _> = include_str!("block_ids.txt")
-            .lines()
-            .map(|line| {
-                let (id, name) = line.split_once(' ').unwrap();
-                (name, id.parse::<u32>().unwrap())
-            })
-            .collect();
+        let ids = crate::catalog::block_classes()?;
         let mut names = std::collections::BTreeSet::new();
         self.chests
             .iter()
@@ -57,7 +51,7 @@ impl Manifest {
                         if *data > 0x3ffff || *count == 0 || id == 0 {
                             return Err("Invalid starter item data/count".into());
                         }
-                        let value = id | (*data << 14);
+                        let value = u32::from(id) | (*data << 14);
                         Ok((
                             value,
                             (*count).min(crate::pickables::properties(value).max_stack),
@@ -71,14 +65,14 @@ impl Manifest {
     pub fn place(&self, core: &mut Core) -> Result<Vec<[i32; 3]>, String> {
         if !(core.simulation.player_count() == 0)
             || !core.simulation.chests_snapshot().is_empty()
-            || core.config.source.is_some()
+            || core.storage.source.is_some()
         {
             return Err("Starter supplies require an unoccupied new world".into());
         }
         let spawn = IVec3::new(
-            core.spawn[0].floor() as i32,
-            (core.spawn[1] - crate::locomotion::EYE).floor() as i32,
-            core.spawn[2].floor() as i32,
+            core.simulation.spawn_point()[0].floor() as i32,
+            (core.simulation.spawn_point()[1] - crate::locomotion::EYE).floor() as i32,
+            core.simulation.spawn_point()[2].floor() as i32,
         );
         self.place_near(core, spawn)
     }
@@ -98,17 +92,17 @@ impl Manifest {
                         continue;
                     }
                     let p = spawn + IVec3::new(x, 0, z);
-                    core.world.ensure(crate::terrain::key(p));
+                    core.simulation.terrain_mut().ensure(crate::terrain::key(p));
                     for dy in (-4..=4).rev() {
                         let p = p + IVec3::Y * dy;
                         if !(1..254).contains(&p.y)
-                            || core.world.get(p) != 0
-                            || core.world.get(p + IVec3::Y) != 0
+                            || core.simulation.terrain().get(p) != 0
+                            || core.simulation.terrain().get(p + IVec3::Y) != 0
                         {
                             continue;
                         }
-                        let ground = core.world.get(p - IVec3::Y);
-                        if !core.world.collidable[ground as usize]
+                        let ground = core.simulation.terrain().get(p - IVec3::Y);
+                        if !core.simulation.terrain().collidable[ground as usize]
                             || matches!(ground, 12..=15 | 225 | 256 | 263)
                         {
                             continue;

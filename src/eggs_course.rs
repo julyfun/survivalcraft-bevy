@@ -11,7 +11,7 @@ use bevy::math::{IVec3, Vec3};
 /// No live random, importance, phase, frequency or clock is modified.
 pub const BIRD: u64 = 1793469;
 pub fn prepare(core: &mut Core) -> Result<(), String> {
-    if core.config.save.exists() || !(core.simulation.player_count() == 0) {
+    if core.storage.save.exists() || !(core.simulation.player_count() == 0) {
         return Err("Egg course requires a fresh private world".into());
     }
     let (owner, _) = core.join("Player".into(), None)?;
@@ -43,10 +43,10 @@ pub fn prepare(core: &mut Core) -> Result<(), String> {
     core.simulation
         .set_furnace(
             cell.to_array(),
-            crate::furnace::Furnace::new(2, core.revision, 42),
+            crate::furnace::Furnace::new(2, core.revision(), 42),
         )
         .unwrap_or_else(|error| core.simulation_error = Some(error));
-    let course_survival = core.config.survival;
+    let course_survival = core.simulation.survival();
     for (i, player_id) in core
         .simulation
         .player_ids()

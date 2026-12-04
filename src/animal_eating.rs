@@ -1,4 +1,5 @@
 //! Original dropped-food diet, candidate slots and EatPickable state machine.
+use crate::builtin::Json;
 use crate::{
     creature_path::DirectPath,
     navigation::{self, Target},
@@ -7,23 +8,39 @@ use crate::{
 };
 use bevy::math::Vec3;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 #[derive(Deserialize)]
 pub struct Data {
     pub profiles: BTreeMap<String, [f32; 6]>,
     pub food_types: Vec<u8>,
 }
+static DATA: Json<Data> = Json::new(
+    "animal food metadata",
+    include_bytes!("data/animal-food24.json"),
+)
+.checked(|data: &Data| {
+    if data.food_types.len() != 1024 || data.food_types.iter().any(|&kind| kind >= 6) {
+        return Err("Invalid food type table");
+    }
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        let d: Data = serde_json::from_str(include_str!("data/animal-food24.json")).unwrap();
-        assert_eq!(d.food_types.len(), 1024);
-        assert!(d.food_types.iter().all(|&i| i < 6));
-        d
-    })
+    static EMPTY: Data = Data {
+        profiles: BTreeMap::new(),
+        food_types: Vec::new(),
+    };
+    DATA.get().unwrap_or(&EMPTY)
 }
 pub fn accepts(profile: &[f32; 6], value: u32) -> bool {
-    profile[data().food_types[(value & 1023) as usize] as usize] > 0.
+    data()
+        .food_types
+        .get((value & 1023) as usize)
+        .is_some_and(|&kind| profile[usize::from(kind)] > 0.)
 }
 #[derive(Clone, Debug, Default)]
 pub struct Cache {

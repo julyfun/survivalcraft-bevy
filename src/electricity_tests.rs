@@ -43,7 +43,7 @@ fn notify(state: &mut State, world: &mut Terrain) {
 #[test]
 fn original_electric_ports_paths_colors_packing_and_clock() {
     let r = reference();
-    let t = tables();
+    let t = tables().unwrap();
     let mut queries = 0;
     for row in r["connectors"].as_array().unwrap() {
         let value = u(&row["id"]) | (u(&row["data"]) << 14);

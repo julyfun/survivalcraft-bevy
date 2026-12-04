@@ -23,19 +23,38 @@ struct Data {
     blocks: Vec<Row>,
     eggs: Vec<Row>,
 }
+fn data() -> Result<&'static Data, &'static String> {
+    static DATA: OnceLock<Result<Data, String>> = OnceLock::new();
+    DATA.get_or_init(|| {
+        let data: Data = serde_json::from_slice(include_bytes!("data/food24.json"))
+            .map_err(|error| format!("Cannot load food properties: {error}"))?;
+        if data.blocks.is_empty()
+            || data
+                .blocks
+                .iter()
+                .enumerate()
+                .any(|(id, row)| row.value as usize != id)
+        {
+            return Err("Food properties have an invalid block index".into());
+        }
+        Ok(data)
+    })
+    .as_ref()
+}
+
+pub fn validate_metadata() -> Result<(), String> {
+    data().map(|_| ()).map_err(String::clone)
+}
+
 pub fn properties(value: u32) -> Option<Properties> {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    let data = DATA.get_or_init(|| {
-        serde_json::from_slice(include_bytes!("data/food24.json"))
-            .expect("original food properties")
-    });
+    let data = data().ok()?;
     let id = value & 1023;
     let packed = value >> 14;
     let row = if id == 118 {
         data.eggs
             .get((((packed >> 4) & 4095) * 2 + (packed & 1)) as usize)?
     } else {
-        data.blocks.get(id as usize).unwrap_or(&data.blocks[0])
+        data.blocks.get(id as usize).or(data.blocks.first())?
     };
     debug_assert!(id >= 300 || id == 118 || row.value == id);
     Some(Properties {

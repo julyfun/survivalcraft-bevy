@@ -97,11 +97,13 @@ impl Store {
 #[derive(Resource, Default)]
 pub(super) struct Stores(pub BTreeMap<[i32; 3], Entity>, pub BTreeSet<[i32; 3]>);
 
+#[cfg(test)]
 pub struct Batch {
     pub requests: Vec<Request>,
     pub players: players::Input,
     pub stores: Vec<Store>,
 }
+#[cfg(test)]
 pub struct Output {
     #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
@@ -115,18 +117,19 @@ pub fn configure(app: &mut App) {
         .init_resource::<Stores>()
         .init_resource::<drops::Pending>()
         .init_schedule(InventoryStep)
-        .add_systems(InventoryStep, (process, drops::materialize).chain())
-        .add_systems(
-            AuthorityStep,
-            (
-                items::flush_pending,
-                lifecycle::reconcile,
-                process,
-                drops::materialize,
-            )
-                .chain()
-                .in_set(Phase::Inventory),
-        );
+        .add_systems(InventoryStep, (process, drops::materialize).chain());
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (
+            items::flush_pending,
+            lifecycle::reconcile,
+            process,
+            drops::materialize,
+        )
+            .chain()
+            .in_set(FixturePhase::Inventory),
+    );
 }
 pub fn spawn_store(world: &mut World, store: Store) -> Result<Entity, String> {
     if world.resource::<Stores>().0.contains_key(&store.cell) {
@@ -454,29 +457,27 @@ fn transfer(stores: &mut crafting_table::Stores<'_>, t: &Transfer) -> Result<(),
 }
 
 impl AuthorityWorld {
+    pub fn run_inventory(&mut self, rules: Rules, frame: Frame, requests: Vec<Request>) -> Events {
+        self.world.insert_resource(rules);
+        self.world.insert_resource(frame);
+        self.world.resource_mut::<Requests>().0 = requests;
+        self.world.run_schedule(InventoryStep);
+        std::mem::take(&mut *self.world.resource_mut::<Events>())
+    }
+    #[cfg(test)]
     pub fn inventory_changes(
         &mut self,
         rules: Rules,
         frame: Frame,
         batch: Batch,
-        catalog: &mut Catalog,
     ) -> Result<Output, String> {
         let cohort = self.enter_players(batch.players)?;
         for store in batch.stores {
             spawn_store(&mut self.world, store)?;
         }
-        self.world.insert_resource(rules);
-        self.world.insert_resource(frame);
-        self.world.resource_mut::<Requests>().0 = batch.requests;
-        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        self.world.run_schedule(InventoryStep);
-        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        let _players = self.finish_players(cohort, true, false)?;
-        Ok(Output {
-            #[cfg(test)]
-            players: _players,
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
-        })
+        let events = self.run_inventory(rules, frame, batch.requests);
+        let players = self.finish_players(cohort, true)?;
+        Ok(Output { players, events })
     }
 }
 

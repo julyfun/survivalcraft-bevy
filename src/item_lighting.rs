@@ -22,7 +22,7 @@ pub fn sample(world: &crate::terrain::Terrain, position: Vec3, previous: u8) -> 
 pub fn fresh(world: &crate::terrain::Terrain, position: Vec3, previous: u8, fresh: bool) -> u8 {
     let sampled = sample(world, position, previous);
     let p = position.floor().as_ivec3();
-    if !fresh || crate::lighting::data().items[(world.value(p) & 1023) as usize].transparent {
+    if !fresh || crate::lighting::block(world.value(p)).transparent {
         return sampled;
     }
     [
@@ -36,7 +36,7 @@ pub fn fresh(world: &crate::terrain::Terrain, position: Vec3, previous: u8, fres
     .into_iter()
     .filter_map(|d| {
         let q = p + d;
-        crate::lighting::data().items[(world.value(q) & 1023) as usize]
+        crate::lighting::block(world.value(q))
             .transparent
             .then(|| world.display_light_at(q).saturating_sub(1))
     })
@@ -58,10 +58,19 @@ pub fn color(color: [f32; 4], light: u8) -> [f32; 4] {
     .to_linear()
     .to_f32_array()
 }
+static MASK: crate::builtin::Json<std::collections::BTreeMap<u32, Vec<usize>>> =
+    crate::builtin::Json::new(
+        "emissive item mask",
+        include_bytes!("data/item-emissive24.json"),
+    );
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    MASK.validate()
+}
+
 pub fn emissive(value: u32, index: usize) -> bool {
-    static MASK: std::sync::OnceLock<std::collections::BTreeMap<u32, Vec<usize>>> =
-        std::sync::OnceLock::new();
-    MASK.get_or_init(|| serde_json::from_str(include_str!("data/item-emissive24.json")).unwrap())
-        .get(&value)
+    MASK.get()
+        .ok()
+        .and_then(|mask| mask.get(&value))
         .is_some_and(|mask| mask.binary_search(&index).is_ok())
 }

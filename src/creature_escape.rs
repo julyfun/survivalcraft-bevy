@@ -1,4 +1,5 @@
 //! Original FlyAway/SwimAway decisions. Authority owns events and environment queries.
+use crate::builtin::Json;
 use crate::{
     creature_path::DirectPath,
     locomotion::BodyId,
@@ -7,7 +8,7 @@ use crate::{
 };
 use bevy::math::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 #[derive(Deserialize)]
 pub struct Profile {
     pub category: u32,
@@ -19,9 +20,18 @@ pub struct Data {
     pub profiles: BTreeMap<String, Profile>,
     pub wings: Vec<String>,
 }
+static DATA: Json<Data> = Json::new("escape metadata", include_bytes!("data/escape24.json"));
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("data/escape24.json")).unwrap())
+    static EMPTY: Data = Data {
+        profiles: BTreeMap::new(),
+        wings: Vec::new(),
+    };
+    DATA.get().unwrap_or(&EMPTY)
 }
 pub trait World: crate::creature_roaming::World {
     fn perch(&self, x: i32, z: i32) -> Option<f32>;
@@ -227,7 +237,9 @@ impl Fly {
                 if !self.active || path.target.point.is_none() || path.stuck {
                     self.phase = FlyPhase::Looking;
                     self.importance = 0.;
-                } else if fly_score(c.position, path.target.point.unwrap(), None, c.threats) < 4. {
+                } else if let Some(point) = path.target.point
+                    && fly_score(c.position, point, None, c.threats) < 4.
+                {
                     path.set(Target {
                         point: Some(fly_destination(
                             world,

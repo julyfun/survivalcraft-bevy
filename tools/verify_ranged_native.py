@@ -1,4 +1,5 @@
 """Native ordinary-input course. No save/replica mutation after Runtime starts."""
+from protocol_version import SAVE_VERSION
 import argparse
 import hashlib
 import json
@@ -77,7 +78,7 @@ for slot, wear in [(0, 39), (1, 20), (2, 24), (3, 24)]:
 assert final[10]['count'] == (4 if a.mode == 'Survival' else 9999)
 save = json.loads(next(directory.glob('*.server.json')).read_bytes())
 owner = save['players'][str(save['local_owner'])]
-assert save['version'] == 7 and owner['view']['inventory'] == states[19]['inventory']
+assert save['version'] == SAVE_VERSION and owner['view']['inventory'] == states[19]['inventory']
 assert owner['ranged'] == states[19]['statistics'] and owner['ranged']['attacks'] == 11
 assert 'weapon' not in owner and 'aim' not in owner['view']
 assert len(r['images']) == 13

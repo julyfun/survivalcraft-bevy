@@ -9,7 +9,9 @@ pub fn prepare_course(
     mode: u8,
 ) -> Result<(), String> {
     crate::calendar_ui::prepare_course(core, year, mode)?;
-    core.blast = crate::blast::State::new(core.config.seed);
+    core.simulation
+        .reset_weather_blast_effects(core.simulation.seed())?;
+    drop(core.simulation.take_explosion_terrain_changes());
     for x in -4..=18 {
         for z in -4..=14 {
             for y in 65..=76 {
@@ -31,8 +33,9 @@ pub fn prepare_course(
         core.edit(IVec3::new(x, 64, z), 3);
         core.edit(IVec3::new(x, 65, z), 209 | (15 << 14));
     }
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 6.5];
-    let course_spawn = core.spawn;
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 6.5]);
+    let course_spawn = core.simulation.spawn_point();
     for player_id in core.simulation.player_ids().collect::<Vec<_>>().into_iter() {
         core.simulation.configure_player(player_id, |a| {
             a.view.position = course_spawn;
@@ -43,7 +46,7 @@ pub fn prepare_course(
     }
     let elapsed = core.simulation.time().elapsed;
     let season = core.simulation.time().calendar.view(elapsed).season;
-    core.simulation.time_mut().weather = crate::weather::State::new(core.config.seed);
+    core.simulation.time_mut().weather = crate::weather::State::new(core.simulation.seed());
     core.simulation
         .time_mut()
         .weather
@@ -52,7 +55,7 @@ pub fn prepare_course(
         .time_mut()
         .weather
         .update(elapsed, 1., season);
-    core.world.weather = core.simulation.time().weather.view();
+    core.simulation.terrain_mut().weather = core.simulation.time().weather.view();
     core.save()
 }
 #[derive(Resource, Default)]
@@ -158,6 +161,7 @@ fn captured(
     time: Res<Time<Real>>,
     mut client: ResMut<crate::client::Client>,
     diagnostics: crate::world_fog_view::Diagnostics,
+    mut exit: MessageWriter<AppExit>,
 ) {
     let CaptureState {
         shots,
@@ -181,14 +185,22 @@ fn captured(
         game.environment.season,
         if shot.0 { "-roof" } else { "" }
     );
-    let image = capture
-        .image
-        .clone()
-        .try_into_dynamic()
-        .expect("Native weather image");
-    image
-        .save(format!("{stem}.png"))
-        .expect("Save weather screenshot");
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode weather ui screenshot",
+        capture.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save weather ui screenshot",
+        image.save(format!("{stem}.png")),
+    )
+    .is_none()
+    {
+        return;
+    }
     let sinks: Vec<_> = sound
         .iter()
         .map(|s| serde_json::json!({"volume":s.volume().to_linear(),"paused":s.is_paused()}))
@@ -199,11 +211,9 @@ fn captured(
         camera.translation.z.floor() as i32,
     );
     let report = serde_json::json!({"world_materials":diagnostics.report(client.creatures.len()),"production_authority":true,"native_gpu_capture":true,"weather":game.weather,"environment":game.environment,"elapsed":game.elapsed,"vitals":game.vitals,"presentation":display.report(),"impacts":effects.report(),"audio_sinks":sinks,"camera":camera.translation.to_array(),"camera_shaft":camera_shaft,"ordinary_input_roof_route":shot.0,"open_campfire":world.value(IVec3::new(-2,65,1)),"roof_campfire":world.value(IVec3::new(7,65,4)),"open_shaft":crate::weather::column(&world,0,6),"roof_shaft":crate::weather::column(&world,7,6)});
-    std::fs::write(
-        format!("{stem}.json"),
-        serde_json::to_vec_pretty(&report).unwrap(),
-    )
-    .expect("Save native weather report");
+    if !crate::capture_output::json(&mut exit, format!("{stem}.json"), &report) {
+        return;
+    }
     client.queue(crate::protocol::Intent::Save);
     if audit.effects && !shot.0 {
         audit.phase = 1;

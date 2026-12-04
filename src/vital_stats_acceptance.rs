@@ -1,17 +1,36 @@
 //! Production local queues and TCP; all scene writes precede Runtime creation.
 use super::*;
 fn scene(mode: crate::world_rules::Mode, tcp: bool) -> (Harness, usize, usize) {
+    sleep_scene(mode, tcp, crate::sleep_course::Kind::Manual)
+}
+
+fn sleep_scene(
+    mode: crate::world_rules::Mode,
+    owner_tcp: bool,
+    kind: crate::sleep_course::Kind,
+) -> (Harness, usize, usize) {
     let dir = tempfile::tempdir().unwrap();
     let mut c = core(dir.path(), mode != crate::world_rules::Mode::Creative).unwrap();
-    c.catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
+    c.simulation
+        .set_catalog(Catalog::load(std::path::Path::new("assets")).unwrap());
     c.apply_initial_rules(crate::world_rules::Rules {
         mode,
         ..Default::default()
     })
     .unwrap();
-    crate::sleep_course::prepare(&mut c, crate::sleep_course::Kind::Manual).unwrap();
+    crate::sleep_course::prepare(&mut c, kind).unwrap();
     let id = c.local_owner.unwrap();
     let token = c.player(id).unwrap().token.clone();
+    let companion = if matches!(kind, crate::sleep_course::Kind::Multiplayer) {
+        let other = c
+            .simulation
+            .player_ids()
+            .find(|&other| other != id)
+            .unwrap();
+        Some(c.player(other).unwrap().token.clone())
+    } else {
+        None
+    };
     let runtime = Runtime::new(
         c,
         Some("127.0.0.1:0".parse().unwrap()),
@@ -24,12 +43,102 @@ fn scene(mode: crate::world_rules::Mode, tcp: bool) -> (Harness, usize, usize) {
         peers: Vec::new(),
         _dir: dir,
     };
-    let owner = h.add(tcp, Some(token)).unwrap();
-    let other = h.add(true, None).unwrap();
+    let owner = h.add(owner_tcp, Some(token)).unwrap();
+    let other = h.add(companion.is_none() || !owner_tcp, companion).unwrap();
     for who in [owner, other] {
         inventory_command(&mut h, who, Intent::Input(Input::default()), true).unwrap();
     }
     (h, owner, other)
+}
+
+#[test]
+fn mixed_transport_sleep_accelerates_only_with_both_players_asleep_and_pauses_after_wake() {
+    let tick = |h: &mut Harness, peers: [usize; 2], active| {
+        let sequences = peers.map(|peer| {
+            h.peers[peer]
+                .send(Intent::Input(Input {
+                    active,
+                    ..Default::default()
+                }))
+                .unwrap()
+        });
+        h.pump().unwrap();
+        for (peer, sequence) in peers.into_iter().zip(sequences) {
+            assert_eq!(h.peers[peer].accepted(sequence), Some(true));
+        }
+    };
+    let fully_asleep = |h: &Harness, peer: usize| {
+        h.peers[peer]
+            .you
+            .as_ref()
+            .and_then(|view| view.sleep.as_ref())
+            .is_some_and(|sleep| sleep.sleeping && sleep.factor == 1.)
+    };
+    let elapsed = |h: &Harness| h.runtime.core.simulation.time().elapsed;
+
+    for owner_tcp in [false, true] {
+        let (mut h, owner, other) = sleep_scene(
+            crate::world_rules::Mode::Survival,
+            owner_tcp,
+            crate::sleep_course::Kind::Multiplayer,
+        );
+        let peers = [owner, other];
+        tick(&mut h, peers, true);
+        inventory_command(&mut h, owner, Intent::Sleep, true).unwrap();
+        let start = elapsed(&h);
+        for _ in 0..120 {
+            tick(&mut h, peers, true);
+        }
+        assert!(fully_asleep(&h, owner));
+        assert!(!fully_asleep(&h, other));
+        assert!((elapsed(&h) - start - 4.).abs() < 0.00002);
+
+        inventory_command(&mut h, other, Intent::Sleep, true).unwrap();
+        for _ in 0..120 {
+            tick(&mut h, peers, true);
+            if peers.into_iter().all(|peer| fully_asleep(&h, peer)) {
+                break;
+            }
+        }
+        assert!(peers.into_iter().all(|peer| fully_asleep(&h, peer)));
+        let start = elapsed(&h);
+        let before_tick = h.runtime.core.tick();
+        tick(&mut h, peers, true);
+        assert_eq!(h.runtime.core.tick(), before_tick + 1);
+        // The first accelerated tick starts with the previous frame's delta.
+        assert!((elapsed(&h) - start - (f64::from(DT) + 39. * f64::from(0.05f32))).abs() < 0.00002);
+        let start = elapsed(&h);
+        tick(&mut h, peers, true);
+        assert!((elapsed(&h) - start - 2.).abs() < 0.00002);
+
+        let can_wake = |h: &Harness, peer: usize| {
+            h.peers[peer]
+                .you
+                .as_ref()
+                .and_then(|view| view.sleep.as_ref())
+                .is_some_and(|sleep| sleep.manual_wake)
+        };
+        for _ in 0..8 {
+            if peers.into_iter().all(|peer| can_wake(&h, peer)) {
+                break;
+            }
+            tick(&mut h, peers, true);
+        }
+        assert!(peers.into_iter().all(|peer| can_wake(&h, peer)));
+        inventory_command(&mut h, other, Intent::WakeUp, true).unwrap();
+        let start = elapsed(&h);
+        tick(&mut h, peers, true);
+        assert!((elapsed(&h) - start - f64::from(DT)).abs() < 0.00002);
+        inventory_command(&mut h, owner, Intent::WakeUp, true).unwrap();
+        tick(&mut h, peers, false);
+        let start = elapsed(&h);
+        let before_tick = h.runtime.core.tick();
+        for _ in 0..5 {
+            h.pump().unwrap();
+        }
+        assert_eq!(elapsed(&h), start);
+        assert_eq!(h.runtime.core.tick(), before_tick + 5);
+    }
 }
 fn active(h: &mut Harness, who: usize) {
     inventory_command(
@@ -69,10 +178,10 @@ fn vital_stats_authority_owner_projection_modes_and_transient_subscription() {
             let encoded = serde_json::to_value(h.runtime.core.snapshot(h.peers[other].id)).unwrap();
             assert!(encoded["Snapshot"]["stats"].is_null());
             inventory_command(&mut h, owner, Intent::Save, true).unwrap();
-            let saved = std::fs::read(&h.runtime.core.config.save).unwrap();
+            let saved = std::fs::read(&h.runtime.core.storage.save).unwrap();
             assert!(!String::from_utf8_lossy(&saved).contains("inspecting_stats"));
             let restored = Core::open(
-                h.runtime.core.config.clone(),
+                h.runtime.core.launch_config(),
                 Catalog::load(std::path::Path::new("assets")).unwrap(),
             )
             .unwrap();
@@ -148,7 +257,7 @@ fn vital_stats_choke_uses_own_canonical_damage_death_drop_save_and_respawn() {
         }
         inventory_command(&mut h, owner, Intent::Save, true).unwrap();
         let loaded = Core::open(
-            h.runtime.core.config.clone(),
+            h.runtime.core.launch_config(),
             Catalog::load(std::path::Path::new("assets")).unwrap(),
         )
         .unwrap();
@@ -160,7 +269,7 @@ fn vital_stats_choke_uses_own_canonical_damage_death_drop_save_and_respawn() {
                 .life
                 .as_ref()
                 .unwrap()
-                .view(loaded.tick)
+                .view(loaded.tick())
                 .respawn_ready
         );
         inventory_command(&mut h, owner, Intent::Respawn, true).unwrap();

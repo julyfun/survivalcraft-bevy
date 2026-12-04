@@ -222,12 +222,14 @@ fn moving_chunk_index_matches_all_set_pairs_before_and_after_cross_chunk_updates
 #[test]
 fn moving_adapter_preserves_resident_entities_and_storage_on_invalid_clock() {
     let mut app = fixture();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let chunk = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
     let set = column(1, CELL);
     let blocks = set.blocks.as_ptr();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
+    authority.set_catalog(catalog);
     let state = moving_blocks::State {
         next: 1,
         sets: vec![set],
@@ -237,8 +239,6 @@ fn moving_adapter_preserves_resident_entities_and_storage_on_invalid_clock() {
     authority.restore_moving(state).unwrap();
     let events = authority
         .moving(Context {
-            terrain: &mut terrain,
-            catalog: &mut catalog,
             frame: Frame {
                 dt: f32::NAN,
                 ..Default::default()
@@ -256,7 +256,7 @@ fn moving_adapter_preserves_resident_entities_and_storage_on_invalid_clock() {
         blocks
     );
     assert_eq!(
-        std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
+        std::ptr::from_ref(authority.terrain().chunks.get(&IVec2::ZERO).unwrap()),
         chunk
     );
     assert_eq!(
@@ -280,13 +280,12 @@ fn resident_moving_sets_keep_entities_and_block_buffers_through_native_phases_an
             flat: true,
             survival: true,
             save: directory.path().join("resident-moving.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
     )
     .unwrap();
-    core.world = app.world_mut().remove_resource::<Terrain>().unwrap();
+    *core.simulation.terrain_mut() = app.world_mut().remove_resource::<Terrain>().unwrap();
     let prepare = |core: &mut crate::authority::Core, cell: IVec3| {
         core.edit(cell - IVec3::Y, 3);
         core.edit(cell, 7);
@@ -294,7 +293,7 @@ fn resident_moving_sets_keep_entities_and_block_buffers_through_native_phases_an
         core.edit(cell - IVec3::Y, 0);
     };
     prepare(&mut core, CELL);
-    core.tick = 1;
+    core.simulation.set_tick(1);
     core.update_moving_blocks().unwrap();
     let entity = *core
         .simulation
@@ -316,7 +315,7 @@ fn resident_moving_sets_keep_entities_and_block_buffers_through_native_phases_an
     let registry = std::ptr::from_ref(core.simulation.world.resource::<Registry>());
     let mut landed = None;
     for tick in 2..=180 {
-        core.tick = tick;
+        core.simulation.set_tick(tick);
         if tick == 3 {
             prepare(&mut core, CELL + IVec3::X * 3);
         }
@@ -343,7 +342,8 @@ fn resident_moving_sets_keep_entities_and_block_buffers_through_native_phases_an
             } else {
                 assert!(core.simulation.moving_active().any(|set| set.id == 1));
                 assert!(
-                    core.world
+                    core.simulation
+                        .terrain()
                         .moving
                         .in_box(Vec3::new(3., 63., 3.), Vec3::new(6., 75., 6.))
                         .next()
@@ -368,8 +368,8 @@ fn resident_moving_sets_keep_entities_and_block_buffers_through_native_phases_an
         0
     );
     for x in [4, 7] {
-        assert_eq!(core.world.get(IVec3::new(x, 65, 4)), 7);
-        assert_eq!(core.world.get(IVec3::new(x, 66, 4)), 6);
+        assert_eq!(core.simulation.terrain().get(IVec3::new(x, 65, 4)), 7);
+        assert_eq!(core.simulation.terrain().get(IVec3::new(x, 66, 4)), 6);
     }
 }
 

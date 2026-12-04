@@ -14,7 +14,7 @@ fn item_processing_draw_states_match_every_original_queued_vertex() {
     let source: Value = serde_json::from_slice(&raw).unwrap();
     let draws = source["draws"].as_array().unwrap();
     assert_eq!(draws.len(), 175);
-    assert_eq!(data().models.len(), 1596);
+    assert_eq!(data().unwrap().models.len(), 1596);
     let mut vertices = 0;
     let mut captures = 0;
     for draw in draws {
@@ -55,7 +55,7 @@ fn item_processing_draw_states_match_every_original_queued_vertex() {
                 2 => model.geometry(Mode::Third),
                 3 => model.geometry(Mode::World),
                 5 => model.projected(),
-                _ => &model.source().geometries[model.geometry[index]],
+                _ => &model.geometries[model.geometry[index]],
             };
             assert_eq!(geometry.texture, expected["texture"].as_str().unwrap());
             let rows = expected["vertices"].as_array().unwrap();
@@ -89,7 +89,7 @@ fn item_processing_draw_states_match_every_original_queued_vertex() {
 fn item_processing_weapon_states_keep_a_stable_localization_identity() {
     for locale in ["en-US", "zh-CN"] {
         let text = crate::i18n::I18n::new(Some(locale), None).unwrap();
-        for model in weapon_data().models.iter() {
+        for model in weapon_data().unwrap().models.iter() {
             assert_eq!(
                 text.item_name(model.value, "missing"),
                 text.item_name(model.value & 1023, "missing")

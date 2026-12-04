@@ -1,8 +1,9 @@
 //! Original Pilot scheduling, destination tests, avoidance and terrain safety.
+use crate::builtin::Json;
 use crate::{locomotion::BodyId, noise::Random, terrain::Terrain};
 use bevy::math::{IVec3, Vec2, Vec3};
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 #[derive(Deserialize)]
 pub struct Properties {
     pub blocks: Vec<Block>,
@@ -40,22 +41,56 @@ impl Profile {
             .map(|v| v * (0.85 + random.unit() * (1. - 0.85)))
     }
 }
+static DATA: Json<Properties> = Json::new(
+    "navigation metadata",
+    include_bytes!("data/navigation24.json"),
+)
+.checked(|data: &Properties| {
+    if data.blocks.first().is_none_or(|block| block.id != 0)
+        || data
+            .blocks
+            .iter()
+            .any(|block| block.avoid.first().is_none_or(|period| *period == 0))
+    {
+        return Err("Missing air block or invalid avoidance period");
+    }
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn data() -> &'static Properties {
-    static DATA: OnceLock<Properties> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("data/navigation24.json")).unwrap())
+    static EMPTY: Properties = Properties {
+        blocks: Vec::new(),
+        profiles: BTreeMap::new(),
+    };
+    DATA.get().unwrap_or(&EMPTY)
 }
 pub fn block(value: u32) -> &'static Block {
-    data()
-        .blocks
+    static UNKNOWN: Block = Block {
+        id: 0,
+        collidable: true,
+        no_jump: true,
+        friction: 1.,
+        no_smooth: true,
+        avoid: Vec::new(),
+    };
+    let blocks = &data().blocks;
+    blocks
         .iter()
         .find(|b| b.id == value & 1023)
-        .unwrap_or(&data().blocks[0])
+        .or_else(|| blocks.first())
+        .unwrap_or(&UNKNOWN)
 }
 pub fn avoids(value: u32) -> bool {
-    let a = &block(value).avoid;
-    let index = (value >> 14) % a[0];
+    let Some((&period, ranges)) = block(value).avoid.split_first() else {
+        return true;
+    };
+    let index = (value >> 14) % period;
     let mut result = false;
-    for pair in a[1..].chunks_exact(2) {
+    for pair in ranges.chunks_exact(2) {
         if pair[0] > index {
             break;
         }
@@ -350,8 +385,9 @@ impl Pilot {
                 if c.time >= self.last_check + f64::from(interval) || self.last_position.is_none() {
                     self.last_check = c.time;
                     if a.abs() > crate::quadruped::radians(20.)
-                        || self.last_position.is_none()
-                        || dot(position - self.last_position.unwrap(), normalize(delta)) > 0.2
+                        || self
+                            .last_position
+                            .is_none_or(|last| dot(position - last, normalize(delta)) > 0.2)
                     {
                         self.last_position = Some(position);
                         self.count = 0;

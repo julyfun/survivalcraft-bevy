@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from server_probe_client import Peer, wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -91,7 +91,7 @@ try:
     assert any(p['id']==drop['id'] for p in observer.view['pickables'])
     throw(0);drive(lambda:all(len(p.view['creatures'])==2 and not p.view['projectiles'] for p in peers))
     first=next(c['id'] for c in owner.view['creatures'] if c['id']!=1793469)
-    saved=save_world();assert saved['version']==10 and saved['next_creature']==first+1 and saved.get('natural') is None
+    saved=save_world();assert saved['version']==SAVE_VERSION and saved['next_creature']==first+1 and saved.get('natural') is None
     egg_random=saved['blast']['state']['egg_random'];throw_random=saved['blast']['state']['throw_random']
     stop();proc,log,address=start(True);attach(address,tokens)
     after=save_world();assert after['blast']['state']['egg_random']==egg_random and after['blast']['state']['throw_random']==throw_random and after['next_creature']==first+1 and after.get('natural') is None
@@ -104,7 +104,7 @@ try:
     assert len({c['view']['id'] for c in final['creatures']})==3
     assert owner.you['inventory']['slots'][0]['count']==(2 if a.mode=='Survival' else 9999)
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=10,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,natural_drop=drop,raw_throw_hatched=True,cooked_throw_did_not_hatch=True,actual_restart_preserved_randoms_and_counter=True,monotonic_ids=[first,first+1],both_replicas_observed=True,post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=SAVE_VERSION,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,natural_drop=drop,raw_throw_hatched=True,cooked_throw_did_not_hatch=True,actual_restart_preserved_randoms_and_counter=True,monotonic_ids=[first,first+1],both_replicas_observed=True,post_runtime_state_injection=False)
     (ROOT/'validation'/f'eggs-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
     for peer in peers:

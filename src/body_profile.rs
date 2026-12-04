@@ -191,29 +191,42 @@ pub fn load(xml: &str) -> Result<BTreeMap<String, BodyProfile>, String> {
     }
     Ok(profiles)
 }
-pub fn look_speed(name: &str) -> f32 {
-    static VALUES: std::sync::OnceLock<BTreeMap<String, f32>> = std::sync::OnceLock::new();
-    let values = VALUES.get_or_init(|| {
-        let doc = Document::parse(include_str!("../assets/imported/Database.xml"))
-            .expect("original entity database");
+pub(crate) fn original_database() -> Result<&'static Document<'static>, String> {
+    static DOC: std::sync::OnceLock<Result<Document<'static>, String>> = std::sync::OnceLock::new();
+    DOC.get_or_init(|| {
+        Document::parse(include_str!("../assets/imported/Database.xml"))
+            .map_err(|error| format!("Invalid original entity database: {error}"))
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
+#[derive(bevy::prelude::Resource, Clone, Copy)]
+pub(crate) struct PlayerLookSpeed(pub f32);
+
+impl PlayerLookSpeed {
+    pub(crate) fn load() -> Result<Self, String> {
+        static SPEED: std::sync::OnceLock<Result<PlayerLookSpeed, String>> =
+            std::sync::OnceLock::new();
+        SPEED.get_or_init(Self::load_original).clone()
+    }
+
+    fn load_original() -> Result<Self, String> {
+        let doc = original_database()?;
         let by = doc
             .descendants()
             .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
             .collect();
-        doc.descendants()
-            .filter(|n| n.has_tag_name("EntityTemplate"))
-            .filter_map(|n| {
-                let values =
-                    component(n, "Locomotion", &by, 0).expect("original locomotion inheritance");
-                Some((
-                    n.attribute("Name")?.to_owned(),
-                    values
-                        .get("LookSpeed")?
-                        .parse()
-                        .expect("original look speed"),
-                ))
-            })
-            .collect()
-    });
-    *values.get(name).expect("entity locomotion look speed")
+        let player = doc
+            .descendants()
+            .find(|n| n.has_tag_name("EntityTemplate") && n.attribute("Name") == Some("Player"))
+            .ok_or("Missing original Player template")?;
+        let values = component(player, "Locomotion", &by, 0)?;
+        let value = values
+            .get("LookSpeed")
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.)
+            .ok_or("Invalid original Player locomotion LookSpeed")?;
+        Ok(Self(value))
+    }
 }

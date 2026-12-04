@@ -1,7 +1,12 @@
 //! Interaction admission and inventory changes on the canonical player components.
 use super::{entities::*, *};
+use crate::{
+    protocol::ServerMessage,
+    raycast::{self, Mode},
+    terrain::{RayHit, key},
+};
 
-pub struct Context {
+struct Context {
     pub player: PlayerId,
     pub held: Option<u32>,
     pub eye: Vec3,
@@ -11,6 +16,14 @@ pub struct Context {
     pub dig_blocked: bool,
     pub target: Option<crate::protocol::Target>,
 }
+
+pub(crate) struct ParameterEdit<'a> {
+    pub player: PlayerId,
+    pub target: &'a crate::protocol::Target,
+    pub level: u8,
+    pub kind: crate::electric_parameter::Kind,
+}
+
 pub enum Edit {
     ClearMining,
     ClearMiner,
@@ -19,7 +32,7 @@ pub enum Edit {
     DamageSelected,
     ReplaceSelected { expected: u32, value: u32 },
 }
-pub struct Bucket {
+struct Bucket {
     pub player: PlayerId,
     pub item: u32,
     pub gather: Option<crate::terrain::RayHit>,
@@ -76,7 +89,7 @@ fn prepare(
         target: controller.input.target.clone(),
     }))
 }
-fn edit(
+pub(super) fn edit(
     In((id, edit)): In<(PlayerId, Edit)>,
     identities: Res<Identities>,
     mut players: Query<(
@@ -147,31 +160,671 @@ fn bucket(
         },
     ))
 }
+pub(crate) struct BlockUse {
+    hit: RayHit,
+    eye: Vec3,
+    held: Option<u32>,
+    direction: Vec3,
+}
+
+pub(crate) struct Cursor {
+    context: Context,
+    reach: f32,
+    nearest: Option<(BodyId, f32)>,
+}
+
+pub(crate) enum Resolution {
+    Done,
+    Melee(melee::Request),
+    Mine(RayHit),
+    Milk {
+        target: BodyId,
+        item: u32,
+    },
+    Bucket {
+        sound: bool,
+        remaining: Option<Cursor>,
+    },
+    MatchBody {
+        target: BodyId,
+        eye: Vec3,
+    },
+    Block(BlockUse),
+}
+
+fn nearest_body(
+    world: &World,
+    owner: PlayerId,
+    eye: Vec3,
+    direction: Vec3,
+    reach: f32,
+) -> Option<(BodyId, f32)> {
+    let identities = world.resource::<Identities>();
+    world
+        .resource::<ConnectedPlayers>()
+        .0
+        .iter()
+        .filter(|&&id| id != owner)
+        .filter_map(|&id| {
+            identities
+                .players
+                .get(&id)
+                .map(|&entity| (BodyId::Player(id), entity))
+        })
+        .chain(
+            world
+                .resource::<residents::Registry>()
+                .0
+                .iter()
+                .filter_map(|&id| {
+                    identities
+                        .creatures
+                        .get(&id)
+                        .map(|&entity| (BodyId::Creature(id), entity))
+                }),
+        )
+        .filter_map(|(id, entity)| {
+            if world.get::<BodyPending>(entity).is_some() {
+                return None;
+            }
+            let (min, max) = world.get::<PhysicalBody>(entity)?.body.bounds();
+            raycast::body_distance(eye, direction, min, max, reach).map(|distance| (id, distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+fn observes(world: &World, target: &crate::protocol::Target, hit: &RayHit) -> bool {
+    target.cell == hit.cell.to_array()
+        && target.value == world.resource::<Terrain>().value(hit.cell)
+        && target.revision == terrain_changes::chunk_revision(world, key(hit.cell))
+}
+
+impl Cursor {
+    fn select(&self, terrain: &Terrain, mode: Mode) -> (Option<RayHit>, bool) {
+        let context = &self.context;
+        raycast::select(
+            raycast::cast(terrain, context.eye, context.direction, mode, self.reach),
+            self.nearest.map(|(_, distance)| distance),
+        )
+    }
+}
+
+fn resolve_interaction(
+    world: &mut World,
+    player: PlayerId,
+    survival: bool,
+) -> Result<Resolution, String> {
+    let Some(context) = world
+        .run_system_cached_with(prepare, player)
+        .map_err(|e| format!("Interaction admission system failed: {e}"))??
+    else {
+        return Ok(Resolution::Done);
+    };
+    let reach = raycast::reach(survival);
+    let nearest = nearest_body(world, player, context.eye, context.direction, reach);
+    let cursor = Cursor {
+        context,
+        reach,
+        nearest,
+    };
+    let a = &cursor.context;
+    if a.dig {
+        if cursor
+            .select(world.resource::<Terrain>(), Mode::Interaction)
+            .1
+            && let Some((target, distance)) = nearest
+        {
+            let normalized = crate::navigation::normalize(a.direction);
+            let segment = crate::navigation::normalize((a.eye + normalized * 15.) - a.eye);
+            return Ok(Resolution::Melee(melee::Request {
+                player,
+                target,
+                point: a.eye + distance * segment,
+                direction: a.direction,
+            }));
+        }
+        if a.dig_blocked {
+            run_edit(world, player, Edit::ClearMiner)?;
+            return Ok(Resolution::Done);
+        }
+    } else if a.use_item
+        && let Some(item) = a.held
+    {
+        match item & 1023 {
+            110 | 245 | 251 | 252 => return Ok(Resolution::Done),
+            90 | 91 | 93 => {
+                let (gather, body_gather) =
+                    cursor.select(world.resource::<Terrain>(), Mode::Gathering);
+                let (interaction, body_interaction) =
+                    cursor.select(world.resource::<Terrain>(), Mode::Interaction);
+                if item & 1023 == 90
+                    && body_gather
+                    && let Some((target, _)) = nearest
+                {
+                    return Ok(Resolution::Milk { target, item });
+                }
+                let observed = if item & 1023 == 90 {
+                    gather.as_ref().filter(|hit| {
+                        raycast::source(world.resource::<Terrain>().value(hit.cell)).is_some()
+                    })
+                } else {
+                    interaction.as_ref()
+                };
+                if observed.is_some_and(|hit| {
+                    !a.target
+                        .as_ref()
+                        .is_some_and(|target| observes(world, target, hit))
+                }) {
+                    return Ok(Resolution::Done);
+                }
+                let outcome = world
+                    .run_system_cached_with(
+                        bucket,
+                        Bucket {
+                            player,
+                            item,
+                            gather,
+                            interaction,
+                            body_gather,
+                            body_interaction,
+                        },
+                    )
+                    .map_err(|e| format!("Bucket system failed: {e}"))??;
+                return Ok(Resolution::Bucket {
+                    sound: outcome.changed && item & 1023 != 90,
+                    remaining: (!outcome.handled).then_some(cursor),
+                });
+            }
+            _ => {}
+        }
+    }
+    resolve_block_interaction(world, cursor)
+}
+
+fn resolve_block_interaction(world: &mut World, cursor: Cursor) -> Result<Resolution, String> {
+    let a = &cursor.context;
+    let matches = a.held.is_some_and(|value| value & 1023 == 108);
+    let mode = if a.dig || matches {
+        Mode::Digging
+    } else {
+        Mode::Interaction
+    };
+    let (hit, body_hit) = cursor.select(world.resource::<Terrain>(), mode);
+    if body_hit
+        && a.use_item
+        && !a.dig
+        && matches
+        && let Some((target, _)) = cursor.nearest
+    {
+        return Ok(Resolution::MatchBody { target, eye: a.eye });
+    }
+    let Some(hit) = hit.filter(|hit| {
+        a.target
+            .as_ref()
+            .is_some_and(|target| observes(world, target, hit))
+    }) else {
+        run_edit(world, a.player, Edit::ClearMining)?;
+        return Ok(Resolution::Done);
+    };
+    if a.dig {
+        return Ok(Resolution::Mine(hit));
+    }
+    Ok(Resolution::Block(BlockUse {
+        hit,
+        held: a.held,
+        eye: a.eye,
+        direction: a.direction,
+    }))
+}
+
+fn placement_request(
+    world: &World,
+    player: PlayerId,
+    block: BlockUse,
+) -> Option<placement::Request> {
+    let item = block.held?;
+    let peers = world
+        .resource::<ConnectedPlayers>()
+        .0
+        .iter()
+        .filter(|&&id| id != player)
+        .filter_map(|&id| players::read(world, id))
+        .map(|actor| {
+            let (min, max) = actor.bounds(0.2);
+            placement::Bounds { min, max }
+        })
+        .collect();
+    Some(placement::Request {
+        hit: block.hit,
+        direction: block.direction,
+        item,
+        peers,
+    })
+}
+
 impl AuthorityWorld {
-    pub fn prepare_interaction(&mut self, id: PlayerId) -> Result<Option<Context>, String> {
-        self.world
-            .run_system_cached_with(prepare, id)
-            .map_err(|e| format!("Interaction admission system failed: {e}"))?
-    }
-    pub fn interaction_edit(&mut self, id: PlayerId, operation: Edit) -> Result<bool, String> {
-        self.world
-            .run_system_cached_with(edit, (id, operation))
-            .map_err(|e| format!("Interaction edit system failed: {e}"))?
-    }
-    pub fn use_bucket(
+    #[cfg(test)]
+    pub fn resolve_interaction(
         &mut self,
-        terrain: &mut Terrain,
-        catalog: &mut Catalog,
-        request: Bucket,
-    ) -> Result<crate::bucket::Outcome, String> {
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        let result = self
-            .world
-            .run_system_cached_with(bucket, request)
-            .map_err(|e| format!("Bucket system failed: {e}"));
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        result?
+        player: PlayerId,
+        survival: bool,
+    ) -> Result<Resolution, String> {
+        resolve_interaction(&mut self.world, player, survival)
     }
+
+    #[cfg(test)]
+    pub(crate) fn run_world_interaction(
+        &mut self,
+        rules: Rules,
+        player: PlayerId,
+        loose_enabled: bool,
+        friendly_fire: bool,
+    ) -> Result<bool, String> {
+        self.prepare_terrain_actions(rules);
+        run_action(&mut self.world, player, loose_enabled, friendly_fire)
+    }
+
+    pub(crate) fn edit_block_parameter(
+        &mut self,
+        rules: Rules,
+        loose_enabled: bool,
+        request: ParameterEdit<'_>,
+        fault: &mut Option<String>,
+    ) -> Result<(), String> {
+        let ParameterEdit {
+            player,
+            target,
+            level,
+            kind,
+        } = request;
+        let actor = self.player(player).ok_or("Unknown player")?;
+        let eye = Vec3::from_array(actor.view.position);
+        let direction = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            actor.view.yaw,
+            actor.view.pitch,
+            0.,
+        ) * Vec3::NEG_Z;
+        let reach = 15.;
+        let nearest =
+            nearest_body(&self.world, player, eye, direction, reach).map(|(_, distance)| distance);
+        let (hit, _) = raycast::select(
+            raycast::cast(self.terrain(), eye, direction, Mode::Digging, reach),
+            nearest,
+        );
+        let hit = hit.filter(|hit| hit.distance < 3.).ok_or(kind.reach())?;
+        if !observes(&self.world, target, &hit) {
+            return Err(kind.changed().into());
+        }
+        let next = kind.apply(target.value, level).ok_or(kind.invalid())?;
+        if terrain_changes::stage_edit(&mut self.world, hit.cell, next) {
+            self.prepare_terrain_actions(rules);
+            terrain_changes::publish_edit(&mut self.world, hit.cell, loose_enabled, fault);
+            if kind == crate::electric_parameter::Kind::Delay {
+                let face = crate::electricity::CellFace::new(
+                    hit.cell.to_array(),
+                    crate::electricity::mounted_face(target.value),
+                );
+                self.world
+                    .resource_mut::<circuits::Runtime>()
+                    .state
+                    .queue_cell(face);
+            }
+            self.world.resource_mut::<SaveRequest>().record(true);
+        }
+        Ok(())
+    }
+
+    pub fn validate_bench(
+        &self,
+        id: PlayerId,
+        bench: &crate::protocol::BenchTarget,
+        survival: bool,
+    ) -> Result<f32, String> {
+        let actor = self.player(id).ok_or("Unknown player")?;
+        let p = IVec3::from_array(bench.cell);
+
+        let eye = Vec3::from_array(actor.view.position);
+        let forward = Quat::from_euler(
+            bevy::math::EulerRot::YXZ,
+            actor.view.yaw,
+            actor.view.pitch,
+            0.,
+        ) * Vec3::NEG_Z;
+        let visible = raycast::cast(
+            self.terrain(),
+            eye,
+            forward,
+            Mode::Interaction,
+            raycast::reach(survival),
+        )
+        .is_some_and(|hit| hit.cell == p);
+        let content = self.terrain().get(p);
+        if !visible
+            || actor.open_bench != Some(bench.cell)
+            || eye.distance(p.as_vec3() + Vec3::splat(0.5)) > 6.
+            || !(content == 27
+                && self
+                    .table(&bench.cell)
+                    .is_some_and(|t| t.identity == bench.identity)
+                || matches!(content, 64 | 65)
+                    && self
+                        .furnace(&bench.cell)
+                        .is_some_and(|t| t.identity == bench.identity)
+                || content == 45
+                    && self
+                        .chest(&bench.cell)
+                        .is_some_and(|c| c.identity == bench.identity))
+        {
+            return Err("Container closed, removed or out of reach".into());
+        }
+        Ok(self.interacting_level(bench.cell))
+    }
+    fn interacting_level(&self, cell: [i32; 3]) -> f32 {
+        let point = IVec3::from_array(cell).as_vec3();
+        self.connected()
+            .iter()
+            .filter_map(|id| self.player(*id))
+            .min_by(|a, b| {
+                let feet = |a: &crate::simulation::players::Read<'_>| {
+                    a.body.as_ref().map_or(
+                        Vec3::from_array(a.view.position) - Vec3::Y * crate::locomotion::EYE,
+                        |b| Vec3::from_array(b.position),
+                    )
+                };
+                feet(a)
+                    .distance_squared(point)
+                    .total_cmp(&feet(b).distance_squared(point))
+            })
+            .map_or(1., |a| a.view.level)
+    }
+}
+
+pub(super) fn run_edit(
+    world: &mut World,
+    player: PlayerId,
+    operation: Edit,
+) -> Result<bool, String> {
+    world
+        .run_system_cached_with(edit, (player, operation))
+        .map_err(|error| format!("Interaction edit system failed: {error}"))?
+}
+
+pub(super) fn publish_place(world: &mut World, player: PlayerId) {
+    world
+        .resource_mut::<effects::Outbox>()
+        .0
+        .push((player, ServerMessage::Effect("place".into())));
+}
+
+pub(super) fn run_action(
+    world: &mut World,
+    player: PlayerId,
+    loose_enabled: bool,
+    friendly_fire: bool,
+) -> Result<bool, String> {
+    let survival = world.resource::<Rules>().survival;
+    let mut resolution = resolve_interaction(world, player, survival)?;
+    loop {
+        match resolution {
+            Resolution::Done => return Ok(false),
+            Resolution::Melee(request) => {
+                melee::run_action(world, request, strikes::Policy { friendly_fire })?;
+                return Ok(false);
+            }
+            Resolution::Mine(hit) => {
+                mining::run_action(world, player, hit, loose_enabled)?;
+                return Ok(false);
+            }
+            Resolution::Milk { target, item } => {
+                milk(world, player, target, item)?;
+                return Ok(false);
+            }
+            Resolution::Bucket { sound, remaining } => {
+                let result = terrain_changes::publish_shapes(world, loose_enabled);
+                if sound {
+                    publish_place(world, player);
+                }
+                result?;
+                let Some(cursor) = remaining else {
+                    return Ok(true);
+                };
+                resolution = resolve_block_interaction(world, cursor)?;
+            }
+            Resolution::MatchBody { target, eye } => {
+                if ignition::supports(world, target)
+                    && let Some(pitch) = ignition::run_action(
+                        world,
+                        ignition::Operation::Match {
+                            target,
+                            attacker: player,
+                        },
+                    )?
+                {
+                    finish_match(world, player, eye, Some(pitch))?;
+                    return Ok(true);
+                }
+                run_edit(world, player, Edit::ClearMining)?;
+                return Ok(false);
+            }
+            Resolution::Block(target) => return use_block(world, player, target, loose_enabled),
+        }
+    }
+}
+
+fn use_block(
+    world: &mut World,
+    player: PlayerId,
+    target: BlockUse,
+    loose_enabled: bool,
+) -> Result<bool, String> {
+    let cell = target.hit.cell;
+    if world.resource::<Terrain>().get(cell) == 209 {
+        let Some(value) = target.held else {
+            return Ok(false);
+        };
+        let fueled = campfires::run_action(
+            world,
+            loose_enabled,
+            campfires::Operation::Fuel {
+                cell,
+                value,
+                count: 1,
+            },
+        )?;
+        if fueled {
+            run_edit(world, player, Edit::RemoveSelected(1))?;
+        }
+        return Ok(fueled);
+    }
+    if target.held.is_some_and(|value| value & 1023 == 108)
+        && light_match(world, cell, loose_enabled)?
+    {
+        finish_match(world, player, target.eye, None)?;
+        return Ok(true);
+    }
+    if use_electric_block(world, cell, loose_enabled)? {
+        return Ok(true);
+    }
+    if let Some(message) = open_world_container(world, player, cell)? {
+        world
+            .resource_mut::<effects::Outbox>()
+            .0
+            .push((player, message));
+        return Ok(true);
+    }
+    let Some(request) = placement_request(world, player, target) else {
+        return Ok(false);
+    };
+    placement::run_action(world, player, request, loose_enabled)
+}
+
+fn light_match(world: &mut World, cell: IVec3, loose_enabled: bool) -> Result<bool, String> {
+    let value = world.resource::<Terrain>().value(cell);
+    if munitions::ignite_fuse(world, cell.to_array(), value)? {
+        return Ok(true);
+    }
+    let terrain = world.resource::<Terrain>();
+    let can_ignite = crate::explosions::properties(value).fire_duration > 0.
+        && [IVec3::Z, IVec3::X, IVec3::NEG_Z, IVec3::NEG_X, IVec3::Y]
+            .iter()
+            .any(|offset| matches!(terrain.get(cell + *offset), 0 | 104 | 61));
+    if can_ignite {
+        fires::run_action(
+            world,
+            loose_enabled,
+            fires::Operation::Ignite { cell, expand: 1. },
+        )?;
+    }
+    Ok(can_ignite)
+}
+
+fn finish_match(
+    world: &mut World,
+    player: PlayerId,
+    eye: Vec3,
+    pitch: Option<f32>,
+) -> Result<(), String> {
+    run_edit(world, player, Edit::RemoveSelected(1))?;
+    let pitch = pitch.unwrap_or_else(|| ignition::take_match_pitch(world));
+    effects::publish_blast(
+        world,
+        crate::blast::Effect::Sound {
+            directory: "Audio/Match".into(),
+            pitch,
+            position: eye.to_array(),
+            minimum: 1.,
+        },
+    )
+}
+
+fn use_electric_block(world: &mut World, cell: IVec3, loose_enabled: bool) -> Result<bool, String> {
+    let value = world.resource::<Terrain>().value(cell);
+    let seed = world.resource::<Rules>().seed;
+    let next = match value & 1023 {
+        141 => crate::electricity::set_data(value, (value >> 14) ^ 1),
+        142 => {
+            if circuits::press_button(world, cell, value) {
+                circuits::publish_click(world, seed, cell)?;
+            }
+            return Ok(true);
+        }
+        _ if crate::logic_gates::supported(value)
+            || crate::delay_gates::supported(value)
+            || crate::stateful_electric::supported(value)
+            || crate::signal_converter::supported(value) =>
+        {
+            crate::logic_gates::rotate(value)
+        }
+        _ => return Ok(false),
+    };
+    let mut fault = None;
+    terrain_changes::edit(world, cell, next, loose_enabled, &mut fault);
+    let click = circuits::publish_click(world, seed, cell);
+    fault.map_or(click.map(|()| true), Err)
+}
+
+fn open_world_container(
+    world: &mut World,
+    player: PlayerId,
+    block: IVec3,
+) -> Result<Option<ServerMessage>, String> {
+    use inventories::{Contents, Store};
+    let cell = block.to_array();
+    let revision = world.resource::<terrain_changes::Revision>().0;
+    let seed = world.resource::<Rules>().seed ^ (block.x as u32).wrapping_mul(397) ^ block.z as u32;
+    let existing = stores::get(world, &cell).map(|store| &store.contents);
+    let (message, contents) = match world.resource::<Terrain>().get(block) {
+        45 => (
+            ServerMessage::OpenChest(cell),
+            (!matches!(existing, Some(Contents::Chest(_))))
+                .then(|| Contents::Chest(crate::chest::Chest::new(revision, seed))),
+        ),
+        64 | 65 => (
+            ServerMessage::OpenFurnace(cell),
+            (!matches!(existing, Some(Contents::Furnace(_))))
+                .then(|| Contents::Furnace(crate::furnace::Furnace::new(2, revision, seed))),
+        ),
+        27 => (
+            ServerMessage::OpenBench(cell),
+            (!matches!(existing, Some(Contents::Table(_))))
+                .then(|| Contents::Table(crate::crafting_table::Table::new(3, revision, seed))),
+        ),
+        _ => return Ok(None),
+    };
+    if let Some(contents) = contents {
+        stores::set(
+            world,
+            Store {
+                cell,
+                level: 1.,
+                contents,
+            },
+        )?;
+    }
+    run_edit(world, player, Edit::OpenBench(cell))?;
+    Ok(Some(message))
+}
+
+fn milk(world: &mut World, player: PlayerId, target: BodyId, item: u32) -> Result<(), String> {
+    let BodyId::Creature(creature) = target else {
+        return Ok(());
+    };
+    let eligible = world
+        .resource::<Identities>()
+        .creatures
+        .get(&creature)
+        .and_then(|&entity| world.get::<CreatureIdentity>(entity))
+        .and_then(|body| crate::milking::profile(&body.model))
+        .is_some_and(|profile| profile.udder.is_some());
+    if !eligible {
+        return Ok(());
+    }
+    if let Some(target) = brains::body_frame(world, BodyId::Player(player)) {
+        reactions::publish_resident(
+            world,
+            reactions::Operation::Herd {
+                caller: creature,
+                target,
+                time: 20.,
+                persistent: true,
+            },
+        )?;
+    }
+    let Some(success) = residents::milk_creature(world, creature)? else {
+        return Ok(());
+    };
+    world.resource_mut::<SaveRequest>().record(success);
+    let position = players::read(world, player)
+        .map(|player| Vec3::from_array(player.view.position))
+        .ok_or("Milking player is missing")?;
+    let call = if success {
+        crate::creature_reactions::VoiceCall::Idle
+    } else {
+        crate::creature_reactions::VoiceCall::Pain
+    };
+    reactions::publish_resident(world, reactions::Operation::Voice { creature, call })?;
+    if success
+        && run_edit(
+            world,
+            player,
+            Edit::ReplaceSelected {
+                expected: item,
+                value: (item & !1023) | 110,
+            },
+        )?
+    {
+        let clock = world.resource::<timeflow::WorldTime>().calendar.game_time;
+        let seed = world.resource::<Rules>().seed;
+        let sound = effects::material_state(world, seed).fixed(
+            "Audio/Milked".into(),
+            1.,
+            0.,
+            position,
+            2.,
+            clock,
+        );
+        effects::publish_material(world, sound, true)?;
+    }
+    Ok(())
 }

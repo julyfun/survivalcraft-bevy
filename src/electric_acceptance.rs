@@ -26,7 +26,6 @@ fn setup_with(
             flat: true,
             survival,
             save: dir.path().join("world.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -146,11 +145,20 @@ fn drive(
         h.peers[who].you.as_ref().unwrap().inventory,
         h.runtime
             .core
-            .world
+            .simulation
+            .terrain()
             .ray_hit(eye, d)
             .map(|r| (r.cell, r.face, r.box_index)),
-        h.runtime.core.world.value(IVec3::new(2, 65, 0)),
-        h.runtime.core.world.value(IVec3::new(3, 65, 0))
+        h.runtime
+            .core
+            .simulation
+            .terrain()
+            .value(IVec3::new(2, 65, 0)),
+        h.runtime
+            .core
+            .simulation
+            .terrain()
+            .value(IVec3::new(3, 65, 0))
     )
 }
 fn use_at(h: &mut Harness, who: usize, p: IVec3) {
@@ -175,7 +183,7 @@ fn voltage(h: &Harness, p: IVec3) -> f32 {
 }
 fn move_initial(core: &mut Core, x: f32) {
     let fixture_id = core.simulation.player_ids().next().unwrap();
-    let mut actor = core.detach_player(fixture_id).unwrap();
+    let mut actor = core.player(fixture_id).unwrap().saved();
     actor.view.position[0] = x;
     actor.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
         actor.view.position,
@@ -213,12 +221,12 @@ fn electric_authority_button_pulse_and_thrown_item_local_tcp() {
             h.runtime.core.simulation.circuit().state.step <= first + 13,
             "Repeated use must not extend the pulse"
         );
-        let tick = h.runtime.core.tick;
+        let tick = h.runtime.core.tick();
         drive(
             &mut h,
             who,
             |h| aim(h, who, button, false, false, 0),
-            |h| h.runtime.core.tick >= tick + 8,
+            |h| h.runtime.core.tick() >= tick + 8,
         );
         let sound_count = h.peers[other]
             .material_sounds
@@ -376,7 +384,7 @@ fn electric_authority_battery_four_bit_or_local_tcp() {
             );
             // A battery's complete packed voltage is an ordinary held item.
             let fixture_id = c.simulation.player_ids().next().unwrap();
-            let mut fixture_player = c.detach_player(fixture_id).unwrap();
+            let mut fixture_player = c.player(fixture_id).unwrap().saved();
             let bag = &mut fixture_player.view.inventory;
             bag.remove_slot(4, 8);
             assert!(bag.add_slot(4, crate::electricity::set_voltage(138, 10), 8));
@@ -479,12 +487,12 @@ fn electric_authority_wire_face_merge_partial_dig_local_tcp_modes() {
                 |h| aim(h, who, wire, false, true, 5),
                 |h| value(h, who, wire) >> 14 & 63 == 4,
             );
-            let tick = h.runtime.core.tick;
+            let tick = h.runtime.core.tick();
             drive(
                 &mut h,
                 who,
                 |h| aim(h, who, wire, false, false, 0),
-                |h| h.runtime.core.tick > tick + 3,
+                |h| h.runtime.core.tick() > tick + 3,
             );
             assert_eq!(
                 value(&h, who, wire) >> 14 & 63,
@@ -537,21 +545,21 @@ fn electric_authority_switch_replication_quiet_save_reload_local_tcp_modes() {
             );
             assert_eq!((value(&h, who, switch) >> 14) & 1, 1);
             let before = h.peers[who].you.as_ref().unwrap().inventory.clone();
-            let tick = h.runtime.core.tick;
+            let tick = h.runtime.core.tick();
             drive(
                 &mut h,
                 who,
                 |h| aim(h, who, switch, false, false, 0),
-                |h| h.runtime.core.tick >= tick + 20,
+                |h| h.runtime.core.tick() >= tick + 20,
             );
             let evaluated = h.runtime.core.simulation.circuit().evaluated;
             let step = h.runtime.core.simulation.circuit().state.step;
-            let tick = h.runtime.core.tick;
+            let tick = h.runtime.core.tick();
             drive(
                 &mut h,
                 who,
                 |h| aim(h, who, switch, false, false, 0),
-                |h| h.runtime.core.tick >= tick + 80,
+                |h| h.runtime.core.tick() >= tick + 80,
             );
             assert_eq!(
                 h.runtime.core.simulation.circuit().evaluated,
@@ -581,7 +589,7 @@ fn electric_authority_switch_replication_quiet_save_reload_local_tcp_modes() {
             inventory_command(&mut h, who, Intent::Input(Input::default()), true).unwrap();
             inventory_command(&mut h, who, Intent::Save, true).unwrap();
             h.wait(|h| h.peers[who].saved).unwrap();
-            let saved = h.runtime.core.config.clone();
+            let saved = h.runtime.core.launch_config();
             let ids = [h.peers[who].id, h.peers[other].id];
             let tokens = [h.peers[who].token.clone(), h.peers[other].token.clone()];
             assert!(
@@ -609,7 +617,10 @@ fn electric_authority_switch_replication_quiet_save_reload_local_tcp_modes() {
             )
             .unwrap();
             assert!(loaded.simulation.circuit().state.nodes.is_empty());
-            assert_eq!(crate::electricity::intensity(loaded.world.value(lamp)), 15);
+            assert_eq!(
+                crate::electricity::intensity(loaded.simulation.terrain().value(lamp)),
+                15
+            );
             assert_eq!(*loaded.player(ids[0]).unwrap().view.inventory, before);
             let runtime = Runtime::new(
                 loaded,

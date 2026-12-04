@@ -256,16 +256,16 @@ fn ecs_campfire_adapter_retains_state_and_releases_temporary_listeners() {
     let (_, mut actor) = crate::simulation::tests::fixture();
     actor.body = None;
     let inventory = actor.view.inventory.slots.as_ptr();
-    let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
+    let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let address = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
+    authority.set_catalog(catalog);
     authority.restore_campfires(Some(State::new(42)));
     let output = authority
         .campfires(
             Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
                 rules: Rules::default(),
                 frame: Frame {
                     age: 1.,
@@ -284,7 +284,7 @@ fn ecs_campfire_adapter_retains_state_and_releases_temporary_listeners() {
     assert_eq!(output.players[&1].view.inventory.slots.as_ptr(), inventory);
     assert!(output.players[&1].body.is_none());
     assert_eq!(
-        std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
+        std::ptr::from_ref(authority.terrain().chunks.get(&IVec2::ZERO).unwrap()),
         address
     );
     assert_eq!(
@@ -297,7 +297,10 @@ fn ecs_campfire_adapter_retains_state_and_releases_temporary_listeners() {
             .collect::<Vec<_>>(),
         vec![CELL.to_array()]
     );
-    assert_eq!(authority.campfire_chunks().len(), terrain.chunks.len());
+    assert_eq!(
+        authority.world.resource::<Chunks>().0.len(),
+        authority.terrain().chunks.len()
+    );
     assert!(authority.world.resource::<items::Campfire>().0.is_some());
     assert!(authority.world.resource::<Identities>().players.is_empty());
 }
@@ -315,20 +318,19 @@ fn native_campfire_publication_does_not_echo_its_own_changed_callbacks() {
             flat: true,
             survival: true,
             natural_spawning: false,
-            legacy: None,
             source: None,
         },
         catalog.clone(),
     )
     .unwrap();
-    core.world = terrain;
+    *core.simulation.terrain_mut() = terrain;
     let mut initial = State::new(42);
     initial.index = 5;
     initial.generated(CELL, 209 | (3 << 14));
     core.simulation.restore_campfires(Some(initial.clone()));
     core.simulation.time_mut().elapsed = 30.;
-    core.tick = 18;
-    core.sim_dt = DT;
+    core.simulation.set_tick(18);
+    core.simulation.set_step_delta(DT);
     let mut expected_app = fixture(3);
     let mut expected_terrain = expected_app
         .world_mut()
@@ -414,14 +416,14 @@ fn resident_fire_and_campfires_share_real_pickup_fuel_native_ticks_and_save_stat
         flat: true,
         survival: true,
         natural_spawning: false,
-        legacy: None,
         source: None,
     };
     let catalog = || Catalog::load(std::path::Path::new("assets")).unwrap();
     let mut core = crate::authority::Core::open(config.clone(), catalog()).unwrap();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().elapsed = 4.99;
-    core.spawn = [2.5, 90. + crate::locomotion::EYE, 2.5];
+    core.simulation
+        .set_spawn_point([2.5, 90. + crate::locomotion::EYE, 2.5]);
     for x in -2..=8 {
         for z in -2..=8 {
             core.edit(IVec3::new(x, 89, z), 3);
@@ -442,7 +444,8 @@ fn resident_fire_and_campfires_share_real_pickup_fuel_native_ticks_and_save_stat
     let (player, _) = core.join("Fire observer".into(), None).unwrap();
     // The source supplies four shared pitches first. A second, distant listener
     // needs its own RNG only after those pitches have been exhausted.
-    core.spawn = [36.5, 90. + crate::locomotion::EYE, 2.5];
+    core.simulation
+        .set_spawn_point([36.5, 90. + crate::locomotion::EYE, 2.5]);
     core.edit(IVec3::new(36, 89, 2), 3);
     let (observer, _) = core.join("Distant fire observer".into(), None).unwrap();
     for z in 4..10 {
@@ -468,7 +471,7 @@ fn resident_fire_and_campfires_share_real_pickup_fuel_native_ticks_and_save_stat
             core.command(
                 player,
                 sequence,
-                core.tick,
+                core.tick(),
                 crate::protocol::Intent::Input(Input {
                     active: true,
                     ..Default::default()
@@ -494,18 +497,14 @@ fn resident_fire_and_campfires_share_real_pickup_fuel_native_ticks_and_save_stat
         assert!(core.simulation.campfire_state().is_some());
         assert!(!core.simulation.fire_publishing());
         assert!(!core.simulation.campfire_publishing());
-        assert!(core.blast.imported_fire.is_none());
-        assert!(core.blast.imported_campfire.is_none());
-        assert!(core.blast.imported_fires.is_empty());
-        assert!(core.blast.imported_fire_audio_random.is_empty());
     }
     assert!(
         core.simulation.pickable_entity(item).is_none(),
         "Fuel must be consumed through actual falling-item integration"
     );
-    assert_eq!(core.world.value(camp) >> 14, 7);
+    assert_eq!(core.simulation.terrain().value(camp) >> 14, 7);
     assert_ne!(
-        core.world.get(fire),
+        core.simulation.terrain().get(fire),
         9,
         "The queued real fire must burn the wood"
     );
@@ -541,7 +540,7 @@ fn resident_fire_and_campfires_share_real_pickup_fuel_native_ticks_and_save_stat
         audio
     );
     let before = serde_json::to_value(core.simulation.campfire_state()).unwrap();
-    core.sim_dt = f32::NAN;
+    core.simulation.set_step_delta(f32::NAN);
     assert!(core.update_campfires().is_err());
     assert!(!core.simulation.campfire_publishing());
     assert_eq!(

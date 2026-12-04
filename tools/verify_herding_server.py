@@ -9,7 +9,7 @@ import re
 import subprocess
 import time
 from server_probe_client import Peer, wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -85,16 +85,16 @@ try:
     attach(address,tokens);start_position=list(cow(owner));start_distance=distance(owner);assert start_distance>20
     inventory=json.loads(json.dumps(owner.you['inventory']))
     drive(lambda:cow(owner)[0]>start_position[0]+8)
-    saved=save_world();assert saved['version']==7 and 'electric_memory' not in saved and saved.get('natural') is None
+    saved=save_world();assert saved['version']==SAVE_VERSION and 'electric_memory' not in saved and saved.get('natural') is None
     herd_state=next(c for c in saved['creatures'] if c['view']['id']==900)['navigation']['herd'];assert set(herd_state)=={'random'}
     stop();proc,log,address=start(True);attach(address,tokens)
     assert not any(p.material_sounds for p in peers)
     drive(lambda:cow(owner)[0]>start_position[0]+12 and distance(owner)<10)
-    after=save_world();assert after['version']==7 and owner.you['inventory']==inventory and after.get('natural') is None
+    after=save_world();assert after['version']==SAVE_VERSION and owner.you['inventory']==inventory and after.get('natural') is None
     final_position=list(cow(owner));final_distance=distance(owner)
     assert math.dist(final_position,cow(observer))<1
     stop()
-    report=dict(mode=a.mode,protocol=VERSION,save_version=7,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,initial_distance=start_distance,final_distance=final_distance,normal_locomotion_travelled=math.dist(final_position,start_position),actual_restart_rebuilds_herd_goal=True,only_random_state_saved=True,inventory_unchanged=True,no_idle_sound_replay=True,isolated_scene_natural_population_disabled=True,post_runtime_state_injection=False)
+    report=dict(mode=a.mode,protocol=VERSION,save_version=SAVE_VERSION,binary_sha256=binary_sha,server_processes=2,independent_tcp_clients=2,initial_distance=start_distance,final_distance=final_distance,normal_locomotion_travelled=math.dist(final_position,start_position),actual_restart_rebuilds_herd_goal=True,only_random_state_saved=True,inventory_unchanged=True,no_idle_sound_replay=True,isolated_scene_natural_population_disabled=True,post_runtime_state_injection=False)
     (ROOT/'validation'/f'herding-server-{a.mode}.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf8');print(json.dumps(report))
 finally:
     for peer in peers:

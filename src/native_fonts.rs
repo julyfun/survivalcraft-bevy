@@ -44,10 +44,7 @@ impl Fonts {
         self.0
             .iter()
             .min_by(|a, b| (a.0 - size).abs().total_cmp(&(b.0 - size).abs()))
-            .unwrap()
-            .1
-            .clone()
-            .into()
+            .map_or_else(FontSource::default, |(_, handle)| handle.clone().into())
     }
 }
 pub fn asset<'a>(source: &'a FontSource, path: &str) -> Option<&'a Handle<Font>> {

@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 #[test]
-fn escape_save13_legacy12_random_counter_template_and_world_headers() {
+fn escape_save_random_counter_template_and_world_headers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("escape.server.json");
     let cfg = Config {
@@ -10,7 +10,6 @@ fn escape_save13_legacy12_random_counter_template_and_world_headers() {
         flat: true,
         survival: true,
         save: path.clone(),
-        legacy: None,
         source: None,
     };
     let cat = Catalog::load(std::path::Path::new("assets")).unwrap();
@@ -26,7 +25,7 @@ fn escape_save13_legacy12_random_counter_template_and_world_headers() {
     c.save().unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["version"],
-        12
+        crate::authority::SAVE_VERSION
     );
     Core::open(cfg.clone(), cat.clone()).unwrap();
     let resident_id = c.creatures().next().unwrap().view.id;
@@ -41,7 +40,7 @@ fn escape_save13_legacy12_random_counter_template_and_world_headers() {
     });
     c.save().unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 13);
+    assert_eq!(saved["version"], crate::authority::SAVE_VERSION);
     let loaded = Core::open(cfg.clone(), cat.clone()).unwrap();
     assert_eq!(
         loaded
@@ -81,21 +80,14 @@ fn escape_save13_legacy12_random_counter_template_and_world_headers() {
     let mut b = saved.clone();
     b["creatures"][0]["navigation"]["fly_escape"]["random"] = json!({"a":0,"b":0});
     bad.push(b);
-    let mut b = saved.clone();
+    let mut b = saved;
     let n = b["creatures"][0]["navigation"].as_object_mut().unwrap();
     let state = n.remove("fly_escape").unwrap();
     n.insert("swim_escape".into(), state);
-    bad.push(b);
-    let mut b = saved;
-    for n in b["creatures"].as_array_mut().unwrap() {
-        let n = n["navigation"].as_object_mut().unwrap();
-        n.remove("fly_escape");
-        n.remove("swim_escape");
-    }
     bad.push(b);
     for b in &bad {
         std::fs::write(&path, serde_json::to_vec(b).unwrap()).unwrap();
         assert!(Core::open(cfg.clone(), cat.clone()).is_err());
     }
-    std::fs::write("validation/escape-save-schema.json",serde_json::to_vec_pretty(&json!({"maximum_version":13,"legacy12_read":true,"actual13_load":true,"library_and_load_headers_accept13":true,"corruptions_rejected":bad.len(),"component_probe_not_live_mutation":true})).unwrap()).unwrap();
+    std::fs::write("validation/escape-save-schema.json",serde_json::to_vec_pretty(&json!({"maximum_version":crate::authority::SAVE_VERSION,"actual_load":true,"library_and_load_headers_accept_current":true,"corruptions_rejected":bad.len(),"component_probe_not_live_mutation":true})).unwrap()).unwrap();
 }

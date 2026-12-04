@@ -24,7 +24,8 @@ for name,block in [('wood',9),('birch',10),('spruce',11),('mimosa',255),('poplar
     # Fire/rain loops exist normally even without a source. Observe their peak
     # over the whole course and require silence; do not mute them for the test.
     silent=[s for s in r['actual_sinks'] if not s['path'].startswith(prefix)]
-    assert all(s['path'] in ('imported/Audio/Fire.wav','imported/Audio/Rain.wav') and s['volume']==0 for s in silent),silent
+    # Ignore device gain roundoff far below one step of the source 16-bit PCM.
+    assert all(s['path'] in ('imported/Audio/Fire.wav','imported/Audio/Rain.wav') and 0 <= s['volume'] <= 2**-40 for s in silent),silent
     audible=[s for s in r['actual_sinks'] if s['path'].startswith(prefix)]
     assert audible
     assert all(s['volume'] in (.25,.5) and .5<=s['speed']<=2 for s in audible)

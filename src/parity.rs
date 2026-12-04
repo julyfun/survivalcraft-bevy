@@ -61,11 +61,12 @@ pub(crate) fn verify(path: &Path) -> Result<Vec<Report>, Box<dyn std::error::Err
         if bytes.len() != 20 + 65536 * 4 + 512 || &bytes[..4] != b"T24P" {
             return Err(format!("Invalid snapshot {}", case.file).into());
         }
-        let word = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-        if word(4) != case.seed as u32
-            || word(8) != case.chunk[0] as u32
-            || word(12) != case.chunk[1] as u32
-            || word(16) != u32::from(case.pass)
+        let words = bytes.as_chunks::<4>().0;
+        let word = |index| u32::from_le_bytes(words[index]);
+        if word(1) != case.seed as u32
+            || word(2) != case.chunk[0] as u32
+            || word(3) != case.chunk[1] as u32
+            || word(4) != u32::from(case.pass)
             || !(1..=4).contains(&case.pass)
         {
             return Err(format!("Snapshot metadata mismatch {}", case.file).into());
@@ -83,6 +84,7 @@ pub(crate) fn verify(path: &Path) -> Result<Vec<Report>, Box<dyn std::error::Err
 }
 
 fn compare(case: &Case, bytes: &[u8], actual: &Chunk) -> Report {
+    let words = bytes.as_chunks::<4>().0;
     let mut report = Report {
         seed: case.seed,
         chunk: case.chunk,
@@ -105,8 +107,8 @@ fn compare(case: &Case, bytes: &[u8], actual: &Chunk) -> Report {
     for z in 0..16 {
         for x in 0..16 {
             for y in 0..256 {
-                let offset = 20 + 4 * (y + 256 * (x + 16 * z)) as usize;
-                let expected = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+                let offset = 5 + (y + 256 * (x + 16 * z)) as usize;
+                let expected = u32::from_le_bytes(words[offset]);
                 let value = u32::from(actual.id(x, y, z)) | (actual.data(x, y, z) << 14);
                 hash(expected & !0x3c00, &mut expected_hash);
                 hash(value, &mut actual_hash);

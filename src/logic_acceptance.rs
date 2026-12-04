@@ -63,7 +63,7 @@ fn scene(
                 c.edit(p, v);
             }
             let fixture_id = c.simulation.player_ids().next().unwrap();
-            let mut actor = c.detach_player(fixture_id).unwrap();
+            let mut actor = c.player(fixture_id).unwrap().saved();
             actor.view.position = [-2.5, 65. + crate::locomotion::EYE, 0.5];
             actor.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                 actor.view.position,
@@ -73,7 +73,7 @@ fn scene(
         c.edit(gate, u32::from(id) | (17 << 14));
         c.edit(lamp, 139 | (4 << 14));
         let fixture_id = c.simulation.player_ids().next().unwrap();
-        let mut fixture_player = c.detach_player(fixture_id).unwrap();
+        let mut fixture_player = c.player(fixture_id).unwrap().saved();
         let bag = &mut fixture_player.view.inventory;
         bag.remove_slot(4, 8);
         assert!(bag.add_slot(4, u32::from(id), 8));
@@ -155,20 +155,20 @@ fn logic_gate_authority_all_six_truth_rotation_dig_place_support_local_tcp_modes
                     }
                     signal(&mut h, who, other, gate, lamp, expected(&r, id, av, bv));
                 }
-                let tick = h.runtime.core.tick;
+                let tick = h.runtime.core.tick();
                 drive(
                     &mut h,
                     who,
                     |h| aim(h, who, gate, false, false, 0),
-                    |h| h.runtime.core.tick >= tick + 12,
+                    |h| h.runtime.core.tick() >= tick + 12,
                 );
                 let before = h.runtime.core.simulation.circuit().evaluated;
-                let tick = h.runtime.core.tick;
+                let tick = h.runtime.core.tick();
                 drive(
                     &mut h,
                     who,
                     |h| aim(h, who, gate, false, false, 0),
-                    |h| h.runtime.core.tick >= tick + 32,
+                    |h| h.runtime.core.tick() >= tick + 32,
                 );
                 assert_eq!(
                     h.runtime.core.simulation.circuit().evaluated,
@@ -274,7 +274,7 @@ fn logic_gate_authority_all_six_truth_rotation_dig_place_support_local_tcp_modes
     .unwrap();
 }
 pub(super) fn reopen(h: Harness, who: usize, other: usize, tcp: bool) -> (Harness, usize, usize) {
-    let config = h.runtime.core.config.clone();
+    let config = h.runtime.core.launch_config();
     let tokens = [h.peers[who].token.clone(), h.peers[other].token.clone()];
     let Harness {
         runtime,

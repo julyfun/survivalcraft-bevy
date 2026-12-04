@@ -13,7 +13,6 @@ fn starter_chests_take_bow_load_arrows_shared_storage_and_actual_restart() {
                 flat: true,
                 survival: true,
                 save: dir.path().join("world.server.json"),
-                legacy: None,
                 source: None,
             },
             cat,
@@ -30,7 +29,10 @@ fn starter_chests_take_bow_load_arrows_shared_storage_and_actual_restart() {
             "Repeated provisioning must not duplicate supplies"
         );
         for cell in &cells {
-            assert_eq!(core.world.value(IVec3::from_array(*cell)), 45);
+            assert_eq!(
+                core.simulation.terrain().value(IVec3::from_array(*cell)),
+                45
+            );
             assert!(core.simulation.chests_snapshot()[cell].valid());
             assert!(
                 core.simulation.chests_snapshot()[cell]
@@ -41,14 +43,17 @@ fn starter_chests_take_bow_load_arrows_shared_storage_and_actual_restart() {
                     >= 10
             );
             assert!(
-                (IVec3::from_array(*cell).as_vec3() - Vec3::from_array(core.spawn)).length() < 8.
+                (IVec3::from_array(*cell).as_vec3()
+                    - Vec3::from_array(core.simulation.spawn_point()))
+                .length()
+                    < 8.
             );
         }
         let mut tokens = Vec::new();
         for (i, name) in ["Tester", "Observer"].into_iter().enumerate() {
             let (id, token) = core.join(name.into(), None).unwrap();
             core.disconnect(id);
-            let mut a = core.detach_player(id).unwrap();
+            let mut a = core.player(id).unwrap().saved();
             a.view.inventory = Default::default();
             a.view.position[0] += i as f32 * 1.2;
             a.body = None;
@@ -71,7 +76,8 @@ fn starter_chests_take_bow_load_arrows_shared_storage_and_actual_restart() {
         h.add(tcp, Some(tokens[0].clone())).unwrap();
         h.add(!tcp, Some(tokens[1].clone())).unwrap();
         super::roaming_scenarios::drive(&mut h, false, "starter world lighting ready", |h| {
-            h.runtime.core.lighting.settled() && h.runtime.core.world.light_dirty.is_empty()
+            h.runtime.core.simulation.lighting().settled()
+                && h.runtime.core.simulation.terrain().light_dirty.is_empty()
         });
         let cell = IVec3::from_array(cells[1]);
         let mut rays = Vec::new();
@@ -80,7 +86,7 @@ fn starter_chests_take_bow_load_arrows_shared_storage_and_actual_restart() {
             let delta = cell.as_vec3() + Vec3::splat(0.5) - eye;
             let target = h.target(cell);
             let ray = crate::raycast::cast(
-                &h.runtime.core.world,
+                h.runtime.core.simulation.terrain(),
                 eye,
                 delta,
                 crate::raycast::Mode::Interaction,
@@ -115,7 +121,7 @@ fn starter_chests_take_bow_load_arrows_shared_storage_and_actual_restart() {
         if let Err(error) = opened {
             std::fs::write("target/starter-supplies-open-timeout.json",serde_json::to_vec_pretty(&serde_json::json!({
                 "error":error,"cells":cells,"rays":rays,"players":h.runtime.core.players().map(|p|serde_json::json!({"view":p.view,"body":p.body,"open_bench":p.open_bench})).collect::<Vec<_>>(),
-                "time":h.runtime.core.simulation.time().calendar.game_time,"tick":h.runtime.core.tick
+                "time":h.runtime.core.simulation.time().calendar.game_time,"tick":h.runtime.core.tick()
             })).unwrap()).unwrap();
             panic!("Starter chest open failed: {error}");
         }

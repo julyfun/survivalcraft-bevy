@@ -200,7 +200,8 @@ pub fn observe(
     state.states.push(data);
     if stage == 6 {
         let report = serde_json::json!({"states":state.states,"images":state.images,"creative":!game.survival,"locale":locale.code(),"dpi":window.scale_factor(),"normal_window_events_and_keyboard_adapter":true,"physical_input_claimed":false,"post_runtime_inventory_or_core_writes":false,"ordered_save_snapshot_barriers":7});
-        std::fs::write(
+        if !crate::capture_output::json(
+            &mut exit,
             format!(
                 "validation/item-processing-native-{}-{}-dpi{}.json",
                 if game.survival {
@@ -211,17 +212,15 @@ pub fn observe(
                 locale.code(),
                 window.scale_factor()
             ),
-            serde_json::to_vec_pretty(&report).unwrap(),
-        )
-        .unwrap();
+            &report,
+        ) {
+            return;
+        }
         state.enabled = false;
         exit.write(AppExit::Success);
         return;
     }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let stamp = crate::capture_output::timestamp_nanos();
     let file = format!(
         "item-processing-ui-{}-{}-dpi{}-{stage}-{stamp}.png",
         if game.survival {
@@ -238,15 +237,23 @@ pub fn observe(
         .spawn((Screenshot::primary_window(), Shot(file)))
         .observe(captured);
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
-    let shot = shots.get(event.entity).unwrap();
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("validation/{}", shot.0))
-        .unwrap();
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(shot) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot get shot for item processing capture",
+        shots.get(event.entity),
+    ) else {
+        return;
+    };
+    if !crate::capture_output::screenshot(&mut exit, format!("validation/{}", shot.0), &event.image)
+    {
+        return;
+    }
     state.stage += 1;
     state.frame = 0;
     state.sent = false;

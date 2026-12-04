@@ -23,11 +23,11 @@ struct Reference {
     cases: Vec<Case>,
 }
 #[derive(Deserialize)]
-struct Profile {
+pub(crate) struct Profile {
     body: BTreeMap<String, String>,
     locomotion: BTreeMap<String, String>,
 }
-fn profile(p: &Profile) -> Result<BodyProfile, String> {
+pub(crate) fn profile(p: &Profile) -> Result<BodyProfile, String> {
     let b = |key: &str| {
         p.body
             .get(key)
@@ -40,16 +40,16 @@ fn profile(p: &Profile) -> Result<BodyProfile, String> {
             .ok_or_else(|| format!("Missing reference locomotion {key}"))
             .and_then(|v| number(v))
     };
-    let size = b("BoxSize")?
-        .split(',')
-        .map(number)
-        .collect::<Result<Vec<_>, _>>()?;
-    let drag = b("AirDrag")?
-        .split(',')
-        .map(number)
-        .collect::<Result<Vec<_>, _>>()?;
+    let vector = |key| {
+        b(key)?
+            .split(',')
+            .map(number)
+            .collect::<Result<Vec<_>, _>>()
+    };
     Ok(BodyProfile {
-        size: [size[0], size[1], size[2]],
+        size: vector("BoxSize")?
+            .try_into()
+            .map_err(|_| "Wrong reference BoxSize dimensions")?,
         mass: number(b("Mass")?)?,
         rise: number(b("MaxSmoothRiseHeight")?)?,
         can_crouch: b("CanCrouch")?.eq_ignore_ascii_case("true"),
@@ -63,33 +63,34 @@ fn profile(p: &Profile) -> Result<BodyProfile, String> {
         acceleration: l("AccelerationFactor")?,
         air_walk: l("InAirWalkFactor")?,
         min_friction: l("MinFrictionFactor")?,
-        air_drag: [drag[0], drag[1]],
+        air_drag: vector("AirDrag")?
+            .try_into()
+            .map_err(|_| "Wrong reference AirDrag dimensions")?,
         density: number(b("Density")?)?,
-        water_drag: {
-            let v = b("WaterDrag")?
-                .split(',')
-                .map(number)
-                .collect::<Result<Vec<_>, _>>()?;
-            [v[0], v[1]]
-        },
+        water_drag: vector("WaterDrag")?
+            .try_into()
+            .map_err(|_| "Wrong reference WaterDrag dimensions")?,
     })
 }
-pub fn reference_profiles() -> &'static BTreeMap<String, BodyProfile> {
-    static PROFILES: std::sync::OnceLock<BTreeMap<String, BodyProfile>> =
+pub fn reference_profiles() -> Result<&'static BTreeMap<String, BodyProfile>, String> {
+    static PROFILES: std::sync::OnceLock<Result<BTreeMap<String, BodyProfile>, String>> =
         std::sync::OnceLock::new();
-    PROFILES.get_or_init(|| {
-        #[derive(Deserialize)]
-        struct Root {
-            profiles: BTreeMap<String, Profile>,
-        }
-        let root: Root =
-            serde_json::from_slice(include_bytes!("../tests/fixtures/bodies24/reference.json"))
-                .expect("original base profiles");
-        root.profiles
-            .iter()
-            .map(|(name, p)| (name.clone(), profile(p).expect("original body parameters")))
-            .collect()
-    })
+    PROFILES
+        .get_or_init(|| {
+            #[derive(Deserialize)]
+            struct Root {
+                profiles: BTreeMap<String, Profile>,
+            }
+            let root: Root =
+                serde_json::from_slice(include_bytes!("../tests/fixtures/bodies24/reference.json"))
+                    .map_err(|error| format!("Invalid original base profiles: {error}"))?;
+            root.profiles
+                .into_iter()
+                .map(|(name, source)| Ok((name, profile(&source)?)))
+                .collect()
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 #[derive(Deserialize)]
 #[cfg(test)]

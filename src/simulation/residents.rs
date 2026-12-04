@@ -6,10 +6,10 @@ use crate::{authority::Creature, locomotion::Body, protocol::CreatureView};
 #[derive(Resource, Default)]
 pub(super) struct Registry(pub Vec<u64>);
 
+#[cfg(test)]
 pub enum CreatureInput {
     Residents,
     /// An isolated import/export scene used by component replay harnesses.
-    #[cfg(test)]
     Scene(Vec<Creature>),
 }
 #[cfg(test)]
@@ -26,9 +26,11 @@ impl<'w> BodyRead<'w> {
     pub fn as_ref(&self) -> Option<&'w Body> {
         self.0
     }
+    #[cfg(test)]
     pub fn is_some(&self) -> bool {
         self.0.is_some()
     }
+    #[cfg(test)]
     pub fn is_none(&self) -> bool {
         self.0.is_none()
     }
@@ -144,11 +146,18 @@ fn milk(
     }
     Some(success)
 }
+pub(super) fn milk_creature(world: &mut World, id: u64) -> Result<Option<bool>, String> {
+    world
+        .run_system_cached_with(milk, id)
+        .map_err(|error| format!("Milking system failed: {error}"))
+}
+#[cfg(test)]
 pub(super) struct Scope {
     owned: bool,
     cold: BTreeSet<u64>,
 }
 impl AuthorityWorld {
+    #[cfg(test)]
     pub fn creature(&self, id: u64) -> Option<CreatureRead<'_>> {
         read(&self.world, id)
     }
@@ -159,15 +168,7 @@ impl AuthorityWorld {
             .iter()
             .filter_map(|&id| read(&self.world, id))
     }
-    pub fn milk_creature(&mut self, id: u64) -> Result<Option<bool>, String> {
-        self.world
-            .run_system_cached_with(milk, id)
-            .map_err(|error| format!("Milking system failed: {error}"))
-    }
-    pub fn creature_frame(&self, id: u64) -> Option<crate::creature_chase::Body> {
-        brains::body_frame(&self.world, BodyId::Creature(id))
-    }
-    /// Cold course/import edits borrow the actual components and retain their entity.
+    /// Apply a cold course edit to an existing entity without suspending it.
     pub fn configure_creature(
         &mut self,
         id: u64,
@@ -186,73 +187,55 @@ impl AuthorityWorld {
         {
             return Err("Creature edit identity is invalid".into());
         }
-        let pending = self.world.get::<BodyPending>(entity).is_some();
-        let mut bundle = self
-            .world
-            .entity_mut(entity)
-            .take::<CreatureBundle>()
-            .ok_or("Creature edit components are incomplete")?;
-        let order = bundle.order.0;
-        let result = std::mem::take(&mut bundle.result);
-        let (mut creature, control) = bundle.into_legacy()?;
-        if pending {
-            creature.body = None;
-        }
+        let mut creature = read(&self.world, id)
+            .ok_or("Creature edit components are incomplete")?
+            .saved();
         edit(&mut creature);
-        let changed_identity = creature.view.id != id;
-        creature.view.id = id;
+        if creature.view.id != id {
+            return Err("A creature edit cannot change its stable identity".into());
+        }
         let pending = creature.body.is_none();
-        let mut bundle = CreatureBundle::from(creature);
-        bundle.order.0 = order;
-        bundle.control = control;
-        bundle.result = result;
+        let CreatureBundle {
+            identity,
+            creature,
+            behavior,
+            model,
+            facing,
+            projection,
+            body,
+            life,
+            ..
+        } = CreatureBundle::from(creature);
         let mut entity = self.world.entity_mut(entity);
-        entity.insert(bundle);
+        entity.insert((
+            identity, creature, behavior, model, facing, projection, body, life,
+        ));
         if pending {
             entity.insert(BodyPending);
         } else {
             entity.remove::<BodyPending>();
         }
-        if changed_identity {
-            return Err("A creature edit cannot change its stable identity".into());
-        }
         Ok(())
     }
-    pub fn sort_creatures(&mut self) {
-        self.world.resource_mut::<Registry>().0.sort_unstable();
-    }
-    pub fn creature_body_mut(
-        &mut self,
-        id: u64,
-    ) -> Option<bevy::ecs::change_detection::Mut<'_, Body>> {
-        let entity = *self.world.resource::<Identities>().creatures.get(&id)?;
-        self.world.entity_mut(entity).remove::<BodyPending>();
-        Some(
-            self.world
-                .get_mut::<PhysicalBody>(entity)?
-                .map_unchanged(|body| &mut body.body),
-        )
-    }
+    #[cfg(test)]
     pub fn creature_count(&self) -> usize {
         self.world.resource::<Registry>().0.len()
     }
     pub fn add_creature(&mut self, creature: Creature) -> Result<Entity, String> {
         spawn_creature(&mut self.world, creature)
     }
+    pub(crate) fn spawn_creature_from_template(
+        &mut self,
+        seed: u32,
+        template: &str,
+        position: Vec3,
+        yaw: f32,
+        duration: f32,
+    ) -> Result<u64, String> {
+        spawn_from_template(&mut self.world, seed, template, position, yaw, duration)
+    }
     pub fn remove_creature(&mut self, id: u64) {
-        if let Some(entity) = self
-            .world
-            .resource_mut::<Identities>()
-            .creatures
-            .remove(&id)
-        {
-            self.world.despawn(entity);
-        }
-        self.world
-            .resource_mut::<Registry>()
-            .0
-            .retain(|other| *other != id);
-        self.body_space_mut().remove(BodyId::Creature(id));
+        remove_creature(&mut self.world, id);
     }
     pub fn clear_creatures(&mut self) {
         let ids = self.world.resource::<Registry>().0.clone();
@@ -274,6 +257,12 @@ impl AuthorityWorld {
     pub fn saved_creatures(&self) -> Vec<Creature> {
         self.creatures().map(|c| c.saved()).collect()
     }
+    #[cfg(test)]
+    pub(super) fn set_creature_order(&mut self, source_order: bool) -> Result<(), String> {
+        set_creature_order(&mut self.world, source_order)
+    }
+
+    #[cfg(test)]
     pub(super) fn enter_creatures(
         &mut self,
         input: CreatureInput,
@@ -281,7 +270,6 @@ impl AuthorityWorld {
     ) -> Result<Scope, String> {
         let owned = match input {
             CreatureInput::Residents => false,
-            #[cfg(test)]
             CreatureInput::Scene(creatures) => {
                 if !self.world.resource::<Identities>().creatures.is_empty() {
                     return Err(
@@ -294,22 +282,20 @@ impl AuthorityWorld {
         };
         let mut cold = BTreeSet::new();
         let ids = self.world.resource::<Registry>().0.clone();
-        for (order, id) in ids.into_iter().enumerate() {
-            let entity = *self
-                .world
-                .resource::<Identities>()
+        self.set_creature_order(source_order)?;
+        let identities = self.world.resource::<Identities>();
+        for id in ids {
+            if identities
                 .creatures
                 .get(&id)
-                .ok_or("Resident creature identity is missing")?;
-            if self.world.get::<BodyPending>(entity).is_some() {
+                .is_some_and(|&entity| self.world.get::<BodyPending>(entity).is_some())
+            {
                 cold.insert(id);
             }
-            self.world
-                .entity_mut(entity)
-                .insert(CreatureOrder(if source_order { order as u64 } else { id }));
         }
         Ok(Scope { owned, cold })
     }
+    #[cfg(test)]
     pub(super) fn finish_creatures(
         &mut self,
         scope: Scope,
@@ -341,6 +327,84 @@ impl AuthorityWorld {
         }
         Ok(output)
     }
+}
+
+pub(super) fn spawn_from_template(
+    world: &mut World,
+    seed: u32,
+    template: &str,
+    position: Vec3,
+    yaw: f32,
+    duration: f32,
+) -> Result<u64, String> {
+    let profile = *world
+        .resource::<Catalog>()
+        .bodies
+        .get(template)
+        .ok_or("Unknown creature body")?;
+    let id = world
+        .resource::<population::Allocation>()
+        .next
+        .unwrap_or_else(|| {
+            world
+                .resource::<Identities>()
+                .creatures
+                .last_key_value()
+                .map_or(1, |(&id, _)| id.saturating_add(1))
+        });
+    if id == 0 || id >= u64::MAX / 2 {
+        return Err("Creature identity space exhausted".into());
+    }
+    let bundle = CreatureBundle::born(CreatureBirth {
+        id,
+        template,
+        position,
+        yaw,
+        duration,
+        seed,
+        age: world.resource::<timeflow::WorldTime>().elapsed,
+        profile,
+    });
+    spawn_creature_bundle(world, bundle, false)?;
+    world.resource_mut::<population::Allocation>().next = Some(id + 1);
+    world
+        .resource_mut::<SpatialIndex>()
+        .0
+        .update(BodyId::Creature(id), position);
+    Ok(id)
+}
+
+pub(super) fn remove_creature(world: &mut World, id: u64) {
+    if let Some(entity) = world.resource_mut::<Identities>().creatures.remove(&id) {
+        world.despawn(entity);
+    }
+    world
+        .resource_mut::<Registry>()
+        .0
+        .retain(|other| *other != id);
+    world
+        .resource_mut::<SpatialIndex>()
+        .0
+        .remove(BodyId::Creature(id));
+}
+
+pub(super) fn set_creature_order(world: &mut World, source_order: bool) -> Result<(), String> {
+    let ids = world.resource::<Registry>().0.clone();
+    for (order, id) in ids.into_iter().enumerate() {
+        let entity = *world
+            .resource::<Identities>()
+            .creatures
+            .get(&id)
+            .ok_or("Resident creature identity is missing")?;
+        let order = if source_order { order as u64 } else { id };
+        let mut component = world
+            .get_mut::<CreatureOrder>(entity)
+            .ok_or("Resident creature order is missing")?;
+        if component.0 != order {
+            component.0 = order;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -67,25 +67,44 @@ struct Metadata {
     metadata: Vec<Garment>,
     starter: [Vec<u32>; 4],
 }
-fn metadata() -> &'static Metadata {
-    static DATA: OnceLock<Metadata> = OnceLock::new();
-    DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("data/clothing24.json"))
-            .expect("original clothing metadata")
-    })
+fn metadata() -> Result<&'static Metadata, &'static serde_json::Error> {
+    static DATA: OnceLock<Result<Metadata, serde_json::Error>> = OnceLock::new();
+    DATA.get_or_init(|| serde_json::from_str(include_str!("data/clothing24.json")))
+        .as_ref()
 }
+
+pub fn validate_metadata() -> Result<(), String> {
+    let data = metadata().map_err(|error| format!("Cannot load clothing metadata: {error}"))?;
+    if data
+        .metadata
+        .iter()
+        .enumerate()
+        .any(|(index, garment)| garment.index as usize != index || garment.slot >= 4)
+    {
+        return Err("Invalid clothing index or body slot in catalog".into());
+    }
+    for (slot, items) in data.starter.iter().enumerate() {
+        if !items
+            .iter()
+            .all(|&value| garment(value).is_some_and(|g| g.slot == slot))
+        {
+            return Err(format!("Invalid starter clothing for body slot {slot}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn garments() -> &'static [Garment] {
-    &metadata().metadata
+    metadata().map_or(&[], |data| data.metadata.as_slice())
 }
 pub fn garment(value: u32) -> Option<&'static Garment> {
     if value & 1023 != 203 {
         return None;
     }
     let index = (value >> 14) & 255;
-    metadata()
-        .metadata
+    garments()
         .get(index as usize)
-        .filter(|g| g.index == index)
+        .filter(|g| g.index == index && g.slot < 4)
 }
 #[cfg(test)]
 pub fn nutrition(value: u32) -> f32 {
@@ -110,8 +129,10 @@ impl Default for State {
 impl State {
     pub fn starter(seed: u32) -> Self {
         let mut s = Self::new(seed);
-        for (slot, items) in metadata().starter.iter().enumerate() {
-            s.set(slot, items.clone());
+        if let Ok(data) = metadata() {
+            for (slot, items) in data.starter.iter().enumerate() {
+                s.set(slot, items.clone());
+            }
         }
         s
     }
@@ -148,38 +169,40 @@ impl State {
             count: u32::from(value.is_some()),
         }
     }
-    pub fn set(&mut self, s: usize, values: Vec<u32>) {
-        if self.layers[s] == values {
+    pub fn set(&mut self, slot: usize, values: Vec<u32>) {
+        let Some(layer) = self.layers.get_mut(slot) else {
+            return;
+        };
+        if *layer == values || !values.iter().all(|&value| garment(value).is_some()) {
             return;
         }
-        self.layers[s] = values;
+        *layer = values;
         let mut density = 0.;
-        for layer in &self.layers {
-            for &v in layer {
-                density += garment(v).expect("valid clothing index").density;
+        self.steed = 1.;
+        let mut parts = [2., 0.2, 0.4, 2.];
+        for (part, layer) in parts.iter_mut().zip(&self.layers) {
+            for garment in layer.iter().copied().filter_map(garment) {
+                density += garment.density;
+                *part += garment.insulation;
+                self.steed *= garment.steed;
             }
         }
         let delta = density - self.applied;
         self.applied += delta;
         self.density += delta;
-        self.steed = 1.;
-        let mut parts = [2., 0.2, 0.4, 2.];
-        for (s, layer) in self.layers.iter().enumerate() {
-            for &v in layer {
-                let g = garment(v).unwrap();
-                parts[s] += g.insulation;
-                self.steed *= g.steed;
+        self.insulation = 1. / (1. / parts[0] + 1. / parts[1] + 1. / parts[2] + 1. / parts[3]);
+        self.least = 0;
+        for (slot, insulation) in parts.iter().enumerate().skip(1) {
+            if *insulation < parts[self.least] {
+                self.least = slot;
             }
         }
-        self.insulation = 1. / (1. / parts[0] + 1. / parts[1] + 1. / parts[2] + 1. / parts[3]);
-        let min = parts.into_iter().fold(f32::INFINITY, f32::min);
-        self.least = parts.iter().position(|v| *v == min).unwrap();
     }
     pub fn can_wear(&self, value: u32) -> bool {
         garment(value).is_some_and(|g| {
             self.layers[g.slot]
                 .last()
-                .is_none_or(|last| g.layer > garment(*last).unwrap().layer)
+                .is_none_or(|&last| garment(last).is_some_and(|outer| g.layer > outer.layer))
         })
     }
     #[cfg(test)]
@@ -199,22 +222,24 @@ impl State {
         Slot::default()
     }
     pub fn remove(&mut self, s: usize, count: u32) -> u32 {
-        if count != 1 || self.layers[s].is_empty() {
+        let Some(layer) = self.layers.get(s) else {
+            return 0;
+        };
+        if count != 1 || layer.is_empty() {
             return 0;
         }
-        let mut values = self.layers[s].clone();
+        let mut values = layer.clone();
         values.pop();
         self.set(s, values);
         1
     }
     pub fn movement_factor(&self) -> f32 {
-        let mut factor = 1.;
-        for layer in &self.layers {
-            for &v in layer {
-                factor *= garment(v).unwrap().movement;
-            }
-        }
-        factor
+        self.layers
+            .iter()
+            .flatten()
+            .copied()
+            .filter_map(garment)
+            .fold(1., |factor, g| factor * g.movement)
     }
     pub fn armor(&mut self, mut power: f32, creative: bool) -> (f32, Vec<Effect>) {
         let mut effects = Vec::new();
@@ -231,7 +256,9 @@ impl State {
         let durability = (crate::item_damage::properties(203).durability + 1) as f32;
         let mut values = self.layers[slot].clone();
         for value in &mut values {
-            let g = garment(*value).unwrap();
+            let Some(g) = garment(*value) else {
+                continue;
+            };
             let limit =
                 (durability - crate::item_damage::get(*value) as f32) / durability * g.sturdiness;
             let absorbed = (power * g.armor.clamp(0., 1.)).min(limit);
@@ -277,7 +304,9 @@ impl State {
             for slot in 0..4 {
                 let mut values = self.layers[slot].clone();
                 values.retain(|v| {
-                    let g = garment(*v).unwrap();
+                    let Some(g) = garment(*v) else {
+                        return false;
+                    };
                     let keep = g.level as f32 <= level;
                     if !keep {
                         effects.push(Effect::Message(format!(
@@ -297,7 +326,9 @@ impl State {
                     let mut values = self.layers[slot].clone();
                     let mut changed = false;
                     for v in &mut values {
-                        let g = garment(*v).unwrap();
+                        let Some(g) = garment(*v) else {
+                            continue;
+                        };
                         let period = if wet > 0. {
                             10. * g.sturdiness
                         } else {

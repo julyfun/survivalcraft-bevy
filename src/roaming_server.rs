@@ -7,7 +7,7 @@ pub struct Environment<'a> {
 }
 fn water_exit(terrain: &Terrain, start: Vec3, end: Vec3) -> Option<f32> {
     crate::raycast::segment_matching_with_air(terrain, start, end, |v| {
-        !crate::natural_spawn::data().traits[(v & 1023) as usize].water
+        !crate::natural_spawn::material(v).water
     })
     .map(|h| h.distance)
 }

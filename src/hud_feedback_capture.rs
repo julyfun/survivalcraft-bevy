@@ -108,6 +108,7 @@ pub fn drive(
     assets: Res<AssetServer>,
     portrait: Res<crate::clothing_view::Presentation>,
     cells: Cells,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !state.enabled {
         return;
@@ -157,12 +158,11 @@ pub fn drive(
         }
         1 | 11 => key(&mut keys, KeyCode::AltLeft, true),
         2 | 6 | 12 | 16 | 31 => {
-            let (_, transform, _, _) = targets
-                .iter()
-                .find(|(n, _, v, self_view)| {
-                    v.get() && n.size().min_element() > 1. && *self_view == (state.phase == 12)
-                })
-                .expect("Visible inventory entry");
+            let Some((_, transform, _, _)) = targets.iter().find(|(n, _, v, self_view)| {
+                v.get() && n.size().min_element() > 1. && *self_view == (state.phase == 12)
+            }) else {
+                return;
+            };
             events.write(WindowEvent::CursorMoved(CursorMoved {
                 window: window.0,
                 position: transform.translation / window.1.scale_factor(),
@@ -192,9 +192,14 @@ pub fn drive(
         9 => {
             assert!(game.playing, "Same HUD button closes inventory");
             key(&mut keys, KeyCode::AltLeft, false);
-            state.sequence = client
-                .queue_tracked(Intent::Save)
-                .expect("Save queue available");
+            let Some(sequence) = crate::capture_output::require_option(
+                &mut exit,
+                "Queue HUD feedback save",
+                client.queue_tracked(Intent::Save),
+            ) else {
+                return;
+            };
+            state.sequence = sequence;
         }
         10 => {
             state.accepted |= client.tracked_result(state.sequence) == Some(true);
@@ -211,11 +216,11 @@ pub fn drive(
             }
             if state.portrait_pixels == 0 {
                 if !state.portrait_pending {
+                    let Some(target) = &portrait.target else {
+                        return;
+                    };
                     commands
-                        .spawn((
-                            Readback::texture(portrait.target.as_ref().unwrap().clone()),
-                            PortraitReadback,
-                        ))
+                        .spawn((Readback::texture(target.clone()), PortraitReadback))
                         .observe(portrait_readback);
                     state.portrait_pending = true;
                 }
@@ -235,10 +240,12 @@ pub fn drive(
             } else {
                 26
             };
-            let (_, _, transform, _) = cells
+            let Some((_, _, transform, _)) = cells
                 .iter()
                 .find(|(c, n, _, v)| c.0 == address && v.get() && n.size().min_element() > 1.)
-                .expect("Visible recipe input");
+            else {
+                return;
+            };
             events.write(WindowEvent::CursorMoved(CursorMoved {
                 window: window.0,
                 position: transform.translation / window.1.scale_factor(),
@@ -280,6 +287,7 @@ fn captured(
     shots: Query<&Shot>,
     mut state: ResMut<Capture>,
     game: Res<Session>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     let Ok(shot) = shots.get(event.entity) else {
         return;
@@ -293,21 +301,23 @@ fn captured(
         },
         shot.0
     );
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("{name}.png"))
-        .unwrap();
-    std::fs::write(format!("{name}.json"),serde_json::to_string_pretty(&serde_json::json!({
-        "inventory":game.inventory,"page":format!("{:?}",game.page),"playing":game.playing,
-        "health":game.health,"food":game.food,"image":format!("{name}.png"),
-        "clothing_open":game.clothing_open,"portrait_pixels":state.portrait_pixels,
-        "preview_frames":state.preview_frames,"native_font_labels":state.native_font_labels,
-        "crafting":game.crafting,
-        "normal_keyboard_and_picking":true,"physical_input_claimed":false,"original_pixel_parity":false
-    })).unwrap()).unwrap();
+    if !crate::capture_output::screenshot(&mut exit, format!("{name}.png"), &event.image) {
+        return;
+    }
+    if !crate::capture_output::json(
+        &mut exit,
+        format!("{name}.json"),
+        &serde_json::json!({
+            "inventory":game.inventory,"page":format!("{:?}",game.page),"playing":game.playing,
+            "health":game.health,"food":game.food,"image":format!("{name}.png"),
+            "clothing_open":game.clothing_open,"portrait_pixels":state.portrait_pixels,
+            "preview_frames":state.preview_frames,"native_font_labels":state.native_font_labels,
+            "crafting":game.crafting,
+            "normal_keyboard_and_picking":true,"physical_input_claimed":false,"original_pixel_parity":false
+        }),
+    ) {
+        return;
+    }
     state.pending = false;
     state.phase += 1;
     state.frames = 0;
@@ -338,15 +348,16 @@ pub fn observe(
         };
         let expected = native.source(size);
         let actual = match &font.font {
-            bevy::text::FontSource::List(list) => list.first().unwrap(),
-            source => source,
+            bevy::text::FontSource::List(list) => list.first(),
+            source => Some(source),
         };
         assert_eq!(
-            actual, &expected,
+            actual,
+            Some(&expected),
             "Native UI must use the original Pericles face: {}",
             text.0
         );
-        if let bevy::text::FontSource::Handle(handle) = actual {
+        if let Some(bevy::text::FontSource::Handle(handle)) = actual {
             assert!(fonts.contains(handle.id()));
         }
         count += 1;
@@ -356,10 +367,12 @@ pub fn observe(
     if game.survival && (23..=24).contains(&state.phase) {
         let slot = game.inventory_slot(crate::crafting_table::RESULT);
         if slot.count > 0 {
-            let (_, image) = cells
+            let Some((_, image)) = cells
                 .iter()
                 .find(|(c, _)| c.0 == crate::crafting_table::RESULT)
-                .unwrap();
+            else {
+                return;
+            };
             if image.color != Color::NONE {
                 assert_eq!(
                     Some(&image.image),

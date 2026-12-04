@@ -6,8 +6,8 @@ use bevy::{
 };
 use std::{
     collections::BTreeMap,
-    io::{Cursor, Read},
-    sync::OnceLock,
+    io::{self, Read},
+    sync::{Arc, OnceLock},
 };
 #[path = "pumpkin_draw_parity.rs"]
 mod pumpkin_parity;
@@ -23,16 +23,9 @@ pub struct Geometry {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
 }
-#[derive(Clone, Copy)]
-enum Source {
-    Canonical,
-    Weapon,
-    Editor,
-    Pumpkin,
-}
 pub struct Model {
     pub value: u32,
-    source: Source,
+    geometries: Arc<[Geometry]>,
     geometry: [usize; 6],
     pub billboard: bool,
     pub icon_view: [f32; 3],
@@ -50,126 +43,189 @@ pub enum Mode {
     World = 3,
 }
 pub struct Data {
-    pub geometries: Vec<Geometry>,
+    geometries: Arc<[Geometry]>,
     pub models: Vec<Model>,
     lookup: BTreeMap<u32, usize>,
 }
-fn word(c: &mut Cursor<Vec<u8>>) -> u32 {
-    let mut b = [0; 4];
-    c.read_exact(&mut b).unwrap();
-    u32::from_le_bytes(b)
+fn bytes<const N: usize>(input: &mut &[u8]) -> io::Result<[u8; N]> {
+    let mut value = [0; N];
+    input.read_exact(&mut value)?;
+    Ok(value)
 }
-fn float(c: &mut Cursor<Vec<u8>>) -> f32 {
-    f32::from_bits(word(c))
+
+fn word(input: &mut &[u8]) -> io::Result<u32> {
+    Ok(u32::from_le_bytes(bytes(input)?))
 }
-fn vector(c: &mut Cursor<Vec<u8>>) -> [f32; 3] {
-    std::array::from_fn(|_| float(c))
+
+fn float(input: &mut &[u8]) -> io::Result<f32> {
+    Ok(f32::from_bits(word(input)?))
 }
-pub fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        decode(
-            include_bytes!("data/draw-models24.bin.gz"),
-            Source::Canonical,
-        )
+
+fn vector(input: &mut &[u8]) -> io::Result<[f32; 3]> {
+    Ok([float(input)?, float(input)?, float(input)?])
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn catalog(
+    cache: &'static OnceLock<Result<Data, String>>,
+    name: &str,
+    read: impl FnOnce() -> io::Result<Data>,
+) -> Result<&'static Data, &'static String> {
+    cache
+        .get_or_init(|| {
+            read().map_err(|error| {
+                let message = format!("Cannot load {name} model catalog: {error}");
+                error!("{message}");
+                message
+            })
+        })
+        .as_ref()
+}
+
+pub fn data() -> Result<&'static Data, &'static String> {
+    static CACHE: OnceLock<Result<Data, String>> = OnceLock::new();
+    catalog(&CACHE, "DrawBlock", || {
+        decode(include_bytes!("data/draw-models24.bin.gz"))
     })
 }
-pub fn weapon_data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| decode(include_bytes!("data/weapon-draw24.bin.gz"), Source::Weapon))
-}
-fn pumpkin_data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        decode_bytes(
-            include_bytes!("data/pumpkin-draw24.bin").to_vec(),
-            Source::Pumpkin,
-        )
+
+fn weapon_data() -> Result<&'static Data, &'static String> {
+    static CACHE: OnceLock<Result<Data, String>> = OnceLock::new();
+    catalog(&CACHE, "weapon", || {
+        decode(include_bytes!("data/weapon-draw24.bin.gz"))
     })
 }
-pub fn editor_data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        decode(
-            include_bytes!("data/weapon-editor-draw24.bin.gz"),
-            Source::Editor,
-        )
+
+fn pumpkin_data() -> Result<&'static Data, &'static String> {
+    static CACHE: OnceLock<Result<Data, String>> = OnceLock::new();
+    catalog(&CACHE, "pumpkin", || {
+        decode_bytes(include_bytes!("data/pumpkin-draw24.bin"))
     })
 }
+
+fn editor_data() -> Result<&'static Data, &'static String> {
+    static CACHE: OnceLock<Result<Data, String>> = OnceLock::new();
+    catalog(&CACHE, "weapon editor", || {
+        decode(include_bytes!("data/weapon-editor-draw24.bin.gz"))
+    })
+}
+
 pub fn editor_model(value: u32) -> Option<&'static Model> {
     let canonical = model(value)?;
-    let d = editor_data();
-    d.lookup.get(&canonical.value).map(|&i| &d.models[i])
+    let data = editor_data().ok()?;
+    data.lookup
+        .get(&canonical.value)
+        .and_then(|&index| data.models.get(index))
 }
-fn decode(compressed: &[u8], source: Source) -> Data {
-    let mut bytes = Vec::new();
-    flate2::read::GzDecoder::new(compressed)
-        .read_to_end(&mut bytes)
-        .unwrap();
-    decode_bytes(bytes, source)
+
+fn decode(compressed: &[u8]) -> io::Result<Data> {
+    let mut content = Vec::new();
+    flate2::read::GzDecoder::new(compressed).read_to_end(&mut content)?;
+    decode_bytes(&content)
 }
-fn decode_bytes(bytes: Vec<u8>, source: Source) -> Data {
-    let mut c = Cursor::new(bytes);
-    let mut magic = [0; 8];
-    c.read_exact(&mut magic).unwrap();
-    assert_eq!(&magic, b"DB24\x02\0\0\0");
-    let (ng, nm) = (word(&mut c), word(&mut c));
+
+fn decode_bytes(mut input: &[u8]) -> io::Result<Data> {
+    if &bytes::<8>(&mut input)? != b"DB24\x02\0\0\0" {
+        return Err(invalid("Invalid DrawBlock header"));
+    }
+    let geometry_count = word(&mut input)?;
+    let model_count = word(&mut input)?;
     let mut geometries = Vec::new();
-    for _ in 0..ng {
-        let mut length = [0; 2];
-        c.read_exact(&mut length).unwrap();
-        let mut name = vec![0; u16::from_le_bytes(length) as usize];
-        c.read_exact(&mut name).unwrap();
-        let (nv, ni) = (word(&mut c), word(&mut c));
-        let mut vertices = Vec::new();
-        for _ in 0..nv {
-            let position = vector(&mut c);
-            let uv = [float(&mut c), float(&mut c)];
-            let mut color = [0; 4];
-            c.read_exact(&mut color).unwrap();
-            vertices.push(Vertex {
-                position,
-                uv,
-                color,
-            });
+    for _ in 0..geometry_count {
+        let length = usize::from(u16::from_le_bytes(bytes(&mut input)?));
+        let (name, rest) = input
+            .split_at_checked(length)
+            .ok_or_else(|| invalid("Truncated texture name"))?;
+        input = rest;
+        let texture = std::str::from_utf8(name)
+            .map_err(|error| invalid(format!("Invalid texture name: {error}")))?;
+        let vertex_count = word(&mut input)?;
+        let index_count = word(&mut input)?;
+        let size = u64::from(vertex_count) * 24 + u64::from(index_count) * 4;
+        if size > input.len() as u64 {
+            return Err(invalid(format!("Truncated geometry for {texture}")));
         }
-        let indices = (0..ni).map(|_| word(&mut c)).collect();
+        if !index_count.is_multiple_of(3) {
+            return Err(invalid(format!("Invalid triangle count for {texture}")));
+        }
+        let mut vertices = Vec::with_capacity(vertex_count as usize);
+        for _ in 0..vertex_count {
+            let vertex = Vertex {
+                position: vector(&mut input)?,
+                uv: [float(&mut input)?, float(&mut input)?],
+                color: bytes(&mut input)?,
+            };
+            if vertex
+                .position
+                .iter()
+                .chain(&vertex.uv)
+                .any(|value| !value.is_finite())
+            {
+                return Err(invalid(format!("Invalid vertex for {texture}")));
+            }
+            vertices.push(vertex);
+        }
+        let mut indices = Vec::with_capacity(index_count as usize);
+        for _ in 0..index_count {
+            let index = word(&mut input)?;
+            if index >= vertex_count {
+                return Err(invalid(format!("Invalid vertex index for {texture}")));
+            }
+            indices.push(index);
+        }
         geometries.push(Geometry {
-            texture: String::from_utf8(name).unwrap(),
+            texture: texture.to_owned(),
             vertices,
             indices,
         });
     }
-    let mut models = Vec::new();
+    if u64::from(model_count) * 88 != input.len() as u64 {
+        return Err(invalid("Invalid DrawBlock model table length"));
+    }
+    let geometries: Arc<[Geometry]> = geometries.into();
+    let mut models = Vec::with_capacity(model_count as usize);
     let mut lookup = BTreeMap::new();
-    for _ in 0..nm {
-        let value = word(&mut c);
-        let geometry = std::array::from_fn(|_| word(&mut c) as usize);
-        let billboard = word(&mut c) != 0;
+    for _ in 0..model_count {
+        let value = word(&mut input)?;
+        let mut geometry = [0; 6];
+        for index in &mut geometry {
+            let slot = word(&mut input)? as usize;
+            if slot >= geometries.len() {
+                return Err(invalid(format!("Invalid geometry index for item {value}")));
+            }
+            *index = slot;
+        }
+        let billboard = word(&mut input)? != 0;
         let model = Model {
             value,
-            source,
+            geometries: Arc::clone(&geometries),
             geometry,
             billboard,
-            icon_view: vector(&mut c),
-            icon_offset: vector(&mut c),
-            icon_scale: float(&mut c),
-            first_person_scale: float(&mut c),
-            first_person_rotation: vector(&mut c),
-            first_person_offset: vector(&mut c),
+            icon_view: vector(&mut input)?,
+            icon_offset: vector(&mut input)?,
+            icon_scale: float(&mut input)?,
+            first_person_scale: float(&mut input)?,
+            first_person_rotation: vector(&mut input)?,
+            first_person_offset: vector(&mut input)?,
         };
-        lookup.insert(value, models.len());
+        if lookup.insert(value, models.len()).is_some() {
+            return Err(invalid(format!(
+                "Duplicate DrawBlock model for item {value}"
+            )));
+        }
         models.push(model);
     }
-    assert_eq!(c.position() as usize, c.get_ref().len());
-    Data {
+    Ok(Data {
         geometries,
         models,
         lookup,
-    }
+    })
 }
 pub fn model(value: u32) -> Option<&'static Model> {
-    let d = data();
+    let d = data().ok()?;
     let value = value & !0x3c00;
     let mut clean = if crate::item_damage::properties(value).durability >= 0 {
         crate::item_damage::set(value, 0)
@@ -198,7 +254,7 @@ pub fn model(value: u32) -> Option<&'static Model> {
         if let Some(&i) = d.lookup.get(&canonical) {
             return Some(&d.models[i]);
         }
-        let extra = pumpkin_data();
+        let extra = pumpkin_data().ok()?;
         return extra
             .lookup
             .get(&(contents | ((data & 7) << 14)))
@@ -214,27 +270,21 @@ pub fn model(value: u32) -> Option<&'static Model> {
     if let Some(&index) = d.lookup.get(&key) {
         return Some(&d.models[index]);
     }
-    let weapons = weapon_data();
+    let weapons = weapon_data().ok()?;
     weapons
         .lookup
         .get(&key)
         .map(|&index| &weapons.models[index])
 }
 impl Model {
-    fn source(&self) -> &'static Data {
-        match self.source {
-            Source::Canonical => data(),
-            Source::Weapon => weapon_data(),
-            Source::Editor => editor_data(),
-            Source::Pumpkin => pumpkin_data(),
-        }
+    pub fn projected(&self) -> &Geometry {
+        &self.geometries[self.geometry[5]]
     }
-    pub fn projected(&self) -> &'static Geometry {
-        &self.source().geometries[self.geometry[5]]
+
+    pub fn geometry(&self, mode: Mode) -> &Geometry {
+        &self.geometries[self.geometry[mode as usize]]
     }
-    pub fn geometry(&self, mode: Mode) -> &'static Geometry {
-        &self.source().geometries[self.geometry[mode as usize]]
-    }
+
     pub fn icon_rotation(&self) -> Quat {
         Transform::from_translation(Vec3::from_array(self.icon_view))
             .looking_at(Vec3::ZERO, Vec3::Y)
@@ -315,17 +365,13 @@ impl Geometry {
 pub fn mesh(value: u32, mode: Mode) -> Option<Mesh> {
     if crate::leaves::supported(value) {
         let climate = crate::terrain::tint_color((value & 1023) as u16, 8, 15, 64, true);
-        return Some(crate::leaves::mesh(
-            value,
-            mode,
-            crate::leaves::color(value, climate, None),
-        ));
+        return crate::leaves::mesh(value, mode, crate::leaves::color(value, climate, None));
     }
     model(value).map(|m| m.geometry(mode).mesh())
 }
 
 pub fn verify() -> Result<serde_json::Value, String> {
-    let d = data();
+    let d = data().map_err(String::clone)?;
     let mut max_projection_error = 0f32;
     let mut max_billboard_error = 0f32;
     let mut source_vertices = 0;
@@ -394,6 +440,16 @@ pub fn verify() -> Result<serde_json::Value, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn invalid_drawblock_catalog_lengths_are_reported() {
+        let mut invalid = b"DB24\x02\0\0\0".to_vec();
+        assert!(super::decode_bytes(&invalid).is_err());
+
+        invalid.extend_from_slice(&1u32.to_le_bytes());
+        invalid.extend_from_slice(&0u32.to_le_bytes());
+        invalid.extend_from_slice(&u16::MAX.to_le_bytes());
+        assert!(super::decode_bytes(&invalid).is_err());
+    }
     #[test]
     fn original_drawblock_modes_and_icon_projection() {
         let report = super::verify().unwrap();

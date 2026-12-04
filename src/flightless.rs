@@ -1,8 +1,9 @@
 //! Original flightless-bird model evaluated on the authority.
 //! Uses shared model-state storage and the existing bone-view/save envelope.
+use crate::builtin::Json;
 use crate::quadruped::{Context, State, radians};
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::collections::BTreeMap;
 #[derive(Clone, Deserialize)]
 pub struct Profile {
     pub model: String,
@@ -17,17 +18,30 @@ pub struct Profile {
 pub struct Data {
     pub profiles: BTreeMap<String, Profile>,
 }
+static DATA: Json<Data> = Json::new(
+    "flightless bird metadata",
+    include_bytes!("data/flightless24.json"),
+)
+.checked(|data: &Data| {
+    if data.profiles.values().any(|profile| {
+        !profile.height.is_finite()
+            || profile.height <= 0.
+            || profile.model.is_empty() && profile.neck.is_some()
+    }) {
+        return Err("Invalid flightless bird dimensions or model");
+    }
+    Ok(())
+});
+
+pub(crate) fn validate_metadata() -> Result<(), &'static str> {
+    DATA.validate()
+}
+
 pub fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        let d: Data = serde_json::from_str(include_str!("data/flightless24.json")).unwrap();
-        assert!(
-            d.profiles
-                .values()
-                .all(|p| p.height > 0. && (!p.model.is_empty() || p.neck.is_none()))
-        );
-        d
-    })
+    static EMPTY: Data = Data {
+        profiles: BTreeMap::new(),
+    };
+    DATA.get().unwrap_or(&EMPTY)
 }
 fn sin(x: f32) -> f32 {
     f64::from(x).sin() as f32

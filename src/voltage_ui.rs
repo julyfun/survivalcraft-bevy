@@ -313,7 +313,9 @@ pub fn navigation(
         VoltageTarget::Block(t) => t.value,
         VoltageTarget::Item { expected, .. } => expected.value,
     };
-    let kind = Kind::for_value(value).unwrap();
+    let Some(kind) = Kind::for_value(value) else {
+        return;
+    };
     state.draft = Some(Draft {
         target,
         level: kind.read(value),
@@ -372,13 +374,12 @@ pub fn controls(
                     .find(|p| {
                         hit(*p, state.cursor)
                             && match p {
-                                Part::Minus => {
-                                    state.kind() == Some(Kind::Delay) && state.level().unwrap() > 0
-                                }
-                                Part::Plus => {
-                                    state.kind() == Some(Kind::Delay)
-                                        && state.level().unwrap() < 255
-                                }
+                                Part::Minus => state.draft.as_ref().is_some_and(|draft| {
+                                    draft.kind == Kind::Delay && draft.level > 0
+                                }),
+                                Part::Plus => state.draft.as_ref().is_some_and(|draft| {
+                                    draft.kind == Kind::Delay && draft.level < Kind::Delay.maximum()
+                                }),
                                 _ => true,
                             }
                     });
@@ -394,15 +395,16 @@ pub fn controls(
                 state.dragging = false;
             }
         }
+        let cursor = state.cursor;
         if state.dragging
             && let Some((_, node, transform)) = geometry.iter().find(|(p, _, _)| **p == Part::Track)
+            && let Some(draft) = state.draft.as_mut()
         {
-            let x = state.cursor.x * window.scale_factor()
-                - (transform.translation.x - node.size().x / 2.);
-            let kind = state.kind().unwrap();
+            let x =
+                cursor.x * window.scale_factor() - (transform.translation.x - node.size().x / 2.);
+            let kind = draft.kind;
             let width = if kind == Kind::Delay { 540. } else { 320. };
             let level = kind.dragged(x, node.size().x, node.size().x * 30. / width);
-            let draft = state.draft.as_mut().unwrap();
             if draft.level != level {
                 draft.level = level;
                 if game.sound {
@@ -466,10 +468,10 @@ fn update(
     } else {
         Visibility::Hidden
     });
-    let Some(kind) = state.kind() else {
+    let Some(draft) = state.draft.as_ref() else {
         return;
     };
-    let level = state.level().unwrap();
+    let Draft { kind, level, .. } = *draft;
     let delay = kind == Kind::Delay;
     let dimensions = if delay {
         Vec2::new(600., 360.)

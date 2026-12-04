@@ -61,7 +61,8 @@ pub(crate) fn verify_source(bytes: &[u8], report: &str) -> Result<Value, String>
     let mut vertices = 0;
     let mut glyphs = 0;
     for font in &source.fonts {
-        let face = bitmap_ui::face_for(font.size, font.underlined);
+        let face = bitmap_ui::face_for(font.size, font.underlined)
+            .ok_or("Missing bitmap font for inventory fixture")?;
         let f = &face.font;
         compare(
             &json!([
@@ -86,7 +87,14 @@ pub(crate) fn verify_source(bytes: &[u8], report: &str) -> Result<Value, String>
         );
         for g in &font.glyphs {
             glyphs += 1;
-            let x = f.glyph(g.code.chars().next().unwrap());
+            let x = g
+                .code
+                .chars()
+                .next()
+                .and_then(|c| f.glyph(c))
+                .ok_or_else(|| {
+                    format!("Missing inventory glyph {} for size {}", g.code, font.size)
+                })?;
             compare(
                 &json!([
                     x.uv1,
@@ -107,7 +115,9 @@ pub(crate) fn verify_source(bytes: &[u8], report: &str) -> Result<Value, String>
         }
     }
     for (i, t) in source.texts.iter().enumerate() {
-        let f = &bitmap_ui::face_for(t.font, t.underlined).font;
+        let f = &bitmap_ui::face_for(t.font, t.underlined)
+            .ok_or("Missing bitmap font for inventory text")?
+            .font;
         let measured = bitmap_ui::measure(f, &t.text, t.scale, Vec2::ZERO);
         compare(
             &json!(measured.to_array()),
@@ -162,7 +172,11 @@ pub(crate) fn verify_source(bytes: &[u8], report: &str) -> Result<Value, String>
         );
     }
     let r = json!({"fonts":source.fonts.len(),"glyphs":glyphs,"text_cases":source.texts.len(),"font_vertices":vertices,"source_bevel_assets":source.bevels.len(),"maximum_error":maximum,"differences":differences});
-    std::fs::write(report, serde_json::to_string_pretty(&r).unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(
+        report,
+        serde_json::to_string_pretty(&r).map_err(|error| error.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(r)
 }
 #[cfg(test)]

@@ -118,7 +118,12 @@ fn ecs_furnace_600_ticks_match_kernel_slots_heat_progress_remains_reload_and_sav
             changed,
             "frame {frame}"
         );
-        assert!(app.world().resource::<Events>().explosions.is_empty());
+        assert!(
+            app.world()
+                .resource::<exploding::DeferredBlasts>()
+                .0
+                .is_empty()
+        );
         assert_eq!(
             app.world()
                 .resource::<Terrain>()
@@ -154,13 +159,8 @@ fn ecs_furnace_nearest_connected_player_ties_and_canonical_levels_match_legacy_r
     second.view.level = 20.;
     second.body.as_mut().unwrap().position = [5., 65., 4.];
     // Reverse insertion order; tie-breaking follows stable player IDs.
-    let second = spawn_player(app.world_mut(), second, true).unwrap();
+    spawn_player(app.world_mut(), second, true).unwrap();
     let first = spawn_player(app.world_mut(), first, true).unwrap();
-    app.world_mut()
-        .get_mut::<PlayerProjection>(second)
-        .unwrap()
-        .0
-        .level = 0.;
     let entity = place(&mut app, CELL, ready(22));
     step(&mut app);
     assert_eq!(get(&app, entity).heat, 0.);
@@ -187,18 +187,13 @@ fn ecs_explosive_fuel_requests_keep_cell_order_and_consume_the_entire_fuel_stack
         .map(|cell| place(&mut app, cell, ready(105)))
         .collect();
     step(&mut app);
-    let events = app.world().resource::<Events>();
+    let blasts = &app.world().resource::<exploding::DeferredBlasts>().0;
     assert_eq!(
-        events.explosions.iter().map(|r| r.cell).collect::<Vec<_>>(),
+        blasts.iter().map(|r| r.cell).collect::<Vec<_>>(),
         vec![[-4, 65, 4], [2, 65, 4], [8, 65, 4]]
     );
-    assert!(
-        events
-            .explosions
-            .iter()
-            .all(|r| r.pressure == 60. && !r.incendiary)
-    );
-    assert!(events.save_requested);
+    assert!(blasts.iter().all(|r| r.pressure == 60. && !r.incendiary));
+    assert!(app.world().resource::<Events>().save_requested);
     for entity in entities {
         assert_eq!(
             get(&app, entity).slot(get(&app, entity).fuel_index()).count,
@@ -207,7 +202,15 @@ fn ecs_explosive_fuel_requests_keep_cell_order_and_consume_the_entire_fuel_stack
         assert_eq!(get(&app, entity).heat, 0.);
     }
     step(&mut app);
-    assert!(app.world().resource::<Events>().explosions.is_empty());
+    let mut authority = AuthorityWorld {
+        world: std::mem::take(app.world_mut()),
+    };
+    let blasts = authority.take_deferred_blasts();
+    assert_eq!(
+        blasts.iter().map(|r| r.cell).collect::<Vec<_>>(),
+        vec![[-4, 65, 4], [2, 65, 4], [8, 65, 4]]
+    );
+    assert!(authority.take_deferred_blasts().is_empty());
 }
 
 #[test]
@@ -264,7 +267,7 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
     let inventory = actor.view.inventory.slots.as_ptr();
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let terrain_address = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     for (cell, value) in [(CELL, 64), ([-4, 65, 4], 64), ([-3, 65, 4], 65)] {
         terrain.edit(IVec3::from_array(cell), value);
     }
@@ -272,15 +275,14 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
     let slots = furnace.slots.as_ptr();
     let mut expected = furnace.clone();
     expected.tick(&catalog, 20., 0.1);
-    let mut chunks = BTreeSet::new();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
+    authority.set_catalog(catalog.clone());
     authority.set_furnace(CELL, furnace).unwrap();
+    authority.set_revision(55);
     let output = authority
         .process_furnaces(
             Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
-                chunks: &mut chunks,
                 rules: Rules {
                     seed: 42,
                     ..Default::default()
@@ -289,7 +291,6 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
                     dt: 0.1,
                     ..Default::default()
                 },
-                revision: 55,
             },
             (BTreeMap::from([(1, actor)])).into(),
         )
@@ -310,9 +311,12 @@ fn ecs_furnace_adapter_discovers_loaded_nodes_and_moves_inventories_without_clon
             serde_json::to_value(expected).unwrap()
         );
     }
-    assert_eq!(chunks.len(), terrain.chunks.len());
     assert_eq!(
-        std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
+        authority.world.resource::<Chunks>().0.len(),
+        authority.terrain().chunks.len()
+    );
+    assert_eq!(
+        std::ptr::from_ref(authority.terrain().chunks.get(&IVec2::ZERO).unwrap()),
         terrain_address
     );
     assert_eq!(output.players[&1].view.inventory.slots.as_ptr(), inventory);
@@ -389,5 +393,10 @@ fn ecs_invalid_furnace_delta_returns_an_error_without_advancing_the_machine() {
     app.world_mut().run_schedule(FurnaceStep);
     assert!(app.world().resource::<Events>().error.is_some());
     assert_eq!(serde_json::to_value(get(&app, entity)).unwrap(), expected);
-    assert!(app.world().resource::<Events>().explosions.is_empty());
+    assert!(
+        app.world()
+            .resource::<exploding::DeferredBlasts>()
+            .0
+            .is_empty()
+    );
 }

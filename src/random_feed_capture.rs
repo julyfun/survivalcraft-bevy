@@ -109,25 +109,26 @@ pub fn observe(
     {
         s.still_from = Some((client.tick, position));
     }
-    let stationary = client.tick - s.still_from.unwrap().0;
-    let sound = audio.report();
-    let nearby_steps = sound["recent"]
-        .as_array()
-        .unwrap()
+    let stationary = s
+        .still_from
+        .map_or(0, |(tick, _)| client.tick.saturating_sub(tick));
+    let nearby_steps = audio
+        .recent()
         .iter()
-        .filter(|r| {
-            r["path"].as_str().unwrap().contains("Footsteps/")
-                && Vec3::from_array(serde_json::from_value(r["position"].clone()).unwrap())
-                    .distance(position)
-                    < 1.5
-                && r["played"].as_f64().unwrap() > game.game_time - 1.5
+        .filter(|sound| {
+            sound.path.contains("Footsteps/")
+                && Vec3::from_array(sound.position).distance(position) < 1.5
+                && sound.played > game.game_time - 1.5
         })
         .count();
     if s.stage == 1 && !(head < -0.95 && stationary >= 12 && nearby_steps >= 2) {
         return;
     }
     if s.stage == 2
-        && !(s.frame > 30 && (head > -0.4 || position.distance(s.feeding_position.unwrap()) > 0.35))
+        && !(s.frame > 30
+            && (head > -0.4
+                || s.feeding_position
+                    .is_some_and(|p| position.distance(p) > 0.35)))
     {
         return;
     }
@@ -163,6 +164,7 @@ pub fn observe(
     if stage == 1 {
         s.feeding_position = Some(position);
     }
+    let sound = audio.report();
     s.states.push(serde_json::json!({"stage":stage,"tick":client.tick,"snapshot_after_save":snapshot,"camera_position":camera.translation.to_array(),"inventory":game.inventory,"creatures":client.creatures,"pickables":client.pickables,"head_pitch":head,"stationary_ticks":stationary,"recent_footsteps":nearby_steps,"sound":sound,"render":ready.status(),"image":file}));
     s.pending = true;
     commands
@@ -178,20 +180,39 @@ fn captured(
     window: Single<&Window, With<PrimaryWindow>>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("validation/{}", shots.get(event.entity).unwrap().0))
-        .unwrap();
+    let Ok(captured_shot) = shots.get(event.entity) else {
+        crate::capture_output::fail(&mut exit, "Screenshot destination is missing");
+        return;
+    };
+    if !crate::capture_output::screenshot(
+        &mut exit,
+        format!("validation/{}", captured_shot.0),
+        &event.image,
+    ) {
+        return;
+    }
     s.pending = false;
     s.stage += 1;
     s.frame = 0;
     s.saved = None;
     s.snapshot = None;
     if s.stage == 3 {
-        std::fs::write(format!("validation/random-feed-follow-native-{}-{}-dpi{}.json",if game.survival {"Survival"}else{"Creative"},locale.code(),window.scale_factor()),serde_json::to_vec_pretty(&serde_json::json!({"states":s.states,"normal_input_adapter":true,"ordinary_follow_walk":true,"physical_input_claimed":false,"post_runtime_authority_or_camera_writes":false})).unwrap()).unwrap();
+        if !crate::capture_output::json(
+            &mut exit,
+            format!(
+                "validation/random-feed-follow-native-{}-{}-dpi{}.json",
+                if game.survival {
+                    "Survival"
+                } else {
+                    "Creative"
+                },
+                locale.code(),
+                window.scale_factor()
+            ),
+            &serde_json::json!({"states":s.states,"normal_input_adapter":true,"ordinary_follow_walk":true,"physical_input_claimed":false,"post_runtime_authority_or_camera_writes":false}),
+        ) {
+            return;
+        }
         s.enabled = false;
         exit.write(AppExit::Success);
     }

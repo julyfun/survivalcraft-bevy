@@ -6,7 +6,7 @@ use inventories::{Batch, Operation, Request, Transfer, lifecycle, processing};
 fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_and_reconciliation() {
     let (mut app, mut actor) = crate::simulation::tests::fixture();
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let chest = [4, 65, 4];
     let table = [5, 65, 4];
     let furnace = [6, 65, 4];
@@ -14,6 +14,8 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
         terrain.edit(IVec3::from_array(cell), value);
     }
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
+    authority.set_catalog(catalog);
     authority
         .set_chest(chest, crate::chest::Chest::new(100, 42))
         .unwrap();
@@ -31,7 +33,6 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
     actor.view.inventory.add_slot(0, 9, 5);
     actor.open_bench = Some(chest);
     let mut players = BTreeMap::from([(1, actor)]);
-    let mut chunks = BTreeSet::new();
     for tick in 0..90 {
         let frame = || Frame {
             tick,
@@ -68,21 +69,17 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
                     stores: Vec::new(),
                     requests,
                 },
-                &mut catalog,
             )
             .unwrap();
         if tick == 0 {
             assert_eq!(output.events.0, [Ok(true)]);
         }
+        authority.set_revision(100);
         let output = authority
             .process_furnaces(
                 processing::Context {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
-                    chunks: &mut chunks,
                     rules: Rules::default(),
                     frame: frame(),
-                    revision: 100,
                 },
                 (output.players).into(),
             )
@@ -92,8 +89,6 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
         let output = authority
             .reconcile_containers(
                 lifecycle::Context {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
                     rules: Rules::default(),
                     frame: frame(),
                 },
@@ -121,12 +116,10 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
     );
     assert_eq!(players[&1].view.inventory.slot(0), Slot::default());
     assert!(authority.furnace(&furnace).unwrap().fire < 10.);
-    terrain.edit(IVec3::from_array(chest), 0);
+    authority.terrain_mut().edit(IVec3::from_array(chest), 0);
     let output = authority
         .reconcile_containers(
             lifecycle::Context {
-                terrain: &mut terrain,
-                catalog: &mut catalog,
                 rules: Rules::default(),
                 frame: Frame::default(),
             },
@@ -158,20 +151,20 @@ fn containers_keep_entities_and_slot_allocations_through_transactions_cooking_an
 fn falling_items_discover_one_resident_chest_and_share_its_storage_in_the_same_step() {
     let (mut app, _) = crate::simulation::tests::fixture();
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    let mut catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
+    let catalog = app.world_mut().remove_resource::<Catalog>().unwrap();
     let cell = [0, 65, 0];
     terrain.edit(IVec3::from_array(cell), 45);
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_terrain(terrain);
+    authority.set_catalog(catalog);
     for count in [2, 3] {
         authority.add_pickable(9, count, [0.5, 66.2, 0.5], Some([0., -2., 0.]), None, 0.);
     }
+    authority.set_revision(7);
     for tick in 0..60 {
         let output = authority
             .pickup(
                 items::Context {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
-                    revision: 7,
                     rules: Rules {
                         seed: 42,
                         ..Default::default()

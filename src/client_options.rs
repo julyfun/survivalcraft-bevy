@@ -25,6 +25,13 @@ impl Default for Options {
     }
 }
 impl Options {
+    pub fn render_probe() -> Self {
+        Self {
+            performance: false,
+            ..Self::default()
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let mut options = if path.exists() {
             serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)

@@ -703,7 +703,7 @@ fn reason(locale: &crate::i18n::I18n, r: &Reason) -> String {
             )],
         ),
         Reason::Clothing(v) => {
-            let name = &crate::clothing::garment(v).unwrap().name;
+            let name = crate::clothing::garment(v).map_or("", |garment| garment.name.as_str());
             locale.item_name(v, name)
         }
     }
@@ -781,7 +781,10 @@ pub fn update(
                 if *f == Field::Insulation {
                     format!("{} clo", number(Some(s.insulation)))
                 } else {
-                    format!("x {}", number(s.headline[f.factor().unwrap()]))
+                    format!(
+                        "x {}",
+                        number(f.factor().and_then(|index| s.headline[index]))
+                    )
                 }
             }),
             Label::PopupTitle => dialog.topic.map_or_else(String::new, |f| {
@@ -837,7 +840,8 @@ pub fn update(
         let value = game
             .stats
             .as_ref()
-            .map_or(0., |s| s.bars[half.field.bar().unwrap()]);
+            .and_then(|s| half.field.bar().map(|index| s.bars[index]))
+            .unwrap_or(0.);
         let lit = match half.field {
             Field::Health => [160, 32, 0, 255],
             Field::Stamina => [0, 128, 0, 255],

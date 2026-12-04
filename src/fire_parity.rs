@@ -174,10 +174,9 @@ pub fn verify() -> Result<Report, String> {
 }
 pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     crate::furnace_parity::prepare_course(core)?;
-    core.blast = crate::blast::State::new(core.config.seed);
-    core.import_blast_runtime()?;
-    core.simulation.clear_fuses();
-    core.pending_explosions.clear();
+    core.simulation
+        .restore_blast_state(crate::blast::State::new(core.simulation.seed()))?;
+    core.simulation.clear_deferred_blasts();
     core.simulation.clear_creatures();
     core.simulation.clear_furnaces();
     core.simulation.clear_tables();
@@ -189,8 +188,8 @@ pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     core.edit(IVec3::new(0, 65, 1), 9);
     core.edit(IVec3::new(-1, 65, 1), 12);
     core.edit(IVec3::new(1, 65, 1), 27);
-    let mut slots = crate::crafting_table::Table::new(3, core.revision, 42);
-    crate::crafting_table::Container::add(&mut slots, 0, 249, 3, &core.catalog, 1.);
+    let mut slots = crate::crafting_table::Table::new(3, core.revision(), 42);
+    crate::crafting_table::Container::add(&mut slots, 0, 249, 3, core.simulation.catalog(), 1.);
     core.simulation
         .set_table([1, 65, 1], slots)
         .unwrap_or_else(|error| core.simulation_error = Some(error));

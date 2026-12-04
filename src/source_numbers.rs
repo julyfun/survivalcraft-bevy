@@ -4,9 +4,14 @@ pub fn fixed(v: f32, decimals: usize) -> String {
         return "Infinity".into();
     }
     let scientific = format!("{v:.6e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap();
+    let Some((mantissa, exponent)) = scientific.split_once('e') else {
+        return scientific;
+    };
     let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
-    let mut point = exponent.parse::<i32>().unwrap() + 1;
+    let Ok(exponent) = exponent.parse::<i32>() else {
+        return scientific;
+    };
+    let mut point = exponent + 1;
     if point <= 0 {
         digits.splice(0..0, std::iter::repeat_n(b'0', (1 - point) as usize));
         point = 1;
@@ -37,5 +42,5 @@ pub fn fixed(v: f32, decimals: usize) -> String {
     if mantissa.starts_with('-') {
         digits.insert(0, b'-');
     }
-    String::from_utf8(digits).unwrap()
+    digits.into_iter().map(char::from).collect()
 }

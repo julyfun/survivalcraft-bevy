@@ -158,15 +158,20 @@ fn ecs_fire_replays_all_original_scans_support_notifications_and_random_states()
 }
 
 #[test]
-fn ecs_fire_preserves_legacy_expansion_and_discards_only_unloaded_chunks() {
+fn ecs_fire_preserves_registered_expansion_and_discards_only_unloaded_chunks() {
     let mut app = fixture();
     let other = IVec3::new(20, 65, 4);
     for p in [CELL, other] {
         app.world_mut().resource_mut::<Terrain>().edit(p, 104);
     }
-    app.world_mut().resource_mut::<Store>().legacy = vec![(CELL.to_array(), 0.425)];
+    let mut saved = serde_json::to_value(State::new(42)).unwrap();
+    saved["slots"] = serde_json::json!([crate::fire::Data {
+        point: CELL.to_array(),
+        times: [0.; 5],
+        expand: 0.425,
+    }]);
+    app.world_mut().resource_mut::<Store>().state = Some(serde_json::from_value(saved).unwrap());
     run(&mut app, Operation::Update);
-    assert!(app.world().resource::<Store>().legacy.is_empty());
     assert_eq!(
         state(&app)
             .cells()
@@ -326,17 +331,16 @@ fn ecs_fire_native_publication_preserves_self_notifications_and_scope_ownership(
             survival: true,
             natural_spawning: false,
             save: directory.path().join("world.json"),
-            legacy: None,
             source: None,
         },
         catalog,
     )
     .unwrap();
-    core.world = terrain;
+    *core.simulation.terrain_mut() = terrain;
     core.simulation
         .restore_players(BTreeMap::from([(1, actor)]))
         .unwrap();
-    core.connected.insert(1);
+    core.simulation.set_player_connected(1, true).unwrap();
     core.simulation.terrain_fire_mut().state = Some(State::new(42));
     core.ignite_terrain(CELL, 0.425);
     assert!(core.simulation_error.is_none());

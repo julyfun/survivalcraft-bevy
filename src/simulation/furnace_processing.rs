@@ -9,7 +9,6 @@ pub struct FurnaceStep;
 pub struct Chunks(pub BTreeSet<[i32; 2]>);
 #[derive(Resource, Default)]
 pub struct Events {
-    pub explosions: Vec<crate::furnace::ExplosionRequest>,
     pub save_requested: bool,
     pub error: Option<String>,
 }
@@ -17,14 +16,12 @@ pub struct Events {
 #[cfg(test)]
 #[path = "furnace_processing_tests.rs"]
 mod tests;
-pub struct Context<'a> {
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
-    pub chunks: &'a mut BTreeSet<[i32; 2]>,
+#[cfg(test)]
+pub struct Context {
     pub rules: Rules,
     pub frame: Frame,
-    pub revision: u64,
 }
+#[cfg(test)]
 pub struct Output {
     #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
@@ -34,11 +31,14 @@ pub(super) fn configure(app: &mut App) {
     app.init_resource::<Chunks>()
         .init_resource::<Events>()
         .init_schedule(FurnaceStep)
-        .add_systems(FurnaceStep, (begin, discover, update).chain())
-        .add_systems(
-            AuthorityStep,
-            (begin, discover, update).chain().in_set(Phase::Processing),
-        );
+        .add_systems(FurnaceStep, (begin, discover, update).chain());
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (begin, discover, update)
+            .chain()
+            .in_set(FixturePhase::Processing),
+    );
 }
 fn begin(mut events: ResMut<Events>) {
     *events = Events::default();
@@ -47,7 +47,7 @@ fn begin(mut events: ResMut<Events>) {
 struct Discovery<'w> {
     terrain: Res<'w, Terrain>,
     rules: Res<'w, Rules>,
-    revision: Res<'w, items::Revision>,
+    revision: Res<'w, terrain_changes::Revision>,
     chunks: ResMut<'w, Chunks>,
     identities: ResMut<'w, Stores>,
     events: ResMut<'w, Events>,
@@ -99,6 +99,7 @@ struct Environment<'w> {
     spread: ResMut<'w, items::SpreadState>,
     catalog: Res<'w, Catalog>,
     frame: Res<'w, Frame>,
+    deferred_blasts: ResMut<'w, exploding::DeferredBlasts>,
     events: ResMut<'w, Events>,
 }
 type Players<'w, 's> = Query<
@@ -160,8 +161,8 @@ fn update(
         context.events.save_requested |= outcome.changed;
         if let Some(fuel) = outcome.explosion {
             context
-                .events
-                .explosions
+                .deferred_blasts
+                .0
                 .push(crate::furnace::ExplosionRequest {
                     cell,
                     pressure: fuel.pressure,
@@ -184,27 +185,43 @@ fn update(
 }
 
 impl AuthorityWorld {
+    pub fn clear_furnace_chunks(&mut self) {
+        self.world.resource_mut::<Chunks>().0.clear();
+    }
+    #[cfg(test)]
     pub fn process_furnaces(
         &mut self,
-        context: Context<'_>,
+        context: Context,
         players: players::Input,
     ) -> Result<Output, String> {
         let cohort = self.enter_players(players)?;
         self.world.insert_resource(context.rules);
         self.world.insert_resource(context.frame);
-        self.world.resource_mut::<items::Revision>().0 = context.revision;
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(context.chunks, &mut self.world.resource_mut::<Chunks>().0);
-        self.world.run_schedule(FurnaceStep);
-        std::mem::swap(context.terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(context.catalog, &mut self.world.resource_mut::<Catalog>());
-        std::mem::swap(context.chunks, &mut self.world.resource_mut::<Chunks>().0);
-        let _players = self.finish_players(cohort, true, false)?;
-        Ok(Output {
-            #[cfg(test)]
-            players: _players,
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
-        })
+        let events = run_furnace_schedule(&mut self.world);
+        let players = self.finish_players(cohort, true)?;
+        Ok(Output { players, events })
     }
+}
+
+pub(in crate::simulation) fn update_furnaces(world: &mut World) -> Result<(), String> {
+    let processed = &world.resource::<Chunks>().0;
+    if world.resource::<Stores>().1.is_empty()
+        && world
+            .resource::<Terrain>()
+            .chunks
+            .keys()
+            .all(|key| processed.contains(&key.to_array()))
+    {
+        return Ok(());
+    }
+    let events = run_furnace_schedule(world);
+    world
+        .resource_mut::<SaveRequest>()
+        .record(events.save_requested);
+    events.error.map_or(Ok(()), Err)
+}
+
+fn run_furnace_schedule(world: &mut World) -> Events {
+    world.run_schedule(FurnaceStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
 }

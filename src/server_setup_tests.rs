@@ -85,6 +85,17 @@ fn setup_waiting_shutdown_is_empty_locked_and_does_not_overwrite_corruption() {
     assert_eq!(std::fs::read(save).unwrap(), b"broken existing save");
 }
 #[test]
+fn setup_fixed_driver_stops_after_its_tick_budget_without_creating_a_world() {
+    let dir = tempfile::tempdir().unwrap();
+    let save = dir.path().join("dedicated.server.json");
+    let mut server = service(&save);
+    server.ticks = Some(3);
+    crate::server::run_setup(server).unwrap();
+    assert!(!save.exists());
+    assert!(WorldLock::acquire(&save).is_ok());
+}
+
+#[test]
 fn setup_first_hello_wins_spectator_cannot_create_and_disconnect_transfers_lease() {
     let dir = tempfile::tempdir().unwrap();
     let save = dir.path().join("dedicated.server.json");
@@ -133,7 +144,7 @@ fn setup_first_hello_wins_spectator_cannot_create_and_disconnect_transfers_lease
     };
     assert_eq!(runtime.core.simulation.player_count(), 1);
     assert_eq!(runtime.core.local_owner, None);
-    assert_eq!(runtime.core.world_settings, Some(settings()));
+    assert_eq!(runtime.core.simulation.world_settings(), Some(&settings()));
     assert!(save.is_file());
 }
 #[test]
@@ -233,7 +244,7 @@ fn setup_rejects_unsupported_configuration_then_hands_every_connection_to_one_wo
     };
     assert_eq!(runtime.core.simulation.player_count(), 3);
     assert_eq!(runtime.core.rules().name, "Shared Realm");
-    assert_eq!(runtime.core.world_settings, Some(settings()));
+    assert_eq!(runtime.core.simulation.world_settings(), Some(&settings()));
     let mut resume = ClientIo::connect(reopened.address()).unwrap();
     resume
         .send(&ClientMessage::Hello {
@@ -459,25 +470,4 @@ fn setup_missing_handoff_resources_report_errors_without_creating_a_world() {
         assert_eq!(server.address(), address);
         assert!(!save.exists());
     }
-}
-
-#[test]
-fn shutdown_result_channel_reports_poison_without_panicking_or_losing_the_written_result() {
-    let report = Finished(Arc::new(Mutex::new(None)));
-    report.record(Err("save failed".into()));
-    assert_eq!(report.take(), Err("save failed".into()));
-    assert!(report.take().unwrap_err().contains("before shutdown"));
-    assert!(
-        std::panic::catch_unwind(|| {
-            let _guard = report.0.lock().unwrap();
-            panic!("injected reporter failure");
-        })
-        .is_err()
-    );
-    report.record(Err("save failed after reporter panic".into()));
-    assert!(report.take().unwrap_err().contains("poisoned"));
-    assert_eq!(
-        report.0.lock().unwrap_err().into_inner().as_ref(),
-        Some(&Err("save failed after reporter panic".into()))
-    );
 }

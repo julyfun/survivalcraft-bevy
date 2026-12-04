@@ -9,17 +9,18 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
 };
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
-    if !core.config.flat {
+    if !core.simulation.flat() {
         return Err("Level course requires flat terrain".into());
     }
-    core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
+    core.simulation
+        .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 0.5]);
     core.simulation.clear_creatures();
     core.simulation.time_mut().weather.enabled = false;
     core.simulation.time_mut().calendar.mode = 1;
-    core.naked_spawn = false;
+    core.simulation.set_naked_spawn(false);
     for x in -1..=1 {
         for z in -1..=1 {
-            core.world.ensure(IVec2::new(x, z));
+            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
     for x in -8..=18 {
@@ -202,37 +203,60 @@ pub fn audit(
                 }
             }
             12 if client.saves_received > state.saves && state.image_ready => {
-                let source: serde_json::Value =
+                #[derive(serde::Deserialize)]
+                struct MoveFrame {
+                    position: [f32; 3],
+                }
+                #[derive(serde::Deserialize)]
+                struct MoveCase {
+                    name: String,
+                    frames: Vec<MoveFrame>,
+                }
+                #[derive(serde::Deserialize)]
+                struct Reference {
+                    cases: Vec<MoveCase>,
+                }
+                let Some(source): Option<Reference> = crate::capture_output::require_result(
+                    &mut exit,
+                    "Load level movement fixture",
                     serde_json::from_reader(flate2::read::GzDecoder::new(
                         &include_bytes!("../tests/fixtures/level24/movement.json.gz")[..],
-                    ))
-                    .unwrap();
-                let peak = |name: &str| {
-                    source["cases"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .find(|c| c["name"] == name)
-                        .unwrap()["frames"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|f| f["position"][1].as_f64().unwrap() as f32)
-                        .fold(65., f32::max)
-                        + crate::locomotion::EYE
+                    )),
+                ) else {
+                    return;
                 };
-                let expected_shoes = peak("starter-flat-jump");
-                let expected_bare = peak("bare-flat-jump");
+                let peak = |name: &str| {
+                    source
+                        .cases
+                        .iter()
+                        .find(|case| case.name == name)
+                        .map(|case| {
+                            case.frames
+                                .iter()
+                                .map(|frame| frame.position[1])
+                                .fold(65., f32::max)
+                                + crate::locomotion::EYE
+                        })
+                };
+                let Some((expected_shoes, expected_bare)) = crate::capture_output::require_option(
+                    &mut exit,
+                    "Missing starter and bare jump cases in movement fixture",
+                    peak("starter-flat-jump").zip(peak("bare-flat-jump")),
+                ) else {
+                    return;
+                };
                 assert!(
                     (state.shoe_peak - expected_shoes).abs() < 0.025
                         && (state.bare_peak - expected_bare).abs() < 0.025
                 );
                 let report = serde_json::json!({"protocol":crate::protocol::VERSION,"production_authority":true,"initial_course_before_runtime":true,"post_transfer_pose_injection":false,"render_injection":false,"actions":"ordinary Input jump/walk + ClothingMove unequip/equip + acknowledged Save","shoe_peak_camera_y":state.shoe_peak,"bare_peak_camera_y":state.bare_peak,"source_shoe_peak_camera_y":expected_shoes,"source_bare_peak_camera_y":expected_bare,"native_snapshot_peak_tolerance":0.025,"clothing_transfers":state.changes,"blocked_at_one_metre":true,"blocked_seconds":0.5,"climbed_one_metre":true,"landed":p.to_array(),"save_acknowledged":true,"original_gpu_pixel_comparison":false});
-                std::fs::write(
+                if !crate::capture_output::json(
+                    &mut exit,
                     "validation/level-world-report.json",
-                    serde_json::to_vec_pretty(&report).unwrap(),
-                )
-                .unwrap();
+                    &report,
+                ) {
+                    return;
+                }
                 state.enabled = false;
                 exit.write(AppExit::Success);
             }
@@ -247,15 +271,17 @@ pub fn audit(
     camera.0.rotation = Quat::from_euler(EulerRot::YXZ, input.yaw, input.pitch, 0.);
     client.input = input;
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<(), With<Shot>>, mut state: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<(), With<Shot>>,
+    mut state: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if shots.contains(event.entity) {
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save("validation/level-world.png")
-            .unwrap();
+        if !crate::capture_output::screenshot(&mut exit, "validation/level-world.png", &event.image)
+        {
+            return;
+        }
         state.image_ready = true;
     }
 }

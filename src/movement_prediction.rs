@@ -424,18 +424,18 @@ mod tests {
                     flat: true,
                     survival: true,
                     save: directory.path().join("world.json"),
-                    legacy: None,
                     source: None,
                 },
                 Catalog::load(std::path::Path::new("assets")).unwrap(),
             )
             .unwrap();
-            core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
+            core.simulation
+                .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 0.5]);
             let (id, _) = core.join("Prediction delay test".into(), None).unwrap();
             core.command(
                 id,
                 1,
-                core.tick,
+                core.tick(),
                 Intent::Input(Input {
                     active: true,
                     prediction_frame: 1,
@@ -453,7 +453,7 @@ mod tests {
             };
             let start = Instant::now();
             let mut prediction = Prediction::default();
-            prediction.reconcile(seed, &core.world, start, true, 0.);
+            prediction.reconcile(seed, core.simulation.terrain(), start, true, 0.);
             let mut outgoing = VecDeque::new();
             let mut incoming = VecDeque::new();
             let mut sequence = 1;
@@ -462,7 +462,7 @@ mod tests {
                 let now = start + Duration::from_secs_f64(frame as f64 / 120.);
                 while incoming.front().is_some_and(|(due, _)| *due <= frame) {
                     let (_, seed) = incoming.pop_front().unwrap();
-                    prediction.reconcile(seed, &core.world, now, false, 0.);
+                    prediction.reconcile(seed, core.simulation.terrain(), now, false, 0.);
                 }
                 let input = Input {
                     active: true,
@@ -470,7 +470,11 @@ mod tests {
                     prediction_frame: prediction.frame(),
                     ..Default::default()
                 };
-                poses.push(prediction.advance(&core.world, &input, now, true).unwrap());
+                poses.push(
+                    prediction
+                        .advance(core.simulation.terrain(), &input, now, true)
+                        .unwrap(),
+                );
                 if frame % 4 == 0 {
                     outgoing.push_back((
                         frame + latency_frames,
@@ -482,7 +486,7 @@ mod tests {
                     while outgoing.front().is_some_and(|(due, _)| *due <= frame) {
                         let (_, input) = outgoing.pop_front().unwrap();
                         sequence += 1;
-                        core.command(id, sequence, core.tick, Intent::Input(input))
+                        core.command(id, sequence, core.tick(), Intent::Input(input))
                             .unwrap();
                     }
                     core.step();
@@ -522,7 +526,7 @@ mod tests {
             core.command(
                 id,
                 sequence + 1,
-                core.tick,
+                core.tick(),
                 Intent::Input(Input {
                     active: true,
                     axes: [0., 0., 1.],

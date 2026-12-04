@@ -38,6 +38,7 @@ pub enum Pass {
     All,
     Fish,
     Birds,
+    #[cfg(test)]
     DeathSide {
         creature: u64,
         attacker: Vec3,
@@ -63,8 +64,8 @@ pub enum Footstep {
         position: [f32; 3],
     },
 }
+#[cfg(test)]
 pub struct Output {
-    #[cfg(test)]
     pub creatures: Vec<crate::authority::Creature>,
     pub events: Events,
 }
@@ -91,20 +92,6 @@ pub fn configure(app: &mut App) {
         .add_systems(BirdsStep, (clear_events, birds).chain())
         .add_systems(DeathSideStep, (clear_events, death_sides).chain())
         .add_systems(
-            AuthorityStep,
-            (
-                clear_events,
-                death_sides,
-                quadrupeds.run_if(healthy),
-                fish.run_if(healthy),
-                birds.run_if(healthy),
-                fading.run_if(healthy),
-            )
-                .chain()
-                .in_set(Phase::Models)
-                .in_set(Controllers),
-        )
-        .add_systems(
             actors::ActorsStep,
             (
                 clear_events,
@@ -118,6 +105,21 @@ pub fn configure(app: &mut App) {
                 .in_set(Phase::Models)
                 .in_set(Controllers),
         );
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (
+            clear_events,
+            death_sides,
+            quadrupeds.run_if(healthy),
+            fish.run_if(healthy),
+            birds.run_if(healthy),
+            fading.run_if(healthy),
+        )
+            .chain()
+            .in_set(FixturePhase::Models)
+            .in_set(Controllers),
+    );
 }
 fn healthy(events: Res<Events>) -> bool {
     events.error.is_none()
@@ -582,9 +584,20 @@ impl AuthorityWorld {
     pub fn model_profiles(&self) -> &Profiles {
         self.world.resource::<Profiles>()
     }
+
+    pub(crate) fn update_preview_model(&mut self, rules: Rules, pass: Pass) -> Result<(), String> {
+        residents::set_creature_order(&mut self.world, true)?;
+        self.world.insert_resource(self.phase_frame());
+        self.world.insert_resource(rules);
+        run_pass(&mut self.world, pass);
+        std::mem::take(&mut *self.world.resource_mut::<Events>())
+            .error
+            .map_or(Ok(()), Err)
+    }
+
+    #[cfg(test)]
     pub fn creature_models(
         &mut self,
-        terrain: &mut Terrain,
         rules: Rules,
         frame: Frame,
         pass: Pass,
@@ -593,26 +606,28 @@ impl AuthorityWorld {
         let residents = self.enter_creatures(creatures, true)?;
         self.world.insert_resource(frame);
         self.world.insert_resource(rules);
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        match pass {
-            #[cfg(test)]
-            Pass::All => self.world.run_schedule(ModelsStep),
-            Pass::Fish => self.world.run_schedule(FishStep),
-            Pass::Birds => self.world.run_schedule(BirdsStep),
-            Pass::DeathSide { creature, attacker } => {
-                self.world
-                    .resource_mut::<DeathSides>()
-                    .0
-                    .push((creature, attacker));
-                self.world.run_schedule(DeathSideStep);
-            }
-        }
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        let _creatures = self.finish_creatures(residents, true, false)?;
+        run_pass(&mut self.world, pass);
+        let creatures = self.finish_creatures(residents, true, false)?;
         Ok(Output {
-            #[cfg(test)]
-            creatures: _creatures,
+            creatures,
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
+    }
+}
+
+fn run_pass(world: &mut World, pass: Pass) {
+    match pass {
+        #[cfg(test)]
+        Pass::All => world.run_schedule(ModelsStep),
+        Pass::Fish => world.run_schedule(FishStep),
+        Pass::Birds => world.run_schedule(BirdsStep),
+        #[cfg(test)]
+        Pass::DeathSide { creature, attacker } => {
+            world
+                .resource_mut::<DeathSides>()
+                .0
+                .push((creature, attacker));
+            world.run_schedule(DeathSideStep);
+        }
     }
 }

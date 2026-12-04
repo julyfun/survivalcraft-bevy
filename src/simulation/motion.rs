@@ -21,6 +21,16 @@ pub struct Events {
     pub crushed: Vec<PlayerId>,
 }
 
+impl AuthorityWorld {
+    pub fn clear_body_contacts(&mut self) {
+        self.world.resource_mut::<Events>().contacts.clear();
+    }
+    #[cfg(test)]
+    pub fn body_contacts(&self) -> &[(BodyId, BodyId)] {
+        &self.world.resource::<Events>().contacts
+    }
+}
+
 // Isolated component-test harness; production ownership uses ActorsStep.
 #[cfg(test)]
 pub struct Batch {
@@ -33,8 +43,6 @@ pub struct Output {
 }
 #[cfg(test)]
 pub struct Environment<'a> {
-    pub terrain: &'a mut Terrain,
-    pub catalog: &'a mut Catalog,
     pub fluids: &'a mut Fluids,
 }
 
@@ -212,19 +220,11 @@ impl AuthorityWorld {
         for actor in batch.players.into_values() {
             entities::spawn_player(&mut self.world, actor, true)?;
         }
-        let Environment {
-            terrain,
-            catalog,
-            fluids,
-        } = environment;
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
+        let Environment { fluids } = environment;
         std::mem::swap(fluids, &mut self.world.resource_mut::<FluidState>().0);
         self.world.insert_resource(frame);
         self.world.insert_resource(rules);
         self.world.run_schedule(MotionStep);
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
         std::mem::swap(fluids, &mut self.world.resource_mut::<FluidState>().0);
         let mut players = BTreeMap::new();
         for id in player_ids {

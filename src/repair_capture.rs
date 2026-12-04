@@ -13,12 +13,15 @@ use bevy::{
 };
 pub fn prepare(core: &mut crate::authority::Core, cave: bool) -> Result<(), String> {
     crate::hotbar_capture::prepare(core)?;
-    core.debug = Some(crate::debug_tools::Authority::new(
-        crate::starter_supplies::Manifest::load(std::path::Path::new(
-            "assets/config/debug-starter-chests.json",
-        ))?,
-    ));
-    let owner = core.local_owner.unwrap();
+    core.simulation
+        .set_debug(Some(crate::debug_tools::Authority::new(
+            crate::starter_supplies::Manifest::load(std::path::Path::new(
+                "assets/config/debug-starter-chests.json",
+            ))?,
+        )));
+    let owner = core
+        .local_owner
+        .ok_or("Cannot get owner for repair capture")?;
     core.simulation.configure_player(owner, |a| {
         a.view
             .inventory
@@ -140,7 +143,7 @@ pub fn drive(
                 game.page,
                 game.playing,
                 client.connected,
-                serde_json::to_string(&ready.status()).unwrap()
+                serde_json::to_string(&ready.status()).unwrap_or_else(|error| error.to_string())
             );
             capture.frames = 1;
         }
@@ -321,7 +324,13 @@ fn finish(capture: &mut Capture, client: &mut Client, exit: &mut MessageWriter<A
         return;
     }
     let name = if capture.cave { "cave" } else { "surface" };
-    std::fs::write(format!("validation/repairs-{name}.json"),serde_json::to_vec_pretty(&serde_json::json!({"records":capture.records,"dig_frames":capture.dig_frames,"saved":true,"ordinary_input_and_picking":true,"post_runtime_core_session_camera_injection":false,"physical_input_claimed":false})).unwrap()).unwrap();
+    if !crate::capture_output::json(
+        exit,
+        format!("validation/repairs-{name}.json"),
+        &serde_json::json!({"records":capture.records,"dig_frames":capture.dig_frames,"saved":true,"ordinary_input_and_picking":true,"post_runtime_core_session_camera_injection":false,"physical_input_claimed":false}),
+    ) {
+        return;
+    }
     capture.enabled = false;
     exit.write(AppExit::Success);
 }
@@ -365,17 +374,18 @@ pub fn observe(
             .observe(captured);
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut capture: ResMut<Capture>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut capture: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
     let Ok(shot) = shots.get(event.entity) else {
         return;
     };
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(&shot.0)
-        .unwrap();
+    if !crate::capture_output::screenshot(&mut exit, &shot.0, &event.image) {
+        return;
+    }
     capture.pending = false;
     capture.phase += 1;
     capture.frames = 0;
@@ -393,7 +403,6 @@ mod tests {
                 flat: true,
                 survival: true,
                 save: directory.path().join("world.server.json"),
-                legacy: None,
                 source: None,
             },
             crate::catalog::Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -416,9 +425,10 @@ mod tests {
                 pitch: delta.y.atan2(delta.xz().length()),
                 target: Some(Target {
                     cell: target.to_array(),
-                    value: core.world.value(target),
+                    value: core.simulation.terrain().value(target),
                     revision: core
-                        .chunk_revisions
+                        .simulation
+                        .chunk_revisions()
                         .get(&crate::terrain::key(target))
                         .copied()
                         .unwrap_or(0),
@@ -428,12 +438,12 @@ mod tests {
             core.command(
                 owner,
                 actor.view.acknowledged + 1,
-                core.tick,
+                core.tick(),
                 Intent::Input(input),
             )
             .unwrap();
             core.step();
-            if core.world.get(target + IVec3::Y) == 31 {
+            if core.simulation.terrain().get(target + IVec3::Y) == 31 {
                 return;
             }
         }
@@ -441,8 +451,8 @@ mod tests {
             "Torch placement failed: position={:?} count={} target={} destination={}",
             core.player(owner).unwrap().view.position,
             core.player(owner).unwrap().view.inventory.slot(0).count,
-            core.world.value(target),
-            core.world.value(target + IVec3::Y)
+            core.simulation.terrain().value(target),
+            core.simulation.terrain().value(target + IVec3::Y)
         );
     }
 }

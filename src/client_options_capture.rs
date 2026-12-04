@@ -242,7 +242,13 @@ pub fn drive(
             }
         }
         Step::Shot(name) => {
-            let (text, node) = display.single().unwrap();
+            let Some((text, node)) = crate::capture_output::require_result(
+                &mut exit,
+                "Read performance display",
+                display.single(),
+            ) else {
+                return;
+            };
             let fps = diagnostics
                 .get(&FrameTimeDiagnosticsPlugin::FPS)
                 .and_then(bevy::diagnostic::Diagnostic::smoothed);
@@ -253,19 +259,27 @@ pub fn drive(
                 return;
             }
             assert_eq!(node.display == Display::Flex, options.performance);
-            let handle = assets
-                .get_handle::<Image>("imported/Textures/Blocks.png")
-                .unwrap();
+            let Some(handle) = crate::capture_output::require_option(
+                &mut exit,
+                "Cannot get handle for client options capture",
+                assets.get_handle::<Image>("imported/Textures/Blocks.png"),
+            ) else {
+                return;
+            };
+            let Some(item_atlas) = images.get(handle.id()) else {
+                return;
+            };
             assert_eq!(
-                images
-                    .get(handle.id())
-                    .unwrap()
-                    .texture_descriptor
-                    .mip_level_count,
-                1,
+                item_atlas.texture_descriptor.mip_level_count, 1,
                 "Item/UI atlas must remain independent of terrain mipmaps"
             );
-            let image = images.get(atlas.image.id()).unwrap();
+            let Some(image) = crate::capture_output::require_option(
+                &mut exit,
+                "Cannot get image for client options capture",
+                images.get(atlas.image.id()),
+            ) else {
+                return;
+            };
             assert_eq!(image.texture_descriptor.mip_level_count, 5);
             let mode = if game.survival {
                 "survival"
@@ -295,16 +309,29 @@ pub fn drive(
                 } else {
                     "creative"
                 };
-                std::fs::write(format!("validation/feedback-options-{mode}.json"),serde_json::to_vec_pretty(&serde_json::json!({
-                    "records":state.records,"save_acknowledged":true,"normal_picking_and_keyboard":true,
-                    "physical_input_claimed":false,"post_runtime_options_session_core_camera_or_pose_injection":false
-                })).unwrap()).unwrap();
+                if !crate::capture_output::json(
+                    &mut exit,
+                    format!("validation/feedback-options-{mode}.json"),
+                    &serde_json::json!({
+                        "records":state.records,"save_acknowledged":true,"normal_picking_and_keyboard":true,
+                        "physical_input_claimed":false,"post_runtime_options_session_core_camera_or_pose_injection":false
+                    }),
+                ) {
+                    return;
+                }
                 state.enabled = false;
                 if !state.continuation {
                     exit.write(AppExit::Success);
                 }
             } else {
-                state.save = Some(client.queue_tracked(crate::protocol::Intent::Save).unwrap());
+                let Some(save) = crate::capture_output::require_option(
+                    &mut exit,
+                    "Queue options capture save",
+                    client.queue_tracked(crate::protocol::Intent::Save),
+                ) else {
+                    return;
+                };
+                state.save = Some(save);
             }
             return;
         }
@@ -347,17 +374,18 @@ fn click(
         true
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
     let Ok(shot) = shots.get(event.entity) else {
         return;
     };
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(&shot.0)
-        .unwrap();
+    if !crate::capture_output::screenshot(&mut exit, &shot.0, &event.image) {
+        return;
+    }
     state.pending = false;
     state.step += 1;
     state.frames = 0;

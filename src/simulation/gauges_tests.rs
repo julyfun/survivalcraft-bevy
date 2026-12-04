@@ -87,18 +87,10 @@ fn terrain() -> Terrain {
     }
     terrain
 }
-fn run(
-    authority: &mut AuthorityWorld,
-    terrain: &mut Terrain,
-    catalog: &mut Catalog,
-    age: f64,
-    operation: Operation,
-) -> Events {
+fn run(authority: &mut AuthorityWorld, age: f64, operation: Operation) -> Events {
     authority
         .gauges(
             Context {
-                terrain,
-                catalog,
                 frame: Frame {
                     age,
                     ..Default::default()
@@ -110,30 +102,21 @@ fn run(
 }
 fn change(
     authority: &mut AuthorityWorld,
-    terrain: &mut Terrain,
-    catalog: &mut Catalog,
     source: &mut crate::meters_parity::Source,
     oracle: &mut Oracle,
     point: IVec3,
     value: u32,
 ) {
-    terrain.edit(point, value);
+    authority.terrain_mut().edit(point, value);
     oracle.terrain.edit(point, value);
     source.changed(oracle, point);
-    let events = run(
-        authority,
-        terrain,
-        catalog,
-        oracle.age,
-        Operation::Changed(point),
-    );
+    let events = run(authority, oracle.age, Operation::Changed(point));
     assert_eq!(events.invalidate, oracle.invalidations);
     oracle.invalidations = false;
 }
 #[test]
 fn ecs_gauges_match_source_polling_dictionary_reuse_support_and_chunk_reload_for_240_ticks() {
     for count in [1, 2, 5, 9] {
-        let mut terrain = terrain();
         let mut oracle = Oracle {
             terrain: self::terrain(),
             age: 0.,
@@ -141,26 +124,18 @@ fn ecs_gauges_match_source_polling_dictionary_reuse_support_and_chunk_reload_for
             invalidations: false,
             destroyed: Vec::new(),
         };
-        let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
+        let catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
         let mut authority = AuthorityWorld::new().unwrap();
+        authority.set_catalog(catalog);
+        authority.set_terrain(terrain());
         let mut source = crate::meters_parity::Source::default();
         for x in 0..count {
             for (point, value) in [(IVec3::new(x, 65, -1), 3), (IVec3::new(x, 65, 0), 120)] {
-                change(
-                    &mut authority,
-                    &mut terrain,
-                    &mut catalog,
-                    &mut source,
-                    &mut oracle,
-                    point,
-                    value,
-                );
+                change(&mut authority, &mut source, &mut oracle, point, value);
             }
         }
         change(
             &mut authority,
-            &mut terrain,
-            &mut catalog,
             &mut source,
             &mut oracle,
             IVec3::new(-1, 65, 0),
@@ -178,7 +153,7 @@ fn ecs_gauges_match_source_polling_dictionary_reuse_support_and_chunk_reload_for
         for tick in 0..240 {
             oracle.age = tick as f64 * f64::from(DT);
             if tick == 10 {
-                terrain.weather.precipitation = 0.7;
+                authority.terrain_mut().weather.precipitation = 0.7;
                 oracle.terrain.weather.precipitation = 0.7;
             }
             let edit = match tick {
@@ -190,22 +165,14 @@ fn ecs_gauges_match_source_polling_dictionary_reuse_support_and_chunk_reload_for
                 _ => None,
             };
             if let Some((point, value)) = edit {
-                change(
-                    &mut authority,
-                    &mut terrain,
-                    &mut catalog,
-                    &mut source,
-                    &mut oracle,
-                    point,
-                    value,
-                );
+                change(&mut authority, &mut source, &mut oracle, point, value);
             }
             if tick == 110 {
-                terrain.chunks.remove(&IVec2::ZERO);
+                authority.terrain_mut().chunks.remove(&IVec2::ZERO);
                 oracle.terrain.chunks.remove(&IVec2::ZERO);
             }
             if tick == 160 {
-                for world in [&mut terrain, &mut oracle.terrain] {
+                for world in [authority.terrain_mut(), &mut oracle.terrain] {
                     let mut chunk = crate::terrain::Chunk::empty();
                     chunk.climate.fill((12, 12));
                     chunk.set(2, 65, 0, 120);
@@ -213,13 +180,7 @@ fn ecs_gauges_match_source_polling_dictionary_reuse_support_and_chunk_reload_for
                 }
             }
             oracle.update(&mut source, DT);
-            let events = run(
-                &mut authority,
-                &mut terrain,
-                &mut catalog,
-                oracle.age,
-                Operation::Update,
-            );
+            let events = run(&mut authority, oracle.age, Operation::Update);
             assert_eq!(
                 events.invalidate, oracle.invalidations,
                 "count {count}, tick {tick}"
@@ -244,7 +205,11 @@ fn ecs_gauges_match_source_polling_dictionary_reuse_support_and_chunk_reload_for
             );
             assert!(authority.saved_meters().unwrap().valid());
             assert_eq!(authority.world.resource::<Store>().chunks, oracle.chunks);
-            assert_eq!(terrain.edits, oracle.terrain.edits, "terrain at {tick}");
+            assert_eq!(
+                authority.terrain().edits,
+                oracle.terrain.edits,
+                "terrain at {tick}"
+            );
             if tick < 100 {
                 assert!(authority.world.get::<Gauge>(first).is_some());
                 if let Some(entity) = steady {
@@ -260,9 +225,10 @@ fn ecs_gauges_match_source_polling_dictionary_reuse_support_and_chunk_reload_for
 
 #[test]
 fn gauges_unchanged_readings_do_not_mark_components_and_bad_restore_or_clock_is_atomic() {
-    let mut terrain = terrain();
-    let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
+    let catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority.set_catalog(catalog);
+    authority.set_terrain(terrain());
     let point = IVec3::new(0, 65, 0);
     for offset in [
         IVec3::X,
@@ -272,31 +238,17 @@ fn gauges_unchanged_readings_do_not_mark_components_and_bad_restore_or_clock_is_
         IVec3::Z,
         IVec3::NEG_Z,
     ] {
-        terrain.edit(point + offset, 3);
+        authority.terrain_mut().edit(point + offset, 3);
     }
-    terrain.edit(point, 120);
-    run(
-        &mut authority,
-        &mut terrain,
-        &mut catalog,
-        0.,
-        Operation::Changed(point),
-    );
+    authority.terrain_mut().edit(point, 120);
+    run(&mut authority, 0., Operation::Changed(point));
     let entity = authority.world.resource::<Store>().slots[0].unwrap();
     let reading = authority.world.get::<Gauge>(entity).unwrap().reading;
-    run(
-        &mut authority,
-        &mut terrain,
-        &mut catalog,
-        0.,
-        Operation::Update,
-    );
+    run(&mut authority, 0., Operation::Update);
     authority.world.clear_trackers();
     for tick in 1..=180 {
         run(
             &mut authority,
-            &mut terrain,
-            &mut catalog,
             tick as f64 * f64::from(DT),
             Operation::Update,
         );
@@ -327,8 +279,6 @@ fn gauges_unchanged_readings_do_not_mark_components_and_bad_restore_or_clock_is_
         authority
             .gauges(
                 Context {
-                    terrain: &mut terrain,
-                    catalog: &mut catalog,
                     frame: Frame {
                         age: f64::NAN,
                         ..Default::default()
@@ -345,21 +295,9 @@ fn gauges_unchanged_readings_do_not_mark_components_and_bad_restore_or_clock_is_
     assert!(authority.world.get::<Gauge>(entity).is_some());
     authority.restore_meters(None).unwrap();
     assert!(authority.world.get::<Gauge>(entity).is_none());
-    run(
-        &mut authority,
-        &mut terrain,
-        &mut catalog,
-        10.,
-        Operation::Changed(point),
-    );
+    run(&mut authority, 10., Operation::Changed(point));
     assert!(!authority.meters_initialized());
-    run(
-        &mut authority,
-        &mut terrain,
-        &mut catalog,
-        10.,
-        Operation::Update,
-    );
+    run(&mut authority, 10., Operation::Update);
     assert!(authority.meters_initialized());
     assert_eq!(authority.meter_cells().count(), 1);
 }

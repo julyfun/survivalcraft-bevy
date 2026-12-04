@@ -8,6 +8,7 @@ use crate::protocol::Intent;
 pub struct CommandStep;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ConnectionStep;
+#[cfg(test)]
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Admission;
 
@@ -54,6 +55,7 @@ pub struct Participant {
     pub actor: crate::authority::Actor,
     pub connected: bool,
 }
+#[cfg(test)]
 pub struct Output {
     #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
@@ -68,14 +70,15 @@ pub fn configure(app: &mut App) {
         .init_schedule(CommandStep)
         .init_schedule(ConnectionStep)
         .add_systems(CommandStep, admit)
-        .add_systems(ConnectionStep, connections)
-        .add_systems(
-            AuthorityStep,
-            (connections, admit)
-                .chain()
-                .in_set(Phase::Input)
-                .in_set(Admission),
-        );
+        .add_systems(ConnectionStep, connections);
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (connections, admit)
+            .chain()
+            .in_set(FixturePhase::Input)
+            .in_set(Admission),
+    );
 }
 type PlayerData = (
     &'static mut Controller,
@@ -199,7 +202,7 @@ fn connections(
     identities: Res<Identities>,
     frame: Res<Frame>,
     mut commands: Commands,
-    mut spatial: ResMut<SpatialIndex>,
+    (mut spatial, mut roster): (ResMut<SpatialIndex>, ResMut<ConnectedPlayers>),
     mut players: Query<(&mut Controller, &mut Actions, &mut PlayerProjection)>,
 ) {
     results.0.clear();
@@ -216,9 +219,11 @@ fn connections(
             match change.connection {
                 Connection::Joined => {
                     controller.last_input = frame.tick;
+                    roster.0.insert(change.player);
                     commands.entity(*entity).insert(Simulated);
                 }
                 Connection::Left => {
+                    roster.0.remove(&change.player);
                     spatial.0.remove(BodyId::Player(change.player));
                     actions.crossbow_drag = None;
                     actions.inspecting_stats = false;
@@ -232,15 +237,12 @@ fn connections(
     }
 }
 impl AuthorityWorld {
-    pub fn control(
+    pub fn run_control(
         &mut self,
         rules: Rules,
         frame: Frame,
         pass: Pass,
-        participants: players::Input,
-    ) -> Result<Output, String> {
-        let connections = matches!(&pass, Pass::Connections(_));
-        let cohort = self.enter_players(participants)?;
+    ) -> (Results, ConnectionResults) {
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
         match pass {
@@ -253,12 +255,26 @@ impl AuthorityWorld {
                 self.world.run_schedule(ConnectionStep);
             }
         }
-        let _players = self.finish_players(cohort, true, connections)?;
+        (
+            std::mem::take(&mut *self.world.resource_mut::<Results>()),
+            std::mem::take(&mut *self.world.resource_mut::<ConnectionResults>()),
+        )
+    }
+    #[cfg(test)]
+    pub fn control(
+        &mut self,
+        rules: Rules,
+        frame: Frame,
+        pass: Pass,
+        participants: players::Input,
+    ) -> Result<Output, String> {
+        let cohort = self.enter_players(participants)?;
+        let (commands, connections) = self.run_control(rules, frame, pass);
+        let players = self.finish_players(cohort, true)?;
         Ok(Output {
-            #[cfg(test)]
-            players: _players,
-            commands: std::mem::take(&mut *self.world.resource_mut::<Results>()),
-            connections: std::mem::take(&mut *self.world.resource_mut::<ConnectionResults>()),
+            players,
+            commands,
+            connections,
         })
     }
 }

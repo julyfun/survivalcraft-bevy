@@ -16,7 +16,6 @@ fn setup(survival: bool, tcp: bool, declare: impl FnOnce(&mut Core)) -> (Harness
             flat: true,
             survival,
             save: dir.path().join("milking.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -69,7 +68,7 @@ fn command(h: &mut Harness, who: usize, slot: u8, use_item: bool, active: bool) 
     inventory_command(h, who, Intent::Input(i), true).unwrap();
 }
 fn synchronize(h: &mut Harness, who: usize, slot: u8) {
-    let tick = h.runtime.core.tick;
+    let tick = h.runtime.core.tick();
     for _ in 0..60 {
         command(h, who, slot, false, true);
         if h.peers[who].tick > tick + 5 {
@@ -100,12 +99,12 @@ fn save(h: &mut Harness) -> Value {
     h.peers[0].saved = false;
     inventory_command(h, 0, Intent::Save, true).unwrap();
     h.wait(|h| h.peers[0].saved).unwrap();
-    serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap()).unwrap()
 }
 fn restart(h: Harness, tcp: bool) -> Harness {
     let tokens: Vec<_> = h.peers.iter().map(|p| p.token.clone()).collect();
-    let cfg = h.runtime.core.config.clone();
-    let catalog = h.runtime.core.catalog.clone();
+    let cfg = h.runtime.core.launch_config();
+    let catalog = h.runtime.core.simulation.catalog().clone();
     let Harness {
         runtime,
         peers,
@@ -224,7 +223,7 @@ fn milking_authority_competing_clients_drink_return_bucket_dry_save_actual_resta
             milk(&mut h, winner, 0, 90);
             milk(&mut h, loser, 1, 90);
             let saved = save(&mut h);
-            assert_eq!(saved["version"], 9);
+            assert_eq!(saved["version"], crate::authority::SAVE_VERSION);
             let stamp = saved["creatures"][0]["udder"]["last"].clone();
             h = restart(h, tcp);
             assert!(
@@ -236,7 +235,7 @@ fn milking_authority_competing_clients_drink_return_bucket_dry_save_actual_resta
             milk(&mut h, other, 1, 90);
             let after = save(&mut h);
             assert_eq!(after["creatures"][0]["udder"]["last"], stamp);
-            cases.push(json!({"survival":survival,"tcp":tcp,"competing_clients_one_milk":true,"same_sound_event":true,"full_milk_does_not_open_chest":true,"drink_returns_bucket":true,"dry_does_not_consume":true,"save_version":9,"actual_runtime_restart":true,"no_sound_replay":true,"post_runtime_state_injection":false}));
+            cases.push(json!({"survival":survival,"tcp":tcp,"competing_clients_one_milk":true,"same_sound_event":true,"full_milk_does_not_open_chest":true,"drink_returns_bucket":true,"dry_does_not_consume":true,"save_version":crate::authority::SAVE_VERSION,"actual_runtime_restart":true,"no_sound_replay":true,"post_runtime_state_injection":false}));
         }
     }
     std::fs::write(
@@ -297,7 +296,7 @@ fn guard(c: &Core, id: u64, model: &str, position: [f32; 3]) -> Creature {
         life: None,
         body: Some(Body {
             position,
-            profile: c.catalog.bodies[model],
+            profile: c.simulation.catalog().bodies[model],
             ..Default::default()
         }),
         home: [position[0], position[2]],
@@ -321,7 +320,7 @@ fn milking_authority_full_and_dry_attempts_recruit_only_same_herd_without_retarg
             let (mut h, who, other) = setup(true, tcp, |c| {
                 let mut rules = c.rules();
                 rules.mode = crate::world_rules::Mode::Harmless;
-                c.world_rules = Some(rules);
+                c.simulation.set_world_rules(Some(rules));
                 if dry {
                     let resident_id = c.creatures().next().unwrap().view.id;
                     let elapsed = c.simulation.time().elapsed;

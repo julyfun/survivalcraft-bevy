@@ -10,52 +10,57 @@ pub struct Profile {
     pub texture: Option<String>,
 }
 
-pub fn profiles() -> &'static BTreeMap<String, Profile> {
-    static DATA: OnceLock<BTreeMap<String, Profile>> = OnceLock::new();
+pub fn profiles() -> Result<&'static BTreeMap<String, Profile>, String> {
+    static DATA: OnceLock<Result<BTreeMap<String, Profile>, String>> = OnceLock::new();
     DATA.get_or_init(|| {
-        let doc =
-            roxmltree::Document::parse(include_str!("../assets/imported/Database.xml")).unwrap();
+        let doc = crate::body_profile::original_database()?;
         let by: HashMap<_, _> = doc
             .descendants()
             .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
             .collect();
-        doc.descendants()
+        let mut profiles = BTreeMap::new();
+        for entity in doc
+            .descendants()
             .filter(|n| n.has_tag_name("EntityTemplate"))
-            .filter_map(|entity| {
-                for component in [
-                    "FourLeggedModel",
-                    "FishModel",
-                    "BirdModel",
-                    "FlightlessBirdModel",
-                    "HumanModel",
-                ] {
-                    let values = crate::body_profile::component(entity, component, &by, 0)
-                        .expect("Original model inheritance");
-                    if let Some(model) = values.get("ModelName").filter(|name| !name.is_empty()) {
-                        return Some((
-                            entity.attribute("Name").unwrap().to_owned(),
-                            Profile {
-                                model: model
-                                    .strip_prefix("Models/")
-                                    .expect("Original model directory")
-                                    .to_owned(),
-                                texture: values
-                                    .get("TextureOverride")
-                                    .filter(|s| !s.is_empty())
-                                    .cloned(),
-                            },
-                        ));
-                    }
-                }
-                None
-            })
-            .collect()
+        {
+            for component in [
+                "FourLeggedModel",
+                "FishModel",
+                "BirdModel",
+                "FlightlessBirdModel",
+                "HumanModel",
+            ] {
+                let values = crate::body_profile::component(entity, component, &by, 0)?;
+                let Some(model) = values.get("ModelName").filter(|name| !name.is_empty()) else {
+                    continue;
+                };
+                let name = entity.attribute("Name").ok_or("Unnamed visual entity")?;
+                let model = model
+                    .strip_prefix("Models/")
+                    .ok_or_else(|| format!("Invalid model path for {name}: {model}"))?;
+                profiles.insert(
+                    name.to_owned(),
+                    Profile {
+                        model: model.to_owned(),
+                        texture: values
+                            .get("TextureOverride")
+                            .filter(|s| !s.is_empty())
+                            .cloned(),
+                    },
+                );
+                break;
+            }
+        }
+        Ok(profiles)
     })
+    .as_ref()
+    .map_err(Clone::clone)
 }
 
 pub fn model(template: &str) -> &str {
     profiles()
-        .get(template)
+        .ok()
+        .and_then(|p| p.get(template))
         .map(|p| p.model.as_str())
         // Retain the explicit legacy identities used by early saves.
         .or_else(|| {
@@ -68,7 +73,8 @@ pub fn model(template: &str) -> &str {
 }
 pub fn texture(template: &str) -> Option<&'static str> {
     profiles()
-        .get(template)
+        .ok()
+        .and_then(|p| p.get(template))
         .and_then(|p| p.texture.as_deref())
         .or_else(|| {
             crate::creature_chase::profiles()
@@ -83,8 +89,9 @@ mod tests {
     use super::*;
     #[test]
     fn inherited_creature_models_share_geometry_and_keep_species_skins() {
+        let profiles = profiles().unwrap();
         assert!(
-            !profiles().contains_key("Creature"),
+            !profiles.contains_key("Creature"),
             "Abstract templates have no visual model"
         );
         for (name, expected) in [
@@ -104,7 +111,7 @@ mod tests {
         for egg in &crate::eggs::data().types {
             let name = &egg.template;
             assert!(
-                profiles().contains_key(name),
+                profiles.contains_key(name),
                 "Missing original model: {name}"
             );
         }

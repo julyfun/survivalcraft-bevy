@@ -135,6 +135,7 @@ fn ecs_update(
             .or_insert_with(crate::terrain::Chunk::empty);
         terrain.edit(point, value);
     }
+    simulation.set_terrain(terrain);
     world.sync.clear();
     crate::simulation::exploding::seed_reference(
         simulation,
@@ -142,10 +143,11 @@ fn ecs_update(
     );
     simulation.explosion_begin(dynamics, listener)?;
     let mut resume = None;
-    while let Some(call) = simulation.explosion_step(&mut terrain, resume.take())? {
+    while let Some(call) = simulation.explosion_step(resume.take())? {
         resume = Some(crate::simulation::exploding::dispatch(call, world)?);
         for point in std::mem::take(&mut world.sync) {
             let value = world.value(point);
+            let terrain = simulation.terrain_mut();
             terrain
                 .chunks
                 .entry(crate::terrain::key(point))

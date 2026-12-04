@@ -81,7 +81,8 @@ fn spatial_cold_restore_preserves_source_area_order_and_rejects_invalid_state_at
 }
 
 fn positions(core: &Core) -> Vec<(BodyId, Vec3)> {
-    core.connected
+    core.simulation
+        .connected()
         .iter()
         .map(|id| {
             (
@@ -138,23 +139,22 @@ fn resident_spatial_index_survives_interleaved_body_phases_disconnect_birth_and_
             flat: true,
             survival: true,
             save: directory.path().join("resident-spatial.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
     )
     .unwrap();
-    core.world = app.world_mut().remove_resource::<Terrain>().unwrap();
+    *core.simulation.terrain_mut() = app.world_mut().remove_resource::<Terrain>().unwrap();
     // Persist the isolated floor as actual terrain edits so a real reload sees it.
     for x in -16..32 {
         for z in -16..32 {
-            core.world.edit(IVec3::new(x, 64, z), 2);
+            core.simulation.terrain_mut().edit(IVec3::new(x, 64, z), 2);
         }
     }
     let (first, _) = core.join("First".into(), None).unwrap();
     let (second, token) = core.join("Second".into(), None).unwrap();
     for (id, at) in [(first, [1.5, 65., 1.5]), (second, [6.5, 65., 1.5])] {
-        let mut actor = core.detach_player(id).unwrap();
+        let mut actor = core.player(id).unwrap().saved();
         let body = Body {
             position: at,
             ..Default::default()
@@ -188,7 +188,7 @@ fn resident_spatial_index_survives_interleaved_body_phases_disconnect_birth_and_
     let address = std::ptr::from_ref(core.simulation.body_space());
     let mut resumed: Option<(Core, BodySpace)> = None;
     for tick in 1..=180 {
-        core.tick = tick;
+        core.simulation.set_tick(tick);
         core.simulation.time_mut().elapsed = tick as f64 * f64::from(DT);
         core.simulation.time_mut().calendar.game_time = tick as f64 * f64::from(DT);
         if tick == 30 {
@@ -215,7 +215,7 @@ fn resident_spatial_index_survives_interleaved_body_phases_disconnect_birth_and_
         phases(&mut core, &mut expected);
         assert_eq!(std::ptr::from_ref(core.simulation.body_space()), address);
         if let Some((loaded, reference)) = &mut resumed {
-            loaded.tick = tick;
+            loaded.simulation.set_tick(tick);
             loaded.simulation.time_mut().elapsed = core.simulation.time().elapsed;
             loaded.simulation.time_mut().calendar.game_time =
                 core.simulation.time().calendar.game_time;
@@ -231,10 +231,14 @@ fn resident_spatial_index_survives_interleaved_body_phases_disconnect_birth_and_
         if tick == 120 {
             core.save().unwrap();
             let saved: Value =
-                serde_json::from_slice(&std::fs::read(&core.config.save).unwrap()).unwrap();
+                serde_json::from_slice(&std::fs::read(&core.storage.save).unwrap()).unwrap();
             assert_eq!(saved["body_space"], snapshot(&expected));
-            let mut loaded = Core::open(core.config.clone(), core.catalog.clone()).unwrap();
-            loaded.connected = core.connected.clone();
+            let mut loaded =
+                Core::open(core.launch_config(), core.simulation.catalog().clone()).unwrap();
+            loaded
+                .simulation
+                .restore_connections(core.simulation.connected())
+                .unwrap();
             assert_eq!(
                 snapshot(loaded.simulation.body_space()),
                 snapshot(&expected)

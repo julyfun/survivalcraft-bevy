@@ -10,7 +10,6 @@ fn setup(survival: bool, tcp: bool) -> (Harness, usize, usize) {
             flat: true,
             survival,
             save: dir.path().join("lighting.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -54,7 +53,7 @@ fn setup(survival: bool, tcp: bool) -> (Harness, usize, usize) {
         who,
         |_| Input::default(),
         |h| {
-            h.runtime.core.lighting.settled()
+            h.runtime.core.simulation.lighting().settled()
                 && h.peers.iter().all(|p| p.lights.contains_key(&IVec2::ZERO))
         },
     );
@@ -138,12 +137,12 @@ fn drive(
         request.pitch.sin(),
         -request.yaw.cos() * request.pitch.cos(),
     );
-    std::fs::write("target/lighting-runtime-debug.json",serde_json::to_vec_pretty(&json!({"input":request,"you":h.peers[p].you,"actor":h.runtime.core.player(h.peers[p].id),"core_cell":h.runtime.core.world.value(IVec3::new(0,65,2)),"ray":crate::raycast::cast(&h.runtime.core.world,eye,dir,crate::raycast::Mode::Digging,5.).map(|r|(r.cell.to_array(),r.face,r.distance)),"game_time":h.runtime.core.simulation.time().calendar.game_time,"physical_revision":h.runtime.core.revision,"lamp":h.runtime.core.world.value(IVec3::new(3,65,0)),"light_levels":h.peers.iter().map(|p|p.lights.get(&IVec2::ZERO).map(|l|l.revision)).collect::<Vec<_>>()})).unwrap()).unwrap();
+    std::fs::write("target/lighting-runtime-debug.json",serde_json::to_vec_pretty(&json!({"input":request,"you":h.peers[p].you,"actor":h.runtime.core.player(h.peers[p].id),"core_cell":h.runtime.core.simulation.terrain().value(IVec3::new(0,65,2)),"ray":crate::raycast::cast(h.runtime.core.simulation.terrain(),eye,dir,crate::raycast::Mode::Digging,5.).map(|r|(r.cell.to_array(),r.face,r.distance)),"game_time":h.runtime.core.simulation.time().calendar.game_time,"physical_revision":h.runtime.core.revision(),"lamp":h.runtime.core.simulation.terrain().value(IVec3::new(3,65,0)),"light_levels":h.peers.iter().map(|p|p.lights.get(&IVec2::ZERO).map(|l|l.revision)).collect::<Vec<_>>()})).unwrap()).unwrap();
     panic!(
         "Lighting runtime timeout tick={} work={:?} ready={} peer_lights={:?}",
-        h.runtime.core.tick,
-        h.runtime.core.lighting.work,
-        h.runtime.core.lighting.settled(),
+        h.runtime.core.tick(),
+        h.runtime.core.simulation.lighting().work,
+        h.runtime.core.simulation.lighting().settled(),
         h.peers.iter().map(|p| p.lights.len()).collect::<Vec<_>>()
     );
 }
@@ -160,7 +159,8 @@ fn level(h: &Harness, p: usize, cell: IVec3) -> Option<u8> {
     None
 }
 fn settled(h: &Harness) -> bool {
-    h.runtime.core.lighting.settled() && h.runtime.core.world.light_dirty.is_empty()
+    h.runtime.core.simulation.lighting().settled()
+        && h.runtime.core.simulation.terrain().light_dirty.is_empty()
 }
 fn save(h: &mut Harness) {
     for p in 0..2 {
@@ -171,8 +171,8 @@ fn save(h: &mut Harness) {
     h.wait(|h| h.peers[0].saved).unwrap();
 }
 fn restart(h: Harness, tcp: bool) -> Harness {
-    let cfg = h.runtime.core.config.clone();
-    let cat = h.runtime.core.catalog.clone();
+    let cfg = h.runtime.core.launch_config();
+    let cat = h.runtime.core.simulation.catalog().clone();
     let tokens: Vec<_> = h.peers.iter().map(|p| p.token.clone()).collect();
     let Harness {
         runtime,
@@ -182,7 +182,7 @@ fn restart(h: Harness, tcp: bool) -> Harness {
     drop(peers);
     drop(runtime);
     let c = Core::open(cfg, cat).unwrap();
-    assert!(c.lighting.chunks.is_empty());
+    assert!(c.simulation.lighting().chunks.is_empty());
     let runtime = Runtime::new(
         c,
         Some("127.0.0.1:0".parse().unwrap()),
@@ -212,7 +212,7 @@ fn lighting_authority_ordinary_torch_place_remove_and_actual_restart_local_tcp_m
             let floor = cell - IVec3::Y;
             let neighbor = cell + IVec3::X;
             assert_eq!(level(&h, who, neighbor), Some(0));
-            let physical = h.runtime.core.chunk_revisions[&IVec2::ZERO];
+            let physical = h.runtime.core.simulation.chunk_revisions()[&IVec2::ZERO];
             let before = h.peers[who].you.as_ref().unwrap().inventory.slot(6).count;
             drive(
                 &mut h,
@@ -230,30 +230,40 @@ fn lighting_authority_ordinary_torch_place_remove_and_actual_restart_local_tcp_m
                         && level(h, other, neighbor) == Some(14)
                 },
             );
-            assert_eq!(h.runtime.core.lighting.level(neighbor.to_array()), 14);
+            assert_eq!(
+                h.runtime
+                    .core
+                    .simulation
+                    .lighting()
+                    .level(neighbor.to_array()),
+                14
+            );
             assert_eq!(
                 h.peers[who].you.as_ref().unwrap().inventory.slot(6).count,
                 if survival { before - 1 } else { before }
             );
-            let after = h.runtime.core.chunk_revisions[&IVec2::ZERO];
+            let after = h.runtime.core.simulation.chunk_revisions()[&IVec2::ZERO];
             assert!(after > physical);
             for p in 0..2 {
                 inventory_command(&mut h, p, Intent::Input(Input::default()), true).unwrap();
             }
             drive(&mut h, who, |_| Input::default(), settled);
             let time = h.runtime.core.simulation.time().elapsed;
-            let work = h.runtime.core.lighting.work.clone();
-            let serial = h.runtime.core.lighting.serial;
+            let work = h.runtime.core.simulation.lighting().work.clone();
+            let serial = h.runtime.core.simulation.lighting().serial;
             for _ in 0..120 {
                 h.pump().unwrap();
             }
             assert_eq!(h.runtime.core.simulation.time().elapsed, time);
-            assert_eq!(h.runtime.core.lighting.work, work);
-            assert_eq!(h.runtime.core.lighting.serial, serial);
-            assert_eq!(h.runtime.core.chunk_revisions[&IVec2::ZERO], after);
+            assert_eq!(h.runtime.core.simulation.lighting().work, work);
+            assert_eq!(h.runtime.core.simulation.lighting().serial, serial);
+            assert_eq!(
+                h.runtime.core.simulation.chunk_revisions()[&IVec2::ZERO],
+                after
+            );
             save(&mut h);
             let saved: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap())
+                serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap())
                     .unwrap();
             assert!(saved.get("lighting").is_none());
             h = restart(h, tcp);
@@ -267,7 +277,7 @@ fn lighting_authority_ordinary_torch_place_remove_and_actual_restart_local_tcp_m
                         && level(h, other, neighbor) == Some(14)
                 },
             );
-            assert_eq!(h.runtime.core.world.value(cell) & 1023, 31);
+            assert_eq!(h.runtime.core.simulation.terrain().value(cell) & 1023, 31);
             drive(
                 &mut h,
                 who,
@@ -284,7 +294,14 @@ fn lighting_authority_ordinary_torch_place_remove_and_actual_restart_local_tcp_m
                         && level(h, other, neighbor) == Some(0)
                 },
             );
-            assert_eq!(h.runtime.core.lighting.level(neighbor.to_array()), 0);
+            assert_eq!(
+                h.runtime
+                    .core
+                    .simulation
+                    .lighting()
+                    .level(neighbor.to_array()),
+                0
+            );
             drive(
                 &mut h,
                 who,
@@ -371,7 +388,7 @@ fn lighting_authority_real_switch_and_dynamic_bulb_local_tcp_modes() {
                 },
             );
             assert_eq!(
-                crate::lighting::emitted(h.runtime.core.world.value(lamp)),
+                crate::lighting::emitted(h.runtime.core.simulation.terrain().value(lamp)),
                 15
             );
             let input = aim(&h, who, switch, true, false, 0);
@@ -387,7 +404,7 @@ fn lighting_authority_real_switch_and_dynamic_bulb_local_tcp_modes() {
                 },
             );
             assert_eq!(
-                crate::lighting::emitted(h.runtime.core.world.value(lamp)),
+                crate::lighting::emitted(h.runtime.core.simulation.terrain().value(lamp)),
                 0
             );
             reports.push(json!({"survival":survival,"owner_tcp":tcp,"normal_switch_electricity_data_light_chain":true,"two_replicas_on_14_off_0":true,"post_runtime_injection":false}));

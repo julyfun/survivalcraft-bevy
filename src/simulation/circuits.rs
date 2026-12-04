@@ -131,6 +131,100 @@ fn advance(
         Ok(Signal::Complete { save })
     })());
 }
+fn mark_modified(world: &mut World, cell: kernel::Point) {
+    if world.resource::<Runtime>().detached {
+        world.resource_mut::<Inbox>().0.notify(cell, true);
+    } else {
+        world.resource_mut::<Runtime>().state.modified(cell);
+    }
+}
+
+pub(super) fn notify_terrain_changed(world: &mut World, cell: kernel::Point, value: u32) {
+    let circuit = world.resource::<Runtime>();
+    if circuit.detached
+        || kernel::supported(value)
+        || circuit.state.observes(cell)
+        || circuit.state.persistent.get(cell).is_some()
+    {
+        mark_modified(world, cell);
+    }
+}
+
+pub(super) fn discard_chunks(world: &mut World, retained: &BTreeSet<[i32; 2]>) {
+    let mut runtime = world.resource_mut::<Runtime>();
+    let removed: BTreeSet<_> = runtime.chunks.difference(retained).copied().collect();
+    if removed.is_empty() {
+        return;
+    }
+    runtime.chunks.retain(|k| retained.contains(k));
+    let points: Vec<_> = runtime
+        .state
+        .by_face
+        .keys()
+        .filter(|cf| removed.contains(&[cf.cell[0] >> 4, cf.cell[2] >> 4]))
+        .map(|cf| cf.cell)
+        .collect();
+    for point in points {
+        runtime.state.changed(point);
+    }
+}
+
+fn step(world: &mut World, begin: Option<f32>) -> Result<Signal, String> {
+    world.resource_mut::<Request>().0 = Some(begin.map_or(Operation::Resume, Operation::Begin));
+    world.run_schedule(CircuitStep);
+    world
+        .resource_mut::<Reply>()
+        .0
+        .take()
+        .ok_or("Circuit step produced no result")?
+}
+
+pub(super) fn run_frame(world: &mut World, loose_enabled: bool) -> Result<(), String> {
+    let mut begin = Some(world.resource::<Frame>().dt);
+    let mut fault = None;
+    loop {
+        match step(world, begin.take())? {
+            Signal::Write(write) => terrain_changes::edit(
+                world,
+                IVec3::from_array(write.cell),
+                write.value,
+                loose_enabled,
+                &mut fault,
+            ),
+            Signal::Complete { save } => {
+                world.resource_mut::<SaveRequest>().record(save);
+                return fault.map_or(Ok(()), Err);
+            }
+        }
+    }
+}
+
+pub(super) fn publish_click(world: &mut World, seed: u32, cell: IVec3) -> Result<(), String> {
+    let clock = world.resource::<timeflow::WorldTime>().calendar.game_time;
+    let sound = effects::material_state(world, seed).fixed(
+        "Audio/Click".into(),
+        1.,
+        0.,
+        cell.as_vec3(),
+        2.,
+        clock,
+    );
+    effects::publish_material(world, sound, true)
+}
+
+pub(super) fn press_button(world: &mut World, cell: IVec3, value: u32) -> bool {
+    let face = kernel::CellFace::new(cell.to_array(), ((value >> 14) & 7) as u8);
+    world.resource_mut::<Runtime>().state.press(face)
+}
+
+pub(super) fn projectile_hit(world: &mut World, seed: u32, cell: IVec3) -> Result<(), String> {
+    let value = world.resource::<Terrain>().value(cell);
+    if value & 1023 == 142 && press_button(world, cell, value) {
+        publish_click(world, seed, cell)?;
+    }
+    Ok(())
+}
+
 impl AuthorityWorld {
     pub fn circuit(&self) -> &Runtime {
         self.world.resource::<Runtime>()
@@ -138,46 +232,27 @@ impl AuthorityWorld {
     pub fn circuit_mut(&mut self) -> Mut<'_, Runtime> {
         self.world.resource_mut::<Runtime>()
     }
+    #[cfg(test)]
     pub fn circuit_modified(&mut self, cell: kernel::Point) {
-        if self.world.resource::<Runtime>().detached {
-            self.world.resource_mut::<Inbox>().0.notify(cell, true);
-        } else {
-            self.world.resource_mut::<Runtime>().state.modified(cell);
-        }
+        mark_modified(&mut self.world, cell);
     }
+    #[cfg(test)]
     pub fn discard_circuits(&mut self, retained: &BTreeSet<[i32; 2]>) {
-        let mut runtime = self.world.resource_mut::<Runtime>();
-        let removed: BTreeSet<_> = runtime.chunks.difference(retained).copied().collect();
-        if removed.is_empty() {
-            return;
-        }
-        runtime.chunks.retain(|k| retained.contains(k));
-        let points: Vec<_> = runtime
-            .state
-            .by_face
-            .keys()
-            .filter(|cf| removed.contains(&[cf.cell[0] >> 4, cf.cell[2] >> 4]))
-            .map(|cf| cf.cell)
-            .collect();
-        for point in points {
-            runtime.state.changed(point);
-        }
+        discard_chunks(&mut self.world, retained);
     }
-    pub fn circuit_step(
+    #[cfg(test)]
+    pub fn circuit_step(&mut self, begin: Option<f32>) -> Result<Signal, String> {
+        step(&mut self.world, begin)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_circuit_frame(
         &mut self,
-        terrain: &mut Terrain,
-        begin: Option<f32>,
-    ) -> Result<Signal, String> {
-        self.world.resource_mut::<Request>().0 =
-            Some(begin.map_or(Operation::Resume, Operation::Begin));
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        self.world.run_schedule(CircuitStep);
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        self.world
-            .resource_mut::<Reply>()
-            .0
-            .take()
-            .ok_or("Circuit step produced no result")?
+        rules: Rules,
+        loose_enabled: bool,
+    ) -> Result<(), String> {
+        self.prepare_terrain_actions(rules);
+        run_frame(&mut self.world, loose_enabled)
     }
 }
 

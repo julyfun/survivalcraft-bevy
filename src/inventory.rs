@@ -22,9 +22,6 @@ pub struct Inventory {
     pub creative: bool,
     pub category: usize,
     pub page: usize,
-    // Old aggregate saves could exceed 26 slots. The authority spawns this excess on load.
-    #[serde(skip)]
-    pub overflow: Vec<Slot>,
 }
 impl Default for Inventory {
     fn default() -> Self {
@@ -34,70 +31,32 @@ impl Default for Inventory {
             creative: false,
             category: 0,
             page: 0,
-            overflow: Vec::new(),
         }
     }
 }
 impl<'de> Deserialize<'de> for Inventory {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Saved {
-            slots: Option<Vec<Slot>>,
-            visible: Option<u8>,
-            bag: Option<BTreeMap<u32, u32>>,
-            quick: Option<[Option<u32>; 9]>,
-            #[serde(default)]
+            slots: Vec<Slot>,
+            visible: u8,
             creative: bool,
-            #[serde(default)]
             category: usize,
-            #[serde(default)]
             page: usize,
         }
         let saved = Saved::deserialize(d)?;
-        match (saved.slots, saved.bag) {
-            (Some(slots), None) => {
-                let visible = saved
-                    .visible
-                    .ok_or_else(|| serde::de::Error::custom("Missing inventory visibility"))?;
-                let result = Self {
-                    slots,
-                    visible,
-                    creative: saved.creative,
-                    category: saved.category,
-                    page: saved.page,
-                    overflow: Vec::new(),
-                };
-                if !result.valid() {
-                    return Err(serde::de::Error::custom("Invalid inventory slots"));
-                }
-                Ok(result)
-            }
-            (None, Some(mut bag)) => {
-                let quick = saved
-                    .quick
-                    .ok_or_else(|| serde::de::Error::custom("Missing legacy toolbar"))?;
-                let mut result = Self::default();
-                for (i, value) in quick.into_iter().enumerate() {
-                    if let Some(value) = value
-                        && let Some(count) = bag.get_mut(&value)
-                    {
-                        let n = (*count).min(result.capacity(i, value));
-                        result.add_slot(i, value, n);
-                        *count -= n;
-                    }
-                }
-                for (value, count) in bag {
-                    let count = result.add(value, count);
-                    if count > 0 {
-                        result.overflow.push(Slot { value, count });
-                    }
-                }
-                Ok(result)
-            }
-            _ => Err(serde::de::Error::custom(
-                "Missing or ambiguous inventory layout",
-            )),
+        let result = Self {
+            slots: saved.slots,
+            visible: saved.visible,
+            creative: saved.creative,
+            category: saved.category,
+            page: saved.page,
+        };
+        if !result.valid() {
+            return Err(serde::de::Error::custom("Invalid inventory slots"));
         }
+        Ok(result)
     }
 }
 impl Inventory {

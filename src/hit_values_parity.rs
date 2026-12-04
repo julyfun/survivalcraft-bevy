@@ -55,7 +55,7 @@ pub fn verify() -> Result<Value, String> {
     let source: Source =
         serde_json::from_str(include_str!("../tests/fixtures/combat24/hit-values.json"))
             .map_err(|e| e.to_string())?;
-    let font = hit_values::font();
+    let font = hit_values::font()?;
     let mut differences = Vec::new();
     let mut frames = 0;
     let mut vertices = 0;
@@ -70,7 +70,11 @@ pub fn verify() -> Result<Value, String> {
         differences.push("Original font dimensions/scale".into());
     }
     for g in &source.font.glyphs {
-        let a = font.glyphs.iter().find(|p| p.code == g.code).unwrap();
+        let a = font
+            .glyphs
+            .iter()
+            .find(|p| p.code == g.code)
+            .ok_or_else(|| format!("Missing original font glyph {}", g.code))?;
         if a.uv1 != g.uv1 || a.uv2 != g.uv2 || a.offset != g.offset || a.width != g.width {
             differences.push(format!("Original font glyph {}", g.code));
         }
@@ -140,7 +144,7 @@ pub fn verify() -> Result<Value, String> {
     let r = json!({"traces":source.traces.len(),"frames":frames,"vertices":vertices,"font_glyphs":source.font.glyphs.len(),"maximum_particle_error":maximum,"maximum_vertex_error":maximum_mesh,"differences":differences});
     std::fs::write(
         "validation/combat-hit-values-source-report.json",
-        serde_json::to_string_pretty(&r).unwrap(),
+        serde_json::to_string_pretty(&r).map_err(|error| error.to_string())?,
     )
     .map_err(|e| e.to_string())?;
     Ok(r)

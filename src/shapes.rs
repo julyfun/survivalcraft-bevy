@@ -34,51 +34,64 @@ struct Registry {
     palette: [[u8; 3]; 16],
     corners: Vec<u8>,
 }
-fn registry() -> &'static Registry {
-    static REGISTRY: OnceLock<Registry> = OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        let reader =
-            flate2::read::GzDecoder::new(&include_bytes!("data/block-shapes24.json.gz")[..]);
-        let export: Export = serde_json::from_reader(reader).expect("embedded original shapes");
-        Registry {
-            blocks: export.blocks.into_iter().map(|b| (b.id, b)).collect(),
-            palette: export.palette,
-            corners: export.corners,
-        }
-    })
-}
-pub fn block(id: u16) -> Option<&'static BlockShape> {
-    if id == 127 {
-        static CACTUS: OnceLock<BlockShape> = OnceLock::new();
-        return Some(CACTUS.get_or_init(|| {
-            serde_json::from_str(include_str!("data/cactus-shape24.json"))
-                .expect("original cactus mesh")
-        }));
-    }
-    if id == 31 {
-        static TORCH: OnceLock<BlockShape> = OnceLock::new();
-        return Some(TORCH.get_or_init(|| {
-            serde_json::from_str(include_str!("data/torch-shapes24.json"))
-                .expect("original five torch meshes")
-        }));
-    }
-    if matches!(id, 131 | 244) {
-        static PUMPKINS: OnceLock<Vec<BlockShape>> = OnceLock::new();
-        return PUMPKINS
-            .get_or_init(|| {
+fn registry() -> Result<&'static Registry, &'static String> {
+    static REGISTRY: OnceLock<Result<Registry, String>> = OnceLock::new();
+    REGISTRY
+        .get_or_init(|| {
+            let export: Export = serde_json::from_reader(flate2::read::GzDecoder::new(
+                include_bytes!("data/block-shapes24.json.gz").as_slice(),
+            ))
+            .map_err(|error| format!("Cannot load slab and stair geometry: {error}"))?;
+            if export.corners.len() != 24 * 25 * 25
+                || export.corners.iter().any(|&corner| corner >= 24)
+            {
+                return Err("Invalid stair corner table".into());
+            }
+            let mut blocks: HashMap<_, _> = export.blocks.into_iter().map(|b| (b.id, b)).collect();
+            for (name, geometry) in [
+                ("cactus", include_str!("data/cactus-shape24.json")),
+                ("torch", include_str!("data/torch-shapes24.json")),
+                ("workbench", include_str!("data/workbench-shape24.json")),
+                ("campfire", include_str!("data/campfire-shapes24.json")),
+                ("furnace", include_str!("data/furnace-shapes24.json")),
+            ] {
+                let block: BlockShape = serde_json::from_str(geometry)
+                    .map_err(|error| format!("Cannot load {name} geometry: {error}"))?;
+                blocks.insert(block.id, block);
+            }
+            let pumpkins: Vec<BlockShape> =
                 serde_json::from_str(include_str!("data/pumpkin-shapes24.json"))
-                    .expect("original pumpkin meshes")
+                    .map_err(|error| format!("Cannot load pumpkin geometry: {error}"))?;
+            blocks.extend(pumpkins.into_iter().map(|b| (b.id, b)));
+            Ok(Registry {
+                blocks,
+                palette: export.palette,
+                corners: export.corners,
             })
-            .iter()
-            .find(|b| b.id == id);
-    }
-    if id == 27 {
-        static WORKBENCH: OnceLock<BlockShape> = OnceLock::new();
-        return Some(WORKBENCH.get_or_init(|| {
-            serde_json::from_str(include_str!("data/workbench-shape24.json"))
-                .expect("original workbench mesh")
-        }));
-    }
+        })
+        .as_ref()
+}
+
+pub fn validate_metadata() -> Result<(), String> {
+    registry().map_err(String::clone)?;
+    crate::converter_shapes::validate_metadata()?;
+    crate::stateful_shapes::validate_metadata()?;
+    crate::delay_shapes::validate_metadata()?;
+    crate::logic_shapes::validate_metadata()?;
+    crate::electric_shapes::validate_metadata()?;
+    crate::ladders::validate_metadata()?;
+    Ok(())
+}
+
+pub(crate) fn load_mounted_shapes(
+    compressed: &[u8],
+    name: &str,
+) -> Result<Vec<BlockShape>, String> {
+    serde_json::from_reader(flate2::read::GzDecoder::new(compressed))
+        .map_err(|error| format!("Cannot load {name} geometry: {error}"))
+}
+
+pub fn block(id: u16) -> Option<&'static BlockShape> {
     if crate::signal_converter::supported(u32::from(id)) {
         return crate::converter_shapes::block(id);
     }
@@ -97,28 +110,20 @@ pub fn block(id: u16) -> Option<&'static BlockShape> {
     if matches!(id, 59 | 213) {
         return crate::ladders::block(id);
     }
-    if id == 209 {
-        static CAMPFIRE: OnceLock<BlockShape> = OnceLock::new();
-        return Some(CAMPFIRE.get_or_init(|| {
-            serde_json::from_str(include_str!("data/campfire-shapes24.json"))
-                .expect("original campfire shapes")
-        }));
-    }
-    if matches!(id, 64 | 65) {
-        static FURNACE: OnceLock<BlockShape> = OnceLock::new();
-        return Some(FURNACE.get_or_init(|| {
-            serde_json::from_str(include_str!("data/furnace-shapes24.json"))
-                .expect("original furnace shapes")
-        }));
-    }
-    // Avoid initializing/decompressing the table for every ordinary terrain cell.
-    if !matches!(id, 48..=55 | 69..=70 | 75..=76 | 95..=96 | 136 | 217 | 259..=260) {
+    // Ordinary terrain cells need no model from this table.
+    if !matches!(
+        id,
+        27 | 31 | 48..=55 | 64..=65 | 69..=70 | 75..=76 | 95..=96 | 127
+            | 131 | 136 | 209 | 217 | 244 | 259..=260
+    ) {
         return None;
     }
-    registry().blocks.get(&id)
+    let id = if id == 65 { 64 } else { id };
+    registry().ok()?.blocks.get(&id)
 }
-pub(crate) fn palette(index: usize) -> [u8; 3] {
-    registry().palette[index]
+
+pub(crate) fn palette(index: usize) -> Option<[u8; 3]> {
+    registry().ok()?.palette.get(index).copied()
 }
 pub fn variant(value: u32) -> Option<&'static Variant> {
     if crate::signal_converter::supported(value) {
@@ -179,7 +184,7 @@ pub fn paint(value: u32) -> Option<[f32; 4]> {
         }
         (data >> 6) & 15
     };
-    let rgb = registry().palette[index as usize];
+    let rgb = palette(index as usize)?;
     let color = bevy::color::Color::srgb_u8(rgb[0], rgb[1], rgb[2]).to_linear();
     Some([color.red, color.green, color.blue, 1.])
 }
@@ -204,8 +209,13 @@ pub fn corner(value: u32, front: u32, back: u32) -> u32 {
             24
         }
     };
-    let next = registry().corners[current * 625 + index(front) * 25 + index(back)];
-    (value & !(31 << 14)) | (u32::from(next) << 14)
+    let variant = current * 625 + index(front) * 25 + index(back);
+    registry()
+        .ok()
+        .and_then(|table| table.corners.get(variant))
+        .map_or(value, |&next| {
+            (value & !(31 << 14)) | (u32::from(next) << 14)
+        })
 }
 pub const CUBE: [[f32; 6]; 1] = [[0., 0., 0., 1., 1., 1.]];
 const SNOW: [[f32; 6]; 1] = [[0., 0., 0., 1., 0.125, 1.]];

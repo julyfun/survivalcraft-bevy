@@ -122,7 +122,7 @@ impl State {
             self.phase = Some(Phase::Inactive);
         }
         let mut idle = 0;
-        match self.phase.unwrap() {
+        match self.phase.unwrap_or(Phase::Inactive) {
             Phase::Inactive => {
                 if c.periodic
                     && let Some(center) = center()

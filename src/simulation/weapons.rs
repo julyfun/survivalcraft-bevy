@@ -4,6 +4,7 @@ use super::{entities::*, *};
 use crate::{
     noise::Random,
     projectiles::Projectile,
+    protocol::ServerMessage,
     weapon_aim::{self, Phase, State},
 };
 
@@ -86,14 +87,14 @@ pub struct ProjectileBody {
     pub state: Projectile,
     pub order: usize,
 }
+#[cfg(test)]
 pub struct Batch {
     pub players: players::Input,
     pub requests: Vec<Request>,
 }
+#[cfg(test)]
 pub struct Output {
-    #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
-    pub events: Events,
 }
 pub fn configure(app: &mut App) {
     app.init_resource::<Requests>()
@@ -101,14 +102,16 @@ pub fn configure(app: &mut App) {
         .init_resource::<Launcher>()
         .init_resource::<Randoms>()
         .init_schedule(WeaponStep)
-        .add_systems(WeaponStep, process)
-        .add_systems(
-            AuthorityStep,
-            (flush_pending, process)
-                .chain()
-                .in_set(super::Phase::Ranged),
-        );
+        .add_systems(WeaponStep, process);
+    #[cfg(test)]
+    app.add_systems(
+        AuthorityStep,
+        (flush_pending, process)
+            .chain()
+            .in_set(FixturePhase::Ranged),
+    );
 }
+#[cfg(test)]
 fn flush_pending(
     mut launcher: ResMut<Launcher>,
     existing: Query<&ProjectileBody>,
@@ -600,7 +603,131 @@ fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String
     pawn.actions.miner.cell = None;
     Ok(true)
 }
+fn run_schedule(world: &mut World, requests: Vec<Request>) -> Events {
+    world.resource_mut::<Requests>().0 = requests;
+    world.run_schedule(WeaponStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
+}
+
+pub(super) fn run_action(world: &mut World, request: Request) -> Result<bool, String> {
+    let player = request.player;
+    let mut events = run_schedule(world, vec![request]);
+    world
+        .resource_mut::<SaveRequest>()
+        .record(events.save_requested);
+    if events.results.len() != 1 {
+        return Err("Weapon action result count is invalid".into());
+    }
+    let (owner, consumed) = events
+        .results
+        .pop()
+        .ok_or("Weapon action result is missing")?;
+    if owner != player {
+        return Err("Weapon action result has another owner".into());
+    }
+    let consumed = consumed?;
+    for effect in events.effects {
+        publish_effect(world, effect)?;
+    }
+    Ok(consumed)
+}
+
+pub(super) fn cancel_resident(world: &mut World, player: PlayerId) -> Result<(), String> {
+    if !world.resource::<Identities>().players.contains_key(&player) {
+        return Ok(());
+    }
+    run_action(
+        world,
+        Request {
+            player,
+            operation: Operation::Cancel,
+        },
+    )
+    .map(|_| ())
+}
+
+fn publish_effect(world: &mut World, effect: Effect) -> Result<(), String> {
+    match effect {
+        Effect::Sound { player, cue, eye } => {
+            let clock = world.resource::<timeflow::WorldTime>().calendar.game_time;
+            let seed = world.resource::<Rules>().seed;
+            let mut sound = effects::material_state(world, seed).fixed(
+                cue.name.into(),
+                cue.volume,
+                cue.pitch,
+                cue.position.unwrap_or(eye),
+                cue.minimum,
+                clock,
+            );
+            if let Some(delay) = cue.delay {
+                sound.at += f64::from(delay);
+            }
+            if cue.position.is_none() {
+                world
+                    .resource_mut::<effects::Outbox>()
+                    .0
+                    .push((player, ServerMessage::MaterialSound(sound)));
+            } else {
+                effects::publish_material(world, sound, cue.delay.is_none())?;
+            }
+        }
+        Effect::Notice { player, notice } => world
+            .resource_mut::<effects::Outbox>()
+            .0
+            .push((player, ServerMessage::WeaponNotice(notice))),
+        Effect::Noise {
+            position,
+            loudness,
+            range,
+        } => {
+            if loudness >= 0.25 {
+                reactions::publish_resident(
+                    world,
+                    reactions::Operation::Noise {
+                        source: None,
+                        position,
+                        loudness,
+                        range,
+                    },
+                )?;
+            }
+        }
+        Effect::Smoke {
+            player,
+            position,
+            direction,
+        } => {
+            let serial = world.resource_mut::<effects::VisualSequence>().allocate();
+            let seed = world.resource::<Frame>().tick as u32 ^ player as u32;
+            effects::publish_blast(
+                world,
+                crate::blast::Effect::GunSmoke {
+                    serial,
+                    position: position.to_array(),
+                    direction: direction.to_array(),
+                    seed,
+                },
+            )?;
+        }
+        Effect::Moan { position, pitch } => effects::publish_blast(
+            world,
+            crate::blast::Effect::Sound {
+                directory: "Audio/Creatures/MaleMoan".into(),
+                pitch,
+                position: position.to_array(),
+                minimum: 4.,
+            },
+        )?,
+    }
+    Ok(())
+}
+
 impl AuthorityWorld {
+    pub(crate) fn cancel_weapon(&mut self, rules: Rules, player: PlayerId) -> Result<(), String> {
+        self.world.insert_resource(self.phase_frame());
+        self.world.insert_resource(rules);
+        cancel_resident(&mut self.world, player)
+    }
     pub fn weapon_randoms(&self) -> &Randoms {
         self.world.resource::<Randoms>()
     }
@@ -613,26 +740,14 @@ impl AuthorityWorld {
     pub fn restore_throw_random(&mut self, throwing: Option<Random>) {
         self.world.resource_mut::<Randoms>().throwing = throwing;
     }
-    pub fn weapons(
-        &mut self,
-        rules: Rules,
-        frame: Frame,
-        batch: Batch,
-        terrain: &mut Terrain,
-    ) -> Result<Output, String> {
+    #[cfg(test)]
+    pub fn weapons(&mut self, rules: Rules, frame: Frame, batch: Batch) -> Result<Output, String> {
         let cohort = self.enter_players(batch.players)?;
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
-        self.world.resource_mut::<Requests>().0 = batch.requests;
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        self.world.run_schedule(WeaponStep);
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        let _players = self.finish_players(cohort, true, false)?;
-        Ok(Output {
-            #[cfg(test)]
-            players: _players,
-            events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
-        })
+        run_schedule(&mut self.world, batch.requests);
+        let players = self.finish_players(cohort, true)?;
+        Ok(Output { players })
     }
 }
 

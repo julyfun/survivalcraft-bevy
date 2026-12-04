@@ -143,11 +143,13 @@ pub fn audit(
                     && client.saves_received > state.saves =>
                 {
                     let report = serde_json::json!({"protocol":crate::protocol::VERSION,"production_authority":true,"initial_stamina":1.,"normal_actions":"repeated Input jump requests, backward walk, rest, backward walk, pause Input and acknowledged Save","post_transfer_state_injection":false,"render_or_sound_injection":false,"minimum_stamina":state.min_stamina,"tired_stamina":state.tired_stamina,"recovered_stamina":state.recovered_stamina,"tired_walk_distance":state.tired_distance,"recovered_walk_distance":state.recovered_distance,"landed":camera.0.translation.to_array(),"audio":{"started":view.audio.started,"stopped":view.audio.stopped,"observed_sink_frames":view.audio.observed,"last_sink":view.audio.last},"save_acknowledged":true,"original_gpu_pixel_comparison":false,"waveform_recorded":false});
-                    std::fs::write(
+                    if !crate::capture_output::json(
+                        &mut exit,
                         "validation/metabolism-world-report.json",
-                        serde_json::to_vec_pretty(&report).unwrap(),
-                    )
-                    .unwrap();
+                        &report,
+                    ) {
+                        return;
+                    }
                     state.enabled = false;
                     exit.write(AppExit::Success);
                 }
@@ -163,7 +165,12 @@ pub fn audit(
     camera.0.rotation = Quat::from_euler(EulerRot::YXZ, input.yaw, input.pitch, 0.);
     client.input = input;
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if let Ok(shot) = shots.get(event.entity) {
         let name = if shot.0 {
             state.recovered_ready = true;
@@ -172,12 +179,6 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMu
             state.tired_ready = true;
             "validation/metabolism-tired-world.png"
         };
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save(name)
-            .unwrap();
+        crate::capture_output::screenshot(&mut exit, name, &event.image);
     }
 }

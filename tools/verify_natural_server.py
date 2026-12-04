@@ -2,7 +2,7 @@
 import argparse,hashlib,json,math,os,re,subprocess,time
 from pathlib import Path
 from server_probe_client import Peer,wait
-from protocol_version import VERSION
+from protocol_version import SAVE_VERSION, VERSION
 ROOT=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',type=Path,required=True);p.add_argument('--save-dir',type=Path,required=True);p.add_argument('--mode',choices=['Survival','Creative'],default='Survival');p.add_argument('--terrain',choices=['Flat','Continent'],default='Flat');a=p.parse_args()
 binary=a.binary.resolve();directory=a.save_dir.resolve();assert directory.is_relative_to(ROOT/'target') and not directory.exists()
@@ -53,7 +53,7 @@ try:
  wait(peers,lambda:all(p.view['creatures']for p in peers))
  # Natural population was introduced in v11; flight, escape and moving-body
  # state legitimately select newer envelopes without changing its payload.
- before=save_world();assert before['version']>=11 and before['natural']['chunks']
+ before=save_world();assert before['version'] == SAVE_VERSION and before['natural']['chunks']
  ids=[c['view']['id']for c in before['creatures']];assert len(ids)==len(set(ids))and ids
  observed=set(c['id']for c in peers[0].view['creatures']);assert observed<=set(ids)
  assert observed==set(c['id']for c in peers[1].view['creatures'])

@@ -1,15 +1,8 @@
-//! Native callback boundary and original per-creature voice selection.
-use crate::{
-    authority::Core,
-    creature_behavior::Voice,
-    creature_fear,
-    locomotion::BodyId,
-    protocol::ServerMessage,
-    simulation::{
-        Frame, Rules,
-        reactions::{self, Operation},
-    },
-};
+//! Creature voice selection and attacker removal at the session boundary.
+#[cfg(test)]
+use crate::simulation::reactions::Operation;
+use crate::{authority::Core, creature_behavior::Voice, creature_fear, locomotion::BodyId};
+#[cfg(test)]
 use bevy::math::Vec3;
 #[derive(Clone, Copy)]
 pub enum VoiceCall {
@@ -44,81 +37,17 @@ pub(crate) fn select_voice(
     }
 }
 impl Core {
-    pub(crate) fn reaction_request(
-        &mut self,
-        operation: Operation,
-        listener: Option<(crate::protocol::PlayerId, Vec3)>,
-    ) {
-        if let Err(error) = self.run_reaction(operation, listener) {
+    #[cfg(test)]
+    fn reaction_request(&mut self, operation: Operation) {
+        if self.simulation_error.is_none()
+            && let Err(error) = self
+                .simulation
+                .publish_reaction(self.tick_rules(), operation)
+        {
             self.simulation_error = Some(error);
         }
     }
-    fn run_reaction(
-        &mut self,
-        operation: Operation,
-        listener: Option<(crate::protocol::PlayerId, Vec3)>,
-    ) -> Result<(), String> {
-        if let Some(error) = &self.simulation_error {
-            return Err(error.clone());
-        }
-        let frame = Frame {
-            tick: self.tick,
-            age: self.simulation.time().elapsed,
-            game_time: self.simulation.time().calendar.game_time,
-            dt: self.sim_dt,
-        };
-        let rules = Rules {
-            seed: self.config.seed,
-            survival: self.config.survival,
-            mode: self.mode() as u8,
-            mechanics: self.mechanics(),
-        };
-        let audience = self
-            .connected
-            .iter()
-            .filter_map(|&id| {
-                self.player(id)
-                    .map(|p| Vec3::from_array(p.view.position))
-                    .or_else(|| listener.filter(|(owner, _)| *owner == id).map(|(_, at)| at))
-                    .map(|at| (id, at))
-            })
-            .collect();
-        if let Operation::Voice { creature, .. } = &operation
-            && self.simulation.creature(*creature).is_none()
-        {
-            return Ok(());
-        }
-        let output = self.simulation.reactions(
-            frame,
-            rules,
-            reactions::Batch {
-                operations: vec![operation],
-                creatures: crate::simulation::residents::CreatureInput::Residents,
-                audio: self.blast.material_audio.take(),
-                audience,
-            },
-        )?;
-        self.blast.material_audio = output.audio;
-        self.save_requested |= output.events.save;
-        for (id, sound) in output.events.sounds {
-            self.events.push((id, ServerMessage::MaterialSound(sound)));
-        }
-        if let Some(error) = output.events.error {
-            return Err(error);
-        }
-        Ok(())
-    }
-    pub(crate) fn creature_voice(&mut self, id: u64, call: VoiceCall) {
-        self.creature_voice_with_listener(id, call, None);
-    }
-    pub(crate) fn creature_voice_with_listener(
-        &mut self,
-        id: u64,
-        call: VoiceCall,
-        listener: Option<(crate::protocol::PlayerId, Vec3)>,
-    ) {
-        self.reaction_request(Operation::Voice { creature: id, call }, listener);
-    }
+    #[cfg(test)]
     pub(crate) fn creature_attacked_by(
         &mut self,
         id: u64,
@@ -126,23 +55,21 @@ impl Core {
         position: Vec3,
         frame: Option<&crate::creature_chase::Body>,
     ) {
-        self.reaction_request(
-            Operation::Attacked {
-                creature: id,
-                attacker,
-                position,
-                frame: frame.cloned(),
-            },
-            None,
-        );
+        self.reaction_request(Operation::Attacked {
+            creature: id,
+            attacker,
+            position,
+            frame: frame.cloned(),
+        });
     }
     pub(crate) fn remove_creature_attacker(&mut self, id: BodyId) {
-        let last = self.chase_frame(id);
-        self.reaction_request(Operation::Removed { id, last }, None);
+        if self.simulation_error.is_none()
+            && let Err(error) = self.simulation.forget_attacker(self.tick_rules(), id)
+        {
+            self.simulation_error = Some(error);
+        }
     }
-    pub(crate) fn creature_pain(&mut self, id: u64) {
-        self.creature_voice(id, VoiceCall::Pain);
-    }
+    #[cfg(test)]
     pub(crate) fn make_noise(
         &mut self,
         source: Option<BodyId>,
@@ -151,15 +78,12 @@ impl Core {
         range: f32,
     ) {
         if loudness >= 0.25 {
-            self.reaction_request(
-                Operation::Noise {
-                    source,
-                    position,
-                    loudness,
-                    range,
-                },
-                None,
-            );
+            self.reaction_request(Operation::Noise {
+                source,
+                position,
+                loudness,
+                range,
+            });
         }
     }
 }

@@ -100,12 +100,12 @@ pub fn prepare_course(
     }
     if year.is_some() || mode.is_some() {
         core.simulation.time_mut().calendar.reload();
-        core.world.set_environment(
-            core.simulation
-                .time()
-                .calendar
-                .view(core.simulation.time().elapsed),
-        );
+        let environment = core
+            .simulation
+            .time()
+            .calendar
+            .view(core.simulation.time().elapsed);
+        core.simulation.terrain_mut().set_environment(environment);
     }
     core.save()
 }
@@ -140,47 +140,62 @@ const CASES: [FogCase; 9] = [
     ("disabled", 68, 12, 12, 4., 0.5, 226, false),
     ("restored", 0, 0, 0, 0., 0., 0, true),
 ];
-fn source_case(index: usize) -> Option<Fog> {
-    let &(_, top, t, h, depth, sky, id, enabled) = CASES.get(index)?;
+#[derive(serde::Deserialize)]
+struct FogSample {
+    id: u16,
+    top: i32,
+    temperature: i32,
+    humidity: i32,
+    requested_depth: f64,
+    sky: f64,
+    enabled: bool,
+    color: [u8; 4],
+    start: f64,
+    density: f64,
+}
+fn source_case(index: usize) -> Result<Option<Fog>, String> {
+    let &(name, top, t, h, depth, sky, id, enabled) =
+        CASES.get(index).ok_or("Missing liquid fog phase")?;
     if id == 0 {
-        return None;
+        return Ok(None);
     }
-    static SOURCE: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-    let data = SOURCE.get_or_init(|| {
-        serde_json::from_reader(flate2::read::GzDecoder::new(
-            &include_bytes!("../tests/fixtures/liquidfog24/reference.json.gz")[..],
-        ))
-        .expect("Original fog fixture")
-    });
-    let s = data["samples"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| {
-            s["id"] == id
-                && s["top"] == top
-                && s["temperature"] == t
-                && s["humidity"] == h
-                && s["requested_depth"].as_f64() == Some(f64::from(depth))
-                && s["sky"].as_f64() == Some(f64::from(sky))
-                && s["enabled"] == enabled
-        })
-        .expect("Original fog render case");
-    Some(Fog {
+    #[derive(serde::Deserialize)]
+    struct Reference {
+        samples: Vec<FogSample>,
+    }
+    static SOURCE: std::sync::OnceLock<Result<Reference, String>> = std::sync::OnceLock::new();
+    let s = crate::capture_output::gzip_fixture(
+        &SOURCE,
+        "liquid fog fixture",
+        include_bytes!("../tests/fixtures/liquidfog24/reference.json.gz"),
+    )?
+    .samples
+    .iter()
+    .find(|s| {
+        s.id == id
+            && s.top == top
+            && s.temperature == t
+            && s.humidity == h
+            && s.requested_depth == f64::from(depth)
+            && s.sky == f64::from(sky)
+            && s.enabled == enabled
+    })
+    .ok_or_else(|| format!("Missing liquid fog source case {name}"))?;
+    Ok(Some(Fog {
         kind: if id == 92 {
             liquid_fog::Kind::Magma
         } else {
             liquid_fog::Kind::Water
         },
-        color: serde_json::from_value(s["color"].clone()).unwrap(),
-        start: s["start"].as_f64().unwrap() as f32,
-        density: s["density"].as_f64().unwrap() as f32,
+        color: s.color,
+        start: s.start as f32,
+        density: s.density as f32,
         fog_density: 0.,
         bottom: 0.,
         top: 1.,
         vertical: 1.,
         sky_visible: false,
-    })
+    }))
 }
 pub fn setup(
     mut commands: Commands,
@@ -249,7 +264,7 @@ struct Shot;
 pub fn audit(
     mut commands: Commands,
     mut audit: ResMut<Audit>,
-    time: Res<Time<Real>>,
+    (time, game): crate::capture_output::ProbeClock,
     camera: Option<Single<(&mut Camera, &mut DistanceFog), With<ProbeCamera>>>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -265,13 +280,23 @@ pub fn audit(
         audit.pending = true;
         return;
     }
-    let value = source_case(audit.phase);
+    let Some(value) = crate::capture_output::require_result(
+        &mut exit,
+        "Load liquid fog probe",
+        source_case(audit.phase),
+    ) else {
+        return;
+    };
     apply(value.as_ref(), &mut camera.1);
     camera.0.clear_color = ClearColorConfig::Custom(if value.is_some() {
         camera.1.color.with_alpha(1.)
     } else {
         Color::srgb(23. / 255., 31. / 255., 47. / 255.)
     });
+    if !crate::capture_output::scene_ready(&game) {
+        audit.frames = 0;
+        return;
+    }
     audit.frames += 1;
     if audit.frames < 60 || time.elapsed_secs() < 3. {
         return;
@@ -286,15 +311,18 @@ fn captured(
     shots: Query<(), With<Shot>>,
     mut audit: ResMut<Audit>,
     mut client: ResMut<crate::client::Client>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !shots.contains(capture.entity) {
         return;
     }
-    let image = capture
-        .image
-        .clone()
-        .try_into_dynamic()
-        .expect("3D fog GPU screenshot");
+    let Some(image) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot decode liquid fog ui screenshot",
+        capture.image.clone().try_into_dynamic(),
+    ) else {
+        return;
+    };
     if image
         .to_rgba8()
         .get_pixel(image.width() / 2, image.height() / 2)
@@ -306,10 +334,22 @@ fn captured(
         return;
     }
     let name = CASES[audit.phase].0;
-    image
-        .save(format!("validation/liquid-fog-native-{name}.png"))
-        .expect("Save 3D fog screenshot");
-    let fog = source_case(audit.phase);
+    if crate::capture_output::require_result(
+        &mut exit,
+        "Cannot save liquid fog ui screenshot",
+        image.save(format!("validation/liquid-fog-native-{name}.png")),
+    )
+    .is_none()
+    {
+        return;
+    }
+    let Some(fog) = crate::capture_output::require_result(
+        &mut exit,
+        "Load liquid fog capture reference",
+        source_case(audit.phase),
+    ) else {
+        return;
+    };
     audit
         .reports
         .push(serde_json::json!({"name":name,"fog":fog,"size":[image.width(),image.height()]}));
@@ -317,7 +357,13 @@ fn captured(
     audit.frames = 0;
     audit.pending = false;
     if audit.phase == CASES.len() {
-        std::fs::write("validation/liquid-fog-native-report.json",serde_json::to_vec_pretty(&serde_json::json!({"scope":"Original fixture parameters in actual Bevy 3D DistanceFog on unlit white geometry, with unfogged material controls. No UI fog imitation and no original GPU image claim.","native_gpu_capture":true,"render_parameter_injection":true,"points":audit.points,"cases":audit.reports})).unwrap()).expect("Save fog GPU report");
+        if !crate::capture_output::json(
+            &mut exit,
+            "validation/liquid-fog-native-report.json",
+            &serde_json::json!({"scope":"Original fixture parameters in actual Bevy 3D DistanceFog on unlit white geometry, with unfogged material controls. No UI fog imitation and no original GPU image claim.","native_gpu_capture":true,"render_parameter_injection":true,"points":audit.points,"cases":audit.reports}),
+        ) {
+            return;
+        }
         client.queue(crate::protocol::Intent::Save);
     }
 }

@@ -32,7 +32,7 @@ fn scene(
         c.edit(IVec3::new(last + 1, 65, 0), 133 | (16 << 14));
         c.edit(IVec3::new(last + 2, 65, 0), 139 | (4 << 14));
         let fixture_id = c.simulation.player_ids().next().unwrap();
-        let mut fixture_player = c.detach_player(fixture_id).unwrap();
+        let mut fixture_player = c.player(fixture_id).unwrap().saved();
         let bag = &mut fixture_player.view.inventory;
         bag.remove_slot(6, crate::creative::COUNT);
         assert!(bag.add_slot(
@@ -43,13 +43,13 @@ fn scene(
         c.put_player(fixture_player.view.id, fixture_player);
         if west {
             let fixture_id = c.simulation.player_ids().next().unwrap();
-            let mut fixture_player = c.detach_player(fixture_id).unwrap();
+            let mut fixture_player = c.player(fixture_id).unwrap().saved();
             let bag = &mut fixture_player.view.inventory;
             bag.remove_slot(0, crate::creative::COUNT);
             assert!(bag.add_slot(0, 162, 1));
             c.put_player(fixture_player.view.id, fixture_player);
             let fixture_id = c.simulation.player_ids().next().unwrap();
-            let mut actor = c.detach_player(fixture_id).unwrap();
+            let mut actor = c.player(fixture_id).unwrap().saved();
             actor.view.position = [0.5, 65. + crate::locomotion::EYE, 0.5];
             actor.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                 actor.view.position,
@@ -79,7 +79,7 @@ fn until(h: &mut Harness, who: usize, p: IVec3, done: impl Fn(&Harness) -> bool)
     }
     panic!(
         "delay authority timeout at tick {} step {}",
-        h.runtime.core.tick,
+        h.runtime.core.tick(),
         h.runtime.core.simulation.circuit().state.step
     );
 }
@@ -123,11 +123,11 @@ fn delay_authority_chains_wire_gap_adjustable_and_actual_restart_local_tcp_modes
                 let inventory = h.peers[who].you.as_ref().unwrap().inventory.clone();
                 use_at(&mut h, who, IVec3::new(0, 65, 0));
                 signal(&mut h, who, other, lamp, 15);
-                let tick = h.runtime.core.tick;
-                until(&mut h, who, last, |h| h.runtime.core.tick >= tick + 15);
+                let tick = h.runtime.core.tick();
+                until(&mut h, who, last, |h| h.runtime.core.tick() >= tick + 15);
                 let evaluated = h.runtime.core.simulation.circuit().evaluated;
-                let tick = h.runtime.core.tick;
-                until(&mut h, who, last, |h| h.runtime.core.tick >= tick + 20);
+                let tick = h.runtime.core.tick();
+                until(&mut h, who, last, |h| h.runtime.core.tick() >= tick + 20);
                 assert_eq!(
                     h.runtime.core.simulation.circuit().evaluated,
                     evaluated,
@@ -372,7 +372,7 @@ fn delay_authority_world_reach_terrain_body_and_wrong_device_rejections() {
                     crate::electric_course::prepare_delay(c).unwrap();
                     if obstruction == 0 {
                         let fixture_id = c.simulation.player_ids().next().unwrap();
-                        let mut a = c.detach_player(fixture_id).unwrap();
+                        let mut a = c.player(fixture_id).unwrap().saved();
                         a.view.position[2] = 4.5;
                         a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                             a.view.position,
@@ -383,7 +383,7 @@ fn delay_authority_world_reach_terrain_body_and_wrong_device_rejections() {
                         c.edit(IVec3::new(2, 66, 1), 3);
                     } else if obstruction == 2 {
                         let fixture_id = c.simulation.player_ids().nth(1).unwrap();
-                        let mut a = c.detach_player(fixture_id).unwrap();
+                        let mut a = c.player(fixture_id).unwrap().saved();
                         a.view.position = [2.5, 65. + crate::locomotion::EYE, 1.5];
                         a.body = Some(crate::locomotion::Body::from_eye(Vec3::from_array(
                             a.view.position,

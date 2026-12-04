@@ -33,6 +33,7 @@ pub fn observe(
     client: Res<Client>,
     drag: Res<DragDiagnostics>,
     counts: Query<(&CellText, &crate::bitmap_ui::BitmapText)>,
+    mut exit: MessageWriter<AppExit>,
 ) {
     if !recorder.enabled {
         return;
@@ -73,17 +74,18 @@ pub fn observe(
         commands
             .spawn((Screenshot::primary_window(), Shot(index)))
             .observe(captured);
-        std::fs::write("validation/inventory-feedback-native-report.json",serde_json::to_string_pretty(&serde_json::json!({"passive_observer":true,"post_transfer_simulation_injection":false,"physical_input_not_replaced":true,"states":recorder.states})).unwrap()).unwrap();
+        crate::capture_output::json(
+            &mut exit,
+            "validation/inventory-feedback-native-report.json",
+            &serde_json::json!({"passive_observer":true,"post_transfer_simulation_injection":false,"physical_input_not_replaced":true,"states":recorder.states}),
+        );
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>) {
+fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut exit: MessageWriter<AppExit>) {
     if let Ok(shot) = shots.get(event.entity) {
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save(format!(
+        crate::capture_output::screenshot(
+            &mut exit,
+            format!(
                 "validation/inventory-feedback-{}.png",
                 [
                     "personal",
@@ -93,7 +95,8 @@ fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>) {
                     "workbench",
                     "result-drag"
                 ][usize::from(shot.0)]
-            ))
-            .unwrap();
+            ),
+            &event.image,
+        );
     }
 }

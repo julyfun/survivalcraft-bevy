@@ -339,10 +339,7 @@ pub fn observe(
         };
         if let Some((bit, name)) = shot {
             state.entry_bits |= bit;
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
+            let stamp = crate::capture_output::timestamp_nanos();
             let file = format!(
                 "entry-readiness-ui-{}-{}-dpi{}-{name}-{stamp}.png",
                 if game.survival {
@@ -436,7 +433,8 @@ pub fn observe(
     }
     if stage == 18 {
         let report = serde_json::json!({"normal_window_events_and_keyboard_adapter":true,"physical_input_claimed":false,"post_runtime_core_inventory_or_camera_writes":false,"save_acknowledged":true,"locale":locale.code(),"creative":!game.survival,"dpi":window.scale_factor(),"physical_size":[window.physical_width(),window.physical_height()],"states":state.states,"previews":state.previews,"images":state.images,"entry_images":state.entry_images,"render_samples":state.render_samples});
-        std::fs::write(
+        if !crate::capture_output::json(
+            &mut exit,
             format!(
                 "validation/{}-native-{}-{}-dpi{}.json",
                 state.prefix(),
@@ -448,17 +446,15 @@ pub fn observe(
                 locale.code(),
                 window.scale_factor()
             ),
-            serde_json::to_vec_pretty(&report).unwrap(),
-        )
-        .unwrap();
+            &report,
+        ) {
+            return;
+        }
         state.enabled = false;
         exit.write(AppExit::Success);
         return;
     }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let stamp = crate::capture_output::timestamp_nanos();
     let file = format!(
         "{}-ui-{}-{}-dpi{}-{stage}-{}-{stamp}.png",
         state.prefix(),
@@ -485,25 +481,40 @@ pub fn observe(
         ))
         .observe(captured);
 }
-fn entry_captured(event: On<ScreenshotCaptured>, shots: Query<&EntryShot>) {
-    let shot = shots.get(event.entity).unwrap();
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("validation/{}", shot.0))
-        .unwrap();
+fn entry_captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&EntryShot>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(shot) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot get shot for stats inventory capture",
+        shots.get(event.entity),
+    ) else {
+        return;
+    };
+    crate::capture_output::screenshot(&mut exit, format!("validation/{}", shot.0), &event.image);
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut state: ResMut<Capture>) {
-    let shot = shots.get(event.entity).unwrap();
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("validation/{}", shot.file))
-        .unwrap();
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut state: ResMut<Capture>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(shot) = crate::capture_output::require_result(
+        &mut exit,
+        "Cannot get shot for stats inventory capture",
+        shots.get(event.entity),
+    ) else {
+        return;
+    };
+    if !crate::capture_output::screenshot(
+        &mut exit,
+        format!("validation/{}", shot.file),
+        &event.image,
+    ) {
+        return;
+    }
     if shot.advance {
         state.stage += 1;
         state.frame = 0;

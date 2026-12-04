@@ -1,9 +1,29 @@
 //! Client-only queue/admission/device playback of server-authorized material sounds.
 use crate::{Session, audio_queue::Queue, client::Client, material_audio::pitch_multiplier};
 use bevy::prelude::*;
+use serde::Serialize;
 use std::collections::{BTreeSet, VecDeque};
 #[derive(Component)]
 pub struct MaterialSoundEntity(pub u64);
+#[derive(Clone, Serialize)]
+pub struct PlayedSound {
+    pub id: u64,
+    pub path: String,
+    pub volume: f32,
+    pub queued_volume: f32,
+    pitch: f32,
+    speed: f32,
+    scheduled: f64,
+    pub played: f64,
+    pub position: [f32; 3],
+    pub minimum: f32,
+}
+#[derive(Serialize)]
+pub struct ObservedSink {
+    pub id: u64,
+    volume: f32,
+    speed: f32,
+}
 #[derive(Resource, Default)]
 pub struct Presentation {
     queue: Queue,
@@ -13,8 +33,8 @@ pub struct Presentation {
     pub dropped: usize,
     active_sinks: BTreeSet<u64>,
     pub observed: usize,
-    recent_sinks: VecDeque<serde_json::Value>,
-    recent: VecDeque<serde_json::Value>,
+    recent_sinks: VecDeque<ObservedSink>,
+    recent: VecDeque<PlayedSound>,
 }
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct View<'w> {
@@ -40,7 +60,11 @@ pub fn update(
     for (sink, tag) in &sinks {
         if !display.active_sinks.contains(&tag.0) {
             display.observed += 1;
-            display.recent_sinks.push_back(serde_json::json!({"id":tag.0,"volume":sink.volume().to_linear(),"speed":sink.speed()}));
+            display.recent_sinks.push_back(ObservedSink {
+                id: tag.0,
+                volume: sink.volume().to_linear(),
+                speed: sink.speed(),
+            });
             if display.recent_sinks.len() > 32 {
                 display.recent_sinks.pop_front();
             }
@@ -74,14 +98,32 @@ pub fn update(
                 .with_speed(speed),
         ));
         display.played += 1;
-        let report = serde_json::json!({"id":sound.id,"path":path,"volume":volume,"queued_volume":queued_volume,"pitch":sound.pitch,"speed":speed,"scheduled":sound.at,"played":game.game_time,"position":sound.position,"minimum":sound.minimum});
-        display.recent.push_back(report);
+        display.recent.push_back(PlayedSound {
+            id: sound.id,
+            path,
+            volume,
+            queued_volume,
+            pitch: sound.pitch,
+            speed,
+            scheduled: sound.at,
+            played: game.game_time,
+            position: sound.position,
+            minimum: sound.minimum,
+        });
         if display.recent.len() > 32 {
             display.recent.pop_front();
         }
     }
 }
 impl Presentation {
+    pub fn recent(&self) -> &VecDeque<PlayedSound> {
+        &self.recent
+    }
+
+    pub fn observed_sinks(&self) -> &VecDeque<ObservedSink> {
+        &self.recent_sinks
+    }
+
     pub fn report(&self) -> serde_json::Value {
         serde_json::json!({"default_sound_volume":crate::sound_settings::DEFAULT_VOLUME,"received":self.received,"played":self.played,"dropped":self.dropped,"pending":self.queue.sounds.len(),"observed_sink_count":self.observed,"active_sinks":self.active_sinks.len(),"observed_sinks":self.recent_sinks,"recent":self.recent})
     }

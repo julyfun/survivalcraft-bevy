@@ -48,7 +48,6 @@ pub fn verify() -> Result<serde_json::Value, String> {
                     flat: true,
                     survival: kind != Kind::Creative,
                     save: dir.path().join("feeding.server.json"),
-                    legacy: None,
                     source: None,
                 },
                 actual_catalog.clone(),
@@ -61,7 +60,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 .find(|(other, _)| *other != id)
                 .map(|(_, a)| a.token.clone())
                 .ok_or("Missing scene observer")?;
-            let config = c.config.clone();
+            let config = c.launch_config();
             let runtime = Runtime::new(
                 c,
                 Some("127.0.0.1:0".parse().unwrap()),

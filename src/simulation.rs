@@ -1,12 +1,15 @@
 //! Shared, headless authority schedules. Rendering and transport are consumers,
 //! not dependencies of the simulation. Dense terrain remains a resource.
 pub mod actors;
+pub mod blast_runtime;
+mod blast_step;
 pub mod brains;
 pub mod campfires;
 pub mod circuits;
 pub mod contacts;
 pub mod controls;
 pub mod disease;
+pub mod effects;
 pub mod entities;
 pub mod exploding;
 pub mod fires;
@@ -29,16 +32,19 @@ pub mod placement;
 pub mod player_actions;
 pub mod players;
 pub mod population;
+pub mod ranged;
 pub mod reactions;
 pub mod residents;
 pub mod rest;
 pub mod spatial;
+mod spawn;
 pub mod stores;
 pub mod storms;
 pub mod strikes;
 pub mod support;
 pub mod temperature;
 pub mod terrain_changes;
+mod terrain_lighting;
 pub mod tick;
 pub mod timeflow;
 pub mod weapons;
@@ -55,11 +61,26 @@ use bevy::{ecs::schedule::ScheduleLabel, prelude::*};
 use entities::{CharacterValues, Conditions, Controller, Identity, Life, Metabolism, PhysicalBody};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct AuthorityStep;
 
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
+    Brains,
+    Drive,
+    Spatial,
+    Integrate,
+    Act,
+    Project,
+    Contacts,
+    Footsteps,
+    Models,
+}
+
+#[cfg(test)]
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+enum FixturePhase {
     Input,
     Inventory,
     Processing,
@@ -97,7 +118,7 @@ pub enum Phase {
 
 /// Supplied by the world clock: several simulation steps can share a network
 /// tick during sleep. Running this schedule does not advance wall-clock time.
-#[derive(Resource)]
+#[derive(Resource, Clone, Copy)]
 pub struct Frame {
     pub tick: u64,
     pub age: f64,
@@ -137,6 +158,41 @@ impl Default for Rules {
 #[derive(Component)]
 pub struct Simulated;
 
+#[derive(Resource, Default)]
+struct ConnectedPlayers(BTreeSet<PlayerId>);
+
+#[derive(Resource, Default)]
+struct SaveRequest(bool);
+impl SaveRequest {
+    fn record(&mut self, changed: bool) {
+        self.0 |= changed;
+    }
+}
+
+#[derive(Resource, Default)]
+struct AdventureRestart(bool);
+
+#[derive(Resource, Default)]
+struct DebugSession(Option<crate::debug_tools::Authority>);
+
+#[derive(Resource)]
+struct WorldConfiguration {
+    settings: Option<crate::world_browser::Settings>,
+    rules: Option<crate::world_rules::Rules>,
+    natural_spawning: bool,
+    survival: bool,
+}
+impl Default for WorldConfiguration {
+    fn default() -> Self {
+        Self {
+            settings: None,
+            rules: None,
+            natural_spawning: false,
+            survival: true,
+        }
+    }
+}
+
 #[derive(Component, Default)]
 pub struct MotorControl(pub Control);
 
@@ -165,141 +221,33 @@ impl Plugin for AuthorityPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Frame>()
             .init_resource::<Rules>()
+            .init_resource::<spawn::WorldSpawn>()
+            .init_resource::<DebugSession>()
+            .init_resource::<WorldConfiguration>()
             .init_resource::<FluidState>()
             .init_resource::<SpatialIndex>()
             .init_resource::<BodyEvents>()
             .init_resource::<NavigationBodies>()
             .init_resource::<entities::Identities>()
-            .init_resource::<players::Loans>()
             .init_resource::<residents::Registry>()
-            .init_schedule(AuthorityStep)
-            .configure_sets(
-                AuthorityStep,
-                (
-                    Phase::Input,
-                    Phase::Inventory,
-                    Phase::Sickness,
-                    Phase::Life,
-                    Phase::Metabolism,
-                    Phase::Fatigue,
-                    Phase::Vitals,
-                    Phase::Sleep,
-                    Phase::Clothing,
-                    Phase::Items,
-                    Phase::Prepare,
-                    Phase::Drive,
-                    Phase::Spatial,
-                    Phase::Integrate,
-                    Phase::Act,
-                    Phase::Project,
-                    Phase::Contacts,
-                    Phase::Models,
-                    Phase::Combat,
-                    Phase::Finish,
-                )
-                    .chain(),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Footsteps
-                    .after(Phase::Contacts)
-                    .before(Phase::Models),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Ranged.after(Phase::Models).before(Phase::Combat),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Population.after(Phase::Items).before(Phase::Prepare),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Reactions
-                    .after(Phase::Items)
-                    .before(Phase::Population),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Brains.after(Phase::Prepare).before(Phase::Drive),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Processing
-                    .after(Phase::Inventory)
-                    .before(Phase::Sickness),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Terrain.after(Phase::Life).before(Phase::Metabolism),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Gauges.after(Phase::Terrain).before(Phase::Moving),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Moving
-                    .after(Phase::Terrain)
-                    .before(Phase::Metabolism),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Campfires
-                    .after(Phase::Processing)
-                    .before(Phase::Sickness),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Fire
-                    .after(Phase::Processing)
-                    .before(Phase::Campfires),
-            )
-            .configure_sets(
-                AuthorityStep,
-                Phase::Ignition
-                    .after(Phase::Campfires)
-                    .before(Phase::Sickness),
-            )
-            .add_systems(AuthorityStep, clear_body_events.in_set(Phase::Input))
-            .add_systems(
-                AuthorityStep,
-                (prepare_body_profiles, register_bodies)
-                    .chain()
-                    .in_set(Phase::Prepare),
-            )
-            .add_systems(
-                AuthorityStep,
-                (
-                    drive_players,
-                    collect_navigation_bodies,
-                    drive_creatures,
-                    motion::capture_footfalls,
-                )
-                    .chain()
-                    .in_set(Phase::Drive),
-            )
-            .add_systems(AuthorityStep, register_bodies.in_set(Phase::Spatial))
-            .add_systems(AuthorityStep, integrate_bodies.in_set(Phase::Integrate))
-            .add_systems(
-                AuthorityStep,
-                (record_body_contacts, motion::collect_outcomes)
-                    .chain()
-                    .in_set(Phase::Act),
-            )
-            .add_systems(
-                AuthorityStep,
-                (project_players, project_creatures).in_set(Phase::Project),
-            )
-            .add_systems(AuthorityStep, consume_edges.in_set(Phase::Finish));
+            .init_resource::<ConnectedPlayers>()
+            .init_resource::<SaveRequest>()
+            .init_resource::<AdventureRestart>();
+        #[cfg(test)]
+        {
+            configure_fixture_schedule(app);
+        }
         controls::configure(app);
         life::configure(app);
         physiology::configure(app);
+        effects::configure(app);
+        blast_runtime::configure(app);
         items::configure(app);
         models::configure(app);
         actors::configure(app);
         footfalls::configure(app);
         motion::configure(app);
+        #[cfg(test)]
         contacts::configure(app);
         strikes::configure(app);
         melee::configure(app);
@@ -326,6 +274,143 @@ impl Plugin for AuthorityPlugin {
         weapons::configure(app);
         player_actions::configure(app);
     }
+}
+
+#[cfg(test)]
+fn configure_fixture_schedule(app: &mut App) {
+    app.init_schedule(AuthorityStep)
+        .configure_sets(
+            AuthorityStep,
+            (
+                FixturePhase::Input,
+                FixturePhase::Inventory,
+                FixturePhase::Sickness,
+                FixturePhase::Life,
+                FixturePhase::Metabolism,
+                FixturePhase::Fatigue,
+                FixturePhase::Vitals,
+                FixturePhase::Sleep,
+                FixturePhase::Clothing,
+                FixturePhase::Items,
+                FixturePhase::Prepare,
+                FixturePhase::Drive,
+                FixturePhase::Spatial,
+                FixturePhase::Integrate,
+                FixturePhase::Act,
+                FixturePhase::Project,
+                FixturePhase::Contacts,
+                FixturePhase::Models,
+                FixturePhase::Combat,
+                FixturePhase::Finish,
+            )
+                .chain(),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Footsteps
+                .after(FixturePhase::Contacts)
+                .before(FixturePhase::Models),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Ranged
+                .after(FixturePhase::Models)
+                .before(FixturePhase::Combat),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Population
+                .after(FixturePhase::Items)
+                .before(FixturePhase::Prepare),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Reactions
+                .after(FixturePhase::Items)
+                .before(FixturePhase::Population),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Brains
+                .after(FixturePhase::Prepare)
+                .before(FixturePhase::Drive),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Processing
+                .after(FixturePhase::Inventory)
+                .before(FixturePhase::Sickness),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Terrain
+                .after(FixturePhase::Life)
+                .before(FixturePhase::Metabolism),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Gauges
+                .after(FixturePhase::Terrain)
+                .before(FixturePhase::Moving),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Moving
+                .after(FixturePhase::Terrain)
+                .before(FixturePhase::Metabolism),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Campfires
+                .after(FixturePhase::Processing)
+                .before(FixturePhase::Sickness),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Fire
+                .after(FixturePhase::Processing)
+                .before(FixturePhase::Campfires),
+        )
+        .configure_sets(
+            AuthorityStep,
+            FixturePhase::Ignition
+                .after(FixturePhase::Campfires)
+                .before(FixturePhase::Sickness),
+        )
+        .add_systems(AuthorityStep, clear_body_events.in_set(FixturePhase::Input))
+        .add_systems(
+            AuthorityStep,
+            (prepare_body_profiles, register_bodies)
+                .chain()
+                .in_set(FixturePhase::Prepare),
+        )
+        .add_systems(
+            AuthorityStep,
+            (
+                drive_players,
+                collect_navigation_bodies,
+                drive_creatures,
+                motion::capture_footfalls,
+            )
+                .chain()
+                .in_set(FixturePhase::Drive),
+        )
+        .add_systems(AuthorityStep, register_bodies.in_set(FixturePhase::Spatial))
+        .add_systems(
+            AuthorityStep,
+            integrate_bodies.in_set(FixturePhase::Integrate),
+        )
+        .add_systems(
+            AuthorityStep,
+            (record_body_contacts, motion::collect_outcomes)
+                .chain()
+                .in_set(FixturePhase::Act),
+        )
+        .add_systems(
+            AuthorityStep,
+            (project_players, project_creatures).in_set(FixturePhase::Project),
+        )
+        .add_systems(AuthorityStep, consume_edges.in_set(FixturePhase::Finish));
 }
 
 /// The transport and the ECS input adapter use the same admission rules.
@@ -365,15 +450,13 @@ type PlayerDriveData = (
     &'static mut entities::PlayerProjection,
 );
 
+#[cfg(test)]
 type PlayerProjectionData = (
-    &'static Identity,
     &'static PhysicalBody,
     &'static mut CharacterValues,
     &'static Life,
     &'static Conditions,
     &'static Metabolism,
-    &'static Controller,
-    &'static entities::Equipment,
     &'static entities::Actions,
     &'static mut entities::PlayerProjection,
 );
@@ -383,6 +466,7 @@ fn drive_players(
     catalog: Res<Catalog>,
     rules: Res<Rules>,
     frame: Res<Frame>,
+    look_speed: Res<crate::body_profile::PlayerLookSpeed>,
     mut events: ResMut<BodyEvents>,
     mut players: Query<PlayerDriveData, With<Simulated>>,
 ) {
@@ -416,8 +500,7 @@ fn drive_players(
         values.yaw = input.yaw;
         values.pitch = if let Some(order) = conditions.sickness.as_ref().and_then(|s| s.look_order)
         {
-            (values.pitch + frame.dt * crate::body_profile::look_speed("Player") * order)
-                .clamp(-1.553, 1.553)
+            (values.pitch + frame.dt * look_speed.0 * order).clamp(-1.553, 1.553)
         } else {
             input.pitch
         };
@@ -625,6 +708,7 @@ fn clear_body_events(mut events: ResMut<BodyEvents>) {
     events.footfalls.clear();
 }
 
+#[cfg(test)]
 fn prepare_body_profiles(
     mut commands: Commands,
     mut terrain: ResMut<Terrain>,
@@ -677,12 +761,9 @@ fn collect_navigation_bodies(
 }
 
 type CreatureProjectionData = (
-    &'static Identity,
-    &'static entities::CreatureIdentity,
     &'static PhysicalBody,
     &'static MotorControl,
     &'static IntegrationResult,
-    &'static Life,
     &'static mut entities::CreatureBehavior,
     &'static mut entities::CreatureFacing,
     &'static mut entities::CreatureProjection,
@@ -691,18 +772,7 @@ fn project_creatures(
     frame: Res<Frame>,
     mut creatures: Query<CreatureProjectionData, With<Simulated>>,
 ) {
-    for (
-        identity,
-        creature,
-        physical,
-        motor,
-        result,
-        life,
-        mut behavior,
-        mut facing,
-        mut projection,
-    ) in &mut creatures
-    {
+    for (physical, motor, result, mut behavior, mut facing, mut projection) in &mut creatures {
         let outcome = &result.outcome;
         if let Some(state) = behavior.navigation.as_mut() {
             state.rotation = state.rotation.water(
@@ -715,13 +785,7 @@ fn project_creatures(
             state.motion.rotation = state.rotation;
             facing.0 = state.rotation.angle();
         }
-        if let BodyId::Creature(id) = identity.id {
-            projection.0.id = id;
-        }
-        projection.0.model.clone_from(&creature.model);
-        projection.0.yaw = facing.0;
         projection.0.position = physical.body.position;
-        projection.0.health = life.health;
         let delta = Vec3::from_array(physical.body.position) - Vec3::from_array(result.initial);
         projection.0.speed = Vec2::new(delta.x, delta.z).length() / frame.dt;
     }
@@ -811,44 +875,17 @@ fn integrate_bodies(
     }
 }
 
+#[cfg(test)]
 fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) {
-    for (
-        identity,
-        physical,
-        mut values,
-        life,
-        conditions,
-        metabolism,
-        controller,
-        equipment,
-        actions,
-        mut projection,
-    ) in &mut players
+    for (physical, mut values, life, conditions, metabolism, actions, mut projection) in
+        &mut players
     {
         if physical.body.target_crouch > 0. {
             values.flying = false;
         }
         let view = &mut projection.0;
-        if let BodyId::Player(id) = identity.id {
-            view.id = id;
-        }
-        view.name.clone_from(&identity.name);
         view.position = physical.body.eye_with_yaw(values.yaw).to_array();
         view.crouch = physical.body.crouch;
-        view.yaw = values.yaw;
-        view.pitch = values.pitch;
-        view.flying = values.flying;
-        view.health = life.health;
-        view.food = values.food;
-        view.air = life.air;
-        view.level = values.level;
-        view.lightning_strikes = values.lightning_strikes;
-        view.selected = values.selected;
-        view.acknowledged = controller.acknowledged;
-        view.inventory.clone_from(&equipment.inventory);
-        view.personal_crafting
-            .clone_from(&equipment.personal_crafting);
-        view.clothes.clone_from(&equipment.clothes);
         view.aim.clone_from(&actions.weapon.view);
         view.ranged.clone_from(&actions.ranged);
         view.sickness = conditions
@@ -869,6 +906,7 @@ fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) 
     }
 }
 
+#[cfg(test)]
 fn consume_edges(rules: Res<Rules>, mut players: Query<&mut Controller, With<Simulated>>) {
     for mut controller in &mut players {
         clear_input_edges(&mut controller.input, rules.survival);
@@ -887,17 +925,98 @@ fn clear_input_edges(input: &mut Input, survival: bool) {
     }
 }
 
-/// Shared headless simulation world. Legacy domains temporarily move their
-/// state through adapters; each migrated phase uses the AuthorityStep systems.
-/// Unmigrated terrain and catalog cross those boundaries by swap, never by clone.
+/// Headless authority with resident game state and the shared server tick schedules.
 pub struct AuthorityWorld {
     world: World,
 }
 impl AuthorityWorld {
+    pub(crate) fn world_settings(&self) -> Option<&crate::world_browser::Settings> {
+        self.world
+            .resource::<WorldConfiguration>()
+            .settings
+            .as_ref()
+    }
+
+    pub(crate) fn set_world_settings(&mut self, settings: Option<crate::world_browser::Settings>) {
+        self.world.resource_mut::<WorldConfiguration>().settings = settings;
+    }
+
+    pub(crate) fn world_rules(&self) -> Option<&crate::world_rules::Rules> {
+        self.world.resource::<WorldConfiguration>().rules.as_ref()
+    }
+
+    pub(crate) fn set_world_rules(&mut self, rules: Option<crate::world_rules::Rules>) {
+        self.world.resource_mut::<WorldConfiguration>().rules = rules;
+    }
+
+    pub(crate) fn natural_spawning(&self) -> bool {
+        self.world.resource::<WorldConfiguration>().natural_spawning
+    }
+
+    pub(crate) fn set_natural_spawning(&mut self, enabled: bool) {
+        self.world
+            .resource_mut::<WorldConfiguration>()
+            .natural_spawning = enabled;
+    }
+
+    pub(crate) fn survival(&self) -> bool {
+        self.world.resource::<WorldConfiguration>().survival
+    }
+
+    pub(crate) fn set_survival(&mut self, survival: bool) {
+        self.world.resource_mut::<WorldConfiguration>().survival = survival;
+    }
+
+    pub(crate) fn seed(&self) -> u32 {
+        self.terrain().seed
+    }
+
+    pub(crate) fn flat(&self) -> bool {
+        self.terrain().flat
+    }
+
+    pub(crate) fn debug(&self) -> Option<&crate::debug_tools::Authority> {
+        self.world.resource::<DebugSession>().0.as_ref()
+    }
+
+    pub(crate) fn debug_mut(&mut self) -> Option<&mut crate::debug_tools::Authority> {
+        self.world
+            .resource_mut::<DebugSession>()
+            .into_inner()
+            .0
+            .as_mut()
+    }
+
+    pub(crate) fn set_debug(&mut self, debug: Option<crate::debug_tools::Authority>) {
+        self.world.resource_mut::<DebugSession>().0 = debug;
+    }
+
+    pub(crate) fn request_save(&mut self, changed: bool) {
+        self.world.resource_mut::<SaveRequest>().record(changed);
+    }
+
+    pub(crate) fn save_requested(&self) -> bool {
+        self.world.resource::<SaveRequest>().0
+    }
+
+    pub(crate) fn acknowledge_save(&mut self) {
+        self.world.resource_mut::<SaveRequest>().0 = false;
+    }
+
+    pub(crate) fn restart_requested(&self) -> bool {
+        self.world.resource::<AdventureRestart>().0
+    }
+
+    pub(crate) fn set_restart_requested(&mut self, requested: bool) {
+        self.world.resource_mut::<AdventureRestart>().0 = requested;
+    }
+
     pub fn new() -> Result<Self, String> {
+        crate::builtin::validate_authority()?;
         let mut app = App::new();
         app.add_plugins(AuthorityPlugin)
             .insert_resource(crate::health::Profiles::load()?)
+            .insert_resource(crate::body_profile::PlayerLookSpeed::load()?)
             .insert_resource(crate::combat::Profiles::load()?)
             .insert_resource(crate::miner::Profiles::load()?)
             .insert_resource(crate::throwable::Profiles::load()?)
@@ -919,52 +1038,32 @@ impl AuthorityWorld {
             world: std::mem::take(app.world_mut()),
         })
     }
+    pub fn connected(&self) -> &BTreeSet<PlayerId> {
+        &self.world.resource::<ConnectedPlayers>().0
+    }
+    pub fn set_terrain(&mut self, terrain: Terrain) {
+        self.world.insert_resource(terrain);
+    }
+    pub fn terrain(&self) -> &Terrain {
+        self.world.resource::<Terrain>()
+    }
+    pub fn terrain_mut(&mut self) -> &mut Terrain {
+        self.world.resource_mut::<Terrain>().into_inner()
+    }
+    pub fn set_catalog(&mut self, catalog: Catalog) {
+        self.world.insert_resource(catalog);
+    }
+    pub fn catalog(&self) -> &Catalog {
+        self.world.resource::<Catalog>()
+    }
+    #[cfg(test)]
+    pub fn catalog_mut(&mut self) -> &mut Catalog {
+        self.world.resource_mut::<Catalog>().into_inner()
+    }
+    #[cfg(test)]
     pub fn combat_profiles(&self) -> &crate::combat::Profiles {
         self.world.resource::<crate::combat::Profiles>()
     }
 }
-impl AuthorityWorld {
-    pub fn life(
-        &mut self,
-        terrain: &mut Terrain,
-        catalog: &mut Catalog,
-        rules: Rules,
-        frame: Frame,
-        batch: life::Batch,
-    ) -> Result<life::Output, String> {
-        let preserve_uninitialized = matches!(&batch.pass, life::Pass::Injury(_));
-        let cohort = self.enter_players(batch.players)?;
-        let (cohort, residents) =
-            self.enter_creatures_with_players(cohort, batch.creatures, false)?;
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        self.world.insert_resource(frame);
-        self.world.insert_resource(rules);
-        self.world.insert_resource(life::Burning(batch.burning));
-        self.world
-            .insert_resource(life::LootBurning(batch.burning_loot));
-        match batch.pass {
-            life::Pass::Update => self.world.run_schedule(life::LifeStep),
-            life::Pass::Finalize => self.world.run_schedule(life::PendingDeathsStep),
-            life::Pass::Injury(injury) => {
-                self.world.resource_mut::<life::Injuries>().0.push(injury);
-                self.world.run_schedule(life::InjuryStep);
-            }
-        }
-        std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
-        std::mem::swap(catalog, &mut self.world.resource_mut::<Catalog>());
-        let _players = self.finish_players(cohort, preserve_uninitialized, false)?;
-        let _creatures = self.finish_creatures(residents, preserve_uninitialized, true)?;
-        let events = std::mem::take(&mut *self.world.resource_mut::<life::Events>());
-        Ok(life::Output {
-            #[cfg(test)]
-            players: _players,
-            #[cfg(test)]
-            creatures: _creatures,
-            events,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests;

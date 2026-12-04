@@ -11,11 +11,11 @@ fn debug_operator_permissions_local_tcp_supply_loading_and_persistence() {
             flat: true,
             survival: true,
             save: dir.path().join("world.server.json"),
-            legacy: None,
             source: None,
         };
         let mut core = Core::open(config.clone(), cat.clone()).unwrap();
-        core.spawn = [0.5, 65. + crate::locomotion::EYE, 0.5];
+        core.simulation
+            .set_spawn_point([0.5, 65. + crate::locomotion::EYE, 0.5]);
         core.simulation.time_mut().weather.enabled = false;
         let (owner, token) = core.join("Operator".into(), None).unwrap();
         let (guest, other_token) = core.join("Guest".into(), None).unwrap();
@@ -38,12 +38,12 @@ fn debug_operator_permissions_local_tcp_supply_loading_and_persistence() {
         h.add(!owner_tcp, Some(other_token)).unwrap();
         inventory_command(&mut h, 0, Intent::Debug(Action::Supplies), false).unwrap();
         assert!(h.runtime.core.simulation.chests_snapshot().is_empty());
-        h.runtime.core.debug = Some(Authority::new(
+        h.runtime.core.simulation.set_debug(Some(Authority::new(
             crate::starter_supplies::Manifest::load(std::path::Path::new(
                 "assets/config/debug-starter-chests.json",
             ))
             .unwrap(),
-        ));
+        )));
         assert!(
             h.runtime.core.simulation.chests_snapshot().is_empty(),
             "Enabling debug never provisions a world"
@@ -90,7 +90,7 @@ fn debug_operator_permissions_local_tcp_supply_loading_and_persistence() {
         assert_eq!(restored.simulation.chests_snapshot().len(), 5);
         assert_eq!(restored.player(owner).unwrap().view.level, 2.);
         assert!(
-            restored.debug.is_none(),
+            restored.simulation.debug().is_none(),
             "Save files cannot grant debug authority"
         );
     }

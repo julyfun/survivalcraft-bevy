@@ -58,14 +58,16 @@ pub fn prepare_course(core: &mut Core) -> Result<(), String> {
             },
         });
     }
-    core.spawn = [0.5, 69. + crate::locomotion::EYE, 20.];
+    core.simulation
+        .set_spawn_point([0.5, 69. + crate::locomotion::EYE, 20.]);
+    let course_spawn = core.simulation.spawn_point();
     let (owner, _) = core.join("Player".into(), None)?;
     core.disconnect(owner);
     core.local_owner = Some(owner);
     for (id, x) in [(owner, 0.5), (core.join("Observer".into(), None)?.0, 3.5)] {
         core.disconnect(id);
         core.simulation.configure_player(id, |a| {
-            a.view.position = [x, core.spawn[1], core.spawn[2]];
+            a.view.position = [x, course_spawn[1], course_spawn[2]];
             a.view.yaw = 0.;
             a.view.pitch = -0.23;
             a.body = None;
@@ -92,7 +94,7 @@ pub struct Audit {
     head_min: Option<f32>,
     head_max: Option<f32>,
     actual_voice_sinks: BTreeSet<u64>,
-    voice_events: BTreeMap<u64, serde_json::Value>,
+    voice_events: BTreeMap<u64, crate::material_audio_view::PlayedSound>,
     states: Vec<serde_json::Value>,
 }
 impl Audit {
@@ -143,18 +145,14 @@ pub fn audit(
             audit.head_max = Some(audit.head_max.unwrap_or(head).max(head));
         }
     }
-    let audio = view.audio.report();
-    for event in audio["recent"].as_array().unwrap() {
-        if event["path"].as_str().unwrap().contains("Creatures/") {
-            audit
-                .voice_events
-                .insert(event["id"].as_u64().unwrap(), event.clone());
+    for event in view.audio.recent() {
+        if event.path.contains("Creatures/") {
+            audit.voice_events.insert(event.id, event.clone());
         }
     }
-    for sink in audio["observed_sinks"].as_array().unwrap() {
-        let id = sink["id"].as_u64().unwrap();
-        if audit.voice_events.contains_key(&id) {
-            audit.actual_voice_sinks.insert(id);
+    for sink in view.audio.observed_sinks() {
+        if audit.voice_events.contains_key(&sink.id) {
+            audit.actual_voice_sinks.insert(sink.id);
         }
     }
     let capture = match audit.phase {
@@ -175,7 +173,17 @@ pub fn audit(
     }
     if audit.phase == 3 && audit.shots == 7 {
         assert!(audit.max_distance > 3.);
-        assert!(audit.head_max.unwrap() - audit.head_min.unwrap() > 0.2);
+        if !audit
+            .head_max
+            .zip(audit.head_min)
+            .is_some_and(|(max, min)| max - min > 0.2)
+        {
+            crate::capture_output::fail(
+                &mut exit,
+                "Behavior capture did not observe the required head motion",
+            );
+            return;
+        }
         assert!(client.creatures.iter().all(|c| c.health == 1.));
         audit.saves = client.saves_received;
         client.queue(Intent::Input(Input::default()));
@@ -183,26 +191,32 @@ pub fn audit(
         audit.phase = 4;
     }
     if audit.phase == 4 && client.saves_received > audit.saves {
+        let audio = view.audio.report();
         let report = serde_json::json!({"initialization_before_runtime":true,"only_ordinary_input_and_save":true,"post_transfer_state_injection":false,"original_walk_look_pair_and_direct_path":true,"legacy_circle_target_removed":true,"maximum_displacement":audit.max_distance,"head_range":[audit.head_min,audit.head_max],"actual_voice_sinks":audit.actual_voice_sinks,"voice_events":audit.voice_events.values().collect::<Vec<_>>(),"states":audit.states,"audio":audio,"player_health":view.game.health,"confirmed_save":true,"images":["validation/behavior-start-world.png","validation/behavior-walk-world.png","validation/behavior-look-world.png"]});
-        std::fs::write(
+        if !crate::capture_output::json(
+            &mut exit,
             "validation/behavior-native-report.json",
-            serde_json::to_string_pretty(&report).unwrap(),
-        )
-        .unwrap();
+            &report,
+        ) {
+            return;
+        }
         audit.enabled = false;
         exit.write(AppExit::Success);
     }
 }
-fn captured(event: On<ScreenshotCaptured>, shots: Query<&Shot>, mut audit: ResMut<Audit>) {
+fn captured(
+    event: On<ScreenshotCaptured>,
+    shots: Query<&Shot>,
+    mut audit: ResMut<Audit>,
+    mut exit: MessageWriter<AppExit>,
+) {
     if let Ok(shot) = shots.get(event.entity) {
         audit.shots |= 1 << shot.0;
         let name = ["start", "walk", "look"][usize::from(shot.0)];
-        event
-            .image
-            .clone()
-            .try_into_dynamic()
-            .unwrap()
-            .save(format!("validation/behavior-{name}-world.png"))
-            .unwrap();
+        crate::capture_output::screenshot(
+            &mut exit,
+            format!("validation/behavior-{name}-world.png"),
+            &event.image,
+        );
     }
 }

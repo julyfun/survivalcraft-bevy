@@ -1,4 +1,5 @@
 """Run one functional hidden native replay against a fresh private world."""
+from protocol_version import SAVE_VERSION
 import argparse
 import hashlib
 import json
@@ -62,7 +63,7 @@ for r in states:
     image=Image.open(path).convert('RGB');assert image.size==(1180,720) and len(image.getcolors(2000000))>1000
     images.append(dict(file=r['image'],sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
 saved=json.loads(next(directory.glob('*.server.json')).read_bytes())
-assert saved['version']==10 and saved['next_creature']==1793471
+assert saved['version']==SAVE_VERSION and saved['next_creature']==1793471
 assert saved['blast']['state']['egg_random'] and saved['blast']['state']['throw_random']
 check=dict(binary_sha256=binary_sha,states=7,images=images,save_snapshot_barriers=7,normal_active_input_only=True,raw_throw_hatched=True,natural_laying_and_walking_pickup=True,cooked_throw_did_not_hatch=True,renderer_ran=True,pixel_parity_claimed=False)
 report.with_name(report.stem+'-check.json').write_text(json.dumps(check,indent=2)+'\n',encoding='utf8');print(json.dumps(check))

@@ -337,7 +337,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
             if (error > 0.00003
                 || !same
                 || auto.last != f.autojump
-                || pilot.stuck != f.pilot["stuck"].as_bool().unwrap()
+                || Some(pilot.stuck) != f.pilot["stuck"].as_bool()
                 || orders.walk.is_some() != expected_orders.walk.is_some()
                 || order_error > 0.000002)
                 && differences.len() < 20

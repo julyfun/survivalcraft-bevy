@@ -10,7 +10,6 @@ fn setup(survival: bool, tcp: bool, declare: impl FnOnce(&mut Core)) -> (Harness
             flat: true,
             survival,
             save: dir.path().join("herding.server.json"),
-            legacy: None,
             source: None,
         },
         Catalog::load(std::path::Path::new("assets")).unwrap(),
@@ -88,11 +87,11 @@ fn save(h: &mut Harness) -> Value {
     h.peers[0].saved = false;
     inventory_command(h, 0, Intent::Save, true).unwrap();
     h.wait(|h| h.peers[0].saved).unwrap();
-    serde_json::from_slice(&std::fs::read(&h.runtime.core.config.save).unwrap()).unwrap()
+    serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap()).unwrap()
 }
 fn restart(h: Harness, tcp: bool) -> Harness {
-    let cfg = h.runtime.core.config.clone();
-    let catalog = h.runtime.core.catalog.clone();
+    let cfg = h.runtime.core.launch_config();
+    let catalog = h.runtime.core.simulation.catalog().clone();
     let tokens: Vec<_> = h.peers.iter().map(|p| p.token.clone()).collect();
     let Harness {
         runtime,
@@ -131,7 +130,7 @@ fn herding_authority_normal_brains_rejoin_and_reacquire_after_actual_runtime_res
             assert!(initial_distance > 20.);
             drive(&mut h, who, |h| at(h, who).x > initial.x + 8.);
             let saved = save(&mut h);
-            assert_eq!(saved["version"], 7);
+            assert_eq!(saved["version"], crate::authority::SAVE_VERSION);
             assert!(saved.get("electric_memory").is_none());
             let creature = saved["creatures"]
                 .as_array()
@@ -159,7 +158,7 @@ fn herding_authority_normal_brains_rejoin_and_reacquire_after_actual_runtime_res
             drive(&mut h, who, |h| h.peers[other].tick >= tick);
             assert!(at(&h, who).distance(at(&h, other)) < 1.);
             let _ = save(&mut h);
-            cases.push(json!({"survival":survival,"tcp":tcp,"initial_distance":initial_distance,"final_distance":at(&h,who).distance(center(&h,who)),"normal_locomotion_travelled":at(&h,who).distance(initial),"actual_runtime_restart":true,"random_state_preserved":true,"transient_goals_reset":true,"goal_reacquired":true,"save_version":7,"post_runtime_state_injection":false}));
+            cases.push(json!({"survival":survival,"tcp":tcp,"initial_distance":initial_distance,"final_distance":at(&h,who).distance(center(&h,who)),"normal_locomotion_travelled":at(&h,who).distance(initial),"actual_runtime_restart":true,"random_state_preserved":true,"transient_goals_reset":true,"goal_reacquired":true,"save_version":crate::authority::SAVE_VERSION,"post_runtime_state_injection":false}));
         }
     }
     std::fs::write(

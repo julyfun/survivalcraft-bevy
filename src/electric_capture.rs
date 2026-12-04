@@ -131,13 +131,17 @@ fn captured(
     game: Res<Session>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    event
-        .image
-        .clone()
-        .try_into_dynamic()
-        .unwrap()
-        .save(format!("validation/{}", shots.get(event.entity).unwrap().0))
-        .unwrap();
+    let Ok(captured_shot) = shots.get(event.entity) else {
+        crate::capture_output::fail(&mut exit, "Screenshot destination is missing");
+        return;
+    };
+    if !crate::capture_output::screenshot(
+        &mut exit,
+        format!("validation/{}", captured_shot.0),
+        &event.image,
+    ) {
+        return;
+    }
     state.pending = false;
     state.stage += 1;
     state.frame = 0;
@@ -149,7 +153,20 @@ fn captured(
         } else {
             "electricity"
         };
-        std::fs::write(format!("validation/{prefix}-native-{}.json",if game.survival {"Survival"}else{"Creative"}),serde_json::to_vec_pretty(&serde_json::json!({"states":state.states,"normal_mouse_adapter":true,"physical_input_claimed":false,"post_runtime_authority_or_camera_writes":false})).unwrap()).unwrap();
+        if !crate::capture_output::json(
+            &mut exit,
+            format!(
+                "validation/{prefix}-native-{}.json",
+                if game.survival {
+                    "Survival"
+                } else {
+                    "Creative"
+                }
+            ),
+            &serde_json::json!({"states":state.states,"normal_mouse_adapter":true,"physical_input_claimed":false,"post_runtime_authority_or_camera_writes":false}),
+        ) {
+            return;
+        }
         state.enabled = false;
         exit.write(AppExit::Success);
     }
