@@ -113,7 +113,8 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egg_random: Option<Random>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub throw_random: Option<Random>,
+    #[serde(rename = "throw_random")]
+    pub(crate) imported_throw_random: Option<Random>,
     pub bullet_random: Random,
     pub match_random: Random,
     pub attack_random: Random,
@@ -136,13 +137,18 @@ impl Saved {
         self.state.imported_fuses = fuses;
         self
     }
+    fn with_weapon_randoms(mut self, simulation: &crate::simulation::AuthorityWorld) -> Self {
+        self.state.imported_throw_random = simulation.weapon_randoms().throwing.clone();
+        self
+    }
     pub(crate) fn with_projectiles(
         mut self,
         simulation: &crate::simulation::AuthorityWorld,
     ) -> Self {
         self.entities = simulation.saved_projectiles();
         self.retired.clear();
-        let receipts = self.state.egg_random.is_some() || self.state.throw_random.is_some();
+        let receipts =
+            self.state.egg_random.is_some() || self.state.imported_throw_random.is_some();
         for p in simulation.projectiles() {
             if receipts && p.removed {
                 self.retired.push(p.id);
@@ -167,7 +173,7 @@ impl Saved {
     }
     pub(crate) fn dynamic_entities(&self) -> bool {
         self.state.egg_random.is_some()
-            || self.state.throw_random.is_some()
+            || self.state.imported_throw_random.is_some()
             || !self.retired.is_empty()
     }
 }
@@ -195,7 +201,7 @@ impl State {
             grass_random: Random::new(seed ^ 0x475241),
             arrow_random: Random::new(seed ^ 0x415252),
             egg_random: None,
-            throw_random: None,
+            imported_throw_random: None,
             bullet_random: Random::new(seed ^ 0x42554c),
             match_random: Random::new(seed ^ 0x4d4154),
             attack_random: Random::new(seed ^ 0x415454),
@@ -208,7 +214,7 @@ impl State {
         let mut state = self.clone();
         let entities = state.imported_projectiles.save_entities();
         state.imported_projectiles.items.clear();
-        let retired = if state.egg_random.is_some() || state.throw_random.is_some() {
+        let retired = if state.egg_random.is_some() || state.imported_throw_random.is_some() {
             self.imported_projectiles
                 .items
                 .iter()
@@ -484,6 +490,9 @@ impl Core {
         }
     }
     pub(crate) fn import_blast_runtime(&mut self) -> Result<(), String> {
+        self.simulation
+            .restore_throw_random(self.blast.imported_throw_random.take());
+
         *self.simulation.terrain_fire_mut() = crate::simulation::fires::Store {
             state: self.blast.imported_fire.take(),
             legacy: std::mem::take(&mut self.blast.imported_fires),
@@ -509,6 +518,7 @@ impl Core {
         self.blast
             .save()
             .with_fuses(self.simulation.fuses())
+            .with_weapon_randoms(&self.simulation)
             .with_projectiles(&self.simulation)
             .with_explosions(&self.simulation)
             .with_terrain_fire(&self.simulation)

@@ -192,7 +192,6 @@ fn resident_action_callbacks_keep_components_and_reject_mid_action_saves_even_wi
             Frame::default(),
             Rules::default(),
             player_actions::Owner::Resident(id),
-            weapons::Randoms::default(),
         )
         .unwrap();
     let call = core
@@ -214,9 +213,7 @@ fn resident_action_callbacks_keep_components_and_reject_mid_action_saves_even_wi
     );
     assert!(core.save().is_err());
     assert_eq!(std::fs::read(&core.config.save).unwrap(), before);
-    let resume = call
-        .reply
-        .respond(Err("Publication failed".into()), call.randoms);
+    let resume = call.reply.respond(Err("Publication failed".into()));
     assert!(
         core.simulation
             .player_action_step(&mut core.world, &mut core.catalog, Some(resume))

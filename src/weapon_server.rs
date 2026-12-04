@@ -1,7 +1,6 @@
 //! Native presentation boundary for resident ECS weapon actions.
 use crate::{
     authority::Core,
-    noise::Random,
     protocol::ServerMessage,
     simulation::{
         Frame, Rules,
@@ -43,18 +42,9 @@ impl Core {
                     player: id,
                     operation,
                 }],
-                randoms: weapons::Randoms {
-                    weapons: std::mem::replace(
-                        &mut self.weapon_randoms,
-                        std::array::from_fn(|_| Random::new(0)),
-                    ),
-                    throwing: self.blast.throw_random.take(),
-                },
             },
             &mut self.world,
         )?;
-        self.weapon_randoms = output.randoms.weapons;
-        self.blast.throw_random = output.randoms.throwing;
         let result = output
             .events
             .results

@@ -89,13 +89,11 @@ pub struct ProjectileBody {
 pub struct Batch {
     pub players: players::Input,
     pub requests: Vec<Request>,
-    pub randoms: Randoms,
 }
 pub struct Output {
     #[cfg(test)]
     pub players: BTreeMap<PlayerId, crate::authority::Actor>,
     pub events: Events,
-    pub randoms: Randoms,
 }
 pub fn configure(app: &mut App) {
     app.init_resource::<Requests>()
@@ -274,11 +272,18 @@ struct Runtime<'a> {
     events: &'a mut Events,
     shots: &'a mut Vec<Projectile>,
 }
+struct Launch<'a> {
+    frame: &'a Frame,
+    terrain: &'a Terrain,
+    projectiles: &'a crate::projectiles::Profiles,
+    launcher: &'a mut Launcher,
+    shots: &'a mut Vec<Projectile>,
+}
 fn launch(
     shot: weapon_aim::Shot,
     bounds: (Vec3, Vec3),
     owner: PlayerId,
-    runtime: &mut Runtime<'_>,
+    runtime: &mut Launch<'_>,
 ) -> bool {
     let Some(position) = weapon_aim::launch_position(
         shot.position,
@@ -355,21 +360,27 @@ fn call(
     };
     let throwing = runtime.throwing.supported(value);
     let had_throw_random = runtime.randoms.throwing.is_some();
-    let mut random = if throwing {
+    let random = if throwing {
         runtime
             .randoms
             .throwing
-            .take()
-            .unwrap_or_else(|| Random::new(runtime.rules.seed ^ 0x54485257))
+            .get_or_insert_with(|| Random::new(runtime.rules.seed ^ 0x54485257))
     } else {
-        std::mem::replace(&mut runtime.randoms.weapons[index], Random::new(0))
+        &mut runtime.randoms.weapons[index]
     };
     let before = random.state();
+    let mut launch_context = Launch {
+        frame: runtime.frame,
+        terrain: runtime.terrain,
+        projectiles: runtime.projectiles,
+        launcher: runtime.launcher,
+        shots: runtime.shots,
+    };
     let throw_profiles = runtime.throwing;
     let count = pawn.equipment.inventory.slot(slot).count;
     let Actions { weapon, ranged, .. } = &mut *pawn.actions;
     let mut fire = |shot| {
-        if launch(shot, bounds, pawn.id, runtime) {
+        if launch(shot, bounds, pawn.id, &mut launch_context) {
             ranged.get_or_insert_default().attacks += 1;
             true
         } else {
@@ -379,7 +390,7 @@ fn call(
     let out = if throwing {
         throw_profiles.step(
             &mut weapon.state,
-            &mut random,
+            random,
             &c,
             crate::throwable::Thrower {
                 count,
@@ -389,15 +400,14 @@ fn call(
             &mut fire,
         )
     } else {
-        weapon.state.step(&mut random, &c, &mut fire)
+        weapon.state.step(random, &c, &mut fire)
     };
     if throwing {
         if had_throw_random || before != random.state() {
-            runtime.randoms.throwing = Some(random);
             runtime.events.save_requested = true;
+        } else {
+            runtime.randoms.throwing = None;
         }
-    } else {
-        runtime.randoms.weapons[index] = random;
     }
     if out.remove > 0 {
         pawn.equipment.inventory.remove_slot(slot, out.remove);
@@ -591,6 +601,18 @@ fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String
     Ok(true)
 }
 impl AuthorityWorld {
+    pub fn weapon_randoms(&self) -> &Randoms {
+        self.world.resource::<Randoms>()
+    }
+    pub fn seed_weapon_randoms(&mut self, seed: u32) {
+        *self.world.resource_mut::<Randoms>() = Randoms {
+            weapons: std::array::from_fn(|i| Random::new(seed ^ (0x57455000 + i as u32))),
+            throwing: None,
+        };
+    }
+    pub fn restore_throw_random(&mut self, throwing: Option<Random>) {
+        self.world.resource_mut::<Randoms>().throwing = throwing;
+    }
     pub fn weapons(
         &mut self,
         rules: Rules,
@@ -601,7 +623,6 @@ impl AuthorityWorld {
         let cohort = self.enter_players(batch.players)?;
         self.world.insert_resource(rules);
         self.world.insert_resource(frame);
-        self.world.insert_resource(batch.randoms);
         self.world.resource_mut::<Requests>().0 = batch.requests;
         std::mem::swap(terrain, &mut self.world.resource_mut::<Terrain>());
         self.world.run_schedule(WeaponStep);
@@ -610,7 +631,6 @@ impl AuthorityWorld {
         Ok(Output {
             #[cfg(test)]
             players: _players,
-            randoms: std::mem::take(&mut *self.world.resource_mut::<Randoms>()),
             events: std::mem::take(&mut *self.world.resource_mut::<Events>()),
         })
     }

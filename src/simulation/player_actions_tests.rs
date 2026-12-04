@@ -9,13 +9,20 @@ fn fixture(value: u32) -> (AuthorityWorld, Terrain, Actor) {
     assert!(actor.view.inventory.add_slot(0, value, 1));
     actor.input.active = true;
     let terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
-    (AuthorityWorld::new().unwrap(), terrain, actor)
+    let mut world = AuthorityWorld::new().unwrap();
+    world.world.insert_resource(randoms());
+    (world, terrain, actor)
 }
 fn randoms() -> weapons::Randoms {
     weapons::Randoms {
         weapons: [Random::new(11), Random::new(12), Random::new(13)],
         throwing: None,
     }
+}
+
+fn draw_random(mut randoms: ResMut<weapons::Randoms>) -> u64 {
+    randoms.weapons[0].unit();
+    randoms.weapons[0].state()
 }
 
 #[test]
@@ -35,7 +42,6 @@ fn ordinary_interaction_retains_inventory_storage_and_consumes_only_the_source_i
                     ..Default::default()
                 },
                 (actor).into(),
-                randoms(),
             )
             .unwrap();
         let entity = world.world.resource::<Runtime>().entity.unwrap();
@@ -60,7 +66,7 @@ fn ordinary_interaction_retains_inventory_storage_and_consumes_only_the_source_i
         assert_eq!(world.world.resource::<Identities>().players[&1], entity);
         let resume = call
             .reply
-            .respond(Ok((call.player, Feedback::Interacted(false))), call.randoms);
+            .respond(Ok((call.player, Feedback::Interacted(false))));
         assert!(
             world
                 .player_action_step(&mut terrain, &mut catalog, Some(resume))
@@ -93,7 +99,6 @@ fn priority_use_requests_suppress_dig_and_preserve_nested_system_and_rng_changes
             },
             Rules::default(),
             (actor).into(),
-            randoms(),
         )
         .unwrap();
     let entity = world.world.resource::<Runtime>().entity.unwrap();
@@ -121,12 +126,8 @@ fn priority_use_requests_suppress_dig_and_preserve_nested_system_and_rng_changes
     assert_eq!(output.events.0, [Ok(false)]);
     assert_eq!(world.player(1).unwrap().entity, entity);
     let player = call.player;
-    let mut randoms = call.randoms;
-    randoms.weapons[0].unit();
-    let expected = randoms.weapons[0].state();
-    let resume = call
-        .reply
-        .respond(Ok((player, Feedback::Interacted(true))), randoms);
+    let expected = world.world.run_system_cached(draw_random).unwrap();
+    let resume = call.reply.respond(Ok((player, Feedback::Interacted(true))));
     let mut next = world
         .player_action_step(&mut terrain, &mut catalog, Some(resume))
         .unwrap();
@@ -141,14 +142,14 @@ fn priority_use_requests_suppress_dig_and_preserve_nested_system_and_rng_changes
                 &mut catalog,
                 Some(
                     call.reply
-                        .respond(Ok((call.player, Feedback::EffectsPublished)), call.randoms),
+                        .respond(Ok((call.player, Feedback::EffectsPublished))),
                 ),
             )
             .unwrap();
     }
     assert_eq!(world.world.resource::<Identities>().players[&1], entity);
     let output = world.finish_player_action().unwrap();
-    assert_eq!(output.randoms.weapons[0].state(), expected);
+    assert_eq!(world.weapon_randoms().weapons[0].state(), expected);
     let actor = output.actor.unwrap();
     assert!(actor.inspecting_stats && actor.input.dig);
     assert_eq!(actor.view.inventory.slots.as_ptr(), slots);
@@ -170,7 +171,6 @@ fn bow_release_runs_the_existing_weapon_system_without_replacing_the_action_enti
             },
             Rules::default(),
             (actor).into(),
-            randoms(),
         )
         .unwrap();
     let entity = world.world.resource::<Runtime>().entity.unwrap();
@@ -187,7 +187,7 @@ fn bow_release_runs_the_existing_weapon_system_without_replacing_the_action_enti
         assert!(world.world.get_entity(entity).is_ok());
         resume = Some(
             call.reply
-                .respond(Ok((call.player, Feedback::EffectsPublished)), call.randoms),
+                .respond(Ok((call.player, Feedback::EffectsPublished))),
         );
     }
     assert!(effects > 0);
@@ -202,12 +202,7 @@ fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_req
     let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
     let (mut world, mut terrain, actor) = fixture(9);
     world
-        .begin_player_action(
-            Frame::default(),
-            Rules::default(),
-            (actor).into(),
-            randoms(),
-        )
+        .begin_player_action(Frame::default(), Rules::default(), (actor).into())
         .unwrap();
     let call = world
         .player_action_step(&mut terrain, &mut catalog, None)
@@ -229,7 +224,6 @@ fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_req
                     Some(Resume {
                         ticket,
                         outcome: Ok((actor, feedback)),
-                        randoms: randoms()
                     })
                 )
                 .is_err()
@@ -238,7 +232,7 @@ fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_req
     assert!(world.finish_player_action().is_err());
     let resume = call
         .reply
-        .respond(Ok((call.player, Feedback::Interacted(false))), call.randoms);
+        .respond(Ok((call.player, Feedback::Interacted(false))));
     assert!(
         world
             .player_action_step(&mut terrain, &mut catalog, Some(resume))
@@ -268,7 +262,6 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
             },
             Rules::default(),
             (actor).into(),
-            randoms(),
         )
         .unwrap();
     let entity = world.world.resource::<Runtime>().entity.unwrap();
@@ -293,7 +286,6 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
                     player: 2,
                     operation: weapons::Operation::Cancel,
                 }],
-                randoms: call.randoms,
             },
             &mut terrain,
         )
@@ -303,11 +295,11 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
     assert!(world.player(2).unwrap().weapon.binding.is_none());
     assert_eq!(world.player(2).unwrap().entity, other_entity);
     assert_eq!(world.player(1).unwrap().entity, entity);
-    let expected: [u64; 3] = std::array::from_fn(|index| output.randoms.weapons[index].state());
-    let resume = call.reply.respond(
-        Ok((call.player, Feedback::EffectsPublished)),
-        output.randoms,
-    );
+    let expected: [u64; 3] =
+        std::array::from_fn(|index| world.weapon_randoms().weapons[index].state());
+    let resume = call
+        .reply
+        .respond(Ok((call.player, Feedback::EffectsPublished)));
     assert!(
         world
             .player_action_step(&mut terrain, &mut catalog, Some(resume))
@@ -318,7 +310,7 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
     assert_eq!(world.world.resource::<Frame>().game_time, 3.);
     let output = world.finish_player_action().unwrap();
     assert_eq!(
-        std::array::from_fn::<_, 3, _>(|index| output.randoms.weapons[index].state()),
+        std::array::from_fn::<_, 3, _>(|index| world.weapon_randoms().weapons[index].state()),
         expected
     );
     assert_eq!(world.projectile_count(), 1);
@@ -345,7 +337,6 @@ fn mining_runs_between_native_validation_and_publication_on_the_action_entity() 
                 ..Default::default()
             },
             (actor).into(),
-            randoms(),
         )
         .unwrap();
     let entity = world.world.resource::<Runtime>().entity.unwrap();
@@ -362,9 +353,7 @@ fn mining_runs_between_native_validation_and_publication_on_the_action_entity() 
         point: cell.as_vec3() + Vec3::splat(0.5),
         distance: 1.,
     };
-    let resume = call
-        .reply
-        .respond(Ok((call.player, Feedback::Mine(hit))), call.randoms);
+    let resume = call.reply.respond(Ok((call.player, Feedback::Mine(hit))));
     let call = world
         .player_action_step(&mut terrain, &mut catalog, Some(resume))
         .unwrap()
@@ -400,14 +389,13 @@ fn mining_runs_between_native_validation_and_publication_on_the_action_entity() 
                 Some(Resume {
                     ticket: call.reply.0,
                     outcome: Ok((call.player, Feedback::Interacted(false))),
-                    randoms: randoms()
                 }),
             )
             .is_err()
     );
     let resume = call
         .reply
-        .respond(Ok((call.player, Feedback::MiningPublished)), call.randoms);
+        .respond(Ok((call.player, Feedback::MiningPublished)));
     assert!(
         world
             .player_action_step(&mut terrain, &mut catalog, Some(resume))
@@ -442,7 +430,6 @@ fn priority_placement_finishes_before_weapon_selection_and_rejected_placement_ca
                 },
                 Rules::default(),
                 (actor).into(),
-                randoms(),
             )
             .unwrap();
         let entity = world.world.resource::<Runtime>().entity.unwrap();
@@ -468,7 +455,7 @@ fn priority_placement_finishes_before_weapon_selection_and_rejected_placement_ca
         };
         let mut resume = Some(
             call.reply
-                .respond(Ok((call.player, Feedback::Place(request))), call.randoms),
+                .respond(Ok((call.player, Feedback::Place(request)))),
         );
         let mut placed = 0;
         while let Some(call) = world
@@ -492,7 +479,6 @@ fn priority_placement_finishes_before_weapon_selection_and_rejected_placement_ca
                                 Some(Resume {
                                     ticket: call.reply.0,
                                     outcome: Ok((call.player, Feedback::MiningPublished)),
-                                    randoms: randoms(),
                                 })
                             )
                             .is_err()
@@ -503,10 +489,7 @@ fn priority_placement_finishes_before_weapon_selection_and_rejected_placement_ca
                 Operation::Effects(_) => Feedback::EffectsPublished,
                 _ => panic!("placement repeated interaction or entered mining"),
             };
-            resume = Some(
-                call.reply
-                    .respond(Ok((call.player, feedback)), call.randoms),
-            );
+            resume = Some(call.reply.respond(Ok((call.player, feedback))));
         }
         assert_eq!(placed, usize::from(allowed));
         assert_eq!(world.world.resource::<Identities>().players[&1], entity);

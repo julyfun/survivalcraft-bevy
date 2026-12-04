@@ -203,7 +203,7 @@ fn eggs_runtime_throw_hatch_cooked_no_spawn_drop_no_hatch_and_actual_reload_mode
                 random
             );
             assert_eq!(
-                serde_json::to_value(&h.runtime.core.blast.throw_random).unwrap(),
+                serde_json::to_value(&h.runtime.core.simulation.weapon_randoms().throwing).unwrap(),
                 throwing
             );
             throw(&mut h, who, 1);

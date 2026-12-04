@@ -64,6 +64,9 @@ fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_
         .players()
         .map(|p| (p.view.id, p.entity, p.view.inventory.slots.as_ptr()))
         .collect();
+    let weapon_stream_address = std::ptr::from_ref(core.simulation.weapon_randoms());
+    let weapon_streams: [u64; 3] =
+        std::array::from_fn(|i| crate::noise::Random::new(42 ^ (0x57455000 + i as u32)).state());
     let mut entities: BTreeMap<_, _> = core.creatures().map(|c| (c.view.id, c.entity)).collect();
     let cow_entity = entities[&cow];
     core.simulation.world.run_system_cached(removed).unwrap();
@@ -104,6 +107,14 @@ fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_
             core.simulation_error.is_none(),
             "tick {tick}: {:?}",
             core.simulation_error
+        );
+        assert_eq!(
+            std::ptr::from_ref(core.simulation.weapon_randoms()),
+            weapon_stream_address
+        );
+        assert_eq!(
+            std::array::from_fn::<_, 3, _>(|i| core.simulation.weapon_randoms().weapons[i].state()),
+            weapon_streams
         );
         assert!(!core.simulation.has_player_loans());
         for &(id, entity, inventory) in &player_entities {

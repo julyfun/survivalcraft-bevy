@@ -1,6 +1,6 @@
 //! Native interaction/publication boundaries for the shared ECS action systems.
 use super::*;
-use crate::simulation::{Frame, Rules, mining, player_actions, weapons};
+use crate::simulation::{Frame, Rules, mining, player_actions};
 
 impl Core {
     pub(super) fn tick_player_action(&mut self, id: PlayerId) {
@@ -14,7 +14,6 @@ impl Core {
             mode: self.mode() as u8,
             mechanics: self.mechanics(),
         };
-        let randoms = self.take_action_randoms();
         if let Err(error) = self.simulation.begin_player_action(
             Frame {
                 tick: self.tick,
@@ -24,7 +23,6 @@ impl Core {
             },
             rules,
             player_actions::Owner::Resident(id),
-            randoms,
         ) {
             self.simulation_error = Some(error);
             return;
@@ -44,35 +42,21 @@ impl Core {
                     reply,
                     operation,
                     player,
-                    randoms,
                     save_requested,
                 } = call;
-                self.weapon_randoms = randoms.weapons;
-                self.blast.throw_random = randoms.throwing;
                 self.save_requested |= save_requested;
                 let outcome = self.player_action_callback(operation, player);
-                resume = Some(reply.respond(outcome, self.take_action_randoms()));
+                resume = Some(reply.respond(outcome));
             }
         })();
         match self.simulation.finish_player_action() {
             Ok(output) => {
-                self.weapon_randoms = output.randoms.weapons;
-                self.blast.throw_random = output.randoms.throwing;
                 self.save_requested |= output.save_requested;
                 if let Some(error) = output.error.or_else(|| result.err()) {
                     self.simulation_error = Some(error);
                 }
             }
             Err(error) => self.simulation_error = Some(error),
-        }
-    }
-    fn take_action_randoms(&mut self) -> weapons::Randoms {
-        weapons::Randoms {
-            weapons: std::mem::replace(
-                &mut self.weapon_randoms,
-                std::array::from_fn(|_| crate::noise::Random::new(0)),
-            ),
-            throwing: self.blast.throw_random.take(),
         }
     }
     fn player_action_callback(

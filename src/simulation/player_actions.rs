@@ -25,31 +25,23 @@ pub struct Call {
     pub reply: Token,
     pub operation: Operation,
     pub player: PlayerId,
-    pub randoms: weapons::Randoms,
     pub save_requested: bool,
 }
 pub struct Resume {
     ticket: u64,
     outcome: Result<(PlayerId, Feedback), String>,
-    randoms: weapons::Randoms,
 }
 impl Token {
-    pub fn respond(
-        self,
-        outcome: Result<(PlayerId, Feedback), String>,
-        randoms: weapons::Randoms,
-    ) -> Resume {
+    pub fn respond(self, outcome: Result<(PlayerId, Feedback), String>) -> Resume {
         Resume {
             ticket: self.0,
             outcome,
-            randoms,
         }
     }
 }
 pub struct Output {
     #[cfg(test)]
     pub actor: Option<Actor>,
-    pub randoms: weapons::Randoms,
     pub save_requested: bool,
     pub error: Option<String>,
 }
@@ -200,9 +192,6 @@ fn callback(world: &mut World, operation: Operation, boundary: Boundary) -> Resu
         .ok_or("Action callback counter exhausted")?;
     let id = runtime.id;
     let save_requested = runtime.save_requested;
-    // Nested native interactions can cancel another player's weapon. Transfer
-    // this shared stream through the request, so nested calls retain source RNG order.
-    let randoms = std::mem::take(&mut *world.resource_mut::<weapons::Randoms>());
     let mut runtime = world.resource_mut::<Runtime>();
     runtime.ticket = ticket;
     runtime.waiting = Some((ticket, boundary));
@@ -211,12 +200,10 @@ fn callback(world: &mut World, operation: Operation, boundary: Boundary) -> Resu
         reply: Token(ticket),
         operation,
         player: id,
-        randoms,
         save_requested,
     })
 }
 fn resume_callback(world: &mut World, resume: Resume) -> Result<(), String> {
-    world.insert_resource(resume.randoms);
     let (_, boundary) = world
         .resource_mut::<Runtime>()
         .waiting
@@ -410,7 +397,6 @@ impl AuthorityWorld {
         frame: Frame,
         rules: Rules,
         owner: Owner,
-        randoms: weapons::Randoms,
     ) -> Result<(), String> {
         if self.world.resource::<Runtime>().active {
             return Err("A player action is already running".into());
@@ -444,7 +430,6 @@ impl AuthorityWorld {
             ticket,
             ..Default::default()
         });
-        self.world.insert_resource(randoms);
         Ok(())
     }
     pub fn player_action_step(
@@ -544,7 +529,6 @@ impl AuthorityWorld {
             actor,
             save_requested,
             error,
-            randoms: std::mem::take(&mut *self.world.resource_mut::<weapons::Randoms>()),
         })
     }
 }

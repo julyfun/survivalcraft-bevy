@@ -228,7 +228,6 @@ pub struct Core {
     /// Trusted host session policy; never enabled by a client intent or save.
     pub(crate) debug: Option<crate::debug_tools::Authority>,
     pub lighting: crate::lighting::State,
-    pub(crate) weapon_randoms: [crate::noise::Random; 3],
     pub(crate) sim_dt: f32,
     pub world_settings: Option<crate::world_browser::Settings>,
     pub(crate) restart_requested: bool,
@@ -352,13 +351,12 @@ impl Core {
             world.ray_flags[id as usize] = b.ray_flags;
         }
         let blast = crate::blast::State::new(config.seed);
+        let mut simulation = crate::simulation::AuthorityWorld::new()?;
+        simulation.seed_weapon_randoms(config.seed);
         let mut core = Self {
-            simulation: crate::simulation::AuthorityWorld::new()?,
+            simulation,
             simulation_error: None,
             lighting: Default::default(),
-            weapon_randoms: std::array::from_fn(|i| {
-                crate::noise::Random::new(config.seed ^ (0x57455000 + i as u32))
-            }),
             sim_dt: DT,
             debug: None,
             world_settings: None,
@@ -2020,7 +2018,7 @@ impl Core {
                 11
             } else if self.simulation.next_creature().is_some()
                 || self.blast.egg_random.is_some()
-                || self.blast.throw_random.is_some()
+                || self.simulation.weapon_randoms().throwing.is_some()
             {
                 10
             } else if creatures.iter().any(|a| a.udder.is_some()) {

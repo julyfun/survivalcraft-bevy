@@ -412,10 +412,15 @@ fn ecs_throwing_uses_injected_profiles_lazy_rng_and_once_only_bomb_registration(
 #[test]
 fn ecs_weapon_adapter_moves_inventory_and_terrain_and_releases_temporary_entities() {
     let (mut app, actor) = fixture(BOW);
+    let (_, expected_random, _) = weapon_oracle(&app, &actor);
     let inventory = actor.view.inventory.slots.as_ptr();
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let terrain_address = std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap());
     let mut authority = AuthorityWorld::new().unwrap();
+    authority
+        .world
+        .insert_resource(app.world_mut().remove_resource::<Randoms>().unwrap());
+    let random_address = std::ptr::from_ref(authority.weapon_randoms());
     let out = authority
         .weapons(
             Rules::default(),
@@ -430,11 +435,18 @@ fn ecs_weapon_adapter_moves_inventory_and_terrain_and_releases_temporary_entitie
                     player: 1,
                     operation: Operation::Update,
                 }],
-                randoms: Randoms::default(),
             },
             &mut terrain,
         )
         .unwrap();
+    assert_eq!(
+        std::ptr::from_ref(authority.weapon_randoms()),
+        random_address
+    );
+    assert_eq!(
+        authority.weapon_randoms().weapons[0].state(),
+        expected_random.state()
+    );
     assert_eq!(out.players[&1].view.inventory.slots.as_ptr(), inventory);
     assert_eq!(
         std::ptr::from_ref(terrain.chunks.get(&IVec2::ZERO).unwrap()),
@@ -486,6 +498,9 @@ fn ecs_pending_body_does_not_launch_damage_or_advance_rng_during_release() {
     actor.body = None;
     let mut terrain = app.world_mut().remove_resource::<Terrain>().unwrap();
     let mut authority = AuthorityWorld::new().unwrap();
+    authority
+        .world
+        .insert_resource(app.world_mut().remove_resource::<Randoms>().unwrap());
     let out = authority
         .weapons(
             Rules::default(),
@@ -499,10 +514,6 @@ fn ecs_pending_body_does_not_launch_damage_or_advance_rng_during_release() {
                     player: 1,
                     operation: Operation::Update,
                 }],
-                randoms: Randoms {
-                    weapons: [Random::new(11), Random::new(12), Random::new(13)],
-                    throwing: None,
-                },
             },
             &mut terrain,
         )
@@ -511,7 +522,10 @@ fn ecs_pending_body_does_not_launch_damage_or_advance_rng_during_release() {
     assert_eq!(out.players[&1].view.inventory.slot(0).value, BOW);
     assert!(!authority.has_projectiles());
     assert_eq!(authority.projectile_next(), 1);
-    assert_eq!(out.randoms.weapons[0].state(), Random::new(11).state());
+    assert_eq!(
+        authority.weapon_randoms().weapons[0].state(),
+        Random::new(11).state()
+    );
     assert!(out.players[&1].weapon.binding.is_none());
 }
 
@@ -584,4 +598,88 @@ fn weapon_catalogs_validate_bad_data_and_share_cached_metadata() {
         crate::throwable::Profiles::from_json("{\"1024\":{\"speed\":10,\"spear\":false}}").is_err()
     );
     assert!(crate::throwable::Profiles::load().unwrap().supported(201));
+}
+
+#[test]
+fn legacy_save_restores_throw_stream_and_retains_original_weapon_session_seeding() {
+    let directory = tempfile::tempdir().unwrap();
+    let catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
+    let config = crate::authority::Config {
+        seed: 42,
+        flat: true,
+        survival: true,
+        natural_spawning: false,
+        save: directory.path().join("weapon-streams.server.json"),
+        legacy: None,
+        source: None,
+    };
+    let mut core = crate::authority::Core::open(config.clone(), catalog.clone()).unwrap();
+    let initial: [u64; 3] =
+        std::array::from_fn(|i| Random::new(42 ^ (0x57455000 + i as u32)).state());
+    let mut reference = Random::new(42 ^ 0x54485257);
+    let expected_angular = crate::throwable::angular(&mut reference);
+    fn draw(mut streams: ResMut<Randoms>) -> Vec3 {
+        for stream in &mut streams.weapons {
+            stream.unit();
+        }
+        crate::throwable::angular(
+            streams
+                .throwing
+                .get_or_insert_with(|| Random::new(42 ^ 0x54485257)),
+        )
+    }
+    assert_eq!(
+        core.simulation.world.run_system_cached(draw).unwrap(),
+        expected_angular
+    );
+    assert_ne!(
+        std::array::from_fn::<_, 3, _>(|i| core.simulation.weapon_randoms().weapons[i].state()),
+        initial
+    );
+    core.save().unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config.save).unwrap()).unwrap();
+    assert_eq!(
+        stored["blast"]["state"]["throw_random"],
+        serde_json::to_value(&reference).unwrap()
+    );
+    assert!(
+        stored["blast"]["state"]
+            .get("imported_throw_random")
+            .is_none()
+    );
+    let loaded = crate::authority::Core::open(config, catalog).unwrap();
+    assert_eq!(
+        std::array::from_fn::<_, 3, _>(|i| loaded.simulation.weapon_randoms().weapons[i].state()),
+        initial
+    );
+    assert_eq!(
+        loaded
+            .simulation
+            .weapon_randoms()
+            .throwing
+            .as_ref()
+            .unwrap()
+            .state(),
+        reference.state()
+    );
+    assert!(loaded.blast.imported_throw_random.is_none());
+    let address = std::ptr::from_ref(loaded.simulation.weapon_randoms());
+    for _ in 0..2 {
+        loaded.save().unwrap();
+        assert_eq!(
+            std::ptr::from_ref(loaded.simulation.weapon_randoms()),
+            address
+        );
+        assert_eq!(
+            loaded
+                .simulation
+                .weapon_randoms()
+                .throwing
+                .as_ref()
+                .unwrap()
+                .state(),
+            reference.state()
+        );
+    }
 }
