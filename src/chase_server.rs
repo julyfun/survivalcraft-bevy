@@ -1,12 +1,17 @@
 //! Shared-Core creature frames and ordered brain/attack integration.
+#[cfg(test)]
+use crate::authority::Actor;
+#[cfg(test)]
+use crate::creature_motion::Rotation;
 use crate::{
-    authority::{Actor, Core},
+    authority::Core,
     creature_chase::{self, Body},
-    creature_motion::Rotation,
     locomotion::BodyId,
 };
+#[cfg(test)]
 use bevy::math::Vec3;
 impl Core {
+    #[cfg(test)]
     pub(crate) fn actor_chase_frame(&self, a: &Actor) -> Option<Body> {
         let body = a.body.as_ref()?;
         let (min, max) = body.bounds();

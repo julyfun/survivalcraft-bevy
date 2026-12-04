@@ -174,3 +174,72 @@ fn failed_participant_setup_restores_hidden_players_and_connection_markers() {
     assert!(core.simulation.world.get::<Simulated>(entity).is_some());
     assert!(!core.simulation.has_player_loans());
 }
+
+#[test]
+fn resident_action_callbacks_keep_components_and_reject_mid_action_saves_even_without_loans() {
+    let (_directory, mut core) = core();
+    let (id, _) = core.join("Owner".into(), None).unwrap();
+    core.simulation
+        .configure_player(id, |actor| actor.input.active = true)
+        .unwrap();
+    core.save().unwrap();
+    let before = std::fs::read(&core.config.save).unwrap();
+    let entity = core.player(id).unwrap().entity;
+    let inventory = core.player(id).unwrap().view.inventory.slots.as_ptr();
+    core.simulation.world.run_system_cached(removed).unwrap();
+    core.simulation
+        .begin_player_action(
+            Frame::default(),
+            Rules::default(),
+            player_actions::Owner::Resident(id),
+            weapons::Randoms::default(),
+        )
+        .unwrap();
+    let call = core
+        .simulation
+        .player_action_step(&mut core.world, &mut core.catalog, None)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        call.operation,
+        player_actions::Operation::Interact
+    ));
+    assert_eq!(call.player, id);
+    assert!(core.simulation.player_action_active());
+    assert!(!core.simulation.has_player_loans());
+    assert_eq!(core.player(id).unwrap().entity, entity);
+    assert_eq!(
+        core.player(id).unwrap().view.inventory.slots.as_ptr(),
+        inventory
+    );
+    assert!(core.save().is_err());
+    assert_eq!(std::fs::read(&core.config.save).unwrap(), before);
+    let resume = call
+        .reply
+        .respond(Err("Publication failed".into()), call.randoms);
+    assert!(
+        core.simulation
+            .player_action_step(&mut core.world, &mut core.catalog, Some(resume))
+            .is_err()
+    );
+    let output = core.simulation.finish_player_action().unwrap();
+    assert_eq!(output.error.as_deref(), Some("Publication failed"));
+    assert!(!core.simulation.player_action_active());
+    assert!(!core.simulation.has_player_loans());
+    assert_eq!(core.player(id).unwrap().entity, entity);
+    assert_eq!(
+        core.player(id).unwrap().view.inventory.slots.as_ptr(),
+        inventory
+    );
+    assert!(
+        core.simulation
+            .world
+            .run_system_cached(removed)
+            .unwrap()
+            .is_empty()
+    );
+    // The native adapter reports the failed publication before any subsequent save.
+    core.simulation_error = output.error;
+    assert!(core.save().is_err());
+    assert_eq!(std::fs::read(&core.config.save).unwrap(), before);
+}

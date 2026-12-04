@@ -1,6 +1,6 @@
-//! Native presentation and ownership boundary for ECS-owned weapon actions.
+//! Native presentation boundary for resident ECS weapon actions.
 use crate::{
-    authority::{Actor, Core},
+    authority::Core,
     noise::Random,
     protocol::ServerMessage,
     simulation::{
@@ -12,24 +12,15 @@ use bevy::math::Vec3;
 
 impl Core {
     pub(crate) fn cancel_weapon(&mut self, id: u64) {
-        if let Some(actor) = self.detach_player(id) {
-            match self.weapon_action(actor, Operation::Cancel) {
-                Ok((actor, _)) => {
-                    self.put_player(id, actor);
-                }
-                Err(error) => self.simulation_error = Some(error),
-            }
+        if self.player(id).is_some()
+            && let Err(error) = self.weapon_action(id, Operation::Cancel)
+        {
+            self.simulation_error = Some(error);
         }
     }
-    pub(crate) fn weapon_action(
-        &mut self,
-        actor: Actor,
-        operation: Operation,
-    ) -> Result<(Actor, bool), String> {
-        let id = actor.view.id;
+    pub(crate) fn weapon_action(&mut self, id: u64, operation: Operation) -> Result<bool, String> {
         if let Some(error) = &self.simulation_error {
             let error = error.clone();
-            self.put_player(id, actor);
             return Err(error);
         }
         let rules = Rules {
@@ -38,8 +29,6 @@ impl Core {
             mode: self.mode() as u8,
             mechanics: self.mechanics(),
         };
-        self.simulation
-            .return_player(actor, self.connected.contains(&id))?;
         let output = self.simulation.weapons(
             rules,
             Frame {
@@ -66,10 +55,6 @@ impl Core {
         )?;
         self.weapon_randoms = output.randoms.weapons;
         self.blast.throw_random = output.randoms.throwing;
-        let actor = self
-            .simulation
-            .detach_player(id)?
-            .ok_or("Weapon owner result is missing")?;
         let result = output
             .events
             .results
@@ -80,22 +65,20 @@ impl Core {
         let consumed = match result {
             Ok(result) => result,
             Err(error) => {
-                self.put_player(id, actor);
                 return Err(error);
             }
         };
         self.save_requested |= output.events.save_requested;
         for effect in output.events.effects {
-            self.weapon_effect(&actor, effect);
+            self.weapon_effect(effect);
         }
         if let Some(error) = &self.simulation_error {
             let error = error.clone();
-            self.put_player(id, actor);
             return Err(error);
         }
-        Ok((actor, consumed))
+        Ok(consumed)
     }
-    pub(crate) fn weapon_effect(&mut self, actor: &Actor, effect: Effect) {
+    pub(crate) fn weapon_effect(&mut self, effect: Effect) {
         match effect {
             Effect::Sound { player, cue, eye } => {
                 let position = cue.position.unwrap_or(eye);
@@ -124,11 +107,7 @@ impl Core {
                         .push((player, ServerMessage::MaterialSound(sound)));
                 } else {
                     for &id in &self.connected {
-                        if let Some(listener) = self
-                            .player(id)
-                            .map(|a| a.view.position)
-                            .or_else(|| (id == actor.view.id).then_some(actor.view.position))
-                        {
+                        if let Some(listener) = self.player(id).map(|a| a.view.position) {
                             self.events.push((
                                 id,
                                 ServerMessage::MaterialSound(sound.for_listeners_with_delay(
@@ -155,25 +134,19 @@ impl Core {
             } => {
                 let serial = self.blast.next_debris;
                 self.blast.next_debris += 1;
-                self.emit_actor_blast(
-                    actor,
-                    crate::blast::Effect::GunSmoke {
-                        serial,
-                        position: position.to_array(),
-                        direction: direction.to_array(),
-                        seed: self.tick as u32 ^ player as u32,
-                    },
-                );
-            }
-            Effect::Moan { position, pitch } => self.emit_actor_blast(
-                actor,
-                crate::blast::Effect::Sound {
-                    directory: "Audio/Creatures/MaleMoan".into(),
-                    pitch,
+                self.emit_blast(crate::blast::Effect::GunSmoke {
+                    serial,
                     position: position.to_array(),
-                    minimum: 4.,
-                },
-            ),
+                    direction: direction.to_array(),
+                    seed: self.tick as u32 ^ player as u32,
+                });
+            }
+            Effect::Moan { position, pitch } => self.emit_blast(crate::blast::Effect::Sound {
+                directory: "Audio/Creatures/MaleMoan".into(),
+                pitch,
+                position: position.to_array(),
+                minimum: 4.,
+            }),
         }
     }
 }

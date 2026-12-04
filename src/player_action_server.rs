@@ -43,14 +43,14 @@ impl Core {
                 let player_actions::Call {
                     reply,
                     operation,
-                    actor,
+                    player,
                     randoms,
                     save_requested,
                 } = call;
                 self.weapon_randoms = randoms.weapons;
                 self.blast.throw_random = randoms.throwing;
                 self.save_requested |= save_requested;
-                let outcome = self.player_action_callback(operation, actor);
+                let outcome = self.player_action_callback(operation, player);
                 resume = Some(reply.respond(outcome, self.take_action_randoms()));
             }
         })();
@@ -78,38 +78,37 @@ impl Core {
     fn player_action_callback(
         &mut self,
         operation: player_actions::Operation,
-        mut actor: Actor,
-    ) -> Result<(Actor, player_actions::Feedback), String> {
-        let (actor, feedback) = match operation {
-            player_actions::Operation::Interact => self.interact_owned(actor)?,
+        player: PlayerId,
+    ) -> Result<(PlayerId, player_actions::Feedback), String> {
+        let feedback = match operation {
+            player_actions::Operation::Interact => self.interact_player(player)?,
             player_actions::Operation::Effects(effects) => {
                 for effect in effects {
-                    self.weapon_effect(&actor, effect);
+                    self.weapon_effect(effect);
                 }
-                (actor, player_actions::Feedback::EffectsPublished)
+                player_actions::Feedback::EffectsPublished
             }
             player_actions::Operation::MiningEffect(effect) => {
-                self.mining_effect(&mut actor, effect);
-                (actor, player_actions::Feedback::MiningPublished)
+                self.mining_effect(player, effect);
+                player_actions::Feedback::MiningPublished
             }
             player_actions::Operation::PlacementEffect(effect) => {
                 self.destroy(effect.destination, effect.value);
                 self.events
-                    .push((actor.view.id, ServerMessage::Effect("place".into())));
-                (actor, player_actions::Feedback::PlacementPublished)
+                    .push((player, ServerMessage::Effect("place".into())));
+                player_actions::Feedback::PlacementPublished
             }
         };
         if let Some(error) = &self.simulation_error {
             let error = error.clone();
-            self.put_player(actor.view.id, actor);
             return Err(error);
         }
-        Ok((actor, feedback))
+        Ok((player, feedback))
     }
-    fn mining_effect(&mut self, actor: &mut Actor, effect: mining::Effect) {
+    fn mining_effect(&mut self, player: PlayerId, effect: mining::Effect) {
         match effect {
             mining::Effect::Tap { value, cell, point } => {
-                self.impact_sound(actor, value, cell.as_vec3(), 1.);
+                self.impact_sound(value, cell.as_vec3(), 1.);
                 self.emit_debris(value, point, 0.35, point, 16.);
             }
             mining::Effect::Break {
@@ -129,13 +128,12 @@ impl Core {
                     self.update_shapes(cell);
                 }
                 if self.config.survival {
-                    crate::item_damage::active(
-                        &mut actor.view.inventory,
-                        usize::from(actor.view.selected),
-                        1,
+                    self.interaction_edit(
+                        player,
+                        crate::simulation::interactions::Edit::DamageSelected,
                     );
                 }
-                self.impact_sound(actor, value, cell.as_vec3(), 2.);
+                self.impact_sound(value, cell.as_vec3(), 2.);
             }
         }
     }

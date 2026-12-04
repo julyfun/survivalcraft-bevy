@@ -255,7 +255,7 @@ impl From<Actor> for PlayerBundle {
 }
 
 impl PlayerBundle {
-    /// Move components back across a not-yet-migrated domain boundary. The pose
+    /// Export real component values into the cold save/edit DTO. The pose
     /// projection is published by Project, after Body, rather than during Drive.
     pub fn into_legacy(self) -> Result<(Actor, super::MotorControl), String> {
         let mut view = self.projection.0;
@@ -331,9 +331,8 @@ pub fn take_player(
     bundle.into_legacy()
 }
 
-/// Synchronous native callbacks may run other authority schedules. Remove the
-/// borrowed player's components and lookup while retaining its real entity, so
-/// those schedules observe the same detached audience as the native boundary.
+/// Trusted cold scene/import edits can borrow the save DTO on the same entity.
+/// Per-frame gameplay and native effect publication keep these components resident.
 pub(super) struct PlayerLoan {
     entity: Entity,
     id: PlayerId,

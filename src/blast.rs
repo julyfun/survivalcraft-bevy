@@ -554,19 +554,6 @@ impl Core {
             }
         }
     }
-    /// Actor updates temporarily detach their actor from the map. Include its
-    /// owner in normal distance-filtered event delivery without a client bypass.
-    pub(crate) fn emit_actor_blast(&mut self, actor: &crate::authority::Actor, effect: Effect) {
-        let own = self.connected.contains(&actor.view.id)
-            && !self.player(actor.view.id).is_some()
-            && Vec3::from_array(actor.view.position).distance_squared(effect.position())
-                <= 160f32.powi(2);
-        self.emit_blast(effect.clone());
-        if own {
-            self.events
-                .push((actor.view.id, ServerMessage::BlastEffect(effect)));
-        }
-    }
     pub fn ignite_fuse(&mut self, p: IVec3) -> bool {
         match self.simulation.ignite_fuse(
             p.to_array(),

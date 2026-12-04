@@ -269,6 +269,7 @@ impl Core {
     ) -> impl DoubleEndedIterator<Item = (PlayerId, crate::simulation::players::Read<'_>)> {
         self.players().map(|p| (p.view.id, p))
     }
+    #[cfg(test)]
     pub(crate) fn detach_player(&mut self, id: PlayerId) -> Option<Actor> {
         match self.simulation.detach_player(id) {
             Ok(actor) => actor,
@@ -1399,97 +1400,84 @@ impl Core {
         }
         Ok(events)
     }
-    fn held(&self, a: &Actor) -> Option<u32> {
-        a.view.inventory.item(a.view.selected as usize)
-    }
-    fn interact_owned(
+    pub(crate) fn interaction_edit(
         &mut self,
-        mut actor: Actor,
-    ) -> Result<(Actor, crate::simulation::player_actions::Feedback), String> {
+        player: PlayerId,
+        edit: crate::simulation::interactions::Edit,
+    ) -> bool {
+        match self.simulation.interaction_edit(player, edit) {
+            Ok(result) => result,
+            Err(error) => {
+                self.simulation_error = Some(error);
+                false
+            }
+        }
+    }
+    fn interact_player(
+        &mut self,
+        player: PlayerId,
+    ) -> Result<crate::simulation::player_actions::Feedback, String> {
+        let Some(context) = self.simulation.prepare_interaction(player)? else {
+            return Ok(crate::simulation::player_actions::Feedback::Interacted(
+                false,
+            ));
+        };
         let mut melee = None;
         let mut mining = None;
         let mut placement = None;
-        let used = self.interact(&mut actor, &mut melee, &mut mining, &mut placement);
+        let used = self.interact(&context, &mut melee, &mut mining, &mut placement);
         if let Some(request) = melee {
-            actor = self.player_melee(actor, request)?;
+            self.player_melee(player, request)?;
         }
-        let feedback = if let Some(hit) = mining {
+        Ok(if let Some(hit) = mining {
             crate::simulation::player_actions::Feedback::Mine(hit)
         } else if let Some(request) = placement {
             crate::simulation::player_actions::Feedback::Place(request)
         } else {
             crate::simulation::player_actions::Feedback::Interacted(used)
-        };
-        Ok((actor, feedback))
+        })
     }
     fn interact(
         &mut self,
-        a: &mut Actor,
+        a: &crate::simulation::interactions::Context,
         melee: &mut Option<crate::simulation::melee::Request>,
         mining: &mut Option<crate::terrain::RayHit>,
         placement: &mut Option<crate::simulation::placement::Request>,
     ) -> bool {
-        // The original player controller gates hit/dig/interact after a completed
-        // dig or shot. A fresh network actor has no recorded action yet.
-        if a.weapon.last_action > 0.
-            && self.simulation.time().calendar.game_time - a.weapon.last_action
-                <= 0.33000001311302185
-        {
-            a.miner.cell = None;
-            a.view.mining = None;
-            return false;
-        }
-        if !a.input.dig
-            && let Some(combat) = a.combat.as_mut()
-        {
-            combat.dig_blocked = false;
-        }
-        if a.view.health <= 0. {
-            a.view.mining = None;
-            return false;
-        }
-        if !a.input.dig && !a.input.use_item {
-            a.view.mining = None;
-            return false;
-        }
-        let held = self.held(a);
-        let eye = Vec3::from_array(a.view.position);
-        let dir =
-            Quat::from_euler(bevy::math::EulerRot::YXZ, a.view.yaw, a.view.pitch, 0.) * Vec3::NEG_Z;
+        let held = a.held;
+        let eye = a.eye;
+        let dir = a.direction;
         let reach = crate::raycast::reach(self.config.survival);
-        let nearest = self.nearest_body(a.view.id, eye, dir, reach);
-        if a.input.dig {
+        let nearest = self.nearest_body(a.player, eye, dir, reach);
+        if a.dig {
             let (_, actor_hit) = crate::raycast::select(
                 self.world_cast(eye, dir, crate::raycast::Mode::Interaction, reach),
                 nearest,
             );
             if actor_hit
-                && let Some((target, distance)) = self.nearest_body_hit(a.view.id, eye, dir, reach)
+                && let Some((target, distance)) = self.nearest_body_hit(a.player, eye, dir, reach)
             {
                 let normalized = crate::navigation::normalize(dir);
                 let segment = crate::navigation::normalize((eye + normalized * 15.) - eye);
                 let point = eye + distance * segment;
                 *melee = Some(crate::simulation::melee::Request {
-                    player: a.view.id,
+                    player: a.player,
                     target,
                     point,
                     direction: dir,
                 });
                 return false;
             }
-            if a.combat.as_ref().is_some_and(|c| c.dig_blocked) {
-                a.miner.cell = None;
+            if a.dig_blocked {
+                self.interaction_edit(a.player, crate::simulation::interactions::Edit::ClearMiner);
                 return false;
             }
         }
-        if !a.input.dig
-            && a.input.use_item
-            && held.is_some_and(|v| matches!(v & 1023, 110 | 245 | 251 | 252))
-        {
+        if !a.dig && a.use_item && held.is_some_and(|v| matches!(v & 1023, 110 | 245 | 251 | 252)) {
             return false;
         }
-        if !a.input.dig
-            && a.input.use_item
+        if !a.dig
+            && a.use_item
             && let Some(item) = held
             && matches!(item & 1023, 90 | 91 | 93)
         {
@@ -1502,8 +1490,8 @@ impl Core {
                 nearest,
             );
             if item & 1023 == 90 && body_gather {
-                if let Some((id, _)) = self.nearest_body_hit(a.view.id, eye, dir, reach) {
-                    self.milk_body(a, id, item);
+                if let Some((id, _)) = self.nearest_body_hit(a.player, eye, dir, reach) {
+                    self.milk_body(a.player, id, item);
                 }
                 return false;
             }
@@ -1517,32 +1505,36 @@ impl Core {
             if observed.is_some_and(|h| !self.observed_target(a, h)) {
                 return false;
             }
-            let result = crate::bucket::apply(
+            let result = match self.simulation.use_bucket(
                 &mut self.world,
-                &self.catalog,
-                &mut self.simulation.spread_state_mut(),
-                &mut a.view.inventory,
-                crate::bucket::Request {
-                    slot: a.view.selected as usize,
+                &mut self.catalog,
+                crate::simulation::interactions::Bucket {
+                    player: a.player,
                     item,
-                    gather: gather.as_ref(),
-                    interaction: interaction.as_ref(),
+                    gather,
+                    interaction,
                     body_gather,
                     body_interaction,
                 },
-            );
+            ) {
+                Ok(result) => result,
+                Err(error) => {
+                    self.simulation_error = Some(error);
+                    return false;
+                }
+            };
             for p in self.flush_spread_writes() {
                 self.update_shapes(p);
             }
             if result.changed && item & 1023 != 90 {
                 self.events
-                    .push((a.view.id, ServerMessage::Effect("place".into())));
+                    .push((a.player, ServerMessage::Effect("place".into())));
             }
             if result.handled {
                 return true;
             }
         }
-        let mode = if a.input.dig || held.is_some_and(|v| v & 1023 == 108) {
+        let mode = if a.dig || held.is_some_and(|v| v & 1023 == 108) {
             crate::raycast::Mode::Digging
         } else {
             crate::raycast::Mode::Interaction
@@ -1550,17 +1542,17 @@ impl Core {
         let (hit, body_hit) =
             crate::raycast::select(self.world_cast(eye, dir, mode, reach), nearest);
         if body_hit
-            && a.input.use_item
-            && !a.input.dig
+            && a.use_item
+            && !a.dig
             && held.is_some_and(|v| v & 1023 == 108)
-            && let Some((id, _)) = self.nearest_body_hit(a.view.id, eye, dir, reach)
-            && let Some(pitch) = self.match_body(id, a.view.id)
+            && let Some((id, _)) = self.nearest_body_hit(a.player, eye, dir, reach)
+            && let Some(pitch) = self.match_body(id, a.player)
         {
             self.finish_match(a, Some(pitch));
             return true;
         }
         let Some(hit) = hit else {
-            a.view.mining = None;
+            self.interaction_edit(a.player, crate::simulation::interactions::Edit::ClearMining);
             return false;
         };
         let block = hit.cell;
@@ -1568,29 +1560,21 @@ impl Core {
         // Validate the client's observed target as well as recasting on the server.
         // A concurrent edit invalidates the old action instead of retargeting behind it.
         if !self.observed_target(a, &hit) {
-            a.view.mining = None;
+            self.interaction_edit(a.player, crate::simulation::interactions::Edit::ClearMining);
             return false;
         }
-        if a.input.dig {
+        if a.dig {
             *mining = Some(hit);
             return false;
         }
         if id == 209 {
-            let previous = self.world.value(block);
             if let Some(item) = held
                 && self.campfire_fuel(block, item, 1)
             {
-                a.view.inventory.remove_slot(a.view.selected as usize, 1);
-                let value = self.world.value(block);
-                if value != previous {
-                    self.events.push((
-                        a.view.id,
-                        ServerMessage::BlastEffect(crate::blast::campfire_sound(
-                            block,
-                            value > previous,
-                        )),
-                    ));
-                }
+                self.interaction_edit(
+                    a.player,
+                    crate::simulation::interactions::Edit::RemoveSelected(1),
+                );
                 return true;
             }
             return false;
@@ -1599,7 +1583,7 @@ impl Core {
             self.finish_match(a, None);
             return true;
         }
-        if self.electric_interact(a, block) {
+        if self.electric_interact(block) {
             return true;
         }
         if id == 45 {
@@ -1607,16 +1591,22 @@ impl Core {
                 self.simulation_error = Some(error);
                 return false;
             }
-            a.open_bench = Some(block.to_array());
+            self.interaction_edit(
+                a.player,
+                crate::simulation::interactions::Edit::OpenBench(block.to_array()),
+            );
             self.events
-                .push((a.view.id, ServerMessage::OpenChest(block.to_array())));
+                .push((a.player, ServerMessage::OpenChest(block.to_array())));
             return true;
         }
         if matches!(id, 64 | 65) {
             self.add_furnace(block);
-            a.open_bench = Some(block.to_array());
+            self.interaction_edit(
+                a.player,
+                crate::simulation::interactions::Edit::OpenBench(block.to_array()),
+            );
             self.events
-                .push((a.view.id, ServerMessage::OpenFurnace(block.to_array())));
+                .push((a.player, ServerMessage::OpenFurnace(block.to_array())));
             return true;
         }
         if id == 27 {
@@ -1634,15 +1624,19 @@ impl Core {
                 self.simulation_error = Some(error);
                 return false;
             }
-            a.open_bench = Some(cell);
+            self.interaction_edit(
+                a.player,
+                crate::simulation::interactions::Edit::OpenBench(cell),
+            );
             self.events
-                .push((a.view.id, ServerMessage::OpenBench(block.to_array())));
+                .push((a.player, ServerMessage::OpenBench(block.to_array())));
             return true;
         }
         let Some(item) = held else { return false };
         let peers = self
             .connected
             .iter()
+            .filter(|&&id| id != a.player)
             .filter_map(|id| self.player(*id))
             .map(|actor| {
                 let (min, max) = actor.bounds(0.2);
@@ -1657,8 +1651,12 @@ impl Core {
         });
         false
     }
-    fn observed_target(&self, a: &Actor, hit: &crate::terrain::RayHit) -> bool {
-        a.input.target.as_ref().is_some_and(|t| {
+    fn observed_target(
+        &self,
+        a: &crate::simulation::interactions::Context,
+        hit: &crate::terrain::RayHit,
+    ) -> bool {
+        a.target.as_ref().is_some_and(|t| {
             t.cell == hit.cell.to_array()
                 && t.value == self.world.value(hit.cell)
                 && t.revision
@@ -1678,18 +1676,19 @@ impl Core {
     ) -> Option<crate::terrain::RayHit> {
         crate::raycast::cast(&self.world, eye, dir, mode, reach)
     }
-    fn finish_match(&mut self, a: &mut Actor, pitch: Option<f32>) {
-        a.view.inventory.remove_slot(a.view.selected as usize, 1);
+    fn finish_match(&mut self, a: &crate::simulation::interactions::Context, pitch: Option<f32>) {
+        self.interaction_edit(
+            a.player,
+            crate::simulation::interactions::Edit::RemoveSelected(1),
+        );
         let pitch = pitch.unwrap_or_else(|| -0.1 + 0.2 * self.blast.match_random.unit());
         let sound = crate::blast::Effect::Sound {
             directory: "Audio/Match".into(),
             pitch,
-            position: a.view.position,
+            position: a.eye.to_array(),
             minimum: 1.,
         };
-        self.emit_blast(sound.clone());
-        self.events
-            .push((a.view.id, ServerMessage::BlastEffect(sound)));
+        self.emit_blast(sound);
     }
     fn nearest_body(&self, own: PlayerId, eye: Vec3, dir: Vec3, reach: f32) -> Option<f32> {
         self.nearest_body_hit(own, eye, dir, reach).map(|(_, d)| d)
@@ -2126,8 +2125,8 @@ impl Core {
         }
     }
     pub fn save(&self) -> Result<(), String> {
-        if self.simulation.has_player_loans() {
-            return Err("Cannot save a partial player roster during a native callback".into());
+        if self.simulation.has_player_loans() || self.simulation.player_action_active() {
+            return Err("Cannot save during an unfinished player action".into());
         }
         if let Some(error) = &self.simulation_error {
             return Err(format!("Simulation failed; save preserved: {error}"));
@@ -2265,3 +2264,7 @@ mod roaming_schema_tests;
 #[cfg(test)]
 #[path = "escape_schema_tests.rs"]
 mod escape_schema_tests;
+
+#[cfg(test)]
+#[path = "interaction_authority_tests.rs"]
+mod interaction_tests;

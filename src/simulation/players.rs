@@ -1,4 +1,4 @@
-//! Canonical player components, borrowed readers, and scoped legacy callbacks.
+//! Canonical player components, borrowed readers, and trusted cold scene edits.
 use super::{entities::*, *};
 use crate::{authority::Actor, protocol::PlayerView};
 
@@ -368,6 +368,7 @@ impl AuthorityWorld {
     pub fn saved_players(&self) -> BTreeMap<PlayerId, Actor> {
         self.players().map(|p| (p.view.id, p.saved())).collect()
     }
+    #[cfg(test)]
     pub fn detach_player(&mut self, id: PlayerId) -> Result<Option<Actor>, String> {
         detach(&mut self.world, id)
     }

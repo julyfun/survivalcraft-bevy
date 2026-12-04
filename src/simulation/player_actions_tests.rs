@@ -44,14 +44,23 @@ fn ordinary_interaction_retains_inventory_storage_and_consumes_only_the_source_i
             .unwrap()
             .unwrap();
         assert!(matches!(call.operation, Operation::Interact));
-        assert!(call.actor.input.dig);
-        assert_eq!(call.actor.view.inventory.slots.as_ptr(), slots);
+        assert!(world.player(call.player).unwrap().input.dig);
+        assert_eq!(
+            world
+                .player(call.player)
+                .unwrap()
+                .view
+                .inventory
+                .slots
+                .as_ptr(),
+            slots
+        );
         assert!(world.world.get_entity(entity).is_ok());
-        assert!(world.world.get::<Equipment>(entity).is_none());
-        assert!(world.world.resource::<Identities>().players.is_empty());
+        assert!(world.world.get::<Equipment>(entity).is_some());
+        assert_eq!(world.world.resource::<Identities>().players[&1], entity);
         let resume = call
             .reply
-            .respond(Ok((call.actor, Feedback::Interacted(false))), call.randoms);
+            .respond(Ok((call.player, Feedback::Interacted(false))), call.randoms);
         assert!(
             world
                 .player_action_step(&mut terrain, &mut catalog, Some(resume))
@@ -69,7 +78,8 @@ fn ordinary_interaction_retains_inventory_storage_and_consumes_only_the_source_i
 }
 
 #[test]
-fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on_the_same_entity() {
+fn priority_use_requests_suppress_dig_and_preserve_nested_system_and_rng_changes_on_the_same_entity()
+ {
     let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
     let (mut world, mut terrain, mut actor) = fixture(BOW);
     actor.input.use_item = true;
@@ -92,8 +102,7 @@ fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on
         .unwrap()
         .unwrap();
     assert!(matches!(call.operation, Operation::Interact));
-    assert!(!call.actor.input.dig);
-    world.return_player(call.actor, true).unwrap();
+    assert!(!world.player(call.player).unwrap().input.dig);
     let output = world
         .inventory_changes(
             Rules::default(),
@@ -111,13 +120,13 @@ fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on
         .unwrap();
     assert_eq!(output.events.0, [Ok(false)]);
     assert_eq!(world.player(1).unwrap().entity, entity);
-    let actor = world.detach_player(1).unwrap().unwrap();
+    let player = call.player;
     let mut randoms = call.randoms;
     randoms.weapons[0].unit();
     let expected = randoms.weapons[0].state();
     let resume = call
         .reply
-        .respond(Ok((actor, Feedback::Interacted(true))), randoms);
+        .respond(Ok((player, Feedback::Interacted(true))), randoms);
     let mut next = world
         .player_action_step(&mut terrain, &mut catalog, Some(resume))
         .unwrap();
@@ -132,7 +141,7 @@ fn priority_use_loans_suppress_dig_and_preserve_nested_system_and_rng_changes_on
                 &mut catalog,
                 Some(
                     call.reply
-                        .respond(Ok((call.actor, Feedback::EffectsPublished)), call.randoms),
+                        .respond(Ok((call.player, Feedback::EffectsPublished)), call.randoms),
                 ),
             )
             .unwrap();
@@ -178,7 +187,7 @@ fn bow_release_runs_the_existing_weapon_system_without_replacing_the_action_enti
         assert!(world.world.get_entity(entity).is_ok());
         resume = Some(
             call.reply
-                .respond(Ok((call.actor, Feedback::EffectsPublished)), call.randoms),
+                .respond(Ok((call.player, Feedback::EffectsPublished)), call.randoms),
         );
     }
     assert!(effects > 0);
@@ -189,7 +198,7 @@ fn bow_release_runs_the_existing_weapon_system_without_replacing_the_action_enti
 }
 
 #[test]
-fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_loan() {
+fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_request() {
     let mut catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
     let (mut world, mut terrain, actor) = fixture(9);
     world
@@ -205,13 +214,12 @@ fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_loa
         .unwrap()
         .unwrap();
     let ticket = call.reply.0;
-    let mut wrong_actor = call.actor.clone();
-    wrong_actor.view.id = 99;
+    let wrong_player = 99;
     for (ticket, actor, feedback) in [
-        (ticket, wrong_actor, Feedback::Interacted(false)),
-        (ticket, call.actor.clone(), Feedback::EffectsPublished),
-        (ticket, call.actor.clone(), Feedback::MiningPublished),
-        (ticket + 1, call.actor.clone(), Feedback::Interacted(false)),
+        (ticket, wrong_player, Feedback::Interacted(false)),
+        (ticket, call.player, Feedback::EffectsPublished),
+        (ticket, call.player, Feedback::MiningPublished),
+        (ticket + 1, call.player, Feedback::Interacted(false)),
     ] {
         assert!(
             world
@@ -230,7 +238,7 @@ fn invalid_callback_identity_type_and_ticket_cannot_replace_a_pending_player_loa
     assert!(world.finish_player_action().is_err());
     let resume = call
         .reply
-        .respond(Ok((call.actor, Feedback::Interacted(false))), call.randoms);
+        .respond(Ok((call.player, Feedback::Interacted(false))), call.randoms);
     assert!(
         world
             .player_action_step(&mut terrain, &mut catalog, Some(resume))
@@ -270,7 +278,7 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
         .unwrap();
     assert!(matches!(call.operation, Operation::Effects(_)));
     assert_eq!(world.player(2).unwrap().entity, other_entity);
-    assert!(world.player(1).is_none());
+    assert_eq!(world.player(1).unwrap().entity, entity);
     let output = world
         .weapons(
             Rules::default(),
@@ -294,11 +302,12 @@ fn weapon_effect_boundary_allows_another_players_real_cancellation_without_losin
     assert_eq!(output.events.results[0], (2, Ok(false)));
     assert!(world.player(2).unwrap().weapon.binding.is_none());
     assert_eq!(world.player(2).unwrap().entity, other_entity);
-    assert!(world.player(1).is_none());
+    assert_eq!(world.player(1).unwrap().entity, entity);
     let expected: [u64; 3] = std::array::from_fn(|index| output.randoms.weapons[index].state());
-    let resume = call
-        .reply
-        .respond(Ok((call.actor, Feedback::EffectsPublished)), output.randoms);
+    let resume = call.reply.respond(
+        Ok((call.player, Feedback::EffectsPublished)),
+        output.randoms,
+    );
     assert!(
         world
             .player_action_step(&mut terrain, &mut catalog, Some(resume))
@@ -355,7 +364,7 @@ fn mining_runs_between_native_validation_and_publication_on_the_action_entity() 
     };
     let resume = call
         .reply
-        .respond(Ok((call.actor, Feedback::Mine(hit))), call.randoms);
+        .respond(Ok((call.player, Feedback::Mine(hit))), call.randoms);
     let call = world
         .player_action_step(&mut terrain, &mut catalog, Some(resume))
         .unwrap()
@@ -368,12 +377,21 @@ fn mining_runs_between_native_validation_and_publication_on_the_action_entity() 
             ..
         })
     ));
-    assert_eq!(call.actor.weapon.last_action, 3.);
-    assert!(call.actor.miner.cell.is_none());
-    assert_eq!(call.actor.view.inventory.slots.as_ptr(), inventory);
+    assert_eq!(world.player(call.player).unwrap().weapon.last_action, 3.);
+    assert!(world.player(call.player).unwrap().miner.cell.is_none());
+    assert_eq!(
+        world
+            .player(call.player)
+            .unwrap()
+            .view
+            .inventory
+            .slots
+            .as_ptr(),
+        inventory
+    );
     assert_eq!(terrain.value(cell), 2); // Publication has not run yet.
     assert!(world.world.get_entity(entity).is_ok());
-    assert!(world.world.get::<Equipment>(entity).is_none());
+    assert!(world.world.get::<Equipment>(entity).is_some());
     assert!(
         world
             .player_action_step(
@@ -381,7 +399,7 @@ fn mining_runs_between_native_validation_and_publication_on_the_action_entity() 
                 &mut catalog,
                 Some(Resume {
                     ticket: call.reply.0,
-                    outcome: Ok((call.actor.clone(), Feedback::Interacted(false))),
+                    outcome: Ok((call.player, Feedback::Interacted(false))),
                     randoms: randoms()
                 }),
             )
@@ -389,7 +407,7 @@ fn mining_runs_between_native_validation_and_publication_on_the_action_entity() 
     );
     let resume = call
         .reply
-        .respond(Ok((call.actor, Feedback::MiningPublished)), call.randoms);
+        .respond(Ok((call.player, Feedback::MiningPublished)), call.randoms);
     assert!(
         world
             .player_action_step(&mut terrain, &mut catalog, Some(resume))
@@ -433,7 +451,7 @@ fn priority_placement_finishes_before_weapon_selection_and_rejected_placement_ca
             .unwrap()
             .unwrap();
         assert!(matches!(call.operation, Operation::Interact));
-        assert!(!call.actor.input.dig);
+        assert!(!world.player(call.player).unwrap().input.dig);
         let cell = IVec3::new(5, 65, 5);
         let request = placement::Request {
             hit: crate::terrain::RayHit {
@@ -450,7 +468,7 @@ fn priority_placement_finishes_before_weapon_selection_and_rejected_placement_ca
         };
         let mut resume = Some(
             call.reply
-                .respond(Ok((call.actor, Feedback::Place(request))), call.randoms),
+                .respond(Ok((call.player, Feedback::Place(request))), call.randoms),
         );
         let mut placed = 0;
         while let Some(call) = world
@@ -461,8 +479,11 @@ fn priority_placement_finishes_before_weapon_selection_and_rejected_placement_ca
                 Operation::PlacementEffect(effect) => {
                     assert!(allowed);
                     assert_eq!(effect.value, BOW);
-                    assert!(!call.actor.input.dig);
-                    assert_eq!(call.actor.view.inventory.slots[0].count, 0);
+                    assert!(!world.player(call.player).unwrap().input.dig);
+                    assert_eq!(
+                        world.player(call.player).unwrap().view.inventory.slots[0].count,
+                        0
+                    );
                     assert!(
                         world
                             .player_action_step(
@@ -470,7 +491,7 @@ fn priority_placement_finishes_before_weapon_selection_and_rejected_placement_ca
                                 &mut catalog,
                                 Some(Resume {
                                     ticket: call.reply.0,
-                                    outcome: Ok((call.actor.clone(), Feedback::MiningPublished)),
+                                    outcome: Ok((call.player, Feedback::MiningPublished)),
                                     randoms: randoms(),
                                 })
                             )
@@ -482,7 +503,10 @@ fn priority_placement_finishes_before_weapon_selection_and_rejected_placement_ca
                 Operation::Effects(_) => Feedback::EffectsPublished,
                 _ => panic!("placement repeated interaction or entered mining"),
             };
-            resume = Some(call.reply.respond(Ok((call.actor, feedback)), call.randoms));
+            resume = Some(
+                call.reply
+                    .respond(Ok((call.player, feedback)), call.randoms),
+            );
         }
         assert_eq!(placed, usize::from(allowed));
         assert_eq!(world.world.resource::<Identities>().players[&1], entity);

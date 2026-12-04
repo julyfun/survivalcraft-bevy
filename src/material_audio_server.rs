@@ -1,9 +1,5 @@
 //! Server-owned material/pitch/clip selection and authoritative listener resolution.
-use crate::{
-    authority::{Actor, Core},
-    material_audio::State,
-    protocol::ServerMessage,
-};
+use crate::{authority::Core, material_audio::State, protocol::ServerMessage};
 use bevy::math::Vec3;
 impl Core {
     pub(crate) fn falling_impact_sound(&mut self, value: u32, position: Vec3) {
@@ -30,13 +26,7 @@ impl Core {
             }
         }
     }
-    pub(crate) fn impact_sound(
-        &mut self,
-        actor: &Actor,
-        value: u32,
-        position: Vec3,
-        loudness: f32,
-    ) {
+    pub(crate) fn impact_sound(&mut self, value: u32, position: Vec3, loudness: f32) {
         let seed = self.config.seed;
         let audio = self
             .blast
@@ -52,14 +42,11 @@ impl Core {
         let Some(sound) = sound else {
             return;
         };
-        self.deliver_material_sound(actor, sound);
+        self.deliver_material_sound(sound);
     }
-    fn deliver_material_sound(&mut self, actor: &Actor, sound: crate::material_audio::Sound) {
+    fn deliver_material_sound(&mut self, sound: crate::material_audio::Sound) {
         for &id in &self.connected {
-            let player = self
-                .player(id)
-                .map(|a| a.view.position)
-                .or_else(|| (id == actor.view.id).then_some(actor.view.position));
+            let player = self.player(id).map(|a| a.view.position);
             if let Some(player) = player {
                 let resolved = sound.for_listeners(std::iter::once(Vec3::from_array(player)));
                 self.events

@@ -69,7 +69,9 @@ impl Core {
                         self.emit_blast(crate::blast::campfire_sound(cell, increase))
                     }
                     Effect::Explosion(request) => {
-                        if self.connected.iter().any(|id| self.player(*id).is_none()) {
+                        if self.simulation.player_action_active()
+                            || self.connected.iter().any(|id| self.player(*id).is_none())
+                        {
                             self.pending_explosions
                                 .push(crate::furnace::ExplosionRequest {
                                     cell: request.cell,

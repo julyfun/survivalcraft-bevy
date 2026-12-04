@@ -83,7 +83,7 @@ impl Core {
         }
         let target_position = Vec3::from_array(report.position);
         if let Some(pitch) = report.outcome.body_pitch {
-            self.body_hit_sound(pitch, target_position, None);
+            self.body_hit_sound(pitch, target_position);
         }
         if matches!(owner, BodyId::Player(_)) && report.outcome.damage > 0. {
             self.hit_value(

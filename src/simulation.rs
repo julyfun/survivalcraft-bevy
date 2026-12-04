@@ -14,6 +14,7 @@ pub mod flight;
 pub mod footfalls;
 pub mod gauges;
 pub mod ignition;
+pub mod interactions;
 pub mod inventories;
 pub mod items;
 pub mod life;

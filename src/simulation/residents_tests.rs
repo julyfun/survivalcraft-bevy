@@ -133,6 +133,12 @@ fn native_ticks_keep_resident_creature_entities_and_components_until_real_death_
             }
         }
         for entity in core.simulation.world.run_system_cached(removed).unwrap() {
+            assert!(
+                !player_entities
+                    .iter()
+                    .any(|(_, original, _)| *original == entity),
+                "A live player lost its components during tick {tick}"
+            );
             if entities.values().any(|original| *original == entity) {
                 assert_eq!(
                     entity, cow_entity,

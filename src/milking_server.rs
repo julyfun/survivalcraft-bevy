@@ -1,11 +1,7 @@
 //! Server-only bucket/udder and health-event herd callbacks.
 use crate::{
-    authority::{Actor, Core},
-    creature_chase,
-    creature_reactions::VoiceCall,
-    locomotion::BodyId,
-    material_audio, milking,
-    protocol::ServerMessage,
+    authority::Core, creature_chase, creature_reactions::VoiceCall, locomotion::BodyId,
+    material_audio, milking, protocol::ServerMessage,
 };
 use bevy::math::Vec3;
 
@@ -27,7 +23,7 @@ impl Core {
             None,
         );
     }
-    pub(crate) fn milk_body(&mut self, actor: &mut Actor, id: BodyId, item: u32) {
+    pub(crate) fn milk_body(&mut self, player: u64, id: BodyId, item: u32) {
         let BodyId::Creature(id) = id else { return };
         let Some(_) = self
             .creatures()
@@ -37,7 +33,7 @@ impl Core {
         else {
             return;
         };
-        if let Some(target) = self.actor_chase_frame(actor) {
+        if let Some(target) = self.simulation.player_frame(player) {
             self.call_herd_help(id, &target, 20., true);
         }
         let success = match self.simulation.milk_creature(id) {
@@ -49,7 +45,14 @@ impl Core {
             }
         };
         self.save_requested |= success;
-        let listener = Some((actor.view.id, Vec3::from_array(actor.view.position)));
+        let Some(position) = self
+            .player(player)
+            .map(|p| Vec3::from_array(p.view.position))
+        else {
+            self.simulation_error = Some("Milking player is missing".into());
+            return;
+        };
+        let listener = None;
         self.creature_voice_with_listener(
             id,
             if success {
@@ -60,14 +63,14 @@ impl Core {
             listener,
         );
         if success
-            && crate::bucket::replace_active(
-                &mut actor.view.inventory,
-                actor.view.selected as usize,
-                item,
-                (item & !1023) | 110,
+            && self.interaction_edit(
+                player,
+                crate::simulation::interactions::Edit::ReplaceSelected {
+                    expected: item,
+                    value: (item & !1023) | 110,
+                },
             )
         {
-            let position = Vec3::from_array(actor.view.position);
             let sound = self
                 .blast
                 .material_audio
@@ -86,10 +89,7 @@ impl Core {
                     self.simulation.time().calendar.game_time,
                 );
             for &id in &self.connected {
-                let at = self
-                    .player(id)
-                    .map(|p| Vec3::from_array(p.view.position))
-                    .or_else(|| (id == actor.view.id).then_some(position));
+                let at = self.player(id).map(|p| Vec3::from_array(p.view.position));
                 if let Some(at) = at {
                     self.events.push((
                         id,

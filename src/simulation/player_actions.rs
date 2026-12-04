@@ -1,6 +1,7 @@
 //! Player action policy on the same entity as the weapon kernel. Native world
-//! interaction and effect publication are synchronous loans, not actor copies.
+//! interaction and effect publication pass IDs; player components remain resident.
 use super::{entities::*, *};
+#[cfg(test)]
 use crate::authority::Actor;
 use bevy::ecs::schedule::SingleThreadedExecutor;
 
@@ -23,19 +24,19 @@ pub struct Token(u64);
 pub struct Call {
     pub reply: Token,
     pub operation: Operation,
-    pub actor: Actor,
+    pub player: PlayerId,
     pub randoms: weapons::Randoms,
     pub save_requested: bool,
 }
 pub struct Resume {
     ticket: u64,
-    outcome: Result<(Actor, Feedback), String>,
+    outcome: Result<(PlayerId, Feedback), String>,
     randoms: weapons::Randoms,
 }
 impl Token {
     pub fn respond(
         self,
-        outcome: Result<(Actor, Feedback), String>,
+        outcome: Result<(PlayerId, Feedback), String>,
         randoms: weapons::Randoms,
     ) -> Resume {
         Resume {
@@ -199,9 +200,8 @@ fn callback(world: &mut World, operation: Operation, boundary: Boundary) -> Resu
         .ok_or("Action callback counter exhausted")?;
     let id = runtime.id;
     let save_requested = runtime.save_requested;
-    let actor = players::detach(world, id)?.ok_or("Action player loan is missing")?;
     // Nested native interactions can cancel another player's weapon. Transfer
-    // this shared stream with the loan, so nested calls retain source RNG order.
+    // this shared stream through the request, so nested calls retain source RNG order.
     let randoms = std::mem::take(&mut *world.resource_mut::<weapons::Randoms>());
     let mut runtime = world.resource_mut::<Runtime>();
     runtime.ticket = ticket;
@@ -210,7 +210,7 @@ fn callback(world: &mut World, operation: Operation, boundary: Boundary) -> Resu
     Ok(Call {
         reply: Token(ticket),
         operation,
-        actor,
+        player: id,
         randoms,
         save_requested,
     })
@@ -222,8 +222,7 @@ fn resume_callback(world: &mut World, resume: Resume) -> Result<(), String> {
         .waiting
         .take()
         .ok_or("Action callback is not pending")?;
-    let (actor, feedback) = resume.outcome?;
-    players::restore(world, actor, true)?;
+    let (_, feedback) = resume.outcome?;
     match (boundary, feedback) {
         (Boundary::Priority, Feedback::Interacted(used)) => {
             complete_interaction(world, Boundary::Priority, used)?
@@ -403,6 +402,9 @@ impl From<Actor> for Owner {
     }
 }
 impl AuthorityWorld {
+    pub fn player_action_active(&self) -> bool {
+        self.world.resource::<Runtime>().active
+    }
     pub fn begin_player_action(
         &mut self,
         frame: Frame,
@@ -458,8 +460,8 @@ impl AuthorityWorld {
         match (&runtime.waiting, &resume) {
             (None, None) => {}
             (Some((ticket, boundary)), Some(resume)) if *ticket == resume.ticket => {
-                if let Ok((actor, feedback)) = &resume.outcome {
-                    if actor.view.id != runtime.id {
+                if let Ok((player, feedback)) = &resume.outcome {
+                    if *player != runtime.id {
                         return Err("Action callback has another player".into());
                     }
                     if !matches!(
@@ -480,7 +482,7 @@ impl AuthorityWorld {
                     }
                 }
             }
-            _ => return Err("Action callback does not match its pending loan".into()),
+            _ => return Err("Action callback does not match its pending request".into()),
         }
         let frame = Frame {
             tick: runtime.frame.tick,

@@ -29,8 +29,6 @@ impl Core {
             spec,
         };
         for &peer in &self.connected {
-            // interact() temporarily owns the acting player outside the map.
-            // That player is already within the authoritative mining reach.
             if self.player(peer).is_none_or(|p| {
                 Vec3::from_array(p.view.position).distance_squared(distance_origin)
                     < radius * radius

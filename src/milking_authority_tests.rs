@@ -123,7 +123,10 @@ fn original_bucket_on_use_all_132_normal_creative_body_fluid_occlusion_and_full_
             }),
             ..Default::default()
         };
-        a = c.interact_owned(a).unwrap().0;
+        let id = a.view.id;
+        c.put_player(id, a);
+        c.interact_player(id).unwrap();
+        let a = c.player(id).unwrap();
         assert_eq!(
             a.view.inventory.slot(0).value,
             row["after"][0].as_u64().unwrap() as u32,
