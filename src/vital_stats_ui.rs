@@ -134,10 +134,16 @@ type Labels<'w, 's> = Query<
     (Without<DialogBox>, Without<FactorOnly>),
 >;
 #[derive(Component)]
-pub(crate) struct Half {
+pub(crate) struct BarFill {
     field: Field,
-    index: usize,
+    index: u32,
 }
+type BarFills<'w, 's> = Query<
+    'w,
+    's,
+    (&'static BarFill, &'static mut Node),
+    (Without<Label>, Without<DialogBox>, Without<FactorOnly>),
+>;
 #[derive(Component)]
 pub(crate) struct DialogRoot;
 #[derive(Component)]
@@ -146,6 +152,17 @@ pub(crate) struct DialogBox;
 pub(crate) struct Scroll;
 #[derive(Component)]
 pub(crate) struct FactorOnly;
+fn bar_color(field: Field) -> Color {
+    match field {
+        Field::Health => Color::srgb_u8(160, 32, 0),
+        Field::Stamina => Color::srgb_u8(0, 128, 0),
+        Field::Food => Color::srgb_u8(112, 64, 0),
+        Field::Sleep => Color::srgb_u8(112, 112, 136),
+        Field::Temperature => Color::srgb_u8(0, 96, 255),
+        Field::Wetness => Color::srgb_u8(0, 0, 128),
+        _ => Color::srgb_u8(255, 208, 128),
+    }
+}
 fn node(x: f32, y: f32, w: f32, h: f32) -> Node {
     Node {
         position_type: PositionType::Absolute,
@@ -271,39 +288,36 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                     p.spawn(node(x + 120., y, 148., 36.)).with_children(|p| {
                         button_skin(p, "vital-frame");
                         if field.bar().is_some() {
-                            for (index, quad) in crate::value_bar::halves(
-                                0.,
-                                10,
-                                Vec2::new(14., 28.),
-                                Vec2::splat(4.),
-                                [Vec2::new(567., 51.), Vec2::new(583., 83.)],
-                                [255; 4],
-                                [48, 48, 48, 80],
-                            )
-                            .into_iter()
-                            .enumerate()
-                            {
+                            let atlas = assets.load("imported/Atlases/AtlasTexture.png");
+                            for index in 0..10 {
+                                let icon = |color| ImageNode {
+                                    image: atlas.clone(),
+                                    rect: Some(Rect::new(567., 51., 583., 83.)),
+                                    color,
+                                    ..default()
+                                };
                                 p.spawn((
-                                    Half { field, index },
-                                    ImageNode {
-                                        image: assets.load("imported/Atlases/AtlasTexture.png"),
-                                        rect: Some(Rect::from_corners(quad.uv[0], quad.uv[2])),
-                                        color: Color::srgba_u8(
-                                            quad.color[0],
-                                            quad.color[1],
-                                            quad.color[2],
-                                            quad.color[3],
-                                        ),
-                                        ..default()
-                                    },
-                                    node(
-                                        quad.position[0].x,
-                                        quad.position[0].y,
-                                        quad.position[2].x - quad.position[0].x,
-                                        quad.position[2].y - quad.position[0].y,
-                                    ),
+                                    icon(Color::srgba_u8(48, 48, 48, 80)),
+                                    node(4. + index as f32 * 14., 4., 14., 28.),
                                     Pickable::IGNORE,
-                                ));
+                                ))
+                                .with_children(|p| {
+                                    p.spawn((
+                                        BarFill { field, index },
+                                        Node {
+                                            overflow: Overflow::clip(),
+                                            ..node(0., 0., 0., 28.)
+                                        },
+                                        Pickable::IGNORE,
+                                    ))
+                                    .with_children(|p| {
+                                        p.spawn((
+                                            icon(bar_color(field)),
+                                            node(0., 0., 14., 28.),
+                                            Pickable::IGNORE,
+                                        ));
+                                    });
+                                });
                             }
                         } else {
                             text(
@@ -720,7 +734,7 @@ pub fn update(
     mut popup: Single<&mut Visibility, (With<DialogRoot>, Without<Panel>)>,
     mut box_node: Single<(Entity, &mut Node), With<DialogBox>>,
     mut labels: Labels,
-    mut halves: Query<(&Half, &mut ImageNode)>,
+    mut fills: BarFills,
     mut factors: Single<&mut Node, (With<FactorOnly>, Without<DialogBox>)>,
     mut skin: Query<(&ChildOf, &mut crate::inventory_skin::Skin)>,
 ) {
@@ -836,32 +850,13 @@ pub fn update(
             text.value = value;
         }
     }
-    for (half, mut image) in &mut halves {
+    for (fill, mut node) in &mut fills {
         let value = game
             .stats
             .as_ref()
-            .and_then(|s| half.field.bar().map(|index| s.bars[index]))
+            .and_then(|s| fill.field.bar().map(|index| s.bars[index]))
             .unwrap_or(0.);
-        let lit = match half.field {
-            Field::Health => [160, 32, 0, 255],
-            Field::Stamina => [0, 128, 0, 255],
-            Field::Food => [112, 64, 0, 255],
-            Field::Sleep => [112, 112, 136, 255],
-            Field::Temperature => [0, 96, 255, 255],
-            Field::Wetness => [0, 0, 128, 255],
-            _ => [255, 208, 128, 255],
-        };
-        let color = if crate::value_bar::lit(value, 10, half.index as u32) {
-            lit
-        } else {
-            [48, 48, 48, 80]
-        };
-        image.color = Color::srgba_u8(color[0], color[1], color[2], color[3]);
-        image.rect = Some(Rect::new(
-            if half.index % 2 == 0 { 567. } else { 575. },
-            51.,
-            if half.index % 2 == 0 { 575. } else { 583. },
-            83.,
-        ));
+        let lit = |half| crate::value_bar::lit(value, 10, fill.index * 2 + half);
+        node.width = Val::Px(7. * (u8::from(lit(0)) + u8::from(lit(1))) as f32);
     }
 }

@@ -28,7 +28,7 @@ pub fn clear(world: &mut World) {
     crate::thermometer_view::clear(world);
     crate::wildlife::clear(world);
     despawn::<crate::dropped::Dropped>(world);
-    despawn::<crate::client::RemotePlayer>(world);
+    despawn::<crate::client::PlayerAvatar>(world);
     despawn::<crate::blast_view::Flight>(world);
     despawn::<crate::blast_view::ExplosionSprite>(world);
     despawn::<crate::burnt_view::Sprite>(world);

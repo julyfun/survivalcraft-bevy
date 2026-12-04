@@ -25,6 +25,7 @@ pub fn configure(app: &mut App) {
             actors::ActorsStep,
             model_sounds
                 .in_set(Phase::Models)
+                .after(Phase::Footsteps)
                 .after(models::Controllers),
         );
     #[cfg(test)]

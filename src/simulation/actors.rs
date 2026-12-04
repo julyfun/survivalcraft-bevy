@@ -12,21 +12,23 @@ pub fn configure(app: &mut App) {
                 Phase::Drive,
                 Phase::Spatial,
                 Phase::Integrate,
-                Phase::Act,
-                Phase::Project,
+                Phase::Readback,
                 Phase::Contacts,
-                Phase::Footsteps,
-                Phase::Models,
             )
                 .chain(),
+        )
+        // Model poses and player footsteps work on independent state.
+        // Their sounds still enter the shared stream in the original order.
+        .configure_sets(
+            ActorsStep,
+            (Phase::Footsteps, Phase::Models).after(Phase::Contacts),
         )
         .add_systems(ActorsStep, begin.before(Phase::Brains));
     for phase in [
         Phase::Drive,
         Phase::Spatial,
         Phase::Integrate,
-        Phase::Act,
-        Phase::Project,
+        Phase::Readback,
         Phase::Contacts,
         Phase::Footsteps,
         Phase::Models,

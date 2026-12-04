@@ -39,6 +39,7 @@ pub struct Client {
     pub aim: Option<crate::weapon_aim::View>,
     pub ranged: Option<crate::weapon_aim::Statistics>,
     pub others: Vec<PlayerView>,
+    pub avatar: Option<AvatarTarget>,
     pub creatures: Vec<CreatureView>,
     pub burning: Vec<crate::on_fire::View>,
     pub thermometers: Vec<crate::meters::View>,
@@ -151,6 +152,7 @@ impl Client {
             aim: None,
             ranged: None,
             others: Vec::new(),
+            avatar: None,
             creatures: Vec::new(),
             burning: Vec::new(),
             thermometers: Vec::new(),
@@ -426,6 +428,7 @@ impl Client {
                                 aim: welcome.you.aim.clone(),
                                 ranged: welcome.you.ranged.clone(),
                                 others: Vec::new(),
+                                avatar: Some(AvatarTarget::from(&welcome.you)),
                                 creatures: Vec::new(),
                                 burning: Vec::new(),
                                 thermometers: Vec::new(),
@@ -689,6 +692,8 @@ pub fn receive(
                 client.settled.clear();
                 world.moving = Default::default();
                 client.prediction = Default::default();
+                client.avatar = None;
+                client.others.clear();
                 client.world_resets = client.world_resets.saturating_add(1);
                 if let Some(scene) = &mut landscape {
                     scene.reset(&mut commands);
@@ -781,6 +786,7 @@ pub fn receive(
                 world.set_environment(environment);
                 world.weather = weather.clone();
                 game.weather = weather;
+                client.avatar = Some(AvatarTarget::from(&you));
                 game.inventory = you.inventory;
                 client.snapshot_acknowledged = you.acknowledged;
                 game.personal_crafting = you.personal_crafting;
@@ -991,7 +997,6 @@ pub fn receive(
                 &assets,
                 match kind.as_str() {
                     "crushed" => "imported/Audio/Crushed.wav",
-                    "pickup" => "imported/Audio/PickableCollected.wav",
                     "experience" => "imported/Audio/ExperienceCollected.wav",
                     "water_splash" => "imported/Audio/Splashes/Splash1.wav",
                     "magma_splash" | "sizzle" => "imported/Audio/Sizzles/Sizzle1.wav",
@@ -1075,39 +1080,197 @@ pub fn checkpoint(
         game.save_now = false;
     }
 }
+#[derive(Clone, Copy)]
+pub struct AvatarTarget {
+    pub eye: Vec3,
+    yaw: f32,
+    crouch: f32,
+    pub dead: bool,
+    flying: bool,
+}
+impl From<&PlayerView> for AvatarTarget {
+    fn from(view: &PlayerView) -> Self {
+        Self {
+            eye: Vec3::from_array(view.position),
+            yaw: view.yaw,
+            crouch: view.crouch,
+            dead: view.health <= 0.,
+            flying: view.flying,
+        }
+    }
+}
+impl AvatarTarget {
+    fn feet(self) -> Vec3 {
+        self.eye - crate::locomotion::eye_offset(self.crouch, self.yaw)
+    }
+}
+
+impl Client {
+    pub fn terrain_center(&self) -> Option<IVec2> {
+        self.avatar
+            .map(|target| crate::terrain::key(target.eye.floor().as_ivec3()))
+    }
+
+    pub fn avatar_layers<'a>(
+        &'a self,
+        game: &'a Session,
+        id: PlayerId,
+    ) -> Option<&'a [Vec<u32>; 4]> {
+        if id == self.id {
+            self.avatar.filter(|v| v.dead).map(|_| &game.clothes.layers)
+        } else {
+            self.others
+                .iter()
+                .find(|v| v.id == id)
+                .map(|v| &v.clothes.layers)
+        }
+    }
+}
+
 #[derive(Component)]
-pub struct RemotePlayer(pub PlayerId);
+pub struct PlayerAvatar(pub PlayerId);
+
+#[derive(Component)]
+pub struct AvatarPose {
+    feet: Vec3,
+    yaw: Quat,
+    phase: f32,
+    stride: f32,
+    fall: f32,
+}
+
+impl AvatarPose {
+    fn new(target: AvatarTarget) -> Self {
+        Self {
+            feet: target.feet(),
+            yaw: Quat::from_rotation_y(target.yaw),
+            phase: 0.,
+            stride: 0.,
+            fall: 0.,
+        }
+    }
+
+    fn advance(&mut self, target: AvatarTarget, dt: f32) -> Transform {
+        let blend = (dt * 15.).min(1.);
+        let previous = self.feet;
+        let next = target.feet();
+        let teleported = previous.distance_squared(next) > 16.;
+        self.feet = if teleported {
+            next
+        } else {
+            previous.lerp(next, blend)
+        };
+        self.yaw = self.yaw.slerp(Quat::from_rotation_y(target.yaw), blend);
+        let distance = if teleported || target.dead || target.flying {
+            0.
+        } else {
+            (self.feet - previous).xz().length()
+        };
+        self.phase = (self.phase + distance * 4.).rem_euclid(std::f32::consts::TAU);
+        let stride = (distance / dt.max(0.001) * 0.2).min(1.);
+        self.stride += blend * (stride - self.stride);
+        self.fall = if target.dead {
+            (self.fall + dt * 3.).min(1.)
+        } else {
+            0.
+        };
+        let fall = self.fall * self.fall;
+        let tilt = Quat::from_rotation_x(fall * std::f32::consts::FRAC_PI_2);
+        let pivot = self.yaw * Vec3::NEG_Z * (0.5 * crate::locomotion::HEIGHT * fall);
+        Transform::from_translation(self.feet + pivot + Vec3::Y * (0.22 * fall))
+            .with_rotation(self.yaw * tilt)
+    }
+
+    pub fn light_probe(&self) -> IVec3 {
+        (self.feet + Vec3::Y * 0.8).floor().as_ivec3()
+    }
+
+    pub fn swing(&self) -> f32 {
+        self.phase.sin() * self.stride * (1. - self.fall)
+    }
+}
+
 pub fn avatars(
     mut commands: Commands,
     client: Res<Client>,
     time: Res<Time>,
-    mut avatars: Query<(Entity, &RemotePlayer, &mut Transform)>,
+    mut avatars: Query<(Entity, &PlayerAvatar, &mut AvatarPose, &mut Transform)>,
 ) {
-    for (entity, id, mut t) in &mut avatars {
-        if let Some(v) = client.others.iter().find(|v| v.id == id.0) {
-            let target =
-                Vec3::from_array(v.position) - crate::locomotion::eye_offset(v.crouch, v.yaw);
-            t.translation = t
-                .translation
-                .lerp(target, (time.delta_secs() * 15.).min(1.));
-            t.rotation = t.rotation.slerp(
-                Quat::from_rotation_y(v.yaw),
-                (time.delta_secs() * 15.).min(1.),
-            );
+    let mut targets: std::collections::BTreeMap<_, _> = client
+        .others
+        .iter()
+        .map(|view| (view.id, AvatarTarget::from(view)))
+        .collect();
+    if let Some(own) = client.avatar.filter(|target| target.dead) {
+        targets.insert(client.id, own);
+    }
+    for (entity, id, mut pose, mut transform) in &mut avatars {
+        if let Some(target) = targets.remove(&id.0) {
+            *transform = pose.advance(target, time.delta_secs());
         } else {
             commands.entity(entity).despawn();
         }
     }
-    for v in &client.others {
-        if avatars.iter().any(|(_, id, _)| id.0 == v.id) {
-            continue;
-        }
+    for (id, target) in targets {
+        let pose = AvatarPose::new(target);
         commands.spawn((
-            RemotePlayer(v.id),
+            PlayerAvatar(id),
             Visibility::Visible,
-            Transform::from_translation(
-                Vec3::from_array(v.position) - crate::locomotion::eye_offset(v.crouch, v.yaw),
-            ),
+            Transform::from_translation(pose.feet).with_rotation(pose.yaw),
+            pose,
         ));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn avatar_walks_falls_and_hides_its_body_on_respawn() {
+    use bevy::time::TimeUpdateStrategy;
+    let mut owner = Welcome::menu().you;
+    owner.id = 1;
+    owner.health = 1.;
+    let mut remote = owner.clone();
+    remote.id = 2;
+    let mut client = Client::dormant();
+    client.id = owner.id;
+    client.avatar = Some(AvatarTarget::from(&owner));
+    client.others.push(remote.clone());
+    let mut app = App::new();
+    app.add_plugins(bevy::time::TimePlugin)
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            50,
+        )))
+        .insert_resource(client)
+        .add_systems(Update, avatars);
+    app.update();
+    let mut query = app
+        .world_mut()
+        .query::<(&PlayerAvatar, &AvatarPose, &Transform)>();
+    assert_eq!(query.single(app.world()).unwrap().0.0, remote.id);
+
+    remote.position[0] += 0.3;
+    owner.health = 0.;
+    {
+        let mut client = app.world_mut().resource_mut::<Client>();
+        client.avatar = Some(AvatarTarget::from(&owner));
+        client.others[0] = remote;
+    }
+    app.update();
+    let (_, gait, _) = query
+        .iter(app.world())
+        .find(|(id, _, _)| id.0 == 2)
+        .unwrap();
+    assert!(gait.swing().abs() > 0.1);
+    for _ in 0..10 {
+        app.update();
+    }
+    let (_, _, corpse) = query
+        .iter(app.world())
+        .find(|(id, _, _)| id.0 == 1)
+        .unwrap();
+    assert!(corpse.up().y.abs() < 0.01);
+    owner.health = 1.;
+    app.world_mut().resource_mut::<Client>().avatar = Some(AvatarTarget::from(&owner));
+    app.update();
+    assert_eq!(query.single(app.world()).unwrap().0.0, 2);
 }

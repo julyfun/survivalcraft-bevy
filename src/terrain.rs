@@ -416,8 +416,11 @@ impl Terrain {
         }
     }
     pub fn column(&self, k: IVec2, x: i32, z: i32) -> &[u16] {
-        let i = Chunk::index(x, 0, z);
-        &self.chunks[&k].cells[i..i + 256]
+        static EMPTY: [u16; 256] = [0; 256];
+        self.chunks.get(&k).map_or(&EMPTY, |chunk| {
+            let i = Chunk::index(x, 0, z);
+            &chunk.cells[i..i + 256]
+        })
     }
     #[cfg(test)]
     pub fn ray_hit(&self, start: Vec3, dir: Vec3) -> Option<RayHit> {

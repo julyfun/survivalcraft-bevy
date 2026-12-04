@@ -85,10 +85,30 @@ fn material(
 
 fn pickables(
     mut items: ResMut<items::Pool>,
+    frame: Res<Frame>,
+    rules: Res<Rules>,
+    mut audio: ResMut<reactions::Audio>,
     audience: Audience,
     mut outbox: ResMut<Outbox>,
 ) -> Result<(), String> {
     for effect in std::mem::take(&mut items.0.effects) {
+        if effect.kind == "pickup" {
+            let sound = audio
+                .0
+                .get_or_insert_with(|| {
+                    material_audio::State::new(rules.seed ^ 0x534d5049, rules.seed ^ 0x534d434c)
+                })
+                .fixed(
+                    "Audio/PickableCollected".into(),
+                    0.7,
+                    -0.4,
+                    Vec3::from_array(effect.position),
+                    2.,
+                    frame.game_time,
+                );
+            audience.material(&mut outbox, &sound, false);
+            continue;
+        }
         if let Some(id) = effect.player {
             outbox
                 .0

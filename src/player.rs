@@ -133,11 +133,13 @@ pub fn move_player(
             ) as usize;
         }
     }
+    let shift = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
     let dir = |plus, minus| (keys.pressed(plus) as i8 - keys.pressed(minus) as i8) as f32;
     client.input.axes = if control {
         [
             dir(KeyCode::KeyD, KeyCode::KeyA),
-            dir(KeyCode::Space, KeyCode::ShiftLeft),
+            f32::from(u8::from(keys.pressed(KeyCode::Space)))
+                - f32::from(u8::from(keys.any_pressed(shift))),
             dir(KeyCode::KeyS, KeyCode::KeyW),
         ]
     } else {
@@ -165,14 +167,11 @@ pub fn move_player(
     client.input.active =
         client.connected && (game.playing || matches!(game.page, Page::Craft | Page::Stats));
     client.input.dig = control
-        && if game.survival {
-            mouse.pressed(MouseButton::Left)
-        } else {
-            mouse.just_pressed(MouseButton::Left) || client.input.dig
-        };
+        && (mouse.pressed(MouseButton::Left)
+            || (!game.survival && (mouse.just_pressed(MouseButton::Left) || client.input.dig)));
     client.input.jump |= control && keys.just_pressed(KeyCode::Space);
     client.input.toggle_flight |= control && !game.survival && keys.just_pressed(KeyCode::KeyF);
-    client.input.toggle_crouch |= control && keys.just_pressed(KeyCode::ShiftLeft);
+    client.input.toggle_crouch |= control && keys.any_just_pressed(shift);
     let weapon = game
         .held()
         .is_some_and(|v| crate::weapon_aim::supported(v, &throwables));

@@ -219,6 +219,27 @@ pub fn corner(value: u32, front: u32, back: u32) -> u32 {
 }
 pub const CUBE: [[f32; 6]; 1] = [[0., 0., 0., 1., 1., 1.]];
 const SNOW: [[f32; 6]; 1] = [[0., 0., 0., 1., 0.125, 1.]];
+// Initialized SpikedPlankBlock bounds, in packed-data order. Rounded off
+// the original rotations' floating point error at integer cell boundaries.
+const SPIKE_BOXES: [[[f32; 6]; 1]; 12] = [
+    [[0., 0., 0., 1., 0.5625, 1.]],
+    [[0., 0., 0., 1., 0.10047865, 1.]],
+    [[0., 0.4375, 0., 1., 1., 1.]],
+    [[0., 0.89952135, 0., 1., 1., 1.]],
+    [[0., 0., 0., 1., 1., 0.5625]],
+    [[0., 0., 0., 1., 1., 0.10047865]],
+    [[0., 0., 0., 0.5625, 1., 1.]],
+    [[0., 0., 0., 0.10047865, 1., 1.]],
+    [[0., 0., 0.4375, 1., 1., 1.]],
+    [[0., 0., 0.89952135, 1., 1., 1.]],
+    [[0.4375, 0., 0., 1., 1., 1.]],
+    [[0.89952135, 0., 0., 1., 1., 1.]],
+];
+
+pub fn spike_face(value: u32) -> usize {
+    (((value >> 15) + 4) % 6) as usize
+}
+
 pub fn boxes(value: u32) -> &'static [[f32; 6]] {
     if let Some(boxes) = crate::torch::boxes(value) {
         return boxes;
@@ -234,6 +255,9 @@ pub fn boxes(value: u32) -> &'static [[f32; 6]] {
     }
     if let Some(boxes) = crate::fluids::interaction_boxes(value) {
         return boxes;
+    }
+    if value & 1023 == 86 {
+        return SPIKE_BOXES.get((value >> 14) as usize).unwrap_or(&CUBE);
     }
     if value & 1023 == 61 {
         return &SNOW;
@@ -262,6 +286,9 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
             },
             false,
         );
+    }
+    if item & 1023 == 86 {
+        return (86 | (((face as u32 + 2) % 6) << 15), false);
     }
     if item & 1023 == 209 {
         return (209 | (3 << 14), false);

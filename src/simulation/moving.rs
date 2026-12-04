@@ -94,6 +94,7 @@ pub fn notify(terrain: &Terrain, pending: &mut BTreeSet<[i32; 3]>, p: IVec3, ena
         return;
     }
     for d in [
+        IVec3::ZERO,
         IVec3::X,
         IVec3::NEG_X,
         IVec3::Y,

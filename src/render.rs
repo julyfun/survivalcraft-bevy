@@ -1,5 +1,5 @@
 use crate::{
-    Player,
+    client::Client,
     terrain::{Terrain, key},
 };
 use bevy::{
@@ -180,7 +180,7 @@ pub(crate) fn occludes(value: u32, face: usize, current: u16) -> bool {
             ))
 }
 const OPPOSITE: [usize; 6] = [2, 3, 0, 1, 5, 4];
-fn light_intensity(level: u8) -> f32 {
+pub(crate) fn light_intensity(level: u8) -> f32 {
     crate::lighting::intensity(level)
 }
 pub(crate) fn lit_color(color: [f32; 4], intensity: f32) -> [f32; 4] {
@@ -273,6 +273,7 @@ pub(crate) fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8
     let mut pos = Vec::new();
     let mut normals = Vec::new();
     let mut uv = Vec::new();
+    let mut tiles = Vec::new();
     let mut colors = Vec::new();
     let mut indices = Vec::new();
     for z in 0..16 {
@@ -317,6 +318,35 @@ pub(crate) fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8
                         crate::electricity::intensity(value),
                         (data & 7) as u8,
                     ));
+                }
+                if id == 86
+                    && let Some(model) = crate::draw_models::model(86)
+                {
+                    // Reuse the item's original model and atlas UVs on the mounted face.
+                    let geometry = model.geometry(crate::draw_models::Mode::Third);
+                    let face = crate::shapes::spike_face(value);
+                    let rotation = Quat::from_rotation_arc(Vec3::Y, NORMALS[face].as_vec3());
+                    let cell = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
+                    let light = light_intensity(world.light_at(cell + NORMALS[face]));
+                    let origin = Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
+                    let retracted = data & 1 != 0;
+                    let offset = pos.len() as u32;
+                    for v in &geometry.vertices {
+                        let mut local = Vec3::from_array(v.position);
+                        if retracted {
+                            local.y = local.y.min(0.10047865);
+                        }
+                        pos.push((origin + rotation * (local - 0.5 * Vec3::Y)).to_array());
+                        normals.push(NORMALS[face].as_vec3().to_array());
+                        uv.push(v.uv);
+                        let [r, g, b, a] = v.color;
+                        let color = Color::srgba_u8(r, g, b, a).to_linear().to_f32_array();
+                        colors.push(lit_color(color, light));
+                    }
+                    for tri in geometry.indices.chunks_exact(3) {
+                        indices.extend([offset + tri[0], offset + tri[2], offset + tri[1]]);
+                    }
+                    continue;
                 }
                 let fluid_surface = crate::fluids::level_height(value).and_then(|height| {
                     let p = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
@@ -444,6 +474,12 @@ pub(crate) fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8
                     indices.extend([0, 1, 2, 2, 1, 0, 2, 3, 0, 0, 3, 2].map(|i| base + i));
                     continue;
                 }
+                let cell = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
+                let cotton = (id == 204)
+                    .then(|| {
+                        crate::block_properties::world_debris(world, value, cell.as_vec3(), 1.)
+                    })
+                    .flatten();
                 let leaf_tint = crate::leaves::supported(value).then(|| {
                     crate::leaves::world_color(
                         world,
@@ -531,7 +567,7 @@ pub(crate) fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8
                         }
                         19 => 85,
                         174 => rye_tile(value),
-                        204 => 30,
+                        204 => cotton.as_ref().map_or(30, |spec| spec.slot as u32),
                         232 if plant => 104,
                         233 if plant => 105,
                         8 => tile(id, face),
@@ -577,12 +613,24 @@ pub(crate) fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8
                             [1.; 4]
                         };
                     }
-                    let cell = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
+                    if let Some(spec) = &cotton {
+                        let [r, g, b, a] = spec.color;
+                        tint = Color::srgba_u8(r, g, b, a).to_linear().to_f32_array();
+                    }
                     let face_factor = if plant {
                         1.
                     } else {
                         [0.84, 0.62, 0.84, 0.62, 1., 0.5][face]
                     };
+                    // An MSAA fragment can shade just outside its triangle.
+                    // Retain the face's atlas tile so it cannot sample a neighbor.
+                    tiles.resize(offset as usize, [-1.; 2]);
+                    let tile_center = if fluid_surface.is_some() {
+                        [-1.; 2]
+                    } else {
+                        crate::fluids::atlas_uv(slot, 0.5, 0.5, false)
+                    };
+                    tiles.extend([tile_center; 4]);
                     for (i, vertex) in CORNERS[face].iter().enumerate() {
                         let [dx, dy, dz] = if plant {
                             let u = if i == 1 || i == 2 { 1 } else { 0 };
@@ -668,6 +716,7 @@ pub(crate) fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8
             }
         }
     }
+    tiles.resize(uv.len(), [-1.; 2]);
     (
         Mesh::new(
             PrimitiveTopology::TriangleList,
@@ -676,6 +725,7 @@ pub(crate) fn chunk_mesh(world: &Terrain, k: IVec2) -> (Mesh, Vec<(IVec3, u8, u8
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, tiles)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
         .with_inserted_indices(Indices::U32(indices)),
         lamps,
@@ -732,12 +782,14 @@ fn fire_mesh(world: &Terrain, k: IVec2) -> Option<Mesh> {
 }
 pub fn stream(
     mut commands: Commands,
-    player: Single<&Transform, With<Player>>,
+    client: Res<Client>,
     mut world: ResMut<Terrain>,
     mut scene: ResMut<Landscape>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let center = key(player.translation.floor().as_ivec3());
+    let Some(center) = client.terrain_center() else {
+        return;
+    };
     let radius = 4;
     scene.meshes.retain(|k, e| {
         if (*k - center).abs().max_element() <= radius {
@@ -755,9 +807,12 @@ pub fn stream(
             false
         }
     });
-    world
-        .chunks
-        .retain(|k, _| (*k - center).abs().max_element() <= radius + 1);
+    // The authority keeps sent chunks within this same window. Camera prediction
+    // and the death camera can look across its boundary independently.
+    let in_range = |k: &IVec2| (*k - center).abs().max_element() <= crate::protocol::VIEW_RADIUS;
+    world.chunks.retain(|k, _| in_range(k));
+    world.lights.retain(|k, _| in_range(k));
+    world.dirty.retain(in_range);
     let mut needed = Vec::new();
     scene
         .lamp_sources
@@ -765,22 +820,15 @@ pub fn stream(
     for z in -radius..=radius {
         for x in -radius..=radius {
             let k = center + IVec2::new(x, z);
-            if !scene.meshes.contains_key(&k) || world.dirty.contains(&k) {
+            if world.chunks.contains_key(&k)
+                && (!scene.meshes.contains_key(&k) || world.dirty.contains(&k))
+            {
                 needed.push((x * x + z * z, k));
             }
         }
     }
     needed.sort_unstable_by_key(|entry| entry.0);
     for (_, k) in needed.into_iter().take(3) {
-        for d in [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
-            world.ensure(k + d);
-        }
-        if [IVec2::ZERO, IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y]
-            .iter()
-            .any(|d| !world.chunks.contains_key(&(k + *d)))
-        {
-            continue;
-        }
         let (terrain_mesh, lamps) = chunk_mesh(&world, k);
         scene.lamp_sources.insert(k, lamps);
         let mesh = Mesh3d(meshes.add(terrain_mesh));

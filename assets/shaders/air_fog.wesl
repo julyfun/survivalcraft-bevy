@@ -7,7 +7,14 @@ import bevy_pbr::render::{
 import package::shaders::world_fog;
 @fragment
 fn fragment(in:VertexOutput,@builtin(front_facing) is_front:bool)->FragmentOutput {
-    var input=pbr_input_from_standard_material(in,is_front);
+    var sample=in;
+    @if(VERTEX_UVS_A && VERTEX_UVS_B) {
+        if in.uv_b.x >= 0.0 {
+            let half_tile=vec2<f32>((0.5-0.001)/16.0);
+            sample.uv=clamp(in.uv,in.uv_b-half_tile,in.uv_b+half_tile);
+        }
+    }
+    var input=pbr_input_from_standard_material(sample,is_front);
     input.material.base_color=alpha_discard(input.material.flags,input.material.alpha_cutoff,input.material.base_color);
     var out:FragmentOutput;
     if (input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT)==0u {out.color=apply_pbr_lighting(input);}

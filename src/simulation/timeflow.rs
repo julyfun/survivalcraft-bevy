@@ -20,20 +20,31 @@ impl Default for WorldTime {
     }
 }
 pub enum Operation {
+    #[cfg(test)]
     Tick,
+    #[cfg(test)]
     Activity,
-    Next { completed: u32 },
+    Next {
+        completed: u32,
+    },
+    #[cfg(test)]
     PrepareEnvironment,
-    FinishEnvironment { season: u8 },
+    #[cfg(test)]
+    FinishEnvironment {
+        season: u8,
+    },
     CyclePeriod,
 }
 #[derive(Resource, Default)]
 pub struct Requests(pub Vec<Operation>);
 #[derive(Resource, Default)]
 pub struct Events {
+    #[cfg(test)]
     pub active: bool,
     pub simulate: bool,
+    #[cfg(test)]
     pub expired: Vec<PlayerId>,
+    #[cfg(test)]
     pub environment: Option<crate::calendar::View>,
     pub period: Option<crate::calendar::Period>,
     pub error: Option<String>,
@@ -82,6 +93,98 @@ type PlayerData = (
     &'static Conditions,
     &'static Actions,
 );
+type Players<'w, 's> = Query<'w, 's, PlayerData, With<Simulated>>;
+
+fn validate_time(state: &WorldTime, frame: &Frame) -> Result<(), String> {
+    if !valid(state, frame) {
+        return Err("World time requires valid climate and finite nonnegative clocks".into());
+    }
+    Ok(())
+}
+
+fn increment_tick(frame: &mut Frame, players: &Players) -> Result<Vec<PlayerId>, String> {
+    frame.tick = frame
+        .tick
+        .checked_add(1)
+        .ok_or("Authority tick counter exhausted")?;
+    let mut expired: Vec<_> = players
+        .iter()
+        .filter_map(|(identity, controller, _, _, actions)| {
+            let BodyId::Player(id) = identity.id else {
+                return None;
+            };
+            (actions.weapon.binding.is_some()
+                && frame.tick.saturating_sub(controller.last_input) > 15)
+                .then_some(id)
+        })
+        .collect();
+    expired.sort_unstable();
+    Ok(expired)
+}
+
+fn is_active(frame: &Frame, players: &Players) -> bool {
+    players.iter().any(|(_, controller, ..)| {
+        controller.input.active && frame.tick.saturating_sub(controller.last_input) <= 15
+    })
+}
+
+fn advance_environment(state: &mut WorldTime, dt: f32) -> crate::calendar::View {
+    state.elapsed += f64::from(dt);
+    state.calendar.advance(dt);
+    let view = state.calendar.view(state.elapsed);
+    state
+        .weather
+        .update_precipitation(state.elapsed, dt, view.season);
+    view
+}
+
+fn update_frame(frame: &mut Frame, state: &WorldTime) {
+    frame.age = state.elapsed;
+    frame.game_time = state.calendar.game_time;
+}
+
+pub(super) fn advance_network_tick(
+    state: Res<WorldTime>,
+    mut frame: ResMut<Frame>,
+    players: Players,
+) -> Result<Vec<PlayerId>, String> {
+    validate_time(&state, &frame)?;
+    let expired = increment_tick(&mut frame, &players)?;
+    update_frame(&mut frame, &state);
+    Ok(expired)
+}
+
+pub(super) fn activity(
+    state: Res<WorldTime>,
+    frame: Res<Frame>,
+    players: Players,
+) -> Result<bool, String> {
+    validate_time(&state, &frame)?;
+    Ok(is_active(&frame, &players))
+}
+
+pub(super) fn prepare_environment(
+    mut state: ResMut<WorldTime>,
+    mut frame: ResMut<Frame>,
+) -> Result<crate::calendar::View, String> {
+    validate_time(&state, &frame)?;
+    let view = advance_environment(&mut state, frame.dt);
+    update_frame(&mut frame, &state);
+    Ok(view)
+}
+
+pub(super) fn finish_environment(
+    In(season): In<Result<u8, String>>,
+    mut state: ResMut<WorldTime>,
+    frame: Res<Frame>,
+) -> Result<(), String> {
+    let season = season?;
+    validate_time(&state, &frame)?;
+    let elapsed = state.elapsed;
+    state.weather.update_fog(elapsed, frame.dt, season);
+    Ok(())
+}
+
 fn process(
     mut state: ResMut<WorldTime>,
     mut frame: ResMut<Frame>,
@@ -90,38 +193,22 @@ fn process(
     players: Query<PlayerData, With<Simulated>>,
 ) {
     *events = Events::default();
-    if !valid(&state, &frame) {
-        events.error =
-            Some("World time requires valid climate and finite nonnegative clocks".into());
+    if let Err(error) = validate_time(&state, &frame) {
+        events.error = Some(error);
         return;
     }
     for operation in std::mem::take(&mut requests.0) {
         match operation {
-            Operation::Tick => {
-                let Some(tick) = frame.tick.checked_add(1) else {
-                    events.error = Some("Authority tick counter exhausted".into());
+            #[cfg(test)]
+            Operation::Tick => match increment_tick(&mut frame, &players) {
+                Ok(expired) => events.expired = expired,
+                Err(error) => {
+                    events.error = Some(error);
                     return;
-                };
-                frame.tick = tick;
-                events.expired = players
-                    .iter()
-                    .filter_map(|(identity, controller, _, _, actions)| {
-                        let BodyId::Player(id) = identity.id else {
-                            return None;
-                        };
-                        (actions.weapon.binding.is_some()
-                            && tick.saturating_sub(controller.last_input) > 15)
-                            .then_some(id)
-                    })
-                    .collect();
-                events.expired.sort_unstable();
-            }
-            Operation::Activity => {
-                events.active = players.iter().any(|(_, controller, ..)| {
-                    controller.input.active
-                        && frame.tick.saturating_sub(controller.last_input) <= 15
-                });
-            }
+                }
+            },
+            #[cfg(test)]
+            Operation::Activity => events.active = is_active(&frame, &players),
             Operation::Next { completed } => {
                 events.simulate = false;
                 if completed >= update_budget(&state.policy) {
@@ -147,16 +234,11 @@ fn process(
                 frame.dt = state.policy.delta;
                 events.simulate = true;
             }
+            #[cfg(test)]
             Operation::PrepareEnvironment => {
-                state.elapsed += f64::from(frame.dt);
-                state.calendar.advance(frame.dt);
-                let elapsed = state.elapsed;
-                let view = state.calendar.view(elapsed);
-                state
-                    .weather
-                    .update_precipitation(elapsed, frame.dt, view.season);
-                events.environment = Some(view);
+                events.environment = Some(advance_environment(&mut state, frame.dt));
             }
+            #[cfg(test)]
             Operation::FinishEnvironment { season } => {
                 let elapsed = state.elapsed;
                 state.weather.update_fog(elapsed, frame.dt, season);

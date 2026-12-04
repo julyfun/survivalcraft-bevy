@@ -20,7 +20,7 @@ pub fn setup(mut commands: Commands) {
         Node {
             position_type: PositionType::Absolute,
             width: Val::Percent(100.),
-            top: Val::Percent(35.),
+            top: Val::Percent(15.),
             ..default()
         },
         ZIndex(12),
@@ -50,13 +50,19 @@ pub fn best_position(world: &Terrain, target: Vec3) -> Vec3 {
     }
     best.unwrap_or(target)
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "death view scene and camera queries"
+)]
 pub fn update(
     game: Res<Session>,
+    client: Res<crate::client::Client>,
     locale: Res<crate::i18n::I18n>,
     world: Res<Terrain>,
     time: Res<Time>,
     mut state: ResMut<DeathCamera>,
     mut camera: Single<&mut Transform, With<Player>>,
+    avatars: Query<(&crate::client::PlayerAvatar, &Transform), Without<Player>>,
     mut message: Single<(&mut Text, &mut Visibility), With<Message>>,
 ) {
     if game.health > 0. || !game.started {
@@ -67,10 +73,16 @@ pub fn update(
     let Some(life) = game.life.as_ref() else {
         return;
     };
-    let target = Vec3::from_array(life.center);
+    let body_center = Vec3::from_array(life.center);
+    let target = avatars
+        .iter()
+        .find(|(avatar, _)| avatar.0 == client.id)
+        .map_or(body_center, |(_, pose)| {
+            pose.translation + pose.up() * (0.5 * crate::locomotion::HEIGHT)
+        });
     let best = *state
         .best
-        .get_or_insert_with(|| best_position(&world, target));
+        .get_or_insert_with(|| best_position(&world, body_center));
     if (best - camera.translation).length() > 20. {
         camera.translation = best;
     }

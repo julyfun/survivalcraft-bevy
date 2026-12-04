@@ -272,3 +272,20 @@ fn ecs_placement_keeps_mode_support_thresholds_height_and_item_guards() {
         .count = 0;
     assert!(run(&mut app, request(hit, 3)).is_none());
 }
+
+#[test]
+fn ecs_placement_immediately_schedules_unsupported_sand() {
+    let (mut app, player, hit) = fixture();
+    let target = hit.adjacent + 5 * IVec3::Y;
+    let hit = crate::terrain::RayHit {
+        cell: target - IVec3::Z,
+        adjacent: target,
+        ..hit
+    };
+    app.world_mut().resource_mut::<Terrain>().edit(hit.cell, 3);
+    slot(&mut app, player, 7);
+    assert!(run_action(app.world_mut(), 1, request(hit, 7), true).unwrap());
+    assert_eq!(app.world().resource::<Terrain>().value(target), 7);
+    app.world_mut().run_schedule(moving::MovingStep);
+    assert_eq!(app.world().resource::<Terrain>().value(target), 0);
+}

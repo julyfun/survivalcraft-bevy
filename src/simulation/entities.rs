@@ -15,10 +15,14 @@ pub struct Identity {
     pub token: String,
 }
 #[derive(Component, Clone)]
+#[require(SpikeContact)]
 pub struct PhysicalBody {
     pub body: Body,
     pub grounded: bool,
 }
+#[derive(Component, Default)]
+pub struct SpikeContact(pub f64);
+
 /// A new spawn has no Body frame until the preparation phase.
 #[derive(Component)]
 pub struct BodyPending;

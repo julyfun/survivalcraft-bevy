@@ -741,7 +741,7 @@ pub fn draw(
             ))
             .with_children(|p| {
                 p.spawn(text(&locale.text("ui-world-loading"), 24.));
-                crate::value_bar_ui::spawn(p, LoadingBar, false);
+                crate::value_bar_ui::spawn(p, LoadingBar::default(), false);
             });
         return;
     }
@@ -2033,13 +2033,15 @@ mod loading_tests {
     }
 }
 
-#[derive(Component)]
-pub struct LoadingBar;
+#[derive(Component, Default)]
+pub struct LoadingBar {
+    shown: f32,
+}
 /// Progress follows actual connection, CPU mesh and GPU readiness, never a timer.
 pub fn loading_progress(
     client: Res<Client>,
     ready: Res<crate::world_ready::Bridge>,
-    mut bars: Query<&mut crate::value_bar_ui::Bar, With<LoadingBar>>,
+    mut bars: Query<(&mut crate::value_bar_ui::Bar, &mut LoadingBar)>,
 ) {
     if bars.is_empty() {
         return;
@@ -2051,12 +2053,11 @@ pub fn loading_progress(
         1.
     } else if status.cpu_ready {
         0.6 + 0.2 * (status.gpu_meshes as f32 / status.required_meshes.max(1) as f32).min(1.)
-    } else if client.connected {
-        0.2 + 0.4 * (status.total_meshes as f32 / 49.).min(1.)
     } else {
-        0.
+        0.2 + 0.4 * (status.total_meshes as f32 / 49.).min(1.)
     };
-    for mut bar in &mut bars {
-        bar.value = value;
+    for (mut bar, mut progress) in &mut bars {
+        progress.shown = progress.shown.max(value);
+        bar.value = progress.shown;
     }
 }

@@ -116,6 +116,11 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                         ..default()
                     },
                     TextColor(Color::WHITE),
+                    TextLayout::default().with_justify(if panel == Panel::Action {
+                        Justify::Right
+                    } else {
+                        Justify::Left
+                    }),
                     TextShadow {
                         offset: Vec2::ONE,
                         color: Color::BLACK,

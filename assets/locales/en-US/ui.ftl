@@ -206,13 +206,12 @@ ui-option-disabled = Disabled
 ui-option-respawn-description = Allow respawning after death in Adventure mode. Otherwise, death restarts the adventure world.
 ui-option-mechanics-description = Enable survival mechanics such as hunger, fatigue and body temperature in Adventure mode.
 ui-option-friendly-fire-description = Choose whether players can attack and hurt other players.
-ui-inventory-entry = Inventory / Handcrafting (E)
+ui-inventory-entry = Craft (E)
     Hold Alt to click
-ui-self-view-entry = Character / Clothing (C)
+ui-self-view-entry = Equipment (C)
 ui-action-entry = Action
 ui-action-load = Load (G)
-ui-action-sneak = Sneak
-    Hold Alt to click
+ui-action-sneak = Sneak (Shift)
 ui-hud-level = Level { $level }
 
 ui-server-setup-title = Create Server World

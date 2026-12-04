@@ -1,7 +1,7 @@
 //! Original male meshes, texture layering order and default fabric tints.
 use crate::{
     Session,
-    client::{Client, RemotePlayer},
+    client::{AvatarPose, Client, PlayerAvatar},
     clothing,
 };
 use bevy::{
@@ -15,18 +15,25 @@ use bevy::{
         AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError,
         TextureDimension, TextureFormat,
     },
-    shader::ShaderRef,
+    shader::{ShaderDefVal, ShaderRef},
 };
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::OnceLock};
 pub type ClothingMaterial = ExtendedMaterial<StandardMaterial, ClothingExtension>;
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[bind_group_data(ClothingPipelineKey)]
 pub struct ClothingExtension {
-    #[uniform(100)]
-    padding: Vec4,
+    world: bool,
     #[uniform(101)]
     pub fog: crate::air_fog_view::Uniform,
     pub fixed: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ClothingPipelineKey(bool);
+impl From<&ClothingExtension> for ClothingPipelineKey {
+    fn from(extension: &ClothingExtension) -> Self {
+        Self(extension.world)
+    }
 }
 impl MaterialExtension for ClothingExtension {
     fn fragment_shader() -> ShaderRef {
@@ -42,13 +49,19 @@ impl MaterialExtension for ClothingExtension {
         _pipeline: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
-        _key: MaterialExtensionKey<Self>,
+        key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         // Original ModelWidget uses premultiplied blending with default depth
         // testing/writes and discards alpha <= 0. Transparent faces must neither
         // hide the skin nor let the inner body paint over outer garments.
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(true);
+        }
+        if let Some(fragment) = &mut descriptor.fragment {
+            fragment.shader_defs.push(ShaderDefVal::Bool(
+                "WORLD_AVATAR".into(),
+                key.bind_group_data.0,
+            ));
         }
         Ok(())
     }
@@ -111,6 +124,86 @@ pub fn model_mesh(m: &Model) -> Mesh {
             .collect(),
     ))
 }
+struct RigPart {
+    mesh: Handle<Mesh>,
+    layer: usize,
+    pivot: Vec3,
+    swing: f32,
+}
+
+#[derive(Component)]
+pub(crate) struct AvatarLimb(f32);
+
+fn avatar_rig(geometry: &Geometry, meshes: &mut Assets<Mesh>) -> Vec<RigPart> {
+    // The exported bind-pose indices are ordered by original model mesh. Each
+    // moving part is recentered on that mesh's bone to keep its texture and pivot.
+    let layers: [&[(usize, Vec3, f32)]; 2] = [
+        &[
+            (60, Vec3::new(0.181, 1.242, -0.003), -0.65), // Hand2
+            (96, Vec3::ZERO, 0.),                         // Head
+            (72, Vec3::new(0.020, 0.712, -0.008), 0.9),   // Leg2
+            (72, Vec3::new(-0.020, 0.712, -0.008), -0.9), // Leg1
+            (60, Vec3::new(-0.181, 1.242, -0.003), 0.65), // Hand1
+            (192, Vec3::ZERO, 0.),                        // Body
+        ],
+        &[
+            (102, Vec3::new(0.021, 0.717, -0.009), 0.9),   // Leg2
+            (90, Vec3::ZERO, 0.),                          // Head
+            (102, Vec3::new(-0.021, 0.717, -0.009), -0.9), // Leg1
+            (144, Vec3::ZERO, 0.),                         // Body
+        ],
+    ];
+    let mut parts = Vec::new();
+    for (layer, (model, ranges)) in geometry.models.iter().zip(layers).enumerate() {
+        let mut indices = model.indices.as_slice();
+        let mut fixed = Vec::new();
+        for &(count, pivot, swing) in ranges {
+            let Some((part, remaining)) = indices.split_at_checked(count) else {
+                return Vec::new();
+            };
+            indices = remaining;
+            if swing == 0. {
+                fixed.extend_from_slice(part);
+                continue;
+            }
+            let (Some(&first), Some(&last)) = (part.iter().min(), part.iter().max()) else {
+                continue;
+            };
+            let Some(range) = model.vertices.get(first as usize..=last as usize) else {
+                return Vec::new();
+            };
+            let vertices = range
+                .iter()
+                .map(|v| {
+                    let [x, y, z] = (Vec3::new(v[0], v[1], v[2]) - pivot).to_array();
+                    [x, y, z, v[3], v[4], v[5], v[6], v[7]]
+                })
+                .collect();
+            let indices = part.iter().map(|index| index - first).collect();
+            parts.push(RigPart {
+                mesh: meshes.add(model_mesh(&Model { vertices, indices })),
+                layer,
+                pivot,
+                swing,
+            });
+        }
+        if !indices.is_empty() {
+            return Vec::new();
+        }
+        let mesh = meshes.add(model_mesh(&Model {
+            vertices: model.vertices.clone(),
+            indices: fixed,
+        }));
+        parts.push(RigPart {
+            mesh,
+            layer,
+            pivot: Vec3::ZERO,
+            swing: 0.,
+        });
+    }
+    parts
+}
+
 type Layers = [Vec<u32>; 4];
 #[derive(Resource, Default)]
 pub struct Presentation {
@@ -120,11 +213,13 @@ pub struct Presentation {
     pub target: Option<Handle<Image>>,
     camera: Option<Entity>,
     meshes: Vec<Handle<Mesh>>,
+    rig: Vec<RigPart>,
     textures: BTreeMap<String, Handle<Image>>,
     portraits: Option<Visual>,
     avatars: BTreeMap<u64, Visual>,
 }
 struct Visual {
+    root: Option<Entity>,
     layers: Layers,
     materials: [Handle<ClothingMaterial>; 2],
     textures: [Handle<Image>; 2],
@@ -206,26 +301,31 @@ fn visual(
     display: &Presentation,
     images: &mut Assets<Image>,
     materials: &mut Assets<ClothingMaterial>,
-    world: bool,
+    terrain_tint: Option<Color>,
 ) -> Option<Visual> {
     let inner = compose(layers, false, &display.textures, images)?;
     let outer = compose(layers, true, &display.textures, images)?;
     let textures = [images.add(inner), images.add(outer)];
-    let materials = textures.each_ref().map(|t| {
+    let materials = textures.each_ref().map(|texture| {
         materials.add(ClothingMaterial {
             base: StandardMaterial {
-                fog_enabled: world,
-                base_color_texture: Some(t.clone()),
+                fog_enabled: terrain_tint.is_some(),
+                base_color_texture: Some(texture.clone()),
+                base_color: terrain_tint.unwrap_or(Color::WHITE),
                 perceptual_roughness: 1.,
                 reflectance: 0.,
                 alpha_mode: AlphaMode::Premultiplied,
                 cull_mode: None,
                 ..default()
             },
-            extension: ClothingExtension::default(),
+            extension: ClothingExtension {
+                world: terrain_tint.is_some(),
+                ..default()
+            },
         })
     });
     Some(Visual {
+        root: None,
         layers: layers.clone(),
         materials,
         textures,
@@ -278,6 +378,7 @@ pub struct View<'w> {
     game: Res<'w, Session>,
     client: Res<'w, Client>,
     assets: Res<'w, AssetServer>,
+    terrain: Res<'w, crate::terrain::Terrain>,
     display: ResMut<'w, Presentation>,
 }
 pub fn update(
@@ -286,13 +387,14 @@ pub fn update(
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ClothingMaterial>>,
-    roots: Query<(Entity, &RemotePlayer)>,
+    roots: Query<(Entity, &PlayerAvatar, &AvatarPose)>,
     mut cameras: Query<&mut Camera>,
 ) {
     let View {
         game,
         client,
         assets,
+        terrain,
         mut display,
     } = view;
     let Ok(geometry) = geometry() else {
@@ -403,7 +505,7 @@ pub fn update(
             &display,
             &mut images,
             &mut materials,
-            false,
+            None,
         ) {
             for index in 0..2 {
                 v.entities.push(
@@ -423,57 +525,71 @@ pub fn update(
     }
     let removed: Vec<_> = display
         .avatars
-        .keys()
-        .filter(|id| !client.others.iter().any(|p| p.id == **id))
-        .copied()
+        .iter()
+        .filter(|(_, visual)| visual.root.is_none_or(|root| roots.get(root).is_err()))
+        .map(|(&id, _)| id)
         .collect();
     for id in removed {
         if let Some(v) = display.avatars.remove(&id) {
             release(v, &mut commands, &mut images, &mut materials);
         }
     }
-    for (root, remote) in &roots {
-        let Some(player) = client.others.iter().find(|p| p.id == remote.0) else {
+    if !roots.is_empty() && display.rig.is_empty() {
+        display.rig = avatar_rig(geometry, &mut meshes);
+    }
+    for (root, avatar, pose) in &roots {
+        let Some(layers) = client.avatar_layers(&game, avatar.0) else {
             continue;
         };
-        if display
-            .avatars
-            .get(&remote.0)
-            .is_some_and(|v| v.layers == player.clothes.layers)
-        {
+        let brightness = crate::render::light_intensity(terrain.light_at(pose.light_probe()));
+        let tint = Color::linear_rgb(brightness, brightness, brightness);
+        if let Some(v) = display.avatars.get(&avatar.0) {
+            for handle in &v.materials {
+                if materials
+                    .get(handle)
+                    .is_some_and(|m| m.base.base_color != tint)
+                    && let Some(mut material) = materials.get_mut(handle)
+                {
+                    material.base.base_color = tint;
+                }
+            }
+            if &v.layers == layers {
+                continue;
+            }
+        }
+        if let Some(mut v) = display.avatars.remove(&avatar.0) {
+            refresh(&mut v, layers, &display.textures, &mut images);
+            display.avatars.insert(avatar.0, v);
             continue;
         }
-        if let Some(mut v) = display.avatars.remove(&remote.0) {
-            refresh(
-                &mut v,
-                &player.clothes.layers,
-                &display.textures,
-                &mut images,
-            );
-            display.avatars.insert(remote.0, v);
-            continue;
-        }
-        let Some(mut v) = visual(
-            &player.clothes.layers,
-            &display,
-            &mut images,
-            &mut materials,
-            true,
-        ) else {
+        let Some(mut v) = visual(layers, &display, &mut images, &mut materials, Some(tint)) else {
             continue;
         };
-        for index in 0..2 {
+        v.root = Some(root);
+        for part in &display.rig {
             let child = commands
                 .spawn((
-                    Mesh3d(display.meshes[index].clone()),
-                    MeshMaterial3d(v.materials[index].clone()),
-                    Transform::default(),
+                    Mesh3d(part.mesh.clone()),
+                    MeshMaterial3d(v.materials[part.layer].clone()),
+                    Transform::from_translation(part.pivot)
+                        .with_rotation(Quat::from_rotation_x(pose.swing() * part.swing)),
+                    AvatarLimb(part.swing),
+                    ChildOf(root),
                 ))
                 .id();
-            commands.entity(root).add_child(child);
             v.entities.push(child);
         }
-        display.avatars.insert(remote.0, v);
+        display.avatars.insert(avatar.0, v);
+    }
+}
+pub fn animate(
+    poses: Query<&AvatarPose>,
+    mut limbs: Query<(&ChildOf, &AvatarLimb, &mut Transform)>,
+) {
+    for (parent, limb, mut transform) in &mut limbs {
+        if let Ok(pose) = poses.get(parent.parent()) {
+            transform.rotation = Quat::from_rotation_x(pose.swing() * limb.0);
+        }
     }
 }
 fn capture(

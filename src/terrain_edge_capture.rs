@@ -22,6 +22,16 @@ pub fn prepare(c: &mut crate::authority::Core, id: u16) -> Result<(), String> {
             }
         }
     }
+    // A continuous sand surface and cutout plants at five to ten meters.
+    for x in -4..=3 {
+        for z in -10..=-7 {
+            c.edit(IVec3::new(x, 64, z), 7);
+        }
+    }
+    for (x, z, block) in [(-1, -6, 204 | (10 << 14)), (0, -8, 28), (1, -10, 99)] {
+        c.edit(IVec3::new(x, 64, z), 2);
+        c.edit(IVec3::new(x, 65, z), block);
+    }
     // Construct support before dependents, exactly as normal placement requires.
     c.edit(IVec3::new(3, 64, -4), 7);
     for y in 65..=67 {

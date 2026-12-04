@@ -6,7 +6,9 @@ use bevy::prelude::*;
 impl AuthorityWorld {
     #[cfg(test)]
     pub(crate) fn update_logical_lighting(&mut self) -> Result<(), String> {
-        update_logical_lighting(&mut self.world)
+        self.world
+            .run_system_cached(update_logical_lighting)
+            .map_err(|e| format!("Lighting system failed: {e}"))?
     }
 
     pub fn lighting(&self) -> &crate::lighting::State {
@@ -17,18 +19,13 @@ impl AuthorityWorld {
         &mut self.world.resource_mut::<LogicalLight>().into_inner().0
     }
 }
-pub(super) fn update_logical_lighting(world: &mut World) -> Result<(), String> {
-    let time = world.resource::<WorldTime>();
-    let view = time.calendar.view(time.elapsed);
-    world
-        .run_system_cached_with(advance, sky(view.sky, view.moon))
-        .map_err(|e| format!("Lighting system failed: {e}"))?
-}
-fn advance(
-    In(sky): In<u8>,
+pub(super) fn update_logical_lighting(
+    time: Res<WorldTime>,
     mut terrain: ResMut<Terrain>,
     mut light: ResMut<LogicalLight>,
 ) -> Result<(), String> {
+    let view = time.calendar.view(time.elapsed);
+    let sky = sky(view.sky, view.moon);
     let state = &mut light.0;
     if let Some(error) = state.error() {
         return Err(error.into());

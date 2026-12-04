@@ -1,10 +1,5 @@
 //! Client-only main/render-world handshake for the current terrain view.
-use crate::{
-    Player, Session,
-    client::Client,
-    render::Landscape,
-    terrain::{Terrain, key},
-};
+use crate::{Player, Session, client::Client, render::Landscape, terrain::Terrain};
 use bevy::{
     asset::{AssetId, UntypedAssetId},
     pbr::{
@@ -134,7 +129,7 @@ fn request(
     client: Res<Client>,
     scene: Res<Landscape>,
     world: Res<Terrain>,
-    camera: Single<(Entity, &Transform), With<Player>>,
+    camera: Single<Entity, With<Player>>,
     meshes: Query<&Mesh3d>,
     diagnostics: Res<Diagnostics>,
     images: Res<Assets<Image>>,
@@ -148,7 +143,9 @@ fn request(
         }
         return;
     }
-    let center = key(camera.1.translation.floor().as_ivec3());
+    let Some(center) = client.terrain_center() else {
+        return;
+    };
     let mut targets = Vec::new();
     let mut cpu_ready = active && scene.meshes.len() >= 49;
     let loading = game.page == crate::Page::Loading;
@@ -190,7 +187,7 @@ fn request(
         }
     }
     let material = Some(scene.material_id());
-    let view = Some(camera.0);
+    let view = Some(*camera);
     if bridge.active != active
         || bridge.camera != view
         || bridge.material != material

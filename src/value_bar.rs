@@ -1,11 +1,14 @@
 //! Original horizontal, non-blending half-bar queue. Geometry and colors are
 //! explicit, so UI rendering and platform input remain outside the scalar rule.
+#[cfg(test)]
 use bevy::math::Vec2;
+#[cfg(test)]
 pub struct Quad {
     pub position: [Vec2; 4],
     pub uv: [Vec2; 4],
     pub color: [u8; 4],
 }
+#[cfg(test)]
 pub fn halves(
     value: f32,
     count: u32,

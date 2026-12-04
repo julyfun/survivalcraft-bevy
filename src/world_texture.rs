@@ -55,14 +55,21 @@ pub fn prepare(image: &mut Image) -> Result<(), &'static str> {
             let mut mip = Vec::with_capacity(next * next * 4);
             for y in 0..next {
                 for x in 0..next {
-                    for channel in 0..4 {
-                        let index = offset + ((2 * y) * side + 2 * x) * 4 + channel;
-                        let sum = u32::from(bytes[index])
-                            + u32::from(bytes[index + 4])
-                            + u32::from(bytes[index + side * 4])
-                            + u32::from(bytes[index + side * 4 + 4]);
-                        mip.push(((sum + 2) / 4) as u8);
+                    let index = offset + ((2 * y) * side + 2 * x) * 4;
+                    let corners = [index, index + 4, index + side * 4, index + side * 4 + 4];
+                    let alpha = corners.map(|corner| u32::from(bytes[corner + 3]));
+                    let coverage = alpha.iter().sum::<u32>();
+                    for channel in 0..3 {
+                        let weighted = corners
+                            .iter()
+                            .zip(alpha)
+                            .map(|(&corner, alpha)| u32::from(bytes[corner + channel]) * alpha)
+                            .sum::<u32>();
+                        mip.push(((weighted + coverage / 2) / coverage.max(1)) as u8);
                     }
+                    // Transparent texels contribute coverage without coloring
+                    // the fine branches and stems that survive alpha testing.
+                    mip.push(((coverage + 2) / 4) as u8);
                 }
             }
             offset = bytes.len();
@@ -123,7 +130,9 @@ fn mip_levels_never_combine_tiles_and_keep_pixel_magnification() {
     let mut bytes = Vec::new();
     for y in 0..512 {
         for x in 0..512 {
-            bytes.extend_from_slice(if (x / 16 + y / 16) % 2 == 0 {
+            bytes.extend_from_slice(if x == 0 && y < 2 {
+                &[255, 255, 255, 0]
+            } else if (x / 16 + y / 16) % 2 == 0 {
                 &[255, 0, 0, 255]
             } else {
                 &[0, 255, 0, 0]
@@ -148,15 +157,18 @@ fn mip_levels_never_combine_tiles_and_keep_pixel_magnification() {
         bytes.len(),
         4 * (512 * 512 + 256 * 256 + 128 * 128 + 64 * 64 + 32 * 32)
     );
+    assert_eq!(&bytes[512 * 512 * 4..512 * 512 * 4 + 4], &[255, 0, 0, 128]);
     let last = &bytes[bytes.len() - 32 * 32 * 4..];
     for y in 0..32 {
         for x in 0..32 {
             assert_eq!(
                 &last[(x + y * 32) * 4..(x + y * 32 + 1) * 4],
-                if (x + y) % 2 == 0 {
+                if x == 0 && y == 0 {
+                    &[255, 0, 0, 253]
+                } else if (x + y) % 2 == 0 {
                     &[255, 0, 0, 255]
                 } else {
-                    &[0, 255, 0, 0]
+                    &[0, 0, 0, 0]
                 }
             );
         }

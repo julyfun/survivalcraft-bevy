@@ -46,11 +46,11 @@ pub fn configure(app: &mut App) {
             TickStep,
             (
                 stage(process_block_updates),
-                stage(advance_network_tick),
+                stage(timeflow::advance_network_tick.pipe(cancel_expired_weapons)),
                 stage(vital_notices),
                 stage(synchronize_lightning),
                 stage(finalize_deaths),
-                stage(check_activity),
+                stage(timeflow::activity.pipe(record_activity)),
                 stage(run_substeps).run_if(active),
                 stage(finish_lightning).run_if(active),
                 stage(discard_chunks).run_if(active),
@@ -77,9 +77,9 @@ pub fn configure(app: &mut App) {
             Substep,
             (
                 stage(begin_environment),
-                stage(prepare_environment),
+                stage(timeflow::prepare_environment.pipe(store_environment)),
                 stage(sample_lightning),
-                stage(finish_environment),
+                stage(environment_season.pipe(timeflow::finish_environment)),
                 stage(take_environment.pipe(terrain_changes::publish_environment)),
             )
                 .chain()
@@ -174,8 +174,11 @@ fn clock(world: &mut World, operation: timeflow::Operation) -> Result<timeflow::
     }
 }
 
-fn advance_network_tick(world: &mut World) -> Result<(), String> {
-    for player in clock(world, timeflow::Operation::Tick)?.expired {
+fn cancel_expired_weapons(
+    In(expired): In<Result<Vec<PlayerId>, String>>,
+    world: &mut World,
+) -> Result<(), String> {
+    for player in expired? {
         weapons::cancel_resident(world, player)?;
     }
     Ok(())
@@ -193,9 +196,11 @@ fn finalize_deaths(world: &mut World) -> Result<(), String> {
     life::update(world, life::Pass::Finalize)
 }
 
-fn check_activity(world: &mut World) -> Result<(), String> {
-    let active = clock(world, timeflow::Operation::Activity)?.active;
-    world.resource_mut::<TickState>().active = active;
+fn record_activity(
+    In(active): In<Result<bool, String>>,
+    mut state: ResMut<TickState>,
+) -> Result<(), String> {
+    state.active = active?;
     Ok(())
 }
 
@@ -229,11 +234,11 @@ fn begin_environment(world: &mut World) -> Result<(), String> {
     result
 }
 
-fn prepare_environment(world: &mut World) -> Result<(), String> {
-    let environment = clock(world, timeflow::Operation::PrepareEnvironment)?
-        .environment
-        .ok_or("Environment projection is missing")?;
-    world.resource_mut::<TickState>().environment = Some(environment);
+fn store_environment(
+    In(environment): In<Result<crate::calendar::View, String>>,
+    mut state: ResMut<TickState>,
+) -> Result<(), String> {
+    state.environment = Some(environment?);
     Ok(())
 }
 
@@ -241,14 +246,12 @@ fn sample_lightning(world: &mut World) -> Result<(), String> {
     storms::update_storm(world, storms::Operation::Sample)
 }
 
-fn finish_environment(world: &mut World) -> Result<(), String> {
-    let season = world
-        .resource::<TickState>()
+fn environment_season(state: Res<TickState>) -> Result<u8, String> {
+    state
         .environment
         .as_ref()
-        .ok_or("Tick environment is missing")?
-        .season;
-    clock(world, timeflow::Operation::FinishEnvironment { season }).map(|_| ())
+        .map(|view| view.season)
+        .ok_or_else(|| "Tick environment is missing".into())
 }
 
 fn take_environment(mut state: ResMut<TickState>) -> Result<crate::calendar::View, String> {

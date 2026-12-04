@@ -100,6 +100,8 @@ pub struct Outcome {
     pub landing_speed: f32,
     pub crushed_sound: bool,
     pub contacts: Vec<BodyId>,
+    pub cactus_impact: f32,
+    pub spike_contact: bool,
     pub positions: Vec<[f32; 3]>,
 }
 #[derive(Clone, Copy)]
@@ -542,6 +544,21 @@ impl Body {
                         }
                     }
                     if push.abs() > body_push.abs() {
+                        match value & 1023 {
+                            127 => outcome.cactus_impact += velocity[axis].abs(),
+                            86 if value >> 14 & 1 == 0 => {
+                                let face = match (axis, push > 0.) {
+                                    (0, true) => 1,
+                                    (0, false) => 3,
+                                    (1, true) => 4,
+                                    (1, false) => 5,
+                                    (_, true) => 0,
+                                    (_, false) => 2,
+                                };
+                                outcome.spike_contact |= crate::shapes::spike_face(value) == face;
+                            }
+                            _ => {}
+                        }
                         if axis == 1 && amount < 0. {
                             self.standing = Some(value);
                             self.standing_velocity = surface_velocity.to_array();

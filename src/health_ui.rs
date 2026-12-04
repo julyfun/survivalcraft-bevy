@@ -44,6 +44,7 @@ pub struct Audit {
     shot: bool,
     saves: u64,
     death: Option<serde_json::Value>,
+    corpse: Option<serde_json::Value>,
 }
 impl Audit {
     pub fn new(enabled: bool) -> Self {
@@ -55,12 +56,27 @@ impl Audit {
 }
 #[derive(Component)]
 struct Shot;
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Corpse<'w, 's> {
+    roots: Query<
+        'w,
+        's,
+        (
+            &'static crate::client::PlayerAvatar,
+            &'static Transform,
+            Option<&'static Children>,
+        ),
+    >,
+    meshes: Query<'w, 's, &'static ViewVisibility, With<Mesh3d>>,
+}
+
 pub fn audit(
     mut commands: Commands,
     mut audit: ResMut<Audit>,
     game: Res<Session>,
     time: Res<Time<Real>>,
     mut client: ResMut<crate::client::Client>,
+    corpse: Corpse,
     mut exit: MessageWriter<AppExit>,
 ) {
     if !audit.enabled {
@@ -101,6 +117,26 @@ pub fn audit(
                 };
                 assert!(life.respawn_ready);
                 assert_eq!(life.cause, "Impact with the ground");
+                let Some((_, transform, Some(children))) = corpse
+                    .roots
+                    .iter()
+                    .find(|(avatar, _, _)| avatar.0 == client.id)
+                else {
+                    return;
+                };
+                let visible = children
+                    .iter()
+                    .filter(|id| corpse.meshes.get(*id).is_ok_and(|v| v.get()))
+                    .count();
+                assert!(transform.up().y.abs() < 0.05);
+                if visible == 0 {
+                    return;
+                }
+                audit.corpse = Some(serde_json::json!({
+                    "position": transform.translation,
+                    "up": transform.up().as_vec3(),
+                    "visible_meshes": visible,
+                }));
                 commands
                     .spawn((Screenshot::primary_window(), Shot))
                     .observe(captured);
@@ -120,7 +156,7 @@ pub fn audit(
             4 => {
                 input.active = false;
                 if client.saves_received > audit.saves {
-                    let report = serde_json::json!({"route":"normal Input walk off a 26m course, server collision/health, read-only death view, normal Respawn and Save intents","death":audit.death,"respawn":{"health":game.health,"food":game.food,"air":game.air,"clothes":game.clothes,"inventory":game.inventory},"image":"validation/health-death-world.png"});
+                    let report = serde_json::json!({"route":"normal Input walk off a 26m course, server collision/health, read-only death view, normal Respawn and Save intents","death":audit.death,"corpse":audit.corpse,"respawn":{"health":game.health,"food":game.food,"air":game.air,"clothes":game.clothes,"inventory":game.inventory},"image":"validation/health-death-world.png"});
                     if !crate::capture_output::json(
                         &mut exit,
                         "validation/health-native-report.json",

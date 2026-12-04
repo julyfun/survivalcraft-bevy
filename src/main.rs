@@ -3775,9 +3775,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                     .chain(),
                 (client::send_input, walk_bob::apply).chain(),
-                (client::avatars, clothing_view::update).chain(),
                 (
-                    health_view::update,
+                    client::avatars,
+                    (clothing_view::update, clothing_view::animate),
+                )
+                    .chain(),
+                (
+                    health_view::update.after(client::avatars),
                     first_person::update,
                     miner_ui::observe_gate,
                     material_audio_view::update,

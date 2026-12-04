@@ -461,3 +461,76 @@ fn birch_winter_summer_boundary_keeps_both_original_alpha_faces() {
         );
     }
 }
+
+#[test]
+fn client_meshes_available_chunks_without_waiting_for_missing_neighbors() {
+    let mut terrain = Terrain::new(42, true);
+    let available = IVec2::new(4, 0);
+    let published = IVec2::new(crate::protocol::VIEW_RADIUS, 0);
+    let stale = published + IVec2::X;
+    for key in [available, published, stale] {
+        terrain.chunks.insert(key, crate::terrain::Chunk::empty());
+    }
+    terrain.edit(IVec3::new(available.x * 16, 70, 0), 7);
+    let mut player = crate::client::Welcome::menu().you;
+    player.position = [0.5, 72., 0.5];
+    let mut client = Client::dormant();
+    client.avatar = Some(crate::client::AvatarTarget::from(&player));
+
+    let mut app = App::new();
+    app.insert_resource(client)
+        .insert_resource(terrain)
+        .init_resource::<Assets<Mesh>>()
+        .insert_resource(Landscape {
+            material: default(),
+            fire_material: default(),
+            meshes: default(),
+            fire_meshes: default(),
+            lamp_sources: default(),
+        })
+        .add_systems(Update, stream);
+    app.update();
+
+    let terrain = app.world().resource::<Terrain>();
+    assert!(terrain.chunks.contains_key(&published));
+    assert!(!terrain.chunks.contains_key(&stale));
+    assert!(
+        app.world()
+            .resource::<Landscape>()
+            .meshes
+            .contains_key(&available)
+    );
+}
+
+#[test]
+fn cotton_uses_packed_growth_and_wild_climate_tint_in_the_terrain_mesh() {
+    for (value, slot, wild) in [
+        (204, 11, false),
+        (204 | (2 << 14), 30, false),
+        (204 | (10 << 14), 30, true),
+    ] {
+        let mut terrain = empty();
+        let p = IVec3::new(8, 70, 8);
+        terrain.edit(p, value);
+        terrain.chunks.get_mut(&IVec2::ZERO).unwrap().light =
+            Some(vec![15; 65536].into_boxed_slice());
+        let (mesh, _) = chunk_mesh(&terrain, IVec2::ZERO);
+        let VertexAttributeValues::Float32x2(uv) = mesh.attribute(Mesh::ATTRIBUTE_UV_0).unwrap()
+        else {
+            panic!()
+        };
+        let VertexAttributeValues::Float32x4(color) =
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(uv.len(), 8);
+        assert!(
+            uv.iter()
+                .all(|uv| (uv[0] * 16.).floor() as i32 + 16 * (uv[1] * 16.).floor() as i32 == slot)
+        );
+        for tint in color {
+            assert_eq!(tint[1] > tint[0] && tint[1] > tint[2], wild);
+        }
+    }
+}
