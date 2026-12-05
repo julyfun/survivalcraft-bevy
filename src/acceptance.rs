@@ -200,6 +200,7 @@ impl Peer {
             version: VERSION,
             name: name.into(),
             token,
+            compressed_frames: false,
         })?;
         Ok(Self {
             stats: None,

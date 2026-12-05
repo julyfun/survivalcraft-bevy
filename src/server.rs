@@ -25,6 +25,11 @@ pub enum ServerIo {
     },
 }
 impl ServerIo {
+    pub(crate) fn compress_output(&mut self) {
+        if let Self::Tcp(wire) = self {
+            wire.compress_output();
+        }
+    }
     fn backlogged(&self) -> bool {
         matches!(self, Self::Tcp(wire) if wire.backlogged())
     }
@@ -317,6 +322,7 @@ impl Runtime {
                         version,
                         name,
                         token,
+                        compressed_frames,
                     } if peer.id.is_none() => {
                         if version != VERSION {
                             let _ = peer
@@ -336,6 +342,9 @@ impl Runtime {
                             dead.push(old);
                         }
                         let peer = &mut self.peers[i];
+                        if compressed_frames {
+                            peer.io.compress_output();
+                        }
                         if let Err(reason) = peer.welcome(&mut self.core, name, token) {
                             let _ = peer.io.send(&ServerMessage::Error(reason));
                             dead.push(i);
@@ -444,6 +453,9 @@ impl Runtime {
             return;
         }
         let events = self.core.simulation.drain_outbox();
+        // Peers with overlapping views share the payload built for a revision this tick.
+        let mut chunks = HashMap::new();
+        let mut lights = HashMap::new();
         let mut dead = Vec::new();
         for (i, peer) in self.peers.iter_mut().enumerate() {
             let Some(id) = peer.id else { continue };
@@ -528,7 +540,10 @@ impl Runtime {
                 }
                 missing.sort_unstable_by_key(|(d, k, _)| (*d, k.x, k.y));
                 for (_, k, revision) in missing.into_iter().take(3) {
-                    peer.io.send(&ServerMessage::Chunk(self.core.chunk(k)))?;
+                    let message = chunks
+                        .entry((k, revision))
+                        .or_insert_with(|| ServerMessage::Chunk(self.core.chunk(k)));
+                    peer.io.send(message)?;
                     peer.known.insert(k, revision);
                     peer.known_lights.remove(&k);
                     if peer.io.backlogged() {
@@ -559,15 +574,16 @@ impl Runtime {
                 }
                 light_updates.sort_unstable_by_key(|(d, k, _)| (*d, k.x, k.y));
                 for (_, k, physical) in light_updates.into_iter().take(3) {
-                    if let Some(data) = self
-                        .core
-                        .simulation
-                        .lighting()
-                        .packet(k.to_array(), physical)
-                    {
-                        let revision = data.revision;
-                        peer.io.send(&ServerMessage::ChunkLight(data))?;
-                        peer.known_lights.insert(k, revision);
+                    let message = lights.entry((k, physical)).or_insert_with(|| {
+                        self.core
+                            .simulation
+                            .lighting()
+                            .packet(k.to_array(), physical)
+                            .map(ServerMessage::ChunkLight)
+                    });
+                    if let Some(message @ ServerMessage::ChunkLight(data)) = message.as_ref() {
+                        peer.io.send(message)?;
+                        peer.known_lights.insert(k, data.revision);
                         if peer.io.backlogged() {
                             break;
                         }
@@ -770,7 +786,9 @@ impl ClientIo {
     pub fn connect(address: SocketAddr) -> Result<Self, String> {
         let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
-        Ok(Self::Tcp(Wire::new(socket).map_err(|e| e.to_string())?))
+        let mut wire = Wire::new(socket).map_err(|e| e.to_string())?;
+        wire.allow_compressed_input();
+        Ok(Self::Tcp(wire))
     }
     pub fn send(&mut self, m: &ClientMessage) -> Result<(), String> {
         match self {

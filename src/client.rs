@@ -330,6 +330,7 @@ impl Client {
             version: VERSION,
             name,
             token,
+            compressed_frames: matches!(io, ClientIo::Tcp(_)),
         })?;
         let mut last_reply = Instant::now();
         let mut last_ping = Instant::now();

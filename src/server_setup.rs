@@ -212,6 +212,7 @@ impl Lobby {
                         version,
                         name,
                         token,
+                        compressed_frames,
                     } if visitor.hello.is_none() => {
                         let error = if version != VERSION {
                             Some("Protocol version mismatch")
@@ -226,6 +227,9 @@ impl Lobby {
                             let _ = visitor.io.send(&ServerMessage::Error(error.into()));
                             dead.push(index);
                             break;
+                        }
+                        if compressed_frames {
+                            visitor.io.compress_output();
                         }
                         // An empty server has no existing characters. A token
                         // from a different world at this address is not reused;

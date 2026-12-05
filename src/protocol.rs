@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 48;
+pub const VERSION: u32 = 49;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub(crate) const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -155,6 +155,8 @@ pub enum ClientMessage {
         version: u32,
         name: String,
         token: Option<String>,
+        #[serde(default)]
+        compressed_frames: bool,
     },
     Command {
         sequence: u64,

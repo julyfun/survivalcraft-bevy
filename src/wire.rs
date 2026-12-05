@@ -1,4 +1,5 @@
-//! Bounded length-prefixed JSON over reliable, ordered TCP. Same messages on local queues.
+//! Bounded length-prefixed JSON over TCP with optional downstream compression.
+use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::VecDeque,
@@ -9,6 +10,9 @@ use std::{
 pub const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAX_QUEUED: usize = 8 * 1024 * 1024;
 const MESSAGES_PER_POLL: usize = 256;
+const COMPRESSED_FRAME: u32 = 1 << 31;
+const MIN_COMPRESS_SIZE: usize = 1024;
+const MIN_COMPRESS_SAVINGS: usize = 64;
 #[cfg(target_os = "linux")]
 const TCP_UNSENT_LIMIT: libc::c_uint = 32 * 1024;
 
@@ -44,6 +48,8 @@ pub struct Wire {
     offset: usize,
     queued: usize,
     eof: bool,
+    compress_output: bool,
+    allow_compressed_input: bool,
 }
 
 impl Wire {
@@ -59,15 +65,39 @@ impl Wire {
             offset: 0,
             queued: 0,
             eof: false,
+            compress_output: false,
+            allow_compressed_input: false,
         })
     }
+    pub fn compress_output(&mut self) {
+        self.compress_output = true;
+    }
+    pub fn allow_compressed_input(&mut self) {
+        self.allow_compressed_input = true;
+    }
     pub fn send<T: Serialize>(&mut self, value: &T) -> io::Result<()> {
-        let body = serde_json::to_vec(value)?;
-        if body.len() > MAX_FRAME || self.queued + body.len() + 4 > MAX_QUEUED {
+        let mut frame = vec![0; 4];
+        serde_json::to_writer(&mut frame, value)?;
+        let body_len = frame.len() - 4;
+        if body_len > MAX_FRAME {
             return Err(io::Error::other("Network send budget exceeded"));
         }
-        let mut frame = (body.len() as u32).to_le_bytes().to_vec();
-        frame.extend(body);
+        frame[..4].copy_from_slice(&(body_len as u32).to_le_bytes());
+        if self.compress_output && body_len >= MIN_COMPRESS_SIZE {
+            let mut prefix = vec![0; 4];
+            prefix.extend((body_len as u32).to_le_bytes());
+            let mut encoder = ZlibEncoder::new(prefix, Compression::fast());
+            encoder.write_all(&frame[4..])?;
+            let compressed = encoder.finish()?;
+            if compressed.len() + MIN_COMPRESS_SAVINGS <= frame.len() {
+                frame = compressed;
+                let header = ((frame.len() - 4) as u32 | COMPRESSED_FRAME).to_le_bytes();
+                frame[..4].copy_from_slice(&header);
+            }
+        }
+        if self.queued + frame.len() > MAX_QUEUED {
+            return Err(io::Error::other("Network send budget exceeded"));
+        }
         self.queued += frame.len();
         self.output.push_back(frame);
         self.flush()
@@ -117,18 +147,56 @@ impl Wire {
             }
         }
         let mut consumed = 0;
+        let mut decoded_bytes = 0;
         let mut messages = Vec::new();
         while let Some(header) = self.input[consumed..].first_chunk::<4>() {
-            let size = u32::from_le_bytes(*header) as usize;
+            let header = u32::from_le_bytes(*header);
+            let compressed = header & COMPRESSED_FRAME != 0;
+            if compressed && !self.allow_compressed_input {
+                return Err(io::Error::other("Unexpected compressed frame"));
+            }
+            let size = (header & !COMPRESSED_FRAME) as usize;
             if size == 0 || size > MAX_FRAME {
                 return Err(io::Error::other("Invalid frame length"));
             }
             if self.input.len() - consumed < size + 4 {
                 break;
             }
-            messages.push(serde_json::from_slice(
-                &self.input[consumed + 4..consumed + 4 + size],
-            )?);
+            let body = &self.input[consumed + 4..consumed + 4 + size];
+            let decoded_size = if compressed {
+                let Some(length) = body.first_chunk::<4>() else {
+                    return Err(io::Error::other("Invalid compressed frame length"));
+                };
+                let decoded_size = u32::from_le_bytes(*length) as usize;
+                if !(1..=MAX_FRAME).contains(&decoded_size) {
+                    return Err(io::Error::other("Invalid compressed frame length"));
+                }
+                decoded_size
+            } else {
+                size
+            };
+            if decoded_bytes + decoded_size > MAX_QUEUED {
+                break;
+            }
+            let message = if compressed {
+                let mut decoder = Decompress::new(true);
+                let mut decoded = vec![0; decoded_size + 1];
+                let compressed_body = &body[4..];
+                let status = decoder
+                    .decompress(compressed_body, &mut decoded, FlushDecompress::Finish)
+                    .map_err(io::Error::other)?;
+                if status != Status::StreamEnd
+                    || decoder.total_in() != compressed_body.len() as u64
+                    || decoder.total_out() != decoded_size as u64
+                {
+                    return Err(io::Error::other("Invalid compressed frame"));
+                }
+                serde_json::from_slice(&decoded[..decoded_size])?
+            } else {
+                serde_json::from_slice(body)?
+            };
+            messages.push(message);
+            decoded_bytes += decoded_size;
             consumed += size + 4;
             if messages.len() == MESSAGES_PER_POLL {
                 break;
@@ -223,6 +291,69 @@ mod tests {
             receive(&mut wire).unwrap_err().kind(),
             io::ErrorKind::UnexpectedEof
         );
+    }
+
+    #[test]
+    fn negotiated_compression_preserves_order_and_keeps_small_frames_plain() {
+        let (mut peer, mut sender) = pair();
+        let large = "chunk".repeat(1000);
+        sender.compress_output();
+        sender.send(&large).unwrap();
+        sender.send(&18).unwrap();
+
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut header = [0; 4];
+        peer.read_exact(&mut header).unwrap();
+        let length = u32::from_le_bytes(header);
+        assert_ne!(length & COMPRESSED_FRAME, 0);
+        let mut packed = vec![0; (length & !COMPRESSED_FRAME) as usize];
+        peer.read_exact(&mut packed).unwrap();
+        assert!(packed.len() < large.len() / 4);
+        peer.read_exact(&mut header).unwrap();
+        assert_eq!(u32::from_le_bytes(header), 2);
+        let mut small = [0; 2];
+        peer.read_exact(&mut small).unwrap();
+
+        let (mut peer, mut receiver) = pair();
+        receiver.allow_compressed_input();
+        let mut batch = length.to_le_bytes().to_vec();
+        batch.extend(&packed);
+        batch.extend(frame(&small));
+        peer.write_all(&batch).unwrap();
+        let mut messages = receive(&mut receiver).unwrap();
+        if messages.len() == 1 {
+            messages.extend(receive(&mut receiver).unwrap());
+        }
+        assert_eq!(messages, [serde_json::json!(large), serde_json::json!(18)]);
+
+        let (mut peer, mut receiver) = pair();
+        peer.write_all(&batch).unwrap();
+        assert!(receive(&mut receiver).is_err());
+    }
+
+    #[test]
+    fn compressed_frames_require_a_complete_stream_with_the_declared_size() {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(b"[42]").unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut trailing = compressed.clone();
+        trailing.push(0);
+        for (decoded_len, body) in [
+            (MAX_FRAME + 1, compressed.as_slice()),
+            (3, compressed.as_slice()),
+            (5, compressed.as_slice()),
+            (4, &compressed[..compressed.len() - 1]),
+            (4, trailing.as_slice()),
+        ] {
+            let (mut peer, mut receiver) = pair();
+            receiver.allow_compressed_input();
+            let header = (body.len() as u32 + 4) | COMPRESSED_FRAME;
+            let mut packet = header.to_le_bytes().to_vec();
+            packet.extend((decoded_len as u32).to_le_bytes());
+            packet.extend(body);
+            peer.write_all(&packet).unwrap();
+            assert!(receive(&mut receiver).is_err());
+        }
     }
 
     #[test]

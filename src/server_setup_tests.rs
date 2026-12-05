@@ -19,11 +19,12 @@ fn service(save: &Path) -> Service {
     .unwrap()
 }
 fn connect(server: &Service, name: &str) -> ClientIo {
-    let mut io = ClientIo::Tcp(Wire::new(TcpStream::connect(server.address()).unwrap()).unwrap());
+    let mut io = ClientIo::connect(server.address()).unwrap();
     io.send(&ClientMessage::Hello {
         version: VERSION,
         name: name.into(),
         token: None,
+        compressed_frames: true,
     })
     .unwrap();
     io
@@ -114,6 +115,7 @@ fn setup_first_hello_wins_spectator_cannot_create_and_disconnect_transfers_lease
             version: VERSION,
             name: "Delayed".into(),
             token: None,
+            compressed_frames: false,
         })
         .unwrap();
     state(&mut server, &mut delayed, SetupState::Waiting);
@@ -208,6 +210,7 @@ fn setup_rejects_unsupported_configuration_then_hands_every_connection_to_one_wo
         version: VERSION,
         name: "Late Hello".into(),
         token: None,
+        compressed_frames: false,
     })
     .unwrap();
     until(&mut server, &mut late, |m| {
@@ -255,6 +258,7 @@ fn setup_rejects_unsupported_configuration_then_hands_every_connection_to_one_wo
             version: VERSION,
             name: "Owner".into(),
             token: Some(token),
+            compressed_frames: false,
         })
         .unwrap();
     assert!(
@@ -435,6 +439,7 @@ fn setup_invalid_protocol_and_expired_owner_do_not_block_the_next_visitor() {
         version: VERSION - 1,
         name: "Old".into(),
         token: None,
+        compressed_frames: false,
     })
     .unwrap();
     assert!(
