@@ -61,6 +61,10 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
+[patch.crates-io]
+# Queue a nonspatial clip before Rodio reads its format (RustAudio/rodio#872).
+bevy_audio = { path = "vendor/bevy_audio" }
+
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
