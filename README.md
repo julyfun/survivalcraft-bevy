@@ -20,6 +20,17 @@ macOS：
 
 ## 独立服务器
 
+在只开服的机器上编译 `survivalcraft-server`。这个构建不需要渲染、窗口或音频依赖。
+
+```sh
+cargo build --release --locked --no-default-features --features server --bin survivalcraft-server
+./target/release/survivalcraft-server --server 0.0.0.0:40101 --save-dir /path/to/server-world
+```
+
+编译前无需导入素材。运行时需要 `assets/imported/BlocksData.txt` 和 `assets/imported/Database.xml`。可以从已导入素材的机器复制这两个文件，也可以用 `--assets /path/to/assets` 指定包含 `imported` 的目录。
+
+默认的 `survivalcraft-bevy` 二进制同时包含客户端和服务端，现有启动脚本、单人模式及开服命令照常可用。
+
 ```sh
 cargo dev -- --server 0.0.0.0:40101 --save-dir /path/to/server-world
 ```

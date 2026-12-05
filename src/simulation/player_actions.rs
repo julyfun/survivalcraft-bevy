@@ -85,7 +85,6 @@ fn prepare(
 fn finish(
     In(entity): In<Entity>,
     frame: Res<Frame>,
-    rules: Res<Rules>,
     mut players: Query<(&Actions, &mut Controller, &mut PlayerProjection)>,
 ) -> Result<(), String> {
     let (actions, mut controller, mut projection) = players
@@ -97,7 +96,7 @@ fn finish(
         .miner
         .cell
         .map(|cell| (cell, actions.miner.visible_progress()));
-    super::clear_input_edges(&mut controller.input, rules.survival);
+    super::clear_input_edges(&mut controller.input);
     Ok(())
 }
 

@@ -1,5 +1,7 @@
 pub use crate::inventory::Inventory;
+#[cfg(feature = "client")]
 use crate::{Page, Session};
+#[cfg(feature = "client")]
 #[derive(Default)]
 pub struct Bench {
     pub position: Option<[i32; 3]>,
@@ -7,6 +9,7 @@ pub struct Bench {
     pub furnace: bool,
     pub chest: bool,
 }
+#[cfg(feature = "client")]
 impl Session {
     pub fn world_drop_source(
         &self,

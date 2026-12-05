@@ -1,7 +1,9 @@
 //! Device-independent original world form/settings model. No file IO, input
 //! devices or renderer. Options not yet supported by generation stay unavailable.
 #![allow(dead_code)] // Source-verified options are retained ahead of their live adapters.
-use crate::{noise::Random, world_rules::Mode};
+#[cfg(feature = "client")]
+use crate::noise::Random;
+use crate::world_rules::Mode;
 use serde::{Deserialize, Serialize};
 
 pub const NEW_MODES: [u8; 5] = [0, 2, 3, 1, 4];
@@ -287,6 +289,7 @@ impl Settings {
             next
         })
     }
+    #[cfg(feature = "client")]
     pub fn enter_new(&mut self, from_options: bool, random: &mut Random) {
         if !from_options {
             let names: Vec<_> = include_str!("../assets/imported/NewWorldNames.txt")

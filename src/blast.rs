@@ -428,6 +428,7 @@ impl Core {
         }
     }
 }
+#[cfg(feature = "client")]
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     crate::furnace_parity::prepare_course(core)?;
     core.simulation

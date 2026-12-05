@@ -76,6 +76,7 @@ impl State {
         items
     }
 }
+#[cfg(any(test, feature = "client"))]
 pub fn verify() -> Result<serde_json::Value, String> {
     use std::io::Read;
     #[derive(Deserialize)]

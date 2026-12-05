@@ -227,6 +227,12 @@ impl Conditions {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct DigAnchor {
+    pub target: crate::protocol::Target,
+    pub broken: bool,
+}
+
 #[derive(Component, Clone)]
 pub struct Actions {
     pub weapon: crate::weapon_aim::Session,
@@ -234,6 +240,7 @@ pub struct Actions {
     pub inspecting_stats: bool,
     pub combat: Option<crate::combat::Miner>,
     pub miner: crate::miner::State,
+    pub(super) dig_target: Option<DigAnchor>,
     pub footsteps: crate::footsteps::Phase,
     pub open_bench: Option<[i32; 3]>,
     pub crossbow_drag: Option<usize>,
@@ -328,6 +335,7 @@ impl PlayerBundle {
                 inspecting_stats: false,
                 combat: None,
                 miner: Default::default(),
+                dig_target: None,
                 footsteps: Default::default(),
                 open_bench: None,
                 crossbow_drag: None,
@@ -402,6 +410,7 @@ impl From<Actor> for PlayerBundle {
             inspecting_stats: actor.inspecting_stats,
             combat: actor.combat,
             miner: actor.miner,
+            dig_target: None,
             footsteps: actor.footsteps,
             open_bench: actor.open_bench,
             crossbow_drag: actor.crossbow_drag,

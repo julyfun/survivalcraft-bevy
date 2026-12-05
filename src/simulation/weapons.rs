@@ -507,7 +507,7 @@ fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String
             .frame
             .tick
             .saturating_sub(pawn.controller.last_input)
-            > 15
+            > crate::protocol::INPUT_HOLD_TICKS
         || pawn.actions.open_bench.is_some()
         || pawn.actions.inspecting_stats
     {

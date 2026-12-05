@@ -482,11 +482,12 @@ fn drive_players(
         mut projection,
     ) in &mut players
     {
-        if frame.tick.saturating_sub(controller.last_input) > 15
+        if frame.tick.saturating_sub(controller.last_input) > crate::protocol::INPUT_HOLD_TICKS
             || !controller.input.active
             || conditions.sleep_blocked()
         {
             controller.input = Input {
+                prediction_frame: controller.input.prediction_frame,
                 active: controller.input.active,
                 yaw: values.yaw,
                 pitch: values.pitch,
@@ -906,22 +907,19 @@ fn project_players(frame: Res<Frame>, mut players: Query<PlayerProjectionData>) 
 }
 
 #[cfg(test)]
-fn consume_edges(rules: Res<Rules>, mut players: Query<&mut Controller, With<Simulated>>) {
+fn consume_edges(mut players: Query<&mut Controller, With<Simulated>>) {
     for mut controller in &mut players {
-        clear_input_edges(&mut controller.input, rules.survival);
+        clear_input_edges(&mut controller.input);
     }
 }
 
-fn clear_input_edges(input: &mut Input, survival: bool) {
+fn clear_input_edges(input: &mut Input) {
     input.aim_started = false;
     input.cancel_aim = false;
     input.jump = false;
     input.use_item = false;
     input.toggle_flight = false;
     input.toggle_crouch = false;
-    if !survival {
-        input.dig = false;
-    }
 }
 
 /// Headless authority with resident game state and the shared server tick schedules.
@@ -1010,29 +1008,36 @@ impl AuthorityWorld {
         self.world.resource_mut::<AdventureRestart>().0 = requested;
     }
 
+    #[cfg(any(test, feature = "client"))]
     pub fn new() -> Result<Self, String> {
+        Self::with_catalog(Catalog {
+            blocks: Default::default(),
+            recipes: Vec::new(),
+            bodies: Default::default(),
+            database: None,
+        })
+    }
+
+    pub(crate) fn with_catalog(catalog: Catalog) -> Result<Self, String> {
         crate::builtin::validate_authority()?;
+        let database = catalog.database_profiles()?;
         let mut app = App::new();
         app.add_plugins(AuthorityPlugin)
-            .insert_resource(crate::health::Profiles::load()?)
-            .insert_resource(crate::body_profile::PlayerLookSpeed::load()?)
+            .insert_resource(database.health.clone())
+            .insert_resource(database.look_speed)
             .insert_resource(crate::combat::Profiles::load()?)
             .insert_resource(crate::miner::Profiles::load()?)
             .insert_resource(crate::throwable::Profiles::load()?)
             .insert_resource(crate::projectiles::Profiles::load()?)
             .insert_resource(crate::campfire::Profiles::load()?)
             .insert_resource(crate::fire::Profiles::load()?)
-            .insert_resource(crate::on_fire::Profiles::load()?)
+            .insert_resource(database.ignition.clone())
             .insert_resource(crate::loot::Profiles::load()?)
             .insert_resource(rest::Beds::load()?)
-            .insert_resource(models::Profiles::load()?)
+            .insert_resource(database.models.clone())
             .insert_resource(contacts::Profiles::load()?)
             .insert_resource(Terrain::new(0, true))
-            .insert_resource(Catalog {
-                blocks: Default::default(),
-                recipes: Vec::new(),
-                bodies: Default::default(),
-            });
+            .insert_resource(catalog);
         Ok(Self {
             world: std::mem::take(app.world_mut()),
         })
@@ -1049,6 +1054,7 @@ impl AuthorityWorld {
     pub fn terrain_mut(&mut self) -> &mut Terrain {
         self.world.resource_mut::<Terrain>().into_inner()
     }
+    #[cfg(test)]
     pub fn set_catalog(&mut self, catalog: Catalog) {
         self.world.insert_resource(catalog);
     }

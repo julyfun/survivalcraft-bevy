@@ -8,6 +8,35 @@ use std::{
 
 pub const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAX_QUEUED: usize = 8 * 1024 * 1024;
+const MESSAGES_PER_POLL: usize = 256;
+#[cfg(target_os = "linux")]
+const TCP_UNSENT_LIMIT: libc::c_uint = 32 * 1024;
+
+#[cfg(target_os = "linux")]
+fn limit_tcp_unsent(socket: &TcpStream) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let limit = TCP_UNSENT_LIMIT;
+    // The live socket and the integer value remain valid for this call.
+    let result = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_NOTSENT_LOWAT,
+            std::ptr::from_ref(&limit).cast(),
+            std::mem::size_of_val(&limit) as libc::socklen_t,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ENOPROTOOPT) {
+        return Ok(());
+    }
+    Err(error)
+}
+
 pub struct Wire {
     socket: TcpStream,
     input: Vec<u8>,
@@ -21,6 +50,8 @@ impl Wire {
     pub fn new(socket: TcpStream) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
         socket.set_nodelay(true)?;
+        #[cfg(target_os = "linux")]
+        limit_tcp_unsent(&socket)?;
         Ok(Self {
             socket,
             input: Vec::new(),
@@ -59,12 +90,23 @@ impl Wire {
         }
         Ok(())
     }
+    pub fn backlogged(&self) -> bool {
+        !self.output.is_empty()
+    }
+    #[cfg(feature = "client")]
+    pub fn peer_addr(&self) -> io::Result<std::net::SocketAddr> {
+        self.socket.peer_addr()
+    }
     pub fn receive<T: DeserializeOwned>(&mut self) -> io::Result<Vec<T>> {
         self.flush()?;
         let mut scratch = [0; 16384];
         // Bound work and storage even when a peer sends continuously.
         for _ in 0..128 {
-            match self.socket.read(&mut scratch) {
+            let room = (MAX_QUEUED - self.input.len()).min(scratch.len());
+            if room == 0 || self.eof {
+                break;
+            }
+            match self.socket.read(&mut scratch[..room]) {
                 Ok(0) => {
                     self.eof = true;
                     break;
@@ -72,9 +114,6 @@ impl Wire {
                 Ok(n) => self.input.extend_from_slice(&scratch[..n]),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e),
-            }
-            if self.input.len() > MAX_QUEUED {
-                return Err(io::Error::other("Receive budget exceeded"));
             }
         }
         let mut consumed = 0;
@@ -91,8 +130,8 @@ impl Wire {
                 &self.input[consumed + 4..consumed + 4 + size],
             )?);
             consumed += size + 4;
-            if messages.len() >= 256 {
-                return Err(io::Error::other("Too many messages in one tick"));
+            if messages.len() == MESSAGES_PER_POLL {
+                break;
             }
         }
         self.input.drain(..consumed);
@@ -157,6 +196,29 @@ mod tests {
             messages,
             [serde_json::json!({"value":1}), serde_json::json!([2, 3])]
         );
+        assert_eq!(
+            receive(&mut wire).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn a_large_batch_is_drained_over_multiple_polls_in_order() {
+        let (mut peer, mut wire) = pair();
+        let values: Vec<_> = (0..600).map(serde_json::Value::from).collect();
+        let mut packet = Vec::new();
+        for value in &values {
+            packet.extend(frame(&serde_json::to_vec(value).unwrap()));
+        }
+        peer.write_all(&packet).unwrap();
+        peer.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut received = Vec::new();
+        while received.len() < values.len() {
+            let batch = receive(&mut wire).unwrap();
+            assert!(batch.len() <= MESSAGES_PER_POLL);
+            received.extend(batch);
+        }
+        assert_eq!(received, values);
         assert_eq!(
             receive(&mut wire).unwrap_err().kind(),
             io::ErrorKind::UnexpectedEof

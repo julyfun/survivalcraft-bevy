@@ -69,7 +69,7 @@ fn action_consumes_only_source_input_edges_and_preserves_inventory_storage() {
         assert_eq!(player.entity, entity);
         assert_eq!(player.view.inventory.slots.as_ptr(), slots);
         assert!(!player.input.jump && !player.input.use_item);
-        assert_eq!(player.input.dig, survival);
+        assert!(player.input.dig);
         assert!(!world.player_action_active());
     }
 }
@@ -180,8 +180,40 @@ fn mining_publishes_the_break_and_revision_in_the_same_action() {
     assert_eq!(player.view.inventory.slots.as_ptr(), inventory);
     assert_eq!(player.weapon.last_action, 3.);
     assert!(player.miner.cell.is_none());
-    assert!(!player.input.dig);
+    assert!(player.input.dig);
     assert_eq!(world.terrain().value(cell), 0);
     assert_eq!(world.revision(), 1);
     assert!(world.save_requested());
+}
+
+#[test]
+fn held_creative_dig_advances_through_an_acknowledged_target_and_release_ends_the_hold() {
+    let (mut world, mut actor) = fixture(9);
+    actor.input.dig = true;
+    let first = aim_at_block(&mut world, &mut actor);
+    let second = first - IVec3::Z;
+    let third = second - IVec3::Z;
+    world.terrain_mut().edit(second, 3);
+    world.terrain_mut().edit(third, 3);
+    let entity = add_resident(&mut world, actor);
+    let rules = || Rules {
+        survival: false,
+        ..Default::default()
+    };
+    for (tick, game_time, broken) in [(90, 3., first), (102, 3.4, second)] {
+        world.set_tick(tick);
+        world.time_mut().calendar.game_time = game_time;
+        world.run_player_action(rules(), 1, true, true).unwrap();
+        assert_eq!(world.terrain().value(broken), 0);
+    }
+    world.world.get_mut::<Controller>(entity).unwrap().input.dig = false;
+    world.time_mut().calendar.game_time = 3.8;
+    world.run_player_action(rules(), 1, true, true).unwrap();
+    world.world.get_mut::<Controller>(entity).unwrap().input.dig = true;
+    world.run_player_action(rules(), 1, true, true).unwrap();
+    assert_eq!(
+        world.terrain().value(third),
+        3,
+        "A new hold must validate its starting target"
+    );
 }

@@ -89,6 +89,7 @@ ui-server-credential-error = This server no longer recognizes this character's c
 ui-server-already-connected = This character is already connected. Use another player name.
 ui-server-full = The server is full.
 ui-server-timeout = The server did not complete the connection. Try again.
+ui-server-reconnecting = Connection interrupted. Reconnecting…
 ui-world-create = Create World
 ui-world-name = Enter World Name:
 ui-world-seed = Enter Seed:

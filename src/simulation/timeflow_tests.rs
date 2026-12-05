@@ -52,7 +52,7 @@ fn ecs_time_activity_and_aim_expiration_use_fresh_online_controllers_in_stable_o
             .weapon
             .binding = Some((0, 189));
     }
-    app.world_mut().resource_mut::<Frame>().tick = 158;
+    app.world_mut().resource_mut::<Frame>().tick = 144 + crate::protocol::INPUT_HOLD_TICKS - 1;
     run(&mut app, Operation::Tick);
     assert!(app.world().resource::<Events>().expired.is_empty());
     run(&mut app, Operation::Activity);

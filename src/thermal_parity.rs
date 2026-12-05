@@ -199,6 +199,7 @@ pub fn verify() -> Result<Report, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "client")]
     #[test]
     fn original_thermometer_mesh_and_wall_placement() {
         let r = super::verify_geometry().unwrap();
@@ -211,14 +212,14 @@ mod tests {
     }
 }
 #[derive(Default, Serialize)]
-#[cfg(test)]
+#[cfg(all(test, feature = "client"))]
 pub struct GeometryReport {
     pub cases: usize,
     pub vertices: usize,
     pub placements: usize,
     pub differences: Vec<String>,
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "client"))]
 pub fn verify_geometry() -> Result<GeometryReport, String> {
     use bevy::{mesh::VertexAttributeValues, prelude::*};
     #[derive(Deserialize)]

@@ -12,6 +12,9 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+const PREDICTION_GRACE: f32 = 2.5;
+const PREDICTION_STEPS: usize = 90;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Seed {
     pub body: Body,
@@ -220,7 +223,7 @@ impl Prediction {
         // through terrain which has not arrived from the authority.
         if self
             .received
-            .is_none_or(|t| now.saturating_duration_since(t).as_secs_f32() > 0.5)
+            .is_none_or(|t| now.saturating_duration_since(t).as_secs_f32() > PREDICTION_GRACE)
         {
             return Some(self.rendered());
         }
@@ -261,7 +264,7 @@ impl Prediction {
                 frame: self.frame,
                 input: command,
             });
-            if self.steps.len() > 32 {
+            if self.steps.len() > PREDICTION_STEPS {
                 self.steps.pop_front();
             }
         }
@@ -358,11 +361,15 @@ mod tests {
             last.z > 0.8 && moving_frames > 30,
             "Local movement must run before a delayed snapshot: {last:?}"
         );
+        let after_jitter = p
+            .advance(&world, &input, start + Duration::from_secs(2), true)
+            .unwrap();
+        assert!(after_jitter.z > last.z);
         let frozen = p
-            .advance(&world, &input, start + Duration::from_secs(1), true)
+            .advance(&world, &input, start + Duration::from_secs(3), true)
             .unwrap();
         assert_eq!(
-            p.advance(&world, &input, start + Duration::from_secs(2), true),
+            p.advance(&world, &input, start + Duration::from_secs(4), true),
             Some(frozen)
         );
     }

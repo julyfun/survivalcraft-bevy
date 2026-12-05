@@ -34,12 +34,14 @@ pub fn credentials(root: &Path, address: SocketAddr, name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "client")]
     use crate::{
         authority::{Config, Core},
         catalog::Catalog,
         client::Client,
         server::Runtime,
     };
+    #[cfg(feature = "client")]
     use std::{
         sync::{
             Arc,
@@ -48,10 +50,12 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    #[cfg(feature = "client")]
     struct Host {
         stop: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<Result<(), String>>>,
     }
+    #[cfg(feature = "client")]
     impl Drop for Host {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::Release);
@@ -93,6 +97,7 @@ mod tests {
             credentials(Path::new("local"), address, "MacPlayer")
         );
     }
+    #[cfg(feature = "client")]
     #[test]
     fn ordinary_tcp_join_resumes_the_same_server_world_and_keeps_client_library_empty() {
         let server = tempfile::tempdir().unwrap();
@@ -171,6 +176,7 @@ mod tests {
             .is_empty()
         );
     }
+    #[cfg(feature = "client")]
     #[test]
     fn canceled_handshake_does_not_write_a_resume_credential() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

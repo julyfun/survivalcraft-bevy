@@ -191,6 +191,7 @@ pub fn load(xml: &str) -> Result<BTreeMap<String, BodyProfile>, String> {
     }
     Ok(profiles)
 }
+#[cfg(any(test, feature = "client"))]
 pub(crate) fn original_database() -> Result<&'static Document<'static>, String> {
     static DOC: std::sync::OnceLock<Result<Document<'static>, String>> = std::sync::OnceLock::new();
     DOC.get_or_init(|| {
@@ -205,14 +206,16 @@ pub(crate) fn original_database() -> Result<&'static Document<'static>, String> 
 pub(crate) struct PlayerLookSpeed(pub f32);
 
 impl PlayerLookSpeed {
+    #[cfg(test)]
     pub(crate) fn load() -> Result<Self, String> {
         static SPEED: std::sync::OnceLock<Result<PlayerLookSpeed, String>> =
             std::sync::OnceLock::new();
-        SPEED.get_or_init(Self::load_original).clone()
+        SPEED
+            .get_or_init(|| Self::from_database(original_database()?))
+            .clone()
     }
 
-    fn load_original() -> Result<Self, String> {
-        let doc = original_database()?;
+    pub(crate) fn from_database(doc: &Document<'_>) -> Result<Self, String> {
         let by = doc
             .descendants()
             .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))

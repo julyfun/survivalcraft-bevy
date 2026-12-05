@@ -23,6 +23,6 @@ pub fn volts(level: u8) -> f32 {
 pub fn edited_slot(old: Slot, level: u8, creative: bool) -> Option<Slot> {
     crate::electric_parameter::Kind::Voltage.edited_slot(old, level, creative)
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "client"))]
 #[path = "voltage_editor_tests.rs"]
 mod tests;

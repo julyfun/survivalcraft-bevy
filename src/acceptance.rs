@@ -124,6 +124,7 @@ fn catalog() -> Catalog {
     Catalog {
         blocks,
         bodies,
+        database: None,
         recipes: vec![Recipe {
             identity: Some(0),
             pattern: vec![vec!["wood".into()]],

@@ -167,6 +167,9 @@ fn admit(
                     {
                         combat.dig_blocked = false;
                     }
+                    if !input.dig || !input.active {
+                        actions.dig_target = None;
+                    }
                     if input.axes != [0.; 3]
                         || input.jump
                         || input.dig
@@ -216,6 +219,7 @@ fn connections(
                 .get_mut(*entity)
                 .map_err(|_| "Connection player components are missing")?;
             controller.input = Input::default();
+            actions.dig_target = None;
             match change.connection {
                 Connection::Joined => {
                     controller.last_input = frame.tick;
@@ -227,6 +231,7 @@ fn connections(
                     spatial.0.remove(BodyId::Player(change.player));
                     actions.crossbow_drag = None;
                     actions.inspecting_stats = false;
+                    actions.open_bench = None;
                     projection.0.mining = None;
                     commands.entity(*entity).remove::<Simulated>();
                 }

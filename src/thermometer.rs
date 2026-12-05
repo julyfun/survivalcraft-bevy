@@ -44,6 +44,7 @@ pub fn gauge(data_bits: u32, reading: i32) -> Option<&'static Gauge> {
 pub fn boxes(value: u32) -> Option<&'static [[f32; 6]]> {
     (value & 1023 == 120).then(|| gauge(value >> 14, 8).map_or(&[][..], |g| g.boxes.as_slice()))
 }
+#[cfg(feature = "client")]
 pub fn prepare_course(core: &mut crate::authority::Core) -> Result<(), String> {
     use bevy::math::IVec3;
     crate::campfire_parity::prepare_course(core)?;

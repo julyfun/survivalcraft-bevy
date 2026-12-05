@@ -1,10 +1,7 @@
 //! Port of 2.4.40.8 ComponentHealth.Update ordering and scalar arithmetic.
 //! Inputs describe the previous Body frame; transport and presentation live elsewhere.
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Profile {
@@ -23,13 +20,19 @@ struct ProfileData {
     fallback: Profile,
 }
 impl Profiles {
+    #[cfg(any(test, feature = "client"))]
     pub fn load() -> Result<Self, String> {
-        static DATA: OnceLock<Result<Profiles, String>> = OnceLock::new();
+        static DATA: std::sync::OnceLock<Result<Profiles, String>> = std::sync::OnceLock::new();
         DATA.get_or_init(|| Self::from_xml(include_str!("../assets/imported/Database.xml")))
             .clone()
     }
+    #[cfg(any(test, feature = "client"))]
     pub fn from_xml(xml: &str) -> Result<Self, String> {
         let doc = roxmltree::Document::parse(xml).map_err(|e| format!("Health database: {e}"))?;
+        Self::from_database(&doc)
+    }
+
+    pub(crate) fn from_database(doc: &roxmltree::Document<'_>) -> Result<Self, String> {
         let by = doc
             .descendants()
             .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))

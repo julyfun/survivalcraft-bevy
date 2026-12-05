@@ -1,18 +1,23 @@
 //! Validated FishModel and Locomotion inheritance, cached across worlds.
 use crate::fish_model::Profile;
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::{Arc, OnceLock},
-};
+use std::collections::{BTreeMap, HashMap};
+#[cfg(any(test, feature = "client"))]
+use std::sync::{Arc, OnceLock};
 pub type Profiles = BTreeMap<String, Profile>;
+#[cfg(any(test, feature = "client"))]
 pub fn profiles() -> Result<Arc<Profiles>, String> {
     static DATA: OnceLock<Result<Arc<Profiles>, String>> = OnceLock::new();
     DATA.get_or_init(|| from_xml(include_str!("../assets/imported/Database.xml")).map(Arc::new))
         .clone()
 }
+#[cfg(any(test, feature = "client"))]
 pub(crate) fn from_xml(xml: &str) -> Result<Profiles, String> {
     let doc = roxmltree::Document::parse(xml)
         .map_err(|error| format!("Invalid fish model database: {error}"))?;
+    from_database(&doc)
+}
+
+pub(crate) fn from_database(doc: &roxmltree::Document<'_>) -> Result<Profiles, String> {
     let by: HashMap<_, _> = doc
         .descendants()
         .filter_map(|node| node.attribute("Guid").map(|id| (id, node)))

@@ -82,6 +82,7 @@ ui-server-credential-error = 此服务器已不再识别该角色的凭据。
 ui-server-already-connected = 此角色已经在线，请换一个角色名。
 ui-server-full = 服务器人数已满。
 ui-server-timeout = 服务器未能完成连接，请重试。
+ui-server-reconnecting = 连接中断，正在重连…
 ui-world-create = 创建世界
 ui-world-name = 世界名称：
 ui-world-seed = 世界种子：

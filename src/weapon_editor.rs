@@ -56,6 +56,6 @@ pub fn transition(value: u32, action: CrossbowAction) -> Result<u32, &'static st
     };
     Ok(200 | ((((value >> 14) & !15) | next) << 14))
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "client"))]
 #[path = "weapon_editor_tests.rs"]
 mod tests;

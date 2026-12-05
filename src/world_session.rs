@@ -105,3 +105,17 @@ pub fn enter(world: &mut World, client: crate::client::Client, welcome: Welcome)
     world.insert_resource(game);
     world.insert_resource(client);
 }
+
+pub fn reenter(world: &mut World, client: crate::client::Client, welcome: Welcome, playing: bool) {
+    clear(world);
+    enter(world, client, welcome);
+    world.resource_scope(|world, mut browser: Mut<crate::world_menu::Browser>| {
+        let mut game = world.resource_mut::<Session>();
+        if playing {
+            game.resume();
+        } else {
+            game.page = crate::Page::Pause;
+        }
+        browser.begin_entry(&mut game);
+    });
+}

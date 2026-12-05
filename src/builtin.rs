@@ -78,6 +78,7 @@ pub(crate) fn validate_authority() -> Result<(), &'static str> {
     })
 }
 
+#[cfg(feature = "client")]
 pub(crate) fn validate_presentation() -> Result<(), &'static str> {
     crate::crafting_ui::validate_metadata()?;
     crate::item_lighting::validate_metadata()?;
@@ -92,6 +93,7 @@ mod tests {
     #[test]
     fn all_embedded_metadata_validates() {
         validate_authority().unwrap();
+        #[cfg(feature = "client")]
         validate_presentation().unwrap();
     }
 

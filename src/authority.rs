@@ -344,11 +344,10 @@ impl Core {
             world.no_smooth_rise[id as usize] = b.no_smooth_rise;
             world.ray_flags[id as usize] = b.ray_flags;
         }
-        let mut simulation = crate::simulation::AuthorityWorld::new()?;
+        let mut simulation = crate::simulation::AuthorityWorld::with_catalog(catalog)?;
         simulation.seed_weapon_randoms(config.seed);
         simulation.set_natural_spawning(config.natural_spawning);
         simulation.set_survival(config.survival);
-        simulation.set_catalog(catalog);
         simulation.set_terrain(world);
         let mut core = Self {
             simulation,
@@ -1073,7 +1072,17 @@ impl Core {
                     crate::movement_prediction::Seed {
                         body: body.clone(),
                         motion: body.motion.clone(),
-                        frame: actor.input.prediction_frame,
+                        frame: actor
+                            .input
+                            .prediction_frame
+                            .saturating_add(if actor.input.active {
+                                self.tick()
+                                    .saturating_sub(actor.last_input)
+                                    .saturating_sub(1)
+                                    .min(crate::protocol::INPUT_HOLD_TICKS.saturating_sub(1))
+                            } else {
+                                0
+                            }),
                         speed: actor.level_factors(self.mode() as u8).speed,
                         flying: actor.view.flying,
                         allow_flight: !self.simulation.survival(),

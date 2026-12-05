@@ -2,6 +2,7 @@
 use crate::{authority::Core, protocol::*, server_setup::Service, terrain::key, wire::Wire};
 use bevy::{
     app::{ScheduleRunnerPlugin, TerminalCtrlCHandlerPlugin},
+    ecs::schedule::SingleThreadedExecutor,
     prelude::*,
 };
 use std::{
@@ -24,6 +25,9 @@ pub enum ServerIo {
     },
 }
 impl ServerIo {
+    fn backlogged(&self) -> bool {
+        matches!(self, Self::Tcp(wire) if wire.backlogged())
+    }
     pub(crate) fn receive(&mut self) -> Result<Vec<ClientMessage>, String> {
         match self {
             Self::Tcp(w) => w.receive().map_err(|e| e.to_string()),
@@ -36,7 +40,8 @@ impl ServerIo {
                     match rx.try_recv() {
                         Ok(m) => result.push(m),
                         Err(TryRecvError::Empty) => break,
-                        Err(_) => return Err("Disconnected".into()),
+                        Err(TryRecvError::Disconnected) if !result.is_empty() => break,
+                        Err(TryRecvError::Disconnected) => return Err("Disconnected".into()),
                     }
                 }
                 Ok(result)
@@ -283,14 +288,13 @@ impl Runtime {
             }
         }
         let mut dead = Vec::new();
+        let mut goodbyes = Vec::new();
         let mut commands = Vec::new();
-        for (i, peer) in self.peers.iter_mut().enumerate() {
-            if (peer.id.is_none() && peer.born.elapsed() > Duration::from_secs(5))
-                || peer.last.elapsed() > Duration::from_secs(if peer.ready { 15 } else { 60 })
-            {
-                dead.push(i);
+        for i in 0..self.peers.len() {
+            if dead.contains(&i) {
                 continue;
             }
+            let peer = &mut self.peers[i];
             let messages = match peer.io.receive() {
                 Ok(m) => m,
                 Err(_) => {
@@ -298,14 +302,16 @@ impl Runtime {
                     continue;
                 }
             };
-            if messages.len() > 64 {
+            if !messages.is_empty() {
+                peer.last = Instant::now();
+            } else if (peer.id.is_none() && peer.born.elapsed() > Duration::from_secs(5))
+                || peer.last.elapsed() > Duration::from_secs(if peer.ready { 30 } else { 60 })
+            {
                 dead.push(i);
                 continue;
             }
-            if !messages.is_empty() {
-                peer.last = Instant::now();
-            }
             for m in messages {
+                let peer = &mut self.peers[i];
                 match m {
                     ClientMessage::Hello {
                         version,
@@ -317,9 +323,23 @@ impl Runtime {
                                 .io
                                 .send(&ServerMessage::Error("Protocol version mismatch".into()));
                             dead.push(i);
-                        } else if let Err(reason) = peer.welcome(&mut self.core, name, token) {
+                            break;
+                        }
+                        if crate::server_connection::valid_name(&name)
+                            && matches!(peer.io, ServerIo::Tcp(_))
+                            && let Some(token) = token.as_deref()
+                            && let Some(old) = self.stale_peer_for(token, &dead, &goodbyes)
+                        {
+                            if let Some(id) = self.peers[old].id.take() {
+                                self.core.disconnect(id);
+                            }
+                            dead.push(old);
+                        }
+                        let peer = &mut self.peers[i];
+                        if let Err(reason) = peer.welcome(&mut self.core, name, token) {
                             let _ = peer.io.send(&ServerMessage::Error(reason));
                             dead.push(i);
+                            break;
                         }
                     }
                     ClientMessage::Ping { nonce } if peer.id.is_some() => {
@@ -342,7 +362,7 @@ impl Runtime {
                         }
                     }
                     ClientMessage::Goodbye => {
-                        dead.push(i);
+                        goodbyes.push(i);
                         break;
                     }
                     _ => {
@@ -367,6 +387,7 @@ impl Runtime {
                 dead.push(i);
             }
         }
+        dead.extend(goodbyes);
         dead.sort_unstable();
         dead.dedup();
         for i in dead.into_iter().rev() {
@@ -375,6 +396,22 @@ impl Runtime {
             }
             self.peers.remove(i);
         }
+    }
+
+    fn stale_peer_for(&self, token: &str, dead: &[usize], goodbyes: &[usize]) -> Option<usize> {
+        self.peers.iter().enumerate().find_map(|(index, peer)| {
+            if !matches!(peer.io, ServerIo::Tcp(_))
+                || (!dead.contains(&index)
+                    && !goodbyes.contains(&index)
+                    && peer.last.elapsed() < Duration::from_secs(3))
+            {
+                return None;
+            }
+            self.core
+                .player(peer.id?)
+                .is_some_and(|player| player.token == token)
+                .then_some(index)
+        })
     }
     pub fn cycle(&mut self) {
         self.poll_io();
@@ -421,7 +458,13 @@ impl Runtime {
                         .filter(|(target, _)| *target == id)
                         .map(|(_, m)| m),
                 )?;
+                if peer.io.backlogged() {
+                    return Ok(());
+                }
                 peer.io.send(&self.core.snapshot(id))?;
+                if peer.io.backlogged() {
+                    return Ok(());
+                }
                 if peer.known_moving != Some(self.core.simulation.moving_state().revision) {
                     let center = Vec3::from_array(
                         self.core
@@ -452,6 +495,9 @@ impl Runtime {
                             .collect(),
                     })?;
                     peer.known_moving = Some(self.core.simulation.moving_state().revision);
+                }
+                if peer.io.backlogged() {
+                    return Ok(());
                 }
                 let center = key(Vec3::from_array(
                     self.core
@@ -485,6 +531,9 @@ impl Runtime {
                     peer.io.send(&ServerMessage::Chunk(self.core.chunk(k)))?;
                     peer.known.insert(k, revision);
                     peer.known_lights.remove(&k);
+                    if peer.io.backlogged() {
+                        return Ok(());
+                    }
                 }
                 peer.known_lights
                     .retain(|k, _| (*k - center).abs().max_element() <= VIEW_RADIUS);
@@ -519,6 +568,9 @@ impl Runtime {
                         let revision = data.revision;
                         peer.io.send(&ServerMessage::ChunkLight(data))?;
                         peer.known_lights.insert(k, revision);
+                        if peer.io.backlogged() {
+                            break;
+                        }
                     }
                 }
                 Ok(())
@@ -667,6 +719,10 @@ fn drive(driver: Driver, dedicated: bool) -> Result<(), String> {
     .insert_resource(driver)
     .insert_resource(shutdown.clone())
     .add_systems(FixedUpdate, update)
+    // The driver enters authority schedules that also need the compute pool.
+    .edit_schedule(FixedUpdate, |schedule| {
+        schedule.set_executor(SingleThreadedExecutor::new());
+    })
     .add_systems(Last, save_on_exit);
     if dedicated {
         app.add_plugins(TerminalCtrlCHandlerPlugin);
@@ -704,6 +760,13 @@ pub enum ClientIo {
     },
 }
 impl ClientIo {
+    #[cfg(feature = "client")]
+    pub fn remote_address(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Tcp(wire) => wire.peer_addr().ok(),
+            Self::Local { .. } => None,
+        }
+    }
     pub fn connect(address: SocketAddr) -> Result<Self, String> {
         let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
@@ -727,7 +790,8 @@ impl ClientIo {
                     match rx.try_recv() {
                         Ok(m) => result.push(m),
                         Err(TryRecvError::Empty) => break,
-                        Err(_) => return Err("Server disconnected".into()),
+                        Err(TryRecvError::Disconnected) if !result.is_empty() => break,
+                        Err(TryRecvError::Disconnected) => return Err("Server disconnected".into()),
                     }
                 }
                 Ok(result)

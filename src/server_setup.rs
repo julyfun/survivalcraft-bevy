@@ -193,19 +193,18 @@ impl Lobby {
         let mut dead = Vec::new();
         for (index, visitor) in self.visitors.iter_mut().enumerate() {
             let timeout = if visitor.hello.is_some() { 15 } else { 5 };
-            if visitor.last.elapsed() > Duration::from_secs(timeout) {
-                dead.push(index);
-                continue;
-            }
             let messages = match visitor.io.receive() {
-                Ok(messages) if messages.len() <= 64 => messages,
-                _ => {
+                Ok(messages) => messages,
+                Err(_) => {
                     dead.push(index);
                     continue;
                 }
             };
             if !messages.is_empty() {
                 visitor.last = Instant::now();
+            } else if visitor.last.elapsed() > Duration::from_secs(timeout) {
+                dead.push(index);
+                continue;
             }
             for message in messages {
                 match message {

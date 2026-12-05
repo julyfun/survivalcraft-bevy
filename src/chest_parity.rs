@@ -12,6 +12,7 @@ pub fn verify() -> Result<Value, String> {
         blocks: Default::default(),
         recipes: Vec::new(),
         bodies: Default::default(),
+        database: None,
     };
     let mut differences = Vec::new();
     if source["handled_blocks"] != json!([45]) || source["declared_behaviors"] != json!("") {

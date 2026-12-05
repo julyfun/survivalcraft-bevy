@@ -15,6 +15,7 @@ struct Context {
     pub use_item: bool,
     pub dig_blocked: bool,
     pub target: Option<crate::protocol::Target>,
+    dig_target: Option<DigAnchor>,
 }
 
 pub(crate) struct ParameterEdit<'a> {
@@ -27,6 +28,7 @@ pub(crate) struct ParameterEdit<'a> {
 pub enum Edit {
     ClearMining,
     ClearMiner,
+    TrackDig(crate::protocol::Target),
     OpenBench([i32; 3]),
     RemoveSelected(u32),
     DamageSelected,
@@ -61,6 +63,9 @@ fn prepare(
     let (mut actions, controller, equipment, values, life, mut projection) = players
         .get_mut(entity)
         .map_err(|_| "Interaction components are missing")?;
+    if !controller.input.dig || life.health <= 0. {
+        actions.dig_target = None;
+    }
     if actions.weapon.last_action > 0.
         && clock.calendar.game_time - actions.weapon.last_action <= 0.33000001311302185
     {
@@ -87,6 +92,7 @@ fn prepare(
         use_item: controller.input.use_item,
         dig_blocked: actions.combat.as_ref().is_some_and(|c| c.dig_blocked),
         target: controller.input.target.clone(),
+        dig_target: actions.dig_target.clone(),
     }))
 }
 pub(super) fn edit(
@@ -114,6 +120,13 @@ pub(super) fn edit(
         }
         Edit::ClearMiner => {
             actions.miner.cell = None;
+            true
+        }
+        Edit::TrackDig(target) => {
+            actions.dig_target = Some(DigAnchor {
+                target,
+                broken: false,
+            });
             true
         }
         Edit::OpenBench(cell) => {
@@ -358,15 +371,39 @@ fn resolve_block_interaction(world: &mut World, cursor: Cursor) -> Result<Resolu
     {
         return Ok(Resolution::MatchBody { target, eye: a.eye });
     }
-    let Some(hit) = hit.filter(|hit| {
-        a.target
-            .as_ref()
-            .is_some_and(|target| observes(world, target, hit))
-    }) else {
+    let Some((hit, target)) = hit.zip(a.target.as_ref()) else {
         run_edit(world, a.player, Edit::ClearMining)?;
         return Ok(Resolution::Done);
     };
+    let observed = observes(world, target, &hit);
+    let anchor = a
+        .dig_target
+        .as_ref()
+        .filter(|anchor| &anchor.target == target);
+    let continuing = a.dig
+        && anchor.is_some_and(|anchor| {
+            let terrain = world.resource::<Terrain>();
+            let cell = IVec3::from_array(anchor.target.cell);
+            if hit.cell == cell {
+                terrain.value(cell) == target.value
+            } else {
+                let min = cell.as_vec3();
+                anchor.broken
+                    && terrain.get(cell) == 0
+                    && raycast::ray_box(a.eye, a.direction, min, min + Vec3::ONE)
+                        .is_some_and(|distance| distance < hit.distance)
+            }
+        });
+    if !observed && !continuing {
+        run_edit(world, a.player, Edit::ClearMining)?;
+        return Ok(Resolution::Done);
+    }
     if a.dig {
+        // Renew the anchor only when the client observed the exact current
+        // block. A held dig may then follow the authority ray beyond that hole.
+        if observed && anchor.is_none() {
+            run_edit(world, a.player, Edit::TrackDig(target.clone()))?;
+        }
         return Ok(Resolution::Mine(hit));
     }
     Ok(Resolution::Block(BlockUse {

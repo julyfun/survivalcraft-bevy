@@ -1,6 +1,10 @@
 use super::*;
-use crate::{client::Client, server::ClientIo};
-use std::{net::TcpStream, path::Path, sync::mpsc};
+#[cfg(feature = "client")]
+use crate::client::Client;
+use crate::server::ClientIo;
+#[cfg(feature = "client")]
+use std::sync::mpsc;
+use std::{net::TcpStream, path::Path};
 
 fn service(save: &Path) -> Service {
     Service::open(
@@ -258,6 +262,7 @@ fn setup_rejects_unsupported_configuration_then_hands_every_connection_to_one_wo
         ServerMessage::Welcome { player, .. } if player == owner_id)
     );
 }
+#[cfg(feature = "client")]
 #[test]
 fn setup_normal_client_bridge_keeps_heartbeat_and_commits_resume_credentials_only_on_welcome() {
     let dir = tempfile::tempdir().unwrap();
@@ -321,6 +326,7 @@ fn setup_normal_client_bridge_keeps_heartbeat_and_commits_resume_credentials_onl
     drop(client);
 }
 
+#[cfg(feature = "client")]
 #[test]
 fn setup_cancel_after_proposal_drains_welcome_and_retains_the_accepted_identity() {
     for waiting in [false, true] {

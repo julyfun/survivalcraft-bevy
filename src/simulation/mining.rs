@@ -170,6 +170,11 @@ fn mine(context: Context, mut players: Query<PlayerData>) {
             })),
             crate::miner::Action::Break => {
                 actions.weapon.last_action = frame.game_time;
+                if let Some(anchor) = &mut actions.dig_target
+                    && anchor.target.cell == hit.cell.to_array()
+                {
+                    anchor.broken = true;
+                }
                 projection.0.mining = None;
                 Ok(Some(Effect::Break {
                     value,

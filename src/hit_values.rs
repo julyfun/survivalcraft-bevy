@@ -118,6 +118,7 @@ impl Font {
         ])
     }
 }
+#[cfg(feature = "client")]
 pub fn vertices(
     particles: &[Particle],
     camera: Vec3,

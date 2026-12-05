@@ -14,12 +14,31 @@ use bevy::prelude::*;
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     fs,
+    net::SocketAddr,
     path::Path,
+    sync::{Mutex, mpsc},
     time::{Duration, Instant},
 };
 #[cfg(test)]
 #[path = "network_timing_tests.rs"]
 mod network_timing_tests;
+
+const SERVER_TIMEOUT: Duration = Duration::from_secs(12);
+
+#[derive(Clone, PartialEq, Eq)]
+struct RemoteConnection {
+    address: SocketAddr,
+    name: String,
+    token: String,
+}
+
+type ReconnectResult = Result<(Client, Welcome), String>;
+
+struct Reconnect {
+    resume_playing: bool,
+    try_at: Instant,
+    reply: Option<Mutex<mpsc::Receiver<ReconnectResult>>>,
+}
 
 #[derive(Resource)]
 pub struct Client {
@@ -31,11 +50,15 @@ pub struct Client {
     pub prediction: crate::movement_prediction::Prediction,
     io: Option<ClientIo>,
     _host: Option<LocalHost>,
+    remote: Option<RemoteConnection>,
+    reconnect: Option<Reconnect>,
+    send_error: Option<String>,
     pub id: PlayerId,
     pub sequence: u64,
     pub snapshot_acknowledged: u64,
     pub tick: u64,
     pub input: Input,
+    pub(crate) dig_pressed: bool,
     pub aim: Option<crate::weapon_aim::View>,
     pub ranged: Option<crate::weapon_aim::Statistics>,
     pub others: Vec<PlayerView>,
@@ -144,11 +167,15 @@ impl Client {
             prediction: Default::default(),
             io: None,
             _host: None,
+            remote: None,
+            reconnect: None,
+            send_error: None,
             id: 0,
             sequence: 0,
             snapshot_acknowledged: 0,
             tick: 0,
             input: Input::default(),
+            dig_pressed: false,
             aim: None,
             ranged: None,
             others: Vec::new(),
@@ -187,6 +214,7 @@ impl Client {
     /// Save result before Goodbye; the owned ServerApp then performs its final
     /// save and joins while still holding the world lease.
     pub fn shutdown(&mut self) -> Result<(), String> {
+        self.reconnect = None;
         let mut result = Ok(());
         if self.connected {
             result = (|| {
@@ -388,6 +416,11 @@ impl Client {
                             return Err("Connection canceled".into());
                         }
                         let sequence = you.acknowledged;
+                        let remote = io.remote_address().map(|address| RemoteConnection {
+                            address,
+                            name: you.name.clone(),
+                            token,
+                        });
                         let input = Input {
                             yaw: you.yaw,
                             pitch: you.pitch,
@@ -420,11 +453,15 @@ impl Client {
                                 world_resets: 0,
                                 io: Some(io),
                                 _host: host,
+                                remote,
+                                reconnect: None,
+                                send_error: None,
                                 id: player,
                                 sequence,
                                 snapshot_acknowledged: sequence,
                                 tick,
                                 input,
+                                dig_pressed: false,
                                 aim: welcome.you.aim.clone(),
                                 ranged: welcome.you.ranged.clone(),
                                 others: Vec::new(),
@@ -458,6 +495,84 @@ impl Client {
             std::thread::sleep(Duration::from_millis(3));
         }
         Err("Server handshake timed out".into())
+    }
+
+    fn connection_lost(&mut self, game: &mut Session, locale: &crate::i18n::I18n, error: String) {
+        self.connected = false;
+        self.io = None;
+        self.input = Input::default();
+        self.dig_pressed = false;
+        self.pending.clear();
+        self.tracked.clear();
+        self.move_sounds.clear();
+        let resume_playing =
+            game.playing || matches!(game.page, Page::Craft | Page::Stats | Page::Loading);
+        game.playing = false;
+        game.page = Page::Pause;
+        if self.remote.is_some() {
+            self.reconnect = Some(Reconnect {
+                resume_playing,
+                try_at: Instant::now(),
+                reply: None,
+            });
+            game.notice = locale.text("ui-server-reconnecting");
+        } else {
+            game.notice = error;
+        }
+    }
+
+    pub(crate) fn reconnecting(&self) -> bool {
+        self.reconnect.is_some()
+    }
+
+    fn poll_reconnect(&mut self) -> Option<ReconnectResult> {
+        let reconnect = self.reconnect.as_mut()?;
+        if let Some(reply) = &mut reconnect.reply {
+            let result = match reply.get_mut() {
+                Ok(reply) => reply.try_recv(),
+                Err(_) => Err(mpsc::TryRecvError::Disconnected),
+            };
+            let result = match result {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => Err("Reconnect worker stopped".into()),
+            };
+            reconnect.reply = None;
+            reconnect.try_at = Instant::now() + Duration::from_secs(1);
+            return match result {
+                Ok((client, welcome)) if client.id == self.id => Some(Ok((client, welcome))),
+                Ok(_) => Some(Err("Server returned a different player on reconnect".into())),
+                Err(reason)
+                    if matches!(
+                        reason.as_str(),
+                        "Invalid resume credential"
+                            | "Protocol version mismatch"
+                            | "This server needs world creation; use Play > Join Server"
+                    ) =>
+                {
+                    Some(Err(reason))
+                }
+                Err(_) => None,
+            };
+        }
+        if Instant::now() < reconnect.try_at {
+            return None;
+        }
+        let remote = self.remote.clone()?;
+        let (send, receive) = mpsc::sync_channel(1);
+        let worker = std::thread::Builder::new()
+            .name("server-reconnect".into())
+            .spawn(move || {
+                let result = ClientIo::connect(remote.address).and_then(|io| {
+                    Self::handshake(io, None, remote.name, Some(remote.token), None, None, None)
+                });
+                let _ = send.send(result);
+            });
+        if let Err(error) = worker {
+            return Some(Err(error.to_string()));
+        }
+        reconnect.reply = Some(Mutex::new(receive));
+        None
     }
     pub fn queue(&mut self, intent: Intent) {
         if matches!(intent, Intent::CycleTime)
@@ -656,6 +771,28 @@ pub(crate) fn apply_light(
     world.lights.insert(k, data);
     Ok(())
 }
+fn coalesce_snapshots(messages: &mut Vec<ServerMessage>, player: PlayerId) {
+    let mut newer = None;
+    messages.reverse();
+    messages.retain(|message| match message {
+        ServerMessage::WorldReset { .. } => {
+            newer = None;
+            true
+        }
+        ServerMessage::Snapshot { tick, you, .. } if you.id == player => {
+            let current = (*tick, you.health > 0.);
+            if newer.is_some_and(|(tick, alive)| tick >= current.0 && alive == current.1) {
+                false
+            } else {
+                newer = Some(current);
+                true
+            }
+        }
+        _ => true,
+    });
+    messages.reverse();
+}
+
 #[allow(clippy::too_many_arguments)] // Bevy resources; headless UI tests omit the renderer.
 pub fn receive(
     mut client: ResMut<Client>,
@@ -669,6 +806,35 @@ pub fn receive(
     mut landscape: Option<ResMut<crate::render::Landscape>>,
 ) {
     if !client.connected {
+        if let Some(result) = client.poll_reconnect() {
+            match result {
+                Ok((new_client, welcome)) => {
+                    let resume_playing =
+                        client.reconnect.as_ref().is_some_and(|r| r.resume_playing);
+                    let remote = client.remote.clone();
+                    commands.queue(move |world: &mut World| {
+                        let current = world.resource::<Client>();
+                        if current.connected
+                            || current.remote != remote
+                            || current.reconnect.is_none()
+                        {
+                            return;
+                        }
+                        let resume_playing =
+                            resume_playing && world.resource::<Session>().page == Page::Pause;
+                        crate::world_session::reenter(world, new_client, welcome, resume_playing);
+                    });
+                }
+                Err(error) => {
+                    client.reconnect = None;
+                    game.notice = error;
+                }
+            }
+        }
+        return;
+    }
+    if let Some(error) = client.send_error.take() {
+        client.connection_lost(&mut game, &locale, error);
         return;
     }
     let mut messages = std::mem::take(&mut client.incoming);
@@ -681,20 +847,15 @@ pub fn receive(
             messages.extend(m)
         }
         Err(e) => {
-            client.connected = false;
-            game.playing = false;
-            game.page = Page::Pause;
-            game.notice = format!("Disconnected: {e}");
+            client.connection_lost(&mut game, &locale, format!("Disconnected: {e}"));
             return;
         }
     }
-    if client.received.elapsed() > Duration::from_secs(15) {
-        client.connected = false;
-        game.playing = false;
-        game.page = Page::Pause;
-        game.notice = "Server timed out".into();
+    if client.received.elapsed() > SERVER_TIMEOUT {
+        client.connection_lost(&mut game, &locale, locale.text("ui-server-timeout"));
         return;
     }
+    coalesce_snapshots(&mut messages, client.id);
     for m in messages {
         match m {
             ServerMessage::Pong { nonce } => {
@@ -719,6 +880,7 @@ pub fn receive(
                 client.blast_effects.clear();
                 client.reset_view = true;
                 client.input = Input::default();
+                client.dig_pressed = false;
                 world.dirty = world.chunks.keys().copied().collect();
                 world.meshing.clear();
                 world.chunks.clear();
@@ -1062,7 +1224,8 @@ pub fn send_input(
         return;
     }
     client.send_elapsed = client.send_elapsed.rem_euclid(DT);
-    let input = client.input.clone();
+    let mut input = client.input.clone();
+    input.dig |= std::mem::take(&mut client.dig_pressed);
     let result = (|| -> Result<(), String> {
         client.send(Intent::Input(input))?;
         while let Some(intent) = client.pending.pop_front() {
@@ -1076,12 +1239,9 @@ pub fn send_input(
     client.input.toggle_flight = false;
     client.input.toggle_crouch = false;
     client.input.use_item = false;
-    if !game.survival || !client.input.active {
-        client.input.dig = false;
-    }
     // Let receive report a transport failure and release the cursor on the next frame.
-    if result.is_err() {
-        client.received = Instant::now() - Duration::from_secs(16);
+    if let Err(error) = result {
+        client.send_error = Some(error);
     }
 }
 pub fn checkpoint(

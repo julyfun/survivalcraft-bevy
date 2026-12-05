@@ -337,6 +337,7 @@ pub fn verify() -> Result<Vec<Report>, String> {
     }
     Ok(reports)
 }
+#[cfg(feature = "client")]
 pub fn prepare_course(core: &mut crate::authority::Core) {
     crate::movement_parity::prepare_course(core);
     core.simulation.time_mut().elapsed = 0.;

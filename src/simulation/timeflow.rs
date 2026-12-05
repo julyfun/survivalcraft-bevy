@@ -114,7 +114,8 @@ fn increment_tick(frame: &mut Frame, players: &Players) -> Result<Vec<PlayerId>,
                 return None;
             };
             (actions.weapon.binding.is_some()
-                && frame.tick.saturating_sub(controller.last_input) > 15)
+                && frame.tick.saturating_sub(controller.last_input)
+                    > crate::protocol::INPUT_HOLD_TICKS)
                 .then_some(id)
         })
         .collect();
@@ -124,7 +125,8 @@ fn increment_tick(frame: &mut Frame, players: &Players) -> Result<Vec<PlayerId>,
 
 fn is_active(frame: &Frame, players: &Players) -> bool {
     players.iter().any(|(_, controller, ..)| {
-        controller.input.active && frame.tick.saturating_sub(controller.last_input) <= 15
+        controller.input.active
+            && frame.tick.saturating_sub(controller.last_input) <= crate::protocol::INPUT_HOLD_TICKS
     })
 }
 

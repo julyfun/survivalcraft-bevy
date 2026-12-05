@@ -88,6 +88,6 @@ impl Kind {
 pub fn seconds(level: u8) -> f32 {
     (f32::from(level) + 1.) * 0.01
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "client"))]
 #[path = "electric_parameter_tests.rs"]
 mod tests;

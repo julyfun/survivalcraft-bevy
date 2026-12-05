@@ -5,10 +5,11 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: u32 = 48;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
+pub(crate) const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
 pub const VIEW_RADIUS: i32 = 5;
 pub type PlayerId = u64;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
     pub cell: [i32; 3],

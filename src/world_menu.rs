@@ -395,13 +395,13 @@ pub fn lifecycle(world: &mut World) {
         }
     }
     if world.resource::<Browser>().entering.is_some() {
-        let connected = world.resource::<Client>().connected;
-        if !connected {
+        let client = world.resource::<Client>();
+        if !client.connected && !client.reconnecting() {
             let mut browser = world.resource_mut::<Browser>();
             browser.entering = None;
             browser.destination = None;
             browser.request = Some(Request::Leave);
-        } else {
+        } else if client.connected {
             let ready = world
                 .resource::<crate::world_ready::Bridge>()
                 .status()

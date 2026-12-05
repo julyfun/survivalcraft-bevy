@@ -359,6 +359,7 @@ fn real_core_keeps_projectiles_out_of_legacy_vectors_and_projects_save_records()
         blocks: Default::default(),
         recipes: Vec::new(),
         bodies: crate::body_parity::reference_profiles().unwrap().clone(),
+        database: None,
     };
     let config = Config {
         natural_spawning: false,

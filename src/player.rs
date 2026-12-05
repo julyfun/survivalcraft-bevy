@@ -166,9 +166,8 @@ pub fn move_player(
     }
     client.input.active =
         client.connected && (game.playing || matches!(game.page, Page::Craft | Page::Stats));
-    client.input.dig = control
-        && (mouse.pressed(MouseButton::Left)
-            || (!game.survival && (mouse.just_pressed(MouseButton::Left) || client.input.dig)));
+    client.input.dig = control && mouse.pressed(MouseButton::Left);
+    client.dig_pressed = control && (client.dig_pressed || mouse.just_pressed(MouseButton::Left));
     client.input.jump |= control && keys.just_pressed(KeyCode::Space);
     client.input.toggle_flight |= control && !game.survival && keys.just_pressed(KeyCode::KeyF);
     client.input.toggle_crouch |= control && keys.any_just_pressed(shift);
@@ -184,7 +183,7 @@ pub fn move_player(
         pos.translation,
         *pos.forward(),
         game.held(),
-        client.input.dig,
+        client.input.dig || client.dig_pressed,
         game.survival,
     )
     .map(|h| crate::protocol::Target {

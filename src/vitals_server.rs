@@ -1,5 +1,6 @@
 //! Player physiology is owned by the same fixed-step authority as clothing and bodies.
 use crate::authority::Core;
+#[cfg(feature = "client")]
 pub fn prepare_course(core: &mut Core) -> Result<(), String> {
     crate::fluid_parity::prepare_course(core);
     if core.simulation.player_count() == 0 {

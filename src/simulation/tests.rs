@@ -11,6 +11,7 @@ pub(super) fn fixture() -> (App, Actor) {
         blocks: Default::default(),
         recipes: Vec::new(),
         bodies: crate::body_parity::reference_profiles().unwrap().clone(),
+        database: None,
     };
     let core = Core::open(
         Config {

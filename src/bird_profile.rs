@@ -1,10 +1,10 @@
 //! Validated immutable inherited BirdModel properties, cached across worlds.
 use crate::bird_model::Profile;
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::{Arc, OnceLock},
-};
+use std::collections::{BTreeMap, HashMap};
+#[cfg(any(test, feature = "client"))]
+use std::sync::{Arc, OnceLock};
 pub type Profiles = BTreeMap<String, Profile>;
+#[cfg(any(test, feature = "client"))]
 pub fn profiles() -> Result<Arc<Profiles>, String> {
     static DATA: OnceLock<Result<Arc<Profiles>, String>> = OnceLock::new();
     DATA.get_or_init(|| {
@@ -16,11 +16,19 @@ pub fn profiles() -> Result<Arc<Profiles>, String> {
     })
     .clone()
 }
+#[cfg(any(test, feature = "client"))]
 pub(crate) fn from_xml(xml: &str, bones: &str) -> Result<Profiles, String> {
-    let wings: BTreeMap<String, bool> = serde_json::from_str(bones)
-        .map_err(|error| format!("Invalid bird bone catalog: {error}"))?;
     let doc = roxmltree::Document::parse(xml)
         .map_err(|error| format!("Invalid bird model database: {error}"))?;
+    from_database(&doc, bones)
+}
+
+pub(crate) fn from_database(
+    doc: &roxmltree::Document<'_>,
+    bones: &str,
+) -> Result<Profiles, String> {
+    let wings: BTreeMap<String, bool> = serde_json::from_str(bones)
+        .map_err(|error| format!("Invalid bird bone catalog: {error}"))?;
     let by: HashMap<_, _> = doc
         .descendants()
         .filter_map(|node| node.attribute("Guid").map(|id| (id, node)))

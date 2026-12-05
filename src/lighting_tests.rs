@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(feature = "client")]
 use crate::lighting_wire::Packet;
 use serde_json::{Value, json};
 use std::io::Read;
@@ -290,6 +291,7 @@ fn lighting_invalidation_removes_cross_chunk_ghosts_and_preserves_logical_values
     assert_eq!(s.work, work);
     assert_eq!(s.serial, serial);
 }
+#[cfg(feature = "client")]
 #[test]
 fn lighting_packet_replica_rejects_malformed_and_ignores_stale_physical_or_light_revisions() {
     let mut w = crate::terrain::Terrain::new(42, true);

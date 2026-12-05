@@ -263,6 +263,7 @@ fn resident_fuses_keep_save_schema_loaded_chunks_and_exact_rng_on_actual_reload(
         blocks: Default::default(),
         recipes: Vec::new(),
         bodies: crate::body_parity::reference_profiles().unwrap().clone(),
+        database: None,
     };
     let config = Config {
         natural_spawning: false,
