@@ -12,7 +12,6 @@ pub enum Page {
     Pause,
     Craft,
     Stats,
-    Debug,
     Multiplayer,
     Settings,
     Help,

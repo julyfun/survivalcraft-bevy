@@ -56,8 +56,6 @@ impl ViewDistance {
 pub struct Options {
     pub performance: bool,
     pub vsync: bool,
-    #[serde(alias = "starter_chests")]
-    pub debug_mode: bool,
     pub controls: Controls,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_scale: Option<f32>,
@@ -77,7 +75,6 @@ impl Default for Options {
         Self {
             performance: true,
             vsync: true,
-            debug_mode: false,
             controls: Controls::default(),
             ui_scale: None,
             #[cfg(target_os = "android")]

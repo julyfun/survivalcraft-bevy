@@ -118,7 +118,6 @@ fn ecs_admission_dead_and_sleeping_players_keep_the_existing_intent_permissions(
             Intent::HotbarSize { slots: 7 },
             Intent::InspectStats,
             Intent::Sleep,
-            Intent::Debug(sc_world::debug_tools::Action::LevelUp),
             Intent::Equip { slot: 0, item: 9 },
         ];
         for (i, intent) in intents.into_iter().enumerate() {
@@ -126,9 +125,9 @@ fn ecs_admission_dead_and_sleeping_players_keep_the_existing_intent_permissions(
         }
         let results = run(&mut app);
         let expected = if sleeping {
-            vec![true, true, true, true, true, false, false, false, false]
+            vec![true, true, true, true, true, false, false, false]
         } else {
-            vec![true, true, true, false, false, false, false, false, false]
+            vec![true, true, true, false, false, false, false, false]
         };
         assert_eq!(
             results.iter().map(|r| r.2.is_ok()).collect::<Vec<_>>(),
@@ -136,7 +135,7 @@ fn ecs_admission_dead_and_sleeping_players_keep_the_existing_intent_permissions(
         );
         assert_eq!(
             app.world().get::<Controller>(entity).unwrap().acknowledged,
-            9
+            8
         );
     }
 }
@@ -240,7 +239,6 @@ fn ecs_admission_reports_weapon_cancellation_only_after_successful_input_validat
     spawn_player(app.world_mut(), actor, true).unwrap();
     for (i, intent) in [
         Intent::Save,
-        Intent::Debug(sc_world::debug_tools::Action::LevelUp),
         Intent::Equip { slot: 0, item: 999 },
         Intent::Input(Input {
             active: true,
@@ -265,13 +263,13 @@ fn ecs_admission_reports_weapon_cancellation_only_after_successful_input_validat
     }
     let results = run(&mut app);
     assert_eq!(
-        results[..6]
+        results[..5]
             .iter()
             .map(|r| r.2.as_ref().unwrap().cancel_weapon)
             .collect::<Vec<_>>(),
-        [false, false, true, false, true, true]
+        [false, true, false, true, true]
     );
-    assert!(results[6].2.is_err());
+    assert!(results[5].2.is_err());
 }
 
 #[test]
@@ -475,10 +473,7 @@ fn native_command_admission_keeps_ack_cancel_disconnect_and_resume_behavior() {
             actor.weapon.blocked = false;
         })
         .unwrap();
-    assert!(
-        core.command(id, 5, 0, Intent::Debug(sc_world::debug_tools::Action::LevelUp))
-            .is_err()
-    );
+    core.command(id, 5, 0, Intent::Save).unwrap();
     assert!(!core.player(id).unwrap().weapon.blocked);
     core.disconnect(id);
     assert_eq!(

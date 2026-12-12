@@ -324,21 +324,6 @@ pub(super) fn restore(world: &mut World, actor: Actor, connected: bool) -> Resul
     Ok(())
 }
 
-fn adjust_level(
-    In((player, delta)): In<(PlayerId, f32)>,
-    identities: Res<Identities>,
-    catalog: Res<Catalog>,
-    mut players: Query<(&mut CharacterValues, &mut Equipment)>,
-) -> Result<(), String> {
-    let entity = *identities.players.get(&player).ok_or("Unknown player")?;
-    let (mut values, mut equipment) = players
-        .get_mut(entity)
-        .map_err(|_| "Player level components are missing")?;
-    values.level = (values.level.floor() + delta).clamp(1., 100.);
-    equipment.personal_crafting.refresh(&catalog, values.level);
-    Ok(())
-}
-
 pub(super) struct Scope {
     owned: bool,
     cold: BTreeSet<PlayerId>,
@@ -423,15 +408,6 @@ impl AuthorityWorld {
         Ok(())
     }
 
-    pub fn adjust_player_level(
-        &mut self,
-        player: PlayerId,
-        delta: f32,
-    ) -> Result<(), String> {
-        self.world
-            .run_system_cached_with(adjust_level, (player, delta))
-            .map_err(|error| format!("Player level update failed: {error}"))?
-    }
     pub fn restore_transport_identity(
         &mut self,
         id: PlayerId,

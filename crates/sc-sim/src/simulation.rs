@@ -169,9 +169,6 @@ impl SaveRequest {
 #[derive(Resource, Default)]
 struct AdventureRestart(bool);
 
-#[derive(Resource, Default)]
-struct DebugSession(Option<sc_world::debug_tools::Authority>);
-
 #[derive(Resource)]
 struct WorldConfiguration {
     settings: Option<sc_world::world_browser::Settings>,
@@ -219,7 +216,6 @@ impl Plugin for AuthorityPlugin {
         app.init_resource::<Frame>()
             .init_resource::<Rules>()
             .init_resource::<spawn::WorldSpawn>()
-            .init_resource::<DebugSession>()
             .init_resource::<WorldConfiguration>()
             .init_resource::<FluidState>()
             .init_resource::<SpatialIndex>()
@@ -986,22 +982,6 @@ impl AuthorityWorld {
 
     pub fn flat(&self) -> bool {
         self.terrain().flat
-    }
-
-    pub fn debug(&self) -> Option<&sc_world::debug_tools::Authority> {
-        self.world.resource::<DebugSession>().0.as_ref()
-    }
-
-    pub fn debug_mut(&mut self) -> Option<&mut sc_world::debug_tools::Authority> {
-        self.world
-            .resource_mut::<DebugSession>()
-            .into_inner()
-            .0
-            .as_mut()
-    }
-
-    pub fn set_debug(&mut self, debug: Option<sc_world::debug_tools::Authority>) {
-        self.world.resource_mut::<DebugSession>().0 = debug;
     }
 
     pub fn request_save(&mut self, changed: bool) {

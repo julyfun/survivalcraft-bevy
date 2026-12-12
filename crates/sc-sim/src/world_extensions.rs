@@ -1,62 +1,10 @@
-//! Authority Core extensions for debug tools, starter supplies, block updates, and world rules.
+//! Authority Core extensions for block updates, saved headers, and world rules.
 use crate::authority::{Config, Core, validate_save_version};
-use bevy::math::{IVec3, Vec3};
-use sc_world::{
-    debug_tools::Action,
-    locomotion::EYE,
-    protocol::PlayerId,
-    starter_supplies::Manifest,
-    terrain,
-    world_rules::{Mode, Rules},
-};
+use bevy::math::Vec3;
+use sc_world::world_rules::{Mode, Rules};
 use serde::Deserialize;
 
 impl Core {
-    pub fn debug_command(&mut self, id: PlayerId, action: Action) -> Result<(), String> {
-        const AUTH_REQUIRED: &str = "Debug commands require the enabled local host";
-        let debug = self
-            .simulation
-            .debug()
-            .filter(|_| self.local_owner == Some(id))
-            .ok_or(AUTH_REQUIRED)?;
-        match action {
-            Action::Supplies => {
-                if debug
-                    .last_supplies
-                    .is_some_and(|tick| self.tick().saturating_sub(tick) < 30)
-                {
-                    return Err(
-                        "Resume play for a second before spawning more debug supplies".into(),
-                    );
-                }
-                let manifest = debug.manifest.clone();
-                let body = self
-                    .player(id)
-                    .ok_or("Unknown player")?
-                    .body
-                    .as_ref()
-                    .ok_or("Missing player body")?;
-                let position = Vec3::from_array(body.position).floor().as_ivec3();
-                place_starter_supplies_near(&manifest, self, position)?;
-                let tick = self.tick();
-                self.simulation
-                    .debug_mut()
-                    .ok_or(AUTH_REQUIRED)?
-                    .last_supplies = Some(tick);
-            }
-            Action::LevelUp | Action::LevelDown => {
-                let delta = if matches!(action, Action::LevelUp) {
-                    1.
-                } else {
-                    -1.
-                };
-                self.simulation.adjust_player_level(id, delta)?;
-            }
-        }
-        self.simulation.request_save(true);
-        Ok(())
-    }
-
     pub fn process_block_updates(&mut self) {
         let rules = self.tick_rules();
         let loose_enabled = self.loose_enabled();
@@ -92,82 +40,6 @@ impl Core {
         self.simulation.set_world_rules(Some(rules));
         Ok(())
     }
-}
-
-pub fn place_starter_supplies(manifest: &Manifest, core: &mut Core) -> Result<Vec<[i32; 3]>, String> {
-    if core.simulation.player_count() != 0
-        || !core.simulation.chests_snapshot().is_empty()
-        || core.storage.source.is_some()
-    {
-        return Err("Starter supplies require an unoccupied new world".into());
-    }
-    let spawn = IVec3::new(
-        core.simulation.spawn_point()[0].floor() as i32,
-        (core.simulation.spawn_point()[1] - EYE).floor() as i32,
-        core.simulation.spawn_point()[2].floor() as i32,
-    );
-    place_starter_supplies_near(manifest, core, spawn)
-}
-
-/// Called only after the authority verifies the debug operator. Position is
-/// taken from the server's body, never supplied by the client.
-pub fn place_starter_supplies_near(
-    manifest: &Manifest,
-    core: &mut Core,
-    spawn: IVec3,
-) -> Result<Vec<[i32; 3]>, String> {
-    let loadouts = manifest.resolve()?;
-    let mut cells = Vec::new();
-    'search: for radius in 3i32..=10 {
-        for z in -radius..=radius {
-            for x in -radius..=radius {
-                if x.abs() != radius && z.abs() != radius {
-                    continue;
-                }
-                let p = spawn + IVec3::new(x, 0, z);
-                core.simulation.terrain_mut().ensure(terrain::key(p));
-                for dy in (-4..=4).rev() {
-                    let p = p + IVec3::Y * dy;
-                    if !(1..254).contains(&p.y)
-                        || core.simulation.terrain().get(p) != 0
-                        || core.simulation.terrain().get(p + IVec3::Y) != 0
-                    {
-                        continue;
-                    }
-                    let ground = core.simulation.terrain().get(p - IVec3::Y);
-                    if !core.simulation.terrain().collidable[ground as usize]
-                        || matches!(ground, 12..=15 | 225 | 256 | 263)
-                    {
-                        continue;
-                    }
-                    if cells
-                        .iter()
-                        .any(|old: &IVec3| (old.x - p.x).abs() < 2 && (old.z - p.z).abs() < 2)
-                    {
-                        continue;
-                    }
-                    cells.push(p);
-                    break;
-                }
-                if cells.len() == loadouts.len() {
-                    break 'search;
-                }
-            }
-        }
-    }
-    if cells.len() != loadouts.len() {
-        return Err("No clear ground near spawn for starter chests".into());
-    }
-    for (cell, items) in cells.iter().copied().zip(loadouts) {
-        core.edit(cell, 45);
-        let mut chest = core.add_chest(cell)?;
-        for (slot, (value, count)) in items.into_iter().enumerate() {
-            if !chest.add(slot, value, count) {
-                return Err("Starter chest slot capacity mismatch".into());
-            }
-        }
-    }
-    Ok(cells.into_iter().map(|p| p.to_array()).collect())
 }
 
 /// Read only the launch header here; Core::open validates the complete simulation before use.

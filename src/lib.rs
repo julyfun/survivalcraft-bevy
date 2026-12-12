@@ -317,11 +317,6 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         let core_catalog = catalog::Catalog::load(&assets).map_err(|e| e.to_string())?;
         config.natural_spawning = !disable_natural_spawning;
         let (mut core, lease) = dedicated::open_world(config, core_catalog, load_config.is_some())?;
-        if client_options.debug_mode {
-            core.simulation.set_debug(Some(debug_tools::Authority::new(
-                starter_supplies::Manifest::load(&assets.join("config/debug-starter-chests.json"))?,
-            )));
-        }
         rule_overrides.apply(&mut core, imported_rules.as_ref(), true)?;
         Ok::<_, String>((core, lease))
     };
@@ -334,12 +329,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
             && !explicit_seed
         {
             let save = save_root.join("dedicated.server.json");
-            let debug = if client_options.debug_mode {
-                Some(starter_supplies::Manifest::load(&assets.join("config/debug-starter-chests.json"))?)
-            } else {
-                None
-            };
-            dedicated::run_lobby(save, address, catalog, debug, !disable_natural_spawning, server_ticks)?;
+            dedicated::run_lobby(save, address, catalog, !disable_natural_spawning, server_ticks)?;
             return Ok(());
         }
         let (core, lease) = make_core()?;
@@ -479,9 +469,6 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
                 .set(ImagePlugin::default_nearest()),
         )
         .insert_resource(client_options)
-        .insert_resource(starter_supplies::Content(starter_supplies::Manifest::load(
-            &assets.join("config/debug-starter-chests.json"),
-        )?))
         .insert_resource(lightning_ui::Audit::new(false, false))
         .insert_resource(sky_ui::Audit::new(false, false))
         .insert_resource(stars_ui::Audit::new(false, false));
@@ -660,7 +647,7 @@ fn input(
     if voltage.blocks() {
         return;
     }
-    if matches!(game.page, Page::Stats | Page::Debug) {
+    if game.page == Page::Stats {
         return;
     }
     if matches!(

@@ -128,7 +128,6 @@ pub enum Toggle {
     Language,
     Sound,
     Fullscreen,
-    Supplies,
     Back,
 }
 
@@ -345,9 +344,6 @@ fn setup(
                                     setting_button(p, Toggle::Vsync);
                                 }
                                 setting_button(p, Toggle::Performance);
-                                if !cfg!(target_arch = "wasm32") {
-                                    setting_button(p, Toggle::Supplies);
-                                }
                             }
                             Category::Controls => {
                                 slider(p, Setting::Sensitivity, game.sensitivity);
@@ -395,7 +391,6 @@ fn toggle(option: Toggle, options: &mut Options, game: &mut Session, locale: &mu
                 game.notice = "Could not save the browser control mode".into();
             }
         }
-        Toggle::Supplies => options.debug_mode = !options.debug_mode,
         Toggle::Language => {
             if let Err(error) = locale.cycle() {
                 game.notice = error;
@@ -543,9 +538,8 @@ fn update(
         (KeyCode::KeyL, Toggle::Language),
         (KeyCode::KeyP, Toggle::Performance),
         (KeyCode::KeyM, Toggle::Sound),
-        (KeyCode::KeyB, Toggle::Supplies),
     ] {
-        if keys.just_pressed(key) && (!cfg!(target_arch = "wasm32") || key != KeyCode::KeyB) {
+        if keys.just_pressed(key) {
             toggle(option, &mut options, &mut game, &mut locale);
         }
     }
@@ -675,12 +669,6 @@ fn draw(
                     args.set("value", options.scene_resolution() as i32);
                     "ui-setting-scene-resolution"
                 }
-                Toggle::Supplies => state_label(
-                    &mut args,
-                    &locale,
-                    options.debug_mode,
-                    "ui-setting-starter-chests",
-                ),
                 Toggle::Sound => state_label(&mut args, &locale, game.sound, "ui-setting-sound"),
                 Toggle::Fullscreen => {
                     if fullscreen_state(window.as_deref().copied()) == Some(true) {
@@ -830,15 +818,19 @@ fn client_preferences_round_trip_without_changing_language_or_worlds() {
         .unwrap()
         .with_view_distance(device_path.clone());
     assert!(options.performance);
-    assert!(!options.debug_mode);
     assert_eq!(options.view_distance.0, 64);
     options.performance = false;
-    options.debug_mode = true;
     options.set_view_distance(ViewDistance::at(100)).unwrap();
     options.save().unwrap();
     let loaded = Options::load(&path).unwrap();
     assert!(!loaded.performance);
-    assert!(loaded.debug_mode);
+    let legacy_path = dir.path().join("legacy-client-options.json");
+    std::fs::write(
+        &legacy_path,
+        r#"{"performance":false,"debug_mode":true,"starter_chests":true}"#,
+    )
+    .unwrap();
+    assert!(!Options::load(&legacy_path).unwrap().performance);
     let json: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert!(json.get("path").is_none());
     assert!(json.get("locale").is_none());

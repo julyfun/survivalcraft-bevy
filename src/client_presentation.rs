@@ -341,7 +341,6 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                 setup,
                 ui::setup,
                 native_fonts::setup,
-                debug_ui::setup,
                 air_fog_view::setup,
             ),
         )
@@ -472,14 +471,6 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
             )
                 .run_if(world_active),
         )
-        .add_systems(
-            Update,
-            debug_ui::navigation
-                .after(client::receive)
-                .before(input)
-                .before(ui::navigation),
-        )
-        .add_systems(Update, debug_ui::update.after(debug_ui::navigation))
         .add_systems(
             Update,
             time_controls::keyboard

@@ -1,25 +1,16 @@
 //! Private native feedback course. All initialization precedes Runtime; thereafter
-//! only ordinary keyboard/picking/Input/Save, with read-only render observations.
+//! only ordinary Input/Save, with read-only render observations.
 use sc_client::{
-    Page,
     Session,
     client::Client,
 };
 use sc_world::protocol::{Input, Intent, Target};
 use bevy::{
-    input::{ButtonState, mouse::MouseButtonInput},
     prelude::*,
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
-    window::{CursorMoved, PrimaryWindow, WindowEvent},
 };
 pub fn prepare(core: &mut sc_sim::authority::Core, cave: bool) -> Result<(), String> {
     crate::hotbar_capture::prepare(core)?;
-    core.simulation
-        .set_debug(Some(sc_world::debug_tools::Authority::new(
-            sc_world::starter_supplies::Manifest::load(std::path::Path::new(
-                "assets/config/debug-starter-chests.json",
-            ))?,
-        )));
     let owner = core
         .local_owner
         .ok_or("Cannot get owner for repair capture")?;
@@ -82,7 +73,6 @@ pub struct Capture {
     cave: bool,
     phase: u8,
     frames: u16,
-    sub: u8,
     pending: bool,
     save: Option<u64>,
     records: Vec<serde_json::Value>,
@@ -99,16 +89,6 @@ impl Capture {
 }
 #[derive(Component)]
 struct Shot(String);
-type Buttons<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static sc_ui_hud::debug_ui::Control,
-        &'static ComputedNode,
-        &'static UiGlobalTransform,
-        &'static InheritedVisibility,
-    ),
->;
 #[expect(
     clippy::too_many_arguments,
     reason = "private native input replay and read-only views"
@@ -120,11 +100,7 @@ pub fn drive(
     time: Res<Time<Real>>,
     ready: Res<sc_render::world_ready::Bridge>,
     world: Res<sc_world::terrain::Terrain>,
-    mut keys: ResMut<crate::client_options_capture::ReplayKeys>,
-    window: Single<(Entity, &Window), With<PrimaryWindow>>,
     camera: Single<&Transform, With<sc_client::Player>>,
-    buttons: Buttons,
-    mut events: MessageWriter<WindowEvent>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -222,87 +198,12 @@ pub fn drive(
     } else {
         match capture.phase {
             0 => {
-                assert!(game.playing && client.debug_access);
+                assert!(game.playing);
                 shot = Some("gallery");
             }
-            1 => {
-                keys.0.push((KeyCode::F3, true));
-                capture.phase = 2;
-                capture.frames = 0;
+            _ => {
+                finish(&mut capture, &mut client, &mut exit);
             }
-            2 => {
-                if game.page == Page::Debug {
-                    keys.0.push((KeyCode::F3, false));
-                    shot = Some("debug-empty");
-                }
-            }
-            3 => {
-                let Some((_, _, transform, _)) = buttons.iter().find(|(b, n, _, v)| {
-                    matches!(
-                        b,
-                        sc_ui_hud::debug_ui::Control::Run(sc_world::debug_tools::Action::Supplies)
-                    ) && v.get()
-                        && n.size().min_element() > 1.
-                }) else {
-                    return;
-                };
-                match capture.sub {
-                    0 => {
-                        events.write(WindowEvent::CursorMoved(CursorMoved {
-                            window: window.0,
-                            position: transform.translation / window.1.scale_factor(),
-                            delta: None,
-                        }));
-                    }
-                    1 | 2 => {
-                        events.write(WindowEvent::MouseButtonInput(MouseButtonInput {
-                            window: window.0,
-                            button: MouseButton::Left,
-                            state: if capture.sub == 1 {
-                                ButtonState::Pressed
-                            } else {
-                                ButtonState::Released
-                            },
-                        }));
-                    }
-                    _ => {
-                        capture.phase = 4;
-                        capture.frames = 0;
-                    }
-                }
-                capture.sub += 1;
-            }
-            4 => {
-                if world
-                    .chunks
-                    .values()
-                    .map(|c| c.positions_of(45).len())
-                    .sum::<usize>()
-                    >= 5
-                {
-                    keys.0.push((KeyCode::Equal, true));
-                    capture.phase = 5;
-                    capture.frames = 0;
-                }
-            }
-            5 => {
-                if game.personal_crafting.level == 2. {
-                    keys.0.push((KeyCode::Equal, false));
-                    shot = Some("debug-supplies-level2");
-                }
-            }
-            6 => {
-                keys.0.push((KeyCode::F3, true));
-                capture.phase = 7;
-                capture.frames = 0;
-            }
-            7 => {
-                if game.playing {
-                    keys.0.push((KeyCode::F3, false));
-                    finish(&mut capture, &mut client, &mut exit);
-                }
-            }
-            _ => unreachable!(),
         }
     }
     if let Some(name) = shot {
@@ -328,7 +229,7 @@ fn finish(capture: &mut Capture, client: &mut Client, exit: &mut MessageWriter<A
     if !sc_client::capture_output::json(
         exit,
         format!("validation/repairs-{name}.json"),
-        &serde_json::json!({"records":capture.records,"dig_frames":capture.dig_frames,"saved":true,"ordinary_input_and_picking":true,"post_runtime_core_session_camera_injection":false,"physical_input_claimed":false}),
+        &serde_json::json!({"records":capture.records,"dig_frames":capture.dig_frames,"saved":true,"ordinary_input":true,"post_runtime_core_session_camera_injection":false,"physical_input_claimed":false}),
     ) {
         return;
     }

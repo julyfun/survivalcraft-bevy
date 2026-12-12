@@ -47,7 +47,6 @@ pub struct Client {
     pub settled: Vec<sc_world::moving_blocks::Set>,
     pub moving_tick: u64,
     pub rtt: crate::network_timing::RoundTrip,
-    pub debug_access: bool,
     pub prediction: sc_world::movement_prediction::Prediction,
     view_radius_limit: Option<i32>,
     stream_radius: i32,
@@ -171,7 +170,6 @@ impl Client {
     pub fn dormant() -> Self {
         Self {
             rtt: Default::default(),
-            debug_access: false,
             moving: Vec::new(),
             settled: Vec::new(),
             moving_tick: 0,
@@ -1119,7 +1117,6 @@ pub fn receive(
                 client.moving_tick = tick;
             }
             ServerMessage::Snapshot {
-                debug_access,
                 movement,
                 stats,
                 rules,
@@ -1148,7 +1145,6 @@ pub fn receive(
                     continue;
                 }
                 client.tick = tick;
-                client.debug_access = debug_access;
                 game.stats = stats;
                 game.rules = rules;
                 if game.player_name != you.name {

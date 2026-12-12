@@ -1064,9 +1064,6 @@ impl Core {
         let crate::simulation::controls::Action::Dispatch(intent) = accepted.action else {
             return Ok(());
         };
-        if let Intent::Debug(action) = intent {
-            return self.debug_command(id, action);
-        }
         if matches!(intent, Intent::CycleTime) {
             if self.mode() != sc_world::world_rules::Mode::Creative {
                 return Err("Time changes require Creative mode".into());
@@ -1131,7 +1128,6 @@ impl Core {
             | Intent::ClothingMove { .. }
             | Intent::CloseCrafting => unreachable!("inventory handled by ECS transaction"),
             Intent::Save => self.simulation.request_save(true),
-            Intent::Debug(_) => unreachable!("debug handled before inventory dispatch"),
             Intent::CycleTime => unreachable!("time change handled before inventory dispatch"),
             Intent::Respawn
             | Intent::Sleep
@@ -1267,7 +1263,6 @@ impl Core {
         };
         let center = Vec3::from_array(owner.view.position);
         ServerMessage::Snapshot {
-            debug_access: self.simulation.debug().is_some() && self.local_owner == Some(id),
             movement: owner
                 .body
                 .as_ref()
@@ -1547,7 +1542,6 @@ impl Core {
             fresh.online = self.online.clone();
         }
         fresh.local_owner = self.local_owner;
-        fresh.simulation.set_debug(self.simulation.debug().cloned());
         fresh.simulation.set_tick(self.tick());
         let revision = self
             .revision()

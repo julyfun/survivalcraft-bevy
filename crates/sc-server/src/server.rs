@@ -1128,10 +1128,7 @@ impl Runtime {
                 )?;
                 let mut config = sc_sim::world_extensions::saved_config(&path)?;
                 config.natural_spawning = self.core.simulation.natural_spawning();
-                let debug = self.core.simulation.debug().cloned();
-                let mut fresh = Core::open(config, catalog)?;
-                fresh.simulation.set_debug(debug);
-                self.core = fresh;
+                self.core = Core::open(config, catalog)?;
                 Ok(true)
             }
             Action::DeleteWorld { world, password } => {

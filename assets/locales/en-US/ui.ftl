@@ -60,13 +60,6 @@ ui-setting-vsync = VSync: { $state }
 ui-setting-view-distance = View distance: { $meters } m
 ui-setting-scene-resolution = 3D resolution: { $value }%
 ui-setting-view-distance-limited = View distance: { $meters } m (server limit: { $limit } m)
-ui-setting-starter-chests = Debug mode (next world entry): { $state }   [ B ]
-ui-debug-title = Debug mode
-ui-debug-level = Level: { $level }
-ui-debug-supplies = Spawn supply chests nearby
-ui-debug-level-up = + Increase level
-ui-debug-level-down = − Decrease level
-ui-debug-close = Return to game (F3 / Esc)
 ui-controls-help =
     WASD move   /   Mouse look   /   Space jump or swim   /   Shift toggle crouch
     Left click dig   /   Right click build   /   1-9 / 0 select   /   E inventory / craft   /   C body / clothing   /   F creative flight   /   Esc pause

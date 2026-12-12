@@ -70,7 +70,7 @@ impl DatabaseProfiles {
     }
 }
 
-pub fn block_classes() -> Result<HashMap<&'static str, u16>, String> {
+fn block_classes() -> Result<HashMap<&'static str, u16>, String> {
     include_str!("../../../data/block_ids.txt")
         .lines()
         .map(|row| {

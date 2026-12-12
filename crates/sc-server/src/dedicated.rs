@@ -3,7 +3,6 @@ use sc_sim::authority::{self, Config, Core};
 use sc_world::{
     catalog::Catalog,
     regions::SourceWorld,
-    starter_supplies::Manifest,
     world_rules::{Mode, Rules},
 };
 use crate::server;
@@ -40,7 +39,6 @@ pub fn run_lobby(
     save: PathBuf,
     bind: SocketAddr,
     catalog: Catalog,
-    debug: Option<Manifest>,
     natural_spawning: bool,
     ticks: Option<u64>,
 ) -> Result<(), String> {
@@ -48,7 +46,6 @@ pub fn run_lobby(
         save,
         bind,
         catalog,
-        debug,
         natural_spawning,
         Arc::new(AtomicBool::new(false)),
         ticks,
@@ -244,7 +241,6 @@ mod cli {
                 directory.join("dedicated.server.json"),
                 bind,
                 catalog,
-                None,
                 natural_spawning,
                 options.ticks,
             )?);

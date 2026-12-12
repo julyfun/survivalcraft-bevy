@@ -9,9 +9,6 @@ mod bird_scenarios;
 #[path = "death_inventory_acceptance.rs"]
 mod death_inventory_scenarios;
 #[cfg(test)]
-#[path = "debug_tools_acceptance.rs"]
-mod debug_tools_scenarios;
-#[cfg(test)]
 #[path = "eggs_acceptance.rs"]
 mod eggs_scenarios;
 #[cfg(test)]
@@ -52,9 +49,6 @@ mod ranged_scenarios;
 #[cfg(test)]
 #[path = "roaming_acceptance.rs"]
 mod roaming_scenarios;
-#[cfg(test)]
-#[path = "starter_supplies_acceptance.rs"]
-mod starter_supplies_scenarios;
 #[cfg(test)]
 #[path = "terrain_support_acceptance.rs"]
 mod terrain_support_scenarios;

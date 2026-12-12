@@ -187,7 +187,7 @@ fn admit(
                     })
                 }
                 intent => {
-                    let cancel_weapon = !matches!(intent, Intent::Save | Intent::Debug(_));
+                    let cancel_weapon = !matches!(intent, Intent::Save);
                     Ok(Accepted {
                         action: Action::Dispatch(intent),
                         cancel_weapon,

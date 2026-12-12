@@ -10,7 +10,6 @@ pub mod combat_ui;
 pub mod crafting_ui;
 pub mod creative_ui;
 pub mod death_ui;
-pub mod debug_ui;
 pub mod fear_ui;
 pub mod footsteps_ui;
 pub mod furnace_ui;

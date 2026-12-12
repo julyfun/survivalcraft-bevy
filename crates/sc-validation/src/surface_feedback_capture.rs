@@ -56,11 +56,26 @@ pub fn prepare(c: &mut sc_sim::authority::Core) -> Result<(), String> {
     c.edit(IVec3::new(0, 65, -4), 3);
     c.edit(IVec3::new(0, 66, -4), 139 | (4 << 14));
     c.edit(IVec3::new(0, 65, -2), 3);
-    let manifest = sc_world::starter_supplies::Manifest::load(std::path::Path::new(
-        "assets/config/debug-starter-chests.json",
-    ))?;
-    let cells = sc_sim::world_extensions::place_starter_supplies_near(&manifest, c, IVec3::new(0, 65, 6))?;
-    assert_eq!(cells[0], [-3, 65, 3]);
+    let chest_cell = IVec3::new(-3, 65, 3);
+    c.edit(chest_cell, 45);
+    let mut chest = c.add_chest(chest_cell)?;
+    for (slot, (value, count)) in [
+        (115, 1),
+        (114, 1),
+        (113, 1),
+        (218, 1),
+        (38, 1),
+        (90, 1),
+        (91, 1),
+        (31, 40),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !chest.add(slot, value, count) {
+            return Err("Surface capture chest slot capacity mismatch".into());
+        }
+    }
     c.save()
 }
 #[derive(Resource, Default)]
@@ -162,13 +177,16 @@ pub fn drive(
             }
             5 => {
                 if v.game.page == Page::Craft && v.game.bench.chest {
+                    let occupied: Vec<_> = v
+                        .game
+                        .chest
+                        .slots
+                        .iter()
+                        .filter(|s| s.count > 0)
+                        .collect();
                     if state.frames > 70
-                        && v.game
-                            .chest
-                            .slots
-                            .iter()
-                            .filter(|s| s.count > 0)
-                            .all(|s| v.icons.image(s.value).is_some())
+                        && !occupied.is_empty()
+                        && occupied.iter().all(|s| v.icons.image(s.value).is_some())
                     {
                         shot = Some(("tools", true));
                     }

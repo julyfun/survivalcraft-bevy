@@ -60,13 +60,6 @@ ui-setting-vsync = 垂直同步：{ $state }
 ui-setting-view-distance = 视距：{ $meters } 米
 ui-setting-scene-resolution = 3D 分辨率：{ $value }%
 ui-setting-view-distance-limited = 视距：{ $meters } 米（服务器上限 { $limit } 米）
-ui-setting-starter-chests = 调试模式（下次进入世界生效）：{ $state }   [ B ]
-ui-debug-title = 调试模式
-ui-debug-level = 等级：{ $level }
-ui-debug-supplies = 在身边生成一组分类物资箱
-ui-debug-level-up = + 提升一级
-ui-debug-level-down = − 降低一级
-ui-debug-close = 返回游戏（F3 / Esc）
 ui-controls-help =
     WASD 移动   /   鼠标转向   /   空格跳跃或游泳   /   Shift 切换潜行
     左键挖掘   /   右键放置   /   1-9 / 0 选择   /   E 背包与合成   /   C 衣物   /   F 创造飞行   /   Esc 暂停

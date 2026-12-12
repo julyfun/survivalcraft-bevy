@@ -968,11 +968,6 @@ fn run_desktop(world: &mut World, request: Request) {
     let quit_to_home = matches!(request, Request::QuitToHome);
     let label = request.busy_key();
     let catalog = world.resource::<sc_world::catalog::Catalog>().clone();
-    let debug = world
-        .get_resource::<crate::client_options::Options>()
-        .filter(|o| o.debug_mode)
-        .and_then(|_| world.get_resource::<sc_world::starter_supplies::Content>())
-        .map(|c| c.0.clone());
     let (library, settings, elapsed, bind) = {
         let b = world.resource::<Browser>();
         (
@@ -1046,9 +1041,6 @@ fn run_desktop(world: &mut World, request: Request) {
                     }
                     _ => return Err("Invalid world lifecycle request".into()),
                 };
-                let mut core = core;
-                core.simulation
-                    .set_debug(debug.map(sc_world::debug_tools::Authority::new));
                 Client::local_locked_with_profile(core, bind, lease, profile)
                     .map(|connection| Job::World(Box::new(connection)))
             })();

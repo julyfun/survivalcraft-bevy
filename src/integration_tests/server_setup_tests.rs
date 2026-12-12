@@ -21,7 +21,6 @@ fn service(save: &Path) -> Service {
         save.into(),
         "127.0.0.1:0".parse().unwrap(),
         Catalog::load(Path::new("assets")).unwrap(),
-        None,
         true,
         Arc::new(AtomicBool::new(false)),
         None,
@@ -394,7 +393,6 @@ fn setup_waiting_shutdown_is_empty_locked_and_does_not_overwrite_corruption() {
             save.clone(),
             "127.0.0.1:0".parse().unwrap(),
             Catalog::load(Path::new("assets")).unwrap(),
-            None,
             true,
             Arc::new(AtomicBool::new(false)),
             None
@@ -633,7 +631,6 @@ fn setup_normal_client_bridge_keeps_heartbeat_and_commits_resume_credentials_onl
             .unwrap()
             .is_some()
     );
-    assert!(!client.debug_access);
     worker.join().unwrap();
     drop(client);
 }
@@ -824,7 +821,6 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
         save.clone(),
         "127.0.0.1:0".parse().unwrap(),
         Catalog::load(Path::new("assets")).unwrap(),
-        None,
         false,
         stop.clone(),
         None,

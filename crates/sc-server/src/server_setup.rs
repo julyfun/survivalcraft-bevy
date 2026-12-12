@@ -35,7 +35,6 @@ pub struct Lobby {
     save: PathBuf,
     pub lease: Option<WorldLock>,
     catalog: Catalog,
-    debug: Option<sc_world::starter_supplies::Manifest>,
     started: Instant,
     next_order: u64,
     natural_spawning: bool,
@@ -59,7 +58,6 @@ struct Management {
     key: Arc<ServerKey>,
     save: PathBuf,
     catalog: Catalog,
-    debug: Option<sc_world::starter_supplies::Manifest>,
     natural_spawning: bool,
 }
 
@@ -72,7 +70,6 @@ impl Management {
             save: self.save.clone(),
             lease: Some(lease),
             catalog: self.catalog.clone(),
-            debug: self.debug.clone(),
             started: Instant::now(),
             next_order: 0,
             natural_spawning: self.natural_spawning,
@@ -85,7 +82,6 @@ impl Service {
         save: PathBuf,
         bind: SocketAddr,
         catalog: Catalog,
-        debug: Option<sc_world::starter_supplies::Manifest>,
         natural_spawning: bool,
         stop: Arc<AtomicBool>,
         ticks: Option<u64>,
@@ -102,14 +98,11 @@ impl Service {
             key: Arc::new(ServerKey::open(&save)?),
             save: save.clone(),
             catalog: catalog.clone(),
-            debug: debug.clone(),
             natural_spawning,
         };
         let state = if save.try_exists().map_err(|e| e.to_string())? {
             let mut core = Core::open(sc_sim::world_extensions::saved_config(&save)?, catalog)?;
             core.simulation.set_natural_spawning(natural_spawning);
-            core.simulation
-                .set_debug(debug.map(sc_world::debug_tools::Authority::new));
             #[cfg(not(target_arch = "wasm32"))]
             {
                 let local_password = std::env::var_os("SURVIVALCRAFT_ADMIN_PASSWORD_FILE")
@@ -149,7 +142,6 @@ impl Service {
                 save,
                 lease: Some(lease),
                 catalog,
-                debug,
                 started: Instant::now(),
                 next_order: 0,
                 natural_spawning,
@@ -534,8 +526,6 @@ impl Lobby {
         core.simulation.set_world_settings(Some(settings));
         #[cfg(not(target_arch = "wasm32"))]
         core.enable_management(password)?;
-        core.simulation
-            .set_debug(self.debug.clone().map(sc_world::debug_tools::Authority::new));
         core.ensure_adventure_snapshot()?;
         core.save()?;
         Ok(core)
