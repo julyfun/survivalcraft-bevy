@@ -342,7 +342,6 @@ impl Lobby {
                         version,
                         name,
                         token,
-                        compressed_frames,
                         ..
                     } if visitor.hello.is_none() => {
                         let error = if version != VERSION {
@@ -359,9 +358,7 @@ impl Lobby {
                             dead.push(index);
                             break;
                         }
-                        if compressed_frames {
-                            visitor.io.compress_output();
-                        }
+                        visitor.io.compress_output();
                         visitor.hello = Some((name.trim().into(), None));
                         visitor.order = Some(self.next_order);
                         self.next_order += 1;

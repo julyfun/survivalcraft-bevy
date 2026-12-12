@@ -230,6 +230,58 @@ fn send_events<'a>(
     }
     Ok(bytes)
 }
+#[derive(Default)]
+struct StateSync {
+    inventory: Option<Vec<u8>>,
+    status: Option<Vec<u8>>,
+    world: Option<Vec<u8>>,
+    container: Option<Vec<u8>>,
+    status_tick: u64,
+    world_tick: u64,
+    urgent_status: bool,
+    lightning_shown: bool,
+}
+
+impl StateSync {
+    fn seed(&mut self, core: &Core, id: PlayerId, tick: u64) {
+        self.inventory = core
+            .player_inventory(id)
+            .and_then(|m| serde_json::to_vec(&m).ok());
+        self.status = core
+            .player_status(id)
+            .and_then(|m| serde_json::to_vec(&m).ok());
+        self.world = serde_json::to_vec(&core.world_state()).ok();
+        self.container = None;
+        self.status_tick = tick;
+        self.world_tick = tick;
+        self.urgent_status = false;
+        self.lightning_shown = core.simulation.storm().shown.is_some();
+    }
+
+    fn send_encoded(
+        io: &mut ServerIo,
+        slot: &mut Option<Vec<u8>>,
+        encoded: &[u8],
+        message: &ServerMessage,
+    ) -> Result<usize, String> {
+        if slot.as_deref() == Some(encoded) {
+            return Ok(0);
+        }
+        let bytes = io.send_counted(message)?;
+        *slot = Some(encoded.to_vec());
+        Ok(bytes)
+    }
+
+    fn send_if_changed(
+        io: &mut ServerIo,
+        slot: &mut Option<Vec<u8>>,
+        message: &ServerMessage,
+    ) -> Result<usize, String> {
+        let encoded = serde_json::to_vec(message).map_err(|e| e.to_string())?;
+        Self::send_encoded(io, slot, &encoded, message)
+    }
+}
+
 struct Peer {
     known_moving: Option<u64>,
     io: ServerIo,
@@ -245,6 +297,7 @@ struct Peer {
     ready: bool,
     force_snapshot: bool,
     prefer_light: bool,
+    sync: StateSync,
     inbox: Vec<ClientMessage>,
     transport_packets: usize,
     transport_failed: bool,
@@ -287,6 +340,7 @@ impl Peer {
             ready: false,
             force_snapshot: true,
             prefer_light: false,
+            sync: StateSync::default(),
             inbox: Vec::new(),
             transport_packets: 0,
             transport_failed: false,
@@ -344,6 +398,8 @@ impl Peer {
         self.id = Some(id);
         self.born = Instant::now();
         self.last = Instant::now();
+        self.io.compress_output();
+        self.sync.seed(core, id, core.tick());
         self.io.send(&ServerMessage::Welcome {
             view_directed_flight: true,
             view_radius_limit: Some(self.view_radius_limit),
@@ -518,7 +574,6 @@ impl Runtime {
             version: VERSION,
             name: "Player".into(),
             token: resume,
-            compressed_frames: false,
             update_name: false,
             female: false,
             skin: String::new(),
@@ -704,7 +759,6 @@ impl Runtime {
                         version,
                         name,
                         token,
-                        compressed_frames,
                         update_name,
                         female,
                         skin,
@@ -727,9 +781,6 @@ impl Runtime {
                             dead.push(old);
                         }
                         let peer = &mut self.peers[i];
-                        if compressed_frames {
-                            peer.io.compress_output();
-                        }
                         if let Err(reason) =
                             peer.welcome(&mut self.core, name, token, update_name, female, skin)
                         {
@@ -839,6 +890,8 @@ impl Runtime {
                         peer.known_lights.clear();
                         peer.last_center = None;
                         peer.known_moving = None;
+                        peer.sync = StateSync::default();
+                        peer.force_snapshot = true;
                         if peer
                             .io
                             .send(&ServerMessage::WorldReset {
@@ -882,6 +935,9 @@ impl Runtime {
         }
         self.egress.refill();
         let events = self.core.simulation.drain_outbox();
+        let world_state = self.core.world_state();
+        let world_state_encoded = serde_json::to_vec(&world_state).ok();
+        let lightning_shown = self.core.simulation.storm().shown.is_some();
         let sky_ready = self.core.lighting_sky_ready();
         // Peers with overlapping views share the payload built for a revision this tick.
         let mut chunks = HashMap::new();
@@ -906,27 +962,83 @@ impl Runtime {
             }
             let tick = self.core.tick();
             let sent = (|| -> Result<(), String> {
-                let event_bytes = send_events(
-                    &mut peer.io,
-                    events
-                        .iter()
-                        .filter(|(target, _)| *target == id)
-                        .map(|(_, m)| m),
-                )?;
+                let peer_events = events.iter().filter(|(target, _)| *target == id);
+                if peer_events.clone().any(|(_, m)| {
+                    matches!(
+                        m,
+                        ServerMessage::OpenBench(_)
+                            | ServerMessage::OpenFurnace(_)
+                            | ServerMessage::OpenChest(_)
+                    )
+                }) {
+                    peer.sync.container = None;
+                }
+                let event_bytes = send_events(&mut peer.io, peer_events.map(|(_, m)| m))?;
                 self.egress.charge(event_bytes);
                 let Some(player) = self.core.player(id) else {
                     return Err("Connected player is missing".into());
                 };
                 let position = Vec3::from_array(player.view.position);
                 let center = key(position.floor().as_ivec3());
+                let urgent_status = player.view.sleep.is_some()
+                    || player
+                        .view
+                        .sickness
+                        .as_ref()
+                        .is_some_and(|s| s.look_order.is_some())
+                    || self.core.stats_view(id).is_some();
                 if peer.last_center != Some(center) {
                     peer.retain_sent(center);
                     peer.last_center = Some(center);
                 }
+                if let Some(inv) = self.core.player_inventory(id) {
+                    let bytes =
+                        StateSync::send_if_changed(&mut peer.io, &mut peer.sync.inventory, &inv)?;
+                    self.egress.charge(bytes);
+                }
+                if let Some(container) = self.core.container_state(id) {
+                    let bytes = StateSync::send_if_changed(
+                        &mut peer.io,
+                        &mut peer.sync.container,
+                        &container,
+                    )?;
+                    self.egress.charge(bytes);
+                }
+                let local = peer.io.supports_local_share();
+                if (local
+                    || peer.force_snapshot
+                    || urgent_status
+                    || peer.sync.urgent_status
+                    || peer.sync.status.is_none()
+                    || tick.saturating_sub(peer.sync.status_tick) >= 15)
+                    && let Some(status) = self.core.player_status(id)
+                {
+                    let bytes =
+                        StateSync::send_if_changed(&mut peer.io, &mut peer.sync.status, &status)?;
+                    self.egress.charge(bytes);
+                    peer.sync.status_tick = tick;
+                    peer.sync.urgent_status = urgent_status;
+                }
+                if (local
+                    || peer.force_snapshot
+                    || lightning_shown != peer.sync.lightning_shown
+                    || peer.sync.world.is_none()
+                    || tick.saturating_sub(peer.sync.world_tick) >= 15)
+                    && let Some(encoded) = &world_state_encoded
+                {
+                    let bytes = StateSync::send_encoded(
+                        &mut peer.io,
+                        &mut peer.sync.world,
+                        encoded,
+                        &world_state,
+                    )?;
+                    self.egress.charge(bytes);
+                    peer.sync.world_tick = tick;
+                    peer.sync.lightning_shown = lightning_shown;
+                }
                 if peer.io.backlogged() {
                     return Ok(());
                 }
-                let local = peer.io.supports_local_share();
                 let should_snapshot = local
                     || peer.force_snapshot
                     || player.view.health <= 0.
@@ -1876,7 +1988,6 @@ fn saved_broadcast_skips_unauthenticated_peers() {
             version: VERSION,
             name: "Joined".into(),
             token: None,
-            compressed_frames: false,
             update_name: false,
             female: false,
             skin: String::new(),

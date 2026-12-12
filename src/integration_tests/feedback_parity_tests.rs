@@ -399,7 +399,6 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
             version: VERSION,
             name: "Peer".into(),
             token,
-            compressed_frames: false,
             update_name: false,
             female: false,
             skin: String::new(),

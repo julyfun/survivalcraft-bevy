@@ -180,12 +180,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 inventory_command(&mut h, owner, request, false)?;
             }
             h.wait(|h| {
-                h.peers[observer].others.iter().any(|p| {
-                    p.id == id
-                        && p.food == after.food
-                        && p.sickness == after.sickness
-                        && p.inventory == sc_world::inventory::Inventory::default()
-                })
+                h.peers[observer].others.iter().any(|p| p.id == id)
             })?;
             if !matches!(kind, Kind::Full | Kind::Rejection) {
                 h.wait(|h| {

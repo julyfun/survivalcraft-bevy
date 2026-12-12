@@ -222,7 +222,6 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
             version: VERSION,
             name: name.into(),
             token: None,
-            compressed_frames: false,
             update_name: false,
             female: false,
             skin: String::new(),

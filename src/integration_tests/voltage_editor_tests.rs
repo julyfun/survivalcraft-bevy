@@ -272,7 +272,7 @@ fn voltage_editor_gui_world_priority_unsupported_editor_and_body_occlusion() {
         if body {
             let mut other = sc_client::client::Welcome::menu().you;
             other.position = [0.5, 65. + sc_world::locomotion::EYE, 1.5];
-            client.others.push(other);
+            client.others.push(sc_world::protocol::RemotePlayerView::from(&other));
         }
         let mut keys = ButtonInput::<KeyCode>::default();
         keys.press(KeyCode::KeyG);

@@ -702,13 +702,27 @@ mod tests {
         );
     }
 
+    fn snapshot_seed(snapshot: sc_world::protocol::ServerMessage) -> Option<Seed> {
+        let sc_world::protocol::ServerMessage::Snapshot {
+            movement: Some(frame),
+            you,
+            game_time,
+            elapsed,
+            ..
+        } = snapshot
+        else {
+            return None;
+        };
+        Some(Seed::from_frame(frame, you.flying, you.id, game_time, elapsed))
+    }
+
     #[test]
     fn authoritative_core_with_133ms_round_trip_keeps_local_camera_moving() {
         for latency_frames in [0, 8, 12] {
             use sc_sim::authority::{Config, Core};
             use sc_world::{
                 catalog::Catalog,
-                protocol::{Intent, ServerMessage},
+                protocol::Intent,
             };
             let directory = tempfile::tempdir().unwrap();
             let mut core = Core::open(
@@ -738,13 +752,7 @@ mod tests {
             )
             .unwrap();
             core.step();
-            let ServerMessage::Snapshot {
-                movement: Some(seed),
-                ..
-            } = core.snapshot(id)
-            else {
-                panic!("Missing owned movement state")
-            };
+            let seed = snapshot_seed(core.snapshot(id)).expect("Missing owned movement state");
             let start = Instant::now();
             let mut prediction = Prediction::default();
             prediction.reconcile(seed, core.simulation.terrain(), start, true, 0.);
@@ -784,13 +792,7 @@ mod tests {
                             .unwrap();
                     }
                     core.step();
-                    let ServerMessage::Snapshot {
-                        movement: Some(seed),
-                        ..
-                    } = core.snapshot(id)
-                    else {
-                        panic!("Missing movement state")
-                    };
+                    let seed = snapshot_seed(core.snapshot(id)).expect("Missing movement state");
                     incoming.push_back((frame + latency_frames, seed));
                 }
             }
@@ -846,7 +848,7 @@ mod tests {
         use sc_sim::authority::{Config, Core};
         use sc_world::{
             catalog::Catalog,
-            protocol::{Intent, ServerMessage},
+            protocol::Intent,
         };
         let directory = tempfile::tempdir().unwrap();
         let mut core = Core::open(
@@ -882,13 +884,7 @@ mod tests {
         )
         .unwrap();
         core.step();
-        let ServerMessage::Snapshot {
-            movement: Some(seed),
-            ..
-        } = core.snapshot(id)
-        else {
-            panic!("Missing initial creative flight seed")
-        };
+        let seed = snapshot_seed(core.snapshot(id)).expect("Missing initial creative flight seed");
         let start = Instant::now();
         let mut prediction = Prediction::default();
         prediction.reconcile(seed, core.simulation.terrain(), start, true, 0.);
@@ -935,13 +931,7 @@ mod tests {
         )
         .unwrap();
         core.step();
-        let ServerMessage::Snapshot {
-            movement: Some(seed),
-            ..
-        } = core.snapshot(id)
-        else {
-            panic!("Missing coalesced toggle seed")
-        };
+        let seed = snapshot_seed(core.snapshot(id)).expect("Missing coalesced toggle seed");
         assert_eq!(seed.frame, f1);
         assert_eq!(seed.input_frame, f2);
         assert!(seed.flying);
@@ -952,11 +942,7 @@ mod tests {
         );
         // Catch up the remaining authority step.
         core.step();
-        if let ServerMessage::Snapshot {
-            movement: Some(seed),
-            ..
-        } = core.snapshot(id)
-        {
+        if let Some(seed) = snapshot_seed(core.snapshot(id)) {
             prediction.reconcile(seed, core.simulation.terrain(), t2, false, 0.);
         }
 
@@ -993,13 +979,8 @@ mod tests {
                             .unwrap();
                     }
                     core.step();
-                    let ServerMessage::Snapshot {
-                        movement: Some(seed),
-                        ..
-                    } = core.snapshot(id)
-                    else {
-                        panic!("Missing steady flight seed")
-                    };
+                    let seed =
+                        snapshot_seed(core.snapshot(id)).expect("Missing steady flight seed");
                     prediction.reconcile(seed, core.simulation.terrain(), now, false, 0.);
                     if frame > 200 {
                         max_error = max_error.max(prediction.error.length());
@@ -1008,13 +989,8 @@ mod tests {
                         // Catch-up step on the next cycle.
                         skipped_tick = false;
                         core.step();
-                        let ServerMessage::Snapshot {
-                            movement: Some(seed),
-                            ..
-                        } = core.snapshot(id)
-                        else {
-                            panic!("Missing catch-up seed")
-                        };
+                        let seed =
+                            snapshot_seed(core.snapshot(id)).expect("Missing catch-up seed");
                         prediction.reconcile(seed, core.simulation.terrain(), now, false, 0.);
                         if frame > 200 {
                             max_error = max_error.max(prediction.error.length());
@@ -1093,13 +1069,7 @@ mod tests {
             .unwrap();
         }
         core.step();
-        let ServerMessage::Snapshot {
-            movement: Some(double_seed),
-            ..
-        } = core.snapshot(id)
-        else {
-            panic!("Missing double-toggle seed")
-        };
+        let double_seed = snapshot_seed(core.snapshot(id)).expect("Missing double-toggle seed");
         assert!(
             double_seed.flying,
             "Two flight toggles in one tick must cancel out and preserve flying=true"

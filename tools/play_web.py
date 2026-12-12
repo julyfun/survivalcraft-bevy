@@ -87,7 +87,7 @@ async def query_directory(preset):
 
 def probe(preset):
     # The server rejects version zero before creating a player.
-    hello = b'{"Hello":{"version":0,"name":"Server list","token":null,"compressed_frames":false}}'
+    hello = b'{"Hello":{"version":0,"name":"Server list","token":null}}'
     try:
         with socket.create_connection(parse_endpoint(preset['address']), timeout=2.5) as peer:
             peer.sendall(struct.pack('<I', len(hello)) + hello)
@@ -113,20 +113,6 @@ async def from_browser(ws, writer):
         if not 0 < len(payload) <= MAX_FRAME:
             await ws.close(code=1009)
             return
-        if first:
-            first = False
-            # The bridge negotiates compression with the TCP server on behalf of the browser.
-            try:
-                hello = json.loads(payload)
-            except ValueError:
-                await ws.close(code=1002)
-                return
-            if isinstance(hello, dict) and isinstance(hello.get('Hello'), dict):
-                hello['Hello']['compressed_frames'] = True
-                payload = json.dumps(hello, separators=(',', ':')).encode()
-                if len(payload) > MAX_FRAME:
-                    await ws.close(code=1009)
-                    return
         writer.write(struct.pack('<I', len(payload)) + payload)
         await writer.drain()
 

@@ -121,7 +121,6 @@ impl Join {
                 version: VERSION,
                 name: credentials.name,
                 token: credentials.token,
-                compressed_frames: false,
                 update_name: self.update_name,
                 female: false,
                 skin: String::new(),

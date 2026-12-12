@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 52;
+pub const VERSION: u32 = 53;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -169,8 +169,6 @@ pub enum ClientMessage {
         version: u32,
         name: String,
         token: Option<String>,
-        #[serde(default)]
-        compressed_frames: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         update_name: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -235,6 +233,105 @@ pub struct PlayerView {
     pub acknowledged: u64,
     #[serde(default)]
     pub lightning_strikes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayerMotion {
+    pub id: PlayerId,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flying: bool,
+    #[serde(default)]
+    pub crouch: f32,
+    pub health: f32,
+    pub food: f32,
+    pub air: f32,
+    pub selected: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mining: Option<([i32; 3], f32)>,
+    #[serde(default)]
+    pub poking: f32,
+    #[serde(default)]
+    pub dig_time: f32,
+    pub acknowledged: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<crate::weapon_aim::View>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranged: Option<crate::weapon_aim::Statistics>,
+}
+
+impl From<&PlayerView> for PlayerMotion {
+    fn from(v: &PlayerView) -> Self {
+        Self {
+            id: v.id,
+            position: v.position,
+            yaw: v.yaw,
+            pitch: v.pitch,
+            flying: v.flying,
+            crouch: v.crouch,
+            health: v.health,
+            food: v.food,
+            air: v.air,
+            selected: v.selected,
+            mining: v.mining,
+            poking: v.poking,
+            dig_time: v.dig_time,
+            acknowledged: v.acknowledged,
+            aim: v.aim.clone(),
+            ranged: v.ranged.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemotePlayerView {
+    pub id: PlayerId,
+    pub name: String,
+    #[serde(default)]
+    pub female: bool,
+    #[serde(default)]
+    pub skin: String,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flying: bool,
+    #[serde(default)]
+    pub crouch: f32,
+    pub health: f32,
+    #[serde(default)]
+    pub poking: f32,
+    #[serde(default)]
+    pub clothes_layers: [Vec<u32>; 4],
+}
+
+impl From<&PlayerView> for RemotePlayerView {
+    fn from(v: &PlayerView) -> Self {
+        Self {
+            id: v.id,
+            name: v.name.clone(),
+            female: v.female,
+            skin: v.skin.clone(),
+            position: v.position,
+            yaw: v.yaw,
+            pitch: v.pitch,
+            flying: v.flying,
+            crouch: v.crouch,
+            health: v.health,
+            poking: v.poking,
+            clothes_layers: v.clothes.layers.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MovementFrame {
+    pub body: crate::locomotion::Body,
+    pub motion: crate::locomotion_state::State,
+    pub frame: u64,
+    pub input_frame: u64,
+    pub speed: f32,
+    pub allow_flight: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -329,18 +426,13 @@ pub enum ServerMessage {
     },
     Snapshot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        movement: Option<crate::movement_prediction::Seed>,
-        stats: Option<crate::vital_stats::View>,
-        rules: crate::world_rules::Rules,
-        lightning: Option<crate::lightning::View>,
+        movement: Option<MovementFrame>,
         game_time: f64,
-        weather: crate::weather::View,
-        environment: crate::calendar::View,
         tick: u64,
         elapsed: f64,
         revision: u64,
-        you: PlayerView,
-        others: Vec<PlayerView>,
+        you: PlayerMotion,
+        others: Vec<RemotePlayerView>,
         creatures: Vec<CreatureView>,
         #[serde(default)]
         burning: Vec<crate::on_fire::View>,
@@ -350,11 +442,48 @@ pub enum ServerMessage {
         pickables: Vec<crate::pickables::Pickable>,
         #[serde(default)]
         projectiles: Vec<crate::projectiles::Projectile>,
+    },
+    PlayerInventory {
+        inventory: Inventory,
+        personal_crafting: crate::crafting_table::Table,
+        clothes: crate::clothing::View,
+    },
+    PlayerStatus {
+        name: String,
         #[serde(default)]
+        female: bool,
+        #[serde(default)]
+        skin: String,
+        #[serde(default = "initial_level")]
+        level: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        life: Option<crate::health::View>,
+        #[serde(default)]
+        vitals: crate::vitals::View,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metabolism: Option<crate::metabolism::View>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sickness: Option<crate::sickness::View>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sleep: Option<crate::sleep::View>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stats: Option<crate::vital_stats::View>,
+        #[serde(default)]
+        lightning_strikes: u64,
+    },
+    WorldState {
+        rules: crate::world_rules::Rules,
+        weather: crate::weather::View,
+        environment: crate::calendar::View,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lightning: Option<crate::lightning::View>,
+    },
+    ContainerState {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         workbench: Option<BenchView>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         furnace: Option<FurnaceView>,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         chest: Option<ChestView>,
     },
     Chunk(ChunkData),

@@ -167,7 +167,7 @@ struct Peer {
     you: Option<PlayerView>,
     environment: Option<sc_world::calendar::View>,
     weather: Option<sc_world::weather::View>,
-    others: Vec<PlayerView>,
+    others: Vec<RemotePlayerView>,
     creatures: Vec<CreatureView>,
     results: Vec<(u64, bool, String)>,
     chunks: HashMap<IVec2, ChunkData>,
@@ -194,7 +194,6 @@ impl Peer {
             version: VERSION,
             name: name.into(),
             token,
-            compressed_frames: false,
             update_name: false,
             female: false,
             skin: String::new(),
@@ -277,13 +276,66 @@ impl Peer {
                     self.tick = tick;
                     self.you = Some(you);
                 }
-                ServerMessage::Snapshot {
+                ServerMessage::PlayerInventory {
+                    inventory,
+                    personal_crafting,
+                    clothes,
+                } => {
+                    if let Some(you) = &mut self.you {
+                        you.inventory = inventory;
+                        you.personal_crafting = personal_crafting;
+                        you.clothes = clothes;
+                    }
+                }
+                ServerMessage::PlayerStatus {
+                    name,
+                    female,
+                    skin,
+                    level,
+                    life,
+                    vitals,
+                    metabolism,
+                    sickness,
+                    sleep,
                     stats,
+                    lightning_strikes,
+                } => {
+                    self.stats = stats;
+                    if let Some(you) = &mut self.you {
+                        you.name = name;
+                        you.female = female;
+                        you.skin = skin;
+                        you.level = level;
+                        you.life = life;
+                        you.vitals = vitals;
+                        you.metabolism = metabolism;
+                        you.sickness = sickness;
+                        you.sleep = sleep;
+                        you.lightning_strikes = lightning_strikes;
+                    }
+                }
+                ServerMessage::WorldState {
                     rules,
-                    lightning,
-                    game_time,
                     weather,
                     environment,
+                    lightning,
+                } => {
+                    self.rules = Some(rules);
+                    self.lightning = lightning;
+                    self.environment = Some(environment);
+                    self.weather = Some(weather);
+                }
+                ServerMessage::ContainerState {
+                    workbench,
+                    furnace,
+                    chest,
+                } => {
+                    self.workbench = workbench;
+                    self.furnace = furnace;
+                    self.chest = chest;
+                }
+                ServerMessage::Snapshot {
+                    game_time,
                     tick,
                     you,
                     others,
@@ -292,28 +344,34 @@ impl Peer {
                     projectiles,
                     burning,
                     thermometers,
-                    workbench,
-                    furnace,
-                    chest,
                     ..
                 } => {
-                    self.stats = stats;
-                    self.rules = Some(rules);
                     self.tick = tick;
                     self.game_time = game_time;
-                    self.lightning = lightning;
-                    self.environment = Some(environment);
-                    self.weather = Some(weather);
-                    self.you = Some(you);
+                    if let Some(current) = &mut self.you {
+                        current.id = you.id;
+                        current.position = you.position;
+                        current.yaw = you.yaw;
+                        current.pitch = you.pitch;
+                        current.flying = you.flying;
+                        current.crouch = you.crouch;
+                        current.health = you.health;
+                        current.food = you.food;
+                        current.air = you.air;
+                        current.selected = you.selected;
+                        current.mining = you.mining;
+                        current.poking = you.poking;
+                        current.dig_time = you.dig_time;
+                        current.acknowledged = you.acknowledged;
+                        current.aim = you.aim;
+                        current.ranged = you.ranged;
+                    }
                     self.others = others;
                     self.creatures = creatures;
                     self.pickables = pickables;
                     self.projectiles = projectiles;
                     self.burning = burning;
                     self.thermometers = thermometers;
-                    self.workbench = workbench;
-                    self.furnace = furnace;
-                    self.chest = chest;
                 }
                 ServerMessage::Result {
                     sequence,
@@ -5410,7 +5468,7 @@ pub fn clothing() -> Result<serde_json::Value, String> {
                 && h.peers[observer]
                     .others
                     .iter()
-                    .any(|v| v.id == id && v.clothes == worn)
+                    .any(|v| v.id == id && v.clothes_layers == worn.layers)
         })?;
         let seq = h.peers[owner].send(equip)?;
         h.wait(|h| h.peers[owner].accepted(seq).is_some())?;
@@ -5625,7 +5683,7 @@ pub fn vitals() -> Result<serde_json::Value, String> {
                 && h.peers[observer]
                     .others
                     .iter()
-                    .any(|v| v.id == id && v.vitals == expected)
+                    .any(|v| v.id == id)
         })?;
         require(
             h.peers[owner]
@@ -5827,7 +5885,7 @@ pub fn weather() -> Result<serde_json::Value, String> {
             h.peers[observer]
                 .others
                 .iter()
-                .any(|p| p.id == id && p.vitals.wetness == wet)
+                .any(|p| p.id == id)
         })?;
         for _ in 0..180 {
             if h.runtime.core.player(id).unwrap().view.position[0] > 6.1 {
@@ -7476,7 +7534,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
             h.wait(|h| h.peers[owner].accepted(pause) == Some(true))?;
             h.wait(|h| {
                 h.peers[observer].others.iter().any(|v| {
-                    v.id == id && v.metabolism == h.runtime.core.player(id).unwrap().view.metabolism
+                    v.id == id
                 })
             })?;
             h.peers[owner].saved = false;

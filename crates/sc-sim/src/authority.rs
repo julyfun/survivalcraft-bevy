@@ -1265,37 +1265,26 @@ impl Core {
         let near = |position: [f32; 3]| {
             center.distance_squared(Vec3::from_array(position)) <= 128f32.powi(2)
         };
+        let tick = self.tick();
+        let you = PlayerMotion::from(&owner.network_view(tick, false));
         ServerMessage::Snapshot {
             movement: owner
                 .body
                 .as_ref()
                 .filter(|_| owner.simulated_frame > 0)
-                .map(|body| sc_world::movement_prediction::Seed {
+                .map(|body| MovementFrame {
                     body: body.clone(),
                     motion: body.motion.clone(),
                     frame: owner.simulated_frame,
                     input_frame: owner.consumed_input_frame,
                     speed: owner.level_factors(self.mode() as u8).speed,
-                    flying: owner.view.flying,
                     allow_flight: !self.simulation.survival(),
-                    phase: (id % 1000) as f64,
-                    game_time: self.simulation.time().calendar.game_time,
-                    elapsed: self.simulation.time().elapsed,
                 }),
-            stats: self.stats_view(id),
-            rules: self.rules(),
-            lightning: self.simulation.storm().shown.clone(),
             game_time: self.simulation.time().calendar.game_time,
-            weather: self.simulation.time().weather.view(),
-            environment: self
-                .simulation
-                .time()
-                .calendar
-                .view(self.simulation.time().elapsed),
-            tick: self.tick(),
+            tick,
             elapsed: self.simulation.time().elapsed,
             revision: self.revision(),
-            you: owner.network_view(self.tick(), true),
+            you,
             others: self
                 .simulation
                 .connected()
@@ -1306,9 +1295,76 @@ impl Core {
                     if !near(player.view.position) {
                         return None;
                     }
-                    Some(player.network_view(self.tick(), false))
+                    Some(RemotePlayerView::from(&player.network_view(tick, false)))
                 })
                 .collect(),
+            creatures: self
+                .simulation
+                .creatures()
+                .filter(|a| near(a.view.position))
+                .map(|a| a.view.owned())
+                .collect(),
+            burning: self.burning_views(center),
+            thermometers: self.meter_views(center.to_array()),
+            pickables: self
+                .simulation
+                .pickables()
+                .filter(|p| near(p.position))
+                .cloned()
+                .collect(),
+            projectiles: self
+                .simulation
+                .projectiles()
+                .filter(|p| near(p.position))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    pub fn player_inventory(&self, id: PlayerId) -> Option<ServerMessage> {
+        let owner = self.player(id)?;
+        let view = owner.network_view(self.tick(), true);
+        Some(ServerMessage::PlayerInventory {
+            inventory: view.inventory,
+            personal_crafting: view.personal_crafting,
+            clothes: view.clothes,
+        })
+    }
+
+    pub fn player_status(&self, id: PlayerId) -> Option<ServerMessage> {
+        let owner = self.player(id)?;
+        let view = owner.network_view(self.tick(), false);
+        Some(ServerMessage::PlayerStatus {
+            name: view.name,
+            female: view.female,
+            skin: view.skin,
+            level: view.level,
+            life: view.life,
+            vitals: view.vitals,
+            metabolism: view.metabolism,
+            sickness: view.sickness,
+            sleep: view.sleep,
+            stats: self.stats_view(id),
+            lightning_strikes: view.lightning_strikes,
+        })
+    }
+
+    pub fn world_state(&self) -> ServerMessage {
+        ServerMessage::WorldState {
+            rules: self.rules(),
+            weather: self.simulation.time().weather.view(),
+            environment: self
+                .simulation
+                .time()
+                .calendar
+                .view(self.simulation.time().elapsed),
+            lightning: self.simulation.storm().shown.clone(),
+        }
+    }
+
+    pub fn container_state(&self, id: PlayerId) -> Option<ServerMessage> {
+        let owner = self.player(id)?;
+        Some(ServerMessage::ContainerState {
             workbench: owner.open_bench.and_then(|cell| {
                 self.simulation.table(&cell).map(|table| BenchView {
                     target: BenchTarget {
@@ -1336,27 +1392,7 @@ impl Core {
                     chest: chest.clone(),
                 })
             }),
-            creatures: self
-                .simulation
-                .creatures()
-                .filter(|a| near(a.view.position))
-                .map(|a| a.view.owned())
-                .collect(),
-            burning: self.burning_views(center),
-            thermometers: self.meter_views(center.to_array()),
-            pickables: self
-                .simulation
-                .pickables()
-                .filter(|p| near(p.position))
-                .cloned()
-                .collect(),
-            projectiles: self
-                .simulation
-                .projectiles()
-                .filter(|p| near(p.position))
-                .cloned()
-                .collect(),
-        }
+        })
     }
     fn stored(&self, regions: Index) -> Stored {
         let players = self.simulation.saved_players();

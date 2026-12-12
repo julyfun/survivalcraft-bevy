@@ -66,7 +66,7 @@ pub struct Client {
     pub dig_pressed: bool,
     pub aim: Option<sc_world::weapon_aim::View>,
     pub ranged: Option<sc_world::weapon_aim::Statistics>,
-    pub others: Vec<PlayerView>,
+    pub others: Vec<RemotePlayerView>,
     pub avatar: Option<AvatarTarget>,
     pub creatures: Vec<CreatureView>,
     pub burning: Vec<sc_world::on_fire::View>,
@@ -400,7 +400,6 @@ impl Client {
             female,
             skin,
             token,
-            compressed_frames: matches!(io, ClientIo::Tcp(_)),
         })?;
         let mut last_reply = Instant::now();
         let mut last_ping = Instant::now();
@@ -1116,96 +1115,63 @@ pub fn receive(
                 client.settled = settled;
                 client.moving_tick = tick;
             }
-            ServerMessage::Snapshot {
-                movement,
+            ServerMessage::PlayerInventory {
+                inventory,
+                personal_crafting,
+                clothes,
+            } => {
+                game.inventory = inventory;
+                game.personal_crafting = personal_crafting;
+                game.clothes = clothes;
+                if game.bench.position.is_none() {
+                    game.crafting = game.personal_crafting.clone();
+                }
+            }
+            ServerMessage::PlayerStatus {
+                name,
+                female,
+                skin,
+                level: _,
+                life,
+                vitals,
+                metabolism,
+                sickness,
+                sleep,
                 stats,
+                lightning_strikes: _,
+            } => {
+                if game.player_name != name {
+                    game.player_name = name;
+                }
+                game.player_female = female;
+                if game.player_skin != skin {
+                    game.player_skin = skin;
+                }
+                game.life = life;
+                game.vitals = vitals;
+                game.metabolism = metabolism;
+                game.sickness = sickness;
+                game.sleep = sleep;
+                game.stats = stats;
+            }
+            ServerMessage::WorldState {
                 rules,
-                lightning,
-                game_time,
                 weather,
                 environment,
-                tick,
-                elapsed,
-                you,
-                others,
-                creatures,
-                burning,
-                thermometers,
-                pickables,
-                projectiles,
-                workbench,
-                furnace,
-                chest,
-                ..
+                lightning,
             } => {
-                if you.id != client.id {
-                    continue;
-                }
-                if tick < client.tick {
-                    continue;
-                }
-                client.tick = tick;
-                game.stats = stats;
                 game.rules = rules;
-                if game.player_name != you.name {
-                    game.player_name.clone_from(&you.name);
-                }
-                game.player_female = you.female;
-                if game.player_skin != you.skin {
-                    game.player_skin.clone_from(&you.skin);
-                }
-                let snap_camera = client.reset_view || (game.health <= 0. && you.health > 0.);
-                if let Some(seed) = movement {
-                    client.prediction.reconcile(
-                        seed,
-                        &world,
-                        bevy::platform::time::Instant::now(),
-                        snap_camera,
-                        you.yaw,
-                    );
-                } else if snap_camera || you.health <= 0. {
-                    client.prediction = Default::default();
-                }
-                if client.reset_view {
-                    game.selected = you.selected as usize;
-                    camera.1.yaw = you.yaw;
-                    camera.1.pitch = you.pitch;
-                    camera.0.rotation = Quat::from_euler(EulerRot::YXZ, you.yaw, you.pitch, 0.);
-                    client.reset_view = false;
-                }
-                game.elapsed = elapsed;
-                game.game_time = game_time;
                 game.lightning = lightning;
                 game.environment = environment.clone();
                 world.set_environment(environment);
                 world.weather = weather.clone();
                 game.weather = weather;
-                client.avatar = Some(AvatarTarget::from(&you));
-                game.inventory = you.inventory;
-                client.snapshot_acknowledged = you.acknowledged;
-                game.personal_crafting = you.personal_crafting;
-                client.aim = you.aim;
-                client.ranged = you.ranged;
-                game.clothes = you.clothes;
-                game.vitals = you.vitals;
-                game.metabolism = you.metabolism;
-                game.sickness = you.sickness;
-                game.sleep = you.sleep;
-                if game.sleep.as_ref().is_some_and(sc_world::sleep::View::blocked) {
-                    camera.1.yaw = you.yaw;
-                    camera.1.pitch = you.pitch;
-                    camera.0.rotation = Quat::from_euler(EulerRot::YXZ, you.yaw, you.pitch, 0.);
-                }
-                if game
-                    .sickness
-                    .as_ref()
-                    .is_some_and(|s| s.look_order.is_some())
-                {
-                    camera.1.pitch = you.pitch;
-                    camera.0.rotation =
-                        Quat::from_euler(EulerRot::YXZ, camera.1.yaw, you.pitch, 0.);
-                }
-                game.life = you.life;
+            }
+            ServerMessage::ContainerState {
+                workbench,
+                furnace,
+                chest,
+            } => {
                 if let Some(position) = game.bench.position {
                     if let Some(chest) =
                         chest.filter(|v| v.target.cell == position && game.bench.chest)
@@ -1225,8 +1191,74 @@ pub fn receive(
                     } else if game.page == Page::Craft {
                         game.resume();
                     }
-                } else {
-                    game.crafting = game.personal_crafting.clone();
+                }
+            }
+            ServerMessage::Snapshot {
+                movement,
+                game_time,
+                tick,
+                elapsed,
+                you,
+                others,
+                creatures,
+                burning,
+                thermometers,
+                pickables,
+                projectiles,
+                ..
+            } => {
+                if you.id != client.id {
+                    continue;
+                }
+                if tick < client.tick {
+                    continue;
+                }
+                client.tick = tick;
+                let snap_camera = client.reset_view || (game.health <= 0. && you.health > 0.);
+                if let Some(frame) = movement {
+                    let seed = sc_world::movement_prediction::Seed::from_frame(
+                        frame,
+                        you.flying,
+                        you.id,
+                        game_time,
+                        elapsed,
+                    );
+                    client.prediction.reconcile(
+                        seed,
+                        &world,
+                        bevy::platform::time::Instant::now(),
+                        snap_camera,
+                        you.yaw,
+                    );
+                } else if snap_camera || you.health <= 0. {
+                    client.prediction = Default::default();
+                }
+                if client.reset_view {
+                    game.selected = you.selected as usize;
+                    camera.1.yaw = you.yaw;
+                    camera.1.pitch = you.pitch;
+                    camera.0.rotation = Quat::from_euler(EulerRot::YXZ, you.yaw, you.pitch, 0.);
+                    client.reset_view = false;
+                }
+                game.elapsed = elapsed;
+                game.game_time = game_time;
+                client.avatar = Some(AvatarTarget::from(&you));
+                client.snapshot_acknowledged = you.acknowledged;
+                client.aim = you.aim;
+                client.ranged = you.ranged;
+                if game.sleep.as_ref().is_some_and(sc_world::sleep::View::blocked) {
+                    camera.1.yaw = you.yaw;
+                    camera.1.pitch = you.pitch;
+                    camera.0.rotation = Quat::from_euler(EulerRot::YXZ, you.yaw, you.pitch, 0.);
+                }
+                if game
+                    .sickness
+                    .as_ref()
+                    .is_some_and(|s| s.look_order.is_some())
+                {
+                    camera.1.pitch = you.pitch;
+                    camera.0.rotation =
+                        Quat::from_euler(EulerRot::YXZ, camera.1.yaw, you.pitch, 0.);
                 }
                 game.health = you.health;
                 game.food = you.food;
@@ -1575,6 +1607,30 @@ impl From<&PlayerView> for AvatarTarget {
         }
     }
 }
+impl From<&PlayerMotion> for AvatarTarget {
+    fn from(view: &PlayerMotion) -> Self {
+        Self {
+            eye: Vec3::from_array(view.position),
+            yaw: view.yaw,
+            crouch: view.crouch,
+            dead: view.health <= 0.,
+            flying: view.flying,
+            poking: view.poking,
+        }
+    }
+}
+impl From<&RemotePlayerView> for AvatarTarget {
+    fn from(view: &RemotePlayerView) -> Self {
+        Self {
+            eye: Vec3::from_array(view.position),
+            yaw: view.yaw,
+            crouch: view.crouch,
+            dead: view.health <= 0.,
+            flying: view.flying,
+            poking: view.poking,
+        }
+    }
+}
 impl AvatarTarget {
     pub fn eye_height(self) -> f32 {
         sc_world::locomotion::eye_offset(self.crouch, self.yaw).y
@@ -1602,7 +1658,7 @@ impl Client {
             self.others
                 .iter()
                 .find(|v| v.id == id)
-                .map(|v| &v.clothes.layers)
+                .map(|v| &v.clothes_layers)
         }
     }
 
@@ -1741,7 +1797,7 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
     let mut client = Client::dormant();
     client.id = owner.id;
     client.avatar = Some(AvatarTarget::from(&owner));
-    client.others.push(remote.clone());
+    client.others.push(RemotePlayerView::from(&remote));
     let mut app = App::new();
     app.add_plugins(bevy::time::TimePlugin)
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
@@ -1760,7 +1816,7 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
     {
         let mut client = app.world_mut().resource_mut::<Client>();
         client.avatar = Some(AvatarTarget::from(&owner));
-        client.others[0] = remote;
+        client.others[0] = RemotePlayerView::from(&remote);
     }
     app.update();
     let (_, gait, _) = query

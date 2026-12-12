@@ -28,6 +28,28 @@ pub struct Seed {
     pub game_time: f64,
     pub elapsed: f64,
 }
+impl Seed {
+    pub fn from_frame(
+        frame: crate::protocol::MovementFrame,
+        flying: bool,
+        id: crate::protocol::PlayerId,
+        game_time: f64,
+        elapsed: f64,
+    ) -> Self {
+        Self {
+            body: frame.body,
+            motion: frame.motion,
+            frame: frame.frame,
+            input_frame: frame.input_frame,
+            speed: frame.speed,
+            flying,
+            allow_flight: frame.allow_flight,
+            phase: (id % 1000) as f64,
+            game_time,
+            elapsed,
+        }
+    }
+}
 #[derive(Clone)]
 pub struct Step {
     pub frame: u64,
