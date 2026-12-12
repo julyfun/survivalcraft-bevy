@@ -51,7 +51,6 @@ pub(in crate::simulation) fn legacy_before_models(world: &mut World) {
             loudness: step.loudness,
             clock,
         });
-        events.save = true;
         legacy_deliver(&mut events, sounds, &motion.listeners);
     }
     events.messages.extend(
@@ -95,7 +94,6 @@ pub(in crate::simulation) fn legacy_before_models(world: &mut World) {
                         loudness: 1.,
                         clock,
                     });
-                events.save = true;
                 legacy_deliver(&mut events, sounds, &audience);
                 accepted
             };
@@ -146,7 +144,6 @@ pub(in crate::simulation) fn legacy_after_models(world: &mut World) {
                 .into_iter()
                 .collect(),
         };
-        events.save = true;
         legacy_deliver(&mut events, sounds, &audience);
     }
     world.resource_mut::<reactions::Audio>().0 = state;
@@ -243,7 +240,7 @@ fn player_and_drive_footsteps_keep_distinct_listener_frames_and_shared_random_or
         serde_json::to_value(&actual.messages).unwrap(),
         serde_json::to_value(&events.messages).unwrap()
     );
-    assert!(actual.save);
+    assert!(!app.world().resource::<SaveRequest>().0);
     assert_eq!(
         serde_json::to_value(&app.world().resource::<reactions::Audio>().0).unwrap(),
         serde_json::to_value(Some(expected)).unwrap()
@@ -270,7 +267,7 @@ fn an_unresolved_surface_resets_player_cycle_without_creating_audio_or_saving() 
     );
     assert!(app.world().resource::<reactions::Audio>().0.is_none());
     let events = app.world().resource::<Events>();
-    assert!(events.messages.is_empty() && !events.save);
+    assert!(events.messages.is_empty());
 }
 
 #[test]
@@ -287,5 +284,5 @@ fn failed_model_update_does_not_draw_audio_or_deliver_partial_steps() {
     app.world_mut().run_schedule(ModelSoundStep);
     assert!(app.world().resource::<reactions::Audio>().0.is_none());
     let events = app.world().resource::<Events>();
-    assert!(events.messages.is_empty() && !events.save);
+    assert!(events.messages.is_empty());
 }

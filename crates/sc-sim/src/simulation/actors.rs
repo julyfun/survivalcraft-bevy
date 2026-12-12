@@ -134,7 +134,6 @@ fn collect_actor_events(world: &mut World) -> brains::Events {
     outbox.extend(sounds.messages);
     let mut blast = world.resource_mut::<blast_runtime::Runtime>();
     blast.unsupported.append(&mut events.unsupported);
-    events.save |= sounds.save;
     events.error = events
         .error
         .or(world.resource_mut::<models::Events>().error.take());

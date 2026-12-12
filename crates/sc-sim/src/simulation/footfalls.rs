@@ -8,7 +8,6 @@ use sc_world::{
 #[derive(Resource, Default)]
 pub struct Events {
     pub messages: Vec<(PlayerId, ServerMessage)>,
-    pub save: bool,
 }
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FootfallStep;
@@ -83,7 +82,6 @@ fn drive(
             loudness: footstep.loudness,
             clock: frame.game_time,
         });
-        events.save = true;
         deliver(&mut events, sounds, &motion.listeners);
     }
     for &id in &motion.crushed {
@@ -176,7 +174,6 @@ fn players(
                     loudness: 1.,
                     clock: frame.game_time,
                 });
-            events.save = true;
             deliver(&mut events, sounds, &listeners);
             accepted
         };
@@ -241,7 +238,6 @@ fn model_sounds(
             step,
             frame.game_time,
         );
-        events.save = true;
         deliver(&mut events, sounds, &listeners);
     }
 }

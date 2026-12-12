@@ -194,7 +194,6 @@ fn state(world: &mut World) -> serde_json::Value {
         "combat": world.resource::<strikes::State>().0,
         "audio": world.resource::<reactions::Audio>().0,
         "footstep_messages": world.resource::<footfalls::Events>().messages,
-        "footstep_save": world.resource::<footfalls::Events>().save,
         "model_error": world.resource::<models::Events>().error,
     })
 }

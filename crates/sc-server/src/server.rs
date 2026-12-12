@@ -773,6 +773,9 @@ impl Runtime {
                 Ok(()) => {
                     let mut reset_dead = Vec::new();
                     for (i, peer) in self.peers.iter_mut().enumerate() {
+                        if peer.id.is_none() {
+                            continue;
+                        }
                         peer.known.clear();
                         peer.known_lights.clear();
                         peer.last_center = None;
@@ -796,7 +799,9 @@ impl Runtime {
                 }
                 Err(reason) => {
                     for peer in &mut self.peers {
-                        let _ = peer.io.send(&ServerMessage::Error(reason.clone()));
+                        if peer.id.is_some() {
+                            let _ = peer.io.send(&ServerMessage::Error(reason.clone()));
+                        }
                     }
                 }
             }
@@ -1036,16 +1041,21 @@ impl Runtime {
                 Ok(()) => {
                     self.core.simulation.acknowledge_save();
                     for p in &mut self.peers {
-                        let _ = p.io.send(&ServerMessage::Saved {
-                            tick: self.core.tick(),
-                        });
+                        if p.id.is_some() {
+                            let _ = p.io.send(&ServerMessage::Saved {
+                                tick: self.core.tick(),
+                            });
+                        }
                     }
                 }
                 Err(e) => {
                     eprintln!("Authoritative save failed: {e}");
                     for p in &mut self.peers {
-                        let _ =
-                            p.io.send(&ServerMessage::Error(format!("Server save failed: {e}")));
+                        if p.id.is_some() {
+                            let _ = p
+                                .io
+                                .send(&ServerMessage::Error(format!("Server save failed: {e}")));
+                        }
                     }
                     self.error = Some(e);
                 }
@@ -1738,4 +1748,48 @@ fn local_terrain_backpressure_pauses_streaming_preserves_snapshots_and_detects_d
     assert!(server
         .send_replaceable(&ServerMessage::Pong { nonce: 262 })
         .is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn saved_broadcast_skips_unauthenticated_peers() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = Core::open(
+        sc_sim::authority::Config {
+            seed: 42,
+            flat: true,
+            survival: false,
+            natural_spawning: false,
+            save: directory.path().join("saved-broadcast.server.json"),
+            source: None,
+        },
+        sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap();
+    let mut runtime = Runtime::new(core, None, Arc::default(), None).unwrap();
+    let mut joined = runtime.attach_local();
+    let mut pending = runtime.attach_local();
+    joined
+        .send(&ClientMessage::Hello {
+            version: VERSION,
+            name: "Joined".into(),
+            token: None,
+            compressed_frames: false,
+            update_name: false,
+            female: false,
+            skin: String::new(),
+        })
+        .unwrap();
+    runtime.poll_io();
+    let _ = joined.receive().unwrap();
+    runtime.core.simulation.request_save(true);
+    runtime.cycle();
+    assert!(
+        joined
+            .receive()
+            .unwrap()
+            .iter()
+            .any(|m| matches!(m, ServerMessage::Saved { .. }))
+    );
+    assert!(pending.receive().unwrap().is_empty());
 }

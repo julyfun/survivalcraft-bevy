@@ -1158,7 +1158,6 @@ impl Engine<'_> {
                     .1
             })
             .unwrap_or_default();
-        self.events.save = true;
         for sound in sounds {
             self.sound(sound, true);
         }
