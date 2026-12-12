@@ -1050,12 +1050,17 @@ impl Runtime {
                 };
                 let position = Vec3::from_array(player.view.position);
                 let center = key(position.floor().as_ivec3());
-                let urgent_status = player.view.sleep.is_some()
-                    || player
-                        .view
-                        .sickness
-                        .as_ref()
-                        .is_some_and(|s| s.look_order.is_some())
+                let urgent_status = player.view.sleep.as_ref().is_some_and(|s| {
+                    s.sleeping
+                        || s.factor > 0.
+                        || s.blackout > 0.
+                        || s.floating.is_some()
+                        || s.message.is_some()
+                }) || player
+                    .view
+                    .sickness
+                    .as_ref()
+                    .is_some_and(|s| s.look_order.is_some())
                     || self.core.stats_view(id).is_some();
                 if peer.last_center != Some(center) {
                     peer.retain_sent(center);

@@ -11,16 +11,53 @@ pub struct Footfall {
 }
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct State {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ladder: Option<u32>,
+    #[serde(default, skip_serializing_if = "f64_zero")]
     pub activation: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slip: Option<f32>,
+    #[serde(default, skip_serializing_if = "vec3_zero")]
     pub collision: [f32; 3],
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub gravity: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub ground_drag: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub water_drag: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub smooth_rise: bool,
+    #[serde(default, skip_serializing_if = "f32_zero")]
     pub stopped: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub footfalls: Vec<Footfall>,
+}
+fn default_true() -> bool {
+    true
+}
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip_serializing_if requires a reference to the field"
+)]
+fn is_true(value: &bool) -> bool {
+    *value
+}
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip_serializing_if requires a reference to the field"
+)]
+fn f32_zero(value: &f32) -> bool {
+    *value == 0.
+}
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip_serializing_if requires a reference to the field"
+)]
+fn f64_zero(value: &f64) -> bool {
+    *value == 0.
+}
+fn vec3_zero(value: &[f32; 3]) -> bool {
+    *value == [0.; 3]
 }
 impl Default for State {
     fn default() -> Self {

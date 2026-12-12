@@ -11,8 +11,8 @@ pub const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAX_QUEUED: usize = 8 * 1024 * 1024;
 const MESSAGES_PER_POLL: usize = 256;
 const COMPRESSED_FRAME: u32 = 1 << 31;
-const MIN_COMPRESS_SIZE: usize = 1024;
-const MIN_COMPRESS_SAVINGS: usize = 64;
+const MIN_COMPRESS_SIZE: usize = 256;
+const MIN_COMPRESS_SAVINGS: usize = 32;
 const TCP_UNSENT_LIMIT: usize = 12 * 1024;
 const TCP_TERRAIN_UNSENT_LIMIT: usize = 4 * 1024;
 

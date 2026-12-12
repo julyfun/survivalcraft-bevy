@@ -28,30 +28,31 @@ pub struct Body {
     pub motion: crate::locomotion_state::State,
     pub position: [f32; 3], // Feet, not camera position.
     pub velocity: [f32; 3],
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "vec3_zero")]
     pub total_impulse: [f32; 3],
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "f32_zero")]
     pub shaking: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "f32_zero")]
     pub stun_time: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standing: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "f32_zero")]
     pub crouch: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "f32_zero")]
     pub target_crouch: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "f32_zero")]
     pub crushed: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default_profile")]
     pub profile: BodyProfile,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standing_body: Option<BodyId>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "vec3_zero")]
     pub standing_velocity: [f32; 3],
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "f32_zero")]
     pub immersion_depth: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "f32_zero")]
     pub immersion_factor: f32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub immersion_fluid: Option<u16>,
 }
 #[expect(
@@ -60,6 +61,19 @@ pub struct Body {
 )]
 fn ice_counter_zero(value: &i32) -> bool {
     *value == 0
+}
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip_serializing_if requires a reference to the field"
+)]
+fn f32_zero(value: &f32) -> bool {
+    *value == 0.
+}
+fn vec3_zero(value: &[f32; 3]) -> bool {
+    *value == [0.; 3]
+}
+fn is_default_profile(profile: &BodyProfile) -> bool {
+    *profile == BodyProfile::default()
 }
 pub struct Control {
     pub speed_factor: f32,
