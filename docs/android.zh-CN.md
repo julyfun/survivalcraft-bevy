@@ -4,7 +4,7 @@
 
 ## 构建和运行
 
-在 Mac 仓库根目录用 `git rev-parse HEAD` 和 `git status --short` 核对待测源码，按需同步指定提交或改动。已有 `assets/imported/BlocksData.txt` 即可复用本机素材，否则按 [README](../README.md) 导入。首次准备需要 SDK、NDK、`cargo-apk`（`cargo install cargo-apk --locked`）和带 `fonttools` 的 Python（可用 `PYTHON` 指定）。
+在 Mac 仓库根目录用 `git rev-parse HEAD` 和 `git status --short` 核对待测源码，按需同步指定提交或改动，并同步 Git 标签（`git fetch --tags`）以保证版本信息准确。已有 `assets/imported/BlocksData.txt` 即可复用本机素材，否则按 [README](../README.md) 导入。首次准备需要 SDK、NDK、`cargo-apk`（`cargo install cargo-apk --locked`）和带 `fonttools` 的 Python（可用 `PYTHON` 指定）。
 
 ```sh
 export PATH="/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
