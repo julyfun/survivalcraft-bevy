@@ -265,6 +265,11 @@ fn lighting_prioritizes_the_spawn_view_and_matches_settled_light() {
     // A torch lighting across a chunk boundary still reaches the same cells.
     world.chunks.get_mut(&[0, 0]).unwrap()[index(15, 20, 8)] = 31;
     priority.step(&world, 0, 4, &[[0, 0]]);
+    assert_eq!(priority.chunks[&[0, 0]].phase, Phase::Ready);
+    assert!(!priority.ready([0, 0]));
+    assert!(!priority.ready([-5, 0]));
+
+    priority.step(&world, 0, 2, &[[0, 0]]);
     assert!(priority.ready([0, 0]));
     assert!(!priority.ready([-5, 0]));
 

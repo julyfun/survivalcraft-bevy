@@ -150,6 +150,9 @@ pub fn point(k: [i32; 2], i: usize) -> [i32; 3] {
 pub fn key(p: [i32; 3]) -> [i32; 2] {
     [p[0] >> 4, p[2] >> 4]
 }
+fn neighbors_3x3(k: [i32; 2]) -> impl Iterator<Item = [i32; 2]> {
+    (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| [k[0] + dx, k[1] + dz]))
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
     pub p: [i32; 3],
@@ -192,15 +195,12 @@ impl State {
         self.changed.remove(&k);
     }
     fn invalidate_region(&mut self, k: [i32; 2], keep_propagate_neighbors: bool) {
-        for x in -1..=1 {
-            for z in -1..=1 {
-                let n = [k[0] + x, k[1] + z];
-                if let Some(c) = self.chunks.get_mut(&n)
-                    && (!keep_propagate_neighbors || n == k || c.phase == Phase::Ready)
-                {
-                    c.phase = Phase::Sunlight;
-                    self.pending.insert(n);
-                }
+        for n in neighbors_3x3(k) {
+            if let Some(c) = self.chunks.get_mut(&n)
+                && (!keep_propagate_neighbors || n == k || c.phase == Phase::Ready)
+            {
+                c.phase = Phase::Sunlight;
+                self.pending.insert(n);
             }
         }
     }
@@ -227,7 +227,15 @@ impl State {
             .map_or(0, |c| c.light.get((p[0] & 15) as usize, p[1], (p[2] & 15) as usize))
     }
     pub fn ready(&self, k: [i32; 2]) -> bool {
-        self.error.is_none() && self.chunks.get(&k).is_some_and(|c| c.phase == Phase::Ready)
+        self.error.is_none()
+            && self.chunks.get(&k).is_some_and(|c| c.phase == Phase::Ready)
+            && neighbors_3x3(k).all(|n| {
+                n == k
+                    || self
+                        .chunks
+                        .get(&n)
+                        .is_none_or(|c| !matches!(c.phase, Phase::Sunlight | Phase::Propagate))
+            })
     }
     fn write_light(
         chunk: &mut Chunk,
@@ -539,7 +547,7 @@ impl State {
         (initial, self.sources.len())
     }
     fn has_all_neighbors(&self, k: [i32; 2]) -> bool {
-        (-1..=1).all(|dx| (-1..=1).all(|dz| self.chunks.contains_key(&[k[0] + dx, k[1] + dz])))
+        neighbors_3x3(k).all(|n| self.chunks.contains_key(&n))
     }
     /// Bound work each tick and prioritize chunks in the players' views.
     /// A chunk's sunlight dependencies retain the same neighborhood traversal.
@@ -593,17 +601,11 @@ impl State {
                 self.pending.remove(&root);
                 continue;
             };
-            if root_phase == Phase::Propagate {
-                let neighbor = (-1..=1)
-                    .flat_map(|x| (-1..=1).map(move |z| [root[0] + x, root[1] + z]))
-                    .find(|p| {
-                        self.chunks
-                            .get(p)
-                            .is_some_and(|c| c.phase == Phase::Sunlight)
-                    });
-                if let Some(n) = neighbor {
-                    k = n;
-                }
+            if root_phase == Phase::Propagate
+                && let Some(n) = neighbors_3x3(root)
+                    .find(|p| self.chunks.get(p).is_some_and(|c| c.phase == Phase::Sunlight))
+            {
+                k = n;
             }
             let Some(phase) = self.chunks.get(&k).map(|chunk| chunk.phase) else {
                 self.pending.remove(&k);
@@ -782,6 +784,7 @@ mod tests {
             state.step_with(&terrain, 15, 8, &[[0, 0]], true);
         }
         assert_eq!(state.chunks[&[0, 0]].phase, Phase::Ready);
+        assert!(!state.ready([0, 0]));
         assert_eq!(state.work.sunlight, 9);
         assert_eq!(state.work.propagated, 1);
         // Once expansion stops (defer_incomplete=false), outer ring settles completely.
@@ -792,7 +795,71 @@ mod tests {
             }
         }
         assert!(state.settled());
+        assert!(state.ready([0, 0]));
         assert_eq!(state.work.sunlight, 9);
         assert_eq!(state.work.propagated, 9);
+    }
+
+    #[test]
+    fn night_edit_never_reports_ready_before_neighbor_light_propagates() {
+        let mut terrain = crate::terrain::Terrain::new(42, true);
+        let mut state = State::default();
+        for k in neighbors_3x3([0, 0]) {
+            terrain.ensure(IVec2::from_array(k));
+            state.ensure(k);
+        }
+        // Torch in [1, 1] (last to propagate around [0, 0] with budget=8) lights its neighbors.
+        terrain.edit(IVec3::new(16, 65, 16), 31);
+        while !state.settled() {
+            state.step(&terrain, 0, 8, &[[0, 0]]);
+        }
+        let expected = [
+            ([0, 0], [15, 65, 15]),
+            ([1, 0], [16, 65, 15]),
+            ([0, 1], [15, 65, 16]),
+        ]
+        .map(|(k, p)| {
+            let level = state.level(p);
+            assert!(level > 0, "probe {p:?} in {k:?} must be lit before edit");
+            (k, p, level)
+        });
+
+        terrain.edit(IVec3::new(8, 65, 8), 3);
+        state.invalidate([0, 0]);
+        let mut saw_unpropagated_neighbor = false;
+        while !state.settled() {
+            state.step(&terrain, 0, 8, &[[0, 0]]);
+            saw_unpropagated_neighbor |= state.chunks[&[0, 0]].phase == Phase::Ready
+                && state.chunks[&[1, 1]].phase == Phase::Propagate;
+            for (k, p, level) in expected {
+                if state.ready(k) {
+                    assert_eq!(state.level(p), level);
+                }
+            }
+        }
+        assert!(saw_unpropagated_neighbor);
+        for (k, p, level) in expected {
+            assert!(state.ready(k));
+            assert_eq!(state.level(p), level);
+        }
+    }
+
+    #[test]
+    fn ready_allows_missing_and_invalid_neighbors_but_waits_for_active_ones() {
+        let mut state = State::default();
+        state.ensure([0, 0]).phase = Phase::Ready;
+        assert!(state.ready([0, 0]));
+
+        state.ensure([1, 0]).phase = Phase::Sunlight;
+        assert!(!state.ready([0, 0]));
+
+        state.chunks.get_mut(&[1, 0]).unwrap().phase = Phase::Propagate;
+        assert!(!state.ready([0, 0]));
+
+        state.chunks.get_mut(&[1, 0]).unwrap().phase = Phase::Invalid;
+        assert!(state.ready([0, 0]));
+
+        state.chunks.get_mut(&[1, 0]).unwrap().phase = Phase::Ready;
+        assert!(state.ready([0, 0]));
     }
 }
