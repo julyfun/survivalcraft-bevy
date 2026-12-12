@@ -1,6 +1,7 @@
 - delete more code, add less; simplify code, extract common logic
 - when fixing bugs, identify the root cause
 - do git commits
+- avoid unnecessary default values and Option; keep boundaries clean
 - do not edit README, just point out outdated content
 - In /docs or /skills, avoid hardcoding content that is prone to becoming outdated—such as specific project parameters, short-term requirements and results
 - for binary files larger than 10 KiB, use git lfs if they are expected to be modified with updates or SC upstream
