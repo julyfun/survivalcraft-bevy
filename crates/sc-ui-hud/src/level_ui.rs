@@ -221,7 +221,7 @@ pub fn audit(
                     &mut exit,
                     "Load level movement fixture",
                     serde_json::from_reader(flate2::read::GzDecoder::new(
-                        &sc_core::test_fixtures::include_fixture_bytes!("level24/movement.json.gz")[..],
+                        sc_core::test_fixtures::include_fixture_bytes!("level24/movement.json.gz"),
                     )),
                 ) else {
                     return;
