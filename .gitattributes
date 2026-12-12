@@ -25,6 +25,7 @@ data/weapon-draw24.bin.gz filter=lfs diff=lfs merge=lfs -text
 data/weapon-editor-draw24.bin.gz filter=lfs diff=lfs merge=lfs -text
 tests/fixtures/lighting24/snapshots.bin.gz filter=lfs diff=lfs merge=lfs -text
 data/block-shapes24.json.gz filter=lfs diff=lfs merge=lfs -text
+data/placed-shapes24.json.gz filter=lfs diff=lfs merge=lfs -text
 data/clothing-geometry24.json.gz filter=lfs diff=lfs merge=lfs -text
 data/electric-shapes24.json.gz filter=lfs diff=lfs merge=lfs -text
 data/logic-gates-shapes24.json.gz filter=lfs diff=lfs merge=lfs -text

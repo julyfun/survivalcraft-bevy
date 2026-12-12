@@ -766,3 +766,149 @@ fn cotton_uses_packed_growth_and_wild_climate_tint_in_the_terrain_mesh() {
         }
     }
 }
+
+#[test]
+fn all_placeable_creative_items_align_with_icon_geometry() {
+    let catalog = sc_world::catalog::Catalog::load(std::path::Path::new("../../assets")).unwrap();
+    let cell = IVec3::new(8, 70, 8);
+    let mut mismatches = Vec::new();
+    let mut checked = 0usize;
+
+    for entry in &sc_world::creative::catalog().entries {
+        let id = (entry.value & 1023) as u16;
+        if !catalog.blocks.get(&id).is_some_and(|b| b.placeable) {
+            continue;
+        }
+        // Thermometer(120) renders via thermometer_view; Seeds(173) plants Rye; Furniture(227) is dynamic.
+        if matches!(id, 120 | 173 | 227) {
+            continue;
+        }
+        let placed = [4usize, 0]
+            .into_iter()
+            .find_map(|face| {
+                let value = sc_electric::logic_gates::placement(entry.value, face, [0., 0., -1.])
+                    .or_else(|| {
+                        (sc_electric::delay_gates::supported(entry.value)
+                            || sc_electric::stateful_electric::supported(entry.value)
+                            || sc_electric::signal_converter::supported(entry.value))
+                        .then(|| {
+                            sc_electric::logic_gates::mounted_placement(
+                                entry.value,
+                                face,
+                                [0., 0., -1.],
+                            )
+                        })
+                    })
+                    .or_else(|| {
+                        sc_electric::wire_through::placement(entry.value, [0., 0., -1.])
+                    })
+                    .or_else(|| sc_electric::electricity::placement(entry.value, 0, face))
+                    .unwrap_or_else(|| {
+                        sc_world::shapes::placement(entry.value, 0, face, 0.5, Vec3::NEG_Z).0
+                    });
+                (value & 1023 != 0).then_some(value)
+            })
+            .unwrap_or(entry.value);
+
+        let mut world = empty();
+        world.edit(cell, placed);
+        if sc_world::block_updates::door(id) {
+            world.edit(cell + IVec3::Y, placed);
+        }
+        let mesh = block_mesh(&world, cell);
+        let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            mismatches.push(format!("{} ({}): missing positions", entry.name, entry.value));
+            continue;
+        };
+        if pos.is_empty() {
+            mismatches.push(format!("{} ({}): empty placed mesh", entry.name, entry.value));
+            continue;
+        }
+        let mut pmin = Vec3::splat(f32::INFINITY);
+        let mut pmax = Vec3::splat(f32::NEG_INFINITY);
+        for p in pos {
+            let v = Vec3::from_array(*p) - cell.as_vec3();
+            pmin = pmin.min(v);
+            pmax = pmax.max(v);
+        }
+        let placed_is_unit_cube = pos.len() == 24
+            && (pmin - Vec3::ZERO).abs().max_element() < 0.01
+            && (pmax - Vec3::ONE).abs().max_element() < 0.01;
+
+        if let Some(model) = crate::draw_models::model(entry.value) {
+            let geom = model.geometry(crate::draw_models::Mode::Ui);
+            let mut imin = Vec3::splat(f32::INFINITY);
+            let mut imax = Vec3::splat(f32::NEG_INFINITY);
+            for v in &geom.vertices {
+                let p = Vec3::from_array(v.position);
+                imin = imin.min(p);
+                imax = imax.max(p);
+            }
+            let icon_size = imax - imin;
+            let icon_is_unit_cube = geom.vertices.len() == 24
+                && (icon_size - Vec3::ONE).abs().max_element() < 0.05;
+            if !icon_is_unit_cube && placed_is_unit_cube {
+                mismatches.push(format!(
+                    "{} (id={id}, val={}): icon has {} verts size=({:.2},{:.2},{:.2}) but placed mesh is a fallback 24-vert unit cube",
+                    entry.name,
+                    entry.value,
+                    geom.vertices.len(),
+                    icon_size.x,
+                    icon_size.y,
+                    icon_size.z,
+                ));
+            }
+        }
+        checked += 1;
+    }
+
+    assert!(checked > 200, "expected to check all placeable creative items, got {checked}");
+    assert!(
+        mismatches.is_empty(),
+        "Placed block model mismatches ({}):\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
+}
+
+#[test]
+fn christmas_tree_fences_kegs_and_carpet_use_original_placed_models() {
+    let cell = IVec3::new(8, 70, 8);
+    // Christmas tree (63): tall non-cube mesh (> 1m tall)
+    {
+        let mut world = empty();
+        world.edit(cell, 63);
+        let mesh = block_mesh(&world, cell);
+        let VertexAttributeValues::Float32x3(pos) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() else { panic!() };
+        let max_y = pos.iter().map(|p| p[1] - cell.y as f32).fold(0.0f32, f32::max);
+        assert!(pos.len() > 24 && max_y > 1.5, "Christmas tree mesh too small: {} verts, max_y={max_y}", pos.len());
+    }
+    // Fences (94, 163, 164, 193, 202): post + connected variant differ
+    for id in [94u32, 163, 164, 193, 202] {
+        let mut world = empty();
+        world.edit(cell, id);
+        let post = block_mesh(&world, cell).count_vertices();
+        let connected_val = sc_world::shapes::fence_connections(id, [true, false, true, false]);
+        world.edit(cell, connected_val);
+        let connected = block_mesh(&world, cell).count_vertices();
+        assert!(connected > post, "Fence {id} connected ({connected}) should have more verts than post ({post})");
+    }
+    // Gunpowder & incendiary kegs (105..=107, 234..=236): non-cube meshes
+    for id in [105u32, 106, 107, 234, 235, 236] {
+        let mut world = empty();
+        world.edit(cell, id);
+        let verts = block_mesh(&world, cell).count_vertices();
+        assert!(verts > 24, "Keg {id} should use barrel mesh, got {verts} verts");
+    }
+    // Carpet (208): thin 0.0625 height
+    {
+        let mut world = empty();
+        world.edit(cell, 208);
+        let mesh = block_mesh(&world, cell);
+        let VertexAttributeValues::Float32x3(pos) = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap() else { panic!() };
+        let max_y = pos.iter().map(|p| p[1] - cell.y as f32).fold(0.0f32, f32::max);
+        assert!((max_y - 0.0625).abs() < 1e-4, "Carpet height should be 0.0625, got {max_y}");
+        assert_eq!(sc_world::shapes::boxes(208), &[[0., 0., 0., 1., 0.0625, 1.]]);
+    }
+}

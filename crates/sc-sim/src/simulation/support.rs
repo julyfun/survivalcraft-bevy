@@ -146,6 +146,30 @@ fn advance(
                     job.waiting = Some(After::Stair(cell));
                     return Ok(Signal::Flush);
                 }
+            } else if sc_world::shapes::is_fence(value) {
+                let connects = |offset| {
+                    let n = terrain.value(cell + offset);
+                    let id = (n & 1023) as u16;
+                    sc_world::shapes::is_fence(n)
+                        || matches!(id, 166 | 194)
+                        || (terrain.collidable[id as usize]
+                            && !sc_world::lighting::block(n).transparent)
+                };
+                let next = sc_world::shapes::fence_connections(
+                    value,
+                    [
+                        connects(IVec3::X),
+                        connects(IVec3::NEG_X),
+                        connects(IVec3::Z),
+                        connects(IVec3::NEG_Z),
+                    ],
+                );
+                if next != value {
+                    terrain.ensure(sc_world::terrain::key(cell));
+                    spread.0.change(&mut terrain, cell, next);
+                    job.waiting = Some(After::Stair(cell));
+                    return Ok(Signal::Flush);
+                }
             } else if neighbor_changed
                 && let Some(next) = electric_replacement(&terrain, cell, value)
             {

@@ -388,7 +388,7 @@ pub fn occludes(value: u32, face: usize, current: u16) -> bool {
         }
         return next == 92 && ((value >> 14) & 16 == 0 || face == 5);
     }
-    if next == 61 {
+    if matches!(next, 61 | 168 | 208 | 261) {
         return face == 5;
     }
     next == current
@@ -399,14 +399,18 @@ pub fn occludes(value: u32, face: usize, current: u16) -> bool {
                 12 | 13
                     | 14
                     | 15
+                    | 17
                     | 19
                     | 20
                     | 24
                     | 25
                     | 28
                     | 31
+                    | 44
+                    | 60
                     | 99
                     | 104
+                    | 119
                     | 120
                     | 174
                     | 197
@@ -823,13 +827,31 @@ fn terrain_mesh(
                             [v[3], v[4]]
                         });
                         let appearance = sc_world::electric_shapes::appearance(value, i);
-                        let color = appearance.map(|a| a.0).or(paint).unwrap_or_else(|| {
-                            shape.colors.get(i).map_or([1.; 4], |c| {
-                                Color::srgba_u8(c[0], c[1], c[2], c[3])
-                                    .to_linear()
-                                    .to_f32_array()
-                            })
+                        let base_color = shape.colors.get(i).map_or([1.; 4], |c| {
+                            Color::srgba_u8(c[0], c[1], c[2], c[3])
+                                .to_linear()
+                                .to_f32_array()
                         });
+                        let color = if let Some((c, _)) = appearance {
+                            c
+                        } else if let Some(p) = paint {
+                            [
+                                p[0] * base_color[0],
+                                p[1] * base_color[1],
+                                p[2] * base_color[2],
+                                p[3] * base_color[3],
+                            ]
+                        } else if id == 87 {
+                            let tint = world.tint_at(cell, 8, true);
+                            [
+                                tint[0] * base_color[0],
+                                tint[1] * base_color[1],
+                                tint[2] * base_color[2],
+                                base_color[3],
+                            ]
+                        } else {
+                            base_color
+                        };
                         out.push_color(lit_color(
                             color,
                             if appearance.map_or(shape.emissive.get(i) == Some(&true), |a| a.1) {
@@ -916,14 +938,14 @@ fn terrain_mesh(
                         value,
                     )
                 });
-                let plant = pumpkin || matches!(id, 19 | 20 | 24 | 25 | 28 | 99 | 174 | 204);
+                let plant = pumpkin || matches!(id, 19 | 20 | 24 | 25 | 28 | 99 | 119 | 174 | 204);
                 let water_plant = matches!(id, 232 | 233);
                 let paint = sc_world::block_properties::terrain_paint(value);
                 let cube_is_opaque = !plant
                     && !water_plant
                     && fluid_surface.is_none()
                     && leaf_tint.is_none()
-                    && id != 61
+                    && !matches!(id, 17 | 44 | 60 | 61 | 168 | 208 | 261)
                     && world.collidable[id as usize]
                     && !sc_world::lighting::block(value).transparent;
                 for part in 0..if water_plant {
@@ -999,7 +1021,32 @@ fn terrain_mesh(
                             };
                             if cut { 21 } else { bark }
                         }
+                        17 => {
+                            if face == 5 {
+                                4
+                            } else {
+                                212
+                            }
+                        }
                         19 => 85,
+                        119 => [56, 72, 73, 73, 72, 110]
+                            .get(data as usize)
+                            .copied()
+                            .unwrap_or(56),
+                        168 => {
+                            if face == 4 {
+                                if data & 2 != 0 { 53 } else { 37 }
+                            } else {
+                                2
+                            }
+                        }
+                        216 => {
+                            if face == (data & 7) as usize {
+                                59
+                            } else {
+                                42
+                            }
+                        }
                         174 => rye_tile(value),
                         204 => cotton.as_ref().map_or(30, |spec| spec.slot as u32),
                         232 if plant => 104,
@@ -1030,6 +1077,8 @@ fn terrain_mesh(
                         18
                     } else if id == 174 && data & 8 != 0 {
                         19
+                    } else if id == 261 {
+                        12
                     } else {
                         id
                     };
@@ -1082,17 +1131,22 @@ fn terrain_mesh(
                         } else {
                             *vertex
                         };
-                        let height =
-                            fluid_surface
-                                .as_ref()
-                                .map_or(if id == 61 { 0.125 } else { 1. }, |s| {
-                                    s.heights[match (dx, dz) {
-                                        (0, 0) => 0,
-                                        (1, 0) => 1,
-                                        (1, 1) => 2,
-                                        _ => 3,
-                                    }]
-                                });
+                        let height = fluid_surface.as_ref().map_or(
+                            match id {
+                                61 => 0.125,
+                                208 | 261 => 0.0625,
+                                168 => 0.9375,
+                                _ => 1.,
+                            },
+                            |s| {
+                                s.heights[match (dx, dz) {
+                                    (0, 0) => 0,
+                                    (1, 0) => 1,
+                                    (1, 1) => 2,
+                                    _ => 3,
+                                }]
+                            },
+                        );
                         out.pos.push([
                             (x + dx) as f32,
                             y as f32 + dy as f32 * height,

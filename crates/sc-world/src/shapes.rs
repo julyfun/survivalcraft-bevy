@@ -63,6 +63,11 @@ fn registry() -> Result<&'static Registry, &'static String> {
                 serde_json::from_str(include_str!("../../../data/pumpkin-shapes24.json"))
                     .map_err(|error| format!("Cannot load pumpkin geometry: {error}"))?;
             blocks.extend(pumpkins.into_iter().map(|b| (b.id, b)));
+            let placed = load_mounted_shapes(
+                include_bytes!("../../../data/placed-shapes24.json.gz"),
+                "placed block",
+            )?;
+            blocks.extend(placed.into_iter().map(|b| (b.id, b)));
             Ok(Registry {
                 blocks,
                 palette: export.palette,
@@ -110,14 +115,6 @@ pub fn block(id: u16) -> Option<&'static BlockShape> {
     if matches!(id, 59 | 213) {
         return crate::ladders::block(id);
     }
-    // Ordinary terrain cells need no model from this table.
-    if !matches!(
-        id,
-        27 | 31 | 48..=55 | 64..=65 | 69..=70 | 75..=76 | 95..=96 | 127
-            | 131 | 136 | 209 | 217 | 244 | 259..=260
-    ) {
-        return None;
-    }
     let id = if id == 65 { 64 } else { id };
     registry().ok()?.blocks.get(&id)
 }
@@ -143,46 +140,33 @@ pub fn variant(value: u32) -> Option<&'static Variant> {
     }
     let b = block((value & 1023) as u16)?;
     let data = value >> 14;
-    b.variants.get(if b.kind == "pumpkin" {
-        data & 7
-    } else if b.kind == "workbench" {
-        0
-    } else if b.kind == "torch" {
-        data
-    } else if b.kind == "ladder" {
-        data.min(4)
-    } else if b.kind == "cactus" {
-        0
-    } else if matches!(b.kind.as_str(), "furnace" | "campfire") {
-        data
-    } else if b.kind == "slab" {
-        data & 1
-    } else {
-        data & 31
-    } as usize)
+    let index = match b.kind.as_str() {
+        "pumpkin" | "mounted_face" => data & 7,
+        "workbench" | "cactus" | "grass_trap" | "keg" | "single" => 0,
+        "torch" | "furnace" | "campfire" => data,
+        "ladder" => data.min(4),
+        "slab" | "christmas_tree" | "magnet" => data & 1,
+        "attached_sign" | "jack_o_lantern" | "wall_face" => data & 3,
+        "fence" | "fence_gate" | "posted_sign" | "pressure_plate" | "gravestone" => data & 15,
+        "led" | "piston" => data & 63,
+        "rotateable_mounted" => ((data >> 2) & 7) * 4 + (data & 3),
+        _ => data & 31,
+    } as usize;
+    let variant = b.variants.get(index)?;
+    (!variant.vertices.is_empty()).then_some(variant)
 }
 pub fn paint(value: u32) -> Option<[f32; 4]> {
     if sc_electric::electricity::supported(value) {
         return None;
     }
     let b = block((value & 1023) as u16)?;
-    if matches!(
-        b.kind.as_str(),
-        "furnace" | "campfire" | "ladder" | "workbench" | "pumpkin" | "torch" | "cactus"
-    ) {
-        return None;
-    }
     let data = value >> 14;
-    let index = if b.kind == "slab" {
-        if data & 2 == 0 {
-            return None;
-        }
-        (data >> 2) & 15
-    } else {
-        if data & 32 == 0 {
-            return None;
-        }
-        (data >> 6) & 15
+    let index = match b.kind.as_str() {
+        "slab" if data & 2 != 0 => (data >> 2) & 15,
+        "stairs" if data & 32 != 0 => (data >> 6) & 15,
+        "fence" | "fence_gate" | "posted_sign" if data & 16 != 0 => (data >> 5) & 15,
+        "attached_sign" if data & 4 != 0 => (data >> 3) & 15,
+        _ => return None,
     };
     let rgb = palette(index as usize)?;
     let color = bevy::color::Color::srgb_u8(rgb[0], rgb[1], rgb[2]).to_linear();
@@ -219,6 +203,23 @@ pub fn corner(value: u32, front: u32, back: u32) -> u32 {
 }
 pub const CUBE: [[f32; 6]; 1] = [[0., 0., 0., 1., 1., 1.]];
 const SNOW: [[f32; 6]; 1] = [[0., 0., 0., 1., 0.125, 1.]];
+const THIN_FLOOR: [[f32; 6]; 1] = [[0., 0., 0., 1., 0.0625, 1.]];
+const SOIL: [[f32; 6]; 1] = [[0., 0., 0., 1., 0.9375, 1.]];
+
+pub fn is_fence(value: u32) -> bool {
+    matches!(value & 1023, 94 | 163 | 164 | 193 | 202)
+}
+
+pub fn fence_connections(value: u32, neighbors: [bool; 4]) -> u32 {
+    if !is_fence(value) {
+        return value;
+    }
+    let mask = neighbors
+        .into_iter()
+        .enumerate()
+        .fold(0u32, |bits, (i, connected)| bits | (u32::from(connected) << i));
+    (value & !(15 << 14)) | (mask << 14)
+}
 // Initialized SpikedPlankBlock bounds, in packed-data order. Rounded off
 // the original rotations' floating point error at integer cell boundaries.
 const SPIKE_BOXES: [[[f32; 6]; 1]; 12] = [
@@ -261,6 +262,12 @@ pub fn boxes(value: u32) -> &'static [[f32; 6]] {
     }
     if value & 1023 == 61 {
         return &SNOW;
+    }
+    if matches!(value & 1023, 208 | 261) {
+        return &THIN_FLOOR;
+    }
+    if value & 1023 == 168 {
+        return &SOIL;
     }
     variant(value).map_or(&CUBE, |v| v.boxes.as_slice())
 }
@@ -317,22 +324,54 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
             false,
         );
     }
+    if item & 1023 == 216 {
+        return (216 | (placement_rotation(forward) << 14), false);
+    }
     let Some(b) = block((item & 1023) as u16) else {
         return (item, false);
     };
-    if b.kind == "ladder" {
-        return (
-            if face < 4 {
-                item & 1023 | ((face as u32) << 14)
-            } else {
-                0
-            },
-            false,
-        );
-    }
+    let id = item & 1023;
     let data = item >> 14;
-    if matches!(b.kind.as_str(), "pumpkin" | "workbench") {
-        return (item, false);
+    match b.kind.as_str() {
+        "ladder" | "wall_face" => {
+            return (if face < 4 { id | ((face as u32) << 14) } else { 0 }, false);
+        }
+        "attached_sign" => {
+            return (
+                if face < 4 {
+                    id | (((data & !3) | face as u32) << 14)
+                } else {
+                    0
+                },
+                false,
+            );
+        }
+        "mounted_face" => return (id | ((face as u32) << 14), false),
+        "led" => return (id | (((data & !7) | face as u32) << 14), false),
+        "pressure_plate" => {
+            return (id | (((data & 1) | ((face as u32) << 1)) << 14), false);
+        }
+        "rotateable_mounted" => {
+            return (
+                sc_electric::logic_gates::mounted_placement(item, face, forward.to_array()),
+                false,
+            );
+        }
+        "jack_o_lantern" => return (id | (placement_rotation(forward) << 14), false),
+        "fence_gate" => {
+            return (id | (((data & !15) | placement_rotation(forward)) << 14), false);
+        }
+        "posted_sign" => {
+            return (
+                id | (((data & !15) | (placement_rotation(forward) * 2)) << 14),
+                false,
+            );
+        }
+        "magnet" => return (id | ((placement_rotation(forward) & 1) << 14), false),
+        "piston" => return (id | (((data & 6) | ((face as u32) << 3)) << 14), false),
+        "pumpkin" | "workbench" | "cactus" | "christmas_tree" | "grass_trap" | "keg"
+        | "fence" | "gravestone" | "single" => return (item, false),
+        _ => {}
     }
     if b.kind == "slab" {
         if item & 1023 == target & 1023

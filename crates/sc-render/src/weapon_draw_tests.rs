@@ -55,7 +55,7 @@ fn item_processing_draw_states_match_every_original_queued_vertex() {
                 2 => model.geometry(Mode::Third),
                 3 => model.geometry(Mode::World),
                 5 => model.projected(),
-                _ => &model.geometries[model.geometry[index]],
+                _ => model.store.get(model.geometry[index]),
             };
             assert_eq!(geometry.texture, expected["texture"].as_str().unwrap());
             let rows = expected["vertices"].as_array().unwrap();
