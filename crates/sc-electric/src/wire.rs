@@ -13,14 +13,14 @@ const MESSAGES_PER_POLL: usize = 256;
 const COMPRESSED_FRAME: u32 = 1 << 31;
 const MIN_COMPRESS_SIZE: usize = 1024;
 const MIN_COMPRESS_SAVINGS: usize = 64;
-#[cfg(target_os = "linux")]
-const TCP_UNSENT_LIMIT: libc::c_uint = 32 * 1024;
+const TCP_UNSENT_LIMIT: usize = 16 * 1024;
+const TCP_TERRAIN_UNSENT_LIMIT: usize = 8 * 1024;
 
 #[cfg(target_os = "linux")]
 fn limit_tcp_unsent(socket: &TcpStream) -> io::Result<()> {
     use std::os::fd::AsRawFd;
 
-    let limit = TCP_UNSENT_LIMIT;
+    let limit = TCP_UNSENT_LIMIT as libc::c_uint;
     // The live socket and the integer value remain valid for this call.
     let result = unsafe {
         libc::setsockopt(
@@ -76,6 +76,9 @@ impl Wire {
         self.allow_compressed_input = true;
     }
     pub fn send<T: Serialize>(&mut self, value: &T) -> io::Result<()> {
+        self.send_frame(value).map(|_| ())
+    }
+    pub fn send_frame<T: Serialize>(&mut self, value: &T) -> io::Result<usize> {
         let mut frame = vec![0; 4];
         serde_json::to_writer(&mut frame, value)?;
         let body_len = frame.len() - 4;
@@ -95,12 +98,14 @@ impl Wire {
                 frame[..4].copy_from_slice(&header);
             }
         }
-        if self.queued + frame.len() > MAX_QUEUED {
+        let len = frame.len();
+        if self.queued + len > MAX_QUEUED {
             return Err(io::Error::other("Network send budget exceeded"));
         }
-        self.queued += frame.len();
+        self.queued += len;
         self.output.push_back(frame);
-        self.flush()
+        self.flush()?;
+        Ok(len)
     }
     pub fn flush(&mut self) -> io::Result<()> {
         while let Some(frame) = self.output.front() {
@@ -120,8 +125,29 @@ impl Wire {
         }
         Ok(())
     }
+    #[cfg(target_os = "linux")]
+    fn kernel_unsent(&self) -> usize {
+        use std::os::fd::AsRawFd;
+
+        let mut unsent: libc::c_int = 0;
+        // The live socket and integer out-parameter remain valid for this ioctl.
+        let result =
+            unsafe { libc::ioctl(self.socket.as_raw_fd(), libc::SIOCOUTQNSD as _, &mut unsent) };
+        if result == 0 && unsent > 0 {
+            unsent as usize
+        } else {
+            0
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn kernel_unsent(&self) -> usize {
+        0
+    }
     pub fn backlogged(&self) -> bool {
-        !self.output.is_empty()
+        !self.output.is_empty() || self.kernel_unsent() >= TCP_UNSENT_LIMIT
+    }
+    pub fn terrain_backlogged(&self) -> bool {
+        !self.output.is_empty() || self.kernel_unsent() >= TCP_TERRAIN_UNSENT_LIMIT
     }
     pub fn peer_addr(&self) -> io::Result<std::net::SocketAddr> {
         self.socket.peer_addr()
@@ -296,9 +322,11 @@ mod tests {
     fn negotiated_compression_preserves_order_and_keeps_small_frames_plain() {
         let (mut peer, mut sender) = pair();
         let large = "chunk".repeat(1000);
+        assert!(!sender.backlogged());
+        assert!(!sender.terrain_backlogged());
         sender.compress_output();
-        sender.send(&large).unwrap();
-        sender.send(&18).unwrap();
+        let large_bytes = sender.send_frame(&large).unwrap();
+        let small_bytes = sender.send_frame(&18).unwrap();
 
         peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let mut header = [0; 4];
@@ -308,10 +336,12 @@ mod tests {
         let mut packed = vec![0; (length & !COMPRESSED_FRAME) as usize];
         peer.read_exact(&mut packed).unwrap();
         assert!(packed.len() < large.len() / 4);
+        assert_eq!(large_bytes, 4 + packed.len());
         peer.read_exact(&mut header).unwrap();
         assert_eq!(u32::from_le_bytes(header), 2);
         let mut small = [0; 2];
         peer.read_exact(&mut small).unwrap();
+        assert_eq!(small_bytes, 6);
 
         let (mut peer, mut receiver) = pair();
         receiver.allow_compressed_input();

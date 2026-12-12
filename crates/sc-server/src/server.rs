@@ -45,6 +45,7 @@ impl Echo {
 type EchoSlot = Arc<Mutex<Option<Echo>>>;
 
 pub const LOCAL_TERRAIN_INFLIGHT_LIMIT: usize = 32;
+const TCP_TERRAIN_BYTE_BUDGET: usize = 8 * 1024;
 
 pub fn is_terrain_message(m: &ServerMessage) -> bool {
     matches!(
@@ -76,10 +77,16 @@ impl ServerIo {
     }
     fn terrain_backlogged(&self) -> bool {
         match self {
-            Self::Tcp(wire) => wire.backlogged(),
+            Self::Tcp(wire) => wire.terrain_backlogged(),
             Self::Local {
                 terrain_inflight, ..
             } => terrain_inflight.load(Ordering::Acquire) >= LOCAL_TERRAIN_INFLIGHT_LIMIT,
+        }
+    }
+    fn send_counted(&mut self, m: &ServerMessage) -> Result<usize, String> {
+        match self {
+            Self::Tcp(w) => w.send_frame(m).map_err(|e| e.to_string()),
+            Self::Local { .. } => self.send(m).map(|()| 0),
         }
     }
     fn supports_local_share(&self) -> bool {
@@ -877,8 +884,12 @@ impl Runtime {
                 }
                 let chunk_limit = if peer.io.supports_local_share() { 8 } else { 3 };
                 let mut sent_chunks = 0usize;
+                let mut terrain_bytes = 0usize;
                 let mut offset_idx = 0usize;
-                while sent_chunks < chunk_limit && offset_idx < peer.view_offsets.len() {
+                while sent_chunks < chunk_limit
+                    && offset_idx < peer.view_offsets.len()
+                    && terrain_bytes < TCP_TERRAIN_BYTE_BUDGET
+                {
                     let k = center + peer.view_offsets[offset_idx];
                     offset_idx += 1;
                     let revision = self
@@ -927,7 +938,7 @@ impl Runtime {
                             self.core.simulation_error = Some(error.clone());
                             return Ok(());
                         }
-                        peer.io.send(message)?;
+                        terrain_bytes += peer.io.send_counted(message)?;
                     }
                     peer.known.insert(k, revision);
                     peer.known_lights.remove(&k);
@@ -995,9 +1006,11 @@ impl Runtime {
                             if let Some(message @ ServerMessage::ChunkLight(data)) =
                                 message.as_ref()
                             {
-                                peer.io.send(message)?;
+                                terrain_bytes += peer.io.send_counted(message)?;
                                 peer.known_lights.insert(k, data.revision);
-                                if peer.io.terrain_backlogged() {
+                                if peer.io.terrain_backlogged()
+                                    || terrain_bytes >= TCP_TERRAIN_BYTE_BUDGET
+                                {
                                     break;
                                 }
                             }
