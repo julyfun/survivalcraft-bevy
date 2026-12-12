@@ -146,7 +146,7 @@ fn spawn_home(commands: &mut Commands, assets: &AssetServer) {
                 Pickable::IGNORE,
             ));
             p.spawn((
-                text("Version 2.4.40.8", 12.),
+                text(concat!("Version ", env!("SC_APP_VERSION")), 12.),
                 TextColor(Color::srgb_u8(64, 192, 64)),
                 frontend::shadow(),
                 Pickable::IGNORE,
