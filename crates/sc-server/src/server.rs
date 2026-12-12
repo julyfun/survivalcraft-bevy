@@ -11,7 +11,7 @@ use bevy::{
     prelude::*,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
@@ -236,6 +236,8 @@ struct StateSync {
     status: Option<Vec<u8>>,
     world: Option<Vec<u8>>,
     container: Option<Vec<u8>>,
+    entities: Option<Vec<u8>>,
+    creatures: HashMap<u64, (CreatureDelta, u64)>,
     status_tick: u64,
     world_tick: u64,
     urgent_status: bool,
@@ -252,10 +254,69 @@ impl StateSync {
             .and_then(|m| serde_json::to_vec(&m).ok());
         self.world = serde_json::to_vec(&core.world_state()).ok();
         self.container = None;
+        self.entities = None;
+        self.creatures.clear();
         self.status_tick = tick;
         self.world_tick = tick;
         self.urgent_status = false;
         self.lightning_shown = core.simulation.storm().shown.is_some();
+    }
+
+    fn sync_creatures(
+        &mut self,
+        io: &mut ServerIo,
+        nearby: Vec<(f32, CreatureView)>,
+        tick: u64,
+        local: bool,
+    ) -> Result<usize, String> {
+        let mut spawned = Vec::new();
+        let mut updated = Vec::new();
+        let mut seen = HashSet::with_capacity(nearby.len());
+        for (dist_sq, view) in nearby {
+            let id = view.id;
+            seen.insert(id);
+            let delta = CreatureDelta::from(&view);
+            match self.creatures.get_mut(&id) {
+                None => {
+                    self.creatures.insert(id, (delta, tick));
+                    spawned.push(view);
+                }
+                Some((last, last_tick)) => {
+                    if *last == delta {
+                        continue;
+                    }
+                    let interval = if local || dist_sq <= 28. * 28. || last.health != delta.health {
+                        1
+                    } else if dist_sq <= 64. * 64. {
+                        3
+                    } else {
+                        10
+                    };
+                    if tick.saturating_sub(*last_tick) >= interval {
+                        *last = delta.clone();
+                        *last_tick = tick;
+                        updated.push(delta);
+                    }
+                }
+            }
+        }
+        let mut removed = Vec::new();
+        self.creatures.retain(|&id, _| {
+            if seen.contains(&id) {
+                true
+            } else {
+                removed.push(id);
+                false
+            }
+        });
+        if spawned.is_empty() && updated.is_empty() && removed.is_empty() {
+            return Ok(0);
+        }
+        io.send_counted(&ServerMessage::Creatures {
+            spawned,
+            updated,
+            removed,
+        })
     }
 
     fn send_encoded(
@@ -295,7 +356,7 @@ struct Peer {
     born: Instant,
     last: Instant,
     ready: bool,
-    force_snapshot: bool,
+    force_state_sync: bool,
     prefer_light: bool,
     sync: StateSync,
     inbox: Vec<ClientMessage>,
@@ -338,7 +399,7 @@ impl Peer {
             born: Instant::now(),
             last: Instant::now(),
             ready: false,
-            force_snapshot: true,
+            force_state_sync: true,
             prefer_light: false,
             sync: StateSync::default(),
             inbox: Vec::new(),
@@ -833,7 +894,7 @@ impl Runtime {
             let is_input = matches!(intent, Intent::Input(_));
             let result = self.core.command(id, sequence, tick, intent);
             if result.is_err() || !is_input {
-                self.peers[i].force_snapshot = true;
+                self.peers[i].force_state_sync = true;
                 let reply = ServerMessage::Result {
                     sequence,
                     accepted: result.is_ok(),
@@ -891,7 +952,7 @@ impl Runtime {
                         peer.last_center = None;
                         peer.known_moving = None;
                         peer.sync = StateSync::default();
-                        peer.force_snapshot = true;
+                        peer.force_state_sync = true;
                         if peer
                             .io
                             .send(&ServerMessage::WorldReset {
@@ -1006,7 +1067,7 @@ impl Runtime {
                 }
                 let local = peer.io.supports_local_share();
                 if (local
-                    || peer.force_snapshot
+                    || peer.force_state_sync
                     || urgent_status
                     || peer.sync.urgent_status
                     || peer.sync.status.is_none()
@@ -1020,7 +1081,7 @@ impl Runtime {
                     peer.sync.urgent_status = urgent_status;
                 }
                 if (local
-                    || peer.force_snapshot
+                    || peer.force_state_sync
                     || lightning_shown != peer.sync.lightning_shown
                     || peer.sync.world.is_none()
                     || tick.saturating_sub(peer.sync.world_tick) >= 15)
@@ -1036,20 +1097,28 @@ impl Runtime {
                     peer.sync.world_tick = tick;
                     peer.sync.lightning_shown = lightning_shown;
                 }
+                peer.force_state_sync = false;
                 if peer.io.backlogged() {
                     return Ok(());
                 }
-                let should_snapshot = local
-                    || peer.force_snapshot
-                    || player.view.health <= 0.
-                    || ((tick + id) & 1 == 0);
-                if should_snapshot {
-                    let Some((_, _, bytes)) = peer.send_snapshot(&self.core.snapshot(id))? else {
-                        return Ok(());
-                    };
-                    self.egress.charge(bytes);
-                    peer.force_snapshot = false;
+                let Some((_, _, bytes)) = peer.send_snapshot(&self.core.snapshot(id))? else {
+                    return Ok(());
+                };
+                self.egress.charge(bytes);
+                if peer.io.backlogged() {
+                    return Ok(());
                 }
+                let entities = self.core.world_entities(position);
+                let entity_bytes =
+                    StateSync::send_if_changed(&mut peer.io, &mut peer.sync.entities, &entities)?;
+                self.egress.charge(entity_bytes);
+                let creature_bytes = peer.sync.sync_creatures(
+                    &mut peer.io,
+                    self.core.nearby_creatures(position),
+                    tick,
+                    local,
+                )?;
+                self.egress.charge(creature_bytes);
                 if peer.io.backlogged() {
                     return Ok(());
                 }

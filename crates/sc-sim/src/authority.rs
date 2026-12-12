@@ -1298,12 +1298,24 @@ impl Core {
                     Some(RemotePlayerView::from(&player.network_view(tick, false)))
                 })
                 .collect(),
-            creatures: self
-                .simulation
-                .creatures()
-                .filter(|a| near(a.view.position))
-                .map(|a| a.view.owned())
-                .collect(),
+        }
+    }
+
+    pub fn nearby_creatures(&self, center: Vec3) -> Vec<(f32, CreatureView)> {
+        self.simulation
+            .creatures()
+            .filter_map(|a| {
+                let dist_sq = center.distance_squared(Vec3::from_array(a.view.position));
+                (dist_sq <= 128f32.powi(2)).then(|| (dist_sq, a.view.owned()))
+            })
+            .collect()
+    }
+
+    pub fn world_entities(&self, center: Vec3) -> ServerMessage {
+        let near = |position: [f32; 3]| {
+            center.distance_squared(Vec3::from_array(position)) <= 128f32.powi(2)
+        };
+        ServerMessage::WorldEntities {
             burning: self.burning_views(center),
             thermometers: self.meter_views(center.to_array()),
             pickables: self

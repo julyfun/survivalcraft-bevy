@@ -247,6 +247,11 @@ impl Peer {
                     self.resets += 1;
                     self.chunks.clear();
                     self.lights.clear();
+                    self.creatures.clear();
+                    self.burning.clear();
+                    self.thermometers.clear();
+                    self.pickables.clear();
+                    self.projectiles.clear();
                     self.workbench = None;
                     self.furnace = None;
                     self.chest = None;
@@ -334,16 +339,34 @@ impl Peer {
                     self.furnace = furnace;
                     self.chest = chest;
                 }
+                ServerMessage::Creatures {
+                    spawned,
+                    updated,
+                    removed,
+                } => {
+                    sc_world::protocol::apply_creature_updates(
+                        &mut self.creatures,
+                        spawned,
+                        updated,
+                        removed,
+                    );
+                }
+                ServerMessage::WorldEntities {
+                    burning,
+                    thermometers,
+                    pickables,
+                    projectiles,
+                } => {
+                    self.burning = burning;
+                    self.thermometers = thermometers;
+                    self.pickables = pickables;
+                    self.projectiles = projectiles;
+                }
                 ServerMessage::Snapshot {
                     game_time,
                     tick,
                     you,
                     others,
-                    creatures,
-                    pickables,
-                    projectiles,
-                    burning,
-                    thermometers,
                     ..
                 } => {
                     self.tick = tick;
@@ -367,11 +390,6 @@ impl Peer {
                         current.ranged = you.ranged;
                     }
                     self.others = others;
-                    self.creatures = creatures;
-                    self.pickables = pickables;
-                    self.projectiles = projectiles;
-                    self.burning = burning;
-                    self.thermometers = thermometers;
                 }
                 ServerMessage::Result {
                     sequence,

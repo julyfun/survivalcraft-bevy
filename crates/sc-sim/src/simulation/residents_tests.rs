@@ -374,12 +374,9 @@ fn snapshot_culls_distant_creatures() {
         .unwrap();
     core.spawn_creature("Cow_Brown", center + Vec3::new(129., 0., 0.), 0., 2.)
         .unwrap();
-    let sc_world::protocol::ServerMessage::Snapshot { creatures, .. } = core.snapshot(player)
-    else {
-        panic!("Expected player snapshot");
-    };
+    let creatures = core.nearby_creatures(center);
     assert_eq!(
-        creatures.iter().map(|c| c.id).collect::<Vec<_>>(),
+        creatures.iter().map(|(_, c)| c.id).collect::<Vec<_>>(),
         vec![nearby]
     );
 }

@@ -1078,6 +1078,11 @@ pub fn receive(
                 client.prediction = Default::default();
                 client.avatar = None;
                 client.others.clear();
+                client.creatures.clear();
+                client.burning.clear();
+                client.thermometers.clear();
+                client.pickables.clear();
+                client.projectiles.clear();
                 client.world_resets = client.world_resets.saturating_add(1);
                 if let Some(scene) = &mut dirty_landscape {
                     scene.reset = true;
@@ -1193,6 +1198,29 @@ pub fn receive(
                     }
                 }
             }
+            ServerMessage::Creatures {
+                spawned,
+                updated,
+                removed,
+            } => {
+                sc_world::protocol::apply_creature_updates(
+                    &mut client.creatures,
+                    spawned,
+                    updated,
+                    removed,
+                );
+            }
+            ServerMessage::WorldEntities {
+                burning,
+                thermometers,
+                pickables,
+                projectiles,
+            } => {
+                client.burning = burning;
+                client.thermometers = thermometers;
+                client.pickables = pickables;
+                client.projectiles = projectiles;
+            }
             ServerMessage::Snapshot {
                 movement,
                 game_time,
@@ -1200,11 +1228,6 @@ pub fn receive(
                 elapsed,
                 you,
                 others,
-                creatures,
-                burning,
-                thermometers,
-                pickables,
-                projectiles,
                 ..
             } => {
                 if you.id != client.id {
@@ -1281,11 +1304,6 @@ pub fn receive(
                     camera.1.motion = Default::default();
                 }
                 client.others = others;
-                client.creatures = creatures;
-                client.burning = burning;
-                client.thermometers = thermometers;
-                client.pickables = pickables;
-                client.projectiles = projectiles;
             }
             ServerMessage::Chunk(data) => {
                 let k = IVec2::from_array(data.key);
