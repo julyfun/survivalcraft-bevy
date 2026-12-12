@@ -13,8 +13,8 @@ const MESSAGES_PER_POLL: usize = 256;
 const COMPRESSED_FRAME: u32 = 1 << 31;
 const MIN_COMPRESS_SIZE: usize = 1024;
 const MIN_COMPRESS_SAVINGS: usize = 64;
-const TCP_UNSENT_LIMIT: usize = 16 * 1024;
-const TCP_TERRAIN_UNSENT_LIMIT: usize = 8 * 1024;
+const TCP_UNSENT_LIMIT: usize = 12 * 1024;
+const TCP_TERRAIN_UNSENT_LIMIT: usize = 4 * 1024;
 
 #[cfg(target_os = "linux")]
 fn limit_tcp_unsent(socket: &TcpStream) -> io::Result<()> {

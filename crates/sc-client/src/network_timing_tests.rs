@@ -121,9 +121,23 @@ fn remote_session_drains_a_burst_and_resumes_its_sequence_after_a_half_open_conn
     let acknowledged = client.sequence;
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if client.io.as_mut().unwrap().receive().unwrap().iter().any(|message| {
-            matches!(message, ServerMessage::Result { sequence, accepted: true, .. } if *sequence == acknowledged)
-        }) {
+        let mut confirmed = false;
+        for message in client.io.as_mut().unwrap().receive().unwrap() {
+            assert!(
+                !matches!(message, ServerMessage::Result { accepted: false, .. }),
+                "unexpected command rejection during burst: {message:?}"
+            );
+            if matches!(
+                message,
+                ServerMessage::Result { sequence, accepted: true, .. } if sequence == acknowledged
+            ) || matches!(
+                message,
+                ServerMessage::Snapshot { you, .. } if you.acknowledged >= acknowledged
+            ) {
+                confirmed = true;
+            }
+        }
+        if confirmed {
             break;
         }
         assert!(
