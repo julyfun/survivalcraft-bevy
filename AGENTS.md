@@ -8,4 +8,4 @@
 - do cargo clippy
 - aggressively fix issues, while keeping in mind the potential for README.md's future content
 - use cargo dev and test-dev to speed up testing
-- public submissions should contain only what is necessary for maintaining, using, and verifying the project. Internal research notes, tool logs, and raw artifacts remain local
+- commits (including comments) must ensure zero-leak confidentiality regarding internal testing, documentation, information, and raw artifacts
