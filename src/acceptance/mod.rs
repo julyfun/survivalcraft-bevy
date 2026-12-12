@@ -160,7 +160,6 @@ struct Peer {
     id: u64,
     token: String,
     seq: u64,
-    pending: Option<u64>,
     ready: bool,
     save_after_tick: Option<u64>,
     tick: u64,
@@ -169,6 +168,7 @@ struct Peer {
     weather: Option<sc_world::weather::View>,
     others: Vec<RemotePlayerView>,
     creatures: Vec<CreatureView>,
+    creature_wire: sc_world::creature_wire::Receiver,
     results: Vec<(u64, bool, String)>,
     chunks: HashMap<IVec2, ChunkData>,
     lights: HashMap<IVec2, sc_world::lighting_wire::Packet>,
@@ -211,7 +211,6 @@ impl Peer {
             id: 0,
             token: String::new(),
             seq: 0,
-            pending: None,
             ready: false,
             save_after_tick: None,
             tick: 0,
@@ -220,6 +219,7 @@ impl Peer {
             weather: None,
             others: Vec::new(),
             creatures: Vec::new(),
+            creature_wire: Default::default(),
             results: Vec::new(),
             chunks: HashMap::new(),
             lights: HashMap::new(),
@@ -251,6 +251,7 @@ impl Peer {
                     self.lights.clear();
                     self.cached_lights.clear();
                     self.creatures.clear();
+                    self.creature_wire = Default::default();
                     self.burning.clear();
                     self.thermometers.clear();
                     self.pickables.clear();
@@ -342,18 +343,10 @@ impl Peer {
                     self.furnace = furnace;
                     self.chest = chest;
                 }
-                ServerMessage::Creatures {
-                    spawned,
-                    updated,
-                    removed,
-                } => {
-                    sc_world::protocol::apply_creature_updates(
-                        &mut self.creatures,
-                        spawned,
-                        updated,
-                        removed,
-                    );
+                ServerMessage::Creatures(data) => {
+                    self.creature_wire.apply(&mut self.creatures, &data)?;
                 }
+                ServerMessage::LocalCreatures(views) => self.creatures = views,
                 ServerMessage::WorldEntities {
                     burning,
                     thermometers,
@@ -400,9 +393,6 @@ impl Peer {
                     reason,
                 } => {
                     self.results.push((sequence, accepted, reason));
-                    if self.pending == Some(sequence) {
-                        self.pending = None;
-                    }
                 }
                 ServerMessage::Chunk(c) => {
                     self.accept_chunk(c);
@@ -533,7 +523,6 @@ impl Peer {
     }
     fn send(&mut self, intent: Intent) -> Result<u64, String> {
         self.seq += 1;
-        self.pending = Some(self.seq);
         if matches!(intent, Intent::Input(_)) {
             self.ready = true;
         }
@@ -548,12 +537,37 @@ impl Peer {
         })?;
         Ok(self.seq)
     }
+    #[cfg(test)]
+    fn replicated(&self, source: &sc_sim::simulation::residents::ViewRead<'_>) -> bool {
+        let Some(actual) = self.creatures.iter().find(|v| v.id == source.id) else {
+            return false;
+        };
+        if matches!(self.io, ClientIo::Local { .. }) {
+            return *actual == source.owned();
+        }
+        // Compare accumulated deltas with a fresh full spawn. Only the anchor differs.
+        let mut full = Vec::new();
+        sc_world::creature_wire::Sender::default()
+            .send(vec![(0., source.owned())], 0, |_, _| true, |data| {
+                sc_world::creature_wire::Receiver::default().apply(&mut full, &data)?;
+                Ok(0)
+            })
+            .is_ok_and(|_| {
+                let expected = &mut full[0];
+                let error = Vec3::from_array(expected.position) - Vec3::from_array(actual.position);
+                expected.position = actual.position;
+                error.abs().max_element() <= 0.002 && actual == expected
+            })
+    }
+
     fn accepted(&self, seq: u64) -> Option<bool> {
         self.results
             .iter()
             .rev()
             .find(|(n, _, _)| *n == seq)
             .map(|(_, ok, _)| *ok)
+            // Successful inputs only receive a cumulative snapshot acknowledgement.
+            .or_else(|| (self.you.as_ref()?.acknowledged >= seq).then_some(true))
     }
 }
 struct Harness {
@@ -588,7 +602,11 @@ impl Harness {
             for p in &mut self.peers {
                 p.receive()?;
             }
-            if self.peers.iter().all(|p| p.id != 0 && p.pending.is_none()) {
+            // A snapshot cannot arrive until cycle(), so check admission here.
+            if self.peers.iter().all(|p| {
+                p.id != 0 && (p.results.last().is_some_and(|r| r.0 == p.seq)
+                    || self.runtime.core.player(p.id).is_some_and(|a| a.view.acknowledged >= p.seq))
+            }) {
                 break;
             }
             if Instant::now() >= deadline {

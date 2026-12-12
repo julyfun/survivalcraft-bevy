@@ -34,6 +34,7 @@ pub mod creature_motion;
 pub mod creature_navigation;
 pub mod creature_path;
 pub mod creature_roaming;
+pub mod creature_wire;
 pub mod decoration;
 pub mod delay_shapes;
 pub mod eggs;
@@ -108,6 +109,7 @@ pub mod vitals;
 pub mod weapon_aim;
 pub mod weapon_editor;
 pub mod weather;
+mod wire_codec;
 pub mod world_browser;
 pub mod world_rules;
 

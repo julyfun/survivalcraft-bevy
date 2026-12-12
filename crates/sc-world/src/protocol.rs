@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 53;
+pub const VERSION: u32 = 54;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -374,59 +374,6 @@ pub struct CreatureView {
     pub health: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CreatureDelta {
-    pub id: u64,
-    pub position: [f32; 3],
-    pub yaw: f32,
-    pub phase: f32,
-    pub speed: f32,
-    pub health: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pose: Option<crate::creature_model::View>,
-}
-
-impl From<&CreatureView> for CreatureDelta {
-    fn from(v: &CreatureView) -> Self {
-        Self {
-            id: v.id,
-            position: v.position,
-            yaw: v.yaw,
-            phase: v.phase,
-            speed: v.speed,
-            health: v.health,
-            pose: v.pose.clone(),
-        }
-    }
-}
-
-pub fn apply_creature_updates(
-    creatures: &mut Vec<CreatureView>,
-    spawned: Vec<CreatureView>,
-    updated: Vec<CreatureDelta>,
-    removed: Vec<u64>,
-) {
-    if !removed.is_empty() {
-        creatures.retain(|c| !removed.contains(&c.id));
-    }
-    for view in spawned {
-        if let Some(existing) = creatures.iter_mut().find(|c| c.id == view.id) {
-            *existing = view;
-        } else {
-            creatures.push(view);
-        }
-    }
-    for delta in updated {
-        if let Some(existing) = creatures.iter_mut().find(|c| c.id == delta.id) {
-            existing.position = delta.position;
-            existing.yaw = delta.yaw;
-            existing.phase = delta.phase;
-            existing.speed = delta.speed;
-            existing.health = delta.health;
-            existing.pose = delta.pose;
-        }
-    }
-}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkData {
     pub key: [i32; 2],
@@ -489,14 +436,10 @@ pub enum ServerMessage {
         you: PlayerMotion,
         others: Vec<RemotePlayerView>,
     },
-    Creatures {
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        spawned: Vec<CreatureView>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        updated: Vec<CreatureDelta>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        removed: Vec<u64>,
-    },
+    #[serde(rename = "C")]
+    Creatures(String),
+    #[serde(skip)]
+    LocalCreatures(Vec<CreatureView>),
     WorldEntities {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         burning: Vec<crate::on_fire::View>,

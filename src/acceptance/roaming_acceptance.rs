@@ -118,15 +118,7 @@ fn roaming_authority_bird_flies_fish_swims_two_replicas_pause_save12_and_actual_
             assert!(before["creatures"][1]["navigation"]["swim"].is_object());
             for p in &h.peers {
                 assert_eq!(p.creatures.len(), 2);
-                for c in &p.creatures {
-                    let a = h
-                        .runtime
-                        .core
-                        .creatures()
-                        .find(|a| a.view.id == c.id)
-                        .unwrap();
-                    assert_eq!(c.position, a.view.position);
-                }
+                assert!(h.runtime.core.creatures().all(|c| p.replicated(&c.view)));
             }
             let time = h.runtime.core.simulation.time().elapsed;
             let rng: Vec<_> = h

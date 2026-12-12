@@ -11,7 +11,7 @@ use bevy::{
     prelude::*,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
@@ -239,7 +239,7 @@ struct StateSync {
     world: Option<Vec<u8>>,
     container: Option<Vec<u8>>,
     entities: Option<Vec<u8>>,
-    creatures: HashMap<u64, (CreatureDelta, u64)>,
+    creatures: sc_world::creature_wire::Sender,
     status_tick: u64,
     world_tick: u64,
     urgent_status: bool,
@@ -257,7 +257,7 @@ impl StateSync {
         self.world = serde_json::to_vec(&core.world_state()).ok();
         self.container = None;
         self.entities = None;
-        self.creatures.clear();
+        self.creatures = Default::default();
         self.status_tick = tick;
         self.world_tick = tick;
         self.urgent_status = false;
@@ -271,54 +271,24 @@ impl StateSync {
         tick: u64,
         local: bool,
     ) -> Result<usize, String> {
-        let mut spawned = Vec::new();
-        let mut updated = Vec::new();
-        let mut seen = HashSet::with_capacity(nearby.len());
-        for (dist_sq, view) in nearby {
-            let id = view.id;
-            seen.insert(id);
-            let delta = CreatureDelta::from(&view);
-            match self.creatures.get_mut(&id) {
-                None => {
-                    self.creatures.insert(id, (delta, tick));
-                    spawned.push(view);
-                }
-                Some((last, last_tick)) => {
-                    if *last == delta {
-                        continue;
-                    }
-                    let interval = if local || dist_sq <= 28. * 28. || last.health != delta.health {
-                        1
-                    } else if dist_sq <= 64. * 64. {
-                        3
-                    } else {
-                        10
-                    };
-                    if tick.saturating_sub(*last_tick) >= interval {
-                        *last = delta.clone();
-                        *last_tick = tick;
-                        updated.push(delta);
-                    }
-                }
-            }
+        if local {
+            let views = nearby.into_iter().map(|(_, view)| view).collect();
+            return io.send_counted(&ServerMessage::LocalCreatures(views));
         }
-        let mut removed = Vec::new();
-        self.creatures.retain(|&id, _| {
-            if seen.contains(&id) {
-                true
-            } else {
-                removed.push(id);
-                false
-            }
-        });
-        if spawned.is_empty() && updated.is_empty() && removed.is_empty() {
-            return Ok(0);
-        }
-        io.send_counted(&ServerMessage::Creatures {
-            spawned,
-            updated,
-            removed,
-        })
+        self.creatures.send(
+            nearby,
+            tick,
+            |dist_sq, age| {
+                age >= if dist_sq <= 28. * 28. {
+                    1
+                } else if dist_sq <= 64. * 64. {
+                    3
+                } else {
+                    10
+                }
+            },
+            |data| io.send_counted(&ServerMessage::Creatures(data)),
+        )
     }
 
     fn send_encoded(
@@ -1871,10 +1841,49 @@ impl Drop for LocalHost {
 }
 
 #[cfg(test)]
-mod fragment_transport_tests {
+mod transport_tests {
     use super::*;
+
+    fn tcp_pair() -> std::io::Result<(ServerIo, ClientIo)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let client = TcpStream::connect(listener.local_addr()?)?;
+        let (server, _) = listener.accept()?;
+        Ok((
+            ServerIo::Tcp(Wire::new(server)?),
+            ClientIo::Tcp(Wire::new(client)?),
+        ))
+    }
+
     #[test]
-    fn fragment_batch_preserves_1025_emissions_on_both_transports() {
+    fn creature_frames_follow_distance_and_health() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut io, _client) = tcp_pair()?;
+        let mut sync = StateSync::default();
+        let mut frame = |tick, distance: f32, health| {
+            let view = CreatureView {
+                id: 1,
+                model: "Cow".into(),
+                pose: None,
+                position: [tick as f32 / 16., 0., 0.],
+                speed: 1.,
+                yaw: 0.,
+                phase: 0.,
+                health,
+            };
+            sync.sync_creatures(&mut io, vec![(distance * distance, view)], tick, false)
+        };
+        assert!(frame(0, 28., 1.)? > 0);
+        // Two counts, index, mask and one ZigZag byte, in the framed {"C":"..."} envelope.
+        assert_eq!(frame(1, 28., 1.)?, 19);
+        assert_eq!(frame(3, 64., 1.)?, 0);
+        assert_eq!(frame(4, 64., 1.)?, 19);
+        assert_eq!(frame(13, 65., 1.)?, 0);
+        assert!(frame(14, 65., 1.)? > 0);
+        assert!(frame(15, 65., 0.99999)? > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn fragment_batch_preserves_1025_emissions_on_both_transports() -> std::io::Result<()> {
         let source: Vec<_> = (1..=1025)
             .map(|id| {
                 ServerMessage::BlastEffect(sc_world::blast::Effect::Debris(
@@ -1896,13 +1905,7 @@ mod fragment_transport_tests {
             .collect();
         for tcp in [false, true] {
             let (mut sender, mut receiver) = if tcp {
-                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-                let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-                let (server, _) = listener.accept().unwrap();
-                (
-                    ServerIo::Tcp(Wire::new(server).unwrap()),
-                    ClientIo::Tcp(Wire::new(client).unwrap()),
-                )
+                tcp_pair()?
             } else {
                 let (s_tx, c_rx) = mpsc::sync_channel(256);
                 let (c_tx, s_rx) = mpsc::sync_channel(256);
@@ -1953,6 +1956,7 @@ mod fragment_transport_tests {
                 serde_json::to_value(&source).unwrap()
             );
         }
+        Ok(())
     }
 }
 

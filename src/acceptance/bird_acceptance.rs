@@ -13,13 +13,7 @@ fn pose(h: &Harness) -> &View {
     bird(h).view.pose.as_ref().unwrap()
 }
 fn replicated(h: &Harness) -> bool {
-    h.peers.iter().all(|p| {
-        p.creatures
-            .iter()
-            .find(|c| c.id == bird(h).view.id)
-            .and_then(|c| c.pose.as_ref())
-            == Some(pose(h))
-    })
+    h.peers.iter().all(|p| p.replicated(&bird(h).view))
 }
 #[test]
 fn bird_model_authority_real_flight_wings_two_replicas_pause_and_actual_restart_modes_transports() {

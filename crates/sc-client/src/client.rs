@@ -69,6 +69,7 @@ pub struct Client {
     pub others: Vec<RemotePlayerView>,
     pub avatar: Option<AvatarTarget>,
     pub creatures: Vec<CreatureView>,
+    creature_wire: sc_world::creature_wire::Receiver,
     pub burning: Vec<sc_world::on_fire::View>,
     pub thermometers: Vec<sc_core::meters::View>,
     pub pickables: Vec<sc_world::pickables::Pickable>,
@@ -195,6 +196,7 @@ impl Client {
             others: Vec::new(),
             avatar: None,
             creatures: Vec::new(),
+            creature_wire: Default::default(),
             burning: Vec::new(),
             thermometers: Vec::new(),
             pickables: Vec::new(),
@@ -1084,6 +1086,7 @@ pub fn receive(
                 client.avatar = None;
                 client.others.clear();
                 client.creatures.clear();
+                client.creature_wire = Default::default();
                 client.burning.clear();
                 client.thermometers.clear();
                 client.pickables.clear();
@@ -1203,18 +1206,14 @@ pub fn receive(
                     }
                 }
             }
-            ServerMessage::Creatures {
-                spawned,
-                updated,
-                removed,
-            } => {
-                sc_world::protocol::apply_creature_updates(
-                    &mut client.creatures,
-                    spawned,
-                    updated,
-                    removed,
-                );
+            ServerMessage::Creatures(data) => {
+                let client = &mut *client;
+                if let Err(error) = client.creature_wire.apply(&mut client.creatures, &data) {
+                    client.connection_lost(&mut game, &locale, error);
+                    return;
+                }
             }
+            ServerMessage::LocalCreatures(views) => client.creatures = views,
             ServerMessage::WorldEntities {
                 burning,
                 thermometers,

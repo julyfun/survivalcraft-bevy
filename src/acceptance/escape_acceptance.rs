@@ -211,9 +211,7 @@ fn escape_authority_bird_alarm_chain_actual_melee_fish_flee_pause_save13_and_res
             assert_eq!(before["version"], sc_sim::authority::SAVE_VERSION);
             for p in &h.peers {
                 for c in h.runtime.core.creatures() {
-                    let view = p.creatures.iter().find(|v| v.id == c.view.id).unwrap();
-                    assert_eq!(view.position, c.view.position);
-                    assert_eq!(view.health, c.view.health);
+                    assert!(p.replicated(&c.view));
                 }
             }
             for (i, c) in before["creatures"].as_array().unwrap().iter().enumerate() {

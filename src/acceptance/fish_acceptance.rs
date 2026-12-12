@@ -231,10 +231,8 @@ pub(super) fn save(h: &mut Harness) -> Value {
     h.peers[0].saved = false;
     inventory_command(h, 0, Intent::Save, true).unwrap();
     h.wait(|h| {
-        h.peers[0].saved
-            && h.peers
-                .iter()
-                .all(|p| p.creatures[0].pose.as_ref() == Some(pose(h)))
+        let fish = h.runtime.core.creatures().next().unwrap();
+        h.peers[0].saved && h.peers.iter().all(|p| p.replicated(&fish.view))
     })
     .unwrap();
     serde_json::from_slice(&std::fs::read(&h.runtime.core.storage.save).unwrap()).unwrap()
