@@ -25,7 +25,9 @@ fn emit_git_rerun_hints() {
         }
     }
     for path in ["refs/tags", "packed-refs"] {
-        if let Some(resolved) = git_output(&["rev-parse", "--git-path", path]) {
+        if let Some(resolved) = git_output(&["rev-parse", "--git-path", path])
+            && std::path::Path::new(&resolved).exists()
+        {
             println!("cargo:rerun-if-changed={resolved}");
         }
     }
@@ -59,7 +61,7 @@ fn parse_git_describe(desc: &str) -> Option<(String, String, String)> {
 }
 
 fn compute_app_version(is_release: bool) -> String {
-    let (base, count, hash) = git_output(&[
+    let Some((base, count, hash)) = git_output(&[
         "describe",
         "--tags",
         "--long",
@@ -71,13 +73,9 @@ fn compute_app_version(is_release: bool) -> String {
         "--exclude",
         "*-*",
     ])
-    .and_then(|desc| parse_git_describe(&desc))
-    .unwrap_or_else(|| {
-        let head_hash = git_output(&["rev-parse", "--verify", "HEAD"])
-            .map(|h| h.chars().take(9).collect())
-            .unwrap_or_else(|| "unknown".to_string());
-        (env!("CARGO_PKG_VERSION").to_string(), "0".to_string(), head_hash)
-    });
+    .and_then(|desc| parse_git_describe(&desc)) else {
+        return "unknown".to_string();
+    };
 
     if is_release {
         base
