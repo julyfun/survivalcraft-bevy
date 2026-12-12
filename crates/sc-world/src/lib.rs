@@ -40,6 +40,7 @@ pub mod delay_shapes;
 pub mod eggs;
 pub mod electric_parameter;
 pub mod electric_shapes;
+pub mod entity_wire;
 pub mod explosions;
 pub mod feeding_audio;
 pub mod fire;

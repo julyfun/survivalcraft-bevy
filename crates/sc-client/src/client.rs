@@ -70,6 +70,7 @@ pub struct Client {
     pub avatar: Option<AvatarTarget>,
     pub creatures: Vec<CreatureView>,
     creature_wire: sc_world::creature_wire::Receiver,
+    entity_wire: sc_world::entity_wire::Receiver,
     pub burning: Vec<sc_world::on_fire::View>,
     pub thermometers: Vec<sc_core::meters::View>,
     pub pickables: Vec<sc_world::pickables::Pickable>,
@@ -201,6 +202,7 @@ impl Client {
             avatar: None,
             creatures: Vec::new(),
             creature_wire: Default::default(),
+            entity_wire: Default::default(),
             burning: Vec::new(),
             thermometers: Vec::new(),
             pickables: Vec::new(),
@@ -1091,6 +1093,7 @@ pub fn receive(
                 client.others.clear();
                 client.creatures.clear();
                 client.creature_wire = Default::default();
+                client.entity_wire = Default::default();
                 client.burning.clear();
                 client.thermometers.clear();
                 client.pickables.clear();
@@ -1221,11 +1224,25 @@ pub fn receive(
             ServerMessage::WorldEntities {
                 burning,
                 thermometers,
-                pickables,
-                projectiles,
             } => {
                 client.burning = burning;
                 client.thermometers = thermometers;
+            }
+            ServerMessage::EntityDelta(data) => {
+                let client = &mut *client;
+                if let Err(error) = client.entity_wire.apply(
+                    &mut client.pickables,
+                    &mut client.projectiles,
+                    &data,
+                ) {
+                    client.connection_lost(&mut game, &locale, error);
+                    return;
+                }
+            }
+            ServerMessage::LocalEntities {
+                pickables,
+                projectiles,
+            } => {
                 client.pickables = pickables;
                 client.projectiles = projectiles;
             }

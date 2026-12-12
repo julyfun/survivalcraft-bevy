@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 54;
+pub const VERSION: u32 = 55;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -445,9 +445,12 @@ pub enum ServerMessage {
         burning: Vec<crate::on_fire::View>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         thermometers: Vec<sc_core::meters::View>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    },
+    #[serde(rename = "E")]
+    EntityDelta(String),
+    #[serde(skip)]
+    LocalEntities {
         pickables: Vec<crate::pickables::Pickable>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         projectiles: Vec<crate::projectiles::Projectile>,
     },
     PlayerInventory {

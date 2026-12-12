@@ -82,3 +82,12 @@ pub fn read_varint<T: TryFrom<u64>>(bytes: &mut &[u8]) -> Result<T, String> {
     }
     Err("Varint overflow".into())
 }
+
+pub fn write_zigzag(out: &mut Vec<u8>, value: i64) {
+    write_varint(out, ((value << 1) ^ (value >> 63)) as u64);
+}
+
+pub fn read_zigzag(bytes: &mut &[u8]) -> Result<i64, String> {
+    let n: u64 = read_varint(bytes)?;
+    Ok(((n >> 1) as i64) ^ -((n & 1) as i64))
+}

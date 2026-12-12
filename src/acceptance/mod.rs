@@ -169,6 +169,7 @@ struct Peer {
     others: Vec<RemotePlayerView>,
     creatures: Vec<CreatureView>,
     creature_wire: sc_world::creature_wire::Receiver,
+    entity_wire: sc_world::entity_wire::Receiver,
     results: Vec<(u64, bool, String)>,
     chunks: HashMap<IVec2, ChunkData>,
     lights: HashMap<IVec2, sc_world::lighting_wire::Packet>,
@@ -220,6 +221,7 @@ impl Peer {
             others: Vec::new(),
             creatures: Vec::new(),
             creature_wire: Default::default(),
+            entity_wire: Default::default(),
             results: Vec::new(),
             chunks: HashMap::new(),
             lights: HashMap::new(),
@@ -252,6 +254,7 @@ impl Peer {
                     self.cached_lights.clear();
                     self.creatures.clear();
                     self.creature_wire = Default::default();
+                    self.entity_wire = Default::default();
                     self.burning.clear();
                     self.thermometers.clear();
                     self.pickables.clear();
@@ -350,11 +353,21 @@ impl Peer {
                 ServerMessage::WorldEntities {
                     burning,
                     thermometers,
-                    pickables,
-                    projectiles,
                 } => {
                     self.burning = burning;
                     self.thermometers = thermometers;
+                }
+                ServerMessage::EntityDelta(data) => {
+                    self.entity_wire.apply(
+                        &mut self.pickables,
+                        &mut self.projectiles,
+                        &data,
+                    )?;
+                }
+                ServerMessage::LocalEntities {
+                    pickables,
+                    projectiles,
+                } => {
                     self.pickables = pickables;
                     self.projectiles = projectiles;
                 }

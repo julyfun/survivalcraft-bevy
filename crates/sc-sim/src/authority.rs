@@ -1320,12 +1320,17 @@ impl Core {
     }
 
     pub fn world_entities(&self, center: Vec3) -> ServerMessage {
-        let near = |position: [f32; 3]| {
-            center.distance_squared(Vec3::from_array(position)) <= 128f32.powi(2)
-        };
         ServerMessage::WorldEntities {
             burning: self.burning_views(center),
             thermometers: self.meter_views(center.to_array()),
+        }
+    }
+
+    pub fn local_entities(&self, center: Vec3) -> ServerMessage {
+        let near = |position: [f32; 3]| {
+            center.distance_squared(Vec3::from_array(position)) <= 128f32.powi(2)
+        };
+        ServerMessage::LocalEntities {
             pickables: self
                 .simulation
                 .pickables()
@@ -1339,6 +1344,27 @@ impl Core {
                 .cloned()
                 .collect(),
         }
+    }
+
+    pub fn nearby_pickables(&self, center: Vec3) -> Vec<(f32, &sc_world::pickables::Pickable)> {
+        let limit = sc_world::entity_wire::PICKABLE_RADIUS.powi(2);
+        self.simulation
+            .pickables()
+            .filter_map(|p| {
+                let dist_sq = center.distance_squared(Vec3::from_array(p.position));
+                (dist_sq <= limit).then_some((dist_sq, p))
+            })
+            .collect()
+    }
+
+    pub fn nearby_projectiles(&self, center: Vec3) -> Vec<&sc_world::projectiles::Projectile> {
+        let limit = sc_world::entity_wire::PROJECTILE_RADIUS.powi(2);
+        self.simulation
+            .projectiles()
+            .filter(|p| {
+                !p.no_chunk && center.distance_squared(Vec3::from_array(p.position)) <= limit
+            })
+            .collect()
     }
 
     pub fn player_inventory(&self, id: PlayerId) -> Option<ServerMessage> {

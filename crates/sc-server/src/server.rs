@@ -239,6 +239,7 @@ struct StateSync {
     world: Option<Vec<u8>>,
     container: Option<Vec<u8>>,
     entities: Option<Vec<u8>>,
+    entity_wire: sc_world::entity_wire::Sender,
     creatures: sc_world::creature_wire::Sender,
     status_tick: u64,
     world_tick: u64,
@@ -257,6 +258,7 @@ impl StateSync {
         self.world = serde_json::to_vec(&core.world_state()).ok();
         self.container = None;
         self.entities = None;
+        self.entity_wire = Default::default();
         self.creatures = Default::default();
         self.status_tick = tick;
         self.world_tick = tick;
@@ -1096,6 +1098,20 @@ impl Runtime {
                 let entity_bytes =
                     StateSync::send_if_changed(&mut peer.io, &mut peer.sync.entities, &entities)?;
                 self.egress.charge(entity_bytes);
+                let delta_bytes = if local {
+                    peer.io.send_counted(&self.core.local_entities(position))?
+                } else {
+                    let pickables = self.core.nearby_pickables(position);
+                    let projectiles = self.core.nearby_projectiles(position);
+                    peer.sync.entity_wire.send(
+                        &pickables,
+                        &projectiles,
+                        tick,
+                        sc_world::entity_wire::MAX_PACKET_BYTES,
+                        |data| peer.io.send_counted(&ServerMessage::EntityDelta(data)),
+                    )?
+                };
+                self.egress.charge(delta_bytes);
                 let creature_bytes = peer.sync.sync_creatures(
                     &mut peer.io,
                     self.core.nearby_creatures(position),
