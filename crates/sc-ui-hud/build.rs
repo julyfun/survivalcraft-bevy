@@ -15,17 +15,19 @@ fn git_output(args: &[&str]) -> Option<String> {
 }
 
 fn emit_git_rerun_hints() {
-    for path in ["HEAD", "refs/tags", "packed-refs"] {
+    if let Some(head_path) = git_output(&["rev-parse", "--git-path", "HEAD"]) {
+        println!("cargo:rerun-if-changed={head_path}");
+        if let Ok(head_contents) = std::fs::read_to_string(&head_path)
+            && let Some(sym_ref) = head_contents.trim().strip_prefix("ref: ")
+            && let Some(ref_path) = git_output(&["rev-parse", "--git-path", sym_ref.trim()])
+        {
+            println!("cargo:rerun-if-changed={ref_path}");
+        }
+    }
+    for path in ["refs/tags", "packed-refs"] {
         if let Some(resolved) = git_output(&["rev-parse", "--git-path", path]) {
             println!("cargo:rerun-if-changed={resolved}");
         }
-    }
-    if let Some(head_path) = git_output(&["rev-parse", "--git-path", "HEAD"])
-        && let Ok(head_contents) = std::fs::read_to_string(head_path)
-        && let Some(sym_ref) = head_contents.trim().strip_prefix("ref: ")
-        && let Some(ref_path) = git_output(&["rev-parse", "--git-path", sym_ref.trim()])
-    {
-        println!("cargo:rerun-if-changed={ref_path}");
     }
 }
 
@@ -66,6 +68,8 @@ fn compute_app_version(is_release: bool) -> String {
         "[0-9]*.[0-9]*.[0-9]*",
         "--match",
         "v[0-9]*.[0-9]*.[0-9]*",
+        "--exclude",
+        "*-*",
     ])
     .and_then(|desc| parse_git_describe(&desc))
     .unwrap_or_else(|| {
