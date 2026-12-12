@@ -1724,6 +1724,17 @@ impl ClientIo {
             Self::Web(_) => None,
         }
     }
+
+    pub fn traffic(&self) -> Option<sc_electric::wire::Traffic> {
+        match self {
+            Self::Tcp(wire) => Some(wire.traffic()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::TcpWorker(worker) => Some(worker.traffic()),
+            Self::Local { .. } => None,
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            Self::Web(_) => None,
+        }
+    }
     pub fn connect(address: SocketAddr) -> Result<Self, String> {
         Self::connect_with_timeout(address, Duration::from_secs(5))
     }

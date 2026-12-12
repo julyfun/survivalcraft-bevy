@@ -167,6 +167,10 @@ impl Welcome {
     }
 }
 impl Client {
+    pub fn traffic(&self) -> Option<sc_electric::wire::Traffic> {
+        self.io.as_ref().and_then(ClientIo::traffic)
+    }
+
     /// Menu-only state: no transport, local ServerApp, world or save writer.
     pub fn dormant() -> Self {
         Self {

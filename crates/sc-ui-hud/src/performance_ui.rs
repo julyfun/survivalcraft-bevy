@@ -24,6 +24,7 @@ pub struct Timing {
     pub cpu_ms: Option<f64>,
     pub next: f64,
     memory: memory::Usage,
+    traffic: Option<(f64, sc_electric::wire::Traffic)>,
 }
 #[derive(Component)]
 pub struct Display {
@@ -209,6 +210,37 @@ fn usage_label(ms: Option<f64>, frame_ms: Option<f64>) -> String {
     format!("{percent:.0}% {ms:.1} ms")
 }
 
+fn bandwidth_sample(
+    previous: &mut Option<(f64, sc_electric::wire::Traffic)>,
+    now: f64,
+    current: Option<sc_electric::wire::Traffic>,
+) -> Option<(f64, f64)> {
+    let Some(current) = current else {
+        *previous = None;
+        return None;
+    };
+    let (last_t, prev) = previous.replace((now, current))?;
+    let dt = now - last_t;
+    (prev.id == current.id && dt > 0. && current.received >= prev.received && current.sent >= prev.sent)
+        .then(|| {
+            (
+                (current.received - prev.received) as f64 / dt,
+                (current.sent - prev.sent) as f64 / dt,
+            )
+        })
+}
+
+fn bandwidth_label(down_bps: f64, up_bps: f64) -> String {
+    let peak = down_bps.max(up_bps);
+    if peak >= 1024. * 1024. {
+        format!("D{:.2} U{:.2} MB/s", down_bps / (1024. * 1024.), up_bps / (1024. * 1024.))
+    } else if peak >= 1024. {
+        format!("D{:.1} U{:.1} KB/s", down_bps / 1024., up_bps / 1024.)
+    } else {
+        format!("D{down_bps:.0} U{up_bps:.0} B/s")
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "independent client telemetry, UI layout and physical display resources"
@@ -231,6 +263,48 @@ pub fn update(
     // occupies an integer number of screen pixels, including after resizing.
     let physical = scale.0 * window.scale_factor();
     let pixel_scale = physical.clamp(1., 4.).round_ties_even() / physical;
+    let refreshed = if !visible {
+        timing.traffic = None;
+        timing.next = 0.;
+        None
+    } else if now >= timing.next {
+        timing.next = now + 1.;
+        timing.memory.sample(now, render_device.as_deref());
+        let fps = diagnostics
+            .get(&FrameTimeDiagnosticsPlugin::FPS)
+            .and_then(bevy::diagnostic::Diagnostic::smoothed);
+        let frame_ms = diagnostics
+            .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
+            .and_then(bevy::diagnostic::Diagnostic::smoothed);
+        let gpu = gpu_time(&diagnostics);
+        let whole = |n: Option<f64>| n.map_or_else(|| "-".to_owned(), |v| format!("{v:.0}"));
+        let mut value = format!(
+            "CPUMEM {}, GPUMEM {}, CPU {}, GPU {}",
+            memory::label(timing.memory.cpu),
+            memory::label(timing.memory.gpu),
+            usage_label(timing.cpu_ms, frame_ms),
+            usage_label(gpu, frame_ms),
+        );
+        let bandwidth = bandwidth_sample(
+            &mut timing.traffic,
+            now,
+            client.connected.then(|| client.traffic()).flatten(),
+        );
+        if client.connected {
+            let _ = write!(
+                value,
+                ", NET {} ms",
+                whole(client.rtt.milliseconds(client.rtt.now()))
+            );
+            if let Some((down, up)) = bandwidth {
+                let _ = write!(value, " {}", bandwidth_label(down, up));
+            }
+        }
+        let _ = write!(value, ", FPS {}{CORNER_PADDING}", whole(fps));
+        Some(value)
+    } else {
+        None
+    };
     for (mut text, mut node) in &mut nodes {
         if text.scale != pixel_scale {
             text.scale = pixel_scale;
@@ -242,34 +316,9 @@ pub fn update(
             } else {
                 bevy::ui::Display::None
             });
-        if !visible || now < timing.next {
-            continue;
+        if let Some(value) = &refreshed {
+            text.value.clone_from(value);
         }
-        timing.next = now + 0.25;
-        timing.memory.sample(now, render_device.as_deref());
-        let fps = diagnostics
-            .get(&FrameTimeDiagnosticsPlugin::FPS)
-            .and_then(bevy::diagnostic::Diagnostic::smoothed);
-        let frame_ms = diagnostics
-            .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
-            .and_then(bevy::diagnostic::Diagnostic::smoothed);
-        let gpu = gpu_time(&diagnostics);
-        let whole = |n: Option<f64>| n.map_or_else(|| "-".to_owned(), |v| format!("{v:.0}"));
-        text.value = format!(
-            "CPUMEM {}, GPUMEM {}, CPU {}, GPU {}",
-            memory::label(timing.memory.cpu),
-            memory::label(timing.memory.gpu),
-            usage_label(timing.cpu_ms, frame_ms),
-            usage_label(gpu, frame_ms),
-        );
-        if client.connected {
-            let _ = write!(
-                text.value,
-                ", NET {} ms",
-                whole(client.rtt.milliseconds(client.rtt.now()))
-            );
-        }
-        let _ = write!(text.value, ", FPS {}{CORNER_PADDING}", whole(fps));
     }
 }
 
@@ -279,6 +328,34 @@ fn usage_labels_use_the_frame_duration_and_preserve_missing_measurements() {
     assert_eq!(usage_label(Some(5.), Some(4.)), "100% 5.0 ms");
     assert_eq!(usage_label(Some(1.), Some(0.)), "-% 1.0 ms");
     assert_eq!(usage_label(None, Some(3.)), "-% - ms");
+}
+
+#[test]
+fn bandwidth_samples_compute_rates_and_reset_on_reconnect() {
+    let sample = |id, received, sent| sc_electric::wire::Traffic { id, received, sent };
+    let mut prev = None;
+    assert_eq!(bandwidth_sample(&mut prev, 1., Some(sample(1, 1000, 200))), None);
+    assert_eq!(
+        bandwidth_sample(&mut prev, 2., Some(sample(1, 22528, 3476))),
+        Some((21528., 3276.))
+    );
+    // Reconnect resets even if the new connection's counters already exceed the old ones.
+    assert_eq!(
+        bandwidth_sample(&mut prev, 3., Some(sample(2, 50000, 9000))),
+        None
+    );
+    assert_eq!(
+        bandwidth_sample(&mut prev, 4., Some(sample(2, 50512, 9128))),
+        Some((512., 128.))
+    );
+    assert_eq!(bandwidth_sample(&mut prev, 5., None), None);
+    assert_eq!(prev, None);
+    assert_eq!(bandwidth_label(512., 128.), "D512 U128 B/s");
+    assert_eq!(bandwidth_label(21.3 * 1024., 3.2 * 1024.), "D21.3 U3.2 KB/s");
+    assert_eq!(
+        bandwidth_label(1.5 * 1024. * 1024., 64. * 1024.),
+        "D1.50 U0.06 MB/s"
+    );
 }
 
 #[test]

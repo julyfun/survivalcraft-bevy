@@ -5,7 +5,17 @@ use std::{
     collections::VecDeque,
     io::{self, Read, Write},
     net::TcpStream,
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static NEXT_WIRE_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Traffic {
+    pub id: u64,
+    pub received: u64,
+    pub sent: u64,
+}
 
 pub const MAX_FRAME: usize = 2 * 1024 * 1024;
 const MAX_QUEUED: usize = 8 * 1024 * 1024;
@@ -42,11 +52,14 @@ fn limit_tcp_unsent(socket: &TcpStream) -> io::Result<()> {
 }
 
 pub struct Wire {
+    id: u64,
     socket: TcpStream,
     input: Vec<u8>,
     output: VecDeque<Vec<u8>>,
     offset: usize,
     queued: usize,
+    bytes_received: u64,
+    bytes_sent: u64,
     eof: bool,
     compress_output: bool,
     allow_compressed_input: bool,
@@ -59,11 +72,14 @@ impl Wire {
         #[cfg(target_os = "linux")]
         limit_tcp_unsent(&socket)?;
         Ok(Self {
+            id: NEXT_WIRE_ID.fetch_add(1, Ordering::Relaxed),
             socket,
             input: Vec::new(),
             output: VecDeque::new(),
             offset: 0,
             queued: 0,
+            bytes_received: 0,
+            bytes_sent: 0,
             eof: false,
             compress_output: false,
             allow_compressed_input: false,
@@ -114,6 +130,7 @@ impl Wire {
                 Ok(n) => {
                     self.offset += n;
                     self.queued -= n;
+                    self.bytes_sent = self.bytes_sent.saturating_add(n as u64);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e),
@@ -152,6 +169,13 @@ impl Wire {
     pub fn peer_addr(&self) -> io::Result<std::net::SocketAddr> {
         self.socket.peer_addr()
     }
+    pub fn traffic(&self) -> Traffic {
+        Traffic {
+            id: self.id,
+            received: self.bytes_received,
+            sent: self.bytes_sent,
+        }
+    }
     pub fn receive<T: DeserializeOwned>(&mut self) -> io::Result<Vec<T>> {
         self.flush()?;
         let mut scratch = [0; 16384];
@@ -166,7 +190,10 @@ impl Wire {
                     self.eof = true;
                     break;
                 }
-                Ok(n) => self.input.extend_from_slice(&scratch[..n]),
+                Ok(n) => {
+                    self.bytes_received = self.bytes_received.saturating_add(n as u64);
+                    self.input.extend_from_slice(&scratch[..n]);
+                }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e),
             }
@@ -396,5 +423,29 @@ mod tests {
             peer.write_all(&packet).unwrap();
             assert!(receive(&mut wire).is_err());
         }
+    }
+
+    #[test]
+    fn traffic_counts_actual_wire_bytes_sent_and_received() {
+        let (peer, mut tx) = pair();
+        let mut rx = Wire::new(peer).unwrap();
+        tx.compress_output();
+        rx.allow_compressed_input();
+        assert_ne!(tx.traffic().id, rx.traffic().id);
+
+        let small = serde_json::json!({"ok": 1});
+        let large = serde_json::json!({"blob": "a".repeat(2048)});
+        let sent_small = tx.send_frame(&small).unwrap();
+        let sent_large = tx.send_frame(&large).unwrap();
+        tx.flush().unwrap();
+        let total = (sent_small + sent_large) as u64;
+        assert_eq!((tx.traffic().received, tx.traffic().sent), (0, total));
+
+        let mut messages = receive(&mut rx).unwrap();
+        if messages.len() == 1 {
+            messages.extend(receive(&mut rx).unwrap());
+        }
+        assert_eq!(messages, [small, large]);
+        assert_eq!((rx.traffic().received, rx.traffic().sent), (total, 0));
     }
 }

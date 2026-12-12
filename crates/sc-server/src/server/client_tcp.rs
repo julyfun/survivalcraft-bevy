@@ -1,11 +1,12 @@
 //! The renderer owns commands and snapshots, while the socket is serviced independently.
 use super::{Echo, EchoSlot};
 use sc_world::protocol::{ClientMessage, ServerMessage};
-use sc_electric::wire::Wire;
+use sc_electric::wire::{Traffic, Wire};
 use std::{
     net::SocketAddr,
     sync::{
-        Mutex,
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     },
     thread::{self, JoinHandle},
@@ -22,6 +23,8 @@ pub struct Connection {
     outgoing: Option<SyncSender<ClientMessage>>,
     incoming: Mutex<Receiver<Batch>>,
     echo: EchoSlot,
+    wire_id: u64,
+    traffic: Arc<[AtomicU64; 2]>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -32,10 +35,13 @@ impl Connection {
         let (batches, incoming) = mpsc::sync_channel(BATCHES);
         let echo = EchoSlot::default();
         let reply = echo.clone();
+        let initial = wire.traffic();
+        let traffic = Arc::new([AtomicU64::new(initial.received), AtomicU64::new(initial.sent)]);
+        let shared_traffic = traffic.clone();
         let worker = thread::Builder::new()
             .name("Survivalcraft TCP".into())
             .spawn(move || {
-                if let Err(error) = pump(wire, commands, &batches, reply) {
+                if let Err(error) = pump(wire, commands, &batches, reply, &shared_traffic) {
                     let _ = batches.try_send(Err(error.to_string()));
                 }
             })
@@ -45,6 +51,8 @@ impl Connection {
             outgoing: Some(outgoing),
             incoming: Mutex::new(incoming),
             echo,
+            wire_id: initial.id,
+            traffic,
             worker: Some(worker),
         })
     }
@@ -84,6 +92,14 @@ impl Connection {
     pub(super) fn take_echo(&self) -> Option<Echo> {
         self.echo.lock().ok()?.take()
     }
+
+    pub(super) fn traffic(&self) -> Traffic {
+        Traffic {
+            id: self.wire_id,
+            received: self.traffic[0].load(Ordering::Relaxed),
+            sent: self.traffic[1].load(Ordering::Relaxed),
+        }
+    }
 }
 
 impl Drop for Connection {
@@ -101,6 +117,7 @@ fn pump(
     commands: Receiver<ClientMessage>,
     batches: &SyncSender<Batch>,
     echo: EchoSlot,
+    traffic: &[AtomicU64; 2],
 ) -> std::io::Result<()> {
     let mut pending = None;
     loop {
@@ -126,6 +143,9 @@ fn pump(
         } else {
             wire.flush()?;
         }
+        let sample = wire.traffic();
+        traffic[0].store(sample.received, Ordering::Relaxed);
+        traffic[1].store(sample.sent, Ordering::Relaxed);
         if let Some(batch) = pending.take() {
             match batches.try_send(Ok(batch)) {
                 Ok(()) => {}
