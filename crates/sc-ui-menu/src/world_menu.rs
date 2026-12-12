@@ -37,7 +37,7 @@ pub enum PlayerTarget {
     EnterLocal(PathBuf),
     EnterServer(SocketAddr),
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    EnterWeb(&'static str),
+    EnterWeb(SocketAddr),
     EditLocal,
     EditServer(SocketAddr, [u8; 16]),
 }
@@ -86,9 +86,9 @@ pub enum Request {
     Connect(SocketAddr, String, bool, String),
     ConnectNew(SocketAddr, String, bool, String),
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    ConnectWeb(&'static str, String),
+    ConnectWeb(SocketAddr, String),
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    ResumeWeb(&'static str, Option<String>),
+    ResumeWeb(SocketAddr, Option<String>),
     Refresh,
     Create,
     CreateServer,
@@ -306,18 +306,13 @@ impl Browser {
         &mut self,
         game: &mut Session,
         address: SocketAddr,
-        #[allow(unused_variables)] label: Option<&'static str>,
         saved_name: Option<&str>,
     ) {
         self.server_create = None;
         self.server_password.clear();
         self.mode_open = false;
         #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-        let form = if let Some(label) = label {
-            PlayerForm::new(PlayerTarget::EnterWeb(label), saved_name, false, None)
-        } else {
-            PlayerForm::new(PlayerTarget::EnterServer(address), saved_name, false, None)
-        };
+        let form = PlayerForm::new(PlayerTarget::EnterWeb(address), saved_name, false, None);
         #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
         let form = PlayerForm::new(PlayerTarget::EnterServer(address), saved_name, false, None);
         self.open_player_setup(game, form);
@@ -326,15 +321,11 @@ impl Browser {
         self.setup.is_some() || self.server_create.is_some()
     }
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    pub fn prompt_web_name(&mut self, server: &'static str, name: Option<&str>) {
-        self.player_setup = Some(PlayerForm::new(
-            PlayerTarget::EnterWeb(server),
-            name,
-            false,
-            None,
-        ));
-        self.error.clear();
-        self.dirty = true;
+    pub fn prompt_web_name(&mut self, game: &mut Session, address: SocketAddr, name: Option<&str>) {
+        self.open_player_setup(
+            game,
+            PlayerForm::new(PlayerTarget::EnterWeb(address), name, false, None),
+        );
     }
     pub fn field_value(&self, field: Field) -> String {
         match field {
@@ -810,25 +801,48 @@ pub fn lifecycle(world: &mut World) {
     let request = world.resource_mut::<Browser>().request.take();
     let Some(request) = request else { return };
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    if let Request::ResumeWeb(server, name) = request {
-        world.resource_scope(|world, mut online: Mut<crate::web_multiplayer::Online>| {
-            world.resource_scope(|world, mut browser: Mut<Browser>| {
-                online.join(
-                    server,
-                    name,
-                    &mut browser,
-                    &mut world.resource_mut::<Session>(),
-                );
-            });
-        });
-        return;
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    if let Request::ConnectWeb(server, name) = request {
-        let setup = world.resource_mut::<Browser>().setup_bridge();
-        world.resource_scope(|world, mut online: Mut<crate::web_multiplayer::Online>| {
-            online.join_new(server, name, setup, &mut world.resource_mut::<Session>());
-        });
+    if matches!(request, Request::ResumeWeb(..) | Request::ConnectWeb(..)) {
+        let address = match &request {
+            Request::ResumeWeb(address, _) | Request::ConnectWeb(address, _) => *address,
+            _ => unreachable!(),
+        };
+        let Some(route) = world
+            .resource::<crate::server_directory::Directory>()
+            .web_route(address)
+        else {
+            let mut browser = world.resource_mut::<Browser>();
+            browser.error = "ui-server-not-registered".into();
+            browser.mark_dirty();
+            return;
+        };
+        match request {
+            Request::ResumeWeb(address, name) => {
+                world.resource_scope(|world, mut online: Mut<crate::web_multiplayer::Online>| {
+                    world.resource_scope(|world, mut browser: Mut<Browser>| {
+                        online.join(
+                            address,
+                            route,
+                            name,
+                            &mut browser,
+                            &mut world.resource_mut::<Session>(),
+                        );
+                    });
+                });
+            }
+            Request::ConnectWeb(address, name) => {
+                let setup = world.resource_mut::<Browser>().setup_bridge();
+                world.resource_scope(|world, mut online: Mut<crate::web_multiplayer::Online>| {
+                    online.join_new(
+                        address,
+                        route,
+                        name,
+                        setup,
+                        &mut world.resource_mut::<Session>(),
+                    );
+                });
+            }
+            _ => unreachable!(),
+        }
         return;
     }
     if matches!(request, Request::CreateServer) {
@@ -2272,12 +2286,9 @@ fn activate(
                         }
                         PlayerTarget::EditServer(address, world) => {
                             if let Some(directory) = directory.as_deref_mut() {
-                                let token = crate::server_directory::token(
-                                    &browser.library.root,
-                                    address,
-                                    directory.label(address),
-                                )
-                                .ok_or_else(|| "Invalid resume credential".to_string());
+                                let token = directory
+                                    .token(&browser.library.root, address)
+                                    .ok_or_else(|| "Invalid resume credential".to_string());
                                 browser.error = token
                                     .and_then(|token| {
                                         directory.manage(
@@ -2326,12 +2337,9 @@ fn activate(
                     }
                     PlayerTarget::EditServer(address, world) => {
                         if let Some(directory) = directory.as_deref_mut() {
-                            let token = crate::server_directory::token(
-                                &browser.library.root,
-                                address,
-                                directory.label(address),
-                            )
-                            .ok_or_else(|| "Invalid resume credential".to_string());
+                            let token = directory
+                                .token(&browser.library.root, address)
+                                .ok_or_else(|| "Invalid resume credential".to_string());
                             browser.error = token
                                 .and_then(|token| {
                                     directory.manage(
@@ -2512,19 +2520,16 @@ fn play_server(
         return;
     };
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    if let Some(label) = directory.label(address) {
+    {
         let _ = world;
         browser.request = Some(Request::ResumeWeb(
-            label,
+            address,
             directory.player_name(address).map(str::to_owned),
         ));
     }
     #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
     {
-        let route = directory.web_route(address);
-        let has_token =
-            crate::server_directory::token(&browser.library.root, address, route.as_deref())
-                .is_some();
+        let has_token = directory.token(&browser.library.root, address).is_some();
         if world.joined && has_token {
             let name = directory
                 .player_name(address)
@@ -2574,8 +2579,8 @@ fn apply_server_changes(
     let address = *address;
     let id = world.id;
     let token = || {
-        let route = directory.web_route(address);
-        crate::server_directory::token(&browser.library.root, address, route.as_deref())
+        directory
+            .token(&browser.library.root, address)
             .ok_or_else(|| "Invalid resume credential".to_string())
     };
     let (action, player_name) = match delete {
@@ -3245,7 +3250,7 @@ mod loading_tests {
 
         app.world_mut().resource_scope(|world, mut browser: Mut<Browser>| {
             let mut game = world.resource_mut::<Session>();
-            browser.finish_server_create(&mut game, address, None, Some("Alice"));
+            browser.finish_server_create(&mut game, address, Some("Alice"));
         });
         assert_eq!(app.world().resource::<Session>().page, Page::PlayerSetup);
         assert!(!app.world().resource::<Browser>().is_creating_server(address));

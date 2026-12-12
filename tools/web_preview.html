@@ -589,8 +589,24 @@
         }
     });
     const keyFor = (server) => `survivalcraft-multiplayer:${server}`;
+    const legacyServerAliases = {"ui-server-aliyun:40101": "ui-server-aliyun"};
+    function migrateLegacyServer(server) {
+        const legacy = legacyServerAliases[server];
+        if (!legacy) return;
+        for (const suffix of ["", ":public-key"]) {
+            const nextKey = keyFor(server) + suffix;
+            const oldKey = keyFor(legacy) + suffix;
+            const prior = localStorage.getItem(oldKey);
+            if (prior === null) continue;
+            if (localStorage.getItem(nextKey) === null) {
+                localStorage.setItem(nextKey, prior);
+            }
+            localStorage.removeItem(oldKey);
+        }
+    }
     window.gameCredentials = (server) => {
         try {
+            migrateLegacyServer(server);
             const saved = JSON.parse(localStorage.getItem(keyFor(server)));
             if (typeof saved?.name === "string" && typeof saved.token === "string") {
                 return JSON.stringify(saved);
@@ -600,11 +616,13 @@
     };
     window.saveGameCredentials = (server, name, token) => {
         try {
+            migrateLegacyServer(server);
             localStorage.setItem(keyFor(server), JSON.stringify({name, token}));
         } catch { /* The current connection does not require persistent storage. */ }
     };
     window.clearGameCredential = (server, rejected) => {
         try {
+            migrateLegacyServer(server);
             const key = keyFor(server);
             const saved = JSON.parse(localStorage.getItem(key));
             if (saved?.token !== rejected) return;
@@ -614,12 +632,41 @@
     };
     window.trustGameServerKey = (server, publicKey) => {
         try {
+            migrateLegacyServer(server);
             const key = keyFor(server) + ":public-key";
             const prior = localStorage.getItem(key);
             if (prior !== null) return prior === publicKey;
             localStorage.setItem(key, publicKey);
             return true;
         } catch { return false; }
+    };
+    const serverDiscoveries = new Map();
+    let discoverySerial = 0;
+    window.startGameServerDiscovery = () => {
+        const id = ++discoverySerial;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const entry = {done: false, data: null, controller, timer};
+        serverDiscoveries.set(id, entry);
+        fetch("/api/servers", {cache: "no-store", signal: controller.signal})
+            .then((result) => (result.ok ? result.text() : "[]"))
+            .then((text) => { entry.data = text; entry.done = true; })
+            .catch(() => { entry.data = "[]"; entry.done = true; })
+            .finally(() => { clearTimeout(timer); });
+        return id;
+    };
+    window.pollGameServerDiscovery = (id) => {
+        const entry = serverDiscoveries.get(id);
+        if (!entry || !entry.done) return null;
+        serverDiscoveries.delete(id);
+        return entry.data;
+    };
+    window.cancelGameServerDiscovery = (id) => {
+        const entry = serverDiscoveries.get(id);
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        entry.controller.abort();
+        serverDiscoveries.delete(id);
     };
     window.loadGameServerBook = () => {
         try { return localStorage.getItem("survivalcraft-server-book"); }

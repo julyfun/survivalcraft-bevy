@@ -28,16 +28,68 @@ BUNDLE_FILES = ('game.js', 'game_bg.wasm', 'web_world_worker.js', 'web_mesh_work
                 'web_shader_worker.js', 'web_storage.js', 'web_socket_worker.js')
 
 
-def endpoint(preset):
-    host, _, port = preset['address'].rpartition(':')
+def parse_endpoint(address):
+    host, _, port = address.rpartition(':')
     return host.strip('[]'), int(port)
+
+
+def format_endpoint(host, port):
+    return f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+
+
+def resolve_play_target(by_label, server_key):
+    direct = by_label.get(server_key)
+    if direct is not None and 'address' in direct:
+        return parse_endpoint(direct['address'])
+    if ':' not in server_key:
+        return None
+    label, _, port_text = server_key.rpartition(':')
+    preset = by_label.get(label)
+    if (
+        preset is None
+        or 'directory' not in preset
+        or not (port_text.isascii() and port_text.isdigit() and len(port_text) <= 5)
+    ):
+        return None
+    port = int(port_text)
+    start, end = preset['ports']
+    if not (start <= port <= end):
+        return None
+    host, _ = parse_endpoint(preset['directory'])
+    return host, port
+
+
+async def query_directory(preset):
+    host, dir_port = parse_endpoint(preset['directory'])
+    start, end = preset['ports']
+    writer = None
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, dir_port), timeout=2)
+        request = b'{"list":true}'
+        writer.write(struct.pack('<I', len(request)) + request)
+        await asyncio.wait_for(writer.drain(), timeout=2)
+        payload = await asyncio.wait_for(read_server_frame(reader), timeout=2)
+        reply = json.loads(payload)
+        ports = reply.get('ports') if isinstance(reply, dict) else None
+        if not isinstance(ports, list):
+            return []
+        valid = sorted({
+            port for port in ports
+            if isinstance(port, int) and not isinstance(port, bool) and start <= port <= end
+        })
+        return [format_endpoint(host, port) for port in valid]
+    except (OSError, TimeoutError, ValueError, zlib.error, asyncio.IncompleteReadError):
+        return []
+    finally:
+        if writer is not None:
+            writer.close()
 
 
 def probe(preset):
     # The server rejects version zero before creating a player.
     hello = b'{"Hello":{"version":0,"name":"Server list","token":null,"compressed_frames":false}}'
     try:
-        with socket.create_connection(endpoint(preset), timeout=2.5) as peer:
+        with socket.create_connection(parse_endpoint(preset['address']), timeout=2.5) as peer:
             peer.sendall(struct.pack('<I', len(hello)) + hello)
             with peer.makefile('rb') as reply:
                 length = reply.read(4)
@@ -124,16 +176,22 @@ def create_app(presets, presentation_pack=None):
     builds = PREVIEW / 'builds'
     imported = (ROOT / 'assets' / 'imported').resolve()
 
+    async def discover_preset(preset):
+        if 'directory' in preset:
+            return await query_directory(preset)
+        return [preset['address']] if await asyncio.to_thread(probe, preset) else []
+
     async def directory(_request):
-        online = await asyncio.gather(*(asyncio.to_thread(probe, preset) for preset in presets))
+        groups = await asyncio.gather(*(discover_preset(preset) for preset in presets))
+        addresses = [address for group in groups for address in group]
         return web.json_response(
-            [preset['label'] for preset, ok in zip(presets, online) if ok],
+            addresses,
             headers={'Cache-Control': 'no-store'},
         )
 
     async def play(request):
-        preset = by_label.get(request.match_info['label'])
-        if preset is None:
+        target = resolve_play_target(by_label, request.match_info['label'])
+        if target is None:
             raise web.HTTPNotFound()
         if request.headers.get('Origin') not in (f'http://{request.host}', f'https://{request.host}'):
             raise web.HTTPForbidden()
@@ -141,7 +199,7 @@ def create_app(presets, presentation_pack=None):
         ws = web.WebSocketResponse(max_msg_size=MAX_FRAME, heartbeat=15, compress=not forward_compressed)
         await ws.prepare(request)
         try:
-            reader, writer = await asyncio.wait_for(asyncio.open_connection(*endpoint(preset)), timeout=5)
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(*target), timeout=5)
         except (OSError, TimeoutError):
             await ws.send_json({'Error': '无法连接游戏服务器'})
             await ws.close()

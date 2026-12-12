@@ -67,9 +67,12 @@ fn parse_presets(raw: &'static str) -> Result<Vec<Preset>, String> {
     }
     let mut labels = BTreeSet::new();
     for (index, &preset) in presets.iter().enumerate() {
-        if preset.label().trim().is_empty() || !labels.insert(preset.label()) {
+        if preset.label().trim().is_empty()
+            || preset.label().contains(':')
+            || !labels.insert(preset.label())
+        {
             return Err(format!(
-                "Duplicate or empty preset label '{}'",
+                "Invalid or duplicate preset label '{}'",
                 preset.label()
             ));
         }
@@ -158,22 +161,13 @@ impl ScanRound {
     fn new(saved: &[SocketAddr], presets: &[Preset]) -> Self {
         let mut round = Self {
             targets: BTreeSet::new(),
-            discoveries: Vec::new(),
+            discoveries: transport::start_discoveries(presets),
             pending: VecDeque::new(),
             active: Vec::new(),
             pruned_after_discovery: false,
         };
         for &address in saved {
             round.enqueue(address);
-        }
-        for &preset in presets {
-            if let Preset::Directory {
-                directory, ports, ..
-            } = preset
-                && let Some(task) = transport::DiscoveryTask::start(directory, ports)
-            {
-                round.discoveries.push(task);
-            }
         }
         round
     }
@@ -246,6 +240,11 @@ impl Directory {
             .find_map(|preset| preset.web_route(address))
     }
 
+    pub fn token(&self, root: &Path, address: SocketAddr) -> Option<String> {
+        let route = transport::route_for(self, address);
+        transport::token(root, address, route.as_deref())
+    }
+
     pub fn refresh(&mut self) {
         self.refresh = true;
     }
@@ -267,22 +266,6 @@ impl Directory {
             .player_names
             .get(&address)
             .map(String::as_str)
-    }
-
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    pub fn player_name_by_label(&self, label: &str) -> Option<&str> {
-        let address = self
-            .presets
-            .iter()
-            .copied()
-            .find_map(|preset| match preset {
-                Preset::Direct {
-                    label: preset_label,
-                    address,
-                } if preset_label == label => Some(address),
-                _ => None,
-            })?;
-        self.player_name(address)
     }
 
     pub fn set_player_name(
@@ -424,7 +407,11 @@ impl Directory {
         for result in discovered {
             if let Ok(addresses) = result {
                 for address in addresses {
-                    round.enqueue(address);
+                    if self.presets.iter().any(|preset| {
+                        matches!(preset, Preset::Directory { .. }) && preset.matches(address)
+                    }) {
+                        round.enqueue(address);
+                    }
                 }
             }
             dirty = true;
@@ -503,7 +490,6 @@ fn update(
     {
         if result.is_ok() {
             let route = transport::route_for(&directory, address);
-            let label = directory.label(address);
             if let Some(token) = deleted_token {
                 transport::clear_token(&browser.library.root, address, route.as_deref(), &token);
             }
@@ -522,7 +508,7 @@ fn update(
                         .player_name(address)
                         .filter(|name| *name != "Player")
                         .map(str::to_owned);
-                    browser.finish_server_create(&mut game, address, label, saved_name.as_deref());
+                    browser.finish_server_create(&mut game, address, saved_name.as_deref());
                 }
             } else {
                 browser.end_server_properties();
@@ -578,10 +564,6 @@ fn update(
     if dirty {
         browser.mark_dirty();
     }
-}
-
-pub fn token(root: &Path, address: SocketAddr, route: Option<&str>) -> Option<String> {
-    transport::token(root, address, route)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -648,6 +630,9 @@ mod tests {
         assert!(parse_presets("[]").is_err());
         assert!(
             parse_presets(r#"[{"label":"   ","address":"127.0.0.1:40100"}]"#).is_err()
+        );
+        assert!(
+            parse_presets(r#"[{"label":"a:40101","address":"127.0.0.1:40100"}]"#).is_err()
         );
         assert!(
             parse_presets(
@@ -741,16 +726,23 @@ mod transport {
 
     pub(super) struct DiscoveryTask(bevy::tasks::Task<DiscoveryReply>);
     impl DiscoveryTask {
-        pub(super) fn start(directory: SocketAddr, ports: [u16; 2]) -> Option<Self> {
-            Some(Self(
-                IoTaskPool::get()
-                    .spawn(async move { server_connection::list_servers(directory, ports) }),
-            ))
-        }
-
         pub(super) fn poll(&mut self) -> Option<DiscoveryReply> {
             check_ready(&mut self.0)
         }
+    }
+
+    pub(super) fn start_discoveries(presets: &[Preset]) -> Vec<DiscoveryTask> {
+        presets
+            .iter()
+            .filter_map(|preset| match *preset {
+                Preset::Directory {
+                    directory, ports, ..
+                } => Some(DiscoveryTask(IoTaskPool::get().spawn(async move {
+                    server_connection::list_servers(directory, ports)
+                }))),
+                Preset::Direct { .. } => None,
+            })
+            .collect()
     }
 
     pub(super) struct Task(bevy::tasks::Task<Reply>);
@@ -822,20 +814,39 @@ mod transport {
         fn loadGameServerBook() -> Option<String>;
         #[wasm_bindgen(js_namespace = window)]
         fn saveGameServerBook(book: &str) -> bool;
+        #[wasm_bindgen(js_namespace = window)]
+        fn startGameServerDiscovery() -> u32;
+        #[wasm_bindgen(js_namespace = window)]
+        fn pollGameServerDiscovery(id: u32) -> Option<String>;
+        #[wasm_bindgen(js_namespace = window)]
+        fn cancelGameServerDiscovery(id: u32);
     }
 
     pub(super) fn route_for(directory: &Directory, address: SocketAddr) -> Option<String> {
         directory.web_route(address)
     }
 
-    pub(super) struct DiscoveryTask;
+    pub(super) struct DiscoveryTask(u32);
     impl DiscoveryTask {
-        pub(super) fn start(_: SocketAddr, _: [u16; 2]) -> Option<Self> {
-            None
-        }
-
         pub(super) fn poll(&mut self) -> Option<DiscoveryReply> {
-            None
+            let text = pollGameServerDiscovery(self.0)?;
+            Some(serde_json::from_str::<Vec<SocketAddr>>(&text).map_err(|error| error.to_string()))
+        }
+    }
+    impl Drop for DiscoveryTask {
+        fn drop(&mut self) {
+            cancelGameServerDiscovery(self.0);
+        }
+    }
+
+    pub(super) fn start_discoveries(presets: &[Preset]) -> Vec<DiscoveryTask> {
+        if presets
+            .iter()
+            .any(|preset| matches!(preset, Preset::Directory { .. }))
+        {
+            vec![DiscoveryTask(startGameServerDiscovery())]
+        } else {
+            Vec::new()
         }
     }
 
