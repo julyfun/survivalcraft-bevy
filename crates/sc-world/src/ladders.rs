@@ -20,14 +20,20 @@ pub struct Faces {
     pub period: u32,
     pub runs: Vec<[u32; 2]>,
 }
-fn profiles() -> Result<&'static Vec<Faces>, &'static String> {
-    static DATA: OnceLock<Result<Vec<Faces>, String>> = OnceLock::new();
+struct ProfileTable {
+    profiles: Vec<Faces>,
+    by_id: [Option<usize>; 1024],
+}
+fn profiles() -> Result<&'static ProfileTable, &'static String> {
+    static DATA: OnceLock<Result<ProfileTable, String>> = OnceLock::new();
     DATA.get_or_init(|| {
         let profiles: Vec<Faces> =
             serde_json::from_str(include_str!("../../../data/face-transparency24.json"))
                 .map_err(|error| format!("Cannot load face transparency: {error}"))?;
-        for p in &profiles {
-            if p.period == 0
+        let mut by_id = [None; 1024];
+        for (index, p) in profiles.iter().enumerate() {
+            if usize::from(p.id) >= by_id.len()
+                || p.period == 0
                 || p.runs.last().is_none_or(|run| run[0] != p.period)
                 || p.runs.windows(2).any(|runs| runs[0][0] >= runs[1][0])
             {
@@ -36,8 +42,9 @@ fn profiles() -> Result<&'static Vec<Faces>, &'static String> {
                     p.id
                 ));
             }
+            by_id[usize::from(p.id)] = Some(index);
         }
-        Ok(profiles)
+        Ok(ProfileTable { profiles, by_id })
     })
     .as_ref()
 }
@@ -51,13 +58,18 @@ pub fn face_transparent(value: u32, face: usize) -> Option<bool> {
     if face >= 6 {
         return None;
     }
-    let id = (value & 1023) as u16;
-    let Some(p) = profiles().ok()?.iter().find(|p| p.id == id) else {
+    let table = profiles().ok()?;
+    let Some(index) = table.by_id[(value & 1023) as usize] else {
         return Some(true);
     };
-    let data = (value >> 14) % p.period;
-    let i = p.runs.partition_point(|r| r[0] <= data);
-    let mask = p.runs.get(i)?[1];
+    let p = &table.profiles[index];
+    let mask = if p.runs.len() == 1 {
+        p.runs[0][1]
+    } else {
+        let data = (value >> 14) % p.period;
+        let i = p.runs.partition_point(|r| r[0] <= data);
+        p.runs.get(i)?[1]
+    };
     if mask & (1 << (face + 6)) != 0 {
         return None;
     }
@@ -76,7 +88,7 @@ pub fn verify_faces() -> Result<serde_json::Value, String> {
     let mut differences = Vec::new();
     let mut queries = 0;
     let mut invalid = 0u64;
-    if profiles().map_err(String::clone)? != &source.face_profiles {
+    if profiles().map_err(String::clone)?.profiles != source.face_profiles {
         differences.push("Source transparency table differs".to_string());
     }
     for p in &source.face_profiles {
@@ -149,5 +161,31 @@ mod tests {
     fn original_packed_face_transparency_periods() {
         let report = super::verify_faces().unwrap();
         assert_eq!(report["differences"], serde_json::json!([]), "{report}");
+    }
+
+    #[test]
+    fn all_shape_variants_match_face_transparency_table() {
+        let mut checked = 0usize;
+        for id in 0u16..1024 {
+            if crate::shapes::block(id).is_none() {
+                continue;
+            }
+            for data in 0u32..64 {
+                let value = u32::from(id) | (data << 14);
+                let Some(variant) = crate::shapes::variant(value) else {
+                    continue;
+                };
+                for face in 0..6 {
+                    if let Some(expected) = super::face_transparent(value, face) {
+                        assert_eq!(
+                            variant.transparent_faces[face], expected,
+                            "block {id} data {data} face {face}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 1000, "expected to check shape variants, got {checked}");
     }
 }

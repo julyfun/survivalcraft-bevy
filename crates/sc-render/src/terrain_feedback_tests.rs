@@ -905,3 +905,63 @@ fn christmas_tree_fences_kegs_and_carpet_use_original_placed_models() {
         assert_eq!(sc_world::shapes::boxes(208), &[[0., 0., 0., 1., 0.0625, 1.]]);
     }
 }
+
+#[test]
+fn placed_models_and_fallen_leaves_do_not_cull_ground_underneath() {
+    let ground = IVec3::new(8, 70, 8);
+    let above = ground + IVec3::Y;
+
+    // Non-full placed models & fallen leaves must never occlude ground below or identical neighbors.
+    for id in [
+        63u32, 87, 94, 97, 98, 105, 106, 107, 132, 152, 163, 164, 166, 167, 189, 193, 194, 202,
+        210, 211, 226, 229, 234, 235, 236, 258, 261,
+    ] {
+        let is_fluid = sc_world::fluids::max_level(id as u16).is_some();
+        for face in 0..6 {
+            assert!(!occludes(id, face, 8), "block {id} should not occlude face {face} of grass");
+            if !is_fluid {
+                assert!(
+                    !occludes(id, face, id as u16),
+                    "block {id} should not cull same-id neighbor face {face}"
+                );
+            }
+        }
+        let mut world = empty();
+        world.edit(ground, 8);
+        world.edit(above, id);
+        let mesh = block_mesh(&world, ground);
+        let VertexAttributeValues::Float32x3(normals) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap()
+        else {
+            panic!()
+        };
+        assert!(
+            normals.iter().any(|n| n[1] > 0.5),
+            "block {id} culled top face of ground block underneath"
+        );
+    }
+
+    // Solid-bottom thin floor blocks still occlude face 5 (ground top), not sides/top.
+    for id in [61u32, 168, 208] {
+        assert!(occludes(id, 5, 8), "block {id} should occlude ground top");
+        for face in 0..5 {
+            assert!(!occludes(id, face, 8), "block {id} should not occlude face {face}");
+            assert!(!occludes(id, face, id as u16), "block {id} should not cull side {face} of self");
+        }
+    }
+
+    // Slabs, pistons, magma, and same-id transparent full cubes preserve upstream occlusion.
+    assert!(occludes(52, 5, 8)); // bottom slab occludes ground top
+    assert!(!occludes(52, 4, 8));
+    assert!(occludes(52 | (1 << 14), 4, 8)); // top slab occludes ceiling bottom
+    assert!(!occludes(52 | (1 << 14), 5, 8));
+    assert!(occludes(237, 5, 8)); // retracted piston is a full cube
+    assert!(!occludes(237 | (1 << 14), 5, 8)); // extended piston face 0 exposes bottom
+    assert!(occludes(92, 4, 8)); // full magma occludes all faces
+    assert!(!occludes(92 | (16 << 14), 4, 8)); // falling/flowing magma top is transparent
+    assert!(occludes(92 | (16 << 14), 5, 8)); // magma bottom is opaque
+    assert!(occludes(15, 0, 15)); // glass-glass culls interior
+    assert!(!occludes(15, 0, 8)); // glass-grass does not cull
+    assert!(occludes(12, 0, 12)); // leaves-leaves culls interior
+    assert!(!occludes(12, 0, 8));
+}

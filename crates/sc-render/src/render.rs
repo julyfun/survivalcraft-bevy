@@ -372,53 +372,21 @@ const NORMALS: [IVec3; 6] = [
     IVec3::NEG_Y,
 ];
 pub fn occludes(value: u32, face: usize, current: u16) -> bool {
-    if let Some(shape) = sc_world::shapes::variant(value) {
-        return !shape.transparent_faces[face];
-    }
     let next = (value & 1023) as u16;
-    if next == 86 {
-        return face == OPPOSITE[sc_world::shapes::spike_face(value)];
+    if sc_world::fluids::max_level(next).is_some()
+        && sc_world::fluids::same_family(next, current)
+    {
+        return true;
     }
-    if sc_world::block_updates::door(next) || sc_electric::trapdoor::is_trapdoor(next) {
-        return false;
-    }
-    if sc_world::fluids::max_level(next).is_some() {
-        if sc_world::fluids::same_family(next, current) {
-            return true;
-        }
-        return next == 92 && ((value >> 14) & 16 == 0 || face == 5);
-    }
-    if matches!(next, 61 | 168 | 208 | 261) {
-        return face == 5;
+    if !sc_world::ladders::face_transparent(value, face).unwrap_or(true) {
+        return true;
     }
     next == current
-        || (next != 0
-            && next != 18
-            && !matches!(
-                next,
-                12 | 13
-                    | 14
-                    | 15
-                    | 17
-                    | 19
-                    | 20
-                    | 24
-                    | 25
-                    | 28
-                    | 31
-                    | 44
-                    | 60
-                    | 99
-                    | 104
-                    | 119
-                    | 120
-                    | 174
-                    | 197
-                    | 204
-                    | 225
-                    | 256
-                    | 263
-            ))
+        && next != 0
+        && sc_world::shapes::block(next).is_none()
+        && !sc_world::block_updates::door(next)
+        && !sc_electric::trapdoor::is_trapdoor(next)
+        && !matches!(next, 61 | 86 | 168 | 208 | 261)
 }
 const OPPOSITE: [usize; 6] = [2, 3, 0, 1, 5, 4];
 pub fn light_intensity(level: u8) -> f32 {
