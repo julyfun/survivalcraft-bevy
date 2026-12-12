@@ -96,7 +96,7 @@ pub fn import_save_name(world: &SourceWorld) -> String {
     format!("import-{identity:08x}-{}", world.seed)
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct RuleOverrides {
     pub mode: Option<Mode>,
     pub name: Option<String>,
@@ -139,7 +139,7 @@ impl RuleOverrides {
     }
 }
 
-#[cfg(feature = "server")]
+#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 mod cli {
     use super::*;
 
@@ -147,7 +147,10 @@ mod cli {
 
     const HELP: &str =
         "survivalcraft-server --server ADDRESS [--save-dir DIRECTORY] [--assets DIRECTORY]
+  survivalcraft-server --directory ADDRESS --ports START-END
   Fresh servers let the first player create the world unless world options are supplied.
+  --directory ADDRESS       Run a lightweight server directory service on ADDRESS
+  --ports START-END         Inclusive local port range to probe (required with --directory)
   --load-save FILE          Load a specific authority save
   --world DIRECTORY        Import an original world
   --seed UINT --flat       Configure the generator
@@ -155,7 +158,13 @@ mod cli {
   --adventure-respawn BOOL --survival-mechanics BOOL --friendly-fire BOOL
   --no-natural-spawns --server-ticks N";
 
-    #[derive(Default)]
+    enum Command {
+        Help,
+        Directory { bind: SocketAddr, ports: [u16; 2] },
+        Server(Options),
+    }
+
+    #[derive(Default, PartialEq)]
     struct Options {
         bind: Option<SocketAddr>,
         assets: Option<PathBuf>,
@@ -170,18 +179,27 @@ mod cli {
         ticks: Option<u64>,
     }
 
-    pub fn run_cli() -> Result<(), Failure> {
-        let mut args = std::env::args().skip(1);
+    impl Options {
+        fn has_any(&self) -> bool {
+            *self != Self::default()
+        }
+    }
+
+    fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Failure> {
+        let mut args = args.into_iter();
         let mut options = Options::default();
+        let mut directory_bind: Option<SocketAddr> = None;
+        let mut directory_ports: Option<[u16; 2]> = None;
         while let Some(flag) = args.next() {
             let mut value = || {
                 args.next()
                     .ok_or_else(|| format!("Missing value for {flag}"))
             };
             match flag.as_str() {
-                "--help" | "-h" => {
-                    println!("{HELP}");
-                    return Ok(());
+                "--help" | "-h" => return Ok(Command::Help),
+                "--directory" => directory_bind = Some(value()?.parse()?),
+                "--ports" => {
+                    directory_ports = Some(crate::directory_service::parse_ports(&value()?)?);
                 }
                 "--server" | "--bind" => options.bind = Some(value()?.parse()?),
                 "--assets" => options.assets = Some(value()?.into()),
@@ -201,7 +219,26 @@ mod cli {
                 _ => return Err(format!("Unknown option {flag}. Use --help.").into()),
             }
         }
-        run(options)
+        if directory_bind.is_some() || directory_ports.is_some() {
+            if options.has_any() {
+                return Err("--directory/--ports cannot be combined with server/world options".into());
+            }
+            let bind = directory_bind.ok_or("Missing --directory ADDRESS for --ports. Use --help.")?;
+            let ports = directory_ports.ok_or("Missing --ports START-END for --directory. Use --help.")?;
+            return Ok(Command::Directory { bind, ports });
+        }
+        Ok(Command::Server(options))
+    }
+
+    pub fn run_cli() -> Result<(), Failure> {
+        match parse_args(std::env::args().skip(1))? {
+            Command::Help => {
+                println!("{HELP}");
+                Ok(())
+            }
+            Command::Directory { bind, ports } => Ok(crate::directory_service::run(bind, ports)?),
+            Command::Server(options) => run(options),
+        }
     }
 
     fn run(options: Options) -> Result<(), Failure> {
@@ -287,7 +324,51 @@ mod cli {
         options.rules.apply(&mut core, imported.as_ref(), true)?;
         Ok(run_world(core, lease, bind, options.ticks)?)
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn parse(args: &[&str]) -> Result<Command, Failure> {
+            parse_args(args.iter().map(|s| (*s).to_owned()))
+        }
+
+        #[test]
+        fn directory_cli_parses_and_rejects_conflicts() {
+            match parse(&["--directory", "0.0.0.0:40100", "--ports", "40101-40199"]).unwrap() {
+                Command::Directory { bind, ports } => {
+                    assert_eq!(bind, "0.0.0.0:40100".parse::<SocketAddr>().unwrap());
+                    assert_eq!(ports, [40101, 40199]);
+                }
+                _ => panic!("Expected Command::Directory"),
+            }
+            assert!(parse(&["--directory", "0.0.0.0:40100"]).is_err());
+            assert!(parse(&["--ports", "40101-40199"]).is_err());
+            assert!(
+                parse(&[
+                    "--directory",
+                    "0.0.0.0:40100",
+                    "--ports",
+                    "40101-40199",
+                    "--bind",
+                    "0.0.0.0:40101"
+                ])
+                .is_err()
+            );
+            assert!(
+                parse(&[
+                    "--directory",
+                    "0.0.0.0:40100",
+                    "--ports",
+                    "40101-40199",
+                    "--save-dir",
+                    "tmp"
+                ])
+                .is_err()
+            );
+        }
+    }
 }
 
-#[cfg(feature = "server")]
+#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub use cli::run_cli;

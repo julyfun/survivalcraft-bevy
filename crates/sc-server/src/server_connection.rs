@@ -74,17 +74,112 @@ pub fn read_token(path: &Path) -> Result<Option<String>, String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryRequest {
+    pub list: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectoryResponse {
+    pub ports: Vec<u16>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn remaining_until(deadline: std::time::Instant) -> Result<std::time::Duration, String> {
+    deadline
+        .checked_duration_since(std::time::Instant::now())
+        .filter(|duration| !duration.is_zero())
+        .ok_or_else(|| "Server handshake timed out".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn wire_send_and_flush<T: serde::Serialize>(
+    wire: &mut sc_electric::wire::Wire,
+    value: &T,
+    deadline: std::time::Instant,
+) -> Result<(), String> {
+    remaining_until(deadline)?;
+    wire.send(value).map_err(|error| error.to_string())?;
+    while wire.backlogged() {
+        let left = remaining_until(deadline)?;
+        std::thread::sleep(left.min(std::time::Duration::from_millis(5)));
+        remaining_until(deadline)?;
+        wire.flush().map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn wire_receive_one<T: serde::de::DeserializeOwned>(
+    wire: &mut sc_electric::wire::Wire,
+    deadline: std::time::Instant,
+) -> Result<T, String> {
+    loop {
+        remaining_until(deadline)?;
+        let messages = wire.receive::<T>().map_err(|error| error.to_string())?;
+        if let Some(first) = messages.into_iter().next() {
+            return Ok(first);
+        }
+        let left = remaining_until(deadline)?;
+        std::thread::sleep(left.min(std::time::Duration::from_millis(5)));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn list_servers(directory: SocketAddr, ports: [u16; 2]) -> Result<Vec<SocketAddr>, String> {
+    list_servers_with_timeout(directory, ports, std::time::Duration::from_secs(2))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn list_servers_with_timeout(
+    directory: SocketAddr,
+    ports: [u16; 2],
+    timeout: std::time::Duration,
+) -> Result<Vec<SocketAddr>, String> {
+    let deadline = std::time::Instant::now() + timeout;
+    let socket = std::net::TcpStream::connect_timeout(&directory, remaining_until(deadline)?)
+        .map_err(|error| error.to_string())?;
+    let mut wire = sc_electric::wire::Wire::new(socket).map_err(|error| error.to_string())?;
+    wire_send_and_flush(&mut wire, &DirectoryRequest { list: true }, deadline)?;
+    let reply: DirectoryResponse = wire_receive_one(&mut wire, deadline)?;
+    let mut active: Vec<u16> = reply
+        .ports
+        .into_iter()
+        .filter(|&port| port >= ports[0] && port <= ports[1])
+        .collect();
+    active.sort_unstable();
+    active.dedup();
+    Ok(active
+        .into_iter()
+        .map(|port| SocketAddr::new(directory.ip(), port))
+        .collect())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn inspect(
     address: SocketAddr,
     token: Option<String>,
 ) -> Result<crate::server_management::Status, String> {
+    inspect_with_timeout(address, token, std::time::Duration::from_secs(5))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn inspect_with_timeout(
+    address: SocketAddr,
+    token: Option<String>,
+    timeout: std::time::Duration,
+) -> Result<crate::server_management::Status, String> {
     use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
-    let mut io = crate::server::ClientIo::connect(address)?;
+    let deadline = std::time::Instant::now() + timeout;
+    let mut io = crate::server::ClientIo::connect_with_timeout(address, remaining_until(deadline)?)?;
     io.send(&ClientMessage::InspectServer {
         version: VERSION,
         token,
     })?;
-    exchange(&mut io, std::time::Duration::from_secs(5), |message| match message {
+    exchange_until(&mut io, deadline, |message| match message {
         ServerMessage::ServerInfo(status) if status.version == VERSION => Some(status),
         _ => None,
     })
@@ -107,29 +202,37 @@ pub fn manage(
     } else {
         std::time::Duration::from_secs(10)
     };
-    let challenge = exchange(&mut io, std::time::Duration::from_secs(5), |message| match message {
-        ServerMessage::ServerInfo(status) => status.challenge,
-        _ => None,
-    })?;
+    let challenge = exchange_until(
+        &mut io,
+        std::time::Instant::now() + std::time::Duration::from_secs(5),
+        |message| match message {
+            ServerMessage::ServerInfo(status) => status.challenge,
+            _ => None,
+        },
+    )?;
     trust_key(credentials, challenge.key)?;
     io.send(&ClientMessage::ManageServer {
         ciphertext: crate::server_management::seal(challenge, action)?,
     })?;
-    let error = exchange(&mut io, timeout, |message| match message {
-        ServerMessage::ManagementResult { error } => Some(error),
-        _ => None,
-    })?;
+    let error = exchange_until(
+        &mut io,
+        std::time::Instant::now() + timeout,
+        |message| match message {
+            ServerMessage::ManagementResult { error } => Some(error),
+            _ => None,
+        },
+    )?;
     if error.is_empty() { Ok(()) } else { Err(error) }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn exchange<T>(
+fn exchange_until<T>(
     io: &mut crate::server::ClientIo,
-    timeout: std::time::Duration,
+    deadline: std::time::Instant,
     mut select: impl FnMut(sc_world::protocol::ServerMessage) -> Option<T>,
 ) -> Result<T, String> {
-    let started = std::time::Instant::now();
-    while started.elapsed() < timeout {
+    loop {
+        remaining_until(deadline)?;
         for message in io.receive()? {
             if let sc_world::protocol::ServerMessage::Error(error) = message {
                 return Err(error);
@@ -138,7 +241,7 @@ fn exchange<T>(
                 return Ok(reply);
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        let left = remaining_until(deadline)?;
+        std::thread::sleep(left.min(std::time::Duration::from_millis(10)));
     }
-    Err("Server handshake timed out".into())
 }

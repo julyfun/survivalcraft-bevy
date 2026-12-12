@@ -2,6 +2,8 @@
 #![allow(dead_code, reason = "Workspace crate exposes shared items to downstream crates")]
 
 pub mod dedicated;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod directory_service;
 pub mod server;
 pub mod server_connection;
 pub use sc_world::server_management;

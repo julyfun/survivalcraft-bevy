@@ -1406,8 +1406,11 @@ impl ClientIo {
         }
     }
     pub fn connect(address: SocketAddr) -> Result<Self, String> {
-        let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))
-            .map_err(|e| e.to_string())?;
+        Self::connect_with_timeout(address, Duration::from_secs(5))
+    }
+    pub fn connect_with_timeout(address: SocketAddr, timeout: Duration) -> Result<Self, String> {
+        let socket =
+            TcpStream::connect_timeout(&address, timeout).map_err(|e| e.to_string())?;
         let mut wire = Wire::new(socket).map_err(|e| e.to_string())?;
         wire.allow_compressed_input();
         Ok(Self::Tcp(wire))
