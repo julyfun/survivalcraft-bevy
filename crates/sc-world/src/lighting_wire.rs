@@ -7,22 +7,14 @@ pub struct Packet {
     pub key: [i32; 2],
     pub revision: u64,
     pub terrain_revision: u64,
-    pub runs: Vec<(u32, u8)>,
-    pub shafts: Vec<u32>,
+    pub data: String,
 }
 impl Packet {
-    pub fn validate(&self) -> Result<(), String> {
-        let n = self.runs.iter().try_fold(0u32, |sum, (n, light)| {
-            if *n == 0 || *light > 15 {
-                None
-            } else {
-                sum.checked_add(*n)
-            }
-        });
-        if self.revision == 0 || self.shafts.len() != 256 || n != Some(65536) {
+    pub fn decode(&self) -> Result<crate::sections::LightSections, String> {
+        if self.revision == 0 {
             return Err("Invalid authoritative chunk lighting".into());
         }
-        Ok(())
+        crate::terrain_wire::decode_light(&self.data)
     }
 }
 impl crate::lighting::State {
@@ -31,13 +23,11 @@ impl crate::lighting::State {
             return None;
         }
         let c = &self.chunks[&key];
-        let runs = c.light.to_runs();
         Some(Packet {
             key,
             revision: c.revision,
             terrain_revision,
-            runs,
-            shafts: c.shafts.to_vec(),
+            data: crate::terrain_wire::encode_light(&c.light.to_runs()),
         })
     }
 }

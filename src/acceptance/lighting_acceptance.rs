@@ -86,7 +86,7 @@ fn observed(h: &Harness, p: usize, cell: IVec3) -> Option<Target> {
     let c = h.peers[p].chunks.get(&key(cell))?;
     let index = (cell.y + 256 * ((cell.x & 15) + 16 * (cell.z & 15))) as u32;
     let mut at = 0;
-    for &(n, value) in &c.runs {
+    for (n, value) in sc_world::terrain_wire::decode_chunk(&c.data).unwrap().network_runs() {
         if index < at + n {
             return Some(Target {
                 cell: cell.to_array(),
@@ -150,7 +150,7 @@ fn level(h: &Harness, p: usize, cell: IVec3) -> Option<u8> {
     let packet = h.peers[p].lights.get(&key(cell))?;
     let index = (cell.y + 256 * ((cell.x & 15) + 16 * (cell.z & 15))) as u32;
     let mut at = 0;
-    for &(n, l) in &packet.runs {
+    for (n, l) in packet.decode().unwrap().to_runs() {
         if index < at + n {
             return Some(l);
         }

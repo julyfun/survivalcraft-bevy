@@ -37,6 +37,7 @@ pub struct Chunk {
     pub climate: [(u8, u8); 256],
     /// Decoded, authoritative replica light. Never inferred from daytime.
     pub light: Option<LightSections>,
+    pub light_revision: u64,
     /// One-hop visual continuity for newly excavated air until matching light arrives.
     pub light_preview: HashMap<usize, u8>,
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -78,6 +79,7 @@ impl Chunk {
             cells: BlockSections::empty(),
             climate: [(12, 12); 256],
             light: None,
+            light_revision: 0,
             light_preview: HashMap::new(),
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             mesh_version: std::sync::Arc::default(),

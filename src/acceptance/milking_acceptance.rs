@@ -174,7 +174,7 @@ fn milking_authority_competing_clients_drink_return_bucket_dry_save_actual_resta
             let mut index =
                 cell.y as u32 + 256 * ((cell.x & 15) as u32 + 16 * (cell.z & 15) as u32);
             let mut value = None;
-            for &(count, word) in &chunk.runs {
+            for (count, word) in sc_world::terrain_wire::decode_chunk(&chunk.data).unwrap().network_runs() {
                 if index < count {
                     value = Some(word);
                     break;

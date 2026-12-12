@@ -6,7 +6,7 @@ fn replica(h: &Harness, peer: usize, p: IVec3) -> Option<u32> {
     let chunk = h.peers[peer].chunks.get(&key(p))?;
     let index = (p.y + 256 * ((p.x & 15) + 16 * (p.z & 15))) as u32;
     let mut offset = 0;
-    for &(n, v) in &chunk.runs {
+    for (n, v) in sc_world::terrain_wire::decode_chunk(&chunk.data).unwrap().network_runs() {
         if index < offset + n {
             return Some(v);
         }

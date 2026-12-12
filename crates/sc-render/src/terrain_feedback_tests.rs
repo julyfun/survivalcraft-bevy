@@ -181,8 +181,7 @@ fn authority_light_arrival_recolors_caves_without_using_global_daylight() {
             key: [0, 0],
             revision: 1,
             terrain_revision: 1,
-            runs: vec![(65536, 15)],
-            shafts: vec![0; 256],
+            data: sc_world::terrain_wire::encode_light(&[(65536, 15)]),
         },
     )
     .unwrap();
@@ -195,8 +194,7 @@ fn authority_light_arrival_recolors_caves_without_using_global_daylight() {
         sc_world::protocol::ChunkData {
             key: [0, 0],
             revision: 2,
-            runs: vec![(65536, 0)],
-            climate: vec![(12, 12); 256],
+            data: sc_world::terrain_wire::encode_chunk(&[(65536, 0)], &[(12, 12); 256]),
         },
     )
     .unwrap();
@@ -229,8 +227,7 @@ fn packet(world: &Terrain, k: IVec2) -> sc_world::protocol::ChunkData {
     sc_world::protocol::ChunkData {
         key: k.to_array(),
         revision: 2,
-        runs,
-        climate: vec![(12, 12); 256],
+        data: sc_world::terrain_wire::encode_chunk(&runs, &[(12, 12); 256]),
     }
 }
 #[test]
@@ -250,8 +247,7 @@ fn replica_remeshes_only_columns_with_changed_blocks_or_light() {
         key: k.to_array(),
         revision: 1,
         terrain_revision: 2,
-        runs: vec![(65536, 15)],
-        shafts: vec![0; 256],
+        data: sc_world::terrain_wire::encode_light(&[(65536, 15)]),
     };
     apply_light(&mut replica, Some(2), light.clone()).unwrap();
     replica.dirty.clear();
@@ -284,7 +280,7 @@ fn replica_remeshes_only_columns_with_changed_blocks_or_light() {
 
     let index = (corner.y + 256 * corner.x) as u32;
     light.revision = 4;
-    light.runs = vec![(index, 15), (1, 14), (65536 - index - 1, 15)];
+    light.data = sc_world::terrain_wire::encode_light(&[(index, 15), (1, 14), (65536 - index - 1, 15)]);
     apply_light(&mut replica, Some(2), light).unwrap();
     assert_eq!(replica.light_at(corner), 14);
     assert_eq!(replica.dirty, affected, "changed light at a corner");
@@ -377,8 +373,7 @@ fn mesh_jobs_wait_for_initial_light() {
             key: key.to_array(),
             revision: 1,
             terrain_revision: 1,
-            runs: vec![(65536, 15)],
-            shafts: vec![0; 256],
+            data: sc_world::terrain_wire::encode_light(&[(65536, 15)]),
         },
     )
     .unwrap();
@@ -431,8 +426,7 @@ fn excavation_has_immediate_bounded_visual_light_then_yields_to_authority() {
             key: [0, 0],
             revision: 2,
             terrain_revision: 2,
-            runs: vec![(above, 0), (1, 15), (65536 - above - 1, 0)],
-            shafts: vec![0; 256],
+            data: sc_world::terrain_wire::encode_light(&[(above, 0), (1, 15), (65536 - above - 1, 0)]),
         },
     )
     .unwrap();
@@ -711,8 +705,7 @@ fn client_waits_for_first_light_before_meshing_received_chunks() {
             key: available.to_array(),
             revision: 1,
             terrain_revision: 1,
-            runs: vec![(65536, 0)],
-            shafts: vec![0; 256],
+            data: sc_world::terrain_wire::encode_light(&[(65536, 0)]),
         },
     )
     .unwrap();

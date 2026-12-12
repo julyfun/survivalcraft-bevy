@@ -1242,9 +1242,17 @@ impl Core {
                 .get(&k)
                 .copied()
                 .unwrap_or(0),
-            runs: c.network_runs(),
-            climate: c.climate.to_vec(),
+            data: sc_world::terrain_wire::encode_chunk(&c.network_runs(), &c.climate),
         }
+    }
+    pub fn chunk_delta(
+        &self,
+        k: IVec2,
+        base_revision: u64,
+        target_revision: u64,
+    ) -> Option<Vec<(u16, u32)>> {
+        self.simulation
+            .chunk_delta(k, base_revision, target_revision)
     }
     pub fn local_chunk(&mut self, k: IVec2) -> (u64, sc_world::terrain::Chunk) {
         self.simulation.terrain_mut().ensure(k);

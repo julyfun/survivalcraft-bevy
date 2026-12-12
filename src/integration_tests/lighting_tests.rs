@@ -330,15 +330,14 @@ fn lighting_packet_replica_rejects_malformed_and_ignores_stale_physical_or_light
         key: [0, 0],
         revision: 2,
         terrain_revision: 7,
-        runs: vec![(65536, 15)],
-        shafts: vec![0; 256],
+        data: sc_world::terrain_wire::encode_light(&[(65536, 15)]),
     };
     sc_client::client::apply_light(&mut w, Some(6), p.clone()).unwrap();
     assert!(w.lights.is_empty());
     sc_client::client::apply_light(&mut w, Some(7), p.clone()).unwrap();
     let mut old = p.clone();
     old.revision = 1;
-    old.runs[0].1 = 0;
+    old.data = sc_world::terrain_wire::encode_light(&[(65536, 0)]);
     sc_client::client::apply_light(&mut w, Some(7), old).unwrap();
     assert_eq!(w.lights[&bevy::math::IVec2::ZERO].revision, 2);
     assert_eq!(
@@ -349,16 +348,14 @@ fn lighting_packet_replica_rejects_malformed_and_ignores_stale_physical_or_light
             .to_runs(),
         vec![(65536, 15)]
     );
-    for i in 0..7 {
+    for i in 0..5 {
         let mut bad = p.clone();
         match i {
             0 => bad.revision = 0,
-            1 => bad.shafts.pop().map(|_| ()).unwrap(),
-            2 => bad.runs = vec![(0, 1), (65536, 1)],
-            3 => bad.runs[0].1 = 16,
-            4 => bad.runs[0].0 = 65535,
-            5 => bad.runs = vec![(u32::MAX, 1), (65536, 1)],
-            _ => bad.runs.clear(),
+            1 => bad.data = "!!!".into(),
+            2 => bad.data = sc_world::terrain_wire::encode_light(&[(65535, 15)]),
+            3 => bad.data = sc_world::terrain_wire::encode_light(&[(65536, 15), (1, 15)]),
+            _ => bad.data.clear(),
         }
         assert!(sc_client::client::apply_light(&mut w, Some(7), bad).is_err());
     }
@@ -367,8 +364,7 @@ fn lighting_packet_replica_rejects_malformed_and_ignores_stale_physical_or_light
         sc_world::protocol::ChunkData {
             key: [0, 0],
             revision: 8,
-            runs: vec![(65536, 0)],
-            climate: vec![(12, 12); 256],
+            data: sc_world::terrain_wire::encode_chunk(&[(65536, 0)], &[(12, 12); 256]),
         },
     )
     .unwrap();

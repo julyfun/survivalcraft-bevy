@@ -172,6 +172,7 @@ struct Peer {
     results: Vec<(u64, bool, String)>,
     chunks: HashMap<IVec2, ChunkData>,
     lights: HashMap<IVec2, sc_world::lighting_wire::Packet>,
+    cached_lights: HashMap<IVec2, (u64, String)>,
     saved: bool,
     saved_tick: u64,
     errors: Vec<String>,
@@ -222,6 +223,7 @@ impl Peer {
             results: Vec::new(),
             chunks: HashMap::new(),
             lights: HashMap::new(),
+            cached_lights: HashMap::new(),
             saved: false,
             saved_tick: 0,
             errors: Vec::new(),
@@ -247,6 +249,7 @@ impl Peer {
                     self.resets += 1;
                     self.chunks.clear();
                     self.lights.clear();
+                    self.cached_lights.clear();
                     self.creatures.clear();
                     self.burning.clear();
                     self.thermometers.clear();
@@ -404,6 +407,34 @@ impl Peer {
                 ServerMessage::Chunk(c) => {
                     self.accept_chunk(c);
                 }
+                ServerMessage::ChunkDelta {
+                    key,
+                    base_revision,
+                    revision,
+                    edits,
+                } => {
+                    let k = IVec2::from_array(key);
+                    if let Some(base) = self.chunks.get(&k)
+                        && revision > base_revision
+                        && base.revision == base_revision
+                    {
+                        let mut chunk = sc_world::terrain_wire::decode_chunk(&base.data)?;
+                        for (idx, value) in edits {
+                            let (x, y, z) = sc_world::terrain_wire::cell_coords(idx);
+                            chunk.set_value(x, y, z, value);
+                        }
+                        self.accept_chunk(ChunkData {
+                            key,
+                            revision,
+                            data: sc_world::terrain_wire::encode_chunk(
+                                &chunk.network_runs(),
+                                &chunk.climate,
+                            ),
+                        });
+                    } else {
+                        let _ = self.io.send(&ClientMessage::ResyncChunk { key });
+                    }
+                }
                 ServerMessage::LocalChunk {
                     key,
                     revision,
@@ -412,12 +443,33 @@ impl Peer {
                     self.accept_chunk(ChunkData {
                         key,
                         revision,
-                        runs: chunk.network_runs(),
-                        climate: chunk.climate.to_vec(),
+                        data: sc_world::terrain_wire::encode_chunk(
+                            &chunk.network_runs(),
+                            &chunk.climate,
+                        ),
                     });
                 }
                 ServerMessage::ChunkLight(c) => {
                     self.accept_light(c)?;
+                }
+                ServerMessage::LightReuse {
+                    key,
+                    revision,
+                    terrain_revision,
+                } => {
+                    let k = IVec2::from_array(key);
+                    if let Some((cached_rev, data)) = self.cached_lights.get(&k).cloned()
+                        && cached_rev == revision
+                    {
+                        self.accept_light(sc_world::lighting_wire::Packet {
+                            key,
+                            revision,
+                            terrain_revision,
+                            data,
+                        })?;
+                    } else {
+                        let _ = self.io.send(&ClientMessage::ResyncChunk { key });
+                    }
                 }
                 ServerMessage::LocalLight {
                     key,
@@ -429,9 +481,7 @@ impl Peer {
                         key,
                         revision,
                         terrain_revision,
-                        runs: light.to_runs(),
-                        // LocalLight omits shafts; acceptance checks only light runs.
-                        shafts: vec![0; 256],
+                        data: sc_world::terrain_wire::encode_light(&light.to_runs()),
                     })?;
                 }
                 ServerMessage::Saved { tick } => {
@@ -459,11 +509,13 @@ impl Peer {
         if self.chunks.get(&k).is_some_and(|old| old.revision >= c.revision) {
             return;
         }
-        self.lights.remove(&k);
+        if let Some(prev) = self.lights.remove(&k) {
+            self.cached_lights.insert(k, (prev.revision, prev.data));
+        }
         self.chunks.insert(k, c);
     }
     fn accept_light(&mut self, c: sc_world::lighting_wire::Packet) -> Result<(), String> {
-        c.validate()?;
+        c.decode()?;
         let k = IVec2::from_array(c.key);
         if self
             .chunks
@@ -474,6 +526,7 @@ impl Peer {
                 .get(&k)
                 .is_none_or(|old| old.revision < c.revision)
         {
+            self.cached_lights.insert(k, (c.revision, c.data.clone()));
             self.lights.insert(k, c);
         }
         Ok(())
@@ -6094,7 +6147,7 @@ pub fn calendar() -> Result<serde_json::Value, String> {
             .unwrap()
             .reading(gauge);
         let before_revision = h.runtime.core.revision();
-        let before_cells = h.runtime.core.chunk(key(gauge)).runs;
+        let before_cells = h.runtime.core.chunk(key(gauge)).data;
         let mut replica = Terrain::new(42, true);
         for chunk in h.peers[observer].chunks.values() {
             apply_chunk(&mut replica, chunk.clone())?;
@@ -6167,7 +6220,7 @@ pub fn calendar() -> Result<serde_json::Value, String> {
         )?;
         require(
             h.runtime.core.revision() == before_revision
-                && h.runtime.core.chunk(key(gauge)).runs == before_cells,
+                && h.runtime.core.chunk(key(gauge)).data == before_cells,
             "Season color changes mutate logical terrain",
         )?;
         // Original cached starts survive a live year change, then rebuild on Load.

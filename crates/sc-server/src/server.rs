@@ -90,8 +90,10 @@ pub fn is_terrain_message(m: &ServerMessage) -> bool {
     matches!(
         m,
         ServerMessage::Chunk(_)
+            | ServerMessage::ChunkDelta { .. }
             | ServerMessage::LocalChunk { .. }
             | ServerMessage::ChunkLight(_)
+            | ServerMessage::LightReuse { .. }
             | ServerMessage::LocalLight { .. }
     )
 }
@@ -348,7 +350,7 @@ struct Peer {
     io: ServerIo,
     id: Option<PlayerId>,
     known: HashMap<IVec2, u64>,
-    known_lights: HashMap<IVec2, u64>,
+    known_lights: HashMap<IVec2, (u64, u64)>,
     last_center: Option<IVec2>,
     view_radius: i32,
     view_radius_limit: i32,
@@ -369,7 +371,9 @@ struct Peer {
 fn ordered_command(message: &ClientMessage) -> bool {
     matches!(
         message,
-        ClientMessage::Command { .. } | ClientMessage::ViewRadius { .. }
+        ClientMessage::Command { .. }
+            | ClientMessage::ViewRadius { .. }
+            | ClientMessage::ResyncChunk { .. }
     )
 }
 
@@ -861,6 +865,11 @@ impl Runtime {
                             peer.set_view_radius(key(position.floor().as_ivec3()), chunks);
                         }
                     }
+                    ClientMessage::ResyncChunk { key: chunk_key } => {
+                        let k = IVec2::from_array(chunk_key);
+                        peer.known.remove(&k);
+                        peer.known_lights.remove(&k);
+                    }
                     ClientMessage::Command {
                         sequence,
                         tick,
@@ -1210,23 +1219,36 @@ impl Runtime {
                                     chunk,
                                 })?;
                             } else {
-                                let message = chunks
-                                    .entry((k, revision))
-                                    .or_insert_with(|| ServerMessage::Chunk(self.core.chunk(k)));
-                                if let Some(started) = prepare_started {
-                                    prep_elapsed += started.elapsed();
-                                    prepared_new = true;
-                                }
-                                if let Some(error) = &self.core.simulation.terrain().storage_error {
-                                    self.core.simulation_error = Some(error.clone());
-                                    return Ok(());
-                                }
-                                let bytes = peer.io.send_counted(message)?;
+                                let bytes = if let Some(&base_revision) = peer.known.get(&k)
+                                    && let Some(edits) =
+                                        self.core.chunk_delta(k, base_revision, revision)
+                                {
+                                    peer.io.send_counted(&ServerMessage::ChunkDelta {
+                                        key: k.to_array(),
+                                        base_revision,
+                                        revision,
+                                        edits,
+                                    })?
+                                } else {
+                                    let message = chunks.entry((k, revision)).or_insert_with(|| {
+                                        ServerMessage::Chunk(self.core.chunk(k))
+                                    });
+                                    if let Some(started) = prepare_started {
+                                        prep_elapsed += started.elapsed();
+                                        prepared_new = true;
+                                    }
+                                    if let Some(error) =
+                                        &self.core.simulation.terrain().storage_error
+                                    {
+                                        self.core.simulation_error = Some(error.clone());
+                                        return Ok(());
+                                    }
+                                    peer.io.send_counted(message)?
+                                };
                                 self.egress.charge(bytes);
                                 sent_peer_tcp = true;
                             }
                             peer.known.insert(k, revision);
-                            peer.known_lights.remove(&k);
                             sent_chunks += 1;
                         }
                     } else if sky_ready {
@@ -1247,7 +1269,7 @@ impl Runtime {
                             }
                             if let Some(c) =
                                 self.core.simulation.lighting().chunks.get(&k.to_array())
-                                && peer.known_lights.get(&k) != Some(&c.revision)
+                                && peer.known_lights.get(&k) != Some(&(c.revision, physical))
                                 && self.core.lighting_chunk_ready(k.to_array())
                             {
                                 let item = ((k - center).length_squared(), k, physical);
@@ -1276,8 +1298,24 @@ impl Runtime {
                                         terrain_revision: physical,
                                         light,
                                     })?;
-                                    peer.known_lights.insert(k, rev);
+                                    peer.known_lights.insert(k, (rev, physical));
                                 }
+                            } else if let Some(c) =
+                                self.core.simulation.lighting().chunks.get(&k.to_array())
+                                && peer
+                                    .known_lights
+                                    .get(&k)
+                                    .is_some_and(|&(prev_rev, _)| prev_rev == c.revision)
+                            {
+                                let rev = c.revision;
+                                let bytes = peer.io.send_counted(&ServerMessage::LightReuse {
+                                    key: k.to_array(),
+                                    revision: rev,
+                                    terrain_revision: physical,
+                                })?;
+                                self.egress.charge(bytes);
+                                peer.known_lights.insert(k, (rev, physical));
+                                sent_peer_tcp = true;
                             } else {
                                 let message = lights.entry((k, physical)).or_insert_with(|| {
                                     self.core
@@ -1291,7 +1329,7 @@ impl Runtime {
                                 {
                                     let bytes = peer.io.send_counted(message)?;
                                     self.egress.charge(bytes);
-                                    peer.known_lights.insert(k, data.revision);
+                                    peer.known_lights.insert(k, (data.revision, physical));
                                     sent_peer_tcp = true;
                                 }
                             }
@@ -1937,7 +1975,7 @@ fn snapshot_excursion_forgets_terrain_even_without_sending_chunks() {
     let (_, center, _) = peer.send_snapshot(&home).unwrap().unwrap();
     let edge = center - IVec2::X * VIEW_RADIUS;
     peer.known.extend([(edge, 7), (center, 8)]);
-    peer.known_lights.extend([(edge, 12), (center, 13)]);
+    peer.known_lights.extend([(edge, (12, 7)), (center, (13, 8))]);
 
     let mut away = runtime.core.snapshot(id);
     let ServerMessage::Snapshot { you, .. } = &mut away else {
@@ -1949,7 +1987,7 @@ fn snapshot_excursion_forgets_terrain_even_without_sending_chunks() {
 
     assert_eq!(receiver.receive().unwrap().len(), 3);
     assert_eq!(peer.known, HashMap::from([(center, 8)]));
-    assert_eq!(peer.known_lights, HashMap::from([(center, 13)]));
+    assert_eq!(peer.known_lights, HashMap::from([(center, (13, 8))]));
 
     peer.view_radius_limit = DEDICATED_VIEW_RADIUS;
     peer.set_view_radius(center, i32::MAX);
@@ -1957,11 +1995,11 @@ fn snapshot_excursion_forgets_terrain_even_without_sending_chunks() {
     assert_eq!(peer.view_offsets.first(), Some(&IVec2::ZERO));
     let distant = center + IVec2::X * DEDICATED_VIEW_RADIUS;
     peer.known.insert(distant, 9);
-    peer.known_lights.insert(distant, 14);
+    peer.known_lights.insert(distant, (14, 9));
     peer.set_view_radius(center, 3);
     peer.set_view_radius(center, DEDICATED_VIEW_RADIUS);
     assert_eq!(peer.known, HashMap::from([(center, 8)]));
-    assert_eq!(peer.known_lights, HashMap::from([(center, 13)]));
+    assert_eq!(peer.known_lights, HashMap::from([(center, (13, 8))]));
 
     peer.id = Some(id);
     receiver

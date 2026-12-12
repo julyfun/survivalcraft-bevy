@@ -4,6 +4,10 @@ use std::collections::HashMap;
 
 #[derive(Resource, Default)]
 struct ChunkRevisions(HashMap<IVec2, u64>);
+#[derive(Resource, Default)]
+struct ChunkEditHistory(HashMap<IVec2, std::collections::VecDeque<(u64, u64, u16, u32)>>);
+const MAX_CHUNK_EDIT_HISTORY: usize = 64;
+const MAX_CHUNK_DELTA_EDITS: usize = 32;
 #[derive(Default, Resource)]
 struct TerrainViews(HashMap<sc_world::protocol::PlayerId, i32>);
 
@@ -37,6 +41,7 @@ pub struct Emissions {
 
 pub fn configure(app: &mut App) {
     app.init_resource::<ChunkRevisions>()
+        .init_resource::<ChunkEditHistory>()
         .init_resource::<TerrainViews>()
         .init_resource::<Revision>()
         .init_resource::<Status>()
@@ -243,10 +248,19 @@ pub(super) fn flush(
             }
         }
         world.resource_mut::<Revision>().0 = revision;
-        world
+        let chunk_key = sc_world::terrain::key(cell);
+        let prev_revision = world
             .resource_mut::<ChunkRevisions>()
             .0
-            .insert(sc_world::terrain::key(cell), revision);
+            .insert(chunk_key, revision)
+            .unwrap_or(0);
+        let local_idx = sc_world::terrain_wire::cell_index(cell.x, cell.y, cell.z);
+        let mut edit_history = world.resource_mut::<ChunkEditHistory>();
+        let history = edit_history.0.entry(chunk_key).or_default();
+        if history.len() == MAX_CHUNK_EDIT_HISTORY {
+            history.pop_front();
+        }
+        history.push_back((prev_revision, revision, local_idx, value));
         cells.push(cell);
     }
     cells
@@ -414,6 +428,10 @@ pub(super) fn discard_distant_chunks(world: &mut World, loose_enabled: bool) -> 
         .resource_mut::<ChunkRevisions>()
         .0
         .retain(|key, _| keep(key));
+    world
+        .resource_mut::<ChunkEditHistory>()
+        .0
+        .retain(|key, _| keep(key));
     if let Some(mut chunks) = world.get_resource_mut::<inventories::processing::Chunks>() {
         chunks.0.retain(|key| retained.contains(key));
     }
@@ -494,6 +512,42 @@ impl AuthorityWorld {
             .map(|&key| (key, revision))
             .collect();
         *self.chunk_revisions_mut() = revisions;
+        self.world.resource_mut::<ChunkEditHistory>().0.clear();
+    }
+
+    pub fn chunk_delta(
+        &self,
+        key: IVec2,
+        base_revision: u64,
+        target_revision: u64,
+    ) -> Option<Vec<(u16, u32)>> {
+        if base_revision >= target_revision {
+            return None;
+        }
+        let history = self.world.resource::<ChunkEditHistory>().0.get(&key)?;
+        let start = history
+            .iter()
+            .position(|(prev, _, _, _)| *prev == base_revision)?;
+        let mut expected = base_revision;
+        let mut edits: Vec<(u16, u32)> = Vec::new();
+        for &(prev, next, idx, value) in history.iter().skip(start) {
+            if prev != expected {
+                return None;
+            }
+            expected = next;
+            if let Some(existing) = edits.iter_mut().find(|(i, _)| *i == idx) {
+                existing.1 = value;
+            } else {
+                edits.push((idx, value));
+                if edits.len() > MAX_CHUNK_DELTA_EDITS {
+                    return None;
+                }
+            }
+            if next == target_revision {
+                return Some(edits);
+            }
+        }
+        None
     }
     pub fn destroy_terrain(
         &mut self,

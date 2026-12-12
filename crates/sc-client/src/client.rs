@@ -782,26 +782,27 @@ impl Drop for Client {
     }
 }
 pub fn apply_chunk(world: &mut Terrain, data: ChunkData) -> Result<(), String> {
-    if data.climate.len() != 256 || data.climate.iter().any(|(t, h)| *t > 15 || *h > 15) {
-        return Err("Invalid chunk climate".into());
-    }
-    let total = data
-        .runs
-        .iter()
-        .try_fold(0usize, |n, (length, value)| {
-            if *length == 0 || value & 0x3c00 != 0 {
-                None
-            } else {
-                n.checked_add(*length as usize)
-            }
-        })
-        .ok_or("Invalid chunk run")?;
-    if total != 65536 {
-        return Err("Invalid chunk size".into());
-    }
     let k = IVec2::from_array(data.key);
-    let mut chunk = Chunk::from_runs(data.runs);
-    chunk.climate.copy_from_slice(&data.climate);
+    let chunk = sc_world::terrain_wire::decode_chunk(&data.data)?;
+    apply_chunk_replica(world, k, chunk);
+    Ok(())
+}
+fn apply_chunk_delta(
+    world: &mut Terrain,
+    k: IVec2,
+    edits: &[(u16, u32)],
+) -> Result<(), String> {
+    let Some(previous) = world.chunks.get(&k) else {
+        return Err("Missing base chunk".into());
+    };
+    let mut chunk = previous.clone();
+    for &(idx, value) in edits {
+        if value & 0x3c00 != 0 {
+            return Err("Invalid chunk edit".into());
+        }
+        let (x, y, z) = sc_world::terrain_wire::cell_coords(idx);
+        chunk.set_value(x, y, z, value);
+    }
     apply_chunk_replica(world, k, chunk);
     Ok(())
 }
@@ -866,7 +867,10 @@ fn apply_chunk_replica(world: &mut Terrain, k: IVec2, mut chunk: Chunk) {
     } else {
         dirty_mesh_columns(&mut world.dirty, k, [true; 256]);
     }
-    chunk.light = world.chunks.remove(&k).and_then(|previous| previous.light);
+    if let Some(previous) = world.chunks.remove(&k) {
+        chunk.light = previous.light;
+        chunk.light_revision = previous.light_revision;
+    }
     world.chunks.insert(k, chunk);
     world.lights.remove(&k);
 }
@@ -890,12 +894,11 @@ pub fn apply_light(
     physical: Option<u64>,
     data: sc_world::lighting_wire::Packet,
 ) -> Result<(), String> {
-    data.validate()?;
+    let levels = data.decode()?;
     let k = IVec2::from_array(data.key);
     if light_is_stale(world, physical, k, data.revision, data.terrain_revision) {
         return Ok(());
     }
-    let levels = sc_world::sections::LightSections::from_runs(&data.runs);
     apply_light_replica(world, physical, k, data.revision, data.terrain_revision, levels);
     Ok(())
 }
@@ -926,6 +929,7 @@ fn apply_light_replica(
             .is_some_and(|old| old.hash == hash)
         && chunk.light.as_ref().is_some_and(|prev| prev == &levels)
     {
+        chunk.light_revision = revision;
         world.lights.insert(k, meta);
         return;
     }
@@ -937,6 +941,7 @@ fn apply_light_replica(
         changed[i / 256] |= preview != levels.get_index(i);
     }
     chunk.light = Some(levels);
+    chunk.light_revision = revision;
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     chunk.mark_mesh_changed();
     dirty_mesh_columns(&mut world.dirty, k, changed);
@@ -1322,6 +1327,33 @@ pub fn receive(
                 client.revisions.insert(k, revision);
                 client.terrain_revision = client.terrain_revision.wrapping_add(1);
             }
+            ServerMessage::ChunkDelta {
+                key,
+                base_revision,
+                revision,
+                edits,
+            } => {
+                let k = IVec2::from_array(key);
+                let has_chunk = world.chunks.contains_key(&k);
+                if has_chunk
+                    && revision > base_revision
+                    && client.revisions.get(&k) == Some(&base_revision)
+                {
+                    if let Err(e) = apply_chunk_delta(&mut world, k, &edits) {
+                        game.notice = e;
+                        client.connected = false;
+                        game.playing = false;
+                        break;
+                    }
+                    client.revisions.insert(k, revision);
+                    client.terrain_revision = client.terrain_revision.wrapping_add(1);
+                } else if (!has_chunk
+                    || !client.revisions.get(&k).is_some_and(|r| *r >= revision))
+                    && let Some(io) = client.io.as_mut()
+                {
+                    let _ = io.send(&ClientMessage::ResyncChunk { key });
+                }
+            }
             ServerMessage::LocalChunk {
                 key,
                 revision,
@@ -1344,6 +1376,25 @@ pub fn receive(
                     client.connected = false;
                     game.playing = false;
                     break;
+                }
+            }
+            ServerMessage::LightReuse {
+                key,
+                revision,
+                terrain_revision,
+            } => {
+                let k = IVec2::from_array(key);
+                let physical = client.revisions.get(&k).copied();
+                if light_is_stale(&world, physical, k, revision, terrain_revision) {
+                    continue;
+                }
+                if let Some(chunk) = world.chunks.get(&k)
+                    && chunk.light_revision == revision
+                    && let Some(levels) = chunk.light.clone()
+                {
+                    apply_light_replica(&mut world, physical, k, revision, terrain_revision, levels);
+                } else if let Some(io) = client.io.as_mut() {
+                    let _ = io.send(&ClientMessage::ResyncChunk { key });
                 }
             }
             ServerMessage::LocalLight {

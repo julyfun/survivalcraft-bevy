@@ -184,6 +184,9 @@ pub enum ClientMessage {
     ViewRadius {
         chunks: i32,
     },
+    ResyncChunk {
+        key: [i32; 2],
+    },
     Goodbye,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -428,9 +431,7 @@ pub fn apply_creature_updates(
 pub struct ChunkData {
     pub key: [i32; 2],
     pub revision: u64,
-    // Runs are (length, packed block value), in native shaft order.
-    pub runs: Vec<(u32, u32)>,
-    pub climate: Vec<(u8, u8)>,
+    pub data: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
@@ -550,6 +551,12 @@ pub enum ServerMessage {
         chest: Option<ChestView>,
     },
     Chunk(ChunkData),
+    ChunkDelta {
+        key: [i32; 2],
+        base_revision: u64,
+        revision: u64,
+        edits: Vec<(u16, u32)>,
+    },
     #[serde(skip)]
     LocalChunk {
         key: [i32; 2],
@@ -557,6 +564,11 @@ pub enum ServerMessage {
         chunk: crate::terrain::Chunk,
     },
     ChunkLight(crate::lighting_wire::Packet),
+    LightReuse {
+        key: [i32; 2],
+        revision: u64,
+        terrain_revision: u64,
+    },
     #[serde(skip)]
     LocalLight {
         key: [i32; 2],
