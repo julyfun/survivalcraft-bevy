@@ -251,6 +251,7 @@ struct PackedPickable {
     qpos: [i64; 3],
     creation_time: f64,
     stuck: Option<[f32; 16]>,
+    last_tick: u64,
 }
 
 #[derive(Clone, PartialEq)]
@@ -258,6 +259,7 @@ struct PackedProjectile {
     value: u32,
     qpos: [i64; 3],
     orient: [i16; 3],
+    last_tick: u64,
 }
 
 #[derive(Default)]
@@ -349,6 +351,7 @@ impl Sender {
                     qpos,
                     creation_time: creation_ticks as f64 / 30.,
                     stuck: p.stuck,
+                    last_tick: tick.saturating_sub(id % 6),
                 },
             ));
             prev_id = id;
@@ -389,6 +392,7 @@ impl Sender {
                     value: p.value,
                     qpos,
                     orient,
+                    last_tick: tick.saturating_sub(id % 6),
                 },
             ));
             prev_id = id;
@@ -414,7 +418,7 @@ impl Sender {
             } else {
                 6
             };
-            if !tick.wrapping_add(id).is_multiple_of(interval) {
+            if tick.saturating_sub(old.last_tick) < interval {
                 continue;
             }
             let qpos = next_pos_with_deadzone(p.position, old.qpos, PICK_SCALE, PICK_DEADZONE);
@@ -447,6 +451,7 @@ impl Sender {
                     qpos,
                     creation_time: old.creation_time,
                     stuck: p.stuck,
+                    last_tick: tick,
                 },
             ));
             next_pick_cursor = idx + 1;
@@ -494,7 +499,7 @@ impl Sender {
             if old.value != p.value {
                 continue;
             }
-            if !tick.wrapping_add(id).is_multiple_of(proj_interval) {
+            if tick.saturating_sub(old.last_tick) < proj_interval {
                 continue;
             }
             let align = profiles.get(p.value).align;
@@ -524,6 +529,7 @@ impl Sender {
                     value: p.value,
                     qpos,
                     orient: next_orient,
+                    last_tick: tick,
                 },
             ));
             next_proj_cursor = idx + 1;
@@ -679,6 +685,7 @@ impl Receiver {
                             qpos,
                             creation_time: creation_ticks as f64 / 30.,
                             stuck,
+                            last_tick: 0,
                         },
                     );
                     prev_id = id;
@@ -738,7 +745,15 @@ impl Receiver {
                     } else {
                         [0; 3]
                     };
-                    map.insert(id, PackedProjectile { value, qpos, orient });
+                    map.insert(
+                        id,
+                        PackedProjectile {
+                            value,
+                            qpos,
+                            orient,
+                            last_tick: 0,
+                        },
+                    );
                     prev_id = id;
                 }
             }

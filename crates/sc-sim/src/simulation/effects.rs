@@ -45,7 +45,17 @@ impl Audience<'_, '_> {
             (id, position)
         })
     }
-    pub(super) fn blast(&self, outbox: &mut Outbox, effect: Effect) {
+    pub(super) fn blast(&self, outbox: &mut Outbox, mut effect: Effect) {
+        if let Effect::Explosion {
+            center, particles, ..
+        } = &mut effect
+        {
+            sc_world::blast::sample_explosion_particles(
+                *center,
+                particles,
+                sc_world::blast::MAX_EXPLOSION_PARTICLES,
+            );
+        }
         let origin = effect.position();
         outbox
             .0

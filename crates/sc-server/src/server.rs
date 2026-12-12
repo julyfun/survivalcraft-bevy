@@ -81,8 +81,16 @@ impl EgressBudget {
         self.tokens = (self.tokens - bytes as f64).max(-self.max_burst);
     }
 
-    fn can_send_terrain(&self) -> bool {
-        self.tokens > 0.
+    fn has(&self, min_bytes: usize) -> bool {
+        self.tokens >= min_bytes as f64
+    }
+
+    fn entity_budget(&self) -> usize {
+        if self.tokens < 512. {
+            0
+        } else {
+            (self.tokens as usize).min(sc_world::entity_wire::MAX_PACKET_BYTES)
+        }
     }
 }
 
@@ -213,6 +221,20 @@ impl ServerIo {
         }
     }
 }
+const MAX_TCP_DEBRIS_PER_TICK: usize = 64;
+const MAX_TCP_EXPLOSION_PARTICLES_PER_TICK: usize = 512;
+
+fn is_cosmetic_event(m: &ServerMessage) -> bool {
+    matches!(
+        m,
+        ServerMessage::BlastEffect(_)
+            | ServerMessage::DebrisBatch(_)
+            | ServerMessage::MaterialSound(_)
+            | ServerMessage::HitValue(_)
+            | ServerMessage::Effect(_)
+    )
+}
+
 /// Coalesce all fragment emissions without weakening either transport's budgets.
 fn send_events<'a>(
     io: &mut ServerIo,
@@ -231,6 +253,70 @@ fn send_events<'a>(
         bytes += io.send_counted(&ServerMessage::DebrisBatch(batch.to_vec()))?;
     }
     Ok(bytes)
+}
+
+/// Send TCP cosmetic events under peer backpressure and global egress limits.
+fn send_cosmetic_events<'a>(
+    io: &mut ServerIo,
+    egress: &mut EgressBudget,
+    events: impl Iterator<Item = &'a ServerMessage>,
+) -> Result<(), String> {
+    let mut fragments = Vec::new();
+    let mut particle_budget = MAX_TCP_EXPLOSION_PARTICLES_PER_TICK;
+    for message in events {
+        if io.backlogged() || !egress.has(512) {
+            return Ok(());
+        }
+        match message {
+            ServerMessage::BlastEffect(sc_world::blast::Effect::Debris(event)) => {
+                if fragments.len() < MAX_TCP_DEBRIS_PER_TICK {
+                    fragments.push(event.clone());
+                }
+            }
+            ServerMessage::BlastEffect(sc_world::blast::Effect::Explosion {
+                center,
+                particles,
+                sound,
+                pitch,
+                sound_position,
+            }) => {
+                if particle_budget == 0 && pitch.is_none() {
+                    continue;
+                }
+                let bytes = if particles.len() <= particle_budget {
+                    particle_budget -= particles.len();
+                    io.send_counted(message)?
+                } else {
+                    let mut trimmed = particles.clone();
+                    sc_world::blast::sample_explosion_particles(
+                        *center,
+                        &mut trimmed,
+                        particle_budget,
+                    );
+                    particle_budget = particle_budget.saturating_sub(trimmed.len());
+                    io.send_counted(&ServerMessage::BlastEffect(
+                        sc_world::blast::Effect::Explosion {
+                            center: *center,
+                            particles: trimmed,
+                            sound: *sound,
+                            pitch: *pitch,
+                            sound_position: *sound_position,
+                        },
+                    ))?
+                };
+                egress.charge(bytes);
+            }
+            _ => {
+                let bytes = io.send_counted(message)?;
+                egress.charge(bytes);
+            }
+        }
+    }
+    if !fragments.is_empty() && !io.backlogged() && egress.has(512) {
+        let bytes = io.send_counted(&ServerMessage::DebrisBatch(fragments))?;
+        egress.charge(bytes);
+    }
+    Ok(())
 }
 #[derive(Default)]
 struct StateSync {
@@ -737,6 +823,9 @@ impl Runtime {
             }
             if messages.is_empty() {
                 if peer.transport_failed {
+                    if matches!(peer.io, ServerIo::Tcp(_)) {
+                        eprintln!("TCP peer disconnected: transport receive/echo error");
+                    }
                     dead.push(i);
                     continue;
                 }
@@ -746,6 +835,12 @@ impl Runtime {
                         && peer.last.elapsed()
                             > Duration::from_secs(if peer.ready { 30 } else { 60 }))
                 {
+                    if matches!(peer.io, ServerIo::Tcp(_)) {
+                        eprintln!(
+                            "TCP peer disconnected: inactivity timeout ({}s)",
+                            peer.last.elapsed().as_secs()
+                        );
+                    }
                     dead.push(i);
                     continue;
                 }
@@ -995,6 +1090,7 @@ impl Runtime {
             0
         };
         let mut streamed_tcp_terrain = false;
+        let mut ready_tcp_peers = 0usize;
         for step in 0..peer_count {
             let i = (peer_offset + step) % peer_count;
             let peer = &mut self.peers[i];
@@ -1015,8 +1111,14 @@ impl Runtime {
                 }) {
                     peer.sync.container = None;
                 }
-                let event_bytes = send_events(&mut peer.io, peer_events.map(|(_, m)| m))?;
-                self.egress.charge(event_bytes);
+                let critical_bytes = send_events(
+                    &mut peer.io,
+                    peer_events
+                        .clone()
+                        .filter(|(_, m)| !is_cosmetic_event(m))
+                        .map(|(_, m)| m),
+                )?;
+                self.egress.charge(critical_bytes);
                 let Some(player) = self.core.player(id) else {
                     return Err("Connected player is missing".into());
                 };
@@ -1098,27 +1200,36 @@ impl Runtime {
                 let entity_bytes =
                     StateSync::send_if_changed(&mut peer.io, &mut peer.sync.entities, &entities)?;
                 self.egress.charge(entity_bytes);
-                let delta_bytes = if local {
-                    peer.io.send_counted(&self.core.local_entities(position))?
+                if local {
+                    let bytes = peer.io.send_counted(&self.core.local_entities(position))?;
+                    self.egress.charge(bytes);
                 } else {
-                    let pickables = self.core.nearby_pickables(position);
-                    let projectiles = self.core.nearby_projectiles(position);
-                    peer.sync.entity_wire.send(
-                        &pickables,
-                        &projectiles,
+                    let budget = self.egress.entity_budget();
+                    if budget > 0 {
+                        let pickables = self.core.nearby_pickables(position);
+                        let projectiles = self.core.nearby_projectiles(position);
+                        let delta_bytes = peer.sync.entity_wire.send(
+                            &pickables,
+                            &projectiles,
+                            tick,
+                            budget,
+                            |data| peer.io.send_counted(&ServerMessage::EntityDelta(data)),
+                        )?;
+                        self.egress.charge(delta_bytes);
+                    }
+                }
+                if !local {
+                    ready_tcp_peers += 1;
+                }
+                if local || (!peer.io.backlogged() && self.egress.has(512)) {
+                    let creature_bytes = peer.sync.sync_creatures(
+                        &mut peer.io,
+                        self.core.nearby_creatures(position),
                         tick,
-                        sc_world::entity_wire::MAX_PACKET_BYTES,
-                        |data| peer.io.send_counted(&ServerMessage::EntityDelta(data)),
-                    )?
-                };
-                self.egress.charge(delta_bytes);
-                let creature_bytes = peer.sync.sync_creatures(
-                    &mut peer.io,
-                    self.core.nearby_creatures(position),
-                    tick,
-                    local,
-                )?;
-                self.egress.charge(creature_bytes);
+                        local,
+                    )?;
+                    self.egress.charge(creature_bytes);
+                }
                 if peer.io.backlogged() {
                     return Ok(());
                 }
@@ -1149,11 +1260,9 @@ impl Runtime {
                 }
                 let can_stream = |io: &ServerIo, egress: &EgressBudget| {
                     !io.terrain_backlogged()
-                        && (io.supports_local_share() || egress.can_send_terrain())
+                        && (io.supports_local_share() || egress.has(512))
                 };
-                if !can_stream(&peer.io, &self.egress) {
-                    return Ok(());
-                }
+                if can_stream(&peer.io, &self.egress) {
                 let phases = if !local && peer.prefer_light {
                     [true, false]
                 } else {
@@ -1331,13 +1440,26 @@ impl Runtime {
                     peer.prefer_light = !peer.prefer_light;
                     streamed_tcp_terrain = true;
                 }
+                }
+                let cosmetic = peer_events
+                    .filter(|(_, m)| is_cosmetic_event(m))
+                    .map(|(_, m)| m);
+                if local {
+                    let bytes = send_events(&mut peer.io, cosmetic)?;
+                    self.egress.charge(bytes);
+                } else {
+                    send_cosmetic_events(&mut peer.io, &mut self.egress, cosmetic)?;
+                }
                 Ok(())
             })();
-            if sent.is_err() {
+            if let Err(reason) = sent {
+                if matches!(self.peers[i].io, ServerIo::Tcp(_)) {
+                    eprintln!("TCP peer disconnected: {reason}");
+                }
                 dead.push(i);
             }
         }
-        if streamed_tcp_terrain {
+        if streamed_tcp_terrain || ready_tcp_peers > 1 {
             self.terrain_cursor = self.terrain_cursor.wrapping_add(1);
         }
         dead.sort_unstable();

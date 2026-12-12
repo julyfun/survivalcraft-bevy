@@ -24,7 +24,7 @@ use std::{
 #[path = "network_timing_tests.rs"]
 mod network_timing_tests;
 
-const SERVER_TIMEOUT: Duration = Duration::from_secs(12);
+const SERVER_TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Clone, PartialEq, Eq)]
 struct RemoteConnection {
