@@ -1323,11 +1323,7 @@ fn server_list(
         } else if directory.online.is_empty() && !directory.managing {
             p.spawn(localized("ui-server-list-empty", 24.));
         }
-        for &address in directory.addresses() {
-            let status = directory.online.get(&address);
-            if !directory.managing && status.is_none() {
-                continue;
-            }
+        let mut spawn_server_row = |address: SocketAddr, status: Option<&sc_server::server_management::Status>| {
             let endpoint = directory
                 .label(address)
                 .map_or_else(|| address.to_string(), |key| locale.text(key));
@@ -1370,6 +1366,15 @@ fn server_list(
                 &detail,
                 color,
             );
+        };
+        if directory.managing {
+            for &address in directory.addresses() {
+                spawn_server_row(address, directory.online.get(&address));
+            }
+        } else {
+            for (&address, status) in &directory.online {
+                spawn_server_row(address, Some(status));
+            }
         }
     });
     p.spawn((
@@ -2113,7 +2118,7 @@ fn activate(
         }
         Action::ManageServers if game.page == Page::Multiplayer => {
             if let Some(directory) = directory.as_deref_mut() {
-                directory.managing = true;
+                directory.enter_managing();
                 browser.server_address.clear();
                 browser.error.clear();
             }
@@ -2497,7 +2502,6 @@ fn play_server(
     else {
         return;
     };
-    let label = directory.label(address);
     let world = directory
         .online
         .get(&address)
@@ -2508,7 +2512,7 @@ fn play_server(
         return;
     };
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    if let Some(label) = label {
+    if let Some(label) = directory.label(address) {
         let _ = world;
         browser.request = Some(Request::ResumeWeb(
             label,
@@ -2517,8 +2521,10 @@ fn play_server(
     }
     #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
     {
+        let route = directory.web_route(address);
         let has_token =
-            crate::server_directory::token(&browser.library.root, address, label).is_some();
+            crate::server_directory::token(&browser.library.root, address, route.as_deref())
+                .is_some();
         if world.joined && has_token {
             let name = directory
                 .player_name(address)
@@ -2568,7 +2574,8 @@ fn apply_server_changes(
     let address = *address;
     let id = world.id;
     let token = || {
-        crate::server_directory::token(&browser.library.root, address, directory.label(address))
+        let route = directory.web_route(address);
+        crate::server_directory::token(&browser.library.root, address, route.as_deref())
             .ok_or_else(|| "Invalid resume credential".to_string())
     };
     let (action, player_name) = match delete {
@@ -2869,9 +2876,11 @@ pub fn refresh(
                     .and_then(|address| directory.online.get(&address))
                     .is_some_and(|info| info.world.is_some())
             }),
-            Action::RemoveServer => directory
-                .as_ref()
-                .is_some_and(|directory| directory.selected.is_some()),
+            Action::RemoveServer => directory.as_ref().is_some_and(|directory| {
+                directory
+                    .selected
+                    .is_some_and(|address| directory.addresses().contains(&address))
+            }),
             Action::Play | Action::Properties => {
                 !browser.busy()
                     && browser
@@ -3212,7 +3221,7 @@ mod loading_tests {
     fn frontend_missing_server_world_opens_new_world_before_player_setup() {
         let dir = tempfile::tempdir().unwrap();
         let address: SocketAddr = "127.0.0.1:40101".parse().unwrap();
-        let mut browser = Browser::new(dir.path().join("client"), None);
+        let browser = Browser::new(dir.path().join("client"), None);
         let mut game = Session::from_welcome(&Welcome::menu());
         game.page = Page::Multiplayer;
         let mut app = App::new();

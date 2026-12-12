@@ -1,18 +1,132 @@
 //! The multiplayer world list and its client-owned server configuration.
-use sc_client::{
-    Page,
-    Session,
-};
-use sc_server::server_management::{Action, Status};
 use crate::world_menu::Browser;
 use bevy::prelude::*;
+use sc_client::{Page, Session};
+use sc_server::server_management::{Action, Status};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, net::SocketAddr, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    net::SocketAddr,
+    path::Path,
+};
 
-#[derive(Clone, Copy, Deserialize)]
-pub struct Preset {
-    pub label: &'static str,
-    pub address: SocketAddr,
+const MAX_CONCURRENT_SCANS: usize = 8;
+const MAX_PORT_SPAN: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Preset {
+    Directory {
+        label: &'static str,
+        directory: SocketAddr,
+        ports: [u16; 2],
+    },
+    Direct {
+        label: &'static str,
+        address: SocketAddr,
+    },
+}
+
+impl Preset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Directory { label, .. } | Self::Direct { label, .. } => label,
+        }
+    }
+
+    pub fn matches(self, address: SocketAddr) -> bool {
+        match self {
+            Self::Directory {
+                directory, ports, ..
+            } => {
+                address.ip() == directory.ip()
+                    && address.port() >= ports[0]
+                    && address.port() <= ports[1]
+            }
+            Self::Direct {
+                address: target, ..
+            } => target == address,
+        }
+    }
+
+    pub fn web_route(self, address: SocketAddr) -> Option<String> {
+        if !self.matches(address) {
+            return None;
+        }
+        Some(match self {
+            Self::Directory { label, .. } => format!("{label}:{}", address.port()),
+            Self::Direct { label, .. } => label.to_owned(),
+        })
+    }
+}
+
+fn parse_presets(raw: &'static str) -> Result<Vec<Preset>, String> {
+    let presets: Vec<Preset> = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+    if presets.is_empty() {
+        return Err("Embedded multiplayer-servers.json must not be empty".into());
+    }
+    let mut labels = BTreeSet::new();
+    for (index, &preset) in presets.iter().enumerate() {
+        if preset.label().trim().is_empty() || !labels.insert(preset.label()) {
+            return Err(format!(
+                "Duplicate or empty preset label '{}'",
+                preset.label()
+            ));
+        }
+        match preset {
+            Preset::Directory {
+                directory, ports, ..
+            } => {
+                if directory.ip().is_unspecified() || directory.port() == 0 {
+                    return Err(format!("Invalid directory endpoint {directory}"));
+                }
+                if ports[0] == 0 || ports[0] > ports[1] {
+                    return Err(format!("Invalid port range {}-{}", ports[0], ports[1]));
+                }
+                if usize::from(ports[1] - ports[0]) + 1 > MAX_PORT_SPAN {
+                    return Err(format!(
+                        "Port range {}-{} exceeds maximum span of {MAX_PORT_SPAN}",
+                        ports[0], ports[1]
+                    ));
+                }
+            }
+            Preset::Direct { address, .. } => {
+                if address.ip().is_unspecified() || address.port() == 0 {
+                    return Err(format!("Invalid server address {address}"));
+                }
+            }
+        }
+        for &other in &presets[..index] {
+            if presets_overlap(preset, other) {
+                return Err(format!(
+                    "Overlapping presets '{}' and '{}'",
+                    other.label(),
+                    preset.label()
+                ));
+            }
+        }
+    }
+    Ok(presets)
+}
+
+fn presets_overlap(a: Preset, b: Preset) -> bool {
+    match (a, b) {
+        (Preset::Direct { address: x, .. }, Preset::Direct { address: y, .. }) => x == y,
+        (Preset::Direct { address, .. }, dir @ Preset::Directory { .. })
+        | (dir @ Preset::Directory { .. }, Preset::Direct { address, .. }) => dir.matches(address),
+        (
+            Preset::Directory {
+                directory: d1,
+                ports: p1,
+                ..
+            },
+            Preset::Directory {
+                directory: d2,
+                ports: p2,
+                ..
+            },
+        ) => d1.ip() == d2.ip() && p1[0] <= p2[1] && p2[0] <= p1[1],
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -32,6 +146,49 @@ struct Management {
     label: &'static str,
 }
 
+struct ScanRound {
+    targets: BTreeSet<SocketAddr>,
+    discoveries: Vec<transport::DiscoveryTask>,
+    pending: VecDeque<SocketAddr>,
+    active: Vec<(SocketAddr, transport::Task)>,
+    pruned_after_discovery: bool,
+}
+
+impl ScanRound {
+    fn new(saved: &[SocketAddr], presets: &[Preset]) -> Self {
+        let mut round = Self {
+            targets: BTreeSet::new(),
+            discoveries: Vec::new(),
+            pending: VecDeque::new(),
+            active: Vec::new(),
+            pruned_after_discovery: false,
+        };
+        for &address in saved {
+            round.enqueue(address);
+        }
+        for &preset in presets {
+            if let Preset::Directory {
+                directory, ports, ..
+            } = preset
+                && let Some(task) = transport::DiscoveryTask::start(directory, ports)
+            {
+                round.discoveries.push(task);
+            }
+        }
+        round
+    }
+
+    fn enqueue(&mut self, address: SocketAddr) {
+        if self.targets.insert(address) {
+            self.pending.push_back(address);
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        self.discoveries.is_empty() && self.pending.is_empty() && self.active.is_empty()
+    }
+}
+
 #[derive(Resource)]
 pub struct Directory {
     presets: Vec<Preset>,
@@ -41,7 +198,7 @@ pub struct Directory {
     pub managing: bool,
     refresh: bool,
     on_page: bool,
-    scans: Vec<(SocketAddr, transport::Task)>,
+    scan: Option<ScanRound>,
     manage: Option<Management>,
 }
 
@@ -50,8 +207,10 @@ pub struct ServerDirectory;
 impl Plugin for ServerDirectory {
     fn build(&self, app: &mut App) {
         let presets =
-            serde_json::from_str(include_str!("../../../assets/config/multiplayer-servers.json"))
-                .unwrap_or_default();
+            match parse_presets(include_str!("../../../assets/config/multiplayer-servers.json")) {
+                Ok(presets) => presets,
+                Err(error) => panic!("Invalid embedded multiplayer-servers.json: {error}"),
+            };
         app.insert_resource(Directory {
             presets,
             book: None,
@@ -60,7 +219,7 @@ impl Plugin for ServerDirectory {
             managing: false,
             refresh: true,
             on_page: false,
-            scans: Vec::new(),
+            scan: None,
             manage: None,
         })
         .add_systems(Update, update.before(crate::world_menu::draw));
@@ -75,12 +234,31 @@ impl Directory {
     pub fn label(&self, address: SocketAddr) -> Option<&'static str> {
         self.presets
             .iter()
-            .find(|preset| preset.address == address)
-            .map(|preset| preset.label)
+            .copied()
+            .find(|preset| preset.matches(address))
+            .map(Preset::label)
+    }
+
+    pub fn web_route(&self, address: SocketAddr) -> Option<String> {
+        self.presets
+            .iter()
+            .copied()
+            .find_map(|preset| preset.web_route(address))
     }
 
     pub fn refresh(&mut self) {
         self.refresh = true;
+    }
+
+    pub fn enter_managing(&mut self) {
+        self.managing = true;
+        self.scan = None;
+        if self
+            .selected
+            .is_some_and(|address| !self.addresses().contains(&address))
+        {
+            self.selected = None;
+        }
     }
 
     pub fn player_name(&self, address: SocketAddr) -> Option<&str> {
@@ -96,8 +274,14 @@ impl Directory {
         let address = self
             .presets
             .iter()
-            .find(|preset| preset.label == label)?
-            .address;
+            .copied()
+            .find_map(|preset| match preset {
+                Preset::Direct {
+                    label: preset_label,
+                    address,
+                } if preset_label == label => Some(address),
+                _ => None,
+            })?;
         self.player_name(address)
     }
 
@@ -118,7 +302,7 @@ impl Directory {
     }
 
     pub fn scanning(&self) -> bool {
-        !self.scans.is_empty()
+        self.scan.is_some()
     }
 
     pub fn busy(&self) -> bool {
@@ -131,7 +315,7 @@ impl Directory {
 
     pub fn add(&mut self, root: &Path, address: SocketAddr) -> Result<(), String> {
         #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-        if self.label(address).is_none() {
+        if self.web_route(address).is_none() {
             return Err("ui-server-not-registered".into());
         }
         let mut book = self.book.clone().ok_or("ui-server-list-unavailable")?;
@@ -153,13 +337,18 @@ impl Directory {
             return Ok(());
         };
         let mut book = self.book.clone().ok_or("ui-server-list-unavailable")?;
+        if !book.addresses.contains(&address) {
+            self.selected = None;
+            return Ok(());
+        }
         book.addresses.retain(|&entry| entry != address);
         book.player_names.remove(&address);
         transport::save_book(root, &book)?;
         self.book = Some(book);
         self.selected = None;
         self.online.remove(&address);
-        self.scans.retain(|(entry, _)| *entry != address);
+        self.scan = None;
+        self.refresh = true;
         Ok(())
     }
 
@@ -173,10 +362,11 @@ impl Directory {
         if self.busy() {
             return Err("ui-server-management-retry".into());
         }
+        let route = transport::route_for(self, address);
         let deleted_token = match &action {
             Action::DeleteCharacter { token, .. } => Some(token.clone()),
             Action::Create { .. } | Action::DeleteWorld { .. } => {
-                transport::token(root, address, self.label(address))
+                transport::token(root, address, route.as_deref())
             }
             _ => None,
         };
@@ -191,7 +381,7 @@ impl Directory {
         };
         self.manage = Some(Management {
             address,
-            task: transport::Task::start(root, address, self.label(address), Some(action))?,
+            task: transport::Task::start(root, address, route.as_deref(), Some(action))?,
             deleted_token,
             created_world,
             deleted_world,
@@ -199,6 +389,100 @@ impl Directory {
             label,
         });
         Ok(())
+    }
+
+    fn prune_outside(&mut self, targets: &BTreeSet<SocketAddr>) -> bool {
+        let before = self.online.len();
+        self.online.retain(|address, _| targets.contains(address));
+        let mut changed = self.online.len() != before;
+        if !self.managing
+            && self
+                .selected
+                .is_some_and(|address| !self.online.contains_key(&address))
+        {
+            self.selected = None;
+            changed = true;
+        }
+        changed
+    }
+
+    fn poll_scan(&mut self, root: &Path) -> bool {
+        let Some(mut round) = self.scan.take() else {
+            return false;
+        };
+        let mut dirty = false;
+
+        let mut discovered = Vec::new();
+        round.discoveries.retain_mut(|task| {
+            if let Some(result) = task.poll() {
+                discovered.push(result);
+                false
+            } else {
+                true
+            }
+        });
+        for result in discovered {
+            if let Ok(addresses) = result {
+                for address in addresses {
+                    round.enqueue(address);
+                }
+            }
+            dirty = true;
+        }
+
+        // Prune vanished servers as soon as all directory queries have reported.
+        if round.discoveries.is_empty() && !round.pruned_after_discovery {
+            round.pruned_after_discovery = true;
+            if self.prune_outside(&round.targets) {
+                dirty = true;
+            }
+        }
+
+        let mut completed = Vec::new();
+        round.active.retain_mut(|(address, task)| {
+            if let Some(result) = task.poll() {
+                completed.push((*address, result));
+                false
+            } else {
+                true
+            }
+        });
+        for (address, result) in completed {
+            match result {
+                Ok(Some(status)) => {
+                    self.online.insert(address, status);
+                }
+                _ => {
+                    self.online.remove(&address);
+                    if !self.managing && self.selected == Some(address) {
+                        self.selected = None;
+                    }
+                }
+            }
+            dirty = true;
+        }
+
+        while round.active.len() < MAX_CONCURRENT_SCANS {
+            let Some(address) = round.pending.pop_front() else {
+                break;
+            };
+            let route = transport::route_for(self, address);
+            match transport::Task::start(root, address, route.as_deref(), None) {
+                Ok(task) => round.active.push((address, task)),
+                Err(_) => {
+                    if self.online.remove(&address).is_some() {
+                        dirty = true;
+                    }
+                }
+            }
+        }
+
+        if round.is_done() {
+            dirty = true;
+        } else {
+            self.scan = Some(round);
+        }
+        dirty
     }
 }
 
@@ -218,9 +502,10 @@ fn update(
         }) = directory.manage.take()
     {
         if result.is_ok() {
+            let route = transport::route_for(&directory, address);
             let label = directory.label(address);
             if let Some(token) = deleted_token {
-                transport::clear_token(&browser.library.root, address, label, &token);
+                transport::clear_token(&browser.library.root, address, route.as_deref(), &token);
             }
             if let Some(name) = player_name {
                 result = directory
@@ -253,6 +538,7 @@ fn update(
     if game.page != Page::Multiplayer {
         if directory.on_page {
             directory.on_page = false;
+            directory.scan = None;
         }
         return;
     }
@@ -266,89 +552,206 @@ fn update(
                 addresses: directory
                     .presets
                     .iter()
-                    .map(|preset| preset.address)
+                    .filter_map(|preset| match *preset {
+                        Preset::Direct { address, .. } => Some(address),
+                        Preset::Directory { .. } => None,
+                    })
                     .collect(),
                 player_names: BTreeMap::new(),
             })
         });
     }
-    if directory.refresh && !directory.managing {
+    if directory.managing {
+        directory.scan = None;
+        return;
+    }
+    let mut dirty = false;
+    if directory.refresh {
         directory.refresh = false;
-        let scans = directory
-            .addresses()
-            .iter()
-            .filter_map(|&address| {
-                transport::Task::start(
-                    &browser.library.root,
-                    address,
-                    directory.label(address),
-                    None,
-                )
-                .ok()
-                .map(|task| (address, task))
-            })
-            .collect();
-        directory.scans = scans;
-        browser.mark_dirty();
+        let round = ScanRound::new(directory.addresses(), &directory.presets);
+        directory.scan = Some(round);
+        dirty = true;
     }
-    let mut completed = Vec::new();
-    if !directory.scans.is_empty() {
-        directory.scans.retain_mut(|(address, task)| {
-            if let Some(result) = task.poll() {
-                completed.push((*address, result));
-                false
-            } else {
-                true
-            }
-        });
+    if directory.poll_scan(&browser.library.root) {
+        dirty = true;
     }
-    for (address, result) in completed {
-        match result {
-            Ok(Some(status)) => {
-                directory.online.insert(address, status);
-            }
-            _ => {
-                directory.online.remove(&address);
-            }
-        }
+    if dirty {
         browser.mark_dirty();
     }
 }
 
-pub fn token(root: &Path, address: SocketAddr, label: Option<&str>) -> Option<String> {
-    transport::token(root, address, label)
+pub fn token(root: &Path, address: SocketAddr, route: Option<&str>) -> Option<String> {
+    transport::token(root, address, route)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[test]
-fn player_names_are_local_to_a_server_address_and_old_lists_still_load() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let first = "127.0.0.1:40101".parse().unwrap();
-    let second = "127.0.0.1:40102".parse().unwrap();
-    let old_book: Book =
-        serde_json::from_str(r#"{"addresses":["127.0.0.1:40101","127.0.0.1:40102"]}"#).unwrap();
-    let mut app = App::new();
-    app.add_plugins(ServerDirectory);
-    let mut servers = app.world_mut().resource_mut::<Directory>();
-    servers.book = Some(old_book);
-    servers
-        .set_player_name(root, first, "Local Profile".into())
+mod tests {
+    use super::*;
+    use sc_world::protocol::VERSION;
+
+    fn dummy_status() -> Status {
+        Status {
+            version: VERSION,
+            challenge: None,
+            world: None,
+        }
+    }
+
+    #[test]
+    fn player_names_are_local_to_a_server_address_and_old_lists_still_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let first = "127.0.0.1:40101".parse().unwrap();
+        let second = "127.0.0.1:40102".parse().unwrap();
+        let old_book: Book =
+            serde_json::from_str(r#"{"addresses":["127.0.0.1:40101","127.0.0.1:40102"]}"#)
+                .unwrap();
+        let mut app = App::new();
+        app.add_plugins(ServerDirectory);
+        let mut servers = app.world_mut().resource_mut::<Directory>();
+        servers.book = Some(old_book);
+        servers
+            .set_player_name(root, first, "Local Profile".into())
+            .unwrap();
+        assert_eq!(servers.player_name(first), Some("Local Profile"));
+        assert_eq!(servers.player_name(second), None);
+        let saved = transport::load_book(root).unwrap();
+        assert_eq!(saved.addresses, [first, second]);
+        assert_eq!(saved.player_names[&first], "Local Profile");
+    }
+
+    #[test]
+    fn presets_validate_ranges_span_whitespace_and_overlaps() {
+        assert!(
+            parse_presets(include_str!("../../../assets/config/multiplayer-servers.json")).is_ok()
+        );
+
+        let presets = parse_presets(
+            r#"[
+                {"label": "cluster", "directory": "192.0.2.10:40100", "ports": [40101, 40199]},
+                {"label": "local", "address": "127.0.0.1:40100"}
+            ]"#,
+        )
         .unwrap();
-    assert_eq!(servers.player_name(first), Some("Local Profile"));
-    assert_eq!(servers.player_name(second), None);
-    let saved = transport::load_book(root).unwrap();
-    assert_eq!(saved.addresses, [first, second]);
-    assert_eq!(saved.player_names[&first], "Local Profile");
+        let in_range: SocketAddr = "192.0.2.10:40105".parse().unwrap();
+        let out_of_range: SocketAddr = "192.0.2.10:40200".parse().unwrap();
+        let local: SocketAddr = "127.0.0.1:40100".parse().unwrap();
+
+        assert!(presets[0].matches(in_range));
+        assert!(!presets[0].matches(out_of_range));
+        assert_eq!(
+            presets[0].web_route(in_range).as_deref(),
+            Some("cluster:40105")
+        );
+        assert_eq!(presets[1].web_route(local).as_deref(), Some("local"));
+
+        assert!(parse_presets("[]").is_err());
+        assert!(
+            parse_presets(r#"[{"label":"   ","address":"127.0.0.1:40100"}]"#).is_err()
+        );
+        assert!(
+            parse_presets(
+                r#"[{"label":"a","directory":"192.0.2.10:40100","ports":[40199,40101]}]"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_presets(
+                r#"[{"label":"a","directory":"192.0.2.10:40100","ports":[40001,40500]}]"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_presets(
+                r#"[
+                    {"label":"a","directory":"192.0.2.10:40100","ports":[40101,40150]},
+                    {"label":"b","address":"192.0.2.10:40120"}
+                ]"#
+            )
+            .is_err()
+        );
+        assert!(
+            parse_presets(
+                r#"[
+                    {"label":"dup","address":"127.0.0.1:40100"},
+                    {"label":"dup","address":"127.0.0.1:40101"}
+                ]"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn managing_cancels_active_scan_and_pruning_clears_vanished_servers() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let booked: SocketAddr = "127.0.0.1:40100".parse().unwrap();
+        let discovered: SocketAddr = "192.0.2.10:40105".parse().unwrap();
+        let mut app = App::new();
+        app.add_plugins(ServerDirectory);
+        let mut dir = app.world_mut().resource_mut::<Directory>();
+        dir.book = Some(Book {
+            addresses: vec![booked],
+            player_names: BTreeMap::new(),
+        });
+        dir.online.insert(booked, dummy_status());
+        dir.online.insert(discovered, dummy_status());
+        dir.selected = Some(discovered);
+        dir.scan = Some(ScanRound {
+            targets: BTreeSet::from([booked]),
+            discoveries: Vec::new(),
+            pending: VecDeque::new(),
+            active: Vec::new(),
+            pruned_after_discovery: false,
+        });
+
+        // Entering manage mode cancels scanning and clears unbooked selection.
+        dir.enter_managing();
+        assert!(!dir.scanning());
+        assert_eq!(dir.selected, None);
+
+        // Removing an unbooked address leaves Book untouched.
+        dir.selected = Some(discovered);
+        dir.remove(root).unwrap();
+        assert_eq!(dir.addresses(), &[booked]);
+        assert_eq!(dir.selected, None);
+
+        // Exiting manage mode and pruning against a round without `discovered` drops it early.
+        dir.managing = false;
+        dir.selected = Some(discovered);
+        assert!(dir.prune_outside(&BTreeSet::from([booked])));
+        assert!(dir.online.contains_key(&booked));
+        assert!(!dir.online.contains_key(&discovered));
+        assert_eq!(dir.selected, None);
+    }
 }
 
 type Reply = Result<Option<Status>, String>;
+type DiscoveryReply = Result<Vec<SocketAddr>, String>;
 
 #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
 mod transport {
     use super::*;
-    use sc_server::server_connection;
     use bevy::tasks::{IoTaskPool, futures::check_ready};
+    use sc_server::server_connection;
+
+    pub(super) fn route_for(_: &Directory, _: SocketAddr) -> Option<String> {
+        None
+    }
+
+    pub(super) struct DiscoveryTask(bevy::tasks::Task<DiscoveryReply>);
+    impl DiscoveryTask {
+        pub(super) fn start(directory: SocketAddr, ports: [u16; 2]) -> Option<Self> {
+            Some(Self(
+                IoTaskPool::get()
+                    .spawn(async move { server_connection::list_servers(directory, ports) }),
+            ))
+        }
+
+        pub(super) fn poll(&mut self) -> Option<DiscoveryReply> {
+            check_ready(&mut self.0)
+        }
+    }
 
     pub(super) struct Task(bevy::tasks::Task<Reply>);
     impl Task {
@@ -407,9 +810,9 @@ mod transport {
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 mod transport {
     use super::*;
-    use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
     use crate::web_multiplayer::Socket;
     use bevy::platform::time::Instant;
+    use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
     use std::time::Duration;
     use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -421,9 +824,24 @@ mod transport {
         fn saveGameServerBook(book: &str) -> bool;
     }
 
+    pub(super) fn route_for(directory: &Directory, address: SocketAddr) -> Option<String> {
+        directory.web_route(address)
+    }
+
+    pub(super) struct DiscoveryTask;
+    impl DiscoveryTask {
+        pub(super) fn start(_: SocketAddr, _: [u16; 2]) -> Option<Self> {
+            None
+        }
+
+        pub(super) fn poll(&mut self) -> Option<DiscoveryReply> {
+            None
+        }
+    }
+
     pub(super) struct Task {
         socket: Socket,
-        label: String,
+        route: String,
         started: Instant,
         sent: bool,
         token: Option<String>,
@@ -434,16 +852,16 @@ mod transport {
         pub(super) fn start(
             root: &Path,
             address: SocketAddr,
-            label: Option<&str>,
+            route: Option<&str>,
             action: Option<Action>,
         ) -> Result<Self, String> {
-            let label = label.ok_or("ui-server-not-registered")?;
+            let route = route.ok_or("ui-server-not-registered")?;
             Ok(Self {
-                socket: Socket::open(label),
-                label: label.into(),
+                socket: Socket::open(route),
+                route: route.into(),
                 started: Instant::now(),
                 sent: false,
-                token: token(root, address, Some(label)),
+                token: token(root, address, Some(route)),
                 action,
             })
         }
@@ -473,7 +891,7 @@ mod transport {
                             let challenge =
                                 status.challenge.ok_or("ui-server-management-unavailable")?;
                             let ciphertext =
-                                crate::web_multiplayer::protect(&self.label, challenge, action)?;
+                                crate::web_multiplayer::protect(&self.route, challenge, action)?;
                             self.socket
                                 .send(&ClientMessage::ManageServer { ciphertext })?;
                         } else {
@@ -504,13 +922,13 @@ mod transport {
             .ok_or_else(|| "ui-server-list-unavailable".into())
     }
 
-    pub(super) fn token(_: &Path, _: SocketAddr, label: Option<&str>) -> Option<String> {
-        crate::web_multiplayer::stored_token(label?)
+    pub(super) fn token(_: &Path, _: SocketAddr, route: Option<&str>) -> Option<String> {
+        crate::web_multiplayer::stored_token(route?)
     }
 
-    pub(super) fn clear_token(_: &Path, _: SocketAddr, label: Option<&str>, rejected: &str) {
-        if let Some(label) = label {
-            crate::web_multiplayer::clear_token(label, rejected);
+    pub(super) fn clear_token(_: &Path, _: SocketAddr, route: Option<&str>, rejected: &str) {
+        if let Some(route) = route {
+            crate::web_multiplayer::clear_token(route, rejected);
         }
     }
 }

@@ -1,4 +1,4 @@
 [
-  {"label": "ui-server-aliyun", "address": "47.103.61.134:40101"},
+  {"label": "ui-server-aliyun", "directory": "47.103.61.134:40100", "ports": [40101, 40199]},
   {"label": "ui-server-local", "address": "127.0.0.1:40100"}
 ]
