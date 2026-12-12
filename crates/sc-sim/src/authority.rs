@@ -1262,6 +1262,9 @@ impl Core {
             return ServerMessage::Error("Unknown snapshot player".into());
         };
         let center = Vec3::from_array(owner.view.position);
+        let near = |position: [f32; 3]| {
+            center.distance_squared(Vec3::from_array(position)) <= 128f32.powi(2)
+        };
         ServerMessage::Snapshot {
             movement: owner
                 .body
@@ -1300,9 +1303,7 @@ impl Core {
                 .filter(|&&other| other != id)
                 .filter_map(|other| {
                     let player = self.player(*other)?;
-                    if center.distance_squared(Vec3::from_array(player.view.position))
-                        > 128f32.powi(2)
-                    {
+                    if !near(player.view.position) {
                         return None;
                     }
                     Some(player.network_view(self.tick(), false))
@@ -1338,6 +1339,7 @@ impl Core {
             creatures: self
                 .simulation
                 .creatures()
+                .filter(|a| near(a.view.position))
                 .map(|a| a.view.owned())
                 .collect(),
             burning: self.burning_views(center),
@@ -1345,13 +1347,13 @@ impl Core {
             pickables: self
                 .simulation
                 .pickables()
-                .filter(|p| center.distance_squared(Vec3::from_array(p.position)) <= 128f32.powi(2))
+                .filter(|p| near(p.position))
                 .cloned()
                 .collect(),
             projectiles: self
                 .simulation
                 .projectiles()
-                .filter(|p| center.distance_squared(Vec3::from_array(p.position)) <= 128f32.powi(2))
+                .filter(|p| near(p.position))
                 .cloned()
                 .collect(),
         }

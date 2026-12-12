@@ -351,3 +351,35 @@ fn isolated_cold_scenes_export_body_pending_and_transaction_results_without_leav
     );
     assert_eq!(authority.creature_count(), 0);
 }
+
+#[test]
+fn snapshot_culls_distant_creatures() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = Core::open(
+        Config {
+            seed: 42,
+            flat: true,
+            survival: false,
+            natural_spawning: false,
+            save: directory.path().join("snapshot-cull.server.json"),
+            source: None,
+        },
+        Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap();
+    let (player, _) = core.join("Scout".into(), None).unwrap();
+    let center = Vec3::from_array(core.player(player).unwrap().view.position);
+    let nearby = core
+        .spawn_creature("Cow_Brown", center + Vec3::new(128., 0., 0.), 0., 2.)
+        .unwrap();
+    core.spawn_creature("Cow_Brown", center + Vec3::new(129., 0., 0.), 0., 2.)
+        .unwrap();
+    let sc_world::protocol::ServerMessage::Snapshot { creatures, .. } = core.snapshot(player)
+    else {
+        panic!("Expected player snapshot");
+    };
+    assert_eq!(
+        creatures.iter().map(|c| c.id).collect::<Vec<_>>(),
+        vec![nearby]
+    );
+}
