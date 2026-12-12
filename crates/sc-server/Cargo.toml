@@ -1,0 +1,36 @@
+[package]
+name = "sc-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+server = []
+web-preview = []
+
+[dependencies]
+sc-core = { path = "../sc-core" }
+sc-electric = { path = "../sc-electric" }
+sc-world = { path = "../sc-world" }
+sc-sim = { path = "../sc-sim" }
+bevy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = { workspace = true }
+directories = { workspace = true }
+tempfile = { workspace = true }
+getrandom = { workspace = true }
+rand_chacha = { workspace = true }
+crypto_box = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+argon2 = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true }
+
+[lints]
+workspace = true

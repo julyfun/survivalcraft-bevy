@@ -1,0 +1,191 @@
+//! Browser scheduling and mesh transport. Both clients build with ChunkMesh::build.
+use super::{ChunkMesh, IVec2, Terrain};
+use sc_world::terrain::mesh_transfer;
+use bevy::{
+    asset::RenderAssetUsages,
+    mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues},
+};
+use js_sys::{Array, Float32Array, Int32Array, Uint16Array, Uint32Array};
+use std::cell::RefCell;
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = window)]
+    fn reserveTerrainMesh() -> u32;
+    #[wasm_bindgen(js_namespace = window)]
+    fn postTerrainMesh(id: u32, request: Array);
+    #[wasm_bindgen(js_namespace = window)]
+    fn takeTerrainMesh(id: u32) -> JsValue;
+    #[wasm_bindgen(js_namespace = window)]
+    fn forgetTerrainMesh(id: u32);
+}
+
+pub(super) struct Job(u32);
+
+impl Job {
+    pub(super) fn start(world: &Terrain, key: IVec2) -> Option<Self> {
+        let id = reserveTerrainMesh();
+        if id == 0 {
+            return None;
+        }
+        postTerrainMesh(id, mesh_transfer::encode(world, key));
+        Some(Self(id))
+    }
+
+    pub(super) fn poll(&self) -> Option<Result<ChunkMesh, ()>> {
+        let data = takeTerrainMesh(self.0);
+        if data.is_undefined() {
+            return None;
+        }
+        Some(data.dyn_into::<Array>().map(decode_chunk).map_err(|_| ()))
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        forgetTerrainMesh(self.0);
+    }
+}
+
+thread_local! {
+    static HALO: RefCell<Terrain> = RefCell::new(Terrain::new(0, false));
+}
+
+pub fn build(request: Array) -> Array {
+    let chunk = HALO.with_borrow_mut(|world| {
+        let key = mesh_transfer::decode(request, world);
+        ChunkMesh::build(world, key)
+    });
+    let result = Array::new();
+    let lamps: Vec<_> = chunk
+        .lamps
+        .iter()
+        .flat_map(|(p, light, face)| [p.x, p.y, p.z, i32::from(*light), i32::from(*face)])
+        .collect();
+    result.push(&Int32Array::from(lamps.as_slice()));
+    result.push(&encode_mesh(&chunk.terrain));
+    result.push(
+        &chunk
+            .fire
+            .as_ref()
+            .map_or(JsValue::NULL, |mesh| encode_mesh(mesh).into()),
+    );
+    result.push(
+        &chunk
+            .cutout
+            .as_ref()
+            .map_or(JsValue::NULL, |mesh| encode_mesh(mesh).into()),
+    );
+    result
+}
+
+fn decode_chunk(result: Array) -> ChunkMesh {
+    let lamps = result.get(0).unchecked_into::<Int32Array>().to_vec();
+    let fire = result.get(2);
+    let cutout = result.get(3);
+    ChunkMesh {
+        lamps: lamps
+            .chunks_exact(5)
+            .map(|v| {
+                (
+                    bevy::math::IVec3::new(v[0], v[1], v[2]),
+                    v[3] as u8,
+                    v[4] as u8,
+                )
+            })
+            .collect(),
+        terrain: decode_mesh(result.get(1).unchecked_into()),
+        cutout: (!cutout.is_null() && !cutout.is_undefined())
+            .then(|| decode_mesh(cutout.unchecked_into())),
+        fire: (!fire.is_null()).then(|| decode_mesh(fire.unchecked_into())),
+    }
+}
+
+fn encode_mesh(mesh: &Mesh) -> Array {
+    let result = Array::new();
+    for attribute in [
+        Mesh::ATTRIBUTE_POSITION,
+        Mesh::ATTRIBUTE_NORMAL,
+        Mesh::ATTRIBUTE_UV_0,
+        Mesh::ATTRIBUTE_UV_1,
+        Mesh::ATTRIBUTE_COLOR,
+    ] {
+        let values = match mesh.attribute(attribute) {
+            Some(VertexAttributeValues::Float32x2(values)) => {
+                Float32Array::from(values.as_flattened()).into()
+            }
+            Some(VertexAttributeValues::Float32x3(values)) => {
+                Float32Array::from(values.as_flattened()).into()
+            }
+            Some(VertexAttributeValues::Float32x4(values)) => {
+                Float32Array::from(values.as_flattened()).into()
+            }
+            _ => JsValue::NULL,
+        };
+        result.push(&values);
+    }
+    let packed_colors = match mesh.attribute(crate::air_fog_view::ATTRIBUTE_PACKED_COLOR) {
+        Some(VertexAttributeValues::Unorm16x4(values)) => {
+            Uint16Array::from(values.as_flattened()).into()
+        }
+        _ => JsValue::NULL,
+    };
+    result.push(&packed_colors);
+    let indices = match mesh.indices() {
+        Some(Indices::U16(indices)) => Uint16Array::from(indices.as_slice()).into(),
+        Some(Indices::U32(indices)) => Uint32Array::from(indices.as_slice()).into(),
+        None => JsValue::NULL,
+    };
+    result.push(&indices);
+    result
+}
+
+fn vertices<const N: usize>(values: JsValue) -> Vec<[f32; N]> {
+    let values: Float32Array = values.unchecked_into();
+    let mut result = vec![[0.; N]; values.length() as usize / N];
+    values.copy_to(result.as_flattened_mut());
+    result
+}
+
+fn decode_mesh(data: Array) -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vertices::<3>(data.get(0)))
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vertices::<2>(data.get(2)));
+    let normals = data.get(1);
+    if !normals.is_null() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vertices::<3>(normals));
+    }
+    let tiles = data.get(3);
+    if !tiles.is_null() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vertices::<2>(tiles));
+    }
+    let colors = data.get(4);
+    if !colors.is_null() {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vertices::<4>(colors));
+    }
+    let packed = data.get(5);
+    if !packed.is_null() {
+        let words = packed.unchecked_into::<Uint16Array>().to_vec();
+        let colors: Vec<[u16; 4]> = words
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect();
+        mesh.insert_attribute(
+            crate::air_fog_view::ATTRIBUTE_PACKED_COLOR,
+            VertexAttributeValues::Unorm16x4(colors),
+        );
+    }
+    let indices = data.get(6);
+    if !indices.is_null() {
+        if indices.is_instance_of::<Uint16Array>() {
+            mesh.insert_indices(Indices::U16(indices.unchecked_into::<Uint16Array>().to_vec()));
+        } else {
+            mesh.insert_indices(Indices::U32(indices.unchecked_into::<Uint32Array>().to_vec()));
+        }
+    }
+    mesh
+}

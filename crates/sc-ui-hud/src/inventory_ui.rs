@@ -1,0 +1,1409 @@
+//! Inventory presentation sends observed-slot intents. It never edits the client replica.
+#[cfg(test)]
+#[path = "ui_feedback_tests.rs"]
+mod ui_feedback_tests;
+use sc_client::{
+    Page,
+    Session,
+    client::Client,
+};
+use sc_world::{
+    inventory::Slot,
+    protocol::Intent,
+};
+use bevy::{
+    ecs::system::SystemParam,
+    input::{ButtonState, touch::TouchPhase},
+    prelude::*,
+    window::{PrimaryWindow, WindowEvent},
+};
+
+#[derive(Component)]
+pub struct Panel;
+#[derive(Component)]
+pub struct Cell(pub usize);
+#[derive(Component)]
+pub struct CellImage(pub usize);
+#[derive(Component)]
+pub struct CellText(pub usize);
+#[derive(Component)]
+pub struct HealthBar(pub usize);
+#[derive(Component)]
+pub struct Info;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotPointer {
+    Mouse(MouseButton),
+    Touch(u64),
+}
+
+impl SlotPointer {
+    fn right(self) -> bool {
+        self == Self::Mouse(MouseButton::Right)
+    }
+}
+
+#[derive(Clone)]
+pub struct Press {
+    from: usize,
+    source: Slot,
+    bench: Option<sc_world::protocol::BenchTarget>,
+    point: Vec2,
+    since: f64,
+    pointer: SlotPointer,
+    pub dragging: bool,
+    held: bool,
+}
+#[derive(Resource, Default)]
+pub struct Gesture {
+    clothing_context: bool,
+    page: Option<Page>,
+    cursor: Vec2,
+    mouse_cursor: Vec2,
+    pub pressed: Option<Press>,
+    pub split: Option<usize>,
+    context: Option<sc_world::protocol::BenchTarget>,
+    shift: u8,
+    creative_context: Option<(usize, usize)>,
+    weapon_context: Option<sc_world::weapon_editor::Binding>,
+}
+fn label(text: &str, size: f32) -> impl Bundle {
+    (
+        crate::ui::text(text, if size >= 20. { 24. } else { 12. }),
+        TextColor(if size >= 20. {
+            Color::srgba(1., 1., 1., 192. / 255.)
+        } else {
+            Color::WHITE
+        }),
+        Pickable::IGNORE,
+    )
+}
+#[derive(Component)]
+pub struct CellHighlight(pub usize);
+#[derive(Component)]
+pub struct SplitLabel(pub usize);
+#[derive(Component)]
+pub struct CraftTitle;
+#[derive(Component)]
+pub struct CraftOutput(bool);
+#[derive(Component)]
+pub struct CraftInput(usize);
+#[derive(Component)]
+pub struct CraftArrow(u8);
+#[derive(Component)]
+pub struct Ellipsis;
+fn placed(left: f32, top: f32) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(left),
+        top: Val::Px(top),
+        ..default()
+    }
+}
+#[derive(Resource)]
+pub struct CraftArrows(Vec<(u8, Handle<Image>)>);
+
+pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    commands.init_resource::<Gesture>();
+    commands.insert_resource(CraftArrows(
+        crate::crafting_ui::layouts()
+            .iter()
+            .map(|v| (v.size, images.add(crate::crafting_ui::arrow(v))))
+            .collect(),
+    ));
+}
+
+pub fn mount(
+    mut commands: Commands,
+    game: Res<Session>,
+    panel: Option<Single<&mut crate::ui::panel_motion::Motion, With<Panel>>>,
+    arrows: Res<CraftArrows>,
+) {
+    let visible = game.world_ui_page() == Page::Craft
+        && !game.creative_inventory()
+        && !game.clothing_open
+        && game.weapon_edit.is_none()
+        && !game.bench.chest;
+    if let Some(mut panel) = panel {
+        panel.open = visible;
+        return;
+    }
+    // Tree and archetype allocation can otherwise stall the first inventory frame on Web.
+    let prepare = cfg!(target_arch = "wasm32")
+        && game.started
+        && game.page == Page::Loading
+        && !game.inventory.creative;
+    if !visible && !prepare {
+        return;
+    }
+    let Some(layout) = crate::crafting_ui::layout(2) else {
+        return;
+    };
+    commands
+        .spawn((
+            Panel,
+            if visible {
+                crate::ui::panel_motion::Motion::opening()
+            } else {
+                crate::ui::panel_motion::Motion::default()
+            },
+            Visibility::Hidden,
+            crate::ui::INVENTORY_PANEL,
+            Pickable::IGNORE,
+            crate::ui::inventory_panel_root(),
+        ))
+        .with_children(|p| {
+            p.spawn((Node {
+                width: Val::Px(layout.panel[0]),
+                height: Val::Px(layout.panel[1]),
+
+                ..default()
+            },))
+                .with_children(|p| {
+                    p.spawn((
+                        crate::inventory_skin::Skin("inventory-panel"),
+                        Pickable::IGNORE,
+                    ));
+                    for (size, image) in &arrows.0 {
+                        p.spawn((
+                            CraftArrow(*size),
+                            ImageNode::new(image.clone()),
+                            Pickable::IGNORE,
+                            Node {
+                                width: Val::Px(layout.panel[0]),
+                                height: Val::Px(layout.panel[1]),
+                                ..placed(0., 0.)
+                            },
+                        ));
+                    }
+                    p.spawn((
+                        CraftTitle,
+                        label(&layout.title, 24.),
+                        placed(layout.title_position[0], layout.title_position[1]),
+                    ));
+                    p.spawn((
+                        label("Inventory", 24.),
+                        sc_i18n::i18n::Localized("ui-inventory-title"),
+                        placed(layout.inventory[0], layout.title_position[1]),
+                    ));
+                    for row in 0..4 {
+                        for col in 0..4 {
+                            p.spawn(placed(
+                                layout.inventory[0] + layout.slot[0] * col as f32,
+                                layout.inventory[1] + layout.slot[1] * row as f32,
+                            ))
+                            .with_children(|p| cell(p, 10 + row * 4 + col, layout.slot[0]));
+                        }
+                    }
+                    for row in 0..3 {
+                        for col in 0..3 {
+                            p.spawn((
+                                CraftInput(row * 3 + col),
+                                placed(
+                                    layout.grid[0] + layout.slot[0] * col as f32,
+                                    layout.grid[1] + layout.slot[1] * row as f32,
+                                ),
+                            ))
+                            .with_children(|p| cell(p, 26 + row * 3 + col, layout.slot[0]));
+                        }
+                    }
+                    crate::furnace_ui::contents(p);
+                    p.spawn((
+                        CraftOutput(false),
+                        placed(layout.result[0], layout.result[1]),
+                    ))
+                    .with_children(|p| cell(p, 35, 72.));
+                    p.spawn((
+                        CraftOutput(true),
+                        placed(layout.remains[0], layout.remains[1]),
+                    ))
+                    .with_children(|p| {
+                        cell(p, 36, 72.);
+                        p.spawn((
+                            Ellipsis,
+                            crate::ui::centered_text("...", 24., 72.),
+                            TextColor(Color::srgba(0., 0., 0., 0.25)),
+                            Node {
+                                width: Val::Px(72.),
+                                height: Val::Px(72.),
+
+                                ..placed(0., 0.)
+                            },
+                        ));
+                    });
+                });
+            p.spawn((
+                Info,
+                label("", 16.),
+                Node {
+                    position_type: PositionType::Absolute,
+                    bottom: Val::Px(94.),
+                    max_width: Val::Percent(85.),
+                    ..default()
+                },
+            ));
+        });
+}
+fn queue_move(game: &Session, client: &mut Client, intent: Intent) {
+    if let Intent::ContainerMove {
+        bench,
+        from,
+        to,
+        source,
+        target,
+        single,
+        split,
+    } = intent
+    {
+        if game.clothing_open
+            && (from as usize >= sc_world::clothing::FIRST || to as usize >= sc_world::clothing::FIRST)
+        {
+            client.queue(Intent::ClothingMove {
+                from,
+                to,
+                source,
+                target,
+                single,
+                split,
+            });
+            return;
+        }
+        if game.creative_inventory() {
+            if let (Some(from), Some(to)) = (
+                game.creative_slot(from as usize),
+                game.creative_slot(to as usize),
+            ) {
+                client.queue(Intent::CreativeMove {
+                    from: from as u16,
+                    to: to as u16,
+                    source,
+                    target,
+                    single,
+                    split,
+                });
+            }
+            return;
+        }
+        if from < 26 && to < 26 {
+            client.queue(Intent::InventoryMove {
+                from,
+                to,
+                source,
+                target,
+                single,
+                split,
+            });
+        } else if game.bench.position.is_none() || bench.is_some() {
+            client.queue(Intent::ContainerMove {
+                bench,
+                from,
+                to,
+                source,
+                target,
+                single,
+                split,
+            });
+        }
+    }
+}
+type TitleFilter = (
+    With<CraftTitle>,
+    Without<Info>,
+    Without<CraftInput>,
+    Without<CraftOutput>,
+);
+type OutputFilter = (Without<CraftTitle>, Without<CraftInput>);
+type InputFilter = (Without<CraftTitle>, Without<CraftOutput>);
+#[allow(clippy::too_many_arguments)] // Independent Bevy UI queries.
+pub fn crafting_labels(
+    game: Res<Session>,
+    locale: Res<sc_i18n::i18n::I18n>,
+    panel: Option<Single<&crate::ui::panel_motion::Motion, With<Panel>>>,
+    mut titles: Query<(&mut Text, &mut Node), TitleFilter>,
+    mut outputs: Query<(&CraftOutput, &mut Node), OutputFilter>,
+    mut inputs: Query<(&CraftInput, &mut Node), InputFilter>,
+    mut message: Query<&mut Text, (With<Info>, Without<CraftTitle>)>,
+    mut arrows: Query<(&CraftArrow, &mut Visibility)>,
+    mut remains_labels: Query<&mut TextColor, With<Ellipsis>>,
+) {
+    if panel.is_some_and(|panel| !panel.open) {
+        return;
+    }
+    let size = if game.bench.furnace {
+        4
+    } else {
+        game.crafting.size
+    };
+    let Some(layout) = crate::crafting_ui::layout(size) else {
+        return;
+    };
+    for (mut title, mut node) in &mut titles {
+        let value = locale.text(match size {
+            4 => "ui-furnace-title",
+            3 => "ui-crafting-table",
+            _ => "ui-crafting-hand",
+        });
+        sc_i18n::native_fonts::set_text(&mut title, &value);
+        node.reborrow()
+            .map_unchanged(|node| &mut node.left)
+            .set_if_neq(Val::Px(layout.title_position[0]));
+        node.reborrow()
+            .map_unchanged(|node| &mut node.top)
+            .set_if_neq(Val::Px(layout.title_position[1]));
+    }
+    for (input, mut node) in &mut inputs {
+        node.reborrow()
+            .map_unchanged(|node| &mut node.left)
+            .set_if_neq(Val::Px(layout.grid[0] + 72. * (input.0 % 3) as f32));
+        node.reborrow()
+            .map_unchanged(|node| &mut node.top)
+            .set_if_neq(Val::Px(layout.grid[1] + 72. * (input.0 / 3) as f32));
+    }
+    for (slot, mut node) in &mut outputs {
+        let p = if slot.0 {
+            layout.remains
+        } else {
+            layout.result
+        };
+        node.reborrow()
+            .map_unchanged(|node| &mut node.left)
+            .set_if_neq(Val::Px(p[0]));
+        node.reborrow()
+            .map_unchanged(|node| &mut node.top)
+            .set_if_neq(Val::Px(p[1]));
+    }
+    for (arrow, mut visible) in &mut arrows {
+        *visible = if arrow.0 == size {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+    for mut color in &mut remains_labels {
+        color.0 = Color::srgba(0., 0., 0., if size == 3 { 96. } else { 64. } / 255.);
+    }
+    for mut text in &mut message {
+        let next = if game.bench.furnace {
+            game.furnace.message.clone()
+        } else {
+            game.crafting.message.clone()
+        }
+        .unwrap_or_default();
+        sc_i18n::native_fonts::set_text(&mut text, &next);
+    }
+}
+
+pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
+    p.spawn((
+        Cell(i),
+        Node {
+            width: Val::Px(size),
+            height: Val::Px(size),
+            border: UiRect::ZERO,
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+        BorderColor::all(Color::NONE),
+    ))
+    .with_children(|p| {
+        p.spawn((
+            crate::inventory_skin::Skin(if size < 72. {
+                "hot-slot"
+            } else if i < 10 {
+                "short-slot"
+            } else {
+                "slot"
+            }),
+            Pickable::IGNORE,
+        ));
+        p.spawn((
+            CellHighlight(i),
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.),
+                height: Val::Percent(100.),
+                border: UiRect::all(Val::Px(1.)),
+                ..default()
+            },
+            BorderColor::all(Color::NONE),
+            BackgroundColor(Color::NONE),
+        ));
+        p.spawn((
+            SplitLabel(i),
+            sc_i18n::i18n::Localized("ui-inventory-split"),
+            crate::ui::text("Split", 12. * size / 72.),
+            TextColor(Color::srgb_u8(255, 64, 0)),
+            Pickable::IGNORE,
+            Visibility::Hidden,
+            placed(2. * size / 72., 0.),
+        ));
+        p.spawn((
+            CellImage(i),
+            ImageNode::default(),
+            Pickable::IGNORE,
+            Node {
+                width: Val::Px(size - 4.),
+                height: Val::Px(size - 4.),
+                ..default()
+            },
+        ));
+        p.spawn((
+            CellText(i),
+            crate::ui::text("", 24. * size / 72.),
+            TextColor(Color::WHITE),
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(6. * size / 72.),
+                bottom: Val::Px(2. * size / 72.),
+                ..default()
+            },
+        ));
+        crate::value_bar_ui::spawn(p, HealthBar(i), true);
+    });
+}
+// Read the ordered window event stream: the generic pointer backend folds all cursor moves
+// into one frame position, which otherwise turns a fast press/move/release into a click at its end.
+// Geometry comes from Bevy's computed layout, so resizing and DPI changes remain supported.
+#[allow(clippy::too_many_arguments)] // Bevy system parameters.
+pub fn input(
+    mut events: MessageReader<WindowEvent>,
+    mut commands: Commands,
+    assets: Option<Res<AssetServer>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    cells: Query<(
+        Entity,
+        &Cell,
+        &ComputedNode,
+        &UiGlobalTransform,
+        Option<&InheritedVisibility>,
+    )>,
+    active_panels: crate::ui::panel_motion::ActivePanel,
+    time: Res<Time>,
+    mut game: ResMut<Session>,
+    mut client: ResMut<Client>,
+    mut gesture: ResMut<Gesture>,
+    dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
+    stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
+    ui_scale: Option<Res<UiScale>>,
+    cameras: Query<&GlobalTransform, With<sc_client::Player>>,
+    processing_cells: Query<
+        (&ComputedNode, &UiGlobalTransform),
+        With<crate::weapon_ui::ProcessingOnly>,
+    >,
+) {
+    // Inventory UI clears the split source when the modal panel changes;
+    // ordinary help dialogs clear input while retaining that source.
+    if gesture.page != Some(game.page) {
+        gesture.pressed = None;
+        gesture.split = None;
+        gesture.shift = 0;
+        gesture.page = Some(game.page);
+    }
+    if gesture.weapon_context != game.weapon_edit {
+        gesture.pressed = None;
+        gesture.split = None;
+        gesture.weapon_context = game.weapon_edit;
+    }
+    if voltage.as_ref().is_some_and(|v| v.blocks())
+        || (game.page == Page::Stats && stats_dialog.as_ref().is_some_and(|d| d.open()))
+    {
+        for event in events.read() {
+            if let WindowEvent::CursorMoved(event) = event {
+                gesture.mouse_cursor = event.position;
+            }
+        }
+        gesture.pressed = None;
+        gesture.shift = 0;
+        return;
+    }
+    if dialog.as_ref().is_some_and(|d| d.open) {
+        events.clear();
+        gesture.pressed = None;
+        gesture.split = None;
+        return;
+    }
+    let play_sound = game.sound;
+    let mut click = || {
+        if play_sound && let Some(assets) = &assets {
+            crate::ui::frontend::click(&mut commands, assets);
+        }
+    };
+    let creative_context = game
+        .creative_inventory()
+        .then_some((game.inventory.category, game.inventory.page));
+    if gesture.context != game.bench.target
+        || gesture.creative_context != creative_context
+        || gesture.clothing_context != game.clothing_open
+    {
+        gesture.pressed = None;
+        gesture.split = None;
+        gesture.context = game.bench.target.clone();
+        gesture.creative_context = creative_context;
+        gesture.clothing_context = game.clothing_open;
+    }
+    let inventory_open = matches!(game.page, Page::Craft | Page::Stats);
+    let playing = game.playing && crate::survival_hud::available(&game);
+    if !inventory_open && !playing {
+        gesture.pressed = None;
+        gesture.split = None;
+    }
+    let valid: [bool; 96] =
+        std::array::from_fn(|i| (inventory_open || i < 10) && game.slot_exists(i));
+    let weapon_open = game.weapon_edit.is_some();
+    let processing_only = |point: Vec2| {
+        weapon_open
+            && processing_cells.iter().any(|(node, transform)| {
+                node.contains_point(*transform, point * window.scale_factor())
+            })
+    };
+    let hit = |point: Vec2| {
+        cells
+            .iter()
+            .find(|(entity, cell, node, transform, visible)| {
+                visible.is_none_or(|v| v.get())
+                    && valid.get(cell.0).copied().unwrap_or(false)
+                    && node.contains_point(**transform, point * window.scale_factor())
+                    && active_panels.contains(*entity)
+            })
+            .map(|(_, cell, _, _, _)| cell.0)
+    };
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    let mut touch_scale = None;
+    for event in events.read() {
+        if let WindowEvent::CursorMoved(event) = event {
+            gesture.mouse_cursor = event.position;
+        }
+        if matches!(event, WindowEvent::WindowFocused(e) if !e.focused) {
+            gesture.pressed = None;
+            gesture.shift = 0;
+        }
+        if !inventory_open && !playing {
+            continue;
+        }
+        let touch_active = gesture
+            .pressed
+            .as_ref()
+            .is_some_and(|press| matches!(press.pointer, SlotPointer::Touch(_)));
+        let (point, button) = match event {
+            WindowEvent::KeyboardInput(event)
+                if inventory_open
+                    && matches!(event.key_code, KeyCode::ShiftLeft | KeyCode::ShiftRight) =>
+            {
+                let bit = if event.key_code == KeyCode::ShiftLeft {
+                    1
+                } else {
+                    2
+                };
+                if event.state == ButtonState::Pressed {
+                    gesture.shift |= bit;
+                } else {
+                    gesture.shift &= !bit;
+                }
+                continue;
+            }
+            WindowEvent::CursorMoved(_) if inventory_open && !touch_active => {
+                (gesture.mouse_cursor, None)
+            }
+            WindowEvent::MouseButtonInput(event)
+                if inventory_open
+                    && !touch_active
+                    && matches!(event.button, MouseButton::Left | MouseButton::Right) =>
+            {
+                (
+                    gesture.mouse_cursor,
+                    Some((SlotPointer::Mouse(event.button), event.state)),
+                )
+            }
+            WindowEvent::TouchInput(event) => {
+                let pointer = SlotPointer::Touch(event.id);
+                let owns_press = gesture
+                    .pressed
+                    .as_ref()
+                    .is_some_and(|p| p.pointer == pointer);
+                let button = match event.phase {
+                    TouchPhase::Started if gesture.pressed.is_none() => {
+                        Some((pointer, ButtonState::Pressed))
+                    }
+                    TouchPhase::Moved if owns_press => None,
+                    TouchPhase::Ended if owns_press => Some((pointer, ButtonState::Released)),
+                    TouchPhase::Canceled if owns_press => {
+                        gesture.pressed = None;
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let point = event.position;
+                #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+                let point = point
+                    * *touch_scale.get_or_insert_with(crate::web_touch::position_scale);
+                (point, button)
+            }
+            _ => continue,
+        };
+        gesture.cursor = point;
+        if let Some(press) = gesture.pressed.as_mut()
+            && point.distance(press.point) > 10. * ui_scale.as_ref().map_or(1., |scale| scale.0)
+        {
+            press.dragging = true;
+        }
+        if let Some((pointer, state)) = button {
+            if state == ButtonState::Pressed {
+                if processing_only(gesture.cursor) {
+                    gesture.pressed = None;
+                    continue;
+                }
+                gesture.pressed = hit(gesture.cursor).map(|from| Press {
+                    from,
+                    source: game.inventory_slot(from),
+                    bench: game.bench.target.clone(),
+                    point: gesture.cursor,
+                    since: time.elapsed_secs_f64(),
+                    pointer,
+                    dragging: false,
+                    held: false,
+                });
+            } else if gesture
+                .pressed
+                .as_ref()
+                .is_some_and(|press| pointer == press.pointer)
+                && let Some(press) = gesture.pressed.take()
+            {
+                if press.bench != game.bench.target {
+                    continue;
+                }
+                let Some(to) = hit(gesture.cursor) else {
+                    if inventory_open
+                        && press.dragging
+                        && press.source.count > 0
+                        && let Some((inventory, slot)) = game.world_drop_source(press.from)
+                        && let Ok(camera) = cameras.single()
+                        && window.physical_width() > 0
+                        && window.physical_height() > 0
+                    {
+                        let viewport = Vec2::new(
+                            window.physical_width() as f32,
+                            window.physical_height() as f32,
+                        );
+                        let point = (gesture.cursor * window.scale_factor())
+                            .clamp(Vec2::ZERO, viewport - Vec2::ONE);
+                        let direction = sc_render::perspective::ray(
+                            camera.translation().to_array(),
+                            camera.forward().to_array(),
+                            camera.up().to_array(),
+                            viewport.to_array(),
+                            point.to_array(),
+                            1.,
+                        );
+                        client.queue(Intent::WorldDrop {
+                            inventory,
+                            slot,
+                            expected: press.source,
+                            single: press.pointer.right() || gesture.split == Some(press.from),
+                            direction,
+                        });
+                    }
+                    continue;
+                };
+                if press.dragging {
+                    if processing_only(gesture.cursor)
+                        && sc_world::item_processing::replacement(
+                            game.inventory_slot(to),
+                            press.source.value,
+                        )
+                        .is_none()
+                    {
+                        continue;
+                    }
+                    if press.from != to && press.source.count > 0 {
+                        queue_move(
+                            &game,
+                            &mut client,
+                            Intent::ContainerMove {
+                                bench: game.bench.target.clone(),
+                                from: press.from as u8,
+                                to: to as u8,
+                                source: press.source,
+                                target: game.inventory_slot(to),
+                                single: press.pointer.right() || gesture.split == Some(press.from),
+                                split: false,
+                            },
+                        );
+                    }
+                } else if !press.held && press.from == to {
+                    if (pointer.right()
+                        || (matches!(pointer, SlotPointer::Mouse(_)) && gesture.shift != 0))
+                        && press.source.count > 0
+                    {
+                        if let Some(target) = game.acquire_other_slot(press.from) {
+                            queue_move(
+                                &game,
+                                &mut client,
+                                Intent::ContainerMove {
+                                    bench: game.bench.target.clone(),
+                                    from: press.from as u8,
+                                    to: target as u8,
+                                    source: press.source,
+                                    target: game.inventory_slot(target),
+                                    single: false,
+                                    split: true,
+                                },
+                            );
+                        }
+                    } else if gesture.split == Some(to) {
+                        gesture.split = None;
+                    } else if let Some(from) = gesture.split {
+                        click();
+                        // A failed split click still selects a short slot in
+                        // the original Update. Read the observed bag only;
+                        // the server owns actual transfers and selection.
+                        let source = game.inventory_slot(from);
+                        let target = game.inventory_slot(to);
+                        if game.page == Page::Stats
+                            && (source.count == 0
+                                || (target.count > 0 && target.value != source.value)
+                                || target.count >= game.inventory.capacity(to, source.value))
+                        {
+                            if game.selected != to {
+                                game.selected = to;
+                                click();
+                            }
+                            // A known no-op needs no transfer request. In
+                            // particular it must not turn an ordinary click
+                            // into a visible server-rejection notice.
+                            continue;
+                        }
+                        queue_move(
+                            &game,
+                            &mut client,
+                            Intent::ContainerMove {
+                                bench: game.bench.target.clone(),
+                                from: from as u8,
+                                to: to as u8,
+                                source: game.inventory_slot(from),
+                                target: game.inventory_slot(to),
+                                single: true,
+                                split: true,
+                            },
+                        );
+                    } else if to < 10 && game.selected != to {
+                        game.selected = to;
+                        click();
+                    }
+                }
+            }
+        }
+    }
+    let split = gesture
+        .pressed
+        .as_mut()
+        .filter(|p| {
+            inventory_open
+                && !p.dragging
+                && p.source.count > 0
+                && time.elapsed_secs_f64() - p.since > 0.5
+        })
+        .map(|p| {
+            p.held = true;
+            p.from
+        });
+    if let Some(from) = split
+        && gesture.split != Some(from)
+    {
+        gesture.split = Some(from);
+        click();
+    }
+    if gesture
+        .split
+        .is_some_and(|i| game.inventory_slot(i).count == 0)
+    {
+        gesture.split = None;
+    }
+}
+fn visible_slot(game: &Session, gesture: &Gesture, index: usize) -> Slot {
+    let mut slot = game.inventory_slot(index);
+    if !game.inventory.creative
+        && let Some(press) = gesture
+            .pressed
+            .as_ref()
+            .filter(|p| p.dragging && p.from == index && p.source.count > 0)
+    {
+        slot.count = if press.pointer.right() || gesture.split == Some(index) {
+            slot.count.saturating_sub(1)
+        } else {
+            0
+        };
+    }
+    slot
+}
+#[derive(SystemParam)]
+pub struct View<'w> {
+    game: Res<'w, Session>,
+    icons: Res<'w, sc_render::item_models::Icons>,
+    gesture: Res<'w, Gesture>,
+    catalog: Res<'w, sc_world::catalog::Catalog>,
+}
+pub fn display(
+    view: View,
+    panels: crate::ui::panel_motion::ActivePanel,
+    mut cells: Query<(Entity, &Cell, &mut BorderColor, &mut Node), Without<HealthBar>>,
+    mut images: Query<(Entity, &CellImage, &mut ImageNode)>,
+    mut counts: Query<(Entity, &CellText, &mut Text)>,
+    mut bars: Query<(Entity, &HealthBar, &mut Node, &mut crate::value_bar_ui::Bar), Without<Cell>>,
+) {
+    let View {
+        game,
+        icons,
+        gesture,
+        catalog,
+    } = view;
+    // A fading panel keeps the contents it displayed before the switch.
+    for (_, cell, mut border, mut node) in cells.iter_mut().filter(|row| panels.contains(row.0)) {
+        node.reborrow()
+            .map_unchanged(|node| &mut node.display)
+            .set_if_neq(
+                if game.slot_exists(cell.0)
+                    || (game.creative_inventory() && (64..96).contains(&cell.0))
+                {
+                    Display::Flex
+                } else {
+                    Display::None
+                },
+            );
+        border.set_if_neq(BorderColor::all(Color::NONE));
+    }
+    for (_, cell, mut image) in images.iter_mut().filter(|row| panels.contains(row.0)) {
+        let slot = visible_slot(&game, &gesture, cell.0);
+        if slot.count == 0 {
+            if image.color != Color::NONE {
+                image.color = Color::NONE;
+            }
+            continue;
+        }
+        let (color, texture, atlas) = if let Some(icon) = icons.image(slot.value) {
+            (Color::WHITE, Some(icon), None)
+        } else if sc_render::draw_models::model(slot.value).is_some() {
+            // A canonical 3D icon is still being rendered. Never flash a
+            // different flat block texture into a newly populated slot.
+            (Color::NONE, None, None)
+        } else {
+            let atlas = TextureAtlas {
+                layout: icons.layout.clone(),
+                index: catalog.icon_slot(slot.value) as usize,
+            };
+            (
+                catalog.icon_tint(slot.value),
+                Some(&icons.blocks),
+                Some(atlas),
+            )
+        };
+        if let Some(handle) = texture
+            && image.image != *handle
+        {
+            image.image = handle.clone();
+        }
+        if image.color != color {
+            image.color = color;
+        }
+        if image.texture_atlas != atlas {
+            image.texture_atlas = atlas;
+        }
+    }
+    for (_, cell, mut text) in counts.iter_mut().filter(|row| panels.contains(row.0)) {
+        let n = visible_slot(&game, &gesture, cell.0).count;
+        let next =
+            if n > 1 && !(game.inventory.creative && (cell.0 < 26 || game.creative_inventory())) {
+                n.to_string()
+            } else {
+                String::new()
+            };
+        sc_i18n::native_fonts::set_text(&mut text, &next);
+    }
+    for (_, cell, mut node, mut bar) in bars.iter_mut().filter(|row| panels.contains(row.0)) {
+        let s = visible_slot(&game, &gesture, cell.0);
+        let p = sc_world::item_damage::properties(s.value);
+        node.reborrow()
+            .map_unchanged(|node| &mut node.display)
+            .set_if_neq(if game.survival && s.count > 0 && p.durability > 0 {
+                Display::Flex
+            } else {
+                Display::None
+            });
+        bar.value = if p.durability > 0 {
+            ((p.durability - sc_world::item_damage::get(s.value) as i32) as f32 / p.durability as f32)
+                .clamp(0., 1.)
+        } else {
+            0.
+        };
+    }
+}
+
+#[derive(Component)]
+pub struct DragRoot;
+#[derive(Component)]
+pub struct DragIcon;
+#[derive(Component)]
+pub struct DragName;
+#[derive(Component)]
+pub struct DragCount;
+#[derive(Component)]
+pub struct DragTarget;
+#[derive(Resource, Default)]
+pub struct DragDiagnostics {
+    pub visible: bool,
+    pub from: Option<usize>,
+    pub count: u32,
+    pub over: Option<usize>,
+    pub origin: Vec2,
+    pub target_ring: bool,
+}
+pub fn setup_drag(mut commands: Commands) {
+    commands.init_resource::<DragDiagnostics>();
+    commands
+        .spawn((
+            DragRoot,
+            Visibility::Hidden,
+            ZIndex(120),
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Px(160.),
+                height: Val::Px(160.),
+                ..default()
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                DragIcon,
+                Pickable::IGNORE,
+                ImageNode::default(),
+                Node {
+                    width: Val::Px(160.),
+                    height: Val::Px(160.),
+                    ..placed(0., 0.)
+                },
+            ));
+            p.spawn((
+                DragName,
+                Pickable::IGNORE,
+                crate::ui::text("", 24.),
+                TextLayout::justify(Justify::Center),
+                TextColor(Color::WHITE),
+                Node {
+                    width: Val::Px(160.),
+                    height: Val::Px(160.),
+                    ..placed(0., 0.)
+                },
+            ));
+            p.spawn((
+                DragCount,
+                Pickable::IGNORE,
+                crate::ui::text("", 24.),
+                bevy::text::LineHeight::Px(160.),
+                TextColor(Color::WHITE),
+                Node {
+                    width: Val::Px(160.),
+                    height: Val::Px(160.),
+                    ..placed(0., 0.)
+                },
+            ));
+        });
+    commands
+        .spawn((
+            DragTarget,
+            Visibility::Hidden,
+            ZIndex(119),
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Px(160.),
+                height: Val::Px(160.),
+                ..default()
+            },
+        ))
+        .with_child((crate::inventory_skin::Skin("drag-target"), Pickable::IGNORE));
+}
+type DragBox<'w, 's> = Single<
+    'w,
+    's,
+    (&'static mut Visibility, &'static mut Node),
+    (With<DragRoot>, Without<DragTarget>),
+>;
+type TargetBox<'w, 's> = Single<
+    'w,
+    's,
+    (&'static mut Visibility, &'static mut Node),
+    (With<DragTarget>, Without<DragRoot>),
+>;
+type SplitLabels<'w, 's> = Query<
+    'w,
+    's,
+    (&'static SplitLabel, &'static mut Visibility),
+    (Without<DragRoot>, Without<DragTarget>),
+>;
+#[derive(SystemParam)]
+pub struct DragWidgets<'w, 's> {
+    root: DragBox<'w, 's>,
+    target: TargetBox<'w, 's>,
+    image: Single<'w, 's, &'static mut ImageNode, With<DragIcon>>,
+    name: Single<'w, 's, &'static mut Text, (With<DragName>, Without<DragCount>)>,
+    count: Single<'w, 's, &'static mut Text, (With<DragCount>, Without<DragName>)>,
+    highlights: Query<
+        'w,
+        's,
+        (
+            &'static CellHighlight,
+            &'static mut BorderColor,
+            &'static mut BackgroundColor,
+        ),
+    >,
+    splits: SplitLabels<'w, 's>,
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Bevy UI resources and read-only dialog gating"
+)]
+pub fn drag_feedback(
+    view: View,
+    locale: Res<sc_i18n::i18n::I18n>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    scale: Res<UiScale>,
+    cells: Query<(
+        Entity,
+        &Cell,
+        &ComputedNode,
+        &UiGlobalTransform,
+        Option<&InheritedVisibility>,
+    )>,
+    mut widgets: DragWidgets,
+    mut diagnostics: ResMut<DragDiagnostics>,
+    stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
+    voltage: Option<Res<crate::voltage_ui::State>>,
+    panels: crate::ui::panel_motion::ActivePanel,
+) {
+    let View {
+        game,
+        icons,
+        gesture,
+        catalog,
+    } = view;
+    for (cell, mut border, mut fill) in &mut widgets.highlights {
+        border.set_if_neq(BorderColor::all(if gesture.split == Some(cell.0) {
+            Color::srgb_u8(255, 64, 0)
+        } else if game.selected == cell.0 {
+            Color::BLACK
+        } else {
+            Color::NONE
+        }));
+        fill.set_if_neq(BackgroundColor(if game.selected == cell.0 {
+            Color::srgba(0., 0., 0., 80. / 255.)
+        } else {
+            Color::NONE
+        }));
+    }
+    for (cell, mut visible) in &mut widgets.splits {
+        visible.set_if_neq(if gesture.split == Some(cell.0) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+    let press = gesture.pressed.as_ref().filter(|p| {
+        p.dragging
+            && !voltage.as_ref().is_some_and(|v| v.blocks())
+            && p.source.count > 0
+            && (matches!(game.page, Page::Craft | Page::Stats)
+                || (game.playing && crate::survival_hud::available(&game)))
+            && !(game.page == Page::Stats && stats_dialog.as_ref().is_some_and(|d| d.open()))
+    });
+    let (root_visible, node) = &mut *widgets.root;
+    root_visible.set_if_neq(if press.is_some() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    *diagnostics = DragDiagnostics::default();
+    let Some(press) = press else {
+        widgets.target.0.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    let cursor = gesture.cursor.clamp(
+        Vec2::ZERO,
+        Vec2::new(
+            (window.width() - 1.).max(0.),
+            (window.height() - 1.).max(0.),
+        ),
+    );
+    // The pointer position is in logical window pixels. Absolute Node coordinates use
+    // virtual root units, scaled by UiScale and DPI during layout.
+    let ui_cursor = cursor / scale.0;
+    node.reborrow()
+        .map_unchanged(|node| &mut node.left)
+        .set_if_neq(Val::Px(ui_cursor.x - 80.));
+    node.reborrow()
+        .map_unchanged(|node| &mut node.top)
+        .set_if_neq(Val::Px(ui_cursor.y - 80.));
+    let count = if press.pointer.right() || gesture.split == Some(press.from) {
+        1
+    } else {
+        press.source.count
+    };
+    let name = locale.item_name(press.source.value, catalog.name(press.source.value));
+    sc_i18n::native_fonts::set_text(&mut widgets.name, &name);
+    let number = if game.inventory.creative {
+        String::new()
+    } else {
+        count.to_string()
+    };
+    if widgets.count.0 != number {
+        widgets.count.0 = number;
+    }
+    let image = &mut *widgets.image;
+    image.color = Color::WHITE;
+    if let Some(icon) = icons.image(press.source.value) {
+        image.image = icon.clone();
+        image.texture_atlas = None;
+    } else {
+        image.image = icons.blocks.clone();
+        image.color = catalog.icon_tint(press.source.value);
+        image.texture_atlas = Some(TextureAtlas {
+            layout: icons.layout.clone(),
+            index: catalog.icon_slot(press.source.value) as usize,
+        });
+    }
+    let over = cells
+        .iter()
+        .find(|(entity, cell, node, transform, visible)| {
+            panels.contains(*entity)
+                && visible.is_none_or(|v| v.get())
+                && game.slot_exists(cell.0)
+                && node.contains_point(**transform, cursor * window.scale_factor())
+        });
+    // Original Draw uses process capacity >= 0. Every implemented inventory
+    // returns a nonnegative processing capacity, including full/invalid targets.
+    if let Some((_, _cell, node, transform, _)) = over {
+        let center = transform.translation / (window.scale_factor() * scale.0);
+        widgets.target.1.left = Val::Px(center.x - 80.);
+        widgets.target.1.top = Val::Px(center.y - 80.);
+        widgets.target.0.set_if_neq(Visibility::Inherited);
+        let _ = node;
+        diagnostics.target_ring = true;
+    } else {
+        widgets.target.0.set_if_neq(Visibility::Hidden);
+    }
+    diagnostics.visible = true;
+    diagnostics.from = Some(press.from);
+    diagnostics.count = count;
+    diagnostics.over = over.map(|(_, cell, _, _, _)| cell.0);
+    diagnostics.origin = ui_cursor - Vec2::splat(80.);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_sim::authority::{Config, Core};
+    use sc_world::{
+        catalog::Catalog,
+        craft::Bench,
+        inventory::Inventory,
+    };
+    use bevy::{
+        input::{mouse::MouseButtonInput, touch::TouchInput},
+        window::CursorMoved,
+    };
+    use std::time::Duration;
+
+    #[test]
+    #[ignore = "requires original imported block metadata"]
+    fn batched_mouse_and_touch_drags_at_two_times_dpi_reach_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inventory.server.json");
+        let mut core = Core::open(
+            Config {
+                natural_spawning: false,
+                seed: 42,
+                flat: true,
+                survival: true,
+                save: path.clone(),
+                source: None,
+            },
+            Catalog::load(std::path::Path::new("assets")).unwrap(),
+        )
+        .unwrap();
+        let (id, _) = core.join("UI regression".into(), None).unwrap();
+        core.disconnect(id);
+        core.local_owner = Some(id);
+        let mut fixture_player = core.player(id).unwrap().saved();
+        let inv = &mut fixture_player.view.inventory;
+        inv.add_slot(0, 9, 5);
+        inv.add_slot(2, 9, 39);
+        core.put_player(fixture_player.view.id, fixture_player);
+        let (client, welcome) = Client::local(core, None).unwrap();
+        let game = Session {
+            stats: None,
+            rules: Default::default(),
+            seed_text: String::new(),
+            lightning: None,
+            game_time: 0.,
+            weather: Default::default(),
+            environment: Default::default(),
+            survival: true,
+            inventory: welcome.you.inventory,
+            bench: Bench::default(),
+            personal_crafting: Default::default(),
+            clothes: Default::default(),
+            vitals: Default::default(),
+            metabolism: None,
+            sickness: None,
+            sleep: None,
+            life: None,
+            clothing_open: false,
+            weapon_edit: None,
+            crafting: Default::default(),
+            furnace: Default::default(),
+            chest: Default::default(),
+            health: 1.,
+            food: 1.,
+            air: 1.,
+            intro: None,
+            allow_intro: false,
+            mining: None,
+            poking: 0.,
+            dig_time: 0.,
+            playing: false,
+            started: true,
+            just_entered: false,
+            page: Page::Craft,
+            pause_underlay: Page::Home,
+            player_name: String::new(),
+            player_female: false,
+            player_skin: String::new(),
+            menu_navigation: None,
+            selected: 0,
+            elapsed: 0.,
+            save_now: false,
+            sensitivity: 1.,
+            sound: false,
+            notice: String::new(),
+        };
+        let mut app = App::new();
+        app.insert_resource(game)
+            .insert_resource(client)
+            .insert_resource(Gesture::default())
+            .init_resource::<sc_client::options::Options>()
+            .insert_resource(Time::<()>::default())
+            .add_message::<WindowEvent>()
+            .add_systems(Update, (input, sc_client::client::send_input).chain());
+        let mut window = Window::default();
+        window.resolution.set_scale_factor_override(Some(2.));
+        let window = app.world_mut().spawn((window, PrimaryWindow)).id();
+        app.world_mut().spawn((
+            Cell(1),
+            ComputedNode {
+                size: Vec2::splat(80.),
+                ..default()
+            },
+            UiGlobalTransform::from_xy(400., 200.),
+            InheritedVisibility::HIDDEN,
+        ));
+        for (slot, x) in [(0, 100.), (2, 200.), (3, 300.), (10, 400.)] {
+            app.world_mut().spawn((
+                Cell(slot),
+                ComputedNode {
+                    size: Vec2::splat(80.),
+                    ..default()
+                },
+                UiGlobalTransform::from_xy(x * 2., 200.),
+            ));
+        }
+        // All four native events arrive before a single frame, reproducing the observed lost drag.
+        fn drag(app: &mut App, window: Entity, from: f32, to: f32, button: MouseButton) {
+            send_events(
+                app,
+                [
+                    WindowEvent::CursorMoved(CursorMoved {
+                        window,
+                        position: Vec2::new(from, 100.),
+                        delta: None,
+                    }),
+                    WindowEvent::MouseButtonInput(MouseButtonInput {
+                        window,
+                        button,
+                        state: ButtonState::Pressed,
+                    }),
+                    WindowEvent::CursorMoved(CursorMoved {
+                        window,
+                        position: Vec2::new(to, 100.),
+                        delta: None,
+                    }),
+                    WindowEvent::MouseButtonInput(MouseButtonInput {
+                        window,
+                        button,
+                        state: ButtonState::Released,
+                    }),
+                ],
+            );
+        }
+        fn send_events(app: &mut App, events: impl IntoIterator<Item = WindowEvent>) {
+            for event in events {
+                app.world_mut().write_message(event);
+            }
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(40));
+            app.update();
+        }
+        fn saved(
+            path: &std::path::Path,
+            id: u64,
+            predicate: impl Fn(&Inventory) -> bool,
+        ) -> Inventory {
+            for _ in 0..100 {
+                if let Ok(bytes) = std::fs::read(path)
+                    && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                    && let Ok(inv) = serde_json::from_value::<Inventory>(
+                        value["players"][id.to_string()]["view"]["inventory"].clone(),
+                    )
+                    && predicate(&inv)
+                {
+                    return inv;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("Native gesture did not reach authoritative saved slots");
+        }
+
+        drag(&mut app, window, 100., 200., MouseButton::Left);
+        let inv = saved(&path, id, |v| v.slot(0).count == 4 && v.slot(2).count == 40);
+        app.world_mut().resource_mut::<Session>().inventory = inv;
+        drag(&mut app, window, 200., 300., MouseButton::Right);
+        let inv = saved(&path, id, |v| v.slot(2).count == 39 && v.slot(3).count == 1);
+        assert_eq!(inv.count(9), 44);
+        app.world_mut().resource_mut::<Session>().inventory = inv;
+        let touch = |id, phase, x| {
+            WindowEvent::TouchInput(TouchInput {
+                phase,
+                position: Vec2::new(x, 100.),
+                window,
+                force: None,
+                id,
+            })
+        };
+        send_events(
+            &mut app,
+            [
+                touch(1, TouchPhase::Started, 200.),
+                touch(2, TouchPhase::Started, 300.),
+                touch(2, TouchPhase::Ended, 300.),
+                touch(1, TouchPhase::Ended, 400.),
+            ],
+        );
+        let inv = saved(&path, id, |v| {
+            v.slot(2).count == 0 && v.slot(10).count == 39
+        });
+        assert_eq!(inv.count(9), 44);
+    }
+}

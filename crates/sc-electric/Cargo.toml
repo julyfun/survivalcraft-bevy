@@ -1,0 +1,18 @@
+[package]
+name = "sc-electric"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sc-core = { path = "../sc-core" }
+bevy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]
+libc = { workspace = true }
+
+[lints]
+workspace = true

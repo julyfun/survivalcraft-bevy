@@ -1,0 +1,10 @@
+- delete more code, add less; simplify code, extract common logic
+- when fixing bugs, identify the root cause
+- do git commits
+- do not edit README, just point out outdated content
+- In /docs or /skills, avoid hardcoding content that is prone to becoming outdated—such as specific project parameters, short-term requirements and results
+- for binary files larger than 10 KiB, use git lfs if they are expected to be modified with updates or SC upstream
+- do cargo clippy
+- aggressively fix issues, while keeping in mind the potential for README.md's future content
+- use cargo dev and test-dev to speed up testing
+- public submissions should contain only what is necessary for maintaining, using, and verifying the project. Internal research notes, tool logs, and raw artifacts remain local

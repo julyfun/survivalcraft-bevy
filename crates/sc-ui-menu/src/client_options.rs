@@ -1,0 +1,856 @@
+//! Client preferences. Simulation options are passed to the authority at creation.
+use sc_client::{
+    Page,
+    Session,
+};
+use sc_i18n::i18n::{I18n, Localized};
+use sc_ui_hud::ui::frontend::{self, ButtonStyle};
+use bevy::{
+    input_focus::tab_navigation::{TabGroup, TabIndex},
+    picking::hover::PointerCaptureMap,
+    prelude::*,
+    ui_widgets::{
+        Activate, Button, Slider, SliderDragState, SliderPrecision, SliderRange, SliderStep,
+        SliderThumb, SliderValue, TrackClick, ValueChange,
+    },
+    window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode},
+};
+
+pub use sc_client::options::{Controls, Options, ViewDistance};
+
+#[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = window, js_name = loadGameViewDistance)]
+    fn load_view_distance() -> Option<u16>;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGameViewDistance)]
+    fn save_view_distance(meters: u16) -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = loadGameTouchControls)]
+    fn load_touch_controls() -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGameTouchControls)]
+    fn save_touch_controls(touch: bool) -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = gameIsMobile)]
+    fn web_mobile() -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = loadGameUiScale)]
+    fn load_ui_scale() -> Option<f32>;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGameUiScale)]
+    fn save_ui_scale(scale: f32) -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = gameFullscreenState)]
+    fn browser_fullscreen_state() -> u8;
+    #[wasm_bindgen(js_namespace = window, js_name = toggleGameFullscreen)]
+    fn toggle_fullscreen();
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+pub fn load_web() -> Options {
+    Options {
+        view_distance: load_view_distance()
+            .and_then(ViewDistance::from_meters)
+            .unwrap_or_default(),
+        controls: if load_touch_controls() {
+            Controls::Touch
+        } else {
+            Controls::Mouse
+        },
+        ui_scale: load_ui_scale(),
+        ..Options::default()
+    }
+}
+
+const DESKTOP_FULLSCREEN: bool = cfg!(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux"
+));
+
+fn vsync_enabled(options: &Options, window: Option<&Window>) -> bool {
+    window.map_or(options.vsync, |window| {
+        !matches!(
+            window.present_mode,
+            PresentMode::Immediate | PresentMode::AutoNoVsync
+        )
+    })
+}
+
+fn fullscreen_state(window: Option<&Window>) -> Option<bool> {
+    if DESKTOP_FULLSCREEN {
+        return window.map(|window| window.mode != WindowMode::Windowed);
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    {
+        let state = browser_fullscreen_state();
+        (state != 0).then_some(state == 2)
+    }
+    #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
+    None
+}
+#[derive(Component)]
+struct PageRoot;
+
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    #[default]
+    Performance,
+    Controls,
+    Interface,
+    Audio,
+}
+
+impl Category {
+    const ALL: [Self; 4] = [
+        Self::Performance,
+        Self::Controls,
+        Self::Interface,
+        Self::Audio,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Performance => "ui-settings-performance",
+            Self::Controls => "ui-settings-controls",
+            Self::Interface => "ui-settings-interface",
+            Self::Audio => "ui-settings-audio",
+        }
+    }
+}
+
+#[derive(Component)]
+struct Section(Category);
+
+#[derive(Component, Clone, Copy)]
+pub enum Toggle {
+    Section(Category),
+    Controls,
+    Performance,
+    Vsync,
+    #[cfg(target_os = "android")]
+    SceneResolution,
+    Language,
+    Sound,
+    Fullscreen,
+    Supplies,
+    Back,
+}
+
+#[derive(Component, Clone, Copy)]
+enum Setting {
+    Distance,
+    Sensitivity,
+    UiScale,
+}
+
+impl Setting {
+    fn range(self) -> (f32, f32, f32, i32) {
+        match self {
+            Self::Distance => (0., (ViewDistance::LEVELS.len() - 1) as f32, 1., 0),
+            Self::Sensitivity => (0.2, 3., 0.1, 1),
+            Self::UiScale => (50., 100., 5., 0),
+        }
+    }
+
+    fn value(self, options: &Options, game: &Session, ui_scale_percent: f32) -> f32 {
+        match self {
+            Self::Distance => options.view_distance.index() as f32,
+            Self::Sensitivity => game.sensitivity,
+            Self::UiScale => ui_scale_percent,
+        }
+    }
+}
+
+#[derive(Component)]
+struct Thumb(Setting);
+
+#[derive(Component)]
+enum Label {
+    Button(Toggle),
+    Slider(Setting),
+}
+
+fn setting_button(parent: &mut ChildSpawnerCommands, option: Toggle) {
+    parent
+        .spawn((
+            Button,
+            option,
+            TabIndex(0),
+            frontend::button(390., 54., ButtonStyle::Neutral),
+        ))
+        .with_child((
+            sc_ui_hud::ui::label("", 21.),
+            Label::Button(option),
+            frontend::shadow(),
+        ));
+}
+
+fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
+    let (min, max, step, precision) = setting.range();
+    parent
+        .spawn(Node {
+            width: Val::Percent(90.),
+            max_width: Val::Px(600.),
+            align_items: AlignItems::Center,
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(6.),
+            ..default()
+        })
+        .with_children(|p| {
+            p.spawn((
+                sc_ui_hud::ui::label("", 23.),
+                Label::Slider(setting),
+                frontend::shadow(),
+            ));
+            p.spawn((
+                Node {
+                    width: Val::Percent(100.),
+                    height: Val::Px(54.),
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                Slider {
+                    track_click: if matches!(setting, Setting::UiScale) {
+                        TrackClick::Drag
+                    } else {
+                        TrackClick::Snap
+                    },
+                    ..default()
+                },
+                SliderRange::new(min, max),
+                SliderStep(step),
+                SliderPrecision(precision),
+                SliderValue(value),
+                TabIndex(0),
+                setting,
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    Node {
+                        width: Val::Percent(100.),
+                        height: Val::Px(8.),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb_u8(85, 89, 75)),
+                    Pickable::IGNORE,
+                ));
+                p.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        right: Val::Px(30.),
+                        left: Val::Px(0.),
+                        top: Val::Px(0.),
+                        bottom: Val::Px(0.),
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_child((
+                    SliderThumb,
+                    Thumb(setting),
+                    frontend::bevel(
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: Val::Px(30.),
+                            height: Val::Px(44.),
+                            ..default()
+                        },
+                        ButtonStyle::Warm,
+                    ),
+                    // The track owns the pointer; Bevy still measures the thumb when dragging.
+                    Pickable::IGNORE,
+                ));
+            })
+            .observe(slide);
+        });
+}
+
+pub fn install(app: &mut App) {
+    app.add_systems(Startup, setup)
+        .add_systems(Update, (update, draw).chain());
+}
+
+fn setup(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    locale: Res<I18n>,
+    options: Res<Options>,
+    game: Res<Session>,
+    layout: Res<sc_ui_hud::ui_layout::Settings>,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
+) {
+    commands.init_resource::<Category>();
+    commands
+        .spawn((
+            PageRoot,
+            frontend::screen(),
+            GlobalZIndex(100),
+            Visibility::Hidden,
+            TabGroup::default(),
+        ))
+        .with_children(|p| {
+            let back = frontend::sidebar(
+                p,
+                (Text::new(""), Localized("ui-menu-settings")),
+                locale.text("ui-world-back"),
+                &assets,
+            );
+            p.commands()
+                .entity(back)
+                .insert((Toggle::Back, TabIndex(0)));
+            p.spawn(Node {
+                flex_grow: 1.,
+                flex_basis: Val::Px(0.),
+                padding: UiRect::all(Val::Px(10.)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(10.),
+                ..default()
+            })
+            .with_children(|p| {
+                p.spawn(Node {
+                    justify_content: JustifyContent::Center,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(10.),
+                    row_gap: Val::Px(8.),
+                    ..default()
+                })
+                .with_children(|p| {
+                    for category in Category::ALL {
+                        p.spawn((
+                            Button,
+                            Toggle::Section(category),
+                            TabIndex(0),
+                            frontend::button(168., 54., ButtonStyle::Neutral),
+                        ))
+                        .with_children(|p| frontend::label(p, category.label(), 22.));
+                    }
+                });
+                p.spawn(frontend::list_panel()).with_children(|p| {
+                    for category in Category::ALL {
+                        p.spawn((
+                            Section(category),
+                            Node {
+                                flex_grow: 1.,
+                                padding: UiRect::all(Val::Px(26.)),
+                                row_gap: Val::Px(18.),
+                                flex_direction: FlexDirection::Column,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                ..default()
+                            },
+                        ))
+                        .with_children(|p| match category {
+                            Category::Performance => {
+                                slider(p, Setting::Distance, options.view_distance.index() as f32);
+                                #[cfg(target_os = "android")]
+                                setting_button(p, Toggle::SceneResolution);
+                                if DESKTOP_FULLSCREEN {
+                                    setting_button(p, Toggle::Vsync);
+                                }
+                                setting_button(p, Toggle::Performance);
+                                if !cfg!(target_arch = "wasm32") {
+                                    setting_button(p, Toggle::Supplies);
+                                }
+                            }
+                            Category::Controls => {
+                                slider(p, Setting::Sensitivity, game.sensitivity);
+                                setting_button(p, Toggle::Controls);
+                            }
+                            Category::Interface => {
+                                slider(p, Setting::UiScale, layout.scale * 100.);
+                                setting_button(p, Toggle::Language);
+                                if fullscreen_state(window.as_deref().copied()).is_some() {
+                                    setting_button(p, Toggle::Fullscreen);
+                                }
+                            }
+                            Category::Audio => setting_button(p, Toggle::Sound),
+                        });
+                    }
+                });
+            });
+        });
+    commands.add_observer(activate);
+}
+
+fn active(game: &Session) -> bool {
+    !game.playing && game.page == Page::Settings && !frontend::transitioning(game)
+}
+
+fn toggle(option: Toggle, options: &mut Options, game: &mut Session, locale: &mut I18n) {
+    match option {
+        Toggle::Performance => options.performance = !options.performance,
+        Toggle::Vsync => options.vsync = !options.vsync,
+        #[cfg(target_os = "android")]
+        Toggle::SceneResolution => {
+            options.scene_resolution = Some(if options.scene_resolution() == 100 {
+                80
+            } else {
+                100
+            });
+        }
+        Toggle::Controls => {
+            options.controls = match options.controls {
+                Controls::Mouse => Controls::Touch,
+                Controls::Touch => Controls::Mouse,
+            };
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            if !save_touch_controls(options.controls == Controls::Touch) {
+                game.notice = "Could not save the browser control mode".into();
+            }
+        }
+        Toggle::Supplies => options.debug_mode = !options.debug_mode,
+        Toggle::Language => {
+            if let Err(error) = locale.cycle() {
+                game.notice = error;
+            }
+            return;
+        }
+        Toggle::Sound => {
+            game.sound = !game.sound;
+            return;
+        }
+        Toggle::Fullscreen | Toggle::Back | Toggle::Section(_) => return,
+    }
+    if let Err(error) = options.save() {
+        game.notice = error;
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "settings, window action and UI sound"
+)]
+fn activate(
+    event: On<Activate>,
+    buttons: Query<&Toggle>,
+    mut options: ResMut<Options>,
+    mut game: ResMut<Session>,
+    mut category: ResMut<Category>,
+    mut locale: ResMut<I18n>,
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    window: Option<Single<&mut Window, With<PrimaryWindow>>>,
+) {
+    if !active(&game) {
+        return;
+    }
+    let Ok(&option) = buttons.get(event.entity) else {
+        return;
+    };
+    let sound = game.sound;
+    match option {
+        Toggle::Section(section) => {
+            *category = section;
+        }
+        Toggle::Back => {
+            let to = if game.started {
+                Page::Pause
+            } else {
+                Page::Home
+            };
+            frontend::navigate_quietly(&mut game, to);
+        }
+        Toggle::Fullscreen => {
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            toggle_fullscreen();
+            if DESKTOP_FULLSCREEN && let Some(mut window) = window {
+                window.mode = if window.mode == WindowMode::Windowed {
+                    WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+                } else {
+                    WindowMode::Windowed
+                };
+            }
+        }
+        Toggle::Vsync => {
+            let next = !vsync_enabled(&options, window.as_deref().map(|w| &**w));
+            options.vsync = next;
+            if let Err(error) = options.save() {
+                game.notice = error;
+            }
+            if DESKTOP_FULLSCREEN && let Some(mut window) = window {
+                window.present_mode = options.present_mode();
+            }
+        }
+        _ => toggle(option, &mut options, &mut game, &mut locale),
+    }
+    if sound || game.sound {
+        frontend::click(&mut commands, &assets);
+    }
+}
+
+fn slide(
+    event: On<ValueChange<f32>>,
+    settings: Query<(&Setting, &SliderValue)>,
+    mut options: ResMut<Options>,
+    mut game: ResMut<Session>,
+    mut layout: ResMut<sc_ui_hud::ui_layout::Settings>,
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+) {
+    if !active(&game) {
+        return;
+    }
+    let Ok((&setting, displayed)) = settings.get(event.source) else {
+        return;
+    };
+    let value = if matches!(setting, Setting::UiScale) {
+        (event.value / 5.).round().clamp(10., 20.) * 5.
+    } else {
+        event.value
+    };
+    let changed = displayed.0 != value;
+    match setting {
+        Setting::UiScale if event.is_final && value / 100. != layout.scale => {
+            layout.scale = value / 100.;
+            if let Err(error) = options.set_ui_scale(layout.scale) {
+                game.notice = error;
+            }
+        }
+        _ if !changed => return,
+        Setting::Distance => {
+            if let Err(error) = options.set_view_distance(ViewDistance::at(event.value as usize)) {
+                game.notice = error;
+            }
+        }
+        Setting::Sensitivity => game.sensitivity = event.value,
+        Setting::UiScale => {}
+    }
+    if changed {
+        commands.entity(event.source).insert(SliderValue(value));
+        if game.sound {
+            frontend::click(&mut commands, &assets);
+        }
+    }
+}
+
+fn update(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut category: ResMut<Category>,
+    mut game: ResMut<Session>,
+    mut options: ResMut<Options>,
+    mut locale: ResMut<I18n>,
+) {
+    if game.page != Page::Settings {
+        category.set_if_neq(Category::default());
+    }
+    if !active(&game) {
+        return;
+    }
+    let sensitivity = (game.sensitivity * 10.).round();
+    let delta =
+        i32::from(keys.just_pressed(KeyCode::Equal)) - i32::from(keys.just_pressed(KeyCode::Minus));
+    if delta != 0 {
+        game.sensitivity = (sensitivity + delta as f32).clamp(2., 30.) / 10.;
+    }
+    for (key, option) in [
+        (KeyCode::KeyL, Toggle::Language),
+        (KeyCode::KeyP, Toggle::Performance),
+        (KeyCode::KeyM, Toggle::Sound),
+        (KeyCode::KeyB, Toggle::Supplies),
+    ] {
+        if keys.just_pressed(key) && (!cfg!(target_arch = "wasm32") || key != KeyCode::KeyB) {
+            toggle(option, &mut options, &mut game, &mut locale);
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "settings screen components and current client preferences"
+)]
+fn draw(
+    game: Res<Session>,
+    options: Res<Options>,
+    category: Res<Category>,
+    layout: Res<sc_ui_hud::ui_layout::Settings>,
+    captures: Res<PointerCaptureMap>,
+    locale: Res<I18n>,
+    client: Res<sc_client::client::Client>,
+    mut commands: Commands,
+    mut root: Single<&mut Visibility, With<PageRoot>>,
+    mut sections: Query<(&mut Node, &Section), Without<Thumb>>,
+    mut tabs: Query<(&Toggle, &mut ButtonStyle)>,
+    mut thumbs: Query<(&mut Node, &Thumb), Without<Section>>,
+    mut sliders: Query<(Entity, &Setting, &SliderValue, &mut SliderDragState)>,
+    mut labels: Query<(&mut Text, &Label)>,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
+) {
+    let visible = game.page == Page::Settings;
+    root.set_if_neq(if visible {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+    let mut ui_scale_percent = layout.scale * 100.;
+    for (entity, setting, value, mut drag) in &mut sliders {
+        if matches!(setting, Setting::UiScale) {
+            if drag.dragging {
+                // Picking releases capture even when cancellation has no hovered widget.
+                if visible
+                    && *category == Category::Interface
+                    && captures.0.values().any(|(target, _)| *target == entity)
+                {
+                    ui_scale_percent = value.0;
+                    continue;
+                }
+                drag.dragging = false;
+            }
+        } else if !visible {
+            continue;
+        }
+        let wanted = setting.value(&options, &game, ui_scale_percent);
+        if wanted != value.0 {
+            commands.entity(entity).insert(SliderValue(wanted));
+        }
+    }
+    if !visible {
+        return;
+    }
+    for (node, section) in &mut sections {
+        node.map_unchanged(|node| &mut node.display)
+            .set_if_neq(if section.0 == *category {
+                Display::Flex
+            } else {
+                Display::None
+            });
+    }
+    for (option, mut style) in &mut tabs {
+        if let Toggle::Section(section) = option {
+            style.set_if_neq(if *section == *category {
+                ButtonStyle::Warm
+            } else {
+                ButtonStyle::Neutral
+            });
+        }
+    }
+    for (node, thumb) in &mut thumbs {
+        let (min, max, _, _) = thumb.0.range();
+        node.map_unchanged(|node| &mut node.left)
+            .set_if_neq(Val::Percent(
+                100. * (thumb.0.value(&options, &game, ui_scale_percent) - min) / (max - min),
+            ));
+    }
+    for (mut text, label) in &mut labels {
+        let mut args = fluent_bundle::FluentArgs::new();
+        let key = match label {
+            Label::Slider(Setting::Distance) => {
+                args.set("meters", i32::from(options.view_distance.0));
+                if client.connected
+                    && options.view_distance.mesh_radius() > client.mesh_radius_limit()
+                {
+                    args.set("limit", client.mesh_radius_limit() * 16);
+                    "ui-setting-view-distance-limited"
+                } else {
+                    "ui-setting-view-distance"
+                }
+            }
+            Label::Slider(Setting::Sensitivity) => {
+                args.set("value", format!("{:.1}", game.sensitivity));
+                "ui-setting-sensitivity"
+            }
+            Label::Slider(Setting::UiScale) => {
+                args.set("value", ui_scale_percent.round() as i32);
+                "ui-setting-ui-scale"
+            }
+            Label::Button(option) => match option {
+                Toggle::Controls => match options.controls {
+                    Controls::Mouse => "ui-setting-controls-mouse",
+                    Controls::Touch => "ui-setting-controls-touch",
+                },
+                Toggle::Language => {
+                    args.set("language", locale.text("ui-language-name"));
+                    "ui-setting-language"
+                }
+                Toggle::Performance => state_label(
+                    &mut args,
+                    &locale,
+                    options.performance,
+                    "ui-setting-performance",
+                ),
+                Toggle::Vsync => state_label(
+                    &mut args,
+                    &locale,
+                    vsync_enabled(&options, window.as_deref().copied()),
+                    "ui-setting-vsync",
+                ),
+                #[cfg(target_os = "android")]
+                Toggle::SceneResolution => {
+                    args.set("value", options.scene_resolution() as i32);
+                    "ui-setting-scene-resolution"
+                }
+                Toggle::Supplies => state_label(
+                    &mut args,
+                    &locale,
+                    options.debug_mode,
+                    "ui-setting-starter-chests",
+                ),
+                Toggle::Sound => state_label(&mut args, &locale, game.sound, "ui-setting-sound"),
+                Toggle::Fullscreen => {
+                    if fullscreen_state(window.as_deref().copied()) == Some(true) {
+                        "ui-setting-fullscreen-exit"
+                    } else {
+                        "ui-setting-fullscreen-enter"
+                    }
+                }
+                Toggle::Back | Toggle::Section(_) => continue,
+            },
+        };
+        let value = locale.format(key, Some(&args));
+        sc_i18n::native_fonts::set_text(&mut text, &value);
+    }
+}
+
+fn state_label(
+    args: &mut fluent_bundle::FluentArgs,
+    locale: &I18n,
+    on: bool,
+    key: &'static str,
+) -> &'static str {
+    args.set(
+        "state",
+        locale.text(if on { "ui-sound-on" } else { "ui-sound-off" }),
+    );
+    key
+}
+#[cfg(test)]
+#[test]
+fn desktop_fullscreen_button_switches_the_primary_window_and_label() {
+    if !DESKTOP_FULLSCREEN {
+        return;
+    }
+
+    let mut game = Session::from_welcome(&sc_client::client::Welcome::menu());
+    game.page = Page::Settings;
+    game.sound = false;
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .init_asset::<Image>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<PointerCaptureMap>()
+        .init_resource::<Options>()
+        .insert_resource(game)
+        .insert_resource(sc_client::client::Client::dormant())
+        .insert_resource(sc_ui_hud::ui_layout::Settings::new(0.7))
+        .insert_resource(I18n::new(Some("en-US"), None).unwrap());
+    install(&mut app);
+    let window = app
+        .world_mut()
+        .spawn((Window::default(), PrimaryWindow))
+        .id();
+    app.update();
+    let button = app
+        .world_mut()
+        .query::<(Entity, &Toggle)>()
+        .iter(app.world())
+        .find_map(|(entity, option)| matches!(option, Toggle::Fullscreen).then_some(entity))
+        .unwrap();
+
+    assert_eq!(
+        app.world().get::<Window>(window).unwrap().mode,
+        WindowMode::Windowed
+    );
+    for (mode, label) in [
+        (
+            WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+            "Exit fullscreen",
+        ),
+        (WindowMode::Windowed, "Enter fullscreen"),
+    ] {
+        app.world_mut().trigger(Activate { entity: button });
+        app.update();
+        let actual = app.world().get::<Window>(window).unwrap();
+        assert_eq!(actual.mode, mode);
+        assert!(actual.decorations);
+        assert!(
+            app.world_mut()
+                .query::<(&Text, &Label)>()
+                .iter(app.world())
+                .any(
+                    |(text, kind)| matches!(kind, Label::Button(Toggle::Fullscreen))
+                        && text.0 == label
+                )
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ui_scale_drag_updates_the_slider_before_applying_and_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("client-options.json");
+    let options = Options::load(&path).unwrap();
+    let default = if cfg!(any(target_os = "android", target_os = "ios")) {
+        1.
+    } else {
+        0.7
+    };
+    assert_eq!(options.ui_scale(), default);
+    let mut game = Session::from_welcome(&sc_client::client::Welcome::menu());
+    game.page = Page::Settings;
+    game.sound = false;
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .insert_resource(game)
+        .insert_resource(options)
+        .insert_resource(sc_ui_hud::ui_layout::Settings::new(default));
+    let slider = app
+        .world_mut()
+        .spawn((Setting::UiScale, SliderValue(default * 100.)))
+        .observe(slide)
+        .id();
+    for (value, is_final, applied) in [
+        (82_f32, false, default),
+        (83., false, default),
+        (83., true, 0.85),
+    ] {
+        app.world_mut().trigger(ValueChange {
+            source: slider,
+            value,
+            is_final,
+        });
+        app.world_mut().flush();
+        let world = app.world();
+        assert_eq!(
+            world.get::<SliderValue>(slider).unwrap().0,
+            (value / 5.).round() * 5.
+        );
+        assert_eq!(
+            world.resource::<sc_ui_hud::ui_layout::Settings>().scale,
+            applied
+        );
+        assert_eq!(path.exists(), is_final);
+    }
+    assert_eq!(Options::load(&path).unwrap().ui_scale(), 0.85);
+}
+
+#[cfg(test)]
+#[test]
+fn client_preferences_round_trip_without_changing_language_or_worlds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("client-options.json");
+    let device_path = dir.path().join("view-distance.json");
+    let mut options = Options::load(&path)
+        .unwrap()
+        .with_view_distance(device_path.clone());
+    assert!(options.performance);
+    assert!(!options.debug_mode);
+    assert_eq!(options.view_distance.0, 64);
+    options.performance = false;
+    options.debug_mode = true;
+    options.set_view_distance(ViewDistance::at(100)).unwrap();
+    options.save().unwrap();
+    let loaded = Options::load(&path).unwrap();
+    assert!(!loaded.performance);
+    assert!(loaded.debug_mode);
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(json.get("path").is_none());
+    assert!(json.get("locale").is_none());
+    assert!(json.get("view_distance").is_none());
+    let another_library = dir.path().join("other/client-options.json");
+    let mut loaded = Options::load(&another_library)
+        .unwrap()
+        .with_view_distance(device_path);
+    assert_eq!(
+        loaded.view_distance.mesh_radius() + 1,
+        sc_world::protocol::MAX_VIEW_RADIUS
+    );
+    loaded.set_view_distance(ViewDistance::at(0)).unwrap();
+    assert_eq!(loaded.view_distance.0, 32);
+}

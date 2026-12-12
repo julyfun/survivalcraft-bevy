@@ -1,0 +1,269 @@
+[workspace]
+members = [
+    "crates/sc-core",
+    "crates/sc-electric",
+    "crates/sc-world",
+    "crates/sc-sim",
+    "crates/sc-server",
+    "crates/sc-audio",
+    "crates/sc-i18n",
+    "crates/sc-client",
+    "crates/sc-render",
+    "crates/sc-ui-hud",
+    "crates/sc-ui-menu",
+    "crates/sc-validation",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+
+[workspace.dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = ["std", "async_executor", "bevy_color", "bevy_log", "multi_threaded"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+directories = "6"
+tempfile = "3"
+roxmltree = "0.20"
+flate2 = "1"
+getrandom = "0.4"
+fluent-bundle = "=0.16.0"
+fluent-syntax = "=0.12.0"
+unic-langid = "=0.9.6"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+crypto_box = { version = "0.9.1", default-features = false, features = ["rand_core", "seal", "salsa20"] }
+rand_chacha = { version = "0.3.1", default-features = false }
+argon2 = "0.5.3"
+libc = "0.2"
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice"] }
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+mimalloc = { version = "0.1", default-features = false }
+wgpu = { version = "30", default-features = false }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+
+[package]
+name = "survivalcraft-bevy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+autobins = false
+default-run = "survivalcraft-bevy"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[package.metadata.android]
+assets = "target/android-assets"
+resources = "android/res"
+strip = "strip"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[package.metadata.android.application]
+theme = "@style/Theme.Survivalcraft.Fullscreen"
+
+[package.metadata.android.application.activity]
+orientation = "sensorLandscape"
+
+[[bin]]
+name = "survivalcraft-bevy"
+path = "src/main.rs"
+required-features = ["client"]
+
+[[bin]]
+name = "survivalcraft-server"
+path = "src/server_main.rs"
+required-features = ["server"]
+
+[features]
+default = ["client"]
+client = [
+    "dep:sc-audio",
+    "dep:sc-i18n",
+    "dep:sc-client",
+    "dep:sc-render",
+    "dep:sc-ui-hud",
+    "dep:sc-ui-menu",
+    "bevy/default_app",
+    "bevy/3d_bevy_render",
+    "bevy/ui_bevy_render",
+    "bevy/bevy_ui_widgets",
+    "bevy/bevy_winit",
+    "bevy/bevy_world_serialization",
+    "bevy/default_font",
+    "bevy/complex_script_segmentation",
+    "bevy/x11",
+    "bevy/keyboard",
+    "bevy/mouse",
+    "bevy/bevy_audio",
+    "bevy/wav",
+    "bevy/vorbis",
+    "bevy/bevy_picking",
+    "bevy/ui_picking",
+    "dep:fluent-bundle",
+    "dep:fluent-syntax",
+    "dep:unic-langid",
+    "dep:chrono",
+    "dep:objc2-metal",
+    "dep:windows-sys",
+    "dep:wgpu",
+]
+server = ["sc-server/server"]
+validation = ["client", "dep:sc-validation"]
+android-profile = [
+    "client",
+    "dep:bevy_render",
+    "bevy_render/android-profile",
+    "sc-render/android-profile",
+    "sc-ui-hud/android-profile",
+]
+web-preview = [
+    "client",
+    "bevy/webgpu",
+    "getrandom/wasm_js",
+    "dep:wasm-bindgen",
+    "dep:js-sys",
+    "sc-core/web-preview",
+    "sc-world/web-preview",
+    "sc-sim/web-preview",
+    "sc-server/web-preview",
+    "sc-audio/web-preview",
+    "sc-client/web-preview",
+    "sc-render/web-preview",
+    "sc-ui-hud/web-preview",
+    "sc-ui-menu/web-preview",
+]
+# Use `cargo dev` for fast iteration. Release builds keep Bevy statically linked.
+dev = ["client", "validation", "bevy/dynamic_linking"]
+
+[dependencies]
+sc-core = { path = "crates/sc-core" }
+sc-electric = { path = "crates/sc-electric" }
+sc-world = { path = "crates/sc-world" }
+sc-sim = { path = "crates/sc-sim" }
+sc-server = { path = "crates/sc-server" }
+sc-audio = { path = "crates/sc-audio", optional = true }
+sc-i18n = { path = "crates/sc-i18n", optional = true }
+sc-client = { path = "crates/sc-client", optional = true }
+sc-render = { path = "crates/sc-render", optional = true }
+sc-ui-hud = { path = "crates/sc-ui-hud", optional = true }
+sc-ui-menu = { path = "crates/sc-ui-menu", optional = true }
+sc-validation = { path = "crates/sc-validation", optional = true }
+
+bevy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+directories = { workspace = true }
+tempfile = { workspace = true }
+roxmltree = { workspace = true }
+flate2 = { workspace = true }
+getrandom = { workspace = true }
+fluent-bundle = { workspace = true, optional = true }
+fluent-syntax = { workspace = true, optional = true }
+unic-langid = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+crypto_box = { workspace = true }
+rand_chacha = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = ["android-native-activity"] }
+bevy_render = { version = "=0.20.1", default-features = false, optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-metal = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, optional = true }
+
+[target.'cfg(any(target_os = "macos", target_arch = "wasm32"))'.dependencies]
+wgpu = { workspace = true, optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true, optional = true }
+js-sys = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+argon2 = { workspace = true }
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(target_os = "ios")))'.dependencies]
+mimalloc = { workspace = true }
+
+[dev-dependencies]
+sc-validation = { path = "crates/sc-validation" }
+
+[patch.crates-io]
+# Queue a nonspatial clip before Rodio reads its format (RustAudio/rodio#872).
+bevy_audio = { path = "vendor/bevy_audio" }
+# Use the browser promise for pipelines queued by Bevy.
+bevy_render = { path = "vendor/bevy_render" }
+bevy_shader = { path = "vendor/bevy_shader" }
+# Backport of gfx-rs/wgpu#10438. Keep the shared graphics types on the same source.
+wgpu = { git = "https://github.com/julyfun/wgpu", rev = "c3d4fd039483ca3fdffdc1c9761d70099b84605c" }
+wgpu-types = { git = "https://github.com/julyfun/wgpu", rev = "c3d4fd039483ca3fdffdc1c9761d70099b84605c" }
+naga-types = { git = "https://github.com/julyfun/wgpu", rev = "c3d4fd039483ca3fdffdc1c9761d70099b84605c" }
+
+# Vulkan descriptor pools are created on first use and start at 8 sets on Android.
+[patch."https://github.com/julyfun/wgpu"]
+wgpu-hal = { path = "vendor/wgpu-hal" }
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Aligned with openai/codex 923ced7a315029e473df791a36069dc3a02cc1a5.
+[workspace.lints.clippy]
+await_holding_invalid_type = "deny"
+await_holding_lock = "deny"
+disallowed_methods = "deny"
+expect_used = "deny"
+identity_op = "deny"
+manual_clamp = "deny"
+manual_filter = "deny"
+manual_find = "deny"
+manual_flatten = "deny"
+manual_map = "deny"
+manual_memcpy = "deny"
+manual_non_exhaustive = "deny"
+manual_ok_or = "deny"
+manual_range_contains = "deny"
+manual_retain = "deny"
+manual_strip = "deny"
+manual_try_fold = "deny"
+manual_unwrap_or = "deny"
+needless_borrow = "deny"
+needless_borrowed_reference = "deny"
+needless_collect = "deny"
+needless_late_init = "deny"
+needless_option_as_deref = "deny"
+needless_question_mark = "deny"
+needless_update = "deny"
+redundant_clone = "deny"
+redundant_closure = "deny"
+redundant_closure_for_method_calls = "deny"
+redundant_static_lifetimes = "deny"
+trivially_copy_pass_by_ref = "deny"
+uninlined_format_args = "deny"
+unnecessary_filter_map = "deny"
+unnecessary_lazy_evaluations = "deny"
+unnecessary_sort_by = "deny"
+unnecessary_to_owned = "deny"
+unwrap_used = "deny"
+
+[lints]
+workspace = true

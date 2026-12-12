@@ -1,0 +1,48 @@
+[package]
+name = "sc-ui-hud"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+web-preview = []
+android-profile = []
+
+[dependencies]
+sc-core = { path = "../sc-core" }
+sc-electric = { path = "../sc-electric" }
+sc-world = { path = "../sc-world" }
+sc-sim = { path = "../sc-sim" }
+sc-server = { path = "../sc-server" }
+sc-audio = { path = "../sc-audio" }
+sc-i18n = { path = "../sc-i18n" }
+sc-client = { path = "../sc-client" }
+sc-render = { path = "../sc-render" }
+bevy = { workspace = true, features = ["default_app", "3d_bevy_render", "ui_bevy_render", "bevy_ui_widgets", "bevy_picking", "ui_picking", "bevy_audio", "keyboard", "mouse", "bevy_winit"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = { workspace = true }
+chrono = { workspace = true }
+fluent-bundle = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-metal = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", target_arch = "wasm32"))'.dependencies]
+wgpu = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = { workspace = true }

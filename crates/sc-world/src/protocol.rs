@@ -1,0 +1,419 @@
+//! Versioned intent/snapshot protocol. No client message can set position, inventory or a block.
+use crate::craft::Inventory;
+use serde::{Deserialize, Serialize};
+
+pub const VERSION: u32 = 51;
+pub const HZ: f64 = 30.;
+pub const DT: f32 = 1. / HZ as f32;
+pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
+pub const VIEW_RADIUS: i32 = 5;
+pub const MAX_VIEW_RADIUS: i32 = 29;
+pub const DEDICATED_VIEW_RADIUS: i32 = 17;
+pub type PlayerId = u64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    pub cell: [i32; 3],
+    pub value: u32,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Input {
+    #[serde(default)]
+    pub prediction_frame: u64,
+    pub target: Option<Target>,
+    /// World-space direction through the contact point. The authority supplies the eye position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_direction: Option<[f32; 3]>,
+    pub axes: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub jump: bool,
+    pub toggle_flight: bool,
+    /// Enables the touch flight's upward bias. Regular flight follows the view angle exactly.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub view_directed_flight: bool,
+    pub toggle_crouch: bool,
+    pub dig: bool,
+    pub use_item: bool,
+    #[serde(default)]
+    pub aim: bool,
+    #[serde(default)]
+    pub aim_started: bool,
+    #[serde(default)]
+    pub cancel_aim: bool,
+    pub selected: u8,
+    pub active: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Intent {
+    Debug(crate::debug_tools::Action),
+    EditDelay {
+        target: VoltageTarget,
+        delay: u8,
+    },
+    EditVoltage {
+        target: VoltageTarget,
+        level: u8,
+    },
+    CrossbowDraw {
+        slot: u8,
+        expected: crate::inventory::Slot,
+        action: crate::weapon_editor::CrossbowAction,
+    },
+    Input(Input),
+    WorldDrop {
+        inventory: WorldDropSource,
+        slot: u16,
+        expected: crate::inventory::Slot,
+        single: bool,
+        direction: [f32; 3],
+    },
+    HotbarSize {
+        slots: u8,
+    },
+    Equip {
+        slot: u8,
+        item: u32,
+    },
+    InventoryMove {
+        from: u8,
+        to: u8,
+        source: crate::inventory::Slot,
+        target: crate::inventory::Slot,
+        single: bool,
+        split: bool,
+    },
+    ClothingMove {
+        from: u8,
+        to: u8,
+        source: crate::inventory::Slot,
+        target: crate::inventory::Slot,
+        single: bool,
+        split: bool,
+    },
+    ContainerMove {
+        bench: Option<BenchTarget>,
+        from: u8,
+        to: u8,
+        source: crate::inventory::Slot,
+        target: crate::inventory::Slot,
+        single: bool,
+        split: bool,
+    },
+    CloseCrafting,
+    CreativeMove {
+        from: u16,
+        to: u16,
+        source: crate::inventory::Slot,
+        target: crate::inventory::Slot,
+        single: bool,
+        split: bool,
+    },
+    CreativePage {
+        category: u16,
+        page: u16,
+    },
+    Drop {
+        slot: u8,
+        expected: crate::inventory::Slot,
+    },
+    Save,
+    CycleTime,
+    Sleep,
+    InspectStats,
+    Choke,
+    WakeUp,
+    Respawn,
+}
+/// Logical owned slot or observed world cell; no pixel or client-written block data.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum VoltageTarget {
+    Item {
+        slot: u8,
+        expected: crate::inventory::Slot,
+    },
+    Block(Target),
+}
+/// Logical inventory identity; no UI cell addresses, pixels or client-chosen spawn position.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum WorldDropSource {
+    Bag,
+    Creative,
+    Clothing,
+    PersonalCrafting,
+    Container(BenchTarget),
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum ClientMessage {
+    InspectServer {
+        version: u32,
+        token: Option<String>,
+    },
+    ManageServer {
+        ciphertext: Vec<u8>,
+    },
+    CreateWorld {
+        settings: Box<crate::world_browser::Settings>,
+    },
+    Ping {
+        nonce: u64,
+    },
+    Hello {
+        version: u32,
+        name: String,
+        token: Option<String>,
+        #[serde(default)]
+        compressed_frames: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        update_name: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        female: bool,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        skin: String,
+    },
+    Command {
+        sequence: u64,
+        tick: u64,
+        intent: Intent,
+    },
+    ViewRadius {
+        chunks: i32,
+    },
+    Goodbye,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayerView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<crate::weapon_aim::View>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranged: Option<crate::weapon_aim::Statistics>,
+    pub id: PlayerId,
+    pub name: String,
+    #[serde(default)]
+    pub female: bool,
+    #[serde(default)]
+    pub skin: String,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flying: bool,
+    #[serde(default)]
+    pub crouch: f32,
+    pub health: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub life: Option<crate::health::View>,
+    pub food: f32,
+    #[serde(default = "initial_level")]
+    pub level: f32,
+    pub air: f32,
+    pub selected: u8,
+    pub inventory: Inventory,
+    #[serde(default)]
+    pub personal_crafting: crate::crafting_table::Table,
+    #[serde(default)]
+    pub clothes: crate::clothing::View,
+    #[serde(default)]
+    pub vitals: crate::vitals::View,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metabolism: Option<crate::metabolism::View>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sickness: Option<crate::sickness::View>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep: Option<crate::sleep::View>,
+    pub mining: Option<([i32; 3], f32)>,
+    #[serde(default)]
+    pub poking: f32,
+    #[serde(default)]
+    pub dig_time: f32,
+    pub acknowledged: u64,
+    #[serde(default)]
+    pub lightning_strikes: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BenchTarget {
+    pub cell: [i32; 3],
+    pub identity: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchView {
+    pub target: BenchTarget,
+    pub table: crate::crafting_table::Table,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FurnaceView {
+    pub target: BenchTarget,
+    pub furnace: crate::furnace::Furnace,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChestView {
+    pub target: BenchTarget,
+    pub chest: crate::chest::Chest,
+}
+pub fn initial_level() -> f32 {
+    1.
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatureView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose: Option<crate::creature_model::View>,
+    pub id: u64,
+    pub model: String,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub phase: f32,
+    pub speed: f32,
+    #[serde(default = "initial_level")]
+    pub health: f32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChunkData {
+    pub key: [i32; 2],
+    pub revision: u64,
+    // Runs are (length, packed block value), in native shaft order.
+    pub runs: Vec<(u32, u32)>,
+    pub climate: Vec<(u8, u8)>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
+pub enum ServerMessage {
+    ServerInfo(crate::server_management::Status),
+    ManagementResult {
+        error: String,
+    },
+    WorldSetup {
+        version: u32,
+        state: SetupState,
+        error: String,
+    },
+    MovingBlocks {
+        tick: u64,
+        active: Vec<crate::moving_blocks::Set>,
+        settled: Vec<crate::moving_blocks::Set>,
+    },
+    Pong {
+        nonce: u64,
+    },
+    WorldReset {
+        tick: u64,
+    },
+    Welcome {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view_radius_limit: Option<i32>,
+        #[serde(default)]
+        view_directed_flight: bool,
+        stats: Option<crate::vital_stats::View>,
+        rules: crate::world_rules::Rules,
+        lightning: Option<crate::lightning::View>,
+        game_time: f64,
+        weather: crate::weather::View,
+        environment: crate::calendar::View,
+        version: u32,
+        player: PlayerId,
+        token: String,
+        seed: u32,
+        #[serde(default)]
+        seed_text: String,
+        flat: bool,
+        survival: bool,
+        tick: u64,
+        elapsed: f64,
+        you: PlayerView,
+    },
+    Snapshot {
+        #[serde(default)]
+        debug_access: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        movement: Option<crate::movement_prediction::Seed>,
+        stats: Option<crate::vital_stats::View>,
+        rules: crate::world_rules::Rules,
+        lightning: Option<crate::lightning::View>,
+        game_time: f64,
+        weather: crate::weather::View,
+        environment: crate::calendar::View,
+        tick: u64,
+        elapsed: f64,
+        revision: u64,
+        you: PlayerView,
+        others: Vec<PlayerView>,
+        creatures: Vec<CreatureView>,
+        #[serde(default)]
+        burning: Vec<crate::on_fire::View>,
+        #[serde(default)]
+        thermometers: Vec<sc_core::meters::View>,
+        #[serde(default)]
+        pickables: Vec<crate::pickables::Pickable>,
+        #[serde(default)]
+        projectiles: Vec<crate::projectiles::Projectile>,
+        #[serde(default)]
+        workbench: Option<BenchView>,
+        #[serde(default)]
+        furnace: Option<FurnaceView>,
+        #[serde(default)]
+        chest: Option<ChestView>,
+    },
+    Chunk(ChunkData),
+    #[serde(skip)]
+    LocalChunk {
+        key: [i32; 2],
+        revision: u64,
+        chunk: crate::terrain::Chunk,
+    },
+    ChunkLight(crate::lighting_wire::Packet),
+    #[serde(skip)]
+    LocalLight {
+        key: [i32; 2],
+        revision: u64,
+        terrain_revision: u64,
+        light: crate::sections::LightSections,
+    },
+    Result {
+        sequence: u64,
+        accepted: bool,
+        reason: String,
+    },
+    Saved {
+        tick: u64,
+    },
+    OpenBench([i32; 3]),
+    OpenFurnace([i32; 3]),
+    OpenChest([i32; 3]),
+    Effect(String),
+    Notification(String),
+    PhysiologyNotice(crate::sickness::Notice),
+    WeaponNotice(crate::weapon_aim::Notice),
+    CreatureNotice(crate::eggs::Notice),
+    TimeNotice(crate::calendar::Period),
+    SleepNotice {
+        reason: crate::sleep::Notice,
+        blinking: bool,
+        notify: bool,
+    },
+    VitalNotice {
+        text: String,
+        blinking: bool,
+        notify: bool,
+    },
+    BlastEffect(crate::blast::Effect),
+    DebrisBatch(Vec<crate::block_debris::Emission>),
+    Lightning(crate::lightning::View),
+    MaterialSound(crate::material_audio::Sound),
+    HitValue(crate::hit_values::Emission),
+    Error(String),
+}
+
+/// A connection-scoped creation lease, never a gameplay/admin privilege.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SetupState {
+    Create,
+    Waiting,
+    Creating,
+}

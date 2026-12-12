@@ -1,0 +1,180 @@
+use sc_core::noise::{Geography, Random, noise3};
+use crate::terrain::{Chunk, SEA};
+use bevy::math::IVec2;
+
+pub fn continent(geo: &Geography, seed: u32, k: IVec2) -> Chunk {
+    continent_through_pass(geo, seed, k, 4)
+}
+
+// Shared by gameplay and the headless reference verifier. No rendering/input state.
+pub fn continent_through_pass(geo: &Geography, seed: u32, k: IVec2, pass: u8) -> Chunk {
+    assert!((1..=4).contains(&pass));
+    let mut out = Chunk::empty();
+    // Original newly allocated shaft values are zero, including the unprocessed half.
+    out.climate.fill((0, 0));
+    base_half(geo, k, &mut out, 0);
+    if pass >= 2 {
+        base_half(geo, k, &mut out, 8);
+    }
+    if pass >= 3 {
+        crate::underground::generate(geo, seed, k, &mut out);
+        surface(geo, seed, k, &mut out);
+    }
+    if pass >= 4 {
+        crate::decoration::generate(seed, k, &mut out);
+    }
+    out
+}
+
+// GenerateChunkContentsPass1/2: density on a 4 x 8 x 4 lattice.
+// Preserve the original incremental X, then Z, then Y interpolation order;
+// independent lerps change rounding and can flip the sign at rock/air boundaries.
+fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
+    let origin = k * 16;
+    let mut density = [[[0.; 33]; 3]; 5];
+    for (gx, plane) in density.iter_mut().enumerate() {
+        for (gz, column) in plane.iter_mut().enumerate() {
+            let x = (origin.x + gx as i32 * 4) as f32;
+            let z = (origin.y + z1 + gz as i32 * 4) as f32;
+            let height = geo.height(x, z, Geography::shore(x, z));
+            let scale = 0.04 + (1. - 0.04) * ((geo.ridge(x, z) - 0.84) / (1. - 0.84)).clamp(0., 1.);
+            for (gy, d) in column.iter_mut().enumerate() {
+                let y = (gy * 8) as f32;
+                let turbulence = 55.
+                    * scale
+                    * (height - y).clamp(0., 1.)
+                    * (2. * noise3(x * 0.03, y * 0.03, z * 0.03) - 1.);
+                *d = height - (y + turbulence) + (4. * (55. - y)).max(0.);
+            }
+        }
+    }
+    for x in 0..16 {
+        for z in z1..z1 + 8 {
+            out.climate[(x + 16 * z) as usize] =
+                geo.climate((origin.x + x) as f32, (origin.y + z) as f32);
+        }
+    }
+    for gx in 0..4 {
+        for gz in 0..2 {
+            for gy in 0..32 {
+                let mut a = density[gx][gz][gy];
+                let mut b = density[gx][gz][gy + 1];
+                let mut c = density[gx][gz + 1][gy];
+                let mut d = density[gx][gz + 1][gy + 1];
+                let da = (density[gx + 1][gz][gy] - a) / 4.;
+                let db = (density[gx + 1][gz][gy + 1] - b) / 4.;
+                let dc = (density[gx + 1][gz + 1][gy] - c) / 4.;
+                let dd = (density[gx + 1][gz + 1][gy + 1] - d) / 4.;
+                for dx in 0..4 {
+                    let (mut lo, mut hi) = (a, b);
+                    let dz_lo = (c - a) / 4.;
+                    let dz_hi = (d - b) / 4.;
+                    for dz in 0..4 {
+                        let x = gx as i32 * 4 + dx;
+                        let z = z1 + gz as i32 * 4 + dz;
+                        let wx = (origin.x + x) as f32;
+                        let wz = (origin.y + z) as f32;
+                        let (temp, humidity) = out.climate[(x + 16 * z) as usize];
+                        let ridge = geo.ridge(wx, wz);
+                        let sandy = ((temp > 8 && humidity < 8)
+                            || Geography::shore(wx, wz).abs() < 16.)
+                            && ridge < 0.97;
+                        let f = ridge - 0.01 * humidity as f32;
+                        let sand_limit = 100. + (0. - 100.) * f;
+                        let granite_limit = 300. + (30. - 300.) * f;
+                        let mut value = lo;
+                        let dy_value = (hi - lo) / 8.;
+                        for dy in 0..8 {
+                            let y = gy as i32 * 8 + dy;
+                            let id = if value < 0. {
+                                if y <= SEA { 18 } else { 0 }
+                            } else if sandy && value < sand_limit {
+                                4
+                            } else if value < granite_limit {
+                                3
+                            } else {
+                                67
+                            };
+                            out.set(x, y, z, id);
+                            value += dy_value;
+                        }
+                        lo += dz_lo;
+                        hi += dz_hi;
+                    }
+                    a += da;
+                    b += db;
+                    c += dc;
+                    d += dd;
+                }
+            }
+        }
+    }
+}
+
+// Pass 3 surface cover and downward fluids, after caves/pockets/minerals.
+fn surface(geo: &Geography, seed: u32, k: IVec2, out: &mut Chunk) {
+    let origin = k * 16;
+    let mut random =
+        Random::new(seed.wrapping_add(k.x.wrapping_add(101i32.wrapping_mul(k.y)) as u32));
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    for x in 0..16 {
+        for z in 0..16 {
+            let Some(high) = (0..255).rev().find(|&y| !matches!(out.id(x, y, z), 0 | 18)) else {
+                continue;
+            };
+            let (temp, humidity) = out.climate[(x + 16 * z) as usize];
+            let ridge = geo.ridge((origin.x + x) as f32, (origin.y + z) as f32);
+            let underwater = out.id(x, high + 1, z) == 18;
+            let cover = if out.id(x, high, z) == 4 {
+                if temp > 4 && temp < 7 { 6 } else { 7 }
+            } else if high > 120 && frozen(temp, high) {
+                62
+            } else if (high < 66
+                || high == 84 + i32::from(temp / 4)
+                || high == 103 + i32::from(temp / 4))
+                && humidity == 9
+                && temp % 6 == 1
+            {
+                66
+            } else if underwater && humidity > 8 && humidity % 2 == 0 && temp % 3 == 0 {
+                72
+            } else {
+                2
+            };
+            let thin = (((ridge - 0.9) / 0.1).clamp(0., 1.)
+                - ((humidity as f32 - 3.) / 12.).clamp(0., 1.)
+                + 2. * ((high as f32 - 100.) * 0.05).clamp(0., 1.))
+            .clamp(0., 1.);
+            let depth = if cover == 62 {
+                1
+            } else {
+                random
+                    .range(lerp(4., 0., thin) as i32, lerp(7., 0., thin) as i32)
+                    .min(high)
+            };
+            for y in high + 1 - depth..=high {
+                if out.id(x, y, z) != 0 {
+                    out.set(x, y, z, cover);
+                }
+            }
+            let mut above = 0;
+            for y in (0..256).rev() {
+                let mut id = out.id(x, y, z);
+                if id == 0 && matches!(above, 18 | 92) {
+                    out.set(x, y, z, above);
+                    id = above;
+                }
+                above = id;
+            }
+        }
+    }
+}
+
+pub fn frozen(temp: u8, height: i32) -> bool {
+    let adjustment = if height > 64 {
+        -0.0008 * ((height - 64) * (height - 64)) as f32
+    } else {
+        0.1 * (64 - height) as f32
+    };
+    temp as i32 + adjustment.round_ties_even() as i32 <= 0
+}

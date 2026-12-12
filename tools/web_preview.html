@@ -1,0 +1,839 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<!-- web-preview-base -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Survivalcraft Bevy · 浏览器预览</title>
+<style>
+    html, body { overscroll-behavior: none; }
+    body { margin: 0;
+           background: #18202a; color: #eff5fb; font: 1rem system-ui, sans-serif; }
+    #viewport { position: fixed; inset: 0; overflow: hidden; touch-action: none; }
+    canvas { width: 100% !important; height: 100% !important; display: block; }
+    #startup { position: absolute; inset: 0; background: #18202a; }
+    #startup-progress { position: absolute; inset: 50% auto auto 50%; width: min(25rem, 82vw);
+                        transform: translate(-50%, -50%); pointer-events: none; }
+    #startup-progress div { display: flex; justify-content: space-between; gap: .75rem; }
+    #startup-progress progress { display: block; width: 100%; height: .6rem; margin-top: .65rem;
+                                 accent-color: #9bb8d0; }
+    #text-dialog { box-sizing: border-box; width: min(26rem, 90vw); padding: 1rem;
+                   color: inherit; background: #252d37; border: 1px solid #596470; border-radius: .6rem; }
+    #text-dialog::backdrop { background: #0008; }
+    #text-dialog form { display: grid; gap: .85rem; }
+    #text-dialog input, #text-dialog button { font: inherit; }
+    #text-dialog input { box-sizing: border-box; width: 100%; min-width: 0; padding: .65rem; }
+    #text-dialog footer { display: flex; justify-content: end; gap: .5rem; }
+    #text-dialog button { min-height: 44px; padding: .4rem .9rem; }
+    [hidden] { display: none !important; }
+</style>
+<main id="viewport">
+    <canvas id="game" aria-label="Survivalcraft Bevy" tabindex="0"></canvas>
+    <div id="startup">
+        <div id="startup-progress">
+            <div><span id="startup-stage" role="status">正在加载游戏菜单…</span><span id="startup-percent" aria-hidden="true">0%</span></div>
+            <progress id="startup-bar" max="100" value="0" aria-label="游戏加载进度" data-wasm-bytes="__WEB_WASM_BYTES__"></progress>
+        </div>
+    </div>
+    <dialog id="text-dialog" aria-labelledby="text-dialog-label">
+        <form method="dialog" autocomplete="off">
+            <label id="text-dialog-label" for="text-dialog-input"></label>
+            <input id="text-dialog-input" autofocus>
+            <footer>
+                <button type="button" id="text-dialog-cancel">取消</button>
+                <button type="submit" id="text-dialog-ok" value="ok">确定</button>
+            </footer>
+        </form>
+    </dialog>
+</main>
+<script type="module">
+    const canvas = document.querySelector("#game");
+    const viewport = document.querySelector("#viewport");
+    window.gameTouchScale = () => [
+        canvas.width / (Math.max(1, canvas.clientWidth) * devicePixelRatio),
+        canvas.height / (Math.max(1, canvas.clientHeight) * devicePixelRatio),
+    ];
+    const startup = document.querySelector("#startup");
+    const startupStage = document.querySelector("#startup-stage");
+    const startupPercent = document.querySelector("#startup-percent");
+    const startupBar = document.querySelector("#startup-bar");
+    const textDialog = document.querySelector("#text-dialog");
+    const textInput = document.querySelector("#text-dialog-input");
+    const textCancel = document.querySelector("#text-dialog-cancel");
+    const textOk = document.querySelector("#text-dialog-ok");
+    let textResult;
+    window.openGameTextDialog = (label, value, password, ok, cancel) => {
+        if (textDialog.open || textResult !== undefined) return false;
+        document.querySelector("#text-dialog-label").textContent = label;
+        textOk.textContent = ok;
+        textCancel.textContent = cancel;
+        textInput.type = password ? "password" : "text";
+        textInput.value = value;
+        textDialog.returnValue = "";
+        textDialog.showModal();
+        textInput.focus();
+        return true;
+    };
+    textCancel.addEventListener("click", () => textDialog.close());
+    textDialog.addEventListener("close", () => {
+        textResult = textDialog.returnValue === "ok" ? textInput.value : null;
+        textInput.value = "";
+        canvas.focus({preventScroll: true});
+    });
+    window.takeGameTextDialog = () => {
+        const result = textResult;
+        textResult = undefined;
+        return result;
+    };
+    function startupProgress(stage, percent) {
+        if (startupStage.textContent !== stage) startupStage.textContent = stage;
+        if (startupBar.value !== percent) {
+            startupBar.value = percent;
+            startupPercent.textContent = `${percent}%`;
+        }
+    }
+    const canFullscreen = document.fullscreenEnabled && typeof viewport.requestFullscreen === "function";
+    window.gameFullscreenState = () => canFullscreen ? (document.fullscreenElement === viewport ? 2 : 1) : 0;
+    window.toggleGameFullscreen = () => { void toggleFullscreen(); };
+    for (const type of ["contextmenu", "gesturestart", "gesturechange", "gestureend"]) {
+        canvas.addEventListener(type, event => event.preventDefault(), {passive: false});
+    }
+    canvas.addEventListener("wheel", event => {
+        event.preventDefault();
+        // Trackpad pinch can arrive as Ctrl+wheel. Keep it out of the hotbar.
+        if (event.ctrlKey || event.metaKey) event.stopImmediatePropagation();
+    }, {capture: true, passive: false});
+    let content;
+    let game;
+    let shaderWorker;
+    let shaderWorkerFailed = false;
+    let shaderSerial = 0;
+    let shaderRevision = 0;
+    const shaderJobs = new Map();
+    const shaderRequests = new Map();
+    function failShaderWorker(error) {
+        if (shaderWorkerFailed) return;
+        shaderWorkerFailed = true;
+        console.warn("Shader worker unavailable", error);
+        shaderWorker?.terminate();
+        for (const job of shaderJobs.values()) job.finish(null);
+    }
+    globalThis.compileRenderShader = (sources, request) => {
+        if (shaderWorkerFailed) return Promise.resolve(null);
+        if (sources !== undefined) shaderRevision++;
+        const key = shaderRevision + ":" + request;
+        const pending = shaderRequests.get(key);
+        if (pending !== undefined) return pending;
+        let resolve;
+        const result = new Promise(done => { resolve = done; });
+        const id = ++shaderSerial;
+        const timeout = setTimeout(() => failShaderWorker("Timed out preprocessing a shader"), 20000);
+        shaderJobs.set(id, {finish(value) {
+            clearTimeout(timeout);
+            shaderJobs.delete(id);
+            shaderRequests.delete(key);
+            resolve(value);
+        }});
+        shaderRequests.set(key, result);
+        try {
+            if (!shaderWorker) {
+                shaderWorker = new Worker("./web_shader_worker.js", {type: "module"});
+                shaderWorker.onerror = event => failShaderWorker(event.message);
+                shaderWorker.onmessage = ({data}) => {
+                    if (data.initError || data.error) failShaderWorker(data.initError || data.error);
+                    else shaderJobs.get(data.id)?.finish(data.result);
+                };
+                shaderWorker.postMessage({module: content.module});
+            }
+            shaderWorker.postMessage({id, sources, request});
+        } catch (error) {
+            failShaderWorker(error);
+        }
+        return result;
+    };
+    let meshWorker;
+    let meshWorkerFailed = false;
+    let meshSerial = 0;
+    const meshJobs = new Map();
+    function failMeshWorker(error) {
+        console.warn("Terrain mesh worker unavailable", error);
+        meshWorker?.terminate();
+        meshWorker = undefined;
+        meshWorkerFailed = true;
+        meshJobs.clear();
+    }
+    function ensureMeshWorker() {
+        if (meshWorkerFailed) return false;
+        if (!meshWorker) {
+            try {
+                meshWorker = new Worker("./web_mesh_worker.js", {type: "module"});
+                meshWorker.onerror = event => failMeshWorker(event.message);
+                meshWorker.onmessage = ({data}) => {
+                    if (data.error) failMeshWorker(data.error);
+                    else if (meshJobs.has(data.id)) meshJobs.get(data.id).mesh = data.mesh;
+                };
+                meshWorker.postMessage({module: content.module});
+            } catch (error) {
+                failMeshWorker(error);
+                return false;
+            }
+        }
+        return true;
+    }
+    window.reserveTerrainMesh = () => {
+        if (!ensureMeshWorker()) return 0;
+        meshSerial = (meshSerial + 1) >>> 0 || 1;
+        meshJobs.set(meshSerial, {started: performance.now(), mesh: undefined});
+        return meshSerial;
+    };
+    window.postTerrainMesh = (id, request) => {
+        try {
+            const buffers = request.flat(Infinity).filter(ArrayBuffer.isView).map(view => view.buffer);
+            meshWorker.postMessage({id, request}, buffers);
+        } catch (error) {
+            failMeshWorker(error);
+        }
+    };
+    window.takeTerrainMesh = (id) => {
+        const job = meshJobs.get(id);
+        if (!job) return false;
+        if (job.mesh !== undefined) return job.mesh;
+        if (performance.now() - job.started < 8000) return undefined;
+        failMeshWorker("Timed out waiting for a chunk mesh");
+        return false;
+    };
+    window.forgetTerrainMesh = id => meshJobs.delete(id);
+    let wantsPointer = false;
+    let pointer = "free";
+    let escapeHeld = false;
+    let escapePending = false;
+    let lastEscape;
+    let nativeEscapeUntil = 0;
+    let relockTimer;
+    window.gameCanvasFocused = () => document.hasFocus() && document.activeElement === canvas;
+    const pointerLocked = () => document.pointerLockElement === canvas;
+    function queueEscape(source, time) {
+        // Browsers can report one Escape as both a keydown and a pointer unlock.
+        if (lastEscape && lastEscape.source !== source && Math.abs(time - lastEscape.time) < 150) {
+            lastEscape = undefined;
+            return;
+        }
+        lastEscape = {source, time};
+        escapePending = true;
+    }
+    window.takeGameEscape = () => {
+        const pending = escapePending;
+        escapePending = false;
+        return pending;
+    };
+    window.addEventListener("keydown", event => {
+        if (!window.gameCanvasFocused()) return;
+        if (event.code === "F8" && canvas.dataset.world === "ready" &&
+            event.isTrusted && canFullscreen) {
+            event.preventDefault();
+            if (!event.repeat) void toggleFullscreen();
+            return;
+        }
+        if (event.code !== "Escape") {
+            if (event.isTrusted && !event.repeat && navigator.userActivation?.isActive !== false) {
+                void lockPointer();
+            }
+            return;
+        }
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (!event.repeat) {
+            escapeHeld = true;
+            queueEscape("key", event.timeStamp);
+            if (pointerLocked()) releasePointer();
+        }
+    }, true);
+    window.addEventListener("keyup", event => {
+        if (event.code !== "Escape") return;
+        lastEscape = undefined;
+        if (!escapeHeld) return;
+        escapeHeld = false;
+        // Let the browser finish handling Escape before requesting a fresh lock.
+        requestAnimationFrame(() => void lockPointer());
+    }, true);
+    window.addEventListener("blur", () => {
+        escapeHeld = false;
+        if (pointerLocked()) releasePointer();
+    });
+    window.addEventListener("focus", () => requestAnimationFrame(() => void lockPointer()));
+    document.addEventListener("pointerlockchange", event => {
+        if (pointerLocked()) {
+            pointer = "locked";
+            if (!wantsPointer) releasePointer();
+        } else if (pointer === "releasing") {
+            pointer = "free";
+            void lockPointer();
+        } else {
+            // Losing the tab also unlocks the pointer, without an Escape press.
+            if (pointer === "locked" && wantsPointer && !document.hidden && document.hasFocus()) {
+                // Chromium temporarily rejects new locks after a browser-handled Escape.
+                nativeEscapeUntil = performance.now() + 1300;
+                queueEscape("unlock", event.timeStamp);
+            }
+            pointer = "free";
+        }
+    });
+    function pointerFailed() {
+        if (pointer !== "requesting") return;
+        pointer = "free";
+    }
+    document.addEventListener("pointerlockerror", pointerFailed);
+    async function lockPointer(retryFocus = true) {
+        if (!wantsPointer || escapeHeld || escapePending || pointer !== "free" || document.hidden ||
+            !window.gameCanvasFocused()) return;
+        const wait = nativeEscapeUntil - performance.now();
+        if (wait > 0) {
+            if (navigator.userActivation?.isActive !== false) {
+                clearTimeout(relockTimer);
+                relockTimer = setTimeout(() => void lockPointer(), wait);
+            }
+            return;
+        }
+        pointer = "requesting";
+        try {
+            await canvas.requestPointerLock();
+        } catch (error) {
+            pointerFailed();
+            // Chromium can report focus to the page before its native view is ready.
+            if (retryFocus && error.name === "WrongDocumentError") {
+                requestAnimationFrame(() => void lockPointer(false));
+            }
+        }
+    }
+    function releasePointer() {
+        pointer = "releasing";
+        document.exitPointerLock();
+    }
+    async function toggleFullscreen() {
+        try {
+            if (document.fullscreenElement === viewport) await document.exitFullscreen();
+            else {
+                void lockPointer();
+                await viewport.requestFullscreen({navigationUI: "hide"});
+                canvas.focus();
+                await navigator.keyboard?.lock?.(["Escape"]).catch(error => {
+                    console.info("Browser Escape lock unavailable", error);
+                });
+            }
+        } catch (error) {
+            game?.show_web_error("浏览器无法切换全屏。");
+            console.info("Browser fullscreen unavailable", error);
+        }
+    }
+    document.addEventListener("fullscreenchange", () => {
+        if (document.fullscreenElement !== viewport) {
+            navigator.keyboard?.unlock?.();
+            escapeHeld = false;
+        }
+    });
+    canvas.addEventListener("pointerdown", (event) => {
+        if (event.pointerType !== "mouse" || event.button !== 0 || event.altKey) return;
+        canvas.focus();
+        void lockPointer();
+    });
+    window.requestGamePointerCapture = (wanted) => {
+        if (wantsPointer === wanted) return;
+        wantsPointer = wanted;
+        if (!wanted && pointerLocked()) releasePointer();
+        if (!wanted) clearTimeout(relockTimer);
+        else void lockPointer();
+    };
+    async function loadText(name, missing) {
+        const result = await fetch(`assets/imported/${name}`);
+        if (result.status === 404 && missing !== undefined) return missing;
+        if (!result.ok) throw new Error(`无法读取 ${name}（HTTP ${result.status}）`);
+        return result.text();
+    }
+    window.prepareGameConnection = () => {
+        canvas.focus();
+        ensureMeshWorker();
+    };
+    window.showOnlineGame = (playing) => {
+        canvas.dataset.world = playing ? "ready" : "";
+        if (playing) canvas.focus();
+        else window.requestGamePointerCapture(false);
+    };
+    const transports = new Map();
+    const queueLimit = {bytes: 8 * 1024 * 1024, packets: 512};
+    let transportSerial = 0;
+    function supersedesSnapshot(previous, packet) {
+        if (!previous?.startsWith('{"Snapshot":') || !packet.startsWith('{"Snapshot":')) return false;
+        try {
+            const before = JSON.parse(previous).Snapshot;
+            const after = JSON.parse(packet).Snapshot;
+            return before.you.id === after.you.id && after.tick >= before.tick
+                && (before.you.health > 0) === (after.you.health > 0);
+        } catch {
+            return false;
+        }
+    }
+    function enqueue(connection, packet) {
+        const previous = connection.packets.at(-1);
+        // A paused or unfocused page can otherwise spend several frames decoding old snapshots.
+        if (typeof packet === "string" && connection.packets.length > 1
+            && supersedesSnapshot(previous, packet)
+            && connection.queued - previous.length + packet.length <= queueLimit.bytes) {
+            connection.packets[connection.packets.length - 1] = packet;
+            connection.queued += packet.length - previous.length;
+            connection.consume?.(previous.length);
+            return;
+        }
+        if (typeof packet !== "string" || connection.queued + packet.length > queueLimit.bytes
+            || connection.packets.length >= queueLimit.packets) {
+            connection.close();
+            return;
+        }
+        connection.queued += packet.length;
+        connection.packets.push(packet);
+    }
+    function register(connection) {
+        const id = ++transportSerial;
+        transports.set(id, Object.assign(connection, {packets: [], queued: 0}));
+        return id;
+    }
+    function recordPong(id, connection, nonce) {
+        const probe = connection.pendingProbe;
+        if (probe?.nonce !== nonce || !transports.has(id)) return;
+        connection.pendingProbe = undefined;
+        game.receive_web_pong(id, nonce, performance.now() - probe.sent);
+    }
+    function acknowledgePackets(connection, worker) {
+        let bytes = 0, packets = 0;
+        connection.consume = (length) => {
+            if (packets++ === 0) queueMicrotask(() => {
+                if (connection.state() === WebSocket.OPEN) worker.postMessage({consumed: {bytes, packets}});
+                bytes = packets = 0;
+            });
+            bytes += length;
+        };
+    }
+    window.openGameSocket = (server) => {
+        const url = new URL(`/api/play/${encodeURIComponent(server)}`, location.href);
+        url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+        const worker = new Worker("./web_socket_worker.js");
+        const sendLimit = 1024 * 1024;
+        let state = WebSocket.CONNECTING;
+        let sending = 0;
+        function stop() {
+            state = WebSocket.CLOSED;
+            worker.terminate();
+        }
+        const connection = {
+            state: () => state,
+            send: (packet) => {
+                if (state !== WebSocket.OPEN || sending + packet.length > sendLimit) return false;
+                sending += packet.length;
+                worker.postMessage({packet});
+                return true;
+            },
+            probe: (ping) => {
+                if (state !== WebSocket.OPEN) return false;
+                worker.postMessage({ping});
+                return true;
+            },
+            close: () => {
+                if (state >= WebSocket.CLOSING) return;
+                state = WebSocket.CLOSING;
+                worker.postMessage({close: true});
+            },
+        };
+        acknowledgePackets(connection, worker);
+        const id = register(connection);
+        worker.onmessage = ({data}) => {
+            if (data.open) {
+                if (state === WebSocket.CONNECTING) state = WebSocket.OPEN;
+            } else if (data.closed) stop();
+            else if (data.sent !== undefined) sending -= data.sent;
+            else if (data.pong !== undefined) {
+                if (transports.has(id)) game.receive_web_pong(id, data.pong, data.elapsed);
+            } else enqueue(connection, data.packet);
+        };
+        worker.onerror = stop;
+        worker.postMessage({url: url.href, queueLimit, sendLimit});
+        return id;
+    };
+    let localClose;
+    function waitForLocalSave() {
+        if (!localClose) return;
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("上一个世界仍在保存，请稍后重试。")), 10000);
+            localClose.then(() => {
+                clearTimeout(timer);
+                resolve();
+            });
+        });
+    }
+    function openLocalGame(root, path, settings, elapsed) {
+        let state = WebSocket.CONNECTING;
+        let worker, finished;
+        const closed = new Promise(resolve => { finished = resolve; });
+        function stop() {
+            state = WebSocket.CLOSED;
+            worker?.terminate();
+            if (localClose === closed) localClose = undefined;
+            finished();
+        }
+        const connection = {
+            state: () => state,
+            send: (packet) => {
+                if (state !== WebSocket.OPEN) return false;
+                worker.postMessage({packet});
+                return true;
+            },
+            probe: (ping) => {
+                if (state !== WebSocket.OPEN) return false;
+                connection.pendingProbe = {nonce: ping, sent: performance.now()};
+                worker.postMessage({ping});
+                return true;
+            },
+            close: () => {
+                if (state >= WebSocket.CLOSING) return;
+                if (state === WebSocket.CONNECTING) {
+                    stop();
+                    return;
+                }
+                state = WebSocket.CLOSING;
+                localClose = closed;
+                worker.postMessage({close: true});
+            },
+            flush: () => worker?.postMessage({flush: true}),
+            background: hidden => worker?.postMessage({background: hidden}),
+        };
+        const id = register(connection);
+        function failed(error) {
+            if (state === WebSocket.CLOSING) game.show_web_error(`保存失败：${error}`);
+            else enqueue(connection, JSON.stringify({Error: error}));
+            stop();
+        }
+        function start(retry = true) {
+            try {
+                worker = new Worker("./web_world_worker.js", {type: "module"});
+            } catch (error) {
+                failed(`无法启动本地世界：${error.message}`);
+                return;
+            }
+            const current = worker;
+            let booted = false;
+            acknowledgePackets(connection, current);
+            current.onmessage = ({data}) => {
+                if (current !== worker || state === WebSocket.CLOSED) return;
+                if (data.ready) {
+                    booted = true;
+                    try {
+                        current.postMessage({...content, root, path, settings, elapsed, queueLimit, hidden: document.hidden});
+                    } catch (error) {
+                        failed(`无法初始化本地世界：${error.message}`);
+                    }
+                } else if (data.pong !== undefined) {
+                    recordPong(id, connection, data.pong);
+                } else if (data.error) failed(data.error);
+                else if (data.closed) stop();
+                else if (data.saveError !== undefined) {
+                    if (data.saveError) game.show_web_error(`保存失败：${data.saveError}`);
+                } else if (data.restored !== undefined) {
+                    if (state !== WebSocket.CONNECTING) return;
+                    state = WebSocket.OPEN;
+                    console.info(`Web worker restored save and opened local authority: ${Math.round(data.restored)} ms`);
+                } else for (const packet of data.packets) enqueue(connection, packet);
+            };
+            current.onerror = (event) => {
+                if (current !== worker || state === WebSocket.CLOSED) return;
+                // A failed module fetch produces an error event without a message.
+                // Retry only before exchanging the storage handle and world settings.
+                if (!booted && !event.message && retry) {
+                    current.terminate();
+                    start(false);
+                } else {
+                    failed(event.message || (booted ? "本地世界运行异常。" : "本地世界组件加载失败，请刷新网页后重试。"));
+                }
+            };
+        }
+        start();
+        return id;
+    }
+    window.gameSocketState = (id) => transports.get(id)?.state() ?? WebSocket.CLOSED;
+    window.gamePageHidden = () => document.hidden;
+    let visibilityRevision = 0;
+    window.gameVisibilityRevision = () => visibilityRevision;
+    window.gameSocketNext = (id) => {
+        const connection = transports.get(id);
+        const packet = connection?.packets.shift();
+        if (packet !== undefined) {
+            connection.queued -= packet.length;
+            connection.consume?.(packet.length);
+        }
+        return packet;
+    };
+    window.gameSocketSend = (id, packet) => transports.get(id)?.send(packet) ?? false;
+    window.gameSocketProbe = (id, nonce) => transports.get(id)?.probe(nonce) ?? false;
+    window.closeGameSocket = (id) => {
+        transports.get(id)?.close();
+        transports.delete(id);
+    };
+    window.addEventListener("pagehide", () => {
+        for (const connection of transports.values()) {
+            connection.send('"Goodbye"');
+            connection.close();
+        }
+    });
+    document.addEventListener("visibilitychange", () => {
+        visibilityRevision++;
+        if (!document.hidden) requestAnimationFrame(() => void lockPointer());
+        for (const connection of transports.values()) {
+            connection.background?.(document.hidden);
+            if (document.hidden) connection.flush?.();
+        }
+    });
+    const keyFor = (server) => `survivalcraft-multiplayer:${server}`;
+    window.gameCredentials = (server) => {
+        try {
+            const saved = JSON.parse(localStorage.getItem(keyFor(server)));
+            if (typeof saved?.name === "string" && typeof saved.token === "string") {
+                return JSON.stringify(saved);
+            }
+        } catch { /* Private browsing can disable localStorage. */ }
+        return JSON.stringify({name: "", token: null});
+    };
+    window.saveGameCredentials = (server, name, token) => {
+        try {
+            localStorage.setItem(keyFor(server), JSON.stringify({name, token}));
+        } catch { /* The current connection does not require persistent storage. */ }
+    };
+    window.clearGameCredential = (server, rejected) => {
+        try {
+            const key = keyFor(server);
+            const saved = JSON.parse(localStorage.getItem(key));
+            if (saved?.token !== rejected) return;
+            delete saved.token;
+            localStorage.setItem(key, JSON.stringify(saved));
+        } catch { /* Storage may be unavailable. */ }
+    };
+    window.trustGameServerKey = (server, publicKey) => {
+        try {
+            const key = keyFor(server) + ":public-key";
+            const prior = localStorage.getItem(key);
+            if (prior !== null) return prior === publicKey;
+            localStorage.setItem(key, publicKey);
+            return true;
+        } catch { return false; }
+    };
+    window.loadGameServerBook = () => {
+        try { return localStorage.getItem("survivalcraft-server-book"); }
+        catch { return null; }
+    };
+    window.saveGameServerBook = (book) => {
+        try { localStorage.setItem("survivalcraft-server-book", book); return true; }
+        catch { return false; }
+    };
+    window.loadGameViewDistance = () => {
+        try {
+            const value = Number(localStorage.getItem("survivalcraft-view-distance"));
+            return Number.isInteger(value) && value >= 32 && value <= 448 ? value : undefined;
+        } catch { return undefined; }
+    };
+    window.saveGameViewDistance = (meters) => {
+        try { localStorage.setItem("survivalcraft-view-distance", String(meters)); return true; }
+        catch { return false; }
+    };
+    window.saveGameTouchControls = (touch) => {
+        try { localStorage.setItem("survivalcraft-controls", touch ? "touch" : "mouse"); return true; }
+        catch { return false; }
+    };
+    window.gameIsMobile = () => (navigator.userAgentData?.mobile ?? false)
+        || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+        || (navigator.maxTouchPoints > 0 && matchMedia("(pointer: coarse)").matches);
+    window.loadGameUiScale = () => {
+        try {
+            const scale = Number(localStorage.getItem("survivalcraft-ui-scale"));
+            return scale >= 0.5 && scale <= 1 ? scale : undefined;
+        } catch { return undefined; }
+    };
+    window.saveGameUiScale = (scale) => {
+        try { localStorage.setItem("survivalcraft-ui-scale", String(Math.round(scale * 100) / 100)); return true; }
+        catch { return false; }
+    };
+    window.loadGameTouchControls = () => {
+        try {
+            const saved = localStorage.getItem("survivalcraft-controls");
+            if (saved === "touch" || saved === "mouse") return saved === "touch";
+        } catch {}
+        const mobile = window.gameIsMobile();
+        window.saveGameTouchControls(mobile);
+        return mobile;
+    };
+    function keepAudioBuffersInOrder(context) {
+        // CPAL schedules two buffers on an absolute clock. After a long main-thread
+        // frame, starting both overdue buffers immediately overlaps their samples.
+        const create = context.createBufferSource.bind(context);
+        let delay = 0;
+        let tail = 0;
+        context.createBufferSource = () => {
+            const source = create();
+            const start = source.start.bind(source);
+            source.start = (when) => {
+                const scheduled = Math.max(tail, when + delay, context.currentTime + 0.01);
+                delay = scheduled - when;
+                tail = scheduled + source.buffer.duration;
+                start(scheduled);
+            };
+            return source;
+        };
+    }
+
+    const effectClips = new Map();
+    let effectContext, effectBus;
+    let effectsMuted = false;
+    window.playGameEffect = (path, volume, speed, world) => {
+        if (!effectContext) return false;
+        if (world && !effectBus) {
+            effectBus = new GainNode(effectContext, {gain: effectsMuted ? 0 : 1});
+            effectBus.connect(effectContext.destination);
+        }
+        const bus = world ? effectBus : effectContext.destination;
+        let clip = effectClips.get(path);
+        effectClips.delete(path);
+        if (!clip) {
+            clip = fetch(`assets/${path}`).then(response => {
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return response.arrayBuffer();
+            }).then(bytes => effectContext.decodeAudioData(bytes));
+        }
+        effectClips.set(path, clip);
+        if (effectClips.size > 64) effectClips.delete(effectClips.keys().next().value);
+        // Schedule each clip on the audio thread, independent of the game mixer's buffer refill.
+        clip.then(buffer => {
+            if (world && bus !== effectBus) return;
+            const source = new AudioBufferSourceNode(effectContext, {buffer, playbackRate: speed});
+            const gain = new GainNode(effectContext, {gain: volume});
+            source.connect(gain).connect(bus);
+            source.onended = () => gain.disconnect();
+            source.start();
+        }).catch(error => {
+            if (effectClips.get(path) === clip) effectClips.delete(path);
+            console.warn(`Unable to play ${path}`, error);
+        });
+        return true;
+    };
+    window.clearGameEffects = () => {
+        effectBus?.disconnect();
+        effectBus = undefined;
+    };
+    window.muteGameEffects = muted => {
+        effectsMuted = muted;
+        if (effectBus) effectBus.gain.value = muted ? 0 : 1;
+    };
+
+    async function startGame(blocks, database, soundCatalog, worldNames, module) {
+        const {installWorldStorage} = await import("./web_storage.js");
+        const AudioContext = window.AudioContext;
+        const pending = new Set();
+        if (AudioContext) {
+            // wasm-bindgen captures AudioContext when the module is imported.
+            window.AudioContext = new Proxy(AudioContext, {
+                construct(target, args, newTarget) {
+                    const context = Reflect.construct(target, args, newTarget);
+                    effectContext ??= context;
+                    keepAudioBuffersInOrder(context);
+                    if (context.state === "suspended") pending.add(context);
+                    return context;
+                },
+            });
+        }
+        try {
+            game = await import("./game.js");
+            await game.default({module_or_path: module});
+            await installWorldStorage(game, openLocalGame, waitForLocalSave);
+            startupProgress("启动游戏菜单…", 97);
+            game.start_web_preview(blocks, database, soundCatalog, worldNames,
+                canvas.clientWidth, canvas.clientHeight);
+        } finally {
+            if (AudioContext) window.AudioContext = AudioContext;
+        }
+
+        if (pending.size === 0) return;
+        const listeners = new AbortController();
+        const resumeAudio = (event) => {
+            if (!event.isTrusted || navigator.userActivation?.isActive === false) return;
+            for (const context of pending) {
+                context.resume().then(() => {
+                    pending.delete(context);
+                    if (pending.size === 0) listeners.abort();
+                }, error => console.warn("Unable to resume game audio", error));
+            }
+        };
+        for (const event of ["pointerup", "keydown"]) {
+            window.addEventListener(event, resumeAudio, {capture: true, signal: listeners.signal});
+        }
+    }
+
+    async function loadGameModule() {
+        const response = await fetch("./game_bg.wasm");
+        if (!response.ok || !response.body) throw new Error(`无法读取游戏程序（HTTP ${response.status}）`);
+        const total = Number(startupBar.dataset.wasmBytes);
+        let received = 0;
+        // Fetch gives decoded bytes even when the HTTP response is gzip-encoded.
+        const body = response.body.pipeThrough(new TransformStream({
+            transform(chunk, stream) {
+                received += chunk.byteLength;
+                if (total > 0 && received < total) {
+                    startupProgress("下载游戏程序…", 10 + Math.floor(70 * received / total));
+                }
+                stream.enqueue(chunk);
+            },
+            flush() { startupProgress("编译游戏程序…", 80); },
+        }));
+        return WebAssembly.compileStreaming(new Response(body, {
+            headers: {"Content-Type": response.headers.get("Content-Type")},
+        }));
+    }
+
+    async function boot() {
+        startupProgress("检查 WebGPU…", 5);
+        if (!navigator.gpu || !await navigator.gpu.requestAdapter()) {
+            throw new Error("当前浏览器环境没有可用的 WebGPU 适配器。");
+        }
+        startupProgress("下载游戏程序…", 10);
+        for (const font of ["Pericles/Pericles-W03-Regular-v2.ttf", "Xiaolai/Xiaolai-Regular.ttf"]) {
+            const preload = document.createElement("link");
+            preload.rel = "preload";
+            preload.as = "fetch";
+            preload.crossOrigin = "anonymous";
+            preload.href = `assets/fonts/${font}`;
+            document.head.append(preload);
+        }
+        const gameModule = loadGameModule().then(module => {
+            startupProgress("准备游戏资源…", 87);
+            return module;
+        });
+        const [blocks, database, soundCatalog, worldNames, module] = await Promise.all([
+            loadText("BlocksData.txt"), loadText("Database.xml"), loadText("catalog.json", "[]"),
+            loadText("NewWorldNames.txt", ""), gameModule,
+        ]);
+        content = {module, blocks, database};
+        startupProgress("初始化游戏…", 92);
+        const menuReady = new Promise(resolve => { window.finishGameMenu = resolve; });
+        await startGame(blocks, database, soundCatalog, worldNames, module);
+        startupProgress("加载菜单文字…", 98);
+        const menuError = await menuReady;
+        if (menuError) throw new Error(`无法加载菜单字体（${menuError}）`);
+        startupProgress("游戏菜单已就绪", 100);
+        requestAnimationFrame(() => requestAnimationFrame(() => { startup.hidden = true; }));
+    }
+
+    if (location.protocol === "file:") {
+        // A local template has no served WASM bundle, assets or WebSocket endpoint.
+        location.replace("http://127.0.0.1:43108/");
+    } else {
+        try {
+            await boot();
+        } catch (error) {
+            startupBar.hidden = startupPercent.hidden = true;
+            startupStage.textContent = `启动失败：${error.message ?? error}`;
+            console.error(error);
+        }
+    }
+</script>

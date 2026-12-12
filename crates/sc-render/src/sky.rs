@@ -1,0 +1,302 @@
+//! Original sky dome, stars, cloud grid, celestial quads and view fog on Bevy.
+use sc_client::Session;
+use crate::sky_material::{self, SkyMaterial};
+use crate::sky_parity::{self, Frame, Vertex};
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+};
+#[derive(Component)]
+pub struct SkyLayer(pub u8);
+/// Explicit render-only fixture override for native QA; ordinary play leaves None.
+#[derive(Resource, Default)]
+pub struct Override(pub Option<Frame>);
+#[derive(Clone, Copy)]
+struct Cache {
+    flash: f32,
+    time: f32,
+    rain: f32,
+    temperature: i32,
+    density: f32,
+}
+impl Cache {
+    fn refresh(self, current: Self) -> bool {
+        (current.time - self.time).abs() > 0.0005
+            || (current.rain - self.rain).abs() > 0.02
+            || ((current.rain == 0. || current.rain == 1.) && current.rain != self.rain)
+            || current.flash != self.flash
+            || current.temperature != self.temperature
+            || (current.density - self.density).abs() > 0.002
+    }
+}
+#[derive(Resource)]
+pub struct Presentation {
+    pub frame: Option<Frame>,
+    pub updates: usize,
+    pub meshes: Vec<Handle<Mesh>>,
+    pub materials: Vec<Handle<SkyMaterial>>,
+    moons: [Handle<Image>; 8],
+    cache: Option<Cache>,
+}
+impl Presentation {
+    pub fn report(&self) -> serde_json::Value {
+        serde_json::json!({"stars":self.frame.as_ref().and_then(|f|f.stars.as_ref()),"game_time":self.frame.as_ref().map(|f|f.game_time),"moon":self.frame.as_ref().map(|f|f.moon),"sky_light":self.frame.as_ref().map(|f|f.sky_light),"dome_updates":self.updates,"dome_vertices":self.frame.as_ref().map_or(0,|f|f.vertices.len()),"sky_fog":self.frame.as_ref().map(|f|f.sky_fog),"fog_color":self.frame.as_ref().map(|f|f.fog_color),"input":self.frame.as_ref().map(|f|f.input),"batches":self.frame.as_ref().map(|f|f.batches.iter().map(|b|serde_json::json!({"texture":b.texture,"vertices":b.vertices.len(),"indices":b.indices.len(),"layer":b.layer,"depth_write":b.depth_write,"source_blend":b.source_blend,"destination_blend":b.destination_blend})).collect::<Vec<_>>())})
+    }
+}
+pub fn mesh(vertices: &[Vertex], indices: &[u32]) -> Mesh {
+    let fallback = [Vertex {
+        p: [0.; 3],
+        uv: [0.; 2],
+        color: [0; 4],
+    }; 4];
+    let vertices = if vertices.is_empty() {
+        &fallback[..]
+    } else {
+        vertices
+    };
+    let indices = if indices.is_empty() {
+        &[0, 1, 2, 2, 3, 0][..]
+    } else {
+        indices
+    };
+    let colors: Vec<_> = vertices
+        .iter()
+        .map(|v| {
+            let c = Color::srgba_u8(v.color[0], v.color[1], v.color[2], v.color[3]).to_linear();
+            [c.red, c.green, c.blue, c.alpha]
+        })
+        .collect();
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vertices.iter().map(|v| v.p).collect::<Vec<_>>(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 1., 0.]; vertices.len()])
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        vertices.iter().map(|v| v.uv).collect::<Vec<_>>(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices.to_vec()))
+}
+fn texture(assets: &AssetServer, name: &str, wrap: bool) -> Handle<Image> {
+    assets
+        .load_builder()
+        .with_settings(move |s: &mut ImageLoaderSettings| {
+            s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                address_mode_u: if wrap {
+                    ImageAddressMode::Repeat
+                } else {
+                    ImageAddressMode::ClampToEdge
+                },
+                address_mode_v: if wrap {
+                    ImageAddressMode::Repeat
+                } else {
+                    ImageAddressMode::ClampToEdge
+                },
+                ..ImageSamplerDescriptor::linear()
+            });
+        })
+        .load(format!("imported/Textures/{name}.png"))
+}
+pub fn setup(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    let moons = std::array::from_fn(|i| texture(&assets, &format!("Moon{}", i + 1), false));
+    let mut display = Presentation {
+        frame: None,
+        updates: 0,
+        meshes: Vec::new(),
+        materials: Vec::new(),
+        moons,
+        cache: None,
+    };
+    for (i, (image, mode)) in [
+        (None, AlphaMode::Opaque),
+        (
+            Some(texture(&assets, "Clouds", true)),
+            AlphaMode::Premultiplied,
+        ),
+        (Some(texture(&assets, "SkyGlow", false)), AlphaMode::Add),
+        (
+            Some(texture(&assets, "Sun", false)),
+            AlphaMode::Premultiplied,
+        ),
+        (Some(display.moons[0].clone()), AlphaMode::Premultiplied),
+        (Some(texture(&assets, "Star", false)), AlphaMode::Add),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut material = sky_material::material(image, mode);
+        material.base.depth_bias = [0., -10000., -30000., -20000., -20000., -40000.][i];
+        let mat = materials.add(material);
+        let m = meshes.add(if i == 5 {
+            let (v, indices) = crate::stars::geometry();
+            mesh(&v, &indices)
+        } else {
+            mesh(&[], &[])
+        });
+        commands.spawn((
+            Mesh3d(m.clone()),
+            MeshMaterial3d(mat.clone()),
+            SkyLayer(i as u8),
+            Visibility::Hidden,
+            Transform::default(),
+        ));
+        display.meshes.push(m);
+        display.materials.push(mat);
+    }
+    commands.insert_resource(display);
+}
+pub fn update(
+    game: Res<Session>,
+    air: Res<crate::air_fog_view::Presentation>,
+    qa: Res<Override>,
+    mut display: ResMut<Presentation>,
+    mut layers: Query<(&SkyLayer, &mut Transform, &mut Visibility)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    if !game.started && qa.0.is_none() {
+        if display.frame.take().is_some() {
+            for (_, _, mut visibility) in &mut layers {
+                visibility.set_if_neq(Visibility::Hidden);
+            }
+        }
+        return;
+    }
+    if !air.height_enabled && qa.0.is_none() {
+        return;
+    }
+    let mut frame = if let Some(f) = &qa.0 {
+        f.clone()
+    } else {
+        let Some(input) = air.input else {
+            return;
+        };
+        if !qa.is_changed()
+            && display.frame.as_ref().is_some_and(|previous| {
+                previous.input == input
+                    && previous.game_time == game.game_time
+                    && previous.moon == game.environment.moon
+            })
+        {
+            return;
+        }
+        sky_parity::frame(input, game.game_time, game.environment.moon)
+    };
+    let density = crate::air_fog::parameters(&frame.input).fog_density;
+    let key = Cache {
+        flash: frame.input.flash,
+        time: frame.input.time,
+        rain: frame.input.rain,
+        temperature: frame.input.temperature,
+        density,
+    };
+    let refresh = qa.0.is_some() || display.cache.is_none_or(|old| old.refresh(key));
+    let Some(moon_texture) = display.moons.get(frame.moon as usize).cloned() else {
+        return;
+    };
+    if refresh {
+        let Some(mut dome_mesh) = meshes.get_mut(&display.meshes[0]) else {
+            return;
+        };
+        *dome_mesh = mesh(&frame.vertices, &sky_parity::dome_indices());
+    } else if let Some(previous) = &display.frame {
+        frame.vertices.clone_from(&previous.vertices);
+    }
+    let c = Color::srgb_u8(frame.fog_color[0], frame.fog_color[1], frame.fog_color[2]).to_linear();
+    {
+        let Some(mut dome) = materials.get_mut(&display.materials[0]) else {
+            return;
+        };
+        let color = Vec4::new(c.red, c.green, c.blue, 1.);
+        if dome.extension.fog_color != color || dome.extension.parameters.x != frame.sky_fog {
+            dome.extension.fog_color = color;
+            dome.extension.parameters.x = frame.sky_fog;
+        }
+    }
+    for (i, name) in ["Clouds", "SkyGlow", "Sun", "Moon"].into_iter().enumerate() {
+        let matches = |b: &&sky_parity::Batch| {
+            if name == "Moon" {
+                b.texture.starts_with("Moon")
+            } else {
+                b.texture == name
+            }
+        };
+        let batch = frame.batches.iter().find(matches);
+        if display
+            .frame
+            .as_ref()
+            .is_some_and(|previous| previous.batches.iter().find(matches) == batch)
+        {
+            continue;
+        }
+        let Some(mut layer_mesh) = meshes.get_mut(&display.meshes[i + 1]) else {
+            return;
+        };
+        *layer_mesh = batch.map_or_else(|| mesh(&[], &[]), |b| mesh(&b.vertices, &b.indices));
+    }
+    {
+        let Some(mut moon) = materials.get_mut(&display.materials[4]) else {
+            return;
+        };
+        if moon.base.base_color_texture.as_ref() != Some(&moon_texture) {
+            moon.base.base_color_texture = Some(moon_texture);
+        }
+    }
+    let Some(mut stars) = materials.get_mut(&display.materials[5]) else {
+        return;
+    };
+    let star_color = Color::linear_rgba(
+        1.,
+        1.,
+        1.,
+        frame.stars.as_ref().map_or(0., |s| s.brightness),
+    );
+    if stars.base.base_color != star_color {
+        stars.base.base_color = star_color;
+    }
+    if refresh {
+        display.cache = Some(key);
+        display.updates += 1;
+    }
+    for (layer, mut transform, mut visibility) in &mut layers {
+        if layer.0 == 1 {
+            visibility.set_if_neq(if frame.sky_fog >= 1. {
+                Visibility::Hidden
+            } else {
+                Visibility::Visible
+            });
+        } else if layer.0 == 5 {
+            if let Some(s) = &frame.stars {
+                *transform = Transform::from_matrix(Mat4::from_cols_array_2d(&s.world));
+                visibility.set_if_neq(if s.visible {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                });
+            } else {
+                visibility.set_if_neq(Visibility::Hidden);
+            }
+            continue;
+        } else {
+            visibility.set_if_neq(Visibility::Visible);
+        }
+        transform.translation = if layer.0 == 0 {
+            Vec3::from_array(frame.input.eye)
+        } else {
+            Vec3::ZERO
+        };
+    }
+    display.frame = Some(frame);
+}

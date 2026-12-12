@@ -1,0 +1,217 @@
+//! Ordered furnace discovery and processing on placed-container components.
+use super::*;
+
+#[derive(Component)]
+pub struct FurnaceNode;
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FurnaceStep;
+#[derive(Resource, Default)]
+pub struct Chunks(pub BTreeSet<[i32; 2]>);
+#[derive(Resource, Default)]
+pub struct Events {
+    pub save_requested: bool,
+    pub error: Option<String>,
+}
+
+#[cfg(test)]
+#[path = "furnace_processing_tests.rs"]
+mod tests;
+pub struct Context {
+    pub rules: Rules,
+    pub frame: Frame,
+}
+pub struct Output {
+    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+    pub events: Events,
+}
+pub(super) fn configure(app: &mut App) {
+    app.init_resource::<Chunks>()
+        .init_resource::<Events>()
+        .init_schedule(FurnaceStep)
+        .add_systems(FurnaceStep, (begin, discover, update).chain());
+    app.add_systems(
+        AuthorityStep,
+        (begin, discover, update)
+            .chain()
+            .in_set(FixturePhase::Processing),
+    );
+}
+fn begin(mut events: ResMut<Events>) {
+    *events = Events::default();
+}
+#[derive(bevy::ecs::system::SystemParam)]
+struct Discovery<'w> {
+    terrain: Res<'w, Terrain>,
+    rules: Res<'w, Rules>,
+    revision: Res<'w, terrain_changes::Revision>,
+    chunks: ResMut<'w, Chunks>,
+    identities: ResMut<'w, Stores>,
+    events: ResMut<'w, Events>,
+}
+fn discover(mut context: Discovery, stores: Query<&Store>, mut commands: Commands) {
+    let (keys, _) =
+        terrain_changes::diff_loaded_chunks(&context.terrain, &mut context.chunks.0, false, true);
+    for arr in keys {
+        let key = IVec2::from_array(arr);
+        for cell in context.terrain.furnace_cells(key) {
+            if let Some(&entity) = context.identities.0.get(&cell.to_array()) {
+                if !stores
+                    .get(entity)
+                    .is_ok_and(|store| matches!(store.contents, Contents::Furnace(_)))
+                {
+                    context.events.error =
+                        Some("Discovered furnace has another container identity".into());
+                    return;
+                }
+                continue;
+            }
+            let seed = context.rules.seed ^ (cell.x as u32).wrapping_mul(397) ^ cell.z as u32;
+            let contents =
+                Contents::Furnace(sc_world::furnace::Furnace::new(2, context.revision.0, seed));
+            let entity = commands
+                .spawn((
+                    Store {
+                        cell: cell.to_array(),
+                        level: 1.,
+                        contents,
+                    },
+                    FurnaceNode,
+                ))
+                .id();
+            context.identities.0.insert(cell.to_array(), entity);
+            context.identities.1.insert(cell.to_array());
+        }
+        context.chunks.0.insert(arr);
+    }
+}
+#[derive(bevy::ecs::system::SystemParam)]
+struct Environment<'w> {
+    terrain: ResMut<'w, Terrain>,
+    spread: ResMut<'w, items::SpreadState>,
+    catalog: Res<'w, Catalog>,
+    frame: Res<'w, Frame>,
+    deferred_blasts: ResMut<'w, exploding::DeferredBlasts>,
+    events: ResMut<'w, Events>,
+}
+type Players<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Identity,
+        &'static PhysicalBody,
+        &'static CharacterValues,
+    ),
+    With<Simulated>,
+>;
+fn update(
+    mut context: Environment,
+    players: Players,
+    mut stores: Query<(Entity, &mut Store), With<FurnaceNode>>,
+) {
+    if context.events.error.is_some() {
+        return;
+    }
+    if !context.frame.dt.is_finite() || context.frame.dt < 0. {
+        context.events.error = Some("Furnace delta must be finite and nonnegative".into());
+        return;
+    }
+    let mut players: Vec<_> = players
+        .iter()
+        .map(|(identity, body, values)| {
+            (
+                identity.id,
+                Vec3::from_array(body.body.position),
+                values.level,
+            )
+        })
+        .collect();
+    players.sort_by_key(|player| player.0);
+    let mut ordered: Vec<_> = stores
+        .iter()
+        .map(|(entity, store)| (store.cell, entity))
+        .collect();
+    ordered.sort_by_key(|entry| entry.0);
+    for (cell, entity) in ordered {
+        let Ok((_, mut store)) = stores.get_mut(entity) else {
+            context.events.error = Some("Furnace component is missing".into());
+            return;
+        };
+        let point = IVec3::from_array(cell);
+        let level = players
+            .iter()
+            .min_by(|a, b| {
+                a.1.distance_squared(point.as_vec3())
+                    .total_cmp(&b.1.distance_squared(point.as_vec3()))
+            })
+            .map_or(1., |player| player.2);
+        let Contents::Furnace(furnace) = &mut store.contents else {
+            context.events.error = Some("Furnace node has another container kind".into());
+            return;
+        };
+        let outcome = furnace.tick(&context.catalog, level, context.frame.dt);
+        context.events.save_requested |= outcome.changed;
+        if let Some(fuel) = outcome.explosion {
+            context
+                .deferred_blasts
+                .0
+                .push(sc_world::furnace::ExplosionRequest {
+                    cell,
+                    pressure: fuel.pressure,
+                    incendiary: fuel.incendiary,
+                });
+        }
+        let value =
+            (context.terrain.value(point) & !1023) | if furnace.heat > 0. { 65 } else { 64 };
+        if context
+            .terrain
+            .chunks
+            .contains_key(&sc_world::terrain::key(point))
+        {
+            let Environment {
+                terrain, spread, ..
+            } = &mut context;
+            spread.0.change(terrain, point, value);
+        }
+    }
+}
+
+impl AuthorityWorld {
+    pub fn clear_furnace_chunks(&mut self) {
+        self.world.resource_mut::<Chunks>().0.clear();
+    }
+    pub fn process_furnaces(
+        &mut self,
+        context: Context,
+        players: players::Input,
+    ) -> Result<Output, String> {
+        let cohort = self.enter_players(players)?;
+        self.world.insert_resource(context.rules);
+        self.world.insert_resource(context.frame);
+        let events = run_furnace_schedule(&mut self.world);
+        let players = self.finish_players(cohort, true)?;
+        Ok(Output { players, events })
+    }
+}
+
+pub(in crate::simulation) fn update_furnaces(world: &mut World) -> Result<(), String> {
+    let processed = &world.resource::<Chunks>().0;
+    if world.resource::<Stores>().1.is_empty()
+        && world
+            .resource::<Terrain>()
+            .chunks
+            .keys()
+            .all(|key| processed.contains(&key.to_array()))
+    {
+        return Ok(());
+    }
+    let events = run_furnace_schedule(world);
+    world
+        .resource_mut::<SaveRequest>()
+        .record(events.save_requested);
+    events.error.map_or(Ok(()), Err)
+}
+
+fn run_furnace_schedule(world: &mut World) -> Events {
+    world.run_schedule(FurnaceStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
+}

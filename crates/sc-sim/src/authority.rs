@@ -1,0 +1,1620 @@
+//! Authoritative fixed-step game state. Used unchanged by local and TCP servers.
+use sc_world::{
+    body_space::BodySpace,
+    catalog::Catalog,
+    craft::Inventory,
+    fluids::Fluids,
+    locomotion::{Body, BodyId},
+    pickables::Pickables,
+    protocol::*,
+    region_store::{self, Index},
+    regions::SourceWorld,
+    spread::Spread,
+    terrain::{Terrain, key},
+};
+use bevy::math::{IVec2, IVec3, Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
+#[path = "world_edit.rs"]
+pub mod edit;
+#[path = "tick_server.rs"]
+mod tick_driver;
+
+pub const SAVE_VERSION: u32 = 17;
+
+pub fn validate_save_version(version: u32) -> Result<(), String> {
+    if version == SAVE_VERSION {
+        return Ok(());
+    }
+    Err(format!(
+        "Unsupported server save version {version}; this build requires {SAVE_VERSION}"
+    ))
+}
+
+#[derive(Clone)]
+pub struct Config {
+    /// Private fixtures can explicitly isolate the natural population subsystem.
+    pub natural_spawning: bool,
+    pub seed: u32,
+    pub flat: bool,
+    pub survival: bool,
+    pub save: PathBuf,
+    pub source: Option<PathBuf>,
+}
+
+pub struct WorldStorage {
+    pub save: PathBuf,
+    pub source: Option<PathBuf>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Actor {
+    #[serde(skip)]
+    pub weapon: sc_world::weapon_aim::Session,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranged: Option<sc_world::weapon_aim::Statistics>,
+    #[serde(skip)]
+    pub inspecting_stats: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sleep: Option<sc_world::sleep::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fatigue: Option<sc_world::sleep::Fatigue>,
+    #[serde(default)]
+    pub sleep_statistics: sc_world::sleep::Statistics,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_spawn: Option<[f32; 3]>,
+    #[serde(skip)]
+    pub sleep_overlay: sc_world::sleep::Overlay,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_inventory: Option<sc_world::inventory_modes::Inactive>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combat: Option<sc_world::combat::Miner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub life: Option<sc_world::health::State>,
+    pub view: PlayerView,
+    pub token: String,
+    #[serde(default)]
+    pub body: Option<Body>,
+    #[serde(default)]
+    pub grounded: bool,
+    #[serde(skip)]
+    pub input: Input,
+    #[serde(skip)]
+    pub last_input: u64,
+    #[serde(skip)]
+    pub miner: sc_world::miner::State,
+    #[serde(skip)]
+    pub footsteps: sc_world::footsteps::Phase,
+    #[serde(skip)]
+    pub open_bench: Option<[i32; 3]>,
+    #[serde(skip)]
+    pub crossbow_drag: Option<usize>,
+    #[serde(default)]
+    pub clothing: Option<sc_world::clothing::State>,
+    #[serde(default)]
+    pub clothing_motion: bool,
+    #[serde(default)]
+    pub vitals: sc_world::vitals::State,
+    #[serde(default)]
+    pub vital_sounds: Option<(f64, sc_core::noise::Random)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metabolism: Option<sc_world::metabolism::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sickness: Option<sc_world::sickness::State>,
+    #[serde(default)]
+    pub food_statistics: sc_world::sickness::Statistics,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Creature {
+    #[serde(default, skip_serializing_if = "sc_world::natural_population::is_false")]
+    pub constant_spawn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udder: Option<sc_world::milking::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation: Option<sc_world::creature_navigation::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_state: Option<sc_world::creature_model::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loot: Option<sc_world::loot::State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub life: Option<sc_world::health::State>,
+    pub view: CreatureView,
+    pub home: [f32; 2],
+    #[serde(default)]
+    pub body: Option<Body>,
+}
+impl Actor {
+    pub fn sleep_view(&self, age: f64) -> Option<sc_world::sleep::View> {
+        let fatigue = self.fatigue.as_ref()?;
+        let state = self.sleep.as_ref();
+        Some(sc_world::sleep::View {
+            rest: fatigue.rest,
+            sleeping: state.is_some_and(sc_world::sleep::State::sleeping),
+            factor: state.map_or(0., |s| s.factor),
+            blackout: self
+                .sleep_overlay
+                .blackout
+                .max(state.map_or(0., |s| s.factor)),
+            floating: self.sleep_overlay.floating,
+            floating_factor: self.sleep_overlay.floating_factor,
+            message: self.sleep_overlay.message,
+            message_factor: self.sleep_overlay.message_factor,
+            manual_wake: state
+                .is_some_and(|s| s.manual && s.start.is_some_and(|t| (age - t) as f32 > 10.)),
+            statistics: self.sleep_statistics.clone(),
+        })
+    }
+    pub fn level_factors(&self, mode: u8) -> sc_core::level::Factors {
+        self.metabolism
+            .as_ref()
+            .and_then(|s| s.factors)
+            .unwrap_or_else(|| self.calculate_level_factors(mode))
+    }
+    pub fn calculate_level_factors(&self, mode: u8) -> sc_core::level::Factors {
+        sc_core::level::calculate(sc_core::level::Inputs {
+            level: self.view.level,
+            stamina: self.metabolism.as_ref().map_or(1., |m| m.stamina),
+            clothing: self
+                .clothing
+                .as_ref()
+                .map_or(1., sc_world::clothing::State::movement_factor),
+            mode,
+            sick: self
+                .sickness
+                .as_ref()
+                .is_some_and(sc_world::sickness::State::sick),
+            puking: self.sickness.as_ref().is_some_and(|s| s.puke.is_some()),
+            ..Default::default()
+        })
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    version: u32,
+    moving_blocks: sc_world::moving_blocks::State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    natural: Option<sc_world::natural_population::Saved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    electric_memory: Option<sc_electric::electric_memory::Saved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    world_settings: Option<sc_world::world_browser::Settings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    world_rules: Option<sc_world::world_rules::Rules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    combat: Option<sc_world::combat::Shared>,
+    seed: u32,
+    flat: bool,
+    survival: bool,
+    tick: u64,
+    elapsed: f64,
+    revision: u64,
+    spawn: [f32; 3],
+    players: BTreeMap<PlayerId, Actor>,
+    regions: Index,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    online: Option<sc_world::server_management::Identity>,
+    creatures: Vec<Creature>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    next_creature: Option<u64>,
+    #[serde(default)]
+    local_owner: Option<PlayerId>,
+    #[serde(default)]
+    body_space: BodySpace,
+    #[serde(default)]
+    fluids: Fluids,
+    #[serde(default)]
+    spread: Spread,
+    loaded_chunks: Vec<[i32; 2]>,
+    #[serde(default)]
+    tables: Vec<([i32; 3], sc_world::crafting_table::Table)>,
+    #[serde(default)]
+    furnaces: Vec<([i32; 3], sc_world::furnace::SavedFurnace)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chests: Vec<([i32; 3], sc_world::chest::Chest)>,
+    #[serde(default)]
+    pending_explosions: Vec<sc_world::furnace::ExplosionRequest>,
+    pickables: Pickables,
+    blast: crate::blast::Saved,
+    #[serde(default)]
+    meters: Option<sc_core::meters::State>,
+    calendar: sc_world::calendar::State,
+    weather: sc_world::weather::State,
+    lightning: sc_world::lightning::State,
+}
+pub struct Core {
+    pub simulation: crate::simulation::AuthorityWorld,
+    pub simulation_error: Option<String>,
+    pub storage: WorldStorage,
+    pub local_owner: Option<PlayerId>,
+    pub online: Option<sc_world::server_management::Identity>,
+    #[cfg(target_arch = "wasm32")]
+    adventure_baseline: Option<Vec<u8>>,
+}
+fn token() -> Result<String, String> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+impl Core {
+    pub fn launch_config(&self) -> Config {
+        Config {
+            natural_spawning: self.simulation.natural_spawning(),
+            seed: self.simulation.seed(),
+            flat: self.simulation.flat(),
+            survival: self.simulation.survival(),
+            save: self.storage.save.clone(),
+            source: self.storage.source.clone(),
+        }
+    }
+
+    pub fn tick(&self) -> u64 {
+        self.simulation.tick()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.simulation.revision()
+    }
+
+    pub fn player(&self, id: PlayerId) -> Option<crate::simulation::players::Read<'_>> {
+        self.simulation.player(id)
+    }
+    pub fn players(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = crate::simulation::players::Read<'_>> {
+        self.simulation.players()
+    }
+    pub fn player_entries(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (PlayerId, crate::simulation::players::Read<'_>)> {
+        self.players().map(|p| (p.view.id, p))
+    }
+    pub fn put_player(&mut self, id: PlayerId, actor: Actor) {
+        if id != actor.view.id {
+            self.simulation_error = Some("Returned player identity mismatch".into());
+            return;
+        }
+        if let Err(error) = self
+            .simulation
+            .return_player(actor, self.simulation.connected().contains(&id))
+        {
+            self.simulation_error = Some(error);
+        }
+    }
+    pub fn configure_player(&mut self, id: PlayerId, edit: impl FnOnce(&mut Actor)) {
+        if let Err(error) = self.simulation.configure_player(id, edit) {
+            self.simulation_error = Some(error);
+        }
+    }
+
+    pub fn creatures(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = crate::simulation::residents::CreatureRead<'_>> {
+        self.simulation.creatures()
+    }
+    pub fn configure_creature(&mut self, id: u64, edit: impl FnOnce(&mut Creature)) {
+        if let Err(error) = self.simulation.configure_creature(id, edit) {
+            self.simulation_error = Some(error);
+        }
+    }
+    pub fn replace_creatures(&mut self, creatures: Vec<Creature>) {
+        if let Err(error) = self.simulation.restore_creatures(creatures) {
+            self.simulation_error = Some(error);
+        }
+    }
+    pub fn import_creature(&mut self, creature: Creature) {
+        if let Err(error) = self.simulation.add_creature(creature) {
+            self.simulation_error = Some(error);
+        }
+    }
+
+    pub fn open(config: Config, catalog: Catalog) -> Result<Self, String> {
+        let saved = match fs::read(&config.save) {
+            Ok(b) => Some(serde_json::from_slice::<Stored>(&b).map_err(|e| e.to_string())?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        Self::restore(config, catalog, saved)
+    }
+    pub fn new_world(config: Config, catalog: Catalog) -> Result<Self, String> {
+        Self::restore(config, catalog, None)
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    pub fn open_browser_save(
+        data: &str,
+        baseline: Option<&str>,
+        catalog: Catalog,
+    ) -> Result<Self, String> {
+        let saved: Stored = serde_json::from_str(data).map_err(|error| error.to_string())?;
+        if saved.source.is_some() {
+            return Err("此存档依赖原版地形文件，请用桌面版打开。".into());
+        }
+        let config = Config {
+            natural_spawning: true,
+            seed: saved.seed,
+            flat: saved.flat,
+            survival: saved.survival,
+            save: PathBuf::new(),
+            source: None,
+        };
+        let mut core = Self::restore(config, catalog, Some(saved))?;
+        if core.mode() == sc_world::world_rules::Mode::Adventure {
+            core.adventure_baseline = Some(match baseline {
+                Some(data) => data.as_bytes().to_vec(),
+                None => data.as_bytes().to_vec(),
+            });
+        }
+        Ok(core)
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    pub fn browser_snapshot(&mut self) -> Result<String, String> {
+        let mut terrain = self.simulation.terrain().storage();
+        let regions = terrain.stage()?;
+        let snapshot = serde_json::to_string(&self.stored(regions.clone()))
+            .map_err(|error| error.to_string())?;
+        terrain.index = regions;
+        terrain.pending.clear();
+        drop(terrain);
+        if self.adventure_baseline.is_none() && self.mode() == sc_world::world_rules::Mode::Adventure {
+            self.adventure_baseline = Some(snapshot.as_bytes().to_vec());
+        }
+        Ok(snapshot)
+    }
+    fn restore(config: Config, catalog: Catalog, saved: Option<Stored>) -> Result<Self, String> {
+        if let Some(save) = &saved {
+            validate_save_version(save.version)?;
+        }
+        let mut world = Terrain::new(config.seed, config.flat);
+        *world.storage_mut() = region_store::Store::open(
+            &config.save,
+            saved
+                .as_ref()
+                .map_or_else(Index::default, |save| save.regions.clone()),
+        )?;
+        if let Some(path) = &config.source {
+            let backup = config.save.with_extension("adventure-restart-source");
+            let path = if saved
+                .as_ref()
+                .and_then(|s| s.world_rules.as_ref())
+                .is_some_and(|r| r.mode == sc_world::world_rules::Mode::Adventure)
+                && backup.is_dir()
+            {
+                &backup
+            } else {
+                path
+            };
+            world.source = Some(SourceWorld::open(path).map_err(|e| e.to_string())?);
+        }
+        world.configure_blocks(&catalog);
+        let mut simulation = crate::simulation::AuthorityWorld::with_catalog(catalog)?;
+        simulation.seed_weapon_randoms(config.seed);
+        simulation.set_natural_spawning(config.natural_spawning);
+        simulation.set_survival(config.survival);
+        simulation.set_terrain(world);
+        let mut core = Self {
+            simulation,
+            simulation_error: None,
+            storage: WorldStorage {
+                save: config.save,
+                source: config.source,
+            },
+            local_owner: None,
+            online: saved.as_ref().and_then(|saved| saved.online.clone()),
+            #[cfg(target_arch = "wasm32")]
+            adventure_baseline: None,
+        };
+        *core.simulation.storm_mut() =
+            sc_world::lightning::State::new(core.simulation.seed() ^ 0x4c4954);
+        core.simulation.time_mut().weather = sc_world::weather::State::new(core.simulation.seed());
+        core.simulation
+            .restore_pickables(Pickables::new(core.simulation.seed()))?;
+        core.simulation
+            .restore_blast_state(crate::blast::State::new(core.simulation.seed()))?;
+        if saved.is_none()
+            && let Some(rows) = core
+                .simulation
+                .terrain()
+                .source
+                .as_ref()
+                .and_then(|s| s.electric_memory.clone())
+        {
+            core.simulation.circuit_mut().state.persistent =
+                sc_electric::electric_memory::Store::restore(rows)?;
+        }
+        if let Some(saved) = saved {
+            if !saved.moving_blocks.valid() {
+                return Err("Invalid saved moving blocks".into());
+            }
+            core.simulation.restore_moving(saved.moving_blocks)?;
+            *core.simulation.population_state_mut() = saved
+                .natural
+                .map(sc_world::natural_population::State::load)
+                .transpose()?;
+            if let Some(rows) = saved.electric_memory {
+                core.simulation.circuit_mut().state.persistent =
+                    sc_electric::electric_memory::Store::restore(rows)?;
+            }
+            if (saved.seed, saved.flat, saved.survival)
+                != (
+                    core.simulation.seed(),
+                    core.simulation.flat(),
+                    core.simulation.survival(),
+                )
+                || !saved.elapsed.is_finite()
+                || !Vec3::from_array(saved.spawn).is_finite()
+            {
+                return Err("Server save settings/version mismatch".into());
+            }
+            if saved.world_rules.as_ref().is_some_and(|r| {
+                !r.valid()
+                    || (r.mode != sc_world::world_rules::Mode::Creative) != core.simulation.survival()
+            }) {
+                return Err("Saved mode/inventory mismatch".into());
+            }
+            if saved
+                .source
+                .as_ref()
+                .is_some_and(|p| core.storage.source.as_ref() != Some(p))
+            {
+                return Err("Original source world path mismatch".into());
+            }
+            core.simulation.set_world_rules(saved.world_rules);
+            core.simulation.set_world_settings(saved.world_settings);
+            if let Some(settings) = core.simulation.world_settings() {
+                settings.validate_supported()?;
+                if settings.rules()? != core.rules() {
+                    return Err("Saved world settings/rules mismatch".into());
+                }
+            }
+            let mode = core.mode() as u8;
+            *core.simulation.combat_state_mut() = saved.combat;
+            core.simulation.set_spawn_point(saved.spawn);
+            core.simulation.set_tick(saved.tick);
+            core.simulation.time_mut().elapsed = saved.elapsed;
+            core.simulation.time_mut().calendar = saved.calendar;
+            if !core.simulation.time().calendar.valid() {
+                return Err("Invalid saved calendar".into());
+            }
+            core.simulation.time_mut().calendar.reload();
+            core.simulation.time_mut().weather = saved.weather;
+            if !core.simulation.time().weather.valid() {
+                return Err("Invalid saved weather".into());
+            }
+            core.simulation.time_mut().weather.reload();
+            *core.simulation.storm_mut() = saved.lightning;
+            if !core.simulation.storm().valid() {
+                return Err("Invalid saved lightning".into());
+            }
+            core.simulation.set_revision(saved.revision);
+            let mut players = saved.players;
+            core.local_owner = saved.local_owner;
+            if let Some(next) = saved.next_creature
+                && (next == 0
+                    || next > u64::MAX / 2
+                    || saved.creatures.iter().any(|c| c.view.id >= next))
+            {
+                return Err("Invalid creature identity counter".into());
+            }
+            core.simulation.set_next_creature(saved.next_creature);
+            let mut creatures = saved.creatures;
+            core.simulation.restore_body_space(saved.body_space)?;
+            *core.simulation.fluid_samples_mut() = saved.fluids;
+            *core.simulation.spread_state_mut() = saved.spread;
+            core.simulation
+                .restore_blast_state(crate::blast::State::load(saved.blast)?)?;
+            core.simulation.restore_pickables(saved.pickables)?;
+            if !core.simulation.spread_state().valid() {
+                return Err("Invalid saved liquid updates".into());
+            }
+            if !core.simulation.fluid_samples().valid() {
+                return Err("Invalid saved fluid flow".into());
+            }
+            let mut creature_ids = BTreeSet::new();
+            for a in &mut creatures {
+                if let Some(n) = &a.navigation {
+                    let p = sc_world::creature_escape::data()
+                        .profiles
+                        .get(sc_world::chase_server::template(&a.view.model));
+                    if (n.fly_escape.is_some() && !p.is_some_and(|p| p.fly))
+                        || (n.swim_escape.is_some() && !p.is_some_and(|p| p.swim))
+                    {
+                        return Err("Saved escape component/template mismatch".into());
+                    }
+                    let p = sc_world::creature_roaming::profiles()
+                        .get(sc_world::chase_server::template(&a.view.model));
+                    if (n.fly.is_some() && !p.is_some_and(|p| p.fly))
+                        || (n.swim.is_some() && !p.is_some_and(|p| p.swim))
+                    {
+                        return Err("Saved roaming component/template mismatch".into());
+                    }
+                }
+                if let Some(model) = &mut a.model_state {
+                    if !model.spawn_time.is_finite() {
+                        return Err("Invalid saved model spawn time".into());
+                    }
+                    model.refresh_opacity(
+                        core.simulation.time().elapsed,
+                        a.life.as_ref().and_then(|life| life.despawn_time),
+                    );
+                    a.view.pose = Some(model.view.clone());
+                    a.view.phase = 0.;
+                }
+                if a.udder.as_ref().is_some_and(|s| {
+                    !s.last.is_finite()
+                        || sc_world::milking::profile(&a.view.model)
+                            .and_then(|p| p.udder.as_ref())
+                            .is_none()
+                }) || a.navigation.as_ref().is_some_and(|s| !s.valid())
+                    || a.life.as_ref().is_some_and(|s| !s.valid())
+                    || !a.view.health.is_finite()
+                    || !(0. ..=1.).contains(&a.view.health)
+                    || !creature_ids.insert(a.view.id)
+                    || !Vec3::from_array(a.view.position).is_finite()
+                    || !Vec2::from_array(a.home).is_finite()
+                    || a.body.as_ref().is_some_and(|b| !b.valid())
+                {
+                    return Err("Invalid saved creature body".into());
+                }
+            }
+            core.simulation.restore_creatures(creatures)?;
+            for actor in players.values_mut() {
+                if actor
+                    .inactive_inventory
+                    .as_ref()
+                    .is_some_and(|other| !other.valid(&actor.view.inventory))
+                {
+                    return Err("Invalid saved inactive inventory".into());
+                }
+                let clothing = actor
+                    .clothing
+                    .as_ref()
+                    .ok_or("Saved player clothing is missing")?;
+                if !clothing.valid() {
+                    return Err("Invalid saved clothing".into());
+                }
+                actor.view.clothes = clothing.into();
+                if actor.life.as_ref().is_some_and(|s| !s.valid())
+                    || !actor.view.health.is_finite()
+                    || !(0. ..=1.).contains(&actor.view.health)
+                    || !actor.view.air.is_finite()
+                    || !(0. ..=1.).contains(&actor.view.air)
+                {
+                    return Err("Invalid saved health".into());
+                }
+                actor.view.life = actor.life.as_ref().map(|s| s.view(core.tick()));
+                if !actor.vitals.valid() {
+                    return Err("Invalid saved body temperature/wetness".into());
+                }
+                actor.view.vitals = (&actor.vitals).into();
+                if actor.sickness.as_ref().is_some_and(|s| !s.valid()) {
+                    return Err("Invalid saved sickness".into());
+                }
+                actor.view.sickness = actor.sickness.as_ref().map(sc_world::sickness::State::view);
+                if actor.sleep.is_some() != actor.fatigue.is_some()
+                    || actor
+                        .sleep
+                        .as_ref()
+                        .is_some_and(|state| !state.valid(core.simulation.time().elapsed))
+                    || actor.fatigue.as_ref().is_some_and(|state| !state.valid())
+                    || !actor.sleep_statistics.slept.is_finite()
+                    || actor.sleep_statistics.slept < 0.
+                    || actor
+                        .personal_spawn
+                        .is_some_and(|p| !Vec3::from_array(p).is_finite())
+                {
+                    return Err("Invalid saved sleep state".into());
+                }
+                if let Some(state) = actor.sleep.as_mut() {
+                    state.restore();
+                }
+                if let Some(state) = actor.fatigue.as_mut() {
+                    state.restore();
+                }
+                actor.sleep_overlay = Default::default();
+                actor.view.sleep = actor.sleep_view(core.simulation.time().elapsed);
+                if let Some(state) = actor.metabolism.as_mut() {
+                    if !state.valid()
+                        || !actor.view.food.is_finite()
+                        || !(0. ..=1.).contains(&actor.view.food)
+                    {
+                        return Err("Invalid saved metabolism".into());
+                    }
+                    state.restore(actor.view.food, clothing.density);
+                    actor.clothing_motion = false;
+                }
+                let factors = actor.calculate_level_factors(mode);
+                actor.view.metabolism = actor.metabolism.as_ref().map(|s| s.view(factors));
+                if core.simulation.survival() && actor.view.inventory.creative {
+                    return Err("Creative inventory in survival save".into());
+                }
+                if !Vec3::from_array(actor.view.position).is_finite()
+                    || !actor.view.crouch.is_finite()
+                    || !(0. ..=1.).contains(&actor.view.crouch)
+                    || actor.view.selected >= 10
+                    || !actor.view.inventory.valid()
+                    || actor.token.len() != 64
+                    || !actor.view.level.is_finite()
+                    || actor.view.level < 1.
+                {
+                    return Err("Invalid saved player".into());
+                }
+                if !core.simulation.survival() {
+                    actor.view.inventory.enable_creative();
+                }
+                if actor.body.as_ref().is_some_and(|b| !b.valid()) {
+                    return Err("Invalid saved body".into());
+                }
+                if let (Some(state), Some(body)) = (actor.metabolism.as_ref(), actor.body.as_mut())
+                {
+                    body.profile.density = state.density;
+                }
+                if !actor.view.personal_crafting.valid() || actor.view.personal_crafting.size != 2 {
+                    return Err("Invalid personal crafting slots".into());
+                }
+                actor.view.personal_crafting.refresh(
+                    core.simulation.catalog(),
+                    actor.view.personal_crafting.level,
+                );
+                actor.input = Input::default();
+                actor.view.mining = None;
+                actor.view.poking = 0.;
+                actor.view.dig_time = 0.;
+            }
+            core.simulation.restore_players(players)?;
+            for (position, mut table) in saved.tables {
+                if !table.valid()
+                    || table.size != 3
+                    || !(1..255).contains(&position[1])
+                    || core.simulation.table(&position).is_some()
+                {
+                    return Err("Invalid saved workbench".into());
+                }
+                core.simulation
+                    .terrain_mut()
+                    .ensure(key(IVec3::from_array(position)));
+                if core.simulation.terrain().get(IVec3::from_array(position)) != 27 {
+                    return Err("Workbench block missing".into());
+                }
+                table.refresh(core.simulation.catalog(), table.level);
+                core.simulation.set_table(position, table)?;
+            }
+            for (position, chest) in saved.chests {
+                let p = IVec3::from_array(position);
+                if !chest.valid()
+                    || !(0..256).contains(&p.y)
+                    || p.x.unsigned_abs() > 1_000_000
+                    || p.z.unsigned_abs() > 1_000_000
+                    || core.simulation.chest(&position).is_some()
+                {
+                    return Err("Invalid saved chest".into());
+                }
+                core.simulation.terrain_mut().ensure(key(p));
+                if core.simulation.terrain().get(p) != 45 {
+                    return Err("Chest block missing".into());
+                }
+                core.simulation.set_chest(position, chest)?;
+            }
+            for (position, saved_furnace) in saved.furnaces {
+                let furnace = sc_world::furnace::Furnace::load(saved_furnace);
+                if !furnace.valid()
+                    || furnace.size != 2
+                    || !(0..256).contains(&position[1])
+                    || position[0].unsigned_abs() > 1_000_000
+                    || position[2].unsigned_abs() > 1_000_000
+                    || core.simulation.furnace(&position).is_some()
+                {
+                    return Err("Invalid saved furnace".into());
+                }
+                core.simulation
+                    .terrain_mut()
+                    .ensure(key(IVec3::from_array(position)));
+                if !matches!(
+                    core.simulation.terrain().get(IVec3::from_array(position)),
+                    64 | 65
+                ) {
+                    return Err("Furnace block missing".into());
+                }
+                core.simulation.set_furnace(position, furnace)?;
+            }
+            core.simulation
+                .restore_deferred_blasts(saved.pending_explosions)?;
+            if let Some(meters) = saved.meters {
+                if !meters.valid() {
+                    return Err("Invalid saved thermometer state".into());
+                }
+                core.simulation.restore_meters(Some(meters))?;
+            }
+            // Notifications read terrain before locomotion can request nearby chunks.
+            // A saved in-progress propagation must see the same loaded boundaries.
+            let time = core.simulation.time();
+            // In a dry browser world, weather alone doesn't need the previous
+            // session's terrain cache. Stream those chunks normally on demand.
+            let restore_weather_chunks = time.weather.enabled
+                && (!cfg!(all(target_arch = "wasm32", feature = "web-preview"))
+                    || time.weather.precipitation_started(time.elapsed));
+            if restore_weather_chunks
+                || core.simulation.spread_state().has_work()
+                || core.simulation.pickable_count() > 0
+                || core.simulation.has_body_fire()
+                || core.simulation.has_terrain_fire()
+                || core.simulation.has_fuses()
+                || core.simulation.has_projectiles()
+                || core.simulation.has_explosions()
+                || !core.simulation.deferred_blasts().is_empty()
+                || core.simulation.has_meters()
+            {
+                for [x, z] in saved.loaded_chunks {
+                    if x.unsigned_abs() > 62500 || z.unsigned_abs() > 62500 {
+                        return Err("Invalid saved loaded chunk".into());
+                    }
+                    core.simulation.terrain_mut().ensure(IVec2::new(x, z));
+                }
+            }
+        } else {
+            let spawn = core.simulation.terrain_mut().spawn().to_array();
+            core.simulation.set_spawn_point(spawn);
+            if let Some(source) = &core.storage.source {
+                for (cell, chest) in sc_world::chest::import_world(source)? {
+                    let p = IVec3::from_array(cell);
+                    core.simulation.terrain_mut().ensure(key(p));
+                    if core.simulation.terrain().get(p) != 45 {
+                        return Err("Original chest block missing".into());
+                    }
+                    core.simulation.set_chest(cell, chest)?;
+                }
+            }
+        }
+        if let Some(error) = &core.simulation.terrain().storage_error {
+            return Err(error.clone());
+        }
+        let environment = core
+            .simulation
+            .time()
+            .calendar
+            .view(core.simulation.time().elapsed);
+        core.simulation.terrain_mut().set_environment(environment);
+        core.simulation.terrain_mut().weather = core.simulation.time().weather.view();
+        core.simulation.terrain_mut().moving =
+            sc_world::moving_blocks::colliders_from(core.simulation.moving_active());
+        Ok(core)
+    }
+    fn new_player_spawn(
+        &self,
+        id: PlayerId,
+        name: String,
+        female: bool,
+        skin: String,
+        token: String,
+    ) -> crate::simulation::entities::PlayerSpawn {
+        let clothing = if !self.simulation.naked_spawn()
+            && self.simulation.catalog().blocks.contains_key(&203)
+        {
+            sc_world::clothing::State::starter(id as u32)
+        } else {
+            sc_world::clothing::State::new(id as u32)
+        };
+        let mut inventory = if self.simulation.survival() {
+            Inventory::default()
+        } else {
+            Inventory::creative()
+        };
+        if self.simulation.world_rules().is_some()
+            && self.mode() <= sc_world::world_rules::Mode::Survival
+            && self.simulation.catalog().blocks.contains_key(&162)
+        {
+            inventory.add_slot(1, 162, 1);
+        }
+        crate::simulation::entities::PlayerSpawn {
+            id,
+            name,
+            female,
+            skin: sc_core::player_profile::normalize_skin(&skin, female).into(),
+            token,
+            position: self.simulation.spawn_point(),
+            inventory,
+            clothing,
+        }
+    }
+
+    pub fn new_actor(&self, id: PlayerId, name: String) -> Result<Actor, String> {
+        let spawn = self.new_player_spawn(id, name, false, String::new(), token()?);
+        let (mut actor, _) = crate::simulation::entities::PlayerBundle::born(
+            spawn,
+            self.tick(),
+            self.simulation.seed(),
+        )
+        .into_record()?;
+        actor.body = None;
+        Ok(actor)
+    }
+    pub fn join(
+        &mut self,
+        name: String,
+        resume: Option<&str>,
+    ) -> Result<(PlayerId, String), String> {
+        self.join_with_profile(name, resume, false, false, String::new())
+    }
+
+    pub fn join_with_profile(
+        &mut self,
+        name: String,
+        resume: Option<&str>,
+        update_name: bool,
+        female: bool,
+        skin: String,
+    ) -> Result<(PlayerId, String), String> {
+        if self.simulation.connected().len() >= 16
+            || (resume.is_none() && self.simulation.player_count() >= 1024)
+        {
+            return Err("Server is full".into());
+        }
+        let name = name.trim();
+        if !sc_world::server_management::valid_name(name) {
+            return Err("Invalid player name".into());
+        }
+        let id = if let Some(resume) = resume {
+            self.resume_player(resume)
+                .ok_or("Invalid resume credential")?
+        } else {
+            if self.online.is_some() {
+                self.check_character_name(name, None)?;
+            }
+            let next = self
+                .simulation
+                .player_ids()
+                .next_back()
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or("Player identity exhausted")?;
+            let id = self
+                .online
+                .as_ref()
+                .map_or(next, |online| online.next_player.max(next));
+            let mut spawn =
+                self.new_player_spawn(id, name.to_owned(), female, skin, token()?);
+            spawn.position = self.simulation.free_spawn();
+            self.simulation
+                .spawn_new_player(spawn, self.simulation.seed())?;
+            if let Some(online) = &mut self.online {
+                online.next_player = id.saturating_add(1);
+            }
+            id
+        };
+        let rename = update_name
+            && resume.is_some()
+            && self.online.is_some()
+            && self
+                .player(id)
+                .is_some_and(|player| player.view.name != name);
+        if rename {
+            self.check_character_name(name, Some(id))?;
+        }
+        if !self.simulation.set_player_connected(id, true)? {
+            return Err("Player is already connected".into());
+        }
+        self.adopt_hotbar(id)?;
+        self.control_connection(id, crate::simulation::controls::Connection::Joined)?;
+        if rename {
+            self.simulation.rename_player(id, name.into())?;
+        }
+        let token = self.player(id).ok_or("Unknown player")?.token.clone();
+        self.simulation.request_save(true);
+        Ok((id, token))
+    }
+    pub fn resume_player(&self, token: &str) -> Option<PlayerId> {
+        self.player_entries()
+            .find_map(|(id, actor)| (actor.token == token).then_some(id))
+    }
+
+    pub fn online_info(&self, token: Option<&str>) -> sc_world::server_management::WorldInfo {
+        let character = token
+            .and_then(|token| self.resume_player(token))
+            .and_then(|id| self.player(id));
+        let character_name = character.as_ref().map(|actor| actor.view.name.clone());
+        let character_female = character.as_ref().is_some_and(|actor| actor.view.female);
+        let character_skin = character.as_ref().map_or_else(String::new, |actor| {
+            sc_core::player_profile::normalize_skin(actor.view.skin, actor.view.female).into()
+        });
+        sc_world::server_management::WorldInfo {
+            id: self.online.as_ref().map_or([0; 16], |online| online.id),
+            rules: self.rules(),
+            seed: self.simulation.seed_text(),
+            players: self.simulation.connected().len(),
+            joined: character_name.is_some(),
+            character_name,
+            character_female,
+            character_skin,
+            managed: self
+                .online
+                .as_ref()
+                .is_some_and(|online| online.admin_hash.is_some()),
+        }
+    }
+
+    fn check_character_name(&self, name: &str, except: Option<PlayerId>) -> Result<(), String> {
+        if !sc_world::server_management::valid_name(name) {
+            return Err("ui-server-invalid-player".into());
+        }
+        let normalized = name.to_lowercase();
+        if self
+            .player_entries()
+            .any(|(id, actor)| Some(id) != except && actor.view.name.to_lowercase() == normalized)
+        {
+            return Err("ui-server-name-taken".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn character_rename(
+        &self,
+        rename: sc_world::server_management::CharacterRename,
+    ) -> Result<(PlayerId, String), String> {
+        let id = self
+            .resume_player(&rename.token)
+            .ok_or("Invalid resume credential")?;
+        let name = rename.name.trim();
+        self.check_character_name(name, Some(id))?;
+        Ok((id, name.into()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn rename_character(&mut self, id: PlayerId, name: String) -> Result<(), String> {
+        let previous = self.simulation.rename_player(id, name)?;
+        if let Err(error) = self.save() {
+            self.simulation.rename_player(id, previous)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enable_management(&mut self, password: Option<&str>) -> Result<(), String> {
+        if let Some(identity) = &mut self.online {
+            if identity.admin_hash.is_none() {
+                identity.admin_hash = password
+                    .map(sc_world::server_management::Identity::hash_password)
+                    .transpose()?;
+            }
+        } else {
+            let next = self
+                .simulation
+                .player_ids()
+                .next_back()
+                .unwrap_or(0)
+                .saturating_add(1);
+            self.online = Some(sc_world::server_management::Identity::create(password, next)?);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn edit_character(
+        &mut self,
+        token: &str,
+        name: String,
+        female: bool,
+        skin: String,
+    ) -> Result<(), String> {
+        let id = self
+            .resume_player(token)
+            .ok_or("Invalid resume credential")?;
+        let name = name.trim();
+        self.check_character_name(name, Some(id))?;
+        let (prev_name, prev_female, prev_skin) = self.simulation.update_player_profile(
+            id,
+            name.into(),
+            female,
+            sc_core::player_profile::normalize_skin(&skin, female).into(),
+        )?;
+        if let Err(error) = self.save() {
+            let _ = self
+                .simulation
+                .update_player_profile(id, prev_name, prev_female, prev_skin);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn delete_character(&mut self, token: &str) -> Result<PlayerId, String> {
+        let id = self
+            .resume_player(token)
+            .ok_or("Invalid resume credential")?;
+        if self.simulation.connected().contains(&id) {
+            return Err("ui-server-character-connected".into());
+        }
+        let actor = self.player(id).ok_or("Unknown player")?.saved();
+        self.simulation.remove_player(id);
+        if let Err(error) = self.save() {
+            self.simulation.restore_removed_player(actor)?;
+            return Err(error);
+        }
+        Ok(id)
+    }
+    pub fn disconnect(&mut self, id: PlayerId) {
+        self.cancel_weapon(id);
+        self.remove_creature_attacker(BodyId::Player(id));
+        if let Err(error) = self.simulation.set_player_connected(id, false) {
+            self.simulation_error.get_or_insert(error);
+        }
+        self.simulation.body_space_mut().remove(BodyId::Player(id));
+        if let Err(error) =
+            self.control_connection(id, crate::simulation::controls::Connection::Left)
+        {
+            self.simulation_error = Some(error);
+        }
+        self.simulation.request_save(true);
+    }
+    pub fn command(
+        &mut self,
+        id: PlayerId,
+        sequence: u64,
+        tick: u64,
+        intent: Intent,
+    ) -> Result<(), String> {
+        let accepted = self.admit_command(id, sequence, tick, intent)?;
+        if accepted.cancel_weapon {
+            self.cancel_weapon(id);
+        }
+        let crate::simulation::controls::Action::Dispatch(intent) = accepted.action else {
+            return Ok(());
+        };
+        if let Intent::Debug(action) = intent {
+            return self.debug_command(id, action);
+        }
+        if matches!(intent, Intent::CycleTime) {
+            if self.mode() != sc_world::world_rules::Mode::Creative {
+                return Err("Time changes require Creative mode".into());
+            }
+            if let Some(error) = &self.simulation_error {
+                return Err(error.clone());
+            }
+            return self.simulation.cycle_period(id);
+        }
+        if matches!(intent, Intent::Choke) {
+            if self.simulation_error.is_none()
+                && let Err(error) = self.simulation.choke_player(id)
+            {
+                self.simulation_error = Some(error);
+            }
+            return Ok(());
+        }
+        if matches!(intent, Intent::Sleep) {
+            return self.request_sleep(id);
+        }
+        if matches!(intent, Intent::WakeUp) {
+            return self.request_wake(id);
+        }
+        if matches!(intent, Intent::Respawn) {
+            return self.respawn(id);
+        }
+        if let Intent::EditDelay { target, delay } = intent {
+            return self.edit_parameter(id, target, delay, sc_world::electric_parameter::Kind::Delay);
+        }
+        if let Intent::EditVoltage { target, level } = intent {
+            return self.edit_parameter(
+                id,
+                target,
+                level,
+                sc_world::electric_parameter::Kind::Voltage,
+            );
+        }
+        if let Intent::ClothingMove {
+            from,
+            to,
+            source,
+            target,
+            single,
+            split,
+        } = intent
+        {
+            return self.clothing_move(id, from, to, source, target, single, split);
+        }
+        if let Some(operation) = crate::inventory_server::operation(&intent) {
+            return self.inventory_command(id, operation);
+        }
+        match intent {
+            Intent::Input(_) => unreachable!("input is applied by ECS admission"),
+            Intent::ContainerMove { .. } => unreachable!(),
+            Intent::EditVoltage { .. } | Intent::EditDelay { .. } => unreachable!(),
+            Intent::Equip { .. }
+            | Intent::Drop { .. }
+            | Intent::InventoryMove { .. }
+            | Intent::CrossbowDraw { .. }
+            | Intent::CreativePage { .. }
+            | Intent::CreativeMove { .. }
+            | Intent::ClothingMove { .. }
+            | Intent::CloseCrafting => unreachable!("inventory handled by ECS transaction"),
+            Intent::Save => self.simulation.request_save(true),
+            Intent::Debug(_) => unreachable!("debug handled before inventory dispatch"),
+            Intent::CycleTime => unreachable!("time change handled before inventory dispatch"),
+            Intent::Respawn
+            | Intent::Sleep
+            | Intent::WakeUp
+            | Intent::InspectStats
+            | Intent::Choke => unreachable!(),
+            Intent::HotbarSize { .. } | Intent::WorldDrop { .. } => unreachable!(),
+        }
+        Ok(())
+    }
+    fn edit_parameter(
+        &mut self,
+        id: PlayerId,
+        target: VoltageTarget,
+        level: u8,
+        kind: sc_world::electric_parameter::Kind,
+    ) -> Result<(), String> {
+        if level > kind.maximum() {
+            return Err(kind.invalid().into());
+        }
+        match target {
+            VoltageTarget::Item { slot, expected } => {
+                self.inventory_command(
+                    id,
+                    crate::simulation::inventories::Operation::Parameter {
+                        slot: usize::from(slot),
+                        expected,
+                        level,
+                        kind,
+                    },
+                )?;
+            }
+            VoltageTarget::Block(target) => {
+                self.simulation.edit_block_parameter(
+                    self.tick_rules(),
+                    self.loose_enabled(),
+                    crate::simulation::interactions::ParameterEdit {
+                        player: id,
+                        target: &target,
+                        level,
+                        kind,
+                    },
+                    &mut self.simulation_error,
+                )?;
+            }
+        }
+        Ok(())
+    }
+    pub fn add_chest(
+        &mut self,
+        p: IVec3,
+    ) -> Result<bevy::prelude::Mut<'_, sc_world::chest::Chest>, String> {
+        self.simulation.ensure_chest(p, self.simulation.seed())
+    }
+    pub fn interact_player(&mut self, player: PlayerId) -> Result<bool, String> {
+        self.simulation.run_world_interaction(
+            self.tick_rules(),
+            player,
+            self.loose_enabled(),
+            self.simulation.friendly_fire(),
+        )
+    }
+
+    pub fn destroy(&mut self, p: IVec3, value: u32) {
+        self.simulation.terrain_mut().ensure(key(p));
+        if let Err(error) = self.simulation.destroy_terrain(p, value, 0) {
+            self.simulation_error = Some(error);
+            return;
+        }
+        for cell in self.flush_spread_writes() {
+            self.update_shapes(cell);
+        }
+        self.process_block_updates();
+    }
+    pub fn edit(&mut self, p: IVec3, value: u32) {
+        if self.simulation.stage_terrain_edit(p, value) {
+            self.publish_direct_edit(p);
+        }
+    }
+    pub fn publish_direct_edit(&mut self, p: IVec3) {
+        let rules = self.tick_rules();
+        let loose_enabled = self.loose_enabled();
+        self.simulation
+            .publish_direct_edit(rules, p, loose_enabled, &mut self.simulation_error);
+    }
+    pub fn update_shapes(&mut self, cell: IVec3) {
+        let rules = self.tick_rules();
+        let loose_enabled = self.loose_enabled();
+        self.simulation.update_terrain_shapes(
+            rules,
+            cell,
+            loose_enabled,
+            &mut self.simulation_error,
+        );
+    }
+
+    pub fn flush_spread_writes(&mut self) -> Vec<IVec3> {
+        let rules = self.tick_rules();
+        let loose_enabled = self.loose_enabled();
+        self.simulation
+            .flush_terrain_changes(rules, loose_enabled, &mut self.simulation_error)
+    }
+
+    pub fn chunk(&mut self, k: IVec2) -> ChunkData {
+        self.simulation.terrain_mut().ensure(k);
+        let c = &self.simulation.terrain().chunks[&k];
+        ChunkData {
+            key: k.to_array(),
+            revision: self
+                .simulation
+                .chunk_revisions()
+                .get(&k)
+                .copied()
+                .unwrap_or(0),
+            runs: c.network_runs(),
+            climate: c.climate.to_vec(),
+        }
+    }
+    pub fn local_chunk(&mut self, k: IVec2) -> (u64, sc_world::terrain::Chunk) {
+        self.simulation.terrain_mut().ensure(k);
+        let revision = self
+            .simulation
+            .chunk_revisions()
+            .get(&k)
+            .copied()
+            .unwrap_or(0);
+        let chunk = self.simulation.terrain().chunks[&k].clone();
+        (revision, chunk)
+    }
+    pub fn snapshot(&self, id: PlayerId) -> ServerMessage {
+        let Some(owner) = self.player(id) else {
+            return ServerMessage::Error("Unknown snapshot player".into());
+        };
+        let center = Vec3::from_array(owner.view.position);
+        ServerMessage::Snapshot {
+            debug_access: self.simulation.debug().is_some() && self.local_owner == Some(id),
+            movement: owner
+                .body
+                .as_ref()
+                .filter(|_| owner.simulated_frame > 0)
+                .map(|body| sc_world::movement_prediction::Seed {
+                    body: body.clone(),
+                    motion: body.motion.clone(),
+                    frame: owner.simulated_frame,
+                    input_frame: owner.consumed_input_frame,
+                    speed: owner.level_factors(self.mode() as u8).speed,
+                    flying: owner.view.flying,
+                    allow_flight: !self.simulation.survival(),
+                    phase: (id % 1000) as f64,
+                    game_time: self.simulation.time().calendar.game_time,
+                    elapsed: self.simulation.time().elapsed,
+                }),
+            stats: self.stats_view(id),
+            rules: self.rules(),
+            lightning: self.simulation.storm().shown.clone(),
+            game_time: self.simulation.time().calendar.game_time,
+            weather: self.simulation.time().weather.view(),
+            environment: self
+                .simulation
+                .time()
+                .calendar
+                .view(self.simulation.time().elapsed),
+            tick: self.tick(),
+            elapsed: self.simulation.time().elapsed,
+            revision: self.revision(),
+            you: owner.network_view(self.tick(), true),
+            others: self
+                .simulation
+                .connected()
+                .iter()
+                .filter(|&&other| other != id)
+                .filter_map(|other| {
+                    let player = self.player(*other)?;
+                    if center.distance_squared(Vec3::from_array(player.view.position))
+                        > 128f32.powi(2)
+                    {
+                        return None;
+                    }
+                    Some(player.network_view(self.tick(), false))
+                })
+                .collect(),
+            workbench: owner.open_bench.and_then(|cell| {
+                self.simulation.table(&cell).map(|table| BenchView {
+                    target: BenchTarget {
+                        cell,
+                        identity: table.identity,
+                    },
+                    table: table.clone(),
+                })
+            }),
+            furnace: owner.open_bench.and_then(|cell| {
+                self.simulation.furnace(&cell).map(|furnace| FurnaceView {
+                    target: BenchTarget {
+                        cell,
+                        identity: furnace.identity,
+                    },
+                    furnace: furnace.clone(),
+                })
+            }),
+            chest: owner.open_bench.and_then(|cell| {
+                self.simulation.chest(&cell).map(|chest| ChestView {
+                    target: BenchTarget {
+                        cell,
+                        identity: chest.identity,
+                    },
+                    chest: chest.clone(),
+                })
+            }),
+            creatures: self
+                .simulation
+                .creatures()
+                .map(|a| a.view.owned())
+                .collect(),
+            burning: self.burning_views(center),
+            thermometers: self.meter_views(center.to_array()),
+            pickables: self
+                .simulation
+                .pickables()
+                .filter(|p| center.distance_squared(Vec3::from_array(p.position)) <= 128f32.powi(2))
+                .cloned()
+                .collect(),
+            projectiles: self
+                .simulation
+                .projectiles()
+                .filter(|p| center.distance_squared(Vec3::from_array(p.position)) <= 128f32.powi(2))
+                .cloned()
+                .collect(),
+        }
+    }
+    fn stored(&self, regions: Index) -> Stored {
+        let players = self.simulation.saved_players();
+        let creatures = self.simulation.saved_creatures();
+        Stored {
+            version: SAVE_VERSION,
+            moving_blocks: self.simulation.saved_moving(),
+            natural: self
+                .simulation
+                .population_state()
+                .as_ref()
+                .map(sc_world::natural_population::State::save),
+            electric_memory: self.simulation.circuit().state.persistent.save(),
+            world_settings: self.simulation.world_settings().cloned(),
+            world_rules: self.simulation.world_rules().cloned(),
+            source: self.storage.source.clone(),
+            online: self.online.clone(),
+            combat: self.simulation.combat_state().clone(),
+            weather: self.simulation.time().weather.clone(),
+            lightning: self.simulation.storm().clone(),
+            calendar: self.simulation.time().calendar.clone(),
+            seed: self.simulation.seed(),
+            flat: self.simulation.flat(),
+            survival: self.simulation.survival(),
+            tick: self.tick(),
+            elapsed: self.simulation.time().elapsed,
+            revision: self.revision(),
+            spawn: self.simulation.spawn_point(),
+            regions,
+            next_creature: self.simulation.next_creature(),
+            local_owner: self.local_owner,
+            body_space: self.simulation.body_space().clone(),
+            fluids: self.simulation.fluid_samples().clone(),
+            spread: self.simulation.spread_state().clone(),
+            pickables: self.simulation.pickable_snapshot(),
+            blast: self.simulation.saved_blast(),
+            meters: self.simulation.saved_meters(),
+            chests: self
+                .simulation
+                .chests()
+                .map(|(&p, c)| (p, c.saved()))
+                .collect(),
+            tables: self
+                .simulation
+                .tables()
+                .map(|(&p, t)| (p, t.clone()))
+                .collect(),
+            furnaces: self
+                .simulation
+                .furnaces()
+                .map(|(&p, f)| (p, f.save()))
+                .collect(),
+            pending_explosions: self.simulation.deferred_blasts().to_vec(),
+            loaded_chunks: {
+                let mut chunks: Vec<_> = self
+                    .simulation
+                    .terrain()
+                    .chunks
+                    .keys()
+                    .map(IVec2::to_array)
+                    .collect();
+                chunks.sort_unstable();
+                chunks
+            },
+            players,
+            // Poses are wire projections; move the cold save records without a second clone.
+            creatures: creatures
+                .into_iter()
+                .map(|mut creature| {
+                    creature.view.pose = None;
+                    creature
+                })
+                .collect(),
+        }
+    }
+    pub fn save(&self) -> Result<(), String> {
+        if self.simulation.player_action_active() {
+            return Err("Cannot save during an unfinished player action".into());
+        }
+        if let Some(error) =
+            self.simulation_error
+                .as_ref()
+                .or(self.simulation.terrain().storage_error.as_ref())
+        {
+            return Err(format!("Simulation failed; save preserved: {error}"));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.save_native(&self.storage.save, true);
+        #[cfg(target_arch = "wasm32")]
+        {
+            #[cfg(feature = "web-preview")]
+            sc_core::web_bridge::request_save();
+            Ok(())
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_native(&self, path: &std::path::Path, commit: bool) -> Result<(), String> {
+        let mut terrain = self.simulation.terrain().storage();
+        terrain.bind(&self.storage.save)?;
+        let regions = terrain.stage()?;
+        if let Err(error) = sc_core::save::write_atomic(path, &self.stored(regions.clone())) {
+            terrain.remove_unused(&regions, &terrain.index, &Index::default());
+            return Err(error);
+        }
+        region_store::sync_directory(path.parent().ok_or("Missing save directory")?)?;
+        if commit {
+            let retired = std::mem::replace(&mut terrain.index, regions);
+            terrain.pending.clear();
+            self.prune_regions(&terrain, &retired);
+        }
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prune_regions(&self, terrain: &region_store::Store, retired: &Index) {
+        if !terrain.index.retires_file_from(retired) {
+            return;
+        }
+        #[derive(Deserialize)]
+        struct Baseline {
+            regions: Index,
+        }
+        let path = self.storage.save.with_extension("adventure-restart.json");
+        let baseline = match fs::File::open(path) {
+            Ok(file) => serde_json::from_reader::<_, Baseline>(std::io::BufReader::new(file))
+                .ok()
+                .map(|b| b.regions),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Index::default()),
+            Err(_) => None,
+        };
+        if let Some(baseline) = baseline {
+            terrain.remove_unused(retired, &terrain.index, &baseline);
+        }
+    }
+    pub fn ensure_adventure_snapshot(&mut self) -> Result<(), String> {
+        if self.mode() != sc_world::world_rules::Mode::Adventure {
+            return Ok(());
+        }
+        let path = self.storage.save.with_extension("adventure-restart.json");
+        if let Some(source) = &self.storage.source {
+            let backup = self.storage.save.with_extension("adventure-restart-source");
+            if !backup.exists() {
+                if path.exists() {
+                    return Err("Adventure snapshot source is missing".into());
+                }
+                sc_world::world_rules::freeze_source(source, &backup)?;
+            }
+            self.simulation.terrain_mut().source =
+                Some(SourceWorld::open(&backup).map_err(|e| e.to_string())?);
+        }
+        if !path.exists() {
+            // Runtime holds the exclusive world lock. Never replace the baseline on restart.
+            #[cfg(not(target_arch = "wasm32"))]
+            self.save_native(&path, false)?;
+        }
+        Ok(())
+    }
+    pub fn restart_adventure(&mut self) -> Result<(), String> {
+        self.simulation.set_restart_requested(false);
+        #[cfg(not(target_arch = "wasm32"))]
+        let bytes = fs::read(self.storage.save.with_extension("adventure-restart.json"))
+            .map_err(|e| format!("Adventure snapshot: {e}"))?;
+        #[cfg(target_arch = "wasm32")]
+        let bytes = self
+            .adventure_baseline
+            .as_deref()
+            .ok_or("Adventure snapshot is missing")?;
+        let saved: Stored = serde_json::from_slice(bytes.as_ref()).map_err(|e| e.to_string())?;
+        if self.mode() != sc_world::world_rules::Mode::Adventure
+            || saved
+                .world_rules
+                .as_ref()
+                .is_none_or(|rules| rules.mode != sc_world::world_rules::Mode::Adventure)
+        {
+            return Err("Adventure snapshot rules mismatch".into());
+        }
+        let mut fresh = Self::restore(
+            self.launch_config(),
+            self.simulation.catalog().clone(),
+            Some(saved),
+        )?;
+        if self.online.is_some() {
+            let mut players = fresh.simulation.saved_players();
+            players.retain(|&id, _| self.player(id).is_some());
+            fresh.simulation.restore_players(players)?;
+            fresh.online = self.online.clone();
+        }
+        fresh.local_owner = self.local_owner;
+        fresh.simulation.set_debug(self.simulation.debug().cloned());
+        fresh.simulation.set_tick(self.tick());
+        let revision = self
+            .revision()
+            .checked_add(1)
+            .ok_or("World revision exhausted")?;
+        fresh.simulation.set_revision(revision);
+        // Transport identities and sequence acknowledgements outlive a world restoration.
+        // Bodies, inventories, clocks, edits, containers and RNGs come from the snapshot.
+        for (id, previous) in self.player_entries() {
+            if fresh.player(id).is_none() {
+                let mut spawn = fresh.new_player_spawn(
+                    id,
+                    previous.view.name.clone(),
+                    previous.view.female,
+                    previous.view.skin.to_string(),
+                    previous.token.clone(),
+                );
+                spawn.position = fresh.simulation.free_spawn();
+                fresh
+                    .simulation
+                    .spawn_new_player(spawn, fresh.simulation.seed())?;
+            }
+            fresh.simulation.restore_transport_identity(
+                id,
+                previous.view.name,
+                previous.token,
+                previous.view.acknowledged,
+            )?;
+            if self.simulation.connected().contains(&id) {
+                fresh.simulation.set_player_connected(id, true)?;
+            }
+        }
+        // Hotbar adoption mutably borrows the authority; retain this ID snapshot.
+        let connected: Vec<_> = fresh.simulation.connected().iter().copied().collect();
+        for id in connected {
+            fresh.adopt_hotbar(id)?;
+        }
+        fresh.simulation.reidentify_stores(revision);
+        fresh.simulation.reindex_chunk_revisions();
+        fresh.save()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        fresh.prune_regions(
+            &fresh.simulation.terrain().storage(),
+            &self.simulation.terrain().storage().index,
+        );
+        #[cfg(target_arch = "wasm32")]
+        {
+            fresh.adventure_baseline = self.adventure_baseline.take();
+        }
+        *self = fresh;
+        Ok(())
+    }
+
+    pub fn body(&self, id: BodyId) -> Option<&Body> {
+        match id {
+            BodyId::Player(id) => self.player(id)?.body.as_ref(),
+            BodyId::Creature(id) => self.creatures().find(|a| a.view.id == id)?.body.as_ref(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "eggs_authority_tests.rs"]
+mod eggs_tests;
+
+
+
+#[cfg(test)]
+#[path = "interaction_authority_tests.rs"]
+mod interaction_tests;

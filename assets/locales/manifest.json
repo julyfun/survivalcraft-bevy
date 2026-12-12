@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "source_locale": "en-US",
+  "locales": [
+    {
+      "id": "en-US",
+      "native_name": "English (US)",
+      "unicode_font": "fonts/Xiaolai/Xiaolai-Regular.ttf"
+    },
+    {
+      "id": "zh-CN",
+      "native_name": "简体中文",
+      "unicode_font": "fonts/Xiaolai/Xiaolai-Regular.ttf"
+    }
+  ],
+  "domains": {
+    "ui": {
+      "required": true,
+      "variables_must_match": true
+    },
+    "vitals": {
+      "required": true,
+      "variables_must_match": true
+    },
+    "items": {
+      "required": false,
+      "fallback": "en-US",
+      "identity": "original canonical packed item value with damage/light removed"
+    }
+  }
+}

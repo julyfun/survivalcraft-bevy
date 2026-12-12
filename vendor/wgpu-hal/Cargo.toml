@@ -1,0 +1,112 @@
+# Vendored from julyfun/wgpu c3d4fd0 with workspace inheritance resolved.
+# Local change: src/vulkan/descriptor.rs creates descriptor pools lazily.
+
+[package]
+name = "wgpu-hal"
+version = "30.0.2"
+authors = ["gfx-rs developers"]
+edition = "2021"
+description = "Hardware abstraction layer for wgpu, the cross-platform, safe, pure-rust graphics API"
+homepage = "https://wgpu.rs/"
+repository = "https://github.com/gfx-rs/wgpu"
+keywords = ["graphics"]
+license = "MIT OR Apache-2.0"
+rust-version = "1.87"
+
+[lints.rust]
+missing_debug_implementations = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(feature, values(\"cargo-clippy\"))", "cfg(web_sys_unstable_apis)"] }
+
+[lib]
+
+[features]
+metal = ["naga/msl-out", "dep:arrayvec", "dep:block2", "dep:bytemuck", "dep:libloading", "dep:objc2", "dep:objc2-core-foundation", "dep:objc2-core-graphics", "dep:objc2-foundation", "dep:objc2-metal", "dep:objc2-quartz-core", "dep:parking_lot", "dep:profiling", "dep:smallvec", "dep:raw-window-metal"]
+vulkan = ["naga/spv-out", "dep:android_system_properties", "dep:arrayvec", "dep:ash", "dep:bytemuck", "dep:libc", "dep:libloading", "dep:ordered-float", "dep:parking_lot", "dep:profiling", "dep:raw-window-metal", "dep:smallvec", "dep:windows", "gpu-allocator/vulkan", "windows/Win32", "windows/Win32_Devices_Display", "windows/Win32_Foundation", "windows/Win32_Graphics_Dxgi", "windows/Win32_Graphics_Dxgi_Common", "windows/Win32_Graphics_Gdi"]
+gles = ["dep:arrayvec", "dep:bytemuck", "dep:glow", "dep:glutin_wgl_sys", "dep:js-sys", "dep:khronos-egl", "dep:libloading", "dep:ndk-sys", "dep:objc2", "dep:parking_lot", "dep:profiling", "dep:wasm-bindgen", "dep:wayland-sys", "dep:web-sys", "dep:windows-result", "naga/glsl-out", "wgpu-types/web", "windows-result/std", "windows/Win32_Graphics_Gdi", "windows/Win32_Graphics_OpenGL", "windows/Win32_System_LibraryLoader", "windows/Win32_UI_WindowsAndMessaging"]
+dx12 = ["dep:arrayvec", "dep:bit-set", "dep:bytemuck", "dep:gpu-allocator", "dep:libloading", "dep:once_cell", "dep:ordered-float", "dep:parking_lot", "dep:profiling", "dep:range-alloc", "dep:windows-core", "gpu-allocator/d3d12", "naga/hlsl-out", "once_cell/std", "windows/Win32_Devices_DeviceAndDriverInstallation", "windows/Win32_Devices_Display", "windows/Win32_Graphics_Direct3D_Dxc", "windows/Win32_Graphics_Direct3D_Fxc", "windows/Win32_Graphics_Direct3D", "windows/Win32_Graphics_Direct3D12", "windows/Win32_Graphics_DirectComposition", "windows/Win32_Graphics_Dxgi_Common", "windows/Win32_Graphics_Gdi", "windows/Win32_Security", "windows/Win32_System_Diagnostics_Debug", "windows/Win32_System_Kernel", "windows/Win32_System_Performance", "windows/Win32_System_Threading", "windows/Win32_UI_WindowsAndMessaging"]
+static-dxc = ["dep:mach-dxcompiler-rs"]
+renderdoc = ["dep:libloading", "dep:renderdoc-sys"]
+fragile-send-sync-non-atomic-wasm = ["wgpu-types/fragile-send-sync-non-atomic-wasm"]
+portable-atomic = ["dep:portable-atomic", "dep:portable-atomic-util"]
+device_lost_panic = []
+internal_error_panic = []
+validation_canary = ["dep:parking_lot"]
+
+[dependencies]
+naga = { git = "https://github.com/julyfun/wgpu", rev = "c3d4fd039483ca3fdffdc1c9761d70099b84605c" }
+wgpu-naga-bridge = { git = "https://github.com/julyfun/wgpu", rev = "c3d4fd039483ca3fdffdc1c9761d70099b84605c" }
+naga-types = { git = "https://github.com/julyfun/wgpu", rev = "c3d4fd039483ca3fdffdc1c9761d70099b84605c" }
+wgpu-types = { default-features = false, git = "https://github.com/julyfun/wgpu", rev = "c3d4fd039483ca3fdffdc1c9761d70099b84605c" }
+bitflags = { version = "2.9" }
+cfg-if = { version = "1" }
+log = { version = "0.4.29" }
+parking_lot = { version = "0.12.3", optional = true }
+raw-window-handle = { version = "0.6.2", default-features = false }
+thiserror = { version = "2.0.12", default-features = false }
+arrayvec = { version = "0.7.1", default-features = false, optional = true }
+bytemuck = { version = "1.22", features = ["derive", "extern_crate_alloc", "min_const_generics"], optional = true }
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
+ordered-float = { version = ">=3, <6.0", default-features = false, optional = true }
+profiling = { version = "1.0.1", default-features = false, optional = true }
+static_assertions = { version = "1.1" }
+glow = { version = "0.17", optional = true }
+
+[target."cfg(not(target_arch = \"wasm32\"))".dependencies]
+gpu-allocator = { version = "0.28", default-features = false, features = ["hashbrown"], optional = true }
+ash = { version = "0.38", optional = true }
+smallvec = { version = "1.14", optional = true, features = ["union"] }
+khronos-egl = { version = "6", features = ["dynamic"], optional = true }
+libloading = { version = "0.8", optional = true }
+renderdoc-sys = { version = "1", optional = true }
+
+[target."cfg(unix)".dependencies]
+libc = { version = "0.2.183", default-features = false, optional = true }
+wayland-sys = { version = "0.31.3", features = ["client", "dlopen", "egl"], optional = true }
+
+[target."cfg(all(unix, not(target_vendor = \"apple\"), not(target_family = \"wasm\")))".dependencies]
+drm = { version = "0.15", optional = true }
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.62", default-features = false, optional = true }
+windows-core = { version = "0.62", default-features = false, optional = true }
+windows-result = { version = "0.4", default-features = false, optional = true }
+bit-set = { version = "0.10", default-features = false, optional = true }
+range-alloc = { version = "0.1", optional = true }
+once_cell = { version = "1.21", default-features = false, optional = true }
+glutin_wgl_sys = { version = "0.6", optional = true }
+
+[target."cfg(all(windows, not(target_arch = \"aarch64\"), target_env = \"msvc\"))".dependencies]
+mach-dxcompiler-rs = { version = "0.1.4", default-features = false, optional = true }
+
+[target."cfg(target_vendor = \"apple\")".dependencies]
+block2 = { version = "0.6.2", optional = true }
+bytemuck = { version = "1.22", features = ["extern_crate_alloc", "min_const_generics"], optional = true }
+objc2 = { version = "0.6.3", optional = true }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"], optional = true }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace"], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSProcessInfo", "NSRange", "NSString"], optional = true }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "block2", "MTLAllocation", "MTLBlitCommandEncoder", "MTLBlitPass", "MTLBuffer", "MTLCaptureManager", "MTLCaptureScope", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePass", "MTLComputePipeline", "MTLCounters", "MTLDepthStencil", "MTLDevice", "MTLDrawable", "MTLEvent", "MTLLibrary", "MTLPipeline", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLSampler", "MTLStageInputOutputDescriptor", "MTLTexture", "MTLTypes", "MTLVertexDescriptor", "MTLAccelerationStructure", "MTLAccelerationStructureTypes", "MTLAccelerationStructureCommandEncoder", "MTLResidencySet"], optional = true }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "CALayer", "CAMetalLayer", "objc2-metal"], optional = true }
+raw-window-metal = { version = "1.0", optional = true }
+
+[target."cfg(target_os = \"android\")".dependencies]
+android_system_properties = { version = "0.1.1", optional = true }
+ndk-sys = { version = "0.6", optional = true }
+
+[target."cfg(all(target_arch = \"wasm32\", not(target_os = \"emscripten\")))".dependencies]
+wasm-bindgen = { version = "0.2.127", default-features = false, optional = true }
+web-sys = { version = "0.3.104", default-features = false, optional = true, features = ["HtmlCanvasElement", "OffscreenCanvas", "VideoFrame", "WebGl2RenderingContext", "Window", "default"] }
+js-sys = { version = "0.3.104", default-features = true, optional = true }
+
+[target."cfg(target_os = \"emscripten\")".dependencies]
+khronos-egl = { version = "6", optional = true, features = ["no-pkg-config", "static"] }
+libloading = { version = "0.8", optional = true }
+
+[target."cfg(any(not(target_has_atomic = \"64\"), not(target_has_atomic = \"ptr\")))".dependencies]
+portable-atomic = { version = "1.10", optional = true }
+
+[target."cfg(not(target_has_atomic = \"ptr\"))".dependencies]
+portable-atomic-util = { version = "0.2.4", features = ["alloc"], optional = true }
+
+[build-dependencies]
+cfg_aliases = { version = "0.2.2" }

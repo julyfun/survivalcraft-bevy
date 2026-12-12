@@ -1,0 +1,26 @@
+[package]
+name = "sc-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+web-preview = []
+
+[dependencies]
+sc-core = { path = "../sc-core" }
+sc-electric = { path = "../sc-electric" }
+sc-world = { path = "../sc-world" }
+bevy = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = { workspace = true }
+roxmltree = { workspace = true }
+directories = { workspace = true }
+tempfile = { workspace = true }
+getrandom = { workspace = true }
+rand_chacha = { workspace = true }
+crypto_box = { workspace = true }
+
+[lints]
+workspace = true

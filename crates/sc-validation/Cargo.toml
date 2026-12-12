@@ -1,0 +1,26 @@
+[package]
+name = "sc-validation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sc-core = { path = "../sc-core" }
+sc-electric = { path = "../sc-electric" }
+sc-world = { path = "../sc-world" }
+sc-sim = { path = "../sc-sim" }
+sc-server = { path = "../sc-server" }
+sc-audio = { path = "../sc-audio" }
+sc-i18n = { path = "../sc-i18n" }
+sc-client = { path = "../sc-client" }
+sc-render = { path = "../sc-render" }
+sc-ui-hud = { path = "../sc-ui-hud" }
+sc-ui-menu = { path = "../sc-ui-menu" }
+bevy = { workspace = true, features = ["default_app", "3d_bevy_render", "ui_bevy_render", "bevy_ui_widgets", "bevy_picking", "ui_picking", "bevy_audio", "keyboard", "mouse", "bevy_winit"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

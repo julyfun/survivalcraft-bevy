@@ -1,0 +1,1728 @@
+//! Headless Bevy ServerApp and transports. No window, renderer, audio or assets plugin.
+use sc_sim::authority::Core;
+use sc_world::{
+    protocol::*,
+    terrain::key,
+};
+use crate::server_setup::Service;
+use sc_electric::wire::Wire;
+use bevy::{
+    app::ScheduleRunnerPlugin, ecs::schedule::SingleThreadedExecutor, platform::time::Instant,
+    prelude::*,
+};
+use std::{
+    collections::HashMap,
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod client_tcp;
+
+#[derive(Clone, Copy)]
+pub struct Echo {
+    pub nonce: u64,
+    pub arrived: Instant,
+    pub elapsed: Option<Duration>,
+}
+
+impl Echo {
+    fn now(nonce: u64) -> Self {
+        Self {
+            nonce,
+            arrived: Instant::now(),
+            elapsed: None,
+        }
+    }
+}
+
+type EchoSlot = Arc<Mutex<Option<Echo>>>;
+
+pub const LOCAL_TERRAIN_INFLIGHT_LIMIT: usize = 32;
+
+pub fn is_terrain_message(m: &ServerMessage) -> bool {
+    matches!(
+        m,
+        ServerMessage::Chunk(_)
+            | ServerMessage::LocalChunk { .. }
+            | ServerMessage::ChunkLight(_)
+            | ServerMessage::LocalLight { .. }
+    )
+}
+
+pub enum ServerIo {
+    Tcp(Wire),
+    Local {
+        tx: SyncSender<ServerMessage>,
+        rx: Mutex<Receiver<ClientMessage>>,
+        echo: EchoSlot,
+        terrain_inflight: Arc<AtomicUsize>,
+    },
+}
+impl ServerIo {
+    pub fn compress_output(&mut self) {
+        if let Self::Tcp(wire) = self {
+            wire.compress_output();
+        }
+    }
+    fn backlogged(&self) -> bool {
+        matches!(self, Self::Tcp(wire) if wire.backlogged())
+    }
+    fn terrain_backlogged(&self) -> bool {
+        match self {
+            Self::Tcp(wire) => wire.backlogged(),
+            Self::Local {
+                terrain_inflight, ..
+            } => terrain_inflight.load(Ordering::Acquire) >= LOCAL_TERRAIN_INFLIGHT_LIMIT,
+        }
+    }
+    fn supports_local_share(&self) -> bool {
+        !cfg!(target_arch = "wasm32") && matches!(self, Self::Local { .. })
+    }
+    pub fn receive(&mut self) -> Result<Vec<ClientMessage>, String> {
+        match self {
+            Self::Tcp(w) => w.receive().map_err(|e| e.to_string()),
+            Self::Local { rx, .. } => {
+                let rx = rx
+                    .get_mut()
+                    .map_err(|_| "Local transport receiver is poisoned".to_owned())?;
+                let mut result = Vec::new();
+                for _ in 0..256 {
+                    match rx.try_recv() {
+                        Ok(m) => result.push(m),
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) if !result.is_empty() => break,
+                        Err(TryRecvError::Disconnected) => return Err("Disconnected".into()),
+                    }
+                }
+                Ok(result)
+            }
+        }
+    }
+    pub fn send(&mut self, m: &ServerMessage) -> Result<(), String> {
+        match self {
+            Self::Tcp(w) => w.send(m).map_err(|e| e.to_string()),
+            Self::Local {
+                tx,
+                echo,
+                terrain_inflight,
+                ..
+            } => {
+                let terrain = is_terrain_message(m);
+                if terrain {
+                    terrain_inflight.fetch_add(1, Ordering::AcqRel);
+                }
+                match tx.try_send(m.clone()) {
+                    Ok(()) => {
+                        Self::record_echo(echo, m);
+                        Ok(())
+                    }
+                    Err(err) => {
+                        if terrain {
+                            terrain_inflight.fetch_sub(1, Ordering::AcqRel);
+                        }
+                        Err(match err {
+                            TrySendError::Full(e) => format!("Local channel full: {e:?}"),
+                            TrySendError::Disconnected(_) => "Disconnected".into(),
+                        })
+                    }
+                }
+            }
+        }
+    }
+    /// Send a replaceable message (Snapshot/Pong). On a full local channel, drop
+    /// it and return `Ok(false)` rather than disconnecting a paused local client.
+    pub fn send_replaceable(&mut self, m: &ServerMessage) -> Result<bool, String> {
+        match self {
+            Self::Tcp(w) => w.send(m).map(|()| true).map_err(|e| e.to_string()),
+            Self::Local { tx, echo, .. } => match tx.try_send(m.clone()) {
+                Ok(()) => {
+                    Self::record_echo(echo, m);
+                    Ok(true)
+                }
+                Err(TrySendError::Full(_)) => {
+                    Self::record_echo(echo, m);
+                    Ok(false)
+                }
+                Err(TrySendError::Disconnected(_)) => Err("Disconnected".into()),
+            },
+        }
+    }
+    fn record_echo(echo: &EchoSlot, m: &ServerMessage) {
+        if let ServerMessage::Pong { nonce } = *m
+            && let Ok(mut reply) = echo.lock()
+        {
+            *reply = Some(Echo::now(nonce));
+        }
+    }
+}
+/// Coalesce all fragment emissions without weakening either transport's budgets.
+fn send_events<'a>(
+    io: &mut ServerIo,
+    events: impl Iterator<Item = &'a ServerMessage>,
+) -> Result<(), String> {
+    let mut fragments = Vec::new();
+    for message in events {
+        if let ServerMessage::BlastEffect(sc_world::blast::Effect::Debris(event)) = message {
+            fragments.push(event.clone());
+        } else {
+            io.send(message)?;
+        }
+    }
+    for batch in fragments.chunks(512) {
+        io.send(&ServerMessage::DebrisBatch(batch.to_vec()))?;
+    }
+    Ok(())
+}
+struct Peer {
+    known_moving: Option<u64>,
+    io: ServerIo,
+    id: Option<PlayerId>,
+    known: HashMap<IVec2, u64>,
+    known_lights: HashMap<IVec2, u64>,
+    last_center: Option<IVec2>,
+    view_radius: i32,
+    view_radius_limit: i32,
+    view_offsets: Vec<IVec2>,
+    born: Instant,
+    last: Instant,
+    ready: bool,
+    inbox: Vec<ClientMessage>,
+    transport_packets: usize,
+    transport_failed: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    management_challenge: Option<crate::server_management::Challenge>,
+}
+
+fn ordered_command(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::Command { .. } | ClientMessage::ViewRadius { .. }
+    )
+}
+
+impl Peer {
+    fn new(io: ServerIo) -> Self {
+        let view_radius_limit = if matches!(io, ServerIo::Tcp(_)) {
+            std::env::var("SURVIVALCRAFT_MAX_VIEW_DISTANCE")
+                .ok()
+                .and_then(|value| value.parse::<i32>().ok())
+                .map_or(DEDICATED_VIEW_RADIUS, |meters| {
+                    (meters / 16 + 1).clamp(3, MAX_VIEW_RADIUS)
+                })
+        } else {
+            MAX_VIEW_RADIUS
+        };
+        let view_radius = VIEW_RADIUS.min(view_radius_limit);
+        Self {
+            known_moving: None,
+            io,
+            id: None,
+            known: HashMap::new(),
+            known_lights: HashMap::new(),
+            last_center: None,
+            view_radius,
+            view_radius_limit,
+            view_offsets: Self::offsets(view_radius),
+            born: Instant::now(),
+            last: Instant::now(),
+            ready: false,
+            inbox: Vec::new(),
+            transport_packets: 0,
+            transport_failed: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            management_challenge: None,
+        }
+    }
+
+    fn offsets(radius: i32) -> Vec<IVec2> {
+        let mut offsets: Vec<_> = (-radius..=radius)
+            .flat_map(|x| (-radius..=radius).map(move |z| IVec2::new(x, z)))
+            .filter(|&offset| sc_world::terrain::in_radial_stream_range(IVec2::ZERO, offset, radius))
+            .collect();
+        offsets.sort_unstable_by_key(|offset| (offset.length_squared(), offset.x, offset.y));
+        offsets
+    }
+
+    fn retain_sent(&mut self, center: IVec2) {
+        let in_range = |k: &IVec2| {
+            sc_world::terrain::in_radial_stream_range(center, *k, self.view_radius)
+        };
+        self.known.retain(|k, _| in_range(k));
+        self.known_lights.retain(|k, _| in_range(k));
+    }
+
+    fn set_view_radius(&mut self, center: IVec2, requested: i32) {
+        let radius = requested.clamp(3, self.view_radius_limit);
+        if radius != self.view_radius {
+            self.view_radius = radius;
+            self.view_offsets = Self::offsets(radius);
+            self.retain_sent(center);
+            self.last_center = Some(center);
+        }
+    }
+    fn welcome(
+        &mut self,
+        core: &mut Core,
+        name: String,
+        token: Option<String>,
+        update_name: bool,
+        female: bool,
+        skin: String,
+    ) -> Result<(), String> {
+        let (id, token) =
+            core.join_with_profile(name, token.as_deref(), update_name, female, skin)?;
+        if core.online.is_some()
+            && let Err(error) = core.save()
+        {
+            core.disconnect(id);
+            return Err(error);
+        }
+        if matches!(self.io, ServerIo::Local { .. }) && core.local_owner.is_none() {
+            core.local_owner = Some(id);
+        }
+        self.id = Some(id);
+        self.born = Instant::now();
+        self.last = Instant::now();
+        self.io.send(&ServerMessage::Welcome {
+            view_directed_flight: true,
+            view_radius_limit: Some(self.view_radius_limit),
+            stats: core.stats_view(id),
+            rules: core.rules(),
+            lightning: core.simulation.storm().shown.clone(),
+            game_time: core.simulation.time().calendar.game_time,
+            weather: core.simulation.time().weather.view(),
+            environment: core
+                .simulation
+                .time()
+                .calendar
+                .view(core.simulation.time().elapsed),
+            version: VERSION,
+            player: id,
+            token,
+            seed: core.simulation.seed(),
+            seed_text: core.simulation.seed_text(),
+            flat: core.simulation.flat(),
+            survival: core.simulation.survival(),
+            tick: core.tick(),
+            elapsed: core.simulation.time().elapsed,
+            you: core
+                .player(id)
+                .ok_or("Connected player is missing")?
+                .network_view(core.tick(), true),
+        })
+    }
+
+    fn send_snapshot(&mut self, snapshot: &ServerMessage) -> Result<Option<(Vec3, IVec2)>, String> {
+        let ServerMessage::Snapshot { you, .. } = snapshot else {
+            return Err("Connected player is missing".into());
+        };
+        let position = Vec3::from_array(you.position);
+        let center = key(position.floor().as_ivec3());
+        if !self.io.send_replaceable(snapshot)? {
+            return Ok(None);
+        }
+        // Receiving this snapshot can evict terrain even if backpressure stops
+        // this tick before any terrain packets are sent.
+        if self.last_center != Some(center) {
+            self.retain_sent(center);
+            self.last_center = Some(center);
+        }
+        Ok(Some((position, center)))
+    }
+}
+#[derive(Resource)]
+pub struct Runtime {
+    pub core: Core,
+    listener: Option<TcpListener>,
+    peers: Vec<Peer>,
+    stop: Arc<AtomicBool>,
+    ticks_left: Option<u64>,
+    pub error: Option<String>,
+    _world_lock: Option<WorldLock>,
+    #[cfg(not(target_arch = "wasm32"))]
+    management_key: Option<Arc<crate::server_management::ServerKey>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    last_management: Option<Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
+    world_deleted: bool,
+}
+/// A single lease covers loading, administration and the running ServerApp.
+/// Passing it into Runtime avoids releasing/reacquiring the lock at handoff.
+pub use sc_core::save::WorldLock;
+impl Runtime {
+    pub fn attach_local(&mut self) -> ClientIo {
+        let (c_tx, s_rx) = mpsc::sync_channel(256);
+        let (s_tx, c_rx) = mpsc::sync_channel(256);
+        let echo = EchoSlot::default();
+        let terrain_inflight = Arc::new(AtomicUsize::new(0));
+        self.peers.push(Peer::new(ServerIo::Local {
+            tx: s_tx,
+            rx: Mutex::new(s_rx),
+            echo: echo.clone(),
+            terrain_inflight: terrain_inflight.clone(),
+        }));
+        ClientIo::Local {
+            tx: c_tx,
+            rx: Mutex::new(c_rx),
+            echo,
+            terrain_inflight,
+        }
+    }
+    pub fn new(
+        core: Core,
+        bind: Option<SocketAddr>,
+        stop: Arc<AtomicBool>,
+        ticks: Option<u64>,
+    ) -> Result<Self, String> {
+        let world_lock = WorldLock::acquire(&core.storage.save)?;
+        Self::with_lock(core, bind, stop, ticks, world_lock)
+    }
+    pub fn with_lock(
+        mut core: Core,
+        bind: Option<SocketAddr>,
+        stop: Arc<AtomicBool>,
+        ticks: Option<u64>,
+        world_lock: WorldLock,
+    ) -> Result<Self, String> {
+        let parent = core
+            .storage
+            .save
+            .parent()
+            .ok_or("Missing save directory")?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if parent.join(core.storage.save.file_name().ok_or("Missing save name")?) != world_lock.path
+        {
+            return Err("World lock does not belong to this save".into());
+        }
+        core.ensure_adventure_snapshot()?;
+        let listener = bind
+            .map(TcpListener::bind)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if let Some(l) = &listener {
+            l.set_nonblocking(true).map_err(|e| e.to_string())?;
+            eprintln!(
+                "Authoritative server listening on {} (protocol {VERSION}, {HZ} Hz)",
+                l.local_addr().map_err(|e| e.to_string())?
+            );
+        }
+        Ok(Self::new_runtime(
+            core,
+            listener,
+            stop,
+            ticks,
+            Some(world_lock),
+        ))
+    }
+    fn new_runtime(
+        core: Core,
+        listener: Option<TcpListener>,
+        stop: Arc<AtomicBool>,
+        ticks: Option<u64>,
+        world_lock: Option<WorldLock>,
+    ) -> Self {
+        Self {
+            core,
+            listener,
+            peers: Vec::new(),
+            stop,
+            ticks_left: ticks,
+            error: None,
+            _world_lock: world_lock,
+            #[cfg(not(target_arch = "wasm32"))]
+            management_key: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            last_management: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            world_deleted: false,
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub fn browser(core: Core) -> Result<(Self, ClientIo), String> {
+        let resume = core
+            .local_owner
+            .and_then(|id| core.player(id))
+            .map(|a| a.token.clone());
+        let mut runtime = Self::new_runtime(core, None, Arc::default(), None, None);
+        let mut io = runtime.attach_local();
+        io.send(&ClientMessage::Hello {
+            version: VERSION,
+            name: "Player".into(),
+            token: resume,
+            compressed_frames: false,
+            update_name: false,
+            female: false,
+            skin: String::new(),
+        })?;
+        runtime.poll_io();
+        Ok((runtime, io))
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    pub fn browser_save(&mut self, closing: bool) -> Result<String, String> {
+        if closing {
+            self.poll_io();
+        }
+        self.core.save()?;
+        self.core.browser_snapshot()
+    }
+    /// Keep the listening socket and already authenticated setup connections at
+    /// handoff. No second bind, reconnect or client-side world generation.
+    pub fn adopt_listener(&mut self, listener: TcpListener) {
+        self.listener = Some(listener);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enable_management(&mut self, key: Arc<crate::server_management::ServerKey>) {
+        self.management_key = Some(key);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn take_deleted_listener(&mut self) -> Option<TcpListener> {
+        if self.world_deleted {
+            self.listener.take()
+        } else {
+            None
+        }
+    }
+    pub fn admit_pending(&mut self, io: ServerIo) {
+        self.peers.push(Peer::new(io));
+    }
+    pub fn admit(&mut self, io: ServerIo, name: String, token: Option<String>) {
+        let mut peer = Peer::new(io);
+        match peer.welcome(&mut self.core, name, token, false, false, String::new()) {
+            Ok(()) => self.peers.push(peer),
+            Err(reason) => {
+                let _ = peer.io.send(&ServerMessage::Error(reason));
+                if let Some(id) = peer.id {
+                    self.core.disconnect(id);
+                }
+            }
+        }
+    }
+    pub fn address(&self) -> Option<SocketAddr> {
+        self.listener.as_ref().and_then(|l| l.local_addr().ok())
+    }
+    /// Echo probes as soon as they arrive and leave gameplay commands ordered by the fixed tick.
+    pub fn poll_transport(&mut self) {
+        for peer in &mut self.peers {
+            if peer.id.is_none()
+                || peer.transport_failed
+                || peer.transport_packets >= 256
+                || peer.inbox.last().is_some_and(|m| !ordered_command(m))
+            {
+                continue;
+            }
+            let Ok(messages) = peer.io.receive() else {
+                peer.transport_failed = true;
+                continue;
+            };
+            peer.transport_packets += messages.len();
+            if !messages.is_empty() {
+                peer.last = Instant::now();
+            }
+            for message in messages {
+                match message {
+                    ClientMessage::Ping { nonce } => {
+                        if peer.io.send_replaceable(&ServerMessage::Pong { nonce }).is_err() {
+                            peer.transport_failed = true;
+                            break;
+                        }
+                    }
+                    command if ordered_command(&command) => peer.inbox.push(command),
+                    terminal => {
+                        peer.inbox.push(terminal);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Poll ordered transport commands without advancing the simulation clock.
+    pub fn poll_io(&mut self) {
+        if let Some(listener) = &self.listener {
+            for _ in 0..16 {
+                match listener.accept() {
+                    Ok((s, _)) if self.peers.len() < 32 => {
+                        if let Ok(w) = Wire::new(s) {
+                            self.peers.push(Peer::new(ServerIo::Tcp(w)));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => {
+                        self.error = Some(e.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        let mut dead = Vec::new();
+        let mut goodbyes = Vec::new();
+        let mut commands = Vec::new();
+        for i in 0..self.peers.len() {
+            if dead.contains(&i) {
+                continue;
+            }
+            let peer = &mut self.peers[i];
+            let mut messages = std::mem::take(&mut peer.inbox);
+            let transport_packets = std::mem::take(&mut peer.transport_packets);
+            if !peer.transport_failed
+                && transport_packets < 256
+                && messages.last().is_none_or(ordered_command)
+            {
+                match peer.io.receive() {
+                    Ok(m) => messages.extend(m),
+                    Err(_) => peer.transport_failed = true,
+                }
+            }
+            if messages.is_empty() {
+                if peer.transport_failed {
+                    dead.push(i);
+                    continue;
+                }
+                if (peer.id.is_none() && peer.born.elapsed() > Duration::from_secs(5))
+                    || ((!cfg!(all(target_arch = "wasm32", feature = "web-preview"))
+                        || matches!(peer.io, ServerIo::Tcp(_)))
+                        && peer.last.elapsed()
+                            > Duration::from_secs(if peer.ready { 30 } else { 60 }))
+                {
+                    dead.push(i);
+                    continue;
+                }
+            } else {
+                peer.last = Instant::now();
+            }
+            for m in messages {
+                let peer = &mut self.peers[i];
+                match m {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    ClientMessage::InspectServer { version, token } if peer.id.is_none() => {
+                        if version != VERSION {
+                            let _ = peer
+                                .io
+                                .send(&ServerMessage::Error("Protocol version mismatch".into()));
+                            dead.push(i);
+                            break;
+                        }
+                        peer.management_challenge = self
+                            .management_key
+                            .as_ref()
+                            .and_then(|key| key.challenge().ok());
+                        let status = crate::server_management::Status::new(
+                            Some(self.core.online_info(token.as_deref())),
+                            peer.management_challenge.clone(),
+                        );
+                        if peer.io.send(&ServerMessage::ServerInfo(status)).is_err() {
+                            dead.push(i);
+                            break;
+                        }
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    ClientMessage::ManageServer { ciphertext } if peer.id.is_none() => {
+                        let challenge = peer.management_challenge.take();
+                        let result = self.manage(challenge, &ciphertext);
+                        let reset_peers = result.as_ref().is_ok_and(|reset| *reset);
+                        let _ = self.peers[i].io.send(&ServerMessage::ManagementResult {
+                            error: result.err().unwrap_or_default(),
+                        });
+                        dead.push(i);
+                        if reset_peers {
+                            self.peers.clear();
+                            return;
+                        }
+                        break;
+                    }
+                    ClientMessage::Hello {
+                        version,
+                        name,
+                        token,
+                        compressed_frames,
+                        update_name,
+                        female,
+                        skin,
+                    } if peer.id.is_none() => {
+                        if version != VERSION {
+                            let _ = peer
+                                .io
+                                .send(&ServerMessage::Error("Protocol version mismatch".into()));
+                            dead.push(i);
+                            break;
+                        }
+                        if crate::server_connection::valid_name(&name)
+                            && matches!(peer.io, ServerIo::Tcp(_))
+                            && let Some(token) = token.as_deref()
+                            && let Some(old) = self.stale_peer_for(token, &dead, &goodbyes)
+                        {
+                            if let Some(id) = self.peers[old].id.take() {
+                                self.core.disconnect(id);
+                            }
+                            dead.push(old);
+                        }
+                        let peer = &mut self.peers[i];
+                        if compressed_frames {
+                            peer.io.compress_output();
+                        }
+                        if let Err(reason) =
+                            peer.welcome(&mut self.core, name, token, update_name, female, skin)
+                        {
+                            let _ = peer.io.send(&ServerMessage::Error(reason));
+                            dead.push(i);
+                            break;
+                        }
+                    }
+                    ClientMessage::Ping { nonce } if peer.id.is_some() => {
+                        if peer.io.send_replaceable(&ServerMessage::Pong { nonce }).is_err() {
+                            dead.push(i);
+                        }
+                    }
+                    ClientMessage::ViewRadius { chunks } => {
+                        if let Some(player) = peer.id.and_then(|id| self.core.player(id)) {
+                            let position = Vec3::from_array(player.view.position);
+                            peer.set_view_radius(key(position.floor().as_ivec3()), chunks);
+                        }
+                    }
+                    ClientMessage::Command {
+                        sequence,
+                        tick,
+                        intent,
+                    } => {
+                        if let Some(id) = peer.id {
+                            if matches!(intent, Intent::Input(_)) {
+                                peer.ready = true;
+                            }
+                            commands.push((id, sequence, tick, intent, i));
+                        } else {
+                            dead.push(i);
+                        }
+                    }
+                    ClientMessage::Goodbye => {
+                        goodbyes.push(i);
+                        break;
+                    }
+                    _ => {
+                        dead.push(i);
+                        break;
+                    }
+                }
+            }
+        }
+        commands.sort_by_key(|(id, seq, _, _, _)| (*id, *seq));
+        for (id, sequence, tick, intent, i) in commands {
+            if dead.contains(&i) {
+                continue;
+            }
+            let result = self.core.command(id, sequence, tick, intent);
+            let reply = ServerMessage::Result {
+                sequence,
+                accepted: result.is_ok(),
+                reason: result.err().unwrap_or_default(),
+            };
+            if self.peers[i].io.send(&reply).is_err() {
+                dead.push(i);
+            }
+        }
+        dead.extend(goodbyes);
+        dead.sort_unstable();
+        dead.dedup();
+        dead.sort_unstable();
+        for i in dead.into_iter().rev() {
+            if let Some(id) = self.peers[i].id {
+                self.core.disconnect(id);
+            }
+            self.peers.remove(i);
+        }
+    }
+
+    fn stale_peer_for(&self, token: &str, dead: &[usize], goodbyes: &[usize]) -> Option<usize> {
+        self.peers.iter().enumerate().find_map(|(index, peer)| {
+            if !matches!(peer.io, ServerIo::Tcp(_))
+                || (!dead.contains(&index)
+                    && !goodbyes.contains(&index)
+                    && peer.last.elapsed() < Duration::from_secs(3))
+            {
+                return None;
+            }
+            self.core
+                .player(peer.id?)
+                .is_some_and(|player| player.token == token)
+                .then_some(index)
+        })
+    }
+    pub fn cycle(&mut self) {
+        self.poll_io();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.world_deleted {
+            return;
+        }
+        if self.core.simulation.restart_requested() {
+            match self.core.restart_adventure() {
+                Ok(()) => {
+                    let mut reset_dead = Vec::new();
+                    for (i, peer) in self.peers.iter_mut().enumerate() {
+                        peer.known.clear();
+                        peer.known_lights.clear();
+                        peer.last_center = None;
+                        peer.known_moving = None;
+                        if peer
+                            .io
+                            .send(&ServerMessage::WorldReset {
+                                tick: self.core.tick(),
+                            })
+                            .is_err()
+                        {
+                            reset_dead.push(i);
+                        }
+                    }
+                    for i in reset_dead.into_iter().rev() {
+                        if let Some(id) = self.peers[i].id {
+                            self.core.disconnect(id);
+                        }
+                        self.peers.remove(i);
+                    }
+                }
+                Err(reason) => {
+                    for peer in &mut self.peers {
+                        let _ = peer.io.send(&ServerMessage::Error(reason.clone()));
+                    }
+                }
+            }
+        }
+        self.core.simulation.set_terrain_views(
+            self.peers
+                .iter()
+                .filter_map(|peer| peer.id.map(|id| (id, peer.view_radius))),
+        );
+        self.core.step();
+        self.poll_transport();
+        if let Some(error) = &self.core.simulation_error {
+            self.error = Some(error.clone());
+            self.stop.store(true, Ordering::Release);
+            for peer in &mut self.peers {
+                let _ = peer.io.send(&ServerMessage::Error(error.clone()));
+            }
+            return;
+        }
+        let events = self.core.simulation.drain_outbox();
+        let sky_ready = self.core.lighting_sky_ready();
+        // Peers with overlapping views share the payload built for a revision this tick.
+        let mut chunks = HashMap::new();
+        let mut lights = HashMap::new();
+        let mut dead = Vec::new();
+        let mut prep_elapsed = Duration::ZERO;
+        let mut prepared_new = false;
+        const TERRAIN_PREP_BUDGET: Duration = Duration::from_millis(4);
+        let peer_count = self.peers.len();
+        let peer_offset = if peer_count > 0 {
+            (self.core.tick() as usize) % peer_count
+        } else {
+            0
+        };
+        for step in 0..peer_count {
+            let i = (peer_offset + step) % peer_count;
+            let peer = &mut self.peers[i];
+            let Some(id) = peer.id else { continue };
+            if !peer.ready {
+                continue;
+            }
+            let sent = (|| -> Result<(), String> {
+                send_events(
+                    &mut peer.io,
+                    events
+                        .iter()
+                        .filter(|(target, _)| *target == id)
+                        .map(|(_, m)| m),
+                )?;
+                if peer.io.backlogged() {
+                    return Ok(());
+                }
+                let Some((position, center)) = peer.send_snapshot(&self.core.snapshot(id))? else {
+                    return Ok(());
+                };
+                if peer.io.backlogged() {
+                    return Ok(());
+                }
+                if peer.known_moving != Some(self.core.simulation.moving_state().revision) {
+                    let near = |set: &sc_world::moving_blocks::Set| {
+                        position.distance_squared(Vec3::from_array(set.position)) <= 128. * 128.
+                    };
+                    peer.io.send(&ServerMessage::MovingBlocks {
+                        tick: self.core.tick(),
+                        active: self
+                            .core
+                            .simulation
+                            .moving_active()
+                            .filter(|s| near(s))
+                            .cloned()
+                            .collect(),
+                        settled: self
+                            .core
+                            .simulation
+                            .moving_retired()
+                            .map(|(_, s)| s)
+                            .filter(|s| near(s))
+                            .cloned()
+                            .collect(),
+                    })?;
+                    peer.known_moving = Some(self.core.simulation.moving_state().revision);
+                }
+                if peer.io.terrain_backlogged() {
+                    return Ok(());
+                }
+                let chunk_limit = if peer.io.supports_local_share() { 8 } else { 3 };
+                let mut sent_chunks = 0usize;
+                let mut offset_idx = 0usize;
+                while sent_chunks < chunk_limit && offset_idx < peer.view_offsets.len() {
+                    let k = center + peer.view_offsets[offset_idx];
+                    offset_idx += 1;
+                    let revision = self
+                        .core
+                        .simulation
+                        .chunk_revisions()
+                        .get(&k)
+                        .copied()
+                        .unwrap_or(0);
+                    if peer.known.get(&k) == Some(&revision) {
+                        continue;
+                    }
+                    let needs_prepare = !self.core.simulation.terrain().chunks.contains_key(&k);
+                    if needs_prepare
+                        && prepared_new
+                        && (cfg!(all(target_arch = "wasm32", feature = "web-preview"))
+                            || prep_elapsed >= TERRAIN_PREP_BUDGET)
+                    {
+                        continue;
+                    }
+                    let prepare_started = needs_prepare.then(Instant::now);
+                    if peer.io.supports_local_share() {
+                        let (rev, chunk) = self.core.local_chunk(k);
+                        if let Some(started) = prepare_started {
+                            prep_elapsed += started.elapsed();
+                            prepared_new = true;
+                        }
+                        if let Some(error) = &self.core.simulation.terrain().storage_error {
+                            self.core.simulation_error = Some(error.clone());
+                            return Ok(());
+                        }
+                        peer.io.send(&ServerMessage::LocalChunk {
+                            key: k.to_array(),
+                            revision: rev,
+                            chunk,
+                        })?;
+                    } else {
+                        let message = chunks
+                            .entry((k, revision))
+                            .or_insert_with(|| ServerMessage::Chunk(self.core.chunk(k)));
+                        if let Some(started) = prepare_started {
+                            prep_elapsed += started.elapsed();
+                            prepared_new = true;
+                        }
+                        if let Some(error) = &self.core.simulation.terrain().storage_error {
+                            self.core.simulation_error = Some(error.clone());
+                            return Ok(());
+                        }
+                        peer.io.send(message)?;
+                    }
+                    peer.known.insert(k, revision);
+                    peer.known_lights.remove(&k);
+                    sent_chunks += 1;
+                    if peer.io.terrain_backlogged() {
+                        return Ok(());
+                    }
+                }
+                if sky_ready && !peer.io.terrain_backlogged() {
+                    let light_limit = if peer.io.supports_local_share() { 8 } else { 3 };
+                    let mut light_updates: Vec<(i32, IVec2, u64)> =
+                        Vec::with_capacity(light_limit + 1);
+                    for (&k, &physical) in &peer.known {
+                        if physical
+                            != self
+                                .core
+                                .simulation
+                                .chunk_revisions()
+                                .get(&k)
+                                .copied()
+                                .unwrap_or(0)
+                        {
+                            continue;
+                        }
+                        if let Some(c) = self.core.simulation.lighting().chunks.get(&k.to_array())
+                            && peer.known_lights.get(&k) != Some(&c.revision)
+                            && self.core.lighting_chunk_ready(k.to_array())
+                        {
+                            let item = ((k - center).length_squared(), k, physical);
+                            let order = |(d, key, _): &(i32, IVec2, u64)| (*d, key.x, key.y);
+                            let pos = light_updates
+                                .partition_point(|existing| order(existing) < order(&item));
+                            if pos < light_limit {
+                                light_updates.insert(pos, item);
+                                light_updates.truncate(light_limit);
+                            }
+                        }
+                    }
+                    for (_, k, physical) in light_updates {
+                        if peer.io.supports_local_share() {
+                            if let Some(c) =
+                                self.core.simulation.lighting().chunks.get(&k.to_array())
+                            {
+                                let rev = c.revision;
+                                let light = c.light.clone();
+                                peer.io.send(&ServerMessage::LocalLight {
+                                    key: k.to_array(),
+                                    revision: rev,
+                                    terrain_revision: physical,
+                                    light,
+                                })?;
+                                peer.known_lights.insert(k, rev);
+                                if peer.io.terrain_backlogged() {
+                                    break;
+                                }
+                            }
+                        } else {
+                            let message = lights.entry((k, physical)).or_insert_with(|| {
+                                self.core
+                                    .simulation
+                                    .lighting()
+                                    .packet(k.to_array(), physical)
+                                    .map(ServerMessage::ChunkLight)
+                            });
+                            if let Some(message @ ServerMessage::ChunkLight(data)) =
+                                message.as_ref()
+                            {
+                                peer.io.send(message)?;
+                                peer.known_lights.insert(k, data.revision);
+                                if peer.io.terrain_backlogged() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            if sent.is_err() {
+                dead.push(i);
+            }
+        }
+        dead.sort_unstable();
+        for i in dead.into_iter().rev() {
+            if let Some(id) = self.peers[i].id {
+                self.core.disconnect(id);
+            }
+            self.peers.remove(i);
+        }
+        if self.core.simulation.save_requested() || self.core.tick().is_multiple_of(450) {
+            self.poll_transport();
+            match self.core.save() {
+                Ok(()) => {
+                    self.core.simulation.acknowledge_save();
+                    for p in &mut self.peers {
+                        let _ = p.io.send(&ServerMessage::Saved {
+                            tick: self.core.tick(),
+                        });
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Authoritative save failed: {e}");
+                    for p in &mut self.peers {
+                        let _ =
+                            p.io.send(&ServerMessage::Error(format!("Server save failed: {e}")));
+                    }
+                    self.error = Some(e);
+                }
+            }
+        }
+        if let Some(left) = &mut self.ticks_left {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                self.stop.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn finish(&self) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.world_deleted {
+            return Ok(());
+        }
+        self.core.save()?;
+        self.error.clone().map_or(Ok(()), Err)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Runtime {
+    fn manage(
+        &mut self,
+        challenge: Option<crate::server_management::Challenge>,
+        ciphertext: &[u8],
+    ) -> Result<bool, String> {
+        use crate::server_management::Action;
+        let key = self
+            .management_key
+            .as_ref()
+            .ok_or("ui-server-management-unavailable")?;
+        let action = key.open_request(challenge, ciphertext)?;
+        let online = self
+            .core
+            .online
+            .as_ref()
+            .ok_or("ui-server-management-unavailable")?;
+        match action {
+            Action::Create { .. } => Err("World already exists".into()),
+            Action::DeleteCharacter { world, token } => {
+                online.check(world)?;
+                self.core.delete_character(&token)?;
+                Ok(false)
+            }
+            Action::EditCharacter {
+                world,
+                token,
+                name,
+                female,
+                skin,
+            } => {
+                online.check(world)?;
+                self.core.edit_character(&token, name, female, skin)?;
+                Ok(false)
+            }
+            Action::Edit {
+                world,
+                rules,
+                password,
+                character,
+            } => {
+                online.check(world)?;
+                let character = character
+                    .map(|rename| self.core.character_rename(rename))
+                    .transpose()?;
+                let Some(rules) = rules.filter(|rules| *rules != self.core.rules()) else {
+                    if let Some((id, name)) = character {
+                        self.core.rename_character(id, name)?;
+                    }
+                    return Ok(false);
+                };
+                self.authorize_management(
+                    world,
+                    password
+                        .as_deref()
+                        .ok_or("ui-server-edit-password-required")?,
+                )?;
+                self.core.save()?;
+                let path = self.core.storage.save.clone();
+                let lease = self._world_lock.as_ref().ok_or("World lease missing")?;
+                let catalog = self.core.simulation.catalog().clone();
+                let draft = sc_sim::authority::edit::read(&path, lease, &catalog)?;
+                sc_sim::authority::edit::apply(
+                    &draft,
+                    rules,
+                    character.map(|(id, name)| sc_sim::authority::edit::PlayerEdit::Rename(id, name)),
+                    lease,
+                    &catalog,
+                )?;
+                let mut config = sc_sim::world_extensions::saved_config(&path)?;
+                config.natural_spawning = self.core.simulation.natural_spawning();
+                let debug = self.core.simulation.debug().cloned();
+                let mut fresh = Core::open(config, catalog)?;
+                fresh.simulation.set_debug(debug);
+                self.core = fresh;
+                Ok(true)
+            }
+            Action::DeleteWorld { world, password } => {
+                self.authorize_management(world, &password)?;
+                self.core.save()?;
+                let path = self.core.storage.save.clone();
+                let parent = path.parent().ok_or("World directory missing")?;
+                let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+                let entry = crate::world_library::Entry::from_save(
+                    path.clone(),
+                    metadata.modified().map_err(|error| error.to_string())?,
+                    metadata.len(),
+                    &std::fs::read(&path).map_err(|error| error.to_string())?,
+                );
+                drop(self._world_lock.take().ok_or("World lease missing")?);
+                if let Err(error) = crate::world_delete::delete(parent, &entry) {
+                    self._world_lock = WorldLock::acquire(&path).ok();
+                    if !path.is_file() || self._world_lock.is_none() {
+                        self.core.simulation_error = Some(error.clone());
+                    }
+                    return Err(error);
+                }
+                self.world_deleted = true;
+                Ok(true)
+            }
+        }
+    }
+
+    fn authorize_management(&mut self, world: [u8; 16], password: &str) -> Result<(), String> {
+        if self
+            .last_management
+            .is_some_and(|last| last.elapsed() < Duration::from_secs(1))
+        {
+            return Err("ui-server-management-retry".into());
+        }
+        self.last_management = Some(Instant::now());
+        self.core
+            .online
+            .as_ref()
+            .ok_or("ui-server-management-unavailable")?
+            .authorize(world, password)
+    }
+}
+
+#[derive(Resource)]
+enum Driver {
+    Runtime(Box<Runtime>),
+    Setup(Box<Service>),
+}
+
+impl Driver {
+    fn stopped(&self) -> bool {
+        match self {
+            Self::Runtime(runtime) => runtime.stop.load(Ordering::Acquire),
+            Self::Setup(service) => service.stopped(),
+        }
+    }
+
+    fn cycle(&mut self) -> Result<(), String> {
+        match self {
+            Self::Runtime(runtime) => {
+                runtime.cycle();
+                Ok(())
+            }
+            Self::Setup(service) => service.cycle(),
+        }
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        match self {
+            Self::Runtime(runtime) => runtime.finish(),
+            Self::Setup(service) => service.finish(),
+        }
+    }
+}
+
+#[derive(Clone, Default, Resource)]
+struct Shutdown {
+    result: Arc<Mutex<Option<Result<(), String>>>>,
+    error: Option<String>,
+}
+
+impl Shutdown {
+    fn record(&self, result: Result<(), String>) {
+        *self
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(result);
+    }
+
+    fn take(&self) -> Result<(), String> {
+        self.result
+            .lock()
+            .map_err(|_| "Server shutdown report mutex was poisoned")?
+            .take()
+            .unwrap_or_else(|| Err("Server exited before shutdown".into()))
+    }
+}
+
+fn update(
+    mut driver: ResMut<Driver>,
+    mut shutdown: ResMut<Shutdown>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if driver.stopped() {
+        exit.write(AppExit::Success);
+        return;
+    }
+    if let Err(error) = driver.cycle() {
+        shutdown.error = Some(error);
+        exit.write(AppExit::error());
+    }
+}
+
+fn save_on_exit(driver: Res<Driver>, mut exits: MessageReader<AppExit>, shutdown: Res<Shutdown>) {
+    if exits.read().next().is_some() {
+        shutdown.record(
+            driver
+                .finish()
+                .and_then(|()| shutdown.error.clone().map_or(Ok(()), Err)),
+        );
+    }
+}
+
+fn poll_transport(mut driver: ResMut<Driver>) {
+    if driver.stopped() {
+        return;
+    }
+    match &mut *driver {
+        Driver::Runtime(runtime) => runtime.poll_transport(),
+        Driver::Setup(service) => service.poll_transport(),
+    }
+}
+
+pub fn run(runtime: Runtime, dedicated: bool) -> Result<(), String> {
+    drive(Driver::Runtime(Box::new(runtime)), dedicated)
+}
+
+pub fn run_setup(service: Service) -> Result<(), String> {
+    drive(Driver::Setup(Box::new(service)), true)
+}
+
+fn drive(driver: Driver, dedicated: bool) -> Result<(), String> {
+    let shutdown = Shutdown::default();
+    let mobile_offline = cfg!(target_os = "android")
+        && !dedicated
+        && matches!(&driver, Driver::Runtime(runtime) if runtime.listener.is_none());
+    let poll_interval = if mobile_offline {
+        // Four polls per fixed tick are enough for the in-process transport.
+        Duration::from_secs_f64(1. / (4. * HZ))
+    } else {
+        Duration::from_millis(1)
+    };
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(poll_interval)))
+        .insert_resource(Time::<Fixed>::from_hz(HZ))
+        .insert_resource(driver)
+        .insert_resource(shutdown.clone())
+        .add_systems(FixedUpdate, update)
+        .add_systems(Update, poll_transport)
+        // The driver enters authority schedules that also need the compute pool.
+        .edit_schedule(FixedUpdate, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        })
+        .add_systems(Last, save_on_exit);
+    if mobile_offline {
+        app.edit_schedule(Update, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        })
+        .edit_schedule(Last, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+    }
+    if dedicated {
+        #[cfg(not(target_arch = "wasm32"))]
+        app.add_plugins(bevy::app::TerminalCtrlCHandlerPlugin);
+    }
+    app.run();
+    shutdown.take()
+}
+
+#[test]
+fn shutdown_report_preserves_the_save_result_after_a_reporter_panics() {
+    let shutdown = Shutdown::default();
+    shutdown.record(Err("save failed".into()));
+    assert_eq!(shutdown.take(), Err("save failed".into()));
+    assert!(shutdown.take().unwrap_err().contains("before shutdown"));
+    assert!(
+        std::panic::catch_unwind(|| {
+            let _guard = shutdown.result.lock().unwrap();
+            panic!("injected reporter failure");
+        })
+        .is_err()
+    );
+    shutdown.record(Err("save failed after reporter panic".into()));
+    assert!(shutdown.take().unwrap_err().contains("poisoned"));
+    assert_eq!(
+        shutdown.result.lock().unwrap_err().into_inner().as_ref(),
+        Some(&Err("save failed after reporter panic".into()))
+    );
+}
+
+pub enum ClientIo {
+    Tcp(Wire),
+    #[cfg(not(target_arch = "wasm32"))]
+    TcpWorker(client_tcp::Connection),
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    Web(crate::web_socket::Socket),
+    Local {
+        tx: SyncSender<ClientMessage>,
+        rx: Mutex<Receiver<ServerMessage>>,
+        echo: EchoSlot,
+        terrain_inflight: Arc<AtomicUsize>,
+    },
+}
+impl ClientIo {
+    pub fn defer_terrain(&self, count: usize) {
+        if let Self::Local {
+            terrain_inflight, ..
+        } = self
+            && count > 0
+        {
+            terrain_inflight.fetch_add(count, Ordering::AcqRel);
+        }
+    }
+
+    pub fn release_terrain(&self, count: usize) {
+        if let Self::Local {
+            terrain_inflight, ..
+        } = self
+            && count > 0
+        {
+            let _ = terrain_inflight.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                Some(current.saturating_sub(count))
+            });
+        }
+    }
+    pub fn into_live(self) -> Result<Self, String> {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Tcp(wire) => client_tcp::Connection::start(wire).map(Self::TcpWorker),
+            io => Ok(io),
+        }
+    }
+
+    pub fn take_echo(&mut self) -> Option<Echo> {
+        match self {
+            Self::Tcp(_) => None,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::TcpWorker(worker) => worker.take_echo(),
+            Self::Local { echo, .. } => echo.lock().ok()?.take(),
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            Self::Web(socket) => socket.take_echo(),
+        }
+    }
+
+    pub fn probe(&mut self, nonce: u32) -> Result<(), String> {
+        #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+        if let Self::Web(socket) = self {
+            return socket.probe(nonce);
+        }
+        self.send(&ClientMessage::Ping {
+            nonce: u64::from(nonce),
+        })
+    }
+
+    pub fn remote_address(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Tcp(wire) => wire.peer_addr().ok(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::TcpWorker(worker) => Some(worker.address()),
+            Self::Local { .. } => None,
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            Self::Web(_) => None,
+        }
+    }
+    pub fn connect(address: SocketAddr) -> Result<Self, String> {
+        let socket = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
+        let mut wire = Wire::new(socket).map_err(|e| e.to_string())?;
+        wire.allow_compressed_input();
+        Ok(Self::Tcp(wire))
+    }
+    pub fn send(&mut self, m: &ClientMessage) -> Result<(), String> {
+        match self {
+            Self::Tcp(w) => w.send(m).map_err(|e| e.to_string()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::TcpWorker(worker) => worker.send(m),
+            Self::Local { tx, .. } => tx.try_send(m.clone()).map_err(|e| e.to_string()),
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            Self::Web(socket) => socket.send(m),
+        }
+    }
+    pub fn receive(&mut self) -> Result<Vec<ServerMessage>, String> {
+        match self {
+            Self::Tcp(w) => w.receive().map_err(|e| e.to_string()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::TcpWorker(worker) => worker.receive(),
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            Self::Web(socket) => socket.receive(),
+            Self::Local {
+                rx,
+                terrain_inflight,
+                ..
+            } => {
+                let rx = rx
+                    .get_mut()
+                    .map_err(|_| "Local transport receiver is poisoned".to_owned())?;
+                let mut result = Vec::new();
+                let mut terrain_received = 0usize;
+                for _ in 0..256 {
+                    match rx.try_recv() {
+                        Ok(m) => {
+                            if is_terrain_message(&m) {
+                                terrain_received += 1;
+                            }
+                            result.push(m);
+                        }
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) if !result.is_empty() => break,
+                        Err(TryRecvError::Disconnected) => return Err("Server disconnected".into()),
+                    }
+                }
+                if terrain_received > 0 {
+                    let _ = terrain_inflight.fetch_update(
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                        |current| Some(current.saturating_sub(terrain_received)),
+                    );
+                }
+                Ok(result)
+            }
+        }
+    }
+}
+pub struct LocalHost {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<Result<(), String>>>,
+}
+impl LocalHost {
+    pub fn start(
+        core: Core,
+        bind: Option<SocketAddr>,
+    ) -> Result<(Self, ClientIo, Option<String>), String> {
+        let lease = WorldLock::acquire(&core.storage.save)?;
+        Self::with_lock(core, bind, lease)
+    }
+    pub fn with_lock(
+        core: Core,
+        bind: Option<SocketAddr>,
+        lease: WorldLock,
+    ) -> Result<(Self, ClientIo, Option<String>), String> {
+        let resume = core
+            .local_owner
+            .and_then(|id| core.player(id))
+            .map(|a| a.token.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut runtime = Runtime::with_lock(core, bind, stop.clone(), None, lease)?;
+        let io = runtime.attach_local();
+        let thread = thread::Builder::new()
+            .name("Survivalcraft ServerApp".into())
+            .spawn(move || run(runtime, false))
+            .map_err(|e| e.to_string())?;
+        Ok((
+            Self {
+                stop,
+                thread: Some(thread),
+            },
+            io,
+            resume,
+        ))
+    }
+    pub fn shutdown(&mut self) -> Result<(), String> {
+        self.stop.store(true, Ordering::Release);
+        self.thread.take().map_or(Ok(()), |thread| {
+            thread
+                .join()
+                .map_err(|_| "Server thread panicked".to_owned())?
+        })
+    }
+}
+impl Drop for LocalHost {
+    fn drop(&mut self) {
+        if let Err(error) = self.shutdown() {
+            eprintln!("Server shutdown: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod fragment_transport_tests {
+    use super::*;
+    #[test]
+    fn fragment_batch_preserves_1025_emissions_on_both_transports() {
+        let source: Vec<_> = (1..=1025)
+            .map(|id| {
+                ServerMessage::BlastEffect(sc_world::blast::Effect::Debris(
+                    sc_world::block_debris::Emission {
+                        id,
+                        value: 3,
+                        position: [0.5, 66.5, 1.5],
+                        at: 1.,
+                        seed: id as u32,
+                        spec: sc_world::block_debris::Spec {
+                            strength: 1.,
+                            scale: 1.,
+                            color: [255; 4],
+                            slot: 3,
+                        },
+                    },
+                ))
+            })
+            .collect();
+        for tcp in [false, true] {
+            let (mut sender, mut receiver) = if tcp {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+                let (server, _) = listener.accept().unwrap();
+                (
+                    ServerIo::Tcp(Wire::new(server).unwrap()),
+                    ClientIo::Tcp(Wire::new(client).unwrap()),
+                )
+            } else {
+                let (s_tx, c_rx) = mpsc::sync_channel(256);
+                let (c_tx, s_rx) = mpsc::sync_channel(256);
+                let terrain_inflight = Arc::new(AtomicUsize::new(0));
+                (
+                    ServerIo::Local {
+                        tx: s_tx,
+                        rx: Mutex::new(s_rx),
+                        echo: EchoSlot::default(),
+                        terrain_inflight: terrain_inflight.clone(),
+                    },
+                    ClientIo::Local {
+                        tx: c_tx,
+                        rx: Mutex::new(c_rx),
+                        echo: EchoSlot::default(),
+                        terrain_inflight,
+                    },
+                )
+            };
+            send_events(&mut sender, source.iter()).unwrap();
+            let mut received = Vec::new();
+            let mut packets = 0;
+            for _ in 0..200 {
+                if let ServerIo::Tcp(w) = &mut sender {
+                    w.flush().unwrap();
+                }
+                let messages = receiver.receive().unwrap();
+                packets += messages.len();
+                for message in messages {
+                    match message {
+                        ServerMessage::DebrisBatch(events) => {
+                            assert!(events.len() <= 512);
+                            received.extend(events.into_iter().map(|e| {
+                                ServerMessage::BlastEffect(sc_world::blast::Effect::Debris(e))
+                            }));
+                        }
+                        _ => panic!("Unexpected transport message"),
+                    }
+                }
+                if received.len() == source.len() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(packets, 3);
+            assert_eq!(
+                serde_json::to_value(&received).unwrap(),
+                serde_json::to_value(&source).unwrap()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn snapshot_excursion_forgets_terrain_even_without_sending_chunks() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = Core::open(
+        sc_sim::authority::Config {
+            seed: 42,
+            flat: true,
+            survival: true,
+            natural_spawning: false,
+            save: directory.path().join("snapshot-terrain.server.json"),
+            source: None,
+        },
+        sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap();
+    let (id, _) = core.join("Traveller".into(), None).unwrap();
+    let mut runtime = Runtime::new(core, None, Arc::default(), None).unwrap();
+    let mut receiver = runtime.attach_local();
+    let peer = &mut runtime.peers[0];
+    let home = runtime.core.snapshot(id);
+    let (_, center) = peer.send_snapshot(&home).unwrap().unwrap();
+    let edge = center - IVec2::X * VIEW_RADIUS;
+    peer.known.extend([(edge, 7), (center, 8)]);
+    peer.known_lights.extend([(edge, 12), (center, 13)]);
+
+    let mut away = runtime.core.snapshot(id);
+    let ServerMessage::Snapshot { you, .. } = &mut away else {
+        panic!("expected a snapshot");
+    };
+    you.position[0] += 16.;
+    peer.send_snapshot(&away).unwrap();
+    peer.send_snapshot(&home).unwrap();
+
+    assert_eq!(receiver.receive().unwrap().len(), 3);
+    assert_eq!(peer.known, HashMap::from([(center, 8)]));
+    assert_eq!(peer.known_lights, HashMap::from([(center, 13)]));
+
+    peer.view_radius_limit = DEDICATED_VIEW_RADIUS;
+    peer.set_view_radius(center, i32::MAX);
+    assert_eq!(peer.view_radius, DEDICATED_VIEW_RADIUS);
+    assert_eq!(peer.view_offsets.first(), Some(&IVec2::ZERO));
+    let distant = center + IVec2::X * DEDICATED_VIEW_RADIUS;
+    peer.known.insert(distant, 9);
+    peer.known_lights.insert(distant, 14);
+    peer.set_view_radius(center, 3);
+    peer.set_view_radius(center, DEDICATED_VIEW_RADIUS);
+    assert_eq!(peer.known, HashMap::from([(center, 8)]));
+    assert_eq!(peer.known_lights, HashMap::from([(center, 13)]));
+
+    peer.id = Some(id);
+    receiver
+        .send(&ClientMessage::ViewRadius { chunks: 7 })
+        .unwrap();
+    receiver.send(&ClientMessage::Ping { nonce: 42 }).unwrap();
+    runtime.poll_transport();
+    assert!(matches!(
+        receiver.receive().unwrap().as_slice(),
+        [ServerMessage::Pong { nonce: 42 }]
+    ));
+    runtime.poll_io();
+    assert_eq!(runtime.peers[0].view_radius, 7);
+}
+
+#[cfg(test)]
+#[test]
+fn local_terrain_backpressure_pauses_streaming_preserves_snapshots_and_detects_disconnect() {
+    let (s_tx, c_rx) = mpsc::sync_channel(256);
+    let (c_tx, s_rx) = mpsc::sync_channel(256);
+    let echo = EchoSlot::default();
+    let terrain_inflight = Arc::new(AtomicUsize::new(0));
+    let mut server = ServerIo::Local {
+        tx: s_tx,
+        rx: Mutex::new(s_rx),
+        echo: echo.clone(),
+        terrain_inflight: terrain_inflight.clone(),
+    };
+    let mut client = ClientIo::Local {
+        tx: c_tx,
+        rx: Mutex::new(c_rx),
+        echo,
+        terrain_inflight,
+    };
+    assert!(!server.terrain_backlogged());
+    let chunk_msg = ServerMessage::LocalChunk {
+        key: [0, 0],
+        revision: 1,
+        chunk: sc_world::terrain::Chunk::empty(),
+    };
+    for _ in 0..LOCAL_TERRAIN_INFLIGHT_LIMIT {
+        assert!(!server.terrain_backlogged());
+        server.send(&chunk_msg).unwrap();
+    }
+    assert!(server.terrain_backlogged());
+    // Fill remaining slots and ensure replaceable Snapshot/Pong drop cleanly without disconnecting.
+    for nonce in 1..=260 {
+        let _ = server
+            .send_replaceable(&ServerMessage::Pong { nonce })
+            .unwrap();
+    }
+    assert!(!server
+        .send_replaceable(&ServerMessage::Pong { nonce: 261 })
+        .unwrap());
+    assert_eq!(client.take_echo().map(|e| e.nonce), Some(261));
+    let drained = client.receive().unwrap();
+    let terrain_count = drained.iter().filter(|m| is_terrain_message(m)).count();
+    assert_eq!(terrain_count, LOCAL_TERRAIN_INFLIGHT_LIMIT);
+    // receive() automatically releases popped terrain credits for direct/web consumers.
+    assert!(!server.terrain_backlogged());
+    // Deferred client backlog re-acquires credits until consumed.
+    client.defer_terrain(LOCAL_TERRAIN_INFLIGHT_LIMIT);
+    assert!(server.terrain_backlogged());
+    client.release_terrain(LOCAL_TERRAIN_INFLIGHT_LIMIT);
+    assert!(!server.terrain_backlogged());
+    drop(client);
+    assert!(server
+        .send_replaceable(&ServerMessage::Pong { nonce: 262 })
+        .is_err());
+}

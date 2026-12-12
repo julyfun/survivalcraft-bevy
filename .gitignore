@@ -1,0 +1,9 @@
+/target/
+/assets/imported/
+/build/
+__pycache__/
+# Unpacked local JSON copies of compressed test fixtures stay local.
+/tests/fixtures/**/*.json
+# Local test and diagnostic outputs stay untracked.
+/validation/*
+!/validation/.gitkeep

@@ -1,0 +1,751 @@
+//! Canonical weapon sessions, ordered aim kernels and projectile creation.
+//! Terrain obstruction is resolved inside the same source-state transaction.
+use super::{entities::*, *};
+use sc_core::noise::Random;
+use sc_world::{
+    projectiles::Projectile,
+    protocol::ServerMessage,
+    weapon_aim::{self, Phase, State},
+};
+
+#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WeaponStep;
+#[derive(Clone, Copy)]
+pub enum Operation {
+    Update,
+    Cancel,
+}
+pub struct Request {
+    pub player: PlayerId,
+    pub operation: Operation,
+}
+#[derive(Resource, Default)]
+pub struct Requests(pub Vec<Request>);
+pub enum Effect {
+    Sound {
+        player: PlayerId,
+        cue: weapon_aim::Sound,
+        eye: Vec3,
+    },
+    Notice {
+        player: PlayerId,
+        notice: weapon_aim::Notice,
+    },
+    Noise {
+        position: Vec3,
+        loudness: f32,
+        range: f32,
+    },
+    Smoke {
+        player: PlayerId,
+        position: Vec3,
+        direction: Vec3,
+    },
+    Moan {
+        position: Vec3,
+        pitch: f32,
+    },
+}
+#[derive(Resource, Default)]
+pub struct Events {
+    pub results: Vec<(PlayerId, Result<bool, String>)>,
+    pub effects: Vec<Effect>,
+    pub save_requested: bool,
+}
+#[derive(Resource)]
+pub struct Randoms {
+    pub weapons: [Random; 3],
+    pub throwing: Option<Random>,
+}
+impl Default for Randoms {
+    fn default() -> Self {
+        Self {
+            weapons: std::array::from_fn(|_| Random::new(0)),
+            throwing: None,
+        }
+    }
+}
+#[derive(Resource)]
+pub struct Launcher {
+    pub next: u64,
+    pub bombs: BTreeSet<u64>,
+    /// Untouched legacy objects cross the adapter by move. The complete schedule
+    /// flushes this queue into components before processing weapon commands.
+    pub pending: Vec<Projectile>,
+}
+impl Default for Launcher {
+    fn default() -> Self {
+        Self {
+            next: 1,
+            bombs: BTreeSet::new(),
+            pending: Vec::new(),
+        }
+    }
+}
+#[derive(Component)]
+pub struct ProjectileBody {
+    pub state: Projectile,
+    pub order: usize,
+}
+pub struct Batch {
+    pub players: players::Input,
+    pub requests: Vec<Request>,
+}
+pub struct Output {
+    pub players: BTreeMap<PlayerId, crate::authority::Actor>,
+}
+pub fn configure(app: &mut App) {
+    app.init_resource::<Requests>()
+        .init_resource::<Events>()
+        .init_resource::<Launcher>()
+        .init_resource::<Randoms>()
+        .init_schedule(WeaponStep)
+        .add_systems(WeaponStep, process);
+    app.add_systems(
+        AuthorityStep,
+        (flush_pending, process)
+            .chain()
+            .in_set(FixturePhase::Ranged),
+    );
+}
+fn flush_pending(
+    mut launcher: ResMut<Launcher>,
+    existing: Query<&ProjectileBody>,
+    mut commands: Commands,
+    mut registry: ResMut<super::flight::Registry>,
+) {
+    let start = existing.iter().map(|p| p.order).max().map_or(0, |i| i + 1);
+    for (order, state) in (start..).zip(std::mem::take(&mut launcher.pending)) {
+        let entity = commands.spawn(ProjectileBody { state, order }).id();
+        registry.insert(entity, order);
+    }
+}
+type PlayerData = (
+    &'static mut PhysicalBody,
+    &'static Life,
+    &'static CharacterValues,
+    &'static mut Conditions,
+    &'static mut Equipment,
+    &'static Metabolism,
+    &'static Controller,
+    &'static mut Actions,
+    &'static mut PlayerProjection,
+    Option<&'static BodyPending>,
+);
+#[derive(bevy::ecs::system::SystemParam)]
+struct Context<'w> {
+    identities: Res<'w, Identities>,
+    frame: Res<'w, Frame>,
+    rules: Res<'w, Rules>,
+    terrain: Res<'w, Terrain>,
+    mining: Res<'w, sc_world::miner::Profiles>,
+    throwing: Res<'w, sc_world::throwable::Profiles>,
+    projectiles: Res<'w, sc_world::projectiles::Profiles>,
+    launcher: ResMut<'w, Launcher>,
+    registry: ResMut<'w, super::flight::Registry>,
+    randoms: ResMut<'w, Randoms>,
+    events: ResMut<'w, Events>,
+}
+fn process(
+    mut requests: ResMut<Requests>,
+    mut context: Context,
+    mut players: Query<PlayerData>,
+    mut projectiles: Query<&mut ProjectileBody>,
+    mut commands: Commands,
+) {
+    *context.events = Events::default();
+    let mut shots = Vec::new();
+    for request in std::mem::take(&mut requests.0) {
+        let result = (|| -> Result<bool, String> {
+            let entity = context
+                .identities
+                .players
+                .get(&request.player)
+                .ok_or("Weapon owner is missing")?;
+            let (
+                mut body,
+                life,
+                values,
+                mut conditions,
+                mut equipment,
+                metabolism,
+                controller,
+                mut actions,
+                mut projection,
+                pending,
+            ) = players
+                .get_mut(*entity)
+                .map_err(|_| "Weapon owner components are missing")?;
+            let mut pawn = Pawn {
+                id: request.player,
+                body: &mut body.body,
+                life,
+                values,
+                conditions: &mut conditions,
+                equipment: &mut equipment,
+                metabolism,
+                controller,
+                actions: &mut actions,
+                pending: pending.is_some(),
+            };
+            let mut runtime = Runtime {
+                frame: &context.frame,
+                rules: &context.rules,
+                terrain: &context.terrain,
+                mining: &context.mining,
+                throwing: &context.throwing,
+                projectiles: &context.projectiles,
+                launcher: &mut context.launcher,
+                randoms: &mut context.randoms,
+                events: &mut context.events,
+                shots: &mut shots,
+            };
+            let consumed = match request.operation {
+                Operation::Update => update(&mut pawn, &mut runtime)?,
+                Operation::Cancel => {
+                    cancel(&mut pawn, &mut runtime)?;
+                    false
+                }
+            };
+            projection.0.aim.clone_from(&pawn.actions.weapon.view);
+            projection.0.ranged.clone_from(&pawn.actions.ranged);
+            projection.0.poking = pawn.actions.miner.phase;
+            projection.0.dig_time = pawn.actions.miner.visible_time(context.frame.game_time);
+            projection.0.mining = pawn
+                .actions
+                .miner
+                .cell
+                .map(|p| (p, pawn.actions.miner.visible_progress()));
+            Ok(consumed)
+        })();
+        let failed = result.is_err();
+        context.events.results.push((request.player, result));
+        if failed {
+            break;
+        }
+    }
+    if !shots.is_empty() {
+        // Registration has no randomness or callbacks. Preserve its once-only
+        // receipt for pre-existing objects as well as this transaction's shots.
+        let Launcher { bombs, pending, .. } = &mut *context.launcher;
+        for p in pending
+            .iter_mut()
+            .chain(projectiles.iter_mut().map(|p| &mut p.into_inner().state))
+        {
+            if sc_world::bomb::supported(p.value) && bombs.insert(p.id) {
+                sc_world::bomb::register(p);
+            }
+        }
+    }
+    let start = projectiles
+        .iter()
+        .map(|p| p.order)
+        .max()
+        .map_or(context.launcher.pending.len(), |i| i + 1);
+    for (order, state) in (start..).zip(shots) {
+        let entity = commands.spawn(ProjectileBody { state, order }).id();
+        context.registry.insert(entity, order);
+    }
+}
+struct Pawn<'a> {
+    id: PlayerId,
+    body: &'a mut sc_world::locomotion::Body,
+    life: &'a Life,
+    values: &'a CharacterValues,
+    conditions: &'a mut Conditions,
+    equipment: &'a mut Equipment,
+    metabolism: &'a Metabolism,
+    controller: &'a Controller,
+    actions: &'a mut Actions,
+    pending: bool,
+}
+struct Runtime<'a> {
+    frame: &'a Frame,
+    rules: &'a Rules,
+    terrain: &'a Terrain,
+    mining: &'a sc_world::miner::Profiles,
+    throwing: &'a sc_world::throwable::Profiles,
+    projectiles: &'a sc_world::projectiles::Profiles,
+    launcher: &'a mut Launcher,
+    randoms: &'a mut Randoms,
+    events: &'a mut Events,
+    shots: &'a mut Vec<Projectile>,
+}
+struct Launch<'a> {
+    frame: &'a Frame,
+    terrain: &'a Terrain,
+    projectiles: &'a sc_world::projectiles::Profiles,
+    launcher: &'a mut Launcher,
+    shots: &'a mut Vec<Projectile>,
+}
+fn launch(
+    shot: weapon_aim::Shot,
+    bounds: (Vec3, Vec3),
+    owner: PlayerId,
+    runtime: &mut Launch<'_>,
+) -> bool {
+    let Some(position) = weapon_aim::launch_position(
+        shot.position,
+        shot.velocity,
+        runtime.projectiles.tip(shot.value),
+        Some(bounds),
+        |a, b| sc_world::raycast::segment(runtime.terrain, a, b).is_some(),
+    ) else {
+        return false;
+    };
+    let fire = shot.value & 1023 == 192 && (shot.value >> 14) & 15 == 4;
+    let debris = sc_world::explosions::Debris {
+        value: shot.value,
+        position: position.to_array(),
+        velocity: shot.velocity.to_array(),
+        angular: shot.angular.to_array(),
+        stop: u8::from(shot.disappear || fire),
+        incendiary: fire,
+        trail: fire.then_some(sc_world::explosions::Trail {
+            size: 0.5,
+            duration: f32::MAX,
+        }),
+    };
+    let water =
+        sc_world::fluids::is_water((runtime.terrain.value(position.floor().as_ivec3()) & 1023) as u16);
+    let id = runtime.launcher.next;
+    runtime.launcher.next += 1;
+    let mut state = Projectile::create(id, debris, runtime.frame.age, Some(owner << 1), water);
+    if sc_world::bomb::supported(state.value) && runtime.launcher.bombs.insert(id) {
+        sc_world::bomb::register(&mut state);
+    }
+    runtime.shots.push(state);
+    true
+}
+fn call(
+    pawn: &mut Pawn<'_>,
+    phase: Phase,
+    direction: Vec3,
+    runtime: &mut Runtime<'_>,
+) -> Result<bool, String> {
+    let Some((slot, value)) = pawn.actions.weapon.binding else {
+        return Ok(false);
+    };
+    if pawn.pending {
+        return Ok(false);
+    }
+    let c = weapon_aim::Context {
+        value,
+        phase,
+        direction,
+        time: runtime.frame.game_time,
+        dt: runtime.frame.dt,
+        eye: pawn.body.eye_with_yaw(pawn.values.yaw),
+        right: Quat::from_rotation_y(pawn.values.yaw) * Vec3::X,
+        up: Vec3::Y,
+        velocity: Vec3::from_array(pawn.body.velocity),
+        crouch: pawn.body.crouch,
+        immersion: pawn.body.immersion_factor,
+        strength: pawn
+            .conditions
+            .level_factors(
+                pawn.values,
+                pawn.equipment,
+                pawn.metabolism,
+                runtime.rules.mode,
+            )
+            .strength,
+    };
+    let bounds = pawn.body.bounds();
+    let index = match value & 1023 {
+        191 => 0,
+        200 => 1,
+        _ => 2,
+    };
+    let throwing = runtime.throwing.supported(value);
+    let had_throw_random = runtime.randoms.throwing.is_some();
+    let random = if throwing {
+        runtime
+            .randoms
+            .throwing
+            .get_or_insert_with(|| Random::new(runtime.rules.seed ^ 0x54485257))
+    } else {
+        &mut runtime.randoms.weapons[index]
+    };
+    let before = random.state();
+    let mut launch_context = Launch {
+        frame: runtime.frame,
+        terrain: runtime.terrain,
+        projectiles: runtime.projectiles,
+        launcher: runtime.launcher,
+        shots: runtime.shots,
+    };
+    let throw_profiles = runtime.throwing;
+    let count = pawn.equipment.inventory.slot(slot).count;
+    let Actions { weapon, ranged, .. } = &mut *pawn.actions;
+    let mut fire = |shot| {
+        if launch(shot, bounds, pawn.id, &mut launch_context) {
+            ranged.get_or_insert_default().attacks += 1;
+            true
+        } else {
+            false
+        }
+    };
+    let out = if throwing {
+        throw_profiles.step(
+            &mut weapon.state,
+            random,
+            &c,
+            sc_world::throwable::Thrower {
+                count,
+                inventory: true,
+                player: true,
+            },
+            &mut fire,
+        )
+    } else {
+        weapon.state.step(random, &c, &mut fire)
+    };
+    if throwing {
+        if had_throw_random || before != random.state() {
+            runtime.events.save_requested = true;
+        } else {
+            runtime.randoms.throwing = None;
+        }
+    }
+    if out.remove > 0 {
+        pawn.equipment.inventory.remove_slot(slot, out.remove);
+        runtime.events.save_requested = true;
+    }
+    if out.poke {
+        pawn.actions.miner.poke(false);
+    }
+    if out.value != value {
+        pawn.equipment.inventory.remove_slot(slot, 1);
+        if !pawn.equipment.inventory.add_slot(slot, out.value, 1) {
+            return Err("Cannot replace active weapon value".into());
+        }
+    }
+    if let Some(wear) = out.wear
+        && !pawn.equipment.inventory.creative
+    {
+        sc_world::item_damage::active(&mut pawn.equipment.inventory, slot, wear);
+    }
+    let current = pawn.equipment.inventory.slot(slot);
+    pawn.actions.weapon.binding = (current.count > 0).then_some((slot, current.value));
+    pawn.actions.weapon.view = out
+        .sights
+        .zip(out.first)
+        .zip(pawn.actions.weapon.state.pose)
+        .map(|((direction, (offset, rotation)), pose)| weapon_aim::View {
+            slot: slot as u8,
+            direction: direction.to_array(),
+            offset: offset.to_array(),
+            rotation: rotation.to_array(),
+            hand: pose.hand,
+            hand_offset: pose.offset.to_array(),
+            hand_rotation: pose.rotation.to_array(),
+        });
+    for cue in out.sounds {
+        runtime.events.effects.push(Effect::Sound {
+            player: pawn.id,
+            cue,
+            eye: c.eye,
+        });
+    }
+    if let Some(notice) = out.notice {
+        runtime.events.effects.push(Effect::Notice {
+            player: pawn.id,
+            notice,
+        });
+    }
+    pawn.body.total_impulse = (Vec3::from_array(pawn.body.total_impulse) + out.impulse).to_array();
+    if let Some((position, loudness, range)) = out.noise {
+        runtime.events.effects.push(Effect::Noise {
+            position,
+            loudness,
+            range,
+        });
+    }
+    if let Some((position, direction)) = out.smoke {
+        runtime.events.effects.push(Effect::Smoke {
+            player: pawn.id,
+            position,
+            direction,
+        });
+    }
+    if out.value != value || out.wear.is_some() || matches!(phase, Phase::Completed) {
+        runtime.events.save_requested = true;
+    }
+    Ok(out.abort)
+}
+fn cancel(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<(), String> {
+    if let Some((slot, value)) = pawn.actions.weapon.binding
+        && pawn.equipment.inventory.slot(slot).value == value
+        && pawn.equipment.inventory.slot(slot).count > 0
+    {
+        call(
+            pawn,
+            Phase::Cancelled,
+            pawn.actions.weapon.direction,
+            runtime,
+        )?;
+    }
+    pawn.actions.weapon.binding = None;
+    pawn.actions.weapon.view = None;
+    pawn.actions.weapon.state = State::default();
+    pawn.actions.weapon.blocked = true;
+    Ok(())
+}
+fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String> {
+    let aim = pawn.controller.input.aim;
+    let held = aim || pawn.controller.input.aim_started;
+    if !pawn.controller.input.active
+        || pawn.controller.input.cancel_aim
+        || pawn.conditions.sleep_blocked()
+        || pawn.life.health <= 0.
+        || runtime
+            .frame
+            .tick
+            .saturating_sub(pawn.controller.last_input)
+            > sc_world::protocol::INPUT_HOLD_TICKS
+        || pawn.actions.open_bench.is_some()
+        || pawn.actions.inspecting_stats
+    {
+        cancel(pawn, runtime)?;
+        return Ok(false);
+    }
+    if let Some((slot, value)) = pawn.actions.weapon.binding
+        && (slot != usize::from(pawn.values.selected)
+            || pawn.equipment.inventory.slot(slot).count == 0
+            || pawn.equipment.inventory.slot(slot).value != value)
+    {
+        cancel(pawn, runtime)?;
+    }
+    if !held {
+        let active = pawn.actions.weapon.binding.is_some();
+        if active {
+            call(
+                pawn,
+                Phase::Completed,
+                pawn.actions.weapon.direction,
+                runtime,
+            )?;
+            pawn.actions.weapon.last_action = runtime.frame.game_time;
+            pawn.actions.weapon.binding = None;
+            pawn.actions.weapon.state = State::default();
+        }
+        pawn.actions.weapon.view = None;
+        pawn.actions.weapon.blocked = false;
+        return Ok(active);
+    }
+    if pawn.actions.weapon.blocked {
+        return Ok(false);
+    }
+    let Some(item) = pawn
+        .equipment
+        .inventory
+        .item(usize::from(pawn.values.selected))
+        .filter(|v| weapon_aim::supported(*v, runtime.throwing))
+    else {
+        return Ok(false);
+    };
+    let wait = if runtime.rules.survival {
+        1.4f32
+    } else {
+        0.1f32
+    };
+    if runtime.frame.game_time - pawn.actions.weapon.last_action <= f64::from(wait) {
+        return Ok(false);
+    }
+    if !runtime.mining.sufficient(
+        (item & 1023) as u16,
+        pawn.values.level,
+        !runtime.rules.survival,
+        runtime.rules.mechanics,
+    ) {
+        let level = runtime
+            .mining
+            .all()
+            .get(&((item & 1023) as u16))
+            .map_or(1, |p| p.level);
+        runtime.events.effects.push(Effect::Notice {
+            player: pawn.id,
+            notice: weapon_aim::Notice::RequiresLevel { item, level },
+        });
+        pawn.actions.miner.poke(false);
+        pawn.actions.weapon.blocked = true;
+        return Ok(true);
+    }
+    pawn.actions.weapon.binding = Some((usize::from(pawn.values.selected), item));
+    let direction =
+        Quat::from_euler(EulerRot::YXZ, pawn.values.yaw, pawn.values.pitch, 0.) * Vec3::NEG_Z;
+    pawn.actions.weapon.direction = direction;
+    if call(pawn, Phase::InProgress, direction, runtime)? {
+        let (last, random) = pawn
+            .conditions
+            .vital_sounds
+            .get_or_insert_with(|| (-1000., Random::new(pawn.id as u32)));
+        if runtime.frame.age > *last + 1. {
+            *last = runtime.frame.age;
+            runtime.events.effects.push(Effect::Moan {
+                position: pawn.body.eye_with_yaw(pawn.values.yaw),
+                pitch: -0.1 + 0.2 * random.unit(),
+            });
+        }
+        cancel(pawn, runtime)?;
+    } else if !aim {
+        call(pawn, Phase::Completed, direction, runtime)?;
+        pawn.actions.weapon.last_action = runtime.frame.game_time;
+        pawn.actions.weapon.binding = None;
+        pawn.actions.weapon.state = State::default();
+        pawn.actions.weapon.view = None;
+    }
+    pawn.actions.miner.cell = None;
+    Ok(true)
+}
+fn run_schedule(world: &mut World, requests: Vec<Request>) -> Events {
+    world.resource_mut::<Requests>().0 = requests;
+    world.run_schedule(WeaponStep);
+    std::mem::take(&mut *world.resource_mut::<Events>())
+}
+
+pub(super) fn run_action(world: &mut World, request: Request) -> Result<bool, String> {
+    let player = request.player;
+    let mut events = run_schedule(world, vec![request]);
+    world
+        .resource_mut::<SaveRequest>()
+        .record(events.save_requested);
+    if events.results.len() != 1 {
+        return Err("Weapon action result count is invalid".into());
+    }
+    let (owner, consumed) = events
+        .results
+        .pop()
+        .ok_or("Weapon action result is missing")?;
+    if owner != player {
+        return Err("Weapon action result has another owner".into());
+    }
+    let consumed = consumed?;
+    for effect in events.effects {
+        publish_effect(world, effect)?;
+    }
+    Ok(consumed)
+}
+
+pub(super) fn cancel_resident(world: &mut World, player: PlayerId) -> Result<(), String> {
+    if !world.resource::<Identities>().players.contains_key(&player) {
+        return Ok(());
+    }
+    run_action(
+        world,
+        Request {
+            player,
+            operation: Operation::Cancel,
+        },
+    )
+    .map(|_| ())
+}
+
+fn publish_effect(world: &mut World, effect: Effect) -> Result<(), String> {
+    match effect {
+        Effect::Sound { player, cue, eye } => {
+            let clock = world.resource::<timeflow::WorldTime>().calendar.game_time;
+            let seed = world.resource::<Rules>().seed;
+            let mut sound = effects::material_state(world, seed).fixed(
+                cue.name.into(),
+                cue.volume,
+                cue.pitch,
+                cue.position.unwrap_or(eye),
+                cue.minimum,
+                clock,
+            );
+            if let Some(delay) = cue.delay {
+                sound.at += f64::from(delay);
+            }
+            if cue.position.is_none() {
+                world
+                    .resource_mut::<effects::Outbox>()
+                    .0
+                    .push((player, ServerMessage::MaterialSound(sound)));
+            } else {
+                effects::publish_material(world, sound, cue.delay.is_none())?;
+            }
+        }
+        Effect::Notice { player, notice } => world
+            .resource_mut::<effects::Outbox>()
+            .0
+            .push((player, ServerMessage::WeaponNotice(notice))),
+        Effect::Noise {
+            position,
+            loudness,
+            range,
+        } => {
+            if loudness >= 0.25 {
+                reactions::publish_resident(
+                    world,
+                    reactions::Operation::Noise {
+                        source: None,
+                        position,
+                        loudness,
+                        range,
+                    },
+                )?;
+            }
+        }
+        Effect::Smoke {
+            player,
+            position,
+            direction,
+        } => {
+            let serial = world.resource_mut::<effects::VisualSequence>().allocate();
+            let seed = world.resource::<Frame>().tick as u32 ^ player as u32;
+            effects::publish_blast(
+                world,
+                sc_world::blast::Effect::GunSmoke {
+                    serial,
+                    position: position.to_array(),
+                    direction: direction.to_array(),
+                    seed,
+                },
+            )?;
+        }
+        Effect::Moan { position, pitch } => effects::publish_blast(
+            world,
+            sc_world::blast::Effect::Sound {
+                directory: "Audio/Creatures/MaleMoan".into(),
+                pitch,
+                position: position.to_array(),
+                minimum: 4.,
+            },
+        )?,
+    }
+    Ok(())
+}
+
+impl AuthorityWorld {
+    pub fn cancel_weapon(&mut self, rules: Rules, player: PlayerId) -> Result<(), String> {
+        self.world.insert_resource(self.phase_frame());
+        self.world.insert_resource(rules);
+        cancel_resident(&mut self.world, player)
+    }
+    pub fn weapon_randoms(&self) -> &Randoms {
+        self.world.resource::<Randoms>()
+    }
+    pub fn seed_weapon_randoms(&mut self, seed: u32) {
+        *self.world.resource_mut::<Randoms>() = Randoms {
+            weapons: std::array::from_fn(|i| Random::new(seed ^ (0x57455000 + i as u32))),
+            throwing: None,
+        };
+    }
+    pub fn restore_throw_random(&mut self, throwing: Option<Random>) {
+        self.world.resource_mut::<Randoms>().throwing = throwing;
+    }
+    pub fn weapons(&mut self, rules: Rules, frame: Frame, batch: Batch) -> Result<Output, String> {
+        let cohort = self.enter_players(batch.players)?;
+        self.world.insert_resource(rules);
+        self.world.insert_resource(frame);
+        run_schedule(&mut self.world, batch.requests);
+        let players = self.finish_players(cohort, true)?;
+        Ok(Output { players })
+    }
+}
+
+#[cfg(test)]
+#[path = "weapons_tests.rs"]
+mod tests;

@@ -1,0 +1,419 @@
+//! Device-independent original world form/settings model. No file IO, input
+//! devices or renderer. Options not yet supported by generation stay unavailable.
+#![allow(dead_code)] // Source-verified options are retained ahead of their live adapters.
+use sc_core::noise::Random;
+use crate::world_rules::Mode;
+use serde::{Deserialize, Serialize};
+
+pub const NEW_MODES: [u8; 5] = [0, 2, 3, 1, 4];
+pub const EDIT_MODES: [u8; 6] = [0, 2, 3, 1, 4, 5];
+pub const TEXT_LIMIT: usize = 14;
+
+static WORLD_NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+#[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+pub fn register_world_names(source: &str) {
+    WORLD_NAMES.get_or_init(|| {
+        source
+            .lines()
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect()
+    });
+}
+/// Supported authority-owned world options switches.
+/// Other options need their simulation/generation adapters before exposure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayerOption {
+    Respawn,
+    Mechanics,
+    FriendlyFire,
+}
+impl PlayerOption {
+    pub const ALL: [Self; 3] = [Self::Respawn, Self::Mechanics, Self::FriendlyFire];
+    pub fn available(self, form: &Settings) -> bool {
+        self == Self::FriendlyFire || form.mode == 0
+    }
+    pub fn value(self, form: &Settings) -> bool {
+        match self {
+            Self::Respawn => form.respawn,
+            Self::Mechanics => form.mechanics,
+            Self::FriendlyFire => form.friendly_fire,
+        }
+    }
+    pub fn toggle(self, form: &mut Settings) -> bool {
+        if !self.available(form) {
+            return false;
+        }
+        let value = match self {
+            Self::Respawn => &mut form.respawn,
+            Self::Mechanics => &mut form.mechanics,
+            Self::FriendlyFire => &mut form.friendly_fire,
+        };
+        *value = !*value;
+        true
+    }
+}
+/// Data size formatting: f32 unit conversion, half-up rounding,
+/// no fractional KB, and optional fractional digits for MB/GB.
+pub fn format_size(bytes: u64, significant_digits: u32) -> String {
+    if bytes < 1024 {
+        return "1KB".into();
+    }
+    let (value, unit, digits) = if bytes < 1_048_576 {
+        (bytes as f32 / 1024., "KB", 0)
+    } else if bytes < 1_073_741_824 {
+        (bytes as f32 / 1024. / 1024., "MB", significant_digits)
+    } else {
+        (
+            bytes as f32 / 1024. / 1024. / 1024.,
+            "GB",
+            significant_digits,
+        )
+    };
+    let order = (f64::from(value).log10() as f32 + 1.) as u32;
+    let places = digits.saturating_sub(order) as usize;
+    let factor = 10_f64.powi(places as i32);
+    // f32 custom numeric formatting first produces seven significant
+    // decimal digits. Applying decimal-place rounding directly to the binary
+    // float differs near e.g. 1.2349997 MB, which the source displays as 1.24MB.
+    let decimal_factor = 10_f64.powi(7 - (f64::from(value).log10().floor() as i32 + 1));
+    let decimal = (f64::from(value) * decimal_factor).round() / decimal_factor;
+    let rounded = (decimal * factor).round() / factor;
+    let number = format!("{rounded:.places$}");
+    let number = if places > 0 {
+        number.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        &number
+    };
+    format!("{number}{unit}")
+}
+pub const LIVE_FIELDS: [&str; 15] = [
+    "WorldName",
+    "OriginalSerializationVersion",
+    "GameMode",
+    "EnvironmentBehaviorMode",
+    "TimeOfDayMode",
+    "AreSeasonsChanging",
+    "YearDays",
+    "TimeOfYear",
+    "AreWeatherEffectsEnabled",
+    "IsAdventureRespawnAllowed",
+    "AreAdventureSurvivalMechanicsEnabled",
+    "AreSupernaturalCreaturesEnabled",
+    "IsFriendlyFireEnabled",
+    "BlockTextureName",
+    "Palette",
+];
+
+/// Text input limits UTF-16 code units, including a possible split
+/// surrogate pair. Keep those units in form state; serialization rejects invalid
+/// Unicode instead of silently saving a different seed or name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Text(pub Vec<u16>);
+impl From<&str> for Text {
+    fn from(value: &str) -> Self {
+        Self(value.encode_utf16().collect())
+    }
+}
+impl Text {
+    pub fn set(&mut self, units: &[u16]) {
+        self.0 = units.iter().take(TEXT_LIMIT).copied().collect();
+    }
+    pub fn valid_name(&self) -> bool {
+        let ascii = |v: u16| v <= 127 && (v as u8).is_ascii_alphanumeric();
+        !self.0.is_empty()
+            && self.0.len() <= TEXT_LIMIT
+            && self.0.first().is_some_and(|&v| ascii(v))
+            && self.0.last().is_some_and(|&v| ascii(v))
+            && self.0.iter().all(|&v| ascii(v) || v == 32)
+    }
+}
+impl Serialize for Text {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let text = String::from_utf16(&self.0).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(&text)
+    }
+}
+impl<'de> Deserialize<'de> for Text {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::from(String::deserialize(deserializer)?.as_str()))
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Palette {
+    #[serde(rename = "Colors")]
+    pub colors: String,
+    #[serde(rename = "Names")]
+    pub names: String,
+}
+impl Default for Palette {
+    fn default() -> Self {
+        Self {
+            colors: ";".repeat(15),
+            names: ";".repeat(15),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    #[serde(rename = "WorldName")]
+    pub name: Text,
+    #[serde(rename = "OriginalSerializationVersion")]
+    pub original_version: String,
+    #[serde(rename = "WorldSeedString")]
+    pub seed: Text,
+    #[serde(rename = "GameMode")]
+    pub mode: u8,
+    #[serde(rename = "EnvironmentBehaviorMode")]
+    pub environment: u8,
+    #[serde(rename = "TimeOfDayMode")]
+    pub time_mode: u8,
+    #[serde(rename = "AreSeasonsChanging")]
+    pub seasons: bool,
+    #[serde(rename = "YearDays")]
+    pub year_days: f32,
+    #[serde(rename = "TimeOfYear")]
+    pub year: f32,
+    #[serde(rename = "AreWeatherEffectsEnabled")]
+    pub weather: bool,
+    #[serde(rename = "IsAdventureRespawnAllowed")]
+    pub respawn: bool,
+    #[serde(rename = "AreAdventureSurvivalMechanicsEnabled")]
+    pub mechanics: bool,
+    #[serde(rename = "AreSupernaturalCreaturesEnabled")]
+    pub supernatural: bool,
+    #[serde(rename = "IsFriendlyFireEnabled")]
+    pub friendly_fire: bool,
+    #[serde(rename = "StartingPositionMode")]
+    pub starting_position: u8,
+    #[serde(rename = "TerrainGenerationMode")]
+    pub terrain: u8,
+    #[serde(rename = "IslandSize")]
+    pub island: [f32; 2],
+    #[serde(rename = "BiomeSize")]
+    pub biome: f32,
+    #[serde(rename = "TerrainLevel")]
+    pub terrain_level: i32,
+    #[serde(rename = "ShoreRoughness")]
+    pub shore: f32,
+    #[serde(rename = "TerrainBlockIndex")]
+    pub terrain_block: i32,
+    #[serde(rename = "TerrainOceanBlockIndex")]
+    pub ocean_block: i32,
+    #[serde(rename = "TemperatureOffset")]
+    pub temperature: f32,
+    #[serde(rename = "HumidityOffset")]
+    pub humidity: f32,
+    #[serde(rename = "SeaLevelOffset")]
+    pub sea_level: i32,
+    #[serde(rename = "BlockTextureName")]
+    pub texture: String,
+    #[serde(rename = "Palette")]
+    pub palette: Palette,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            name: Text::default(),
+            original_version: String::new(),
+            seed: Text::default(),
+            mode: 2,
+            environment: 0,
+            time_mode: 0,
+            seasons: true,
+            year_days: 24.,
+            year: 0.125,
+            weather: true,
+            respawn: true,
+            mechanics: true,
+            supernatural: true,
+            friendly_fire: true,
+            starting_position: 0,
+            terrain: 0,
+            island: [400.; 2],
+            biome: 1.,
+            terrain_level: 64,
+            shore: 0.5,
+            terrain_block: 8,
+            ocean_block: 18,
+            temperature: 0.,
+            humidity: 0.,
+            sea_level: 0,
+            texture: String::new(),
+            palette: Palette::default(),
+        }
+    }
+}
+impl Settings {
+    pub fn rules(&self) -> Result<crate::world_rules::Rules, String> {
+        let mode = *Mode::ALL
+            .get(self.mode as usize)
+            .ok_or("Invalid game mode")?;
+        Ok(crate::world_rules::Rules {
+            name: String::from_utf16(&self.name.0).map_err(|e| e.to_string())?,
+            original_serialization_version: self.original_version.clone(),
+            mode,
+            adventure_respawn: self.respawn,
+            survival_mechanics: self.mechanics,
+            friendly_fire: self.friendly_fire,
+        })
+    }
+    /// Fail closed until the corresponding generation adapters are implemented.
+    pub fn validate_supported(&self) -> Result<(), String> {
+        if !self.name.valid_name() || self.seed.0.len() > TEXT_LIMIT {
+            return Err("Invalid world name or seed length".into());
+        }
+        String::from_utf16(&self.seed.0).map_err(|e| e.to_string())?;
+        self.rules()?;
+        let baseline = Self {
+            name: self.name.clone(),
+            seed: self.seed.clone(),
+            mode: self.mode,
+            original_version: self.original_version.clone(),
+            respawn: self.respawn,
+            mechanics: self.mechanics,
+            friendly_fire: self.friendly_fire,
+            ..Default::default()
+        };
+        if self != &baseline {
+            return Err("These world options are not supported by the generator yet".into());
+        }
+        Ok(())
+    }
+    /// Text seeds use weighted UTF-16, not parsing
+    /// decimal numbers. The caller supplies the session's elapsed milliseconds
+    /// for an empty seed (derived from wall-clock time).
+    pub fn generator_seed(&self, elapsed_millis: u64) -> u32 {
+        if self.seed.0.is_empty() {
+            return elapsed_millis as u32;
+        }
+        if self.seed.0 == [48] {
+            return 0;
+        }
+        let mut weight = 1u32;
+        self.seed.0.iter().fold(0u32, |sum, unit| {
+            let next = sum.wrapping_add(u32::from(*unit).wrapping_mul(weight));
+            weight = weight.wrapping_add(29);
+            next
+        })
+    }
+    pub fn enter_new(&mut self, from_options: bool, random: &mut Random) {
+        if !from_options {
+            #[cfg(not(target_arch = "wasm32"))]
+            WORLD_NAMES.get_or_init(|| {
+                sc_core::asset_files::find_assets()
+                    .ok()
+                    .and_then(|path| {
+                        sc_core::asset_files::read_text(&path.join("imported/NewWorldNames.txt")).ok()
+                    })
+                    .map_or_else(Vec::new, |source| {
+                        source
+                            .lines()
+                            .filter(|name| !name.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+            });
+            let name = if let Some(names) = WORLD_NAMES.get().filter(|names| !names.is_empty()) {
+                names[random.range(0, names.len() as i32 - 1) as usize].clone()
+            } else {
+                format!("World {}", random.range(1000, 9999))
+            };
+            *self = Self {
+                name: name.as_str().into(),
+                original_version: "2.4".into(),
+                ..Default::default()
+            };
+        }
+    }
+    pub fn reset_non_creative(&mut self, original: Option<&Self>) {
+        if self.terrain == 2 {
+            self.terrain = 0;
+        }
+        if self.terrain == 3 {
+            self.terrain = 1;
+        }
+        self.environment = 0;
+        self.time_mode = 0;
+        self.weather = true;
+        self.respawn = true;
+        self.mechanics = true;
+        self.terrain_level = 64;
+        self.shore = 0.5;
+        self.terrain_block = 8;
+        if let Some(o) = original {
+            self.seasons = o.seasons;
+            self.year_days = o.year_days;
+            self.year = o.year;
+        }
+    }
+    pub fn setup_players(&mut self) {
+        if self.mode != 0 {
+            self.reset_non_creative(None);
+        }
+    }
+    pub fn cycle_start(&mut self) {
+        self.starting_position = (self.starting_position + 1) % 3;
+    }
+    pub fn mode_label(&self) -> &'static str {
+        Mode::ALL[self.mode as usize].name()
+    }
+    pub fn start_label(&self) -> &'static str {
+        ["Easy", "Medium", "Hard"][self.starting_position as usize]
+    }
+    pub fn live_equal(&self, other: &Self) -> bool {
+        let same_float = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
+        self.name == other.name
+            && self.original_version == other.original_version
+            && self.mode == other.mode
+            && self.environment == other.environment
+            && self.time_mode == other.time_mode
+            && self.seasons == other.seasons
+            && same_float(self.year_days, other.year_days)
+            && same_float(self.year, other.year)
+            && self.weather == other.weather
+            && self.respawn == other.respawn
+            && self.mechanics == other.mechanics
+            && self.supernatural == other.supernatural
+            && self.friendly_fire == other.friendly_fire
+            && self.texture == other.texture
+            && self.palette == other.palette
+    }
+    pub fn new_status(&self, seed_focused: bool) -> NewStatus {
+        let valid = self.name.valid_name();
+        NewStatus {
+            play_visible: valid,
+            error_visible: !valid,
+            blank_seed_visible: self.seed.0.is_empty() && !seed_focused,
+        }
+    }
+    pub fn modify_status(&self, original: &Self) -> ModifyStatus {
+        let valid = self.name.valid_name();
+        let changed = !self.live_equal(original);
+        ModifyStatus {
+            mode_enabled: original.mode != 4,
+            apply_enabled: valid && changed,
+            upload_enabled: valid && !changed,
+            error_visible: !valid,
+            description_visible: valid,
+        }
+    }
+}
+#[derive(Debug, PartialEq)]
+pub struct NewStatus {
+    pub play_visible: bool,
+    pub error_visible: bool,
+    pub blank_seed_visible: bool,
+}
+#[derive(Debug, PartialEq)]
+pub struct ModifyStatus {
+    pub mode_enabled: bool,
+    pub apply_enabled: bool,
+    pub upload_enabled: bool,
+    pub error_visible: bool,
+    pub description_visible: bool,
+}
