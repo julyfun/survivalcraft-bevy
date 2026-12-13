@@ -76,12 +76,23 @@ pub fn sky(intensity: f32, moon: i32) -> u8 {
         data.normal.get(i).copied().unwrap_or(0)
     }
 }
+pub const DEFAULT_BRIGHTNESS: f32 = 0.5;
+/// Lighting brightness curve for a `Dark Areas Brightness` setting in `0..=1`.
+pub fn intensity_table(brightness: f32) -> [f32; 16] {
+    let min_light = 0.1 * brightness.clamp(0., 1.);
+    std::array::from_fn(|i| {
+        (min_light + (1. - min_light) * (i as f32 / 15.).powf(1.25)).clamp(0., 1.)
+    })
+}
+pub fn intensity_with(level: u8, brightness: f32) -> f32 {
+    let min_light = 0.1 * brightness.clamp(0., 1.);
+    (min_light + (1. - min_light) * (f32::from(level.min(15)) / 15.).powf(1.25)).clamp(0., 1.)
+}
 /// Lighting brightness curve at default brightness .5. Rebuild work uses
 /// sixteen cached entries instead of running powf for every terrain vertex.
 pub fn intensity(level: u8) -> f32 {
     static TABLE: OnceLock<[f32; 16]> = OnceLock::new();
-    TABLE.get_or_init(|| std::array::from_fn(|i| 0.05 + 0.95 * (i as f32 / 15.).powf(1.25)))
-        [usize::from(level.min(15))]
+    TABLE.get_or_init(|| intensity_table(DEFAULT_BRIGHTNESS))[usize::from(level.min(15))]
 }
 pub fn emitted(value: u32) -> u8 {
     let p = block(value);
@@ -861,5 +872,21 @@ mod tests {
 
         state.chunks.get_mut(&[1, 0]).unwrap().phase = Phase::Ready;
         assert!(state.ready([0, 0]));
+    }
+
+    #[test]
+    fn dark_area_brightness_table_matches_source_curve() {
+        let dark = intensity_table(0.0);
+        let default = intensity_table(0.5);
+        let bright = intensity_table(1.0);
+        assert_eq!(dark[0], 0.0);
+        assert!((default[0] - 0.05).abs() < 1e-6);
+        assert!((bright[0] - 0.10).abs() < 1e-6);
+        assert!((dark[15] - 1.0).abs() < 1e-6);
+        assert!((bright[15] - 1.0).abs() < 1e-6);
+        for level in 0..=15u8 {
+            assert!((default[usize::from(level)] - intensity(level)).abs() < 1e-6);
+            assert!((bright[usize::from(level)] - intensity_with(level, 2.0)).abs() < 1e-6);
+        }
     }
 }

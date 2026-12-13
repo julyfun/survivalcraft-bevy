@@ -56,6 +56,7 @@ impl ViewDistance {
 pub struct Options {
     pub performance: bool,
     pub vsync: bool,
+    pub dark_area_brightness: f32,
     pub controls: Controls,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_scale: Option<f32>,
@@ -75,6 +76,7 @@ impl Default for Options {
         Self {
             performance: true,
             vsync: true,
+            dark_area_brightness: sc_world::lighting::DEFAULT_BRIGHTNESS,
             controls: Controls::default(),
             ui_scale: None,
             #[cfg(target_os = "android")]
@@ -115,6 +117,7 @@ impl Options {
         } else {
             Self::default()
         };
+        options.dark_area_brightness = options.dark_area_brightness.clamp(0., 1.);
         options.path = Some(path.to_owned());
         Ok(options)
     }
@@ -149,6 +152,19 @@ impl Options {
             })
     }
 
+    pub fn dark_area_brightness(&self) -> f32 {
+        self.dark_area_brightness.clamp(0., 1.)
+    }
+
+    pub fn set_dark_area_brightness(&mut self, brightness: f32) -> Result<(), String> {
+        let clamped = brightness.clamp(0., 1.);
+        if (clamped - self.dark_area_brightness).abs() < f32::EPSILON {
+            return Ok(());
+        }
+        self.dark_area_brightness = clamped;
+        self.save()
+    }
+
     pub fn set_ui_scale(&mut self, scale: f32) -> Result<(), String> {
         self.ui_scale = Some(scale);
         self.save()
@@ -170,5 +186,32 @@ impl Options {
             sc_core::save::write_atomic(path, self)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Options;
+
+    #[test]
+    fn dark_area_brightness_defaults_clamps_and_persists() {
+        let mut options: Options = serde_json::from_str("{}").unwrap();
+        assert_eq!(options.dark_area_brightness(), 0.5);
+        options.set_dark_area_brightness(1.5).unwrap();
+        assert_eq!(options.dark_area_brightness(), 1.0);
+        options.set_dark_area_brightness(-0.2).unwrap();
+        assert_eq!(options.dark_area_brightness(), 0.0);
+
+        let path = std::env::temp_dir().join(format!(
+            "scb-options-brightness-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, r#"{"dark_area_brightness":2.5}"#).unwrap();
+        let mut loaded = Options::load(&path).unwrap();
+        assert_eq!(loaded.dark_area_brightness, 1.0);
+        loaded.set_dark_area_brightness(0.8).unwrap();
+        let reloaded = Options::load(&path).unwrap();
+        assert!((reloaded.dark_area_brightness() - 0.8).abs() < 1e-6);
+        let _ = std::fs::remove_file(&path);
     }
 }

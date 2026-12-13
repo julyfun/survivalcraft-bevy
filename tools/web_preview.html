@@ -703,6 +703,18 @@
         try { localStorage.setItem("survivalcraft-ui-scale", String(Math.round(scale * 100) / 100)); return true; }
         catch { return false; }
     };
+    window.loadGameDarkAreaBrightness = () => {
+        try {
+            const raw = localStorage.getItem("survivalcraft-dark-area-brightness");
+            if (raw === null) return undefined;
+            const value = Number(raw);
+            return value >= 0 && value <= 1 ? value : undefined;
+        } catch { return undefined; }
+    };
+    window.saveGameDarkAreaBrightness = (value) => {
+        try { localStorage.setItem("survivalcraft-dark-area-brightness", String(Math.round(value * 10) / 10)); return true; }
+        catch { return false; }
+    };
     window.loadGameTouchControls = () => {
         try {
             const saved = localStorage.getItem("survivalcraft-controls");

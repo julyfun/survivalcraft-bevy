@@ -51,7 +51,7 @@ pub fn fresh(world: &sc_world::terrain::Terrain, position: Vec3, previous: u8, f
 pub fn color(color: [f32; 4], light: u8) -> [f32; 4] {
     use bevy::color::ColorToComponents;
     let c = Color::linear_rgba(color[0], color[1], color[2], color[3]).to_srgba();
-    let intensity = sc_world::lighting::intensity(light);
+    let intensity = crate::render::light_intensity(light);
     let byte = |v: f32| (v * 255. * intensity).floor().clamp(0., 255.) as u8;
     Color::srgba_u8(
         byte(c.red),

@@ -105,7 +105,8 @@ pub fn mesh(world: &Terrain, set: &Set, anchor: IVec3) -> Option<Mesh> {
                 ));
                 colors.push(crate::render::lit_color(
                     [1.; 4],
-                    sc_world::lighting::intensity(light) * [0.84, 0.62, 0.84, 0.62, 1., 0.5][face],
+                    crate::render::light_intensity(light)
+                        * [0.84, 0.62, 0.84, 0.62, 1., 0.5][face],
                 ));
             }
             let triangles = if matches!(face, 1 | 2 | 4) {
@@ -134,7 +135,8 @@ fn signature(world: &Terrain, set: &Set) -> Vec<(IVec2, u64)> {
         sc_world::terrain::key(lo.floor().as_ivec3() - IVec3::ONE),
         sc_world::terrain::key(hi.ceil().as_ivec3() + IVec3::ONE),
     );
-    let mut keys = Vec::new();
+    let brightness = u64::from(crate::render::dark_area_brightness().to_bits());
+    let mut keys = vec![(IVec2::splat(i32::MIN), brightness)];
     for x in lo.x..=hi.x {
         for z in lo.y..=hi.y {
             let k = IVec2::new(x, z);

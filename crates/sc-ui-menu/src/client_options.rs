@@ -35,6 +35,10 @@ extern "C" {
     fn load_ui_scale() -> Option<f32>;
     #[wasm_bindgen(js_namespace = window, js_name = saveGameUiScale)]
     fn save_ui_scale(scale: f32) -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = loadGameDarkAreaBrightness)]
+    fn load_dark_area_brightness() -> Option<f32>;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGameDarkAreaBrightness)]
+    fn save_dark_area_brightness(brightness: f32) -> bool;
     #[wasm_bindgen(js_namespace = window, js_name = gameFullscreenState)]
     fn browser_fullscreen_state() -> u8;
     #[wasm_bindgen(js_namespace = window, js_name = toggleGameFullscreen)]
@@ -53,6 +57,8 @@ pub fn load_web() -> Options {
             Controls::Mouse
         },
         ui_scale: load_ui_scale(),
+        dark_area_brightness: load_dark_area_brightness()
+            .map_or(sc_world::lighting::DEFAULT_BRIGHTNESS, |v| v.clamp(0., 1.)),
         ..Options::default()
     }
 }
@@ -134,6 +140,7 @@ pub enum Toggle {
 #[derive(Component, Clone, Copy)]
 enum Setting {
     Distance,
+    DarkAreaBrightness,
     Sensitivity,
     UiScale,
 }
@@ -142,6 +149,7 @@ impl Setting {
     fn range(self) -> (f32, f32, f32, i32) {
         match self {
             Self::Distance => (0., (ViewDistance::LEVELS.len() - 1) as f32, 1., 0),
+            Self::DarkAreaBrightness => (0., 10., 1., 0),
             Self::Sensitivity => (0.2, 3., 0.1, 1),
             Self::UiScale => (50., 100., 5., 0),
         }
@@ -150,6 +158,7 @@ impl Setting {
     fn value(self, options: &Options, game: &Session, ui_scale_percent: f32) -> f32 {
         match self {
             Self::Distance => options.view_distance.index() as f32,
+            Self::DarkAreaBrightness => (options.dark_area_brightness() * 10.).round(),
             Self::Sensitivity => game.sensitivity,
             Self::UiScale => ui_scale_percent,
         }
@@ -338,6 +347,11 @@ fn setup(
                         .with_children(|p| match category {
                             Category::Performance => {
                                 slider(p, Setting::Distance, options.view_distance.index() as f32);
+                                slider(
+                                    p,
+                                    Setting::DarkAreaBrightness,
+                                    (options.dark_area_brightness() * 10.).round(),
+                                );
                                 #[cfg(target_os = "android")]
                                 setting_button(p, Toggle::SceneResolution);
                                 if DESKTOP_FULLSCREEN {
@@ -504,6 +518,16 @@ fn slide(
                 game.notice = error;
             }
         }
+        Setting::DarkAreaBrightness => {
+            let brightness = event.value / 10.;
+            if let Err(error) = options.set_dark_area_brightness(brightness) {
+                game.notice = error;
+            }
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            {
+                let _ = save_dark_area_brightness(options.dark_area_brightness());
+            }
+        }
         Setting::Sensitivity => game.sensitivity = event.value,
         Setting::UiScale => {}
     }
@@ -634,6 +658,10 @@ fn draw(
                 } else {
                     "ui-setting-view-distance"
                 }
+            }
+            Label::Slider(Setting::DarkAreaBrightness) => {
+                args.set("value", (options.dark_area_brightness() * 10.).round() as i32);
+                "ui-setting-dark-area-brightness"
             }
             Label::Slider(Setting::Sensitivity) => {
                 args.set("value", format!("{:.1}", game.sensitivity));

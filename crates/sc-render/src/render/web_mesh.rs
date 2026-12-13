@@ -29,7 +29,9 @@ impl Job {
         if id == 0 {
             return None;
         }
-        postTerrainMesh(id, mesh_transfer::encode(world, key));
+        let request = mesh_transfer::encode(world, key);
+        request.push(&JsValue::from_f64(f64::from(super::dark_area_brightness())));
+        postTerrainMesh(id, request);
         Some(Self(id))
     }
 
@@ -53,6 +55,13 @@ thread_local! {
 }
 
 pub fn build(request: Array) -> Array {
+    if request.length() > 0 {
+        let last = request.get(request.length() - 1);
+        if let Some(brightness) = last.as_f64() {
+            request.pop();
+            super::set_dark_area_brightness(brightness as f32);
+        }
+    }
     let chunk = HALO.with_borrow_mut(|world| {
         let key = mesh_transfer::decode(request, world);
         ChunkMesh::build(world, key)

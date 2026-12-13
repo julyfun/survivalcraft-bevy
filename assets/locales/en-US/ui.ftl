@@ -58,6 +58,7 @@ ui-setting-sound = Sound: { $state }
 ui-setting-performance = Performance overlay: { $state }   [ P ]
 ui-setting-vsync = VSync: { $state }
 ui-setting-view-distance = View distance: { $meters } m
+ui-setting-dark-area-brightness = Dark Areas Brightness: { $value }
 ui-setting-scene-resolution = 3D resolution: { $value }%
 ui-setting-view-distance-limited = View distance: { $meters } m (server limit: { $limit } m)
 ui-controls-help =

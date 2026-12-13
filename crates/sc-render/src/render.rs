@@ -389,8 +389,17 @@ pub fn occludes(value: u32, face: usize, current: u16) -> bool {
         && !matches!(next, 61 | 86 | 168 | 208 | 261)
 }
 const OPPOSITE: [usize; 6] = [2, 3, 0, 1, 5, 4];
+static DARK_AREA_BRIGHTNESS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(sc_world::lighting::DEFAULT_BRIGHTNESS.to_bits());
+pub fn dark_area_brightness() -> f32 {
+    f32::from_bits(DARK_AREA_BRIGHTNESS.load(std::sync::atomic::Ordering::Relaxed))
+}
+pub fn set_dark_area_brightness(brightness: f32) -> bool {
+    let bits = brightness.clamp(0., 1.).to_bits();
+    DARK_AREA_BRIGHTNESS.swap(bits, std::sync::atomic::Ordering::Relaxed) != bits
+}
 pub fn light_intensity(level: u8) -> f32 {
-    sc_world::lighting::intensity(level)
+    sc_world::lighting::intensity_with(level, dark_area_brightness())
 }
 pub fn lit_color(color: [f32; 4], intensity: f32) -> [f32; 4] {
     if intensity >= 1. {
@@ -600,6 +609,8 @@ fn terrain_mesh(
     split: bool,
 ) -> (Mesh, Option<Mesh>, Vec<(IVec3, u8, u8)>) {
     let mut lamps = Vec::new();
+    let light_table = sc_world::lighting::intensity_table(dark_area_brightness());
+    let sample_light = |level: u8| light_table[usize::from(level.min(15))];
     let mut opaque = MeshBuilder::new(compact);
     let mut cutout = MeshBuilder::new(compact);
     let shaft = |coordinate: Option<i32>| coordinate.map_or(0..16, |n| (n & 15)..(n & 15) + 1);
@@ -693,7 +704,7 @@ fn terrain_mesh(
                         let out = if split { &mut cutout } else { &mut opaque };
                         let geometry = model.geometry(crate::draw_models::Mode::Third);
                         let origin = Vec3::new(x as f32, y as f32, z as f32) + center;
-                        let light = light_intensity(world.display_light_at(IVec3::new(
+                        let light = sample_light(world.display_light_at(IVec3::new(
                             k.x * 16 + x,
                             y as i32,
                             k.y * 16 + z,
@@ -736,7 +747,7 @@ fn terrain_mesh(
                     let face = sc_world::shapes::spike_face(value);
                     let rotation = Quat::from_rotation_arc(Vec3::Y, NORMALS[face].as_vec3());
                     let cell = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
-                    let light = light_intensity(world.light_at(cell + NORMALS[face]));
+                    let light = sample_light(world.light_at(cell + NORMALS[face]));
                     let origin = Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
                     let retracted = data & 1 != 0;
                     let offset = out.pos.len() as u32;
@@ -783,7 +794,7 @@ fn terrain_mesh(
                         } else {
                             0
                         });
-                        let light = light_intensity(level);
+                        let light = sample_light(level);
                         out.pos
                             .push((origin + Vec3::new(v[0], v[1], v[2])).to_array());
                         if !compact {
@@ -867,7 +878,7 @@ fn terrain_mesh(
                     let tint = world.tint_at(cell, 197, true);
                     let color = lit_color(
                         tint,
-                        light_intensity(world.display_light_at(cell))
+                        sample_light(world.display_light_at(cell))
                             * [0.84, 0.62, 0.84, 0.62, 1., 0.5][OPPOSITE[face]],
                     );
                     let base = out.pos.len() as u32;
@@ -1180,7 +1191,7 @@ fn terrain_mesh(
                         };
                         out.push_color(lit_color(
                             vertex_tint,
-                            light_intensity(level) * face_factor,
+                            sample_light(level) * face_factor,
                         ));
                     }
                     if !plant && matches!(face, 1 | 2 | 4) {
@@ -1486,8 +1497,23 @@ pub fn stream(
         terrain_revision: client.terrain_revision,
         chunks: world.chunks.len(),
     };
+    let brightness_changed = set_dark_area_brightness(options.dark_area_brightness());
     let scene = &mut *scene;
-    if scene.last_stream == Some(state) && scene.jobs.0.is_empty() && world.dirty.is_empty() {
+    if brightness_changed {
+        scene.jobs.0.clear();
+        world.meshing.clear();
+        let Terrain { chunks, dirty, .. } = &mut *world;
+        for (&k, chunk) in chunks.iter() {
+            if region.contains(k) && chunk.light.is_some() {
+                dirty.insert(k);
+            }
+        }
+    }
+    if !brightness_changed
+        && scene.last_stream == Some(state)
+        && scene.jobs.0.is_empty()
+        && world.dirty.is_empty()
+    {
         return;
     }
     let window_changed = scene.last_stream.is_none_or(|prev| {

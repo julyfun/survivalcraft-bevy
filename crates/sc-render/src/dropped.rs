@@ -24,7 +24,10 @@ pub struct Dropped {
     light: u8,
 }
 #[derive(Resource, Default)]
-pub struct DropMeshes(HashMap<(u32, [u32; 3], u8), Handle<Mesh>>);
+pub struct DropMeshes {
+    brightness: u32,
+    meshes: HashMap<(u32, [u32; 3], u8), Handle<Mesh>>,
+}
 #[derive(SystemParam)]
 pub struct DropView<'w> {
     client: Res<'w, Client>,
@@ -119,8 +122,13 @@ pub fn lit_mesh(
     } else {
         tint
     };
+    let brightness = crate::render::dark_area_brightness().to_bits();
+    if cache.brightness != brightness {
+        cache.meshes.clear();
+        cache.brightness = brightness;
+    }
     cache
-        .0
+        .meshes
         .entry((
             value,
             [tint[0].to_bits(), tint[1].to_bits(), tint[2].to_bits()],

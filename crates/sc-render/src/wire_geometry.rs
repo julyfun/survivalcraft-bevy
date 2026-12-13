@@ -28,7 +28,7 @@ fn lighting(n: Vec3) -> f32 {
     0.5 + n.dot(Vec3::new(0.12, 0.25, 0.34)).max(0.) + n.dot(Vec3::new(-0.12, 0.25, -0.34)).max(0.)
 }
 fn intensity(level: u8) -> f32 {
-    sc_world::lighting::intensity(level)
+    crate::render::light_intensity(level)
 }
 fn color(rgb: [u8; 3], intensity: f32) -> [f32; 4] {
     let c = rgb.map(|n| (f32::from(n) * intensity) as u8);

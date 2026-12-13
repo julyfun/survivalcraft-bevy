@@ -272,7 +272,7 @@ pub fn update(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut fog_materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut previous: Local<Option<(u32, u8)>>,
+    mut previous: Local<Option<(u32, u8, u32)>>,
     camera: Single<&Transform, (With<Player>, Without<Hand>, Without<Held>)>,
     mut hand: Single<(&mut Transform, &mut Visibility), With<Hand>>,
     mut held: Single<
@@ -329,7 +329,8 @@ pub fn update(
     if let Some(v) = value.filter(|_| view_ready) {
         let key = crate::draw_models::model(v).map_or(v, |m| m.value);
         let light = world.display_light_at(camera.translation.floor().as_ivec3());
-        if previous.is_none_or(|(old_key, _)| old_key != key) {
+        let brightness = crate::render::dark_area_brightness().to_bits();
+        if previous.is_none_or(|(old_key, _, _)| old_key != key) {
             let texture = crate::draw_models::model(v).map_or("Textures/Blocks.png", |m| {
                 m.texture(crate::draw_models::Mode::First)
             });
@@ -337,11 +338,11 @@ pub fn update(
                 fog_materials.add(held_material(assets.load(format!("imported/{texture}")))),
             );
         }
-        if *previous != Some((key, light)) {
+        if *previous != Some((key, light, brightness)) {
             let mut mesh = held_mesh(v, &catalog);
             crate::item_lighting::shade(&mut mesh, key, light);
             *held.2 = Mesh3d(meshes.add(mesh));
-            *previous = Some((key, light));
+            *previous = Some((key, light, brightness));
         }
         *held.1 = Visibility::Visible;
         let rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2 * amount);
