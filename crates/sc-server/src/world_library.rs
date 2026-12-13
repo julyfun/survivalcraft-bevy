@@ -102,8 +102,7 @@ struct Header {
     players: serde_json::Map<String, serde_json::Value>,
 }
 impl Library {
-    /// Read-only: visiting an empty library must not create a save directory.
-    pub fn list(&self) -> Result<Vec<Entry>, String> {
+    fn save_paths(&self) -> Result<Vec<PathBuf>, String> {
         let mut paths = Vec::new();
         let children = match fs::read_dir(&self.root) {
             Ok(v) => v,
@@ -137,8 +136,12 @@ impl Library {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
+        Ok(paths)
+    }
+    /// Read-only: visiting an empty library must not create a save directory.
+    pub fn list(&self) -> Result<Vec<Entry>, String> {
         let mut entries = Vec::new();
-        for path in paths {
+        for path in self.save_paths()? {
             let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
             let saved = metadata.modified().map_err(|e| e.to_string())?;
             let size = metadata.len();
@@ -163,7 +166,7 @@ impl Library {
         let (settings, config) = new_config(settings, elapsed_millis)?;
         // Serialize directory allocation across launchers as well as world writes.
         let _library_lock = WorldLock::acquire(&self.root.join("world-library"))?;
-        if self.list()?.len() >= MAX_WORLDS {
+        if self.save_paths()?.len() >= MAX_WORLDS {
             return Err("World limit reached".into());
         }
         let worlds = self.root.join("Worlds");
@@ -243,9 +246,9 @@ impl Library {
             return Err("World is outside this library".into());
         }
         let listed = self
-            .list()?
+            .save_paths()?
             .into_iter()
-            .any(|entry| entry.path.canonicalize().ok().as_ref() == Some(&expected));
+            .any(|path| path.canonicalize().is_ok_and(|p| p == expected));
         if !listed {
             return Err("World is not in this library".into());
         }

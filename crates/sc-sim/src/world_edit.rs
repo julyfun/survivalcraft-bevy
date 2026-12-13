@@ -54,8 +54,66 @@ pub struct Transaction {
     after: String,
     snapshot: Snapshot,
 }
+#[derive(Deserialize)]
+struct DraftHeader {
+    version: u32,
+    regions: sc_world::region_store::Index,
+    source: Option<PathBuf>,
+    seed: u32,
+    survival: bool,
+    world_rules: Option<Rules>,
+    world_settings: Option<sc_world::world_browser::Settings>,
+    players: std::collections::BTreeMap<sc_world::protocol::PlayerId, PlayerHeader>,
+}
+#[derive(Deserialize)]
+struct PlayerHeader {
+    view: PlayerViewHeader,
+}
+#[derive(Deserialize)]
+struct PlayerViewHeader {
+    name: String,
+    #[serde(default)]
+    female: bool,
+    #[serde(default)]
+    skin: String,
+}
 fn parse(bytes: &str) -> Result<Stored, String> {
     serde_json::from_str(bytes).map_err(|e| e.to_string())
+}
+fn validate_metadata(
+    version: u32,
+    regions: &sc_world::region_store::Index,
+    source: Option<&Path>,
+    seed: u32,
+    survival: bool,
+    world_rules: Option<&Rules>,
+    world_settings: Option<&sc_world::world_browser::Settings>,
+) -> Result<(Rules, String), String> {
+    super::validate_save_version(version)?;
+    regions.validate()?;
+    #[cfg(target_arch = "wasm32")]
+    if source.is_some() {
+        return Err("此存档依赖原版地形文件，请用桌面版打开。".into());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = source;
+    if world_rules.is_some_and(|r| !r.valid() || (r.mode != Mode::Creative) != survival) {
+        return Err("Saved mode/inventory mismatch".into());
+    }
+    let rules = world_rules
+        .cloned()
+        .unwrap_or_else(|| Rules::legacy(survival));
+    if let Some(settings) = world_settings {
+        settings.validate_supported()?;
+        if settings.rules()? != rules {
+            return Err("Saved world settings/rules mismatch".into());
+        }
+    }
+    let seed = world_settings.map_or_else(
+        || seed.to_string(),
+        |settings| String::from_utf16_lossy(&settings.seed.0),
+    );
+    Ok((rules, seed))
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn validate(path: &Path, saved: Stored, catalog: &Catalog) -> Result<(Rules, String), String> {
@@ -76,27 +134,15 @@ fn validate(path: &Path, saved: Stored, catalog: &Catalog) -> Result<(Rules, Str
 
 #[cfg(target_arch = "wasm32")]
 fn validate(_: &Path, saved: Stored, _: &Catalog) -> Result<(Rules, String), String> {
-    super::validate_save_version(saved.version)?;
-    saved.regions.validate()?;
-    if saved.source.is_some() {
-        return Err("此存档依赖原版地形文件，请用桌面版打开。".into());
-    }
-    if let Some(settings) = &saved.world_settings {
-        settings.validate_supported()?;
-        if Some(settings.rules()?) != saved.world_rules {
-            return Err("World settings/rules mismatch".into());
-        }
-    }
-    let seed = saved.world_settings.map_or_else(
-        || saved.seed.to_string(),
-        |settings| String::from_utf16_lossy(&settings.seed.0),
-    );
-    Ok((
-        saved
-            .world_rules
-            .unwrap_or_else(|| Rules::legacy(saved.survival)),
-        seed,
-    ))
+    validate_metadata(
+        saved.version,
+        &saved.regions,
+        saved.source.as_deref(),
+        saved.seed,
+        saved.survival,
+        saved.world_rules.as_ref(),
+        saved.world_settings.as_ref(),
+    )
 }
 pub fn recover(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<(), String> {
     lease.verify(path)?;
@@ -144,16 +190,22 @@ pub fn read(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<Draft, 
     let before = fs::read_to_string(path).map_err(|e| e.to_string())?;
     draft(path, before, catalog)
 }
-pub fn draft(path: &Path, before: String, catalog: &Catalog) -> Result<Draft, String> {
-    let parsed = parse(&before)?;
-    let player = parsed.players.values().next().map(|actor| {
-        (
-            actor.view.name.clone(),
-            actor.view.female,
-            sc_core::player_profile::normalize_skin(&actor.view.skin, actor.view.female).to_string(),
-        )
+pub fn draft(path: &Path, before: String, _: &Catalog) -> Result<Draft, String> {
+    let header: DraftHeader = serde_json::from_str(&before).map_err(|e| e.to_string())?;
+    let (rules, seed) = validate_metadata(
+        header.version,
+        &header.regions,
+        header.source.as_deref(),
+        header.seed,
+        header.survival,
+        header.world_rules.as_ref(),
+        header.world_settings.as_ref(),
+    )?;
+    let player = header.players.into_values().next().map(|actor| {
+        let skin =
+            sc_core::player_profile::normalize_skin(&actor.view.skin, actor.view.female).into();
+        (actor.view.name, actor.view.female, skin)
     });
-    let (rules, seed) = validate(path, parsed, catalog)?;
     Ok(Draft {
         path: path.into(),
         before,
