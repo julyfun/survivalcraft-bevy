@@ -2011,7 +2011,7 @@ pub struct AvatarPose {
     stride: f32,
     fall: f32,
     dead: bool,
-    poking: f32,
+    poking: crate::bridge::PokePhase,
     held: u32,
     aim_hand: f32,
     hand_offset: Vec3,
@@ -2028,7 +2028,7 @@ impl AvatarPose {
             stride: 0.,
             fall: 0.,
             dead: target.dead,
-            poking: target.poking,
+            poking: crate::bridge::PokePhase::new(target.poking),
             held: target.held,
             aim_hand: target.aim_hand,
             hand_offset: Vec3::from_array(target.hand_offset),
@@ -2037,7 +2037,7 @@ impl AvatarPose {
     }
 
     fn advance(&mut self, target: AvatarTarget, dt: f32) -> Transform {
-        self.poking = target.poking;
+        self.poking.advance(target.poking, dt);
         self.dead = target.dead;
         self.held = target.held;
         let blend = (dt * 15.).min(1.);
@@ -2088,7 +2088,7 @@ impl AvatarPose {
 
     pub fn striking_arm(&self) -> f32 {
         std::f32::consts::FRAC_PI_2
-            * crate::bridge::poke_amount(self.poking)
+            * crate::bridge::poke_amount(self.poking.value())
             * (1. - self.fall)
     }
 
@@ -2125,10 +2125,16 @@ impl AvatarPose {
 
 pub fn avatars(
     mut commands: Commands,
+    game: Res<Session>,
     client: Res<Client>,
     time: Res<Time>,
     mut avatars: Query<(Entity, &PlayerAvatar, &mut AvatarPose, &mut Transform)>,
 ) {
+    let dt = if game.world_view_animating() {
+        time.delta_secs()
+    } else {
+        0.
+    };
     let mut targets: std::collections::BTreeMap<_, _> = client
         .others
         .iter()
@@ -2139,7 +2145,7 @@ pub fn avatars(
     }
     for (entity, id, mut pose, mut transform) in &mut avatars {
         if let Some(target) = targets.remove(&id.0) {
-            *transform = pose.advance(target, time.delta_secs());
+            *transform = pose.advance(target, dt);
         } else {
             commands.entity(entity).despawn();
         }
@@ -2168,11 +2174,14 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
     client.id = owner.id;
     client.avatar = Some(AvatarTarget::from(&owner));
     client.others.push(RemotePlayerView::from(&remote));
+    let mut session = Session::from_welcome(&Welcome::menu());
+    session.playing = true;
     let mut app = App::new();
     app.add_plugins(bevy::time::TimePlugin)
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             50,
         )))
+        .insert_resource(session)
         .insert_resource(client)
         .add_systems(Update, avatars);
     app.update();

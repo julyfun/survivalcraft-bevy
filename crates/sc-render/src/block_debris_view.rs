@@ -3,7 +3,10 @@ use sc_client::{
     Player,
     Session,
 };
-use sc_world::block_debris::{Emission, Pool};
+use sc_world::{
+    block_debris::{Emission, Particle, Pool},
+    protocol::{DT, HZ},
+};
 use crate::weather_splash_view::SplashMaterial;
 use bevy::{
     asset::RenderAssetUsages,
@@ -11,10 +14,49 @@ use bevy::{
     prelude::*,
 };
 use std::collections::BTreeMap;
+
+const STEP: f64 = 1. / HZ;
+
 struct System {
     pool: Pool,
+    previous: Vec<Particle>,
+    accumulator: f64,
     mesh: Handle<Mesh>,
     entity: Entity,
+}
+impl System {
+    fn new(
+        mut pool: Pool,
+        mesh: Handle<Mesh>,
+        entity: Entity,
+        mut ray: impl FnMut(Vec3, Vec3) -> Option<usize>,
+    ) -> Self {
+        let previous = pool.particles.clone();
+        pool.simulate(DT, &mut ray);
+        Self {
+            pool,
+            previous,
+            accumulator: 0.,
+            mesh,
+            entity,
+        }
+    }
+
+    fn step(&mut self, dt: f32, mut ray: impl FnMut(Vec3, Vec3) -> Option<usize>) -> bool {
+        self.accumulator += f64::from(dt);
+        while self.accumulator >= STEP {
+            self.accumulator -= STEP;
+            self.previous.clone_from(&self.pool.particles);
+            if self.pool.simulate(DT, &mut ray) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn alpha(&self) -> f32 {
+        (self.accumulator / STEP).clamp(0., 1.) as f32
+    }
 }
 #[derive(Component)]
 pub struct Fragments;
@@ -40,22 +82,43 @@ fn normalized(v: Vec3) -> Vec3 {
         Vec3::X
     }
 }
-pub fn vertices(pool: &Pool, direction: Vec3) -> Vec<sc_core::Vertex> {
+fn lerp_color(a: [u8; 4], b: [u8; 4], alpha: f32) -> [u8; 4] {
+    std::array::from_fn(|i| {
+        (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * alpha)
+            .round()
+            .clamp(0., 255.) as u8
+    })
+}
+fn vertices_between(
+    previous: &[Particle],
+    next: &[Particle],
+    alpha: f32,
+    direction: Vec3,
+) -> Vec<sc_core::Vertex> {
     let right = normalized(direction.cross(Vec3::Y));
     let up = normalized(right.cross(direction));
     let mut output = Vec::new();
-    for p in pool.particles.iter().filter(|p| p.active) {
-        let center = Vec3::from_array(p.position);
-        let r = right * p.size;
-        let u = up * p.size;
+    for (prev, curr) in previous.iter().zip(next) {
+        if !prev.active {
+            continue;
+        }
+        let center = Vec3::from_array(prev.position).lerp(Vec3::from_array(curr.position), alpha);
+        let color = if alpha == 0. {
+            prev.color
+        } else {
+            let target = if curr.active { curr.color } else { [0; 4] };
+            lerp_color(prev.color, target, alpha)
+        };
+        let r = right * prev.size;
+        let u = up * prev.size;
         let positions = [
             center + (-r - u),
             center + (r - u),
             center + (r + u),
             center + (-r + u),
         ];
-        let x = (p.slot % 32) as f32;
-        let y = (p.slot / 32) as f32;
+        let x = (prev.slot % 32) as f32;
+        let y = (prev.slot / 32) as f32;
         for (point, uv) in
             positions
                 .into_iter()
@@ -64,14 +127,22 @@ pub fn vertices(pool: &Pool, direction: Vec3) -> Vec<sc_core::Vertex> {
             output.push(sc_core::Vertex {
                 p: point.to_array(),
                 uv: uv.map(|v| v * (1. / 32.)),
-                color: p.color,
+                color,
             });
         }
     }
     output
 }
-fn mesh(pool: &Pool, direction: Vec3) -> Mesh {
-    let v = vertices(pool, direction);
+pub fn vertices(pool: &Pool, direction: Vec3) -> Vec<sc_core::Vertex> {
+    vertices_between(&pool.particles, &pool.particles, 0., direction)
+}
+fn mesh_at(system: &System, direction: Vec3) -> Mesh {
+    let v = vertices_between(
+        &system.previous,
+        &system.pool.particles,
+        system.alpha(),
+        direction,
+    );
     vertices_mesh(&v, direction)
 }
 pub fn vertices_mesh(v: &[sc_core::Vertex], direction: Vec3) -> Mesh {
@@ -119,6 +190,7 @@ pub fn warmup_mesh() -> Mesh {
 pub struct View<'w> {
     game: Res<'w, Session>,
     world: Res<'w, sc_world::terrain::Terrain>,
+    time: Res<'w, Time>,
     assets: Res<'w, AssetServer>,
     display: ResMut<'w, Presentation>,
 }
@@ -133,6 +205,7 @@ pub fn update(
     let View {
         game,
         world,
+        time,
         assets,
         mut display,
     } = view;
@@ -163,15 +236,15 @@ pub fn update(
     let Some(particle_material) = display.material.clone() else {
         return;
     };
-    let delta = display
-        .clock
-        .map_or(0., |t| (game.game_time - t).max(0.) as f32);
     display.clock = Some(game.game_time);
+    let delta = if game.world_view_animating() {
+        time.delta_secs().min(0.1)
+    } else {
+        0.
+    };
     if delta > 0. {
         display.systems.retain(|_, s| {
-            if s.pool
-                .simulate(delta, |a, b| sc_world::block_debris::ray(&world, a, b))
-            {
+            if s.step(delta, |a, b| sc_world::block_debris::ray(&world, a, b)) {
                 commands.entity(s.entity).despawn();
                 meshes.remove(s.mesh.id());
                 false
@@ -184,13 +257,8 @@ pub fn update(
     let changed_direction = previous_direction.replace(direction) != Some(direction);
     if delta > 0. || changed_direction {
         for s in display.systems.values() {
-            if s.pool.particles.iter().any(|p| p.active) {
-                if let Some(mut geometry) = meshes.get_mut(&s.mesh) {
-                    *geometry = mesh(&s.pool, direction);
-                }
-            } else {
-                // The following simulation update retires this pool.
-                commands.entity(s.entity).insert(Visibility::Hidden);
+            if let Some(mut geometry) = meshes.get_mut(&s.mesh) {
+                *geometry = mesh_at(s, direction);
             }
         }
     }
@@ -219,7 +287,7 @@ pub fn update(
         if pool.particles.is_empty() {
             continue;
         }
-        let handle = meshes.add(mesh(&pool, direction));
+        let handle = meshes.add(vertices_mesh(&vertices(&pool, direction), direction));
         let material = particle_material.clone();
         let entity = commands
             .spawn((
@@ -232,11 +300,9 @@ pub fn update(
             .id();
         display.systems.insert(
             event.id,
-            System {
-                pool,
-                mesh: handle,
-                entity,
-            },
+            System::new(pool, handle, entity, |a, b| {
+                sc_world::block_debris::ray(&world, a, b)
+            }),
         );
     }
 }
@@ -244,7 +310,7 @@ impl Presentation {
     pub fn active_particles(&self) -> usize {
         self.systems
             .values()
-            .flat_map(|system| &system.pool.particles)
+            .flat_map(|system| &system.previous)
             .filter(|particle| particle.active)
             .count()
     }
@@ -363,5 +429,89 @@ mod tests {
             }
         });
         assert_eq!(light, 6);
+    }
+    #[test]
+    fn fixed_step_debris_interpolates_at_120_hz_with_refresh_rate_independent_fade() {
+        let spec = sc_world::block_debris::Spec {
+            strength: 1.,
+            scale: 0.8,
+            color: [220, 180, 140, 255],
+            slot: 1,
+        };
+        let make = || {
+            System::new(
+                Pool::new(7, Vec3::new(0.5, 65.5, 0.5), spec, 1.),
+                Handle::default(),
+                Entity::PLACEHOLDER,
+                |_, _| None,
+            )
+        };
+
+        let mut at_30hz = make();
+        let mut at_120hz = make();
+        let mut at_irregular = make();
+
+        // Initial rendered frame matches Pool::new exactly.
+        let initial_pool = Pool::new(7, Vec3::new(0.5, 65.5, 0.5), spec, 1.);
+        assert_eq!(
+            vertices_between(&at_120hz.previous, &at_120hz.pool.particles, 0., Vec3::NEG_Z),
+            vertices(&initial_pool, Vec3::NEG_Z),
+        );
+
+        let mut last_y =
+            vertices_between(&at_120hz.previous, &at_120hz.pool.particles, 0., Vec3::NEG_Z)[0].p[1];
+        // Four 120 Hz frames within a single 30 Hz DT must move every frame.
+        for _ in 0..4 {
+            assert!(!at_120hz.step(DT / 4., |_, _| None));
+            let y = vertices_between(
+                &at_120hz.previous,
+                &at_120hz.pool.particles,
+                at_120hz.alpha(),
+                Vec3::NEG_Z,
+            )[0]
+            .p[1];
+            assert!((y - last_y).abs() > 1e-5);
+            last_y = y;
+        }
+        assert!(!at_30hz.step(DT, |_, _| None));
+
+        // After 1.5 seconds (into TTL < 1 fade window), 30 Hz, 120 Hz, and irregular 0.1s steps match.
+        for _ in 0..45 {
+            at_30hz.step(DT, |_, _| None);
+            for _ in 0..4 {
+                at_120hz.step(DT / 4., |_, _| None);
+            }
+        }
+        for _ in 0..15 {
+            at_irregular.step(0.1, |_, _| None);
+        }
+        at_irregular.step(DT, |_, _| None);
+        assert_eq!(at_30hz.previous, at_120hz.previous);
+        assert_eq!(at_30hz.previous, at_irregular.previous);
+        assert_eq!(
+            vertices_between(
+                &at_30hz.previous,
+                &at_30hz.pool.particles,
+                at_30hz.alpha(),
+                Vec3::NEG_Z,
+            ),
+            vertices_between(
+                &at_120hz.previous,
+                &at_120hz.pool.particles,
+                at_120hz.alpha(),
+                Vec3::NEG_Z,
+            ),
+        );
+
+        // Retires cleanly right after the final active particle dies (no extra invisible tick).
+        let mut retired = false;
+        for _ in 0..200 {
+            if at_30hz.step(DT, |_, _| None) {
+                retired = true;
+                break;
+            }
+        }
+        assert!(retired);
+        assert!(at_30hz.previous.iter().all(|p| !p.active));
     }
 }

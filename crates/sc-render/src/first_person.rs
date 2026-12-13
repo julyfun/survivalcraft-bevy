@@ -29,6 +29,7 @@ pub fn projection() -> Projection {
 pub struct AimPose {
     offset: Vec3,
     rotation: Vec3,
+    poke: sc_client::bridge::PokePhase,
 }
 #[derive(Component)]
 pub struct FirstPersonCamera;
@@ -325,12 +326,21 @@ pub fn held_mesh(value: u32, mode: crate::draw_models::Mode, catalog: &Catalog) 
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
     .with_inserted_indices(Indices::U32(indices))
 }
-pub fn poke_amount(phase: f32) -> f32 {
-    if phase > 0. {
-        (phase.sqrt() * std::f32::consts::PI).sin()
-    } else {
-        0.
-    }
+fn baked_held_transform(
+    resting: Vec3,
+    rest_deg: [f32; 3],
+    aim_offset: Vec3,
+    aim_rotation: Vec3,
+    poke_rotation: Quat,
+    poke_offset: Vec3,
+) -> Transform {
+    let rest = Vec3::from_array(rest_deg) * (std::f32::consts::PI / 180.);
+    let aim_rot = rest + aim_rotation;
+    let delta = Quat::from_euler(EulerRot::YXZ, aim_rot.y, aim_rot.x, aim_rot.z)
+        * Quat::from_euler(EulerRot::YXZ, rest.y, rest.x, rest.z).inverse();
+    let total = poke_rotation * delta;
+    Transform::from_translation(resting + aim_offset + poke_offset - total * resting)
+        .with_rotation(total)
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // Bevy system parameters.
@@ -384,8 +394,12 @@ pub fn update(
             commands.entity(entity).insert(Visibility::Visible);
         }
     }
-    // Source poke increment only; swap, movement bob and view lag remain separate.
-    let amount = poke_amount(game.poking);
+    let dt = if game.world_view_animating() {
+        time.delta_secs()
+    } else {
+        0.
+    };
+    let amount = sc_client::bridge::poke_amount(aim_pose.poke.advance(game.poking, dt));
     if view_ready && value.is_none() {
         *hand.1 = Visibility::Visible;
         *hand.0 = Transform::from_translation(
@@ -419,13 +433,26 @@ pub fn update(
             *previous = Some((key, light, brightness));
         }
         *held.1 = Visibility::Visible;
+        let aim = client
+            .aim
+            .as_ref()
+            .filter(|a| a.slot as usize == game.selected && game.playing);
+        let target_offset = aim.map_or(Vec3::ZERO, |a| Vec3::from_array(a.offset));
+        let target_rotation = aim.map_or(Vec3::ZERO, |a| Vec3::from_array(a.rotation));
+        let blend = (10. * dt).clamp(0., 1.);
+        aim_pose.offset = aim_pose.offset.lerp(target_offset, blend);
+        aim_pose.rotation = aim_pose.rotation.lerp(target_rotation, blend);
         let rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2 * amount);
         let offset = Vec3::new(-0.5, 0.1, 0.) * amount;
         *held.0 = if let Some(model) = crate::draw_models::model(v) {
-            // Resting scale, yaw/pitch/roll and offset are already applied by block draw geometry.
-            let resting = Vec3::from_array(model.first_person_offset);
-            Transform::from_translation(resting + offset - rotation * resting)
-                .with_rotation(rotation)
+            baked_held_transform(
+                Vec3::from_array(model.first_person_offset),
+                model.first_person_rotation,
+                aim_pose.offset,
+                aim_pose.rotation,
+                rotation,
+                offset,
+            )
         } else if let Some(model) = crate::item_models::originals()
             .iter()
             .find(|m| m.id == v & 1023)
@@ -439,25 +466,6 @@ pub fn update(
                 .with_rotation(rotation * Quat::from_euler(EulerRot::YXZ, -0.65, 0.14, 0.))
                 .with_scale(Vec3::splat(0.22))
         };
-        let aim = client
-            .aim
-            .as_ref()
-            .filter(|a| a.slot as usize == game.selected && game.playing);
-        let target_offset = aim.map_or(Vec3::ZERO, |a| Vec3::from_array(a.offset));
-        let target_rotation = aim.map_or(Vec3::ZERO, |a| Vec3::from_array(a.rotation));
-        let blend = (10. * time.delta_secs()).clamp(0., 1.);
-        aim_pose.offset = aim_pose.offset + (target_offset - aim_pose.offset) * blend;
-        aim_pose.rotation = aim_pose.rotation + (target_rotation - aim_pose.rotation) * blend;
-        if let Some(model) = crate::draw_models::model(v) {
-            let rest =
-                Vec3::from_array(model.first_person_rotation) * (std::f32::consts::PI / 180.);
-            let rotation = rest + aim_pose.rotation;
-            let delta = Quat::from_euler(EulerRot::YXZ, rotation.y, rotation.x, rotation.z)
-                * Quat::from_euler(EulerRot::YXZ, rest.y, rest.x, rest.z).inverse();
-            let resting = Vec3::from_array(model.first_person_offset);
-            held.0.translation = resting + aim_pose.offset - delta * resting + offset;
-            held.0.rotation = delta * held.0.rotation;
-        }
     } else {
         *held.1 = Visibility::Hidden;
     }
@@ -584,5 +592,56 @@ mod overlay_camera_tests {
             .single(app.world())
             .unwrap();
         assert!(!cam.is_active);
+    }
+
+    #[test]
+    fn baked_held_transform_pivots_forward_around_resting_offset_with_and_without_aim() {
+        let resting = Vec3::new(0.5, -0.5, -0.6);
+        let rest_deg = [-20., 45., 10.];
+        let rest_rad = Vec3::from_array(rest_deg) * (std::f32::consts::PI / 180.);
+        let rest_quat = Quat::from_euler(EulerRot::YXZ, rest_rad.y, rest_rad.x, rest_rad.z);
+        let poke_rot = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let poke_offset = Vec3::new(-0.5, 0.1, 0.);
+        let local_tip = Vec3::new(0., 0.2, 0.);
+        let baked_tip = rest_quat * local_tip + resting;
+
+        for (aim_offset, aim_rot) in [
+            (Vec3::ZERO, Vec3::ZERO),
+            (Vec3::new(-0.15, 0.08, -0.1), Vec3::new(0.2, -0.3, 0.1)),
+        ] {
+            let transform = baked_held_transform(
+                resting,
+                rest_deg,
+                aim_offset,
+                aim_rot,
+                poke_rot,
+                poke_offset,
+            );
+            let actual = transform.transform_point(baked_tip);
+            let total_rest = rest_rad + aim_rot;
+            let expected = poke_rot
+                * (Quat::from_euler(EulerRot::YXZ, total_rest.y, total_rest.x, total_rest.z)
+                    * local_tip)
+                + poke_offset
+                + resting
+                + aim_offset;
+            assert!(
+                actual.distance(expected) < 1e-5,
+                "actual={actual:?} expected={expected:?}"
+            );
+        }
+
+        // Without aim, a vertical tip (+Y) pitches forward (-Z) rather than plunging behind camera.
+        let unrotated = baked_held_transform(
+            resting,
+            [0., 0., 0.],
+            Vec3::ZERO,
+            Vec3::ZERO,
+            poke_rot,
+            poke_offset,
+        );
+        let pitched = unrotated.transform_point(resting + Vec3::Y * 0.2);
+        assert!(pitched.z < resting.z - 0.15);
+        assert!((pitched.y - (resting.y + poke_offset.y)).abs() < 1e-5);
     }
 }

@@ -9,10 +9,76 @@ pub const BODY_WIDTH: f32 = 160.;
 pub const BODY_HEIGHT: f32 = 4. * 72.;
 
 pub fn poke_amount(phase: f32) -> f32 {
-    if phase > 0. {
+    if phase > 0. && phase < 1. {
         (phase.sqrt() * std::f32::consts::PI).sin()
     } else {
         0.
+    }
+}
+
+/// Bounded one-tick presentation interpolator for 30 Hz authoritative poke phase.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PokePhase {
+    from: f32,
+    target: f32,
+    elapsed: f32,
+    authority: f32,
+}
+
+impl PokePhase {
+    pub fn new(authority: f32) -> Self {
+        Self {
+            from: authority,
+            target: authority,
+            elapsed: sc_world::protocol::DT,
+            authority,
+        }
+    }
+
+    pub fn value(&self) -> f32 {
+        let alpha = (self.elapsed / sc_world::protocol::DT).clamp(0., 1.);
+        let raw = self.from + (self.target - self.from) * alpha;
+        if raw >= 1. {
+            if self.authority == 0. {
+                0.
+            } else {
+                raw - raw.floor()
+            }
+        } else {
+            raw.max(0.)
+        }
+    }
+
+    pub fn advance(&mut self, authority: f32, dt: f32) -> f32 {
+        const MAX_STEP: f32 = 0.35;
+        let dt = dt.max(0.);
+        if dt > 0. && authority != self.authority {
+            let current = self.value();
+            let previous = self.authority;
+            self.authority = authority;
+            self.elapsed = 0.;
+            if authority == 0. {
+                if current > 0. && 1. - previous <= MAX_STEP {
+                    self.from = current;
+                    self.target = 1.;
+                } else {
+                    self.from = 0.;
+                    self.target = 0.;
+                }
+            } else if authority < previous && 1. - previous + authority > MAX_STEP {
+                self.from = authority;
+                self.target = authority;
+            } else {
+                self.from = current;
+                self.target = if current > authority {
+                    1. + authority
+                } else {
+                    authority
+                };
+            }
+        }
+        self.elapsed = (self.elapsed + dt).min(sc_world::protocol::DT);
+        self.value()
     }
 }
 
@@ -334,4 +400,70 @@ pub fn food_notice(reason: sc_world::sickness::Notice, locale: &I18n) -> (String
         Notice::Nausea => "ui-food-nausea",
     };
     (locale.text(key), true, reason != Notice::Food(Food::Good))
+}
+
+#[cfg(test)]
+mod poke_phase_tests {
+    use super::*;
+
+    #[test]
+    fn thirty_hz_poke_interpolates_smoothly_at_120_hz_including_wrap_and_finish() {
+        let mut phase = PokePhase::default();
+        let dt = sc_world::protocol::DT / 4.;
+        let mut previous = 0.;
+        // Smooth forward steps across 30 Hz ticks (speed = 4/s => 4/30 per tick).
+        for step in 1..=6 {
+            let auth = step as f32 * (4. * sc_world::protocol::DT);
+            for _ in 0..4 {
+                let sample = phase.advance(auth, dt);
+                assert!(sample > previous && sample <= auth + 1e-5);
+                previous = sample;
+            }
+        }
+        // Continuous digging wrap-around: 0.80 -> 0.9333 -> 0.0667.
+        let mut wrapped = false;
+        let mut last = previous;
+        for auth in [0.9333_f32, 0.0667_f32] {
+            for _ in 0..4 {
+                let sample = phase.advance(auth, dt);
+                if sample < last {
+                    wrapped = true;
+                }
+                last = sample;
+            }
+        }
+        assert!(wrapped);
+        assert!((last - 0.0667).abs() < 1e-3);
+
+        // Swing finish: 0.88 -> 0.0 smoothly completes to exact 0.0.
+        let mut finishing = PokePhase::new(0.88);
+        let mid = finishing.advance(0., sc_world::protocol::DT * 0.5);
+        assert!(mid > 0.9 && mid < 1.);
+        assert_eq!(finishing.advance(0., sc_world::protocol::DT * 0.5), 0.);
+        assert_eq!(poke_amount(1.), 0.);
+    }
+
+    #[test]
+    fn poke_phase_handles_irregular_intervals_restart_and_pause() {
+        // Early snapshot arrival before previous DT completed must stay forward.
+        let mut phase = PokePhase::default();
+        let first = phase.advance(0.2, sc_world::protocol::DT * 0.25);
+        assert!(first > 0. && first < 0.2);
+        let second = phase.advance(0.4, sc_world::protocol::DT * 0.25);
+        assert!(second > first && second < 0.4);
+
+        // Pause (dt == 0) freezes output.
+        assert_eq!(phase.advance(0.6, 0.), second);
+
+        // Mid-swing and late-swing restarts reset cleanly instead of wrapping.
+        for from in [0.35_f32, 0.6_f32] {
+            let mut restarting = PokePhase::new(from);
+            let restarted = restarting.advance(0.0001, sc_world::protocol::DT * 0.25);
+            assert!((restarted - 0.0001).abs() < 1e-5);
+        }
+
+        // Early cancellation to 0 resets immediately instead of accelerating through a strike.
+        let mut cancelled = PokePhase::new(0.25);
+        assert_eq!(cancelled.advance(0., sc_world::protocol::DT * 0.25), 0.);
+    }
 }
