@@ -1,5 +1,5 @@
 - delete more code, add less; simplify code, extract common logic
-- when fixing bugs, identify the root cause
+- when fixing bugs, identify the root cause, do not introduces tons of special cases only to make things look right
 - do git commits
 - avoid unnecessary default values and Option; keep boundaries clean
 - do not edit README, just point out outdated content
@@ -7,5 +7,5 @@
 - for binary files larger than 10 KiB, use git lfs if they are expected to be modified with updates or SC upstream
 - do cargo clippy
 - aggressively fix issues, while keeping in mind the potential for README.md's future content
-- use cargo dev and test-dev to speed up testing
+- use cargo dev and test-dev to speed up testing, also applies to packages
 - commits (including comments) must ensure zero-leak confidentiality regarding internal testing, documentation, information, and raw artifacts
