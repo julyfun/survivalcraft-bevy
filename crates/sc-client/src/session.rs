@@ -13,6 +13,7 @@ pub enum Page {
     Craft,
     Stats,
     Multiplayer,
+    ManageServers,
     Settings,
     Help,
     Worlds,

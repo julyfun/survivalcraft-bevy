@@ -17,6 +17,7 @@ pub mod touch_targets;
 
 pub const APP_TITLE: &str = concat!("SurvivalcraftBevy ", env!("SC_APP_VERSION"));
 pub const INVENTORY_PANEL: ZIndex = ZIndex(40);
+pub const MESSAGE_OVERLAY: ZIndex = ZIndex(110);
 // 72 px hotbar + 20 px vital row (bottom 76, height 16) + 4 px gap.
 const BOTTOM_HUD_CLEARANCE: f32 = 96.;
 

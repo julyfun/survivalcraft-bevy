@@ -196,7 +196,6 @@ pub struct Directory {
     #[cfg(not(target_arch = "wasm32"))]
     lan_scanner: Option<sc_server::lan::Scanner>,
     pub selected: Option<SocketAddr>,
-    pub managing: bool,
     refresh: bool,
     on_page: bool,
     scan: Option<ScanRound>,
@@ -221,7 +220,6 @@ impl Plugin for ServerDirectory {
             #[cfg(not(target_arch = "wasm32"))]
             lan_scanner: None,
             selected: None,
-            managing: false,
             refresh: true,
             on_page: false,
             scan: None,
@@ -322,7 +320,6 @@ impl Directory {
     }
 
     pub fn enter_managing(&mut self) {
-        self.managing = true;
         self.scan = None;
         if self
             .selected
@@ -450,10 +447,9 @@ impl Directory {
         let before = self.online.len();
         self.online.retain(|address, _| targets.contains(address));
         let mut changed = self.online.len() != before;
-        if !self.managing
-            && self
-                .selected
-                .is_some_and(|address| !self.is_listed(address))
+        if self
+            .selected
+            .is_some_and(|address| !self.is_listed(address))
         {
             self.selected = None;
             changed = true;
@@ -513,7 +509,7 @@ impl Directory {
                 }
                 _ => {
                     self.online.remove(&address);
-                    if !self.managing && self.selected == Some(address) {
+                    if self.selected == Some(address) {
                         self.selected = None;
                     }
                 }
@@ -593,6 +589,21 @@ fn update(
         browser.error = result.err().unwrap_or_default();
         browser.mark_dirty();
     }
+    if matches!(game.page, Page::Multiplayer | Page::ManageServers) && directory.book.is_none() {
+        directory.book = transport::load_book(&browser.library.root).or_else(|| {
+            Some(Book {
+                addresses: directory
+                    .presets
+                    .iter()
+                    .filter_map(|preset| match *preset {
+                        Preset::Direct { address, .. } => Some(address),
+                        Preset::Directory { .. } => None,
+                    })
+                    .collect(),
+                player_names: BTreeMap::new(),
+            })
+        });
+    }
     if game.page != Page::Multiplayer {
         if directory.on_page {
             directory.on_page = false;
@@ -608,29 +619,6 @@ fn update(
     if !directory.on_page {
         directory.on_page = true;
         directory.refresh = true;
-    }
-    if directory.book.is_none() {
-        directory.book = transport::load_book(&browser.library.root).or_else(|| {
-            Some(Book {
-                addresses: directory
-                    .presets
-                    .iter()
-                    .filter_map(|preset| match *preset {
-                        Preset::Direct { address, .. } => Some(address),
-                        Preset::Directory { .. } => None,
-                    })
-                    .collect(),
-                player_names: BTreeMap::new(),
-            })
-        });
-    }
-    if directory.managing {
-        directory.scan = None;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            directory.lan_scanner = None;
-        }
-        return;
     }
     let mut dirty = false;
     #[cfg(not(target_arch = "wasm32"))]
@@ -803,8 +791,7 @@ mod tests {
         assert_eq!(dir.addresses(), &[booked]);
         assert_eq!(dir.selected, None);
 
-        // Exiting manage mode and pruning against a round without `discovered` drops it early.
-        dir.managing = false;
+        // Pruning against a round without `discovered` drops it early.
         dir.selected = Some(discovered);
         assert!(dir.prune_outside(&BTreeSet::from([booked])));
         assert!(dir.online.contains_key(&booked));

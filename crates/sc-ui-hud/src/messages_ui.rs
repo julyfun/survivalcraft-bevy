@@ -23,7 +23,7 @@ pub fn setup(mut commands: Commands) {
                 align_items: AlignItems::Center,
                 ..default()
             },
-            ZIndex(20),
+            crate::ui::MESSAGE_OVERLAY,
             Visibility::Hidden,
             Pickable::IGNORE,
         ))

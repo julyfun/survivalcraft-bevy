@@ -520,7 +520,7 @@ impl Browser {
 #[derive(Component)]
 pub struct Root;
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub struct MenuScroll(Page, bool);
+pub struct MenuScroll(Page);
 #[derive(Component)]
 pub struct BusyDialog;
 #[derive(Component)]
@@ -1362,6 +1362,8 @@ fn sidebar_title(page: Page, browser: &Browser, locale: &I18n) -> String {
                 "ui-player-setup"
             },
         ),
+        Page::Multiplayer => locale.text("ui-menu-multiplayer"),
+        Page::ManageServers => locale.text("ui-server-manage"),
         _ => locale.text("ui-world-loading"),
     }
 }
@@ -1453,7 +1455,8 @@ fn server_list(
     assets: &AssetServer,
     scroll: (MenuScroll, ScrollPosition),
 ) {
-    if directory.managing {
+    let managing = scroll.0 == MenuScroll(Page::ManageServers);
+    if managing {
         field(
             p,
             "ui-server-address",
@@ -1464,10 +1467,15 @@ fn server_list(
     p.spawn(frontend::list_panel())
         .insert(scroll)
         .with_children(|p| {
-        if directory.scanning() && !directory.has_any_world() && !directory.managing {
-            p.spawn(localized("ui-server-discovering", 24.));
-        } else if !directory.has_any_world() && !directory.managing {
-            p.spawn(localized("ui-server-list-empty", 24.));
+        if !managing && !directory.has_any_world() {
+            p.spawn(localized(
+                if directory.scanning() {
+                    "ui-server-discovering"
+                } else {
+                    "ui-server-list-empty"
+                },
+                24.,
+            ));
         }
         let join_password_suffix = |access| {
             if access == sc_world::server_management::JoinAccess::PasswordRequired {
@@ -1554,7 +1562,7 @@ fn server_list(
                 color,
             );
         };
-        if directory.managing {
+        if managing {
             for &address in directory.addresses() {
                 spawn_server_row(p, address, directory.online.get(&address));
             }
@@ -1619,7 +1627,7 @@ fn server_list(
         ..default()
     })
     .with_children(|p| {
-        if directory.managing {
+        if managing {
             button(p, "ui-server-add", 160., Action::AddServer);
             button(p, "ui-server-remove", 160., Action::RemoveServer);
         } else {
@@ -1768,10 +1776,7 @@ pub fn draw(
     if browser.drawn == Some(game.page) && !browser.dirty {
         return;
     }
-    let scroll_key = MenuScroll(
-        game.page,
-        game.page == Page::Multiplayer && directory.as_ref().is_some_and(|d| d.managing),
-    );
+    let scroll_key = MenuScroll(game.page);
     let scroll = (
         scroll_key,
         scrolls
@@ -1788,6 +1793,7 @@ pub fn draw(
         game.page,
         Page::Worlds
             | Page::Multiplayer
+            | Page::ManageServers
             | Page::NewWorld
             | Page::Properties
             | Page::WorldOptions
@@ -1834,20 +1840,7 @@ pub fn draw(
         .with_children(|p| {
             let back = frontend::sidebar(
                 p,
-                Text::new(if game.page == Page::Multiplayer {
-                    locale.text(
-                        if directory
-                            .as_ref()
-                            .is_some_and(|directory| directory.managing)
-                        {
-                            "ui-server-manage"
-                        } else {
-                            "ui-menu-multiplayer"
-                        },
-                    )
-                } else {
-                    sidebar_title(game.page, &browser, &locale)
-                }),
+                Text::new(sidebar_title(game.page, &browser, &locale)),
                 locale.text("ui-world-back"),
                 &assets,
             );
@@ -1888,7 +1881,7 @@ pub fn draw(
                     .with_children(|p| {
                         p.spawn(text(&locale.text("ui-server-setup-hint"), 24.));
                     });
-                } else if game.page == Page::Multiplayer {
+                } else if matches!(game.page, Page::Multiplayer | Page::ManageServers) {
                     if let Some(directory) = directory.as_deref() {
                         server_list(p, directory, &browser, &locale, &assets, scroll);
                     }
@@ -2354,9 +2347,11 @@ fn activate(
             browser.selected = None;
             browser.storage.directory(true);
         }
-        Action::SelectServer(address) if game.page == Page::Multiplayer => {
+        Action::SelectServer(address)
+            if matches!(game.page, Page::Multiplayer | Page::ManageServers) =>
+        {
             if let Some(directory) = directory.as_deref_mut() {
-                if directory.selected == Some(address) && !directory.managing {
+                if directory.selected == Some(address) && game.page == Page::Multiplayer {
                     play_server(&mut browser, directory, &mut game);
                 } else {
                     directory.selected = Some(address);
@@ -2382,16 +2377,17 @@ fn activate(
         Action::ManageServers if game.page == Page::Multiplayer => {
             if let Some(directory) = directory.as_deref_mut() {
                 directory.enter_managing();
-                browser.server_address.clear();
-                browser.error.clear();
             }
+            browser.server_address.clear();
+            browser.error.clear();
+            frontend::navigate_quietly(&mut game, Page::ManageServers);
         }
         Action::RefreshServers if game.page == Page::Multiplayer => {
             if let Some(directory) = directory.as_deref_mut() {
                 directory.refresh();
             }
         }
-        Action::AddServer | Action::RemoveServer if game.page == Page::Multiplayer => {
+        Action::AddServer | Action::RemoveServer if game.page == Page::ManageServers => {
             if let Some(directory) = directory.as_deref_mut() {
                 let root = &browser.library.root;
                 let result = if *action == Action::AddServer {
@@ -2631,17 +2627,6 @@ fn activate(
             }
         }
         Action::CancelDelete if browser.server_delete.is_some() => back(&mut browser, &mut game),
-        Action::Back
-            if game.page == Page::Multiplayer
-                && directory
-                    .as_ref()
-                    .is_some_and(|directory| directory.managing) =>
-        {
-            if let Some(directory) = directory.as_deref_mut() {
-                directory.managing = false;
-                directory.refresh();
-            }
-        }
         Action::Back => back(&mut browser, &mut game),
         Action::New
             if browser.directory_ready()
@@ -3043,10 +3028,10 @@ fn back(browser: &mut Browser, game: &mut Session) {
     } else if game.page == Page::Properties && changed(browser) {
         browser.discard_open = true;
     } else {
-        let to = if matches!(game.page, Page::NewWorld | Page::Properties) {
-            Page::Worlds
-        } else {
-            Page::Home
+        let to = match game.page {
+            Page::NewWorld | Page::Properties => Page::Worlds,
+            Page::ManageServers => Page::Multiplayer,
+            _ => Page::Home,
         };
         frontend::navigate_quietly(game, to);
     }
@@ -3150,13 +3135,14 @@ pub fn refresh(
     mut scroll: Query<(&ComputedNode, &mut ScrollPosition), With<MenuScroll>>,
     wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
     buttons: Query<(Entity, &Action, Has<InteractionDisabled>), With<frontend::ButtonStyle>>,
-    mut directory: Option<ResMut<crate::server_directory::Directory>>,
+    directory: Option<Res<crate::server_directory::Directory>>,
     mut setup_sync: PlayerSetupSync,
 ) {
     if !matches!(
         game.page,
         Page::Worlds
             | Page::Multiplayer
+            | Page::ManageServers
             | Page::NewWorld
             | Page::Properties
             | Page::WorldOptions
@@ -3280,13 +3266,6 @@ pub fn refresh(
                 // The browser transport handles Escape during its own handshake.
                 return;
             }
-        } else if game.page == Page::Multiplayer
-            && let Some(directory) = directory.as_deref_mut()
-            && directory.managing
-        {
-            directory.managing = false;
-            directory.refresh();
-            browser.dirty = true;
         } else {
             back(&mut browser, &mut game);
             browser.dirty = true;
@@ -3339,7 +3318,11 @@ pub fn refresh(
     // Drop focus before hidden/despawned text fields can keep consuming input.
     if !matches!(
         game.page,
-        Page::NewWorld | Page::Properties | Page::PlayerSetup | Page::Multiplayer
+        Page::NewWorld
+            | Page::Properties
+            | Page::PlayerSetup
+            | Page::Multiplayer
+            | Page::ManageServers
     ) && focus.get().is_some_and(|entity| inputs.get(entity).is_ok())
     {
         commands.queue(|world: &mut World| world.resource_mut::<InputFocus>().clear());
