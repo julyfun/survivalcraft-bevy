@@ -1,5 +1,8 @@
 //! Creative inventory UI: 614x382 panel, 8x4 grid, categories and pages.
-use crate::ui::frontend;
+use crate::ui::{
+    frontend,
+    panel_motion::{Backdrop, Motion},
+};
 use sc_client::{
     Page,
     Session,
@@ -36,6 +39,8 @@ pub struct CategoryDialog {
 #[derive(Component)]
 pub struct Dialog;
 #[derive(Component)]
+pub struct DialogRoot;
+#[derive(Component)]
 pub struct CategoryList;
 fn label(text: &str, size: f32) -> impl Bundle {
     (
@@ -61,20 +66,22 @@ fn arrow_button(
     .with_child(frontend::arrow(assets, rect))
     .observe(activate);
 }
-type InventoryRoots = Or<(With<Panel>, With<Dialog>)>;
+type InventoryRoots = Or<(With<Panel>, With<DialogRoot>)>;
+type InventoryMotions = Or<(With<Panel>, With<Dialog>)>;
 
 pub fn mount(
     mut commands: Commands,
     assets: Res<AssetServer>,
     game: Res<Session>,
-    roots: Query<(Entity, &crate::ui::panel_motion::Motion), InventoryRoots>,
+    roots: Query<Entity, InventoryRoots>,
+    motions: Query<&Motion, InventoryMotions>,
 ) {
     if game.world_ui_page() != Page::Craft || !game.creative_inventory() {
-        if roots
+        if motions
             .iter()
-            .all(|(_, motion)| !motion.open && motion.progress() == 0.)
+            .all(|motion| !motion.open && motion.progress() == 0.)
         {
-            for (entity, _) in &roots {
+            for entity in &roots {
                 commands.entity(entity).despawn();
             }
         }
@@ -86,7 +93,7 @@ pub fn mount(
     commands
         .spawn((
             Panel,
-            crate::ui::panel_motion::Motion::opening(),
+            Motion::opening(),
             Visibility::Hidden,
             crate::ui::INVENTORY_PANEL,
             Pickable::IGNORE,
@@ -162,14 +169,9 @@ pub fn mount(
             });
         });
     commands
-        .spawn((
-            Dialog,
-            crate::ui::panel_motion::Motion::dialog(),
-            Visibility::Hidden,
-            ZIndex(45),
-            frontend::screen(),
-        ))
+        .spawn((DialogRoot, ZIndex(45), frontend::screen(), Pickable::IGNORE))
         .with_children(|p| {
+            let root = p.target_entity();
             let dialog = frontend::list_dialog(
                 p,
                 (Text::new(""), Localized("ui-creative-select-category")),
@@ -198,12 +200,24 @@ pub fn mount(
                     }
                 },
             );
-            p.commands().entity(dialog.root).remove::<GlobalZIndex>();
-            p.commands().entity(dialog.scroll).insert(CategoryList);
-            p.commands()
+            let mut commands = p.commands();
+            commands
+                .entity(dialog.root)
+                .remove::<GlobalZIndex>()
+                .insert((Dialog, Motion::dialog(), Visibility::Hidden));
+            commands.entity(dialog.scroll).insert(CategoryList);
+            commands
                 .entity(dialog.backdrop)
-                .insert((Button, Action::Close))
+                .insert((
+                    Backdrop(dialog.root),
+                    Visibility::Hidden,
+                    Button,
+                    Action::Close,
+                ))
                 .observe(activate);
+            commands
+                .entity(root)
+                .insert_children(0, &[dialog.backdrop]);
         });
 }
 fn category_color(name: &str) -> Color {
@@ -276,8 +290,8 @@ fn activate(
 #[allow(clippy::too_many_arguments)] // Bevy system parameters.
 pub fn update(
     game: Res<Session>,
-    mut panel: Single<&mut crate::ui::panel_motion::Motion, (With<Panel>, Without<Dialog>)>,
-    mut modal: Single<&mut crate::ui::panel_motion::Motion, (With<Dialog>, Without<Panel>)>,
+    mut panel: Single<&mut Motion, (With<Panel>, Without<Dialog>)>,
+    mut modal: Single<&mut Motion, (With<Dialog>, Without<Panel>)>,
     mut dialog: ResMut<CategoryDialog>,
     mut categories: Query<&mut Text, (With<CategoryLabel>, Without<PageLabel>)>,
     mut pages: Query<&mut Text, (With<PageLabel>, Without<CategoryLabel>)>,
@@ -414,6 +428,25 @@ mod tests {
         );
         assert_eq!(world.query::<&CategoryList>().iter(world).count(), 1);
         assert_eq!(world.query::<&GlobalZIndex>().iter(world).count(), 0);
+
+        let dialog_root = world
+            .query_filtered::<Entity, With<DialogRoot>>()
+            .single(world)
+            .unwrap();
+        let dialog = world
+            .query_filtered::<Entity, With<Dialog>>()
+            .single(world)
+            .unwrap();
+        let backdrop = world
+            .query_filtered::<Entity, With<Backdrop>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(world.get::<Pickable>(dialog_root), Some(&Pickable::IGNORE));
+        assert!(world.get::<Motion>(dialog_root).is_none());
+        assert_eq!(
+            &**world.get::<Children>(dialog_root).unwrap(),
+            &[backdrop, dialog]
+        );
 
         let choose = world
             .query::<(Entity, &Action)>()
