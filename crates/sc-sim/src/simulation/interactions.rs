@@ -375,12 +375,8 @@ fn resolve_interaction(
 
 fn resolve_block_interaction(world: &mut World, cursor: Cursor) -> Result<Resolution, String> {
     let a = &cursor.context;
-    let matches = a.held.is_some_and(|value| value & 1023 == 108);
-    let mode = if a.dig || matches {
-        Mode::Digging
-    } else {
-        Mode::Interaction
-    };
+    let matches = raycast::is_match(a.held);
+    let mode = raycast::block_mode(a.held, a.dig);
     let (hit, body_hit) = cursor.select(world.resource::<Terrain>(), mode);
     if body_hit && a.use_item && !a.dig {
         if matches && let Some((target, _)) = cursor.nearest {
@@ -701,9 +697,7 @@ fn use_block(
         }
         return Ok(fueled);
     }
-    if target.held.is_some_and(|value| value & 1023 == 108)
-        && light_match(world, cell, loose_enabled)?
-    {
+    if raycast::is_match(target.held) && light_match(world, cell, loose_enabled)? {
         finish_match(world, player, target.eye, None)?;
         return Ok(true);
     }
@@ -773,19 +767,11 @@ fn light_match(world: &mut World, cell: IVec3, loose_enabled: bool) -> Result<bo
     if munitions::ignite_fuse(world, cell.to_array(), value)? {
         return Ok(true);
     }
-    let terrain = world.resource::<Terrain>();
-    let can_ignite = sc_world::explosions::properties(value).fire_duration > 0.
-        && [IVec3::Z, IVec3::X, IVec3::NEG_Z, IVec3::NEG_X, IVec3::Y]
-            .iter()
-            .any(|offset| matches!(terrain.get(cell + *offset), 0 | 104 | 61));
-    if can_ignite {
-        fires::run_action(
-            world,
-            loose_enabled,
-            fires::Operation::Ignite { cell, expand: 1. },
-        )?;
-    }
-    Ok(can_ignite)
+    fires::run_action(
+        world,
+        loose_enabled,
+        fires::Operation::Ignite { cell, expand: 1. },
+    )
 }
 
 fn finish_match(

@@ -162,3 +162,117 @@ fn connected_body_and_stale_chunk_revision_block_resident_mining() {
     assert_eq!(core.simulation.terrain().value(cell), 0);
     assert!(core.simulation_error.is_none());
 }
+
+#[test]
+fn client_match_raycast_ignites_plants_and_detonator_without_consuming_on_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = Core::open(
+        Config {
+            seed: 42,
+            flat: true,
+            survival: true,
+            natural_spawning: false,
+            save: directory.path().join("match-plants.json"),
+            source: None,
+        },
+        Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap();
+    core.simulation.time_mut().calendar.game_time = 100.;
+    let (owner, _) = core.join("Owner".into(), None).unwrap();
+    let cell = IVec3::new(0, 67, -2);
+    let behind = IVec3::new(0, 67, -3);
+    let front_eye = Vec3::new(0.5, 67.5, 0.5);
+
+    let try_match = |core: &mut Core, eye: Vec3, dir: Vec3, pitch: f32| -> (bool, u32, usize) {
+        let hit = sc_world::raycast::action(
+            core.simulation.terrain(),
+            eye,
+            dir,
+            Some(108),
+            false,
+            true,
+        )
+        .expect("match raycast must hit target");
+        assert_eq!(hit.cell, cell);
+        let target = sc_world::protocol::Target {
+            cell: hit.cell.to_array(),
+            value: core.simulation.terrain().value(hit.cell),
+            revision: core.simulation.chunk_revisions()[&key(hit.cell)],
+        };
+        core.simulation
+            .configure_player(owner, |actor| {
+                actor.view.position = eye.to_array();
+                actor.body = Some(Body::from_eye(eye));
+                actor.view.yaw = 0.;
+                actor.view.pitch = pitch;
+                actor.view.inventory.slots[0] = sc_world::inventory::Slot {
+                    value: 108,
+                    count: 2,
+                };
+                actor.input = Input {
+                    active: true,
+                    use_item: true,
+                    target: Some(target),
+                    ..Default::default()
+                };
+            })
+            .unwrap();
+        core.simulation.outbox_mut().clear();
+        let ignited = core.interact_player(owner).unwrap();
+        let remaining = core.player(owner).unwrap().view.inventory.slot(0).count;
+        let sounds = core
+            .simulation
+            .outbox()
+            .iter()
+            .filter(|(_, msg)| {
+                matches!(
+                    msg,
+                    ServerMessage::BlastEffect(sc_world::blast::Effect::Sound { directory, .. })
+                        if directory == "Audio/Match"
+                )
+            })
+            .count();
+        (ignited, remaining, sounds)
+    };
+
+    let setup_open = |core: &mut Core, block: u32| {
+        for d in [IVec3::Z, IVec3::X, IVec3::NEG_Z, IVec3::NEG_X, IVec3::Y] {
+            core.edit(cell + d, 0);
+        }
+        core.edit(cell - IVec3::Y, 2);
+        core.edit(behind, 3);
+        core.edit(cell, block);
+    };
+
+    for plant in [19, 204] {
+        setup_open(&mut core, plant);
+        assert_eq!(
+            sc_world::raycast::action(core.simulation.terrain(), front_eye, Vec3::NEG_Z, None, false, true)
+                .map(|h| h.cell),
+            Some(behind),
+        );
+        assert_eq!(try_match(&mut core, front_eye, Vec3::NEG_Z, 0.), (true, 1, 1));
+        assert_eq!(core.simulation.terrain().get(cell + IVec3::Y), 104);
+    }
+
+    setup_open(&mut core, 147);
+    assert_eq!(try_match(&mut core, front_eye, Vec3::NEG_Z, 0.), (true, 1, 1));
+    assert!(core.simulation.fuses().iter().any(|f| f.cell == cell.to_array()));
+
+    // Non-flammable dirt: must not ignite, consume match, or play sound.
+    setup_open(&mut core, 2);
+    assert_eq!(try_match(&mut core, front_eye, Vec3::NEG_Z, 0.), (false, 2, 0));
+
+    // Enclosed flammable wood: all 5 fire faces (+Z,+X,-Z,-X,+Y) blocked by stone; aim from below.
+    for d in [IVec3::Z, IVec3::X, IVec3::NEG_Z, IVec3::NEG_X, IVec3::Y] {
+        core.edit(cell + d, 3);
+    }
+    core.edit(cell - IVec3::Y, 0);
+    core.edit(cell - IVec3::Y * 2, 0);
+    core.edit(cell, 21);
+    assert_eq!(
+        try_match(&mut core, Vec3::new(0.5, 65.5, -1.5), Vec3::Y, std::f32::consts::FRAC_PI_2),
+        (false, 2, 0),
+    );
+}

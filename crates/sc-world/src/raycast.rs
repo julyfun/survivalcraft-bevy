@@ -300,6 +300,16 @@ pub fn cast_from_eye(
     }
     None
 }
+pub fn is_match(item: Option<u32>) -> bool {
+    item.is_some_and(|v| v & 1023 == 108)
+}
+pub fn block_mode(item: Option<u32>, dig: bool) -> Mode {
+    if dig || is_match(item) {
+        Mode::Digging
+    } else {
+        Mode::Interaction
+    }
+}
 pub fn action(
     world: &Terrain,
     start: Vec3,
@@ -316,17 +326,7 @@ pub fn action(
     {
         return Some(hit);
     }
-    cast(
-        world,
-        start,
-        dir,
-        if dig {
-            Mode::Digging
-        } else {
-            Mode::Interaction
-        },
-        reach,
-    )
+    cast(world, start, dir, block_mode(item, dig), reach)
 }
 pub fn source(value: u32) -> Option<u16> {
     let id = (value & 1023) as u16;
