@@ -121,23 +121,32 @@ impl Store {
         Ok(())
     }
 
+    fn stored_cells(&self, key: IVec2) -> Result<BTreeMap<u16, u32>, String> {
+        let (region, slot) = locate(key);
+        let Some(location) = self.index.location(&region_name(region)) else {
+            return Ok(BTreeMap::new());
+        };
+        let mut file = File::open(&self.directory, &location.file)?;
+        let entry = file.entry(location, slot)?;
+        file.cells(entry)
+    }
+
+    pub fn verify_chunk(&self, key: IVec2) -> Result<(), String> {
+        self.stored_cells(key).map(|_| ())
+    }
+
     pub fn apply(
         &self,
         key: IVec2,
         chunk: &mut crate::terrain::Chunk,
     ) -> Result<(), String> {
-        let (region, slot) = locate(key);
-        if let Some(location) = self.index.location(&region_name(region)) {
-            let mut file = File::open(&self.directory, &location.file)?;
-            let entry = file.entry(location, slot)?;
-            for (cell, value) in file.cells(entry)? {
-                chunk.set_value(
-                    i32::from(cell >> 8 & 15),
-                    i32::from(cell & 255),
-                    i32::from(cell >> 12),
-                    value,
-                );
-            }
+        for (cell, value) in self.stored_cells(key)? {
+            chunk.set_value(
+                i32::from(cell >> 8 & 15),
+                i32::from(cell & 255),
+                i32::from(cell >> 12),
+                value,
+            );
         }
         if let Some(pending) = self.pending.get(&key) {
             for (&p, &value) in pending {

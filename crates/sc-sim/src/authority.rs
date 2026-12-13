@@ -318,10 +318,10 @@ impl Core {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.to_string()),
         };
-        Self::restore(config, catalog, saved)
+        Self::restore(config, catalog, saved, true)
     }
     pub fn new_world(config: Config, catalog: Catalog) -> Result<Self, String> {
-        Self::restore(config, catalog, None)
+        Self::restore(config, catalog, None, true)
     }
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     pub fn open_browser_save(
@@ -341,7 +341,7 @@ impl Core {
             save: PathBuf::new(),
             source: None,
         };
-        let mut core = Self::restore(config, catalog, Some(saved))?;
+        let mut core = Self::restore(config, catalog, Some(saved), true)?;
         if core.mode() == sc_world::world_rules::Mode::Adventure {
             core.adventure_baseline = Some(match baseline {
                 Some(data) => data.as_bytes().to_vec(),
@@ -364,7 +364,12 @@ impl Core {
         }
         Ok(snapshot)
     }
-    fn restore(config: Config, catalog: Catalog, saved: Option<Stored>) -> Result<Self, String> {
+    fn restore(
+        config: Config,
+        catalog: Catalog,
+        saved: Option<Stored>,
+        preload_chunks: bool,
+    ) -> Result<Self, String> {
         if let Some(save) = &saved {
             validate_save_version(save.version)?;
         }
@@ -747,11 +752,23 @@ impl Core {
                 || !core.simulation.deferred_blasts().is_empty()
                 || core.simulation.has_meters()
             {
+                let mut verified = BTreeSet::new();
                 for [x, z] in saved.loaded_chunks {
                     if x.unsigned_abs() > 62500 || z.unsigned_abs() > 62500 {
                         return Err("Invalid saved loaded chunk".into());
                     }
-                    core.simulation.terrain_mut().ensure(IVec2::new(x, z));
+                    let chunk = IVec2::new(x, z);
+                    if preload_chunks {
+                        core.simulation.terrain_mut().ensure(chunk);
+                    } else if !core.simulation.terrain().chunks.contains_key(&chunk)
+                        && verified.insert((x, z))
+                    {
+                        core.simulation
+                            .terrain()
+                            .storage()
+                            .verify_chunk(chunk)
+                            .map_err(|error| format!("Cannot load terrain chunk {chunk}: {error}"))?;
+                    }
                 }
             }
         } else {
@@ -1677,6 +1694,7 @@ impl Core {
             self.launch_config(),
             self.simulation.catalog().clone(),
             Some(saved),
+            true,
         )?;
         if self.online.is_some() {
             let mut players = fresh.simulation.saved_players();

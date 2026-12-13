@@ -128,6 +128,7 @@ fn validate(path: &Path, saved: Stored, catalog: &Catalog) -> Result<(Rules, Str
         },
         catalog.clone(),
         Some(saved),
+        false,
     )?;
     Ok((core.rules(), core.simulation.seed_text()))
 }
@@ -144,23 +145,18 @@ fn validate(_: &Path, saved: Stored, _: &Catalog) -> Result<(Rules, String), Str
         saved.world_settings.as_ref(),
     )
 }
-pub fn recover(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<(), String> {
+fn commit_transaction(
+    path: &Path,
+    lease: &WorldLock,
+    journal: &Path,
+    transaction: &Transaction,
+    verify_after: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     lease.verify(path)?;
-    let journal = path.with_extension("world-edit.json");
-    let bytes = match fs::read(&journal) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.to_string()),
-    };
-    let transaction: Transaction = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    if transaction.version != 1 {
-        return Err("Unsupported world edit transaction".into());
-    }
     let current = fs::read_to_string(path).map_err(|e| e.to_string())?;
     if current != transaction.before && current != transaction.after {
         return Err("World changed outside its pending edit transaction".into());
     }
-    let after = parse(&transaction.after)?;
     // Imported terrain snapshot-directory replacement needs a separate storage
     // transaction; keep that boundary closed rather than use an old baseline.
     if transaction.snapshot != Snapshot::Keep
@@ -168,7 +164,7 @@ pub fn recover(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<(), 
     {
         return Err("Imported world snapshots cannot be changed yet".into());
     }
-    validate(path, after, catalog)?;
+    verify_after()?;
     let snapshot = path.with_extension("adventure-restart.json");
     if transaction.snapshot == Snapshot::ReplaceAfter {
         sc_core::save::write_bytes_atomic(&snapshot, transaction.after.as_bytes())?;
@@ -184,6 +180,22 @@ pub fn recover(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<(), 
         }
     }
     fs::remove_file(journal).map_err(|e| e.to_string())
+}
+pub fn recover(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<(), String> {
+    lease.verify(path)?;
+    let journal = path.with_extension("world-edit.json");
+    let bytes = match fs::read(&journal) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let transaction: Transaction = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if transaction.version != 1 {
+        return Err("Unsupported world edit transaction".into());
+    }
+    commit_transaction(path, lease, &journal, &transaction, || {
+        validate(path, parse(&transaction.after)?, catalog).map(|_| ())
+    })
 }
 pub fn read(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<Draft, String> {
     recover(path, lease, catalog)?;
@@ -227,7 +239,7 @@ pub fn apply(
     if let Some(transaction) = prepare(draft, rules, player, join_password, before, catalog)? {
         let journal = draft.path.with_extension("world-edit.json");
         sc_core::save::write_atomic(&journal, &transaction)?;
-        recover(&draft.path, lease, catalog)?;
+        commit_transaction(&draft.path, lease, &journal, &transaction, || Ok(()))?;
     }
     Ok(())
 }
