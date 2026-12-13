@@ -19,8 +19,26 @@ fn factor(air:AirFog,eye:vec3<f32>,point:vec3<f32>)->f32 {
     if abs(delta.y)>0.00001 {average=(integral(air,eye.y)-integral(air,point.y))/delta.y;}
     return clamp(clamp(air.haze.y*(distance-air.haze.x),0.0,1.0)+average*air.layer.z*distance,0.0,1.0);
 }
-fn apply(air:AirFog,color:vec4<f32>,position:vec3<f32>,vertex_alpha:f32)->vec4<f32> {
+fn linear_to_srgb(rgb:vec3<f32>)->vec3<f32> {
+    let c=max(rgb,vec3<f32>(0.0));
+    return select(1.055*pow(c,vec3<f32>(1.0/2.4))-vec3<f32>(0.055),c*12.92,c<=vec3<f32>(0.0031308));
+}
+fn srgb_to_linear(rgb:vec3<f32>)->vec3<f32> {
+    let c=max(rgb,vec3<f32>(0.0));
+    return select(pow((c+vec3<f32>(0.055))/1.055,vec3<f32>(2.4)),c/12.92,c<=vec3<f32>(0.04045));
+}
+fn multiply_srgb(a_lin:vec3<f32>,b_lin:vec3<f32>)->vec3<f32> {
+    return linear_to_srgb(a_lin)*linear_to_srgb(b_lin);
+}
+fn apply_fog(air:AirFog,color:vec4<f32>,position:vec3<f32>,vertex_alpha:f32,srgb:bool)->vec4<f32> {
     // Terrain/particle shader uses v_color.a; model shader uses result.a.
     let opacity=select(air.color.w*vertex_alpha,color.a,air.layer.w>0.5);
-    return vec4<f32>(mix(color.rgb,air.color.rgb*opacity,factor(air,view.world_position.xyz,position)),color.a);
+    let fog_rgb=select(air.color.rgb,linear_to_srgb(air.color.rgb),srgb);
+    return vec4<f32>(mix(color.rgb,fog_rgb*opacity,factor(air,view.world_position.xyz,position)),color.a);
+}
+fn apply(air:AirFog,color:vec4<f32>,position:vec3<f32>,vertex_alpha:f32)->vec4<f32> {
+    return apply_fog(air,color,position,vertex_alpha,false);
+}
+fn apply_srgb(air:AirFog,color:vec4<f32>,position:vec3<f32>,vertex_alpha:f32)->vec4<f32> {
+    return apply_fog(air,color,position,vertex_alpha,true);
 }

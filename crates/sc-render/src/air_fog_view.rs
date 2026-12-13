@@ -238,7 +238,10 @@ pub fn update(
     }
     state.active = Some(active);
     if surfaces.is_changed() {
-        state.terrain_materials = surfaces.iter().filter(|(_, m)| !m.extension.fixed).count();
+        state.terrain_materials = surfaces
+            .iter()
+            .filter(|(_, m)| m.base.fog_enabled && !m.extension.fixed)
+            .count();
     }
     if enabled {
         camera.1.color = Color::srgb_u8(fog.color[0], fog.color[1], fog.color[2]);

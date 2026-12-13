@@ -143,6 +143,7 @@ pub fn update(
             cull_mode: None,
             perceptual_roughness: 1.,
             reflectance: 0.,
+            unlit: true,
             ..default()
         });
         let material = materials.add(material);
@@ -199,9 +200,14 @@ pub fn update(
         }
         display.last = event.id;
         display.received += 1;
-        // Lighting propagation remains separate; the approved Bevy lighting path
-        // shades these source byte colors, as for existing world particles.
-        let pool = Pool::new(event.seed, Vec3::from_array(event.position), event.spec, 1.);
+        let center = Vec3::from_array(event.position);
+        let light = neighbor_light(&world, center.floor().as_ivec3());
+        let pool = Pool::new(
+            event.seed,
+            center,
+            event.spec,
+            crate::render::light_intensity(light),
+        );
         display.created_particles += pool.particles.len();
         if event.spec.strength == 0.35 {
             display.partial_hits += 1;
@@ -319,11 +325,43 @@ pub fn verify() -> Result<serde_json::Value, String> {
     }
     Ok(serde_json::json!({"samples":data.samples.len(),"vertices":total,"differences":differences}))
 }
+fn neighbor_light_with(cell: IVec3, mut sample: impl FnMut(IVec3) -> u8) -> u8 {
+    [
+        IVec3::X,
+        IVec3::NEG_X,
+        IVec3::Y,
+        IVec3::NEG_Y,
+        IVec3::Z,
+        IVec3::NEG_Z,
+    ]
+    .into_iter()
+    .map(|d| sample(cell + d))
+    .max()
+    .unwrap_or(0)
+}
+fn neighbor_light(world: &sc_world::terrain::Terrain, cell: IVec3) -> u8 {
+    neighbor_light_with(cell, |p| world.display_light_at(p))
+}
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn original_fragment_billboards_uvs_colors_and_depth() {
         let r = super::verify().unwrap();
         assert_eq!(r["differences"], serde_json::json!([]), "{r}");
+    }
+    #[test]
+    fn neighbor_light_uses_six_face_neighbors_excluding_center() {
+        let center = IVec3::new(4, 10, 4);
+        let light = neighbor_light_with(center, |p| {
+            if p == center {
+                15
+            } else if p == center + IVec3::Y {
+                6
+            } else {
+                0
+            }
+        });
+        assert_eq!(light, 6);
     }
 }

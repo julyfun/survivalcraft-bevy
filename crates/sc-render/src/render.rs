@@ -1642,3 +1642,49 @@ pub fn stream(
         ..state
     });
 }
+
+#[cfg(test)]
+mod srgb_lighting_parity_tests {
+    use super::{light_intensity, lit_color};
+    use bevy::color::Color;
+
+    fn linear_to_srgb(c: f32) -> f32 {
+        let c = c.max(0.);
+        if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1. / 2.4) - 0.055
+        }
+    }
+
+    fn srgb_to_linear(c: f32) -> f32 {
+        let c = c.max(0.);
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    #[test]
+    fn unlit_srgb_multiply_matches_source_within_one_8bit_step() {
+        for level in 0..=15u8 {
+            for face in [1.0f32, 0.84, 0.62, 0.5] {
+                let v_lin = lit_color([1.; 4], light_intensity(level) * face);
+                let expected_v = (255. * light_intensity(level) * face).floor() / 255.;
+                for tex_byte in [32u8, 89, 128, 204, 255] {
+                    let tex_srgb = f32::from(tex_byte) / 255.;
+                    let tex_lin = Color::srgb(tex_srgb, tex_srgb, tex_srgb).to_linear().red;
+                    let shader_out_lin =
+                        srgb_to_linear(linear_to_srgb(v_lin[0]) * linear_to_srgb(tex_lin));
+                    let got_byte = (linear_to_srgb(shader_out_lin) * 255.).round();
+                    let want_byte = (expected_v * tex_srgb * 255.).round();
+                    assert!(
+                        (got_byte - want_byte).abs() <= 1.,
+                        "level={level} face={face} tex={tex_byte}: got={got_byte} want={want_byte}"
+                    );
+                }
+            }
+        }
+    }
+}

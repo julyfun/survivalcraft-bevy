@@ -40,7 +40,7 @@ pub struct MiningOverlay {
     hand_mesh: Handle<Mesh>,
     hand_material: Handle<StandardMaterial>,
     hand_skin: String,
-    held_material: Handle<StandardMaterial>,
+    held_material: Handle<crate::air_fog_view::FogMaterial>,
     #[cfg(not(target_arch = "wasm32"))]
     warmup: Option<[Entity; 3]>,
 }
@@ -49,7 +49,7 @@ fn spawn_camera_attachments(
     camera: Entity,
     hand_mesh: Handle<Mesh>,
     hand_material: Handle<StandardMaterial>,
-    held_material: Handle<StandardMaterial>,
+    held_material: Handle<crate::air_fog_view::FogMaterial>,
 ) {
     commands.spawn((
         ChildOf(camera),
@@ -87,6 +87,7 @@ pub fn setup(
     camera: Single<Entity, With<Player>>,
     assets: Res<AssetServer>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut fog_materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     mut particles: ResMut<Assets<crate::weather_splash_view::SplashMaterial>>,
     #[cfg(not(target_arch = "wasm32"))] mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -98,7 +99,7 @@ pub fn setup(
     });
     let hand_mesh = assets.load("imported/Models/FirstPersonHand.glb#Mesh0/Primitive0");
     let atlas = assets.load("imported/Textures/Blocks.png");
-    let held = materials.add(held_material(atlas.clone()));
+    let held = fog_materials.add(held_material(atlas.clone()));
     spawn_camera_attachments(
         &mut commands,
         *camera,
@@ -181,14 +182,14 @@ pub fn setup(
         warmup: Some(warmup),
     });
 }
-fn held_material(texture: Handle<Image>) -> StandardMaterial {
-    StandardMaterial {
+fn held_material(texture: Handle<Image>) -> crate::air_fog_view::FogMaterial {
+    crate::air_fog_view::material(StandardMaterial {
         fog_enabled: false,
         base_color_texture: Some(texture),
         alpha_mode: AlphaMode::Mask(0.001),
         unlit: true,
         ..default()
-    }
+    })
 }
 pub fn held_mesh(value: u32, catalog: &Catalog) -> Mesh {
     if let Some(mesh) = crate::draw_models::mesh(value, crate::draw_models::Mode::First) {
@@ -269,6 +270,7 @@ pub fn update(
     catalog: Res<Catalog>,
     assets: Res<AssetServer>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut fog_materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut previous: Local<Option<(u32, u8)>>,
     camera: Single<&Transform, (With<Player>, Without<Hand>, Without<Held>)>,
@@ -278,7 +280,7 @@ pub fn update(
             &mut Transform,
             &mut Visibility,
             &mut Mesh3d,
-            &mut MeshMaterial3d<StandardMaterial>,
+            &mut MeshMaterial3d<crate::air_fog_view::FogMaterial>,
         ),
         (With<Held>, Without<Hand>),
     >,
@@ -332,7 +334,7 @@ pub fn update(
                 m.texture(crate::draw_models::Mode::First)
             });
             *held.3 = MeshMaterial3d(
-                materials.add(held_material(assets.load(format!("imported/{texture}")))),
+                fog_materials.add(held_material(assets.load(format!("imported/{texture}")))),
             );
         }
         if *previous != Some((key, light)) {

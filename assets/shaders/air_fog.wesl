@@ -4,7 +4,7 @@ import bevy_pbr::render::{
     pbr_bindings::{material,base_color_texture,base_color_sampler},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard,apply_pbr_lighting,main_pass_post_lighting_processing},
-    pbr_types::{pbr_input_new,STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT,STANDARD_MATERIAL_FLAGS_UNLIT_BIT},
+    pbr_types::{pbr_input_new,STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT,STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT,STANDARD_MATERIAL_FLAGS_UNLIT_BIT},
 };
 import package::shaders::world_fog;
 @fragment
@@ -16,30 +16,50 @@ fn fragment(in:VertexOutput,@builtin(front_facing) is_front:bool)->FragmentOutpu
             sample.uv=clamp(in.uv,in.uv_b-half_tile,in.uv_b+half_tile);
         }
     }
-    @if(SCB_UNLIT_TERRAIN)
+    var unlit=false;
+    @if(SCB_UNLIT_TERRAIN) {unlit=true;}
+    @else {unlit=(material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT)!=0u;}
     var input=pbr_input_new();
-    @else
-    var input=pbr_input_from_standard_material(sample,is_front);
-    @if(SCB_UNLIT_TERRAIN) {
+    var out:FragmentOutput;
+    var vertex_alpha=1.0;
+    @if(VERTEX_COLORS) {vertex_alpha=in.color.a;}
+    if unlit {
         input.world_position=in.world_position;
         input.frag_coord=in.position;
         input.material.flags=material.flags;
         input.material.alpha_cutoff=material.alpha_cutoff;
-        @if(VERTEX_COLORS) {input.material.base_color=in.color;}
-        input.material.base_color*=material.base_color;
-        input.material.base_color*=textureSampleBias(base_color_texture,base_color_sampler,sample.uv,view.mip_bias);
-    }
-    input.material.base_color=alpha_discard(input.material.flags,input.material.alpha_cutoff,input.material.base_color);
-    var out:FragmentOutput;
-    out.color=input.material.base_color;
-    @if(!SCB_UNLIT_TERRAIN)
-    if (input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT)==0u {out.color=apply_pbr_lighting(input);}
-    let air=world_fog::parameters(material.base_color.a);
-    if air.haze.w>0.0 && (input.material.flags & STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT)!=0u {
-        input.material.flags=input.material.flags & ~STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
-        var alpha=1.0;
-        @if(VERTEX_COLORS) {alpha=in.color.a;}
-        out.color=world_fog::apply(air,out.color,input.world_position.xyz,alpha);
+        var v_color=vec4<f32>(1.0);
+        @if(VERTEX_COLORS) {v_color=in.color;}
+        var tex=vec4<f32>(1.0);
+        @if(SCB_UNLIT_TERRAIN) {
+            tex=textureSampleBias(base_color_texture,base_color_sampler,sample.uv,view.mip_bias);
+        } @else {
+            @if(VERTEX_UVS_A) {
+                if (material.flags & STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT)!=0u {
+                    tex=textureSampleBias(base_color_texture,base_color_sampler,sample.uv,view.mip_bias);
+                }
+            }
+        }
+        let alpha=v_color.a*material.base_color.a*tex.a;
+        var srgb=world_fog::multiply_srgb(v_color.rgb,material.base_color.rgb)*world_fog::linear_to_srgb(tex.rgb);
+        out.color=alpha_discard(input.material.flags,input.material.alpha_cutoff,vec4<f32>(srgb,alpha));
+        let air=world_fog::parameters(material.base_color.a);
+        if air.haze.w>0.0 && (input.material.flags & STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT)!=0u {
+            input.material.flags=input.material.flags & ~STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
+            out.color=world_fog::apply_srgb(air,out.color,input.world_position.xyz,vertex_alpha);
+        }
+        out.color=vec4<f32>(world_fog::srgb_to_linear(out.color.rgb),out.color.a);
+    } else {
+        @if(!SCB_UNLIT_TERRAIN) {
+            input=pbr_input_from_standard_material(sample,is_front);
+            input.material.base_color=alpha_discard(input.material.flags,input.material.alpha_cutoff,input.material.base_color);
+            out.color=apply_pbr_lighting(input);
+            let air=world_fog::parameters(material.base_color.a);
+            if air.haze.w>0.0 && (input.material.flags & STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT)!=0u {
+                input.material.flags=input.material.flags & ~STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
+                out.color=world_fog::apply(air,out.color,input.world_position.xyz,vertex_alpha);
+            }
+        }
     }
     out.color=main_pass_post_lighting_processing(input,out.color);
     return out;

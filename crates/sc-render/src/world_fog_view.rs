@@ -79,7 +79,8 @@ pub struct ParticleAndItems<'w> {
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Diagnostics<'w, 's> {
     sources: Query<'w, 's, (&'static ModelSource, &'static MeshMaterial3d<FogMaterial>)>,
-    hands: FirstPersonMaterials<'w, 's>,
+    hands: FirstPersonHandMaterials<'w, 's>,
+    helds: FirstPersonHeldMaterials<'w, 's>,
     standard: Res<'w, Assets<StandardMaterial>>,
     fog: Res<'w, Assets<FogMaterial>>,
     air: Res<'w, air_fog_view::Presentation>,
@@ -88,15 +89,10 @@ pub struct Diagnostics<'w, 's> {
     clothes: Res<'w, Assets<crate::clothing_view::ClothingMaterial>>,
     assets: Res<'w, AssetServer>,
 }
-type FirstPersonMaterials<'w, 's> = Query<
-    'w,
-    's,
-    &'static MeshMaterial3d<StandardMaterial>,
-    Or<(
-        With<crate::first_person::Hand>,
-        With<crate::first_person::Held>,
-    )>,
->;
+type FirstPersonHandMaterials<'w, 's> =
+    Query<'w, 's, &'static MeshMaterial3d<StandardMaterial>, With<crate::first_person::Hand>>;
+type FirstPersonHeldMaterials<'w, 's> =
+    Query<'w, 's, &'static MeshMaterial3d<FogMaterial>, With<crate::first_person::Held>>;
 impl Diagnostics<'_, '_> {
     pub fn report(&self, server_creatures: usize) -> serde_json::Value {
         let linked = self
@@ -126,6 +122,15 @@ impl Diagnostics<'_, '_> {
             .filter(|(_, m)| !m.extension.fixed)
             .map(|(_, m)| serde_json::json!({"fog_enabled":m.base.fog_enabled,"layer":model_layer}))
             .collect();
-        serde_json::json!({"server_creatures":server_creatures,"wrapped_model_meshes":self.sources.iter().count(),"valid_source_links_and_fragment_alpha_fog":linked,"animated_legs":self.legs.iter().count(),"first_person_materials":self.hands.iter().count(),"first_person_fog_disabled":self.hands.iter().all(|h|self.standard.get(&h.0).is_some_and(|m|!m.fog_enabled)),"particle_materials":particles,"shaft_materials":shafts,"clothing_materials":clothes})
+        let first_person_count = self.hands.iter().count() + self.helds.iter().count();
+        let first_person_fog_disabled = self
+            .hands
+            .iter()
+            .all(|h| self.standard.get(&h.0).is_some_and(|m| !m.fog_enabled))
+            && self
+                .helds
+                .iter()
+                .all(|h| self.fog.get(&h.0).is_some_and(|m| !m.base.fog_enabled));
+        serde_json::json!({"server_creatures":server_creatures,"wrapped_model_meshes":self.sources.iter().count(),"valid_source_links_and_fragment_alpha_fog":linked,"animated_legs":self.legs.iter().count(),"first_person_materials":first_person_count,"first_person_fog_disabled":first_person_fog_disabled,"particle_materials":particles,"shaft_materials":shafts,"clothing_materials":clothes})
     }
 }
