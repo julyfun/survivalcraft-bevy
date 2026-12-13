@@ -102,12 +102,12 @@ impl Join {
             }
             if let Some(setup) = self.setup.as_mut()
                 && let Ok(setup) = setup.get_mut()
-                && let Ok((settings, password)) = setup.requests.try_recv()
+                && let Ok((settings, password, join_password)) = setup.requests.try_recv()
             {
                 self.proposal = Some(sc_server::server_management::Action::Create {
                     settings: Box::new(settings),
                     password,
-                    join_password: None,
+                    join_password,
                 });
                 self.socket.send(&ClientMessage::InspectServer {
                     version: VERSION,

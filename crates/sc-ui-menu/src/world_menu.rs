@@ -96,7 +96,11 @@ pub enum Request {
     Leave,
     QuitToHome,
     Properties(PathBuf),
-    Apply(Box<sc_server::world_library::Draft>, sc_world::world_rules::Rules),
+    Apply(
+        Box<sc_server::world_library::Draft>,
+        sc_world::world_rules::Rules,
+        Option<String>,
+    ),
     ApplyPlayer(
         Box<sc_server::world_library::Draft>,
         sc_sim::authority::edit::PlayerEdit,
@@ -108,7 +112,7 @@ impl Request {
         match self {
             Self::Refresh => "ui-world-scanning",
             Self::Properties(_) => "ui-busy-loading-properties",
-            Self::Apply(_, _) | Self::Leave | Self::QuitToHome => "ui-busy-saving-world",
+            Self::Apply(_, _, _) | Self::Leave | Self::QuitToHome => "ui-busy-saving-world",
             Self::ApplyPlayer(_, edit) => match edit {
                 sc_sim::authority::edit::PlayerEdit::Delete => "ui-busy-deleting-player",
                 sc_sim::authority::edit::PlayerEdit::Update { .. }
@@ -164,7 +168,7 @@ impl Drop for Worker {
 }
 struct RemoteSetup {
     status: Mutex<Receiver<(sc_world::protocol::SetupState, String)>>,
-    requests: mpsc::SyncSender<(Settings, String)>,
+    requests: mpsc::SyncSender<(Settings, String, Option<String>)>,
     state: Option<sc_world::protocol::SetupState>,
     submitting: bool,
 }
@@ -179,6 +183,8 @@ pub struct Browser {
     server_player: String,
     server_password: String,
     server_password_open: bool,
+    pub(crate) join_password: String,
+    join_password_prompt: Option<SocketAddr>,
     server_properties: Option<(SocketAddr, sc_server::server_management::WorldInfo)>,
     server_delete: Option<ServerDelete>,
     pub request: Option<Request>,
@@ -192,7 +198,7 @@ pub struct Browser {
     pub discard_open: bool,
     pub delete_confirmation: Option<Entry>,
     options_parent: Option<Page>,
-    options_description: Option<PlayerOption>,
+    pub(crate) options_description: Option<&'static str>,
     worker: Option<Worker>,
     worker_label: Option<&'static str>,
     entering: Option<Instant>,
@@ -220,6 +226,8 @@ impl Browser {
             .into(),
             server_password: String::new(),
             server_password_open: false,
+            join_password: String::new(),
+            join_password_prompt: None,
             server_properties: None,
             server_delete: None,
             request: None,
@@ -294,6 +302,7 @@ impl Browser {
         self.server_create = Some(address);
         self.server_address = address.to_string();
         self.server_password.clear();
+        self.join_password.clear();
         self.mode_open = false;
         self.error.clear();
         self.dirty = true;
@@ -310,6 +319,7 @@ impl Browser {
     ) {
         self.server_create = None;
         self.server_password.clear();
+        self.join_password.clear();
         self.mode_open = false;
         #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
         let form = PlayerForm::new(PlayerTarget::EnterWeb(address), saved_name, false, None);
@@ -319,6 +329,45 @@ impl Browser {
     }
     fn is_server_new_world(&self) -> bool {
         self.setup.is_some() || self.server_create.is_some()
+    }
+    pub(crate) fn is_web_local_world(&self) -> bool {
+        cfg!(all(target_arch = "wasm32", feature = "web-preview"))
+            && !self.is_server_new_world()
+            && self.server_properties.is_none()
+    }
+    fn original_join_access(&self) -> Option<sc_world::server_management::JoinAccess> {
+        self.server_properties
+            .as_ref()
+            .map(|(_, world)| world.rules.join_access)
+            .or_else(|| self.properties.as_ref().map(|draft| draft.rules.join_access))
+    }
+    fn has_join_password_edit(&self) -> bool {
+        !self.join_password.is_empty()
+            && self.form.join_access == sc_world::server_management::JoinAccess::PasswordRequired
+    }
+    fn validate_join_password_for_save(&self) -> Result<(), String> {
+        use sc_world::server_management::{JoinAccess, valid_password};
+        if self.form.join_access != JoinAccess::PasswordRequired {
+            return Ok(());
+        }
+        if self.join_password.is_empty() {
+            if self.original_join_access() == Some(JoinAccess::PasswordRequired) {
+                return Ok(());
+            }
+            return Err("ui-server-join-password-required".into());
+        }
+        if !valid_password(&self.join_password) {
+            return Err("ui-server-join-password-length".into());
+        }
+        Ok(())
+    }
+    fn take_join_password_for_save(&mut self) -> Result<Option<String>, String> {
+        self.validate_join_password_for_save()?;
+        if !self.has_join_password_edit() {
+            self.join_password.clear();
+            return Ok(None);
+        }
+        Ok(Some(std::mem::take(&mut self.join_password)))
     }
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     pub fn prompt_web_name(&mut self, game: &mut Session, address: SocketAddr, name: Option<&str>) {
@@ -335,6 +384,7 @@ impl Browser {
                 .as_ref()
                 .map_or_else(|| self.server_player.clone(), |f| f.name.clone()),
             Field::Password => self.server_password.clone(),
+            Field::JoinPassword => self.join_password.clone(),
             Field::Name => String::from_utf16_lossy(&self.form.name.0),
             Field::Seed => String::from_utf16_lossy(&self.form.seed.0),
         }
@@ -352,6 +402,8 @@ impl Browser {
         self.setup = None;
         self.server_create = None;
         self.server_password.clear();
+        self.join_password.clear();
+        self.join_password_prompt = None;
         self.mode_open = false;
         self.options_parent = None;
         self.options_description = None;
@@ -393,6 +445,7 @@ impl Browser {
         self.server_delete = None;
         self.player_setup = None;
         self.server_password.clear();
+        self.join_password.clear();
         self.dirty = true;
         self.server_password_open = false;
     }
@@ -505,12 +558,15 @@ pub enum Action {
     CancelDelete,
     Options,
     PlayerOption(PlayerOption),
+    CycleJoinAccess,
+    ConfirmJoinPassword,
 }
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Address,
     PlayerName,
     Password,
+    JoinPassword,
     Name,
     Seed,
 }
@@ -529,7 +585,7 @@ pub struct ReadOnlySeed;
 #[derive(Component)]
 pub struct CreateButton;
 #[derive(Component)]
-struct PasswordMask;
+struct PasswordMask(Field);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ServerDelete {
     Character,
@@ -672,9 +728,11 @@ pub fn lifecycle(world: &mut World) {
                     respawn: rules.adventure_respawn,
                     mechanics: rules.survival_mechanics,
                     friendly_fire: rules.friendly_fire,
+                    join_access: rules.join_access,
                     ..Default::default()
                 };
                 browser.properties = Some(draft);
+                browser.join_password.clear();
                 browser.mode_open = false;
                 browser.discard_open = false;
                 browser.delete_confirmation = None;
@@ -749,6 +807,14 @@ pub fn lifecycle(world: &mut World) {
                     browser.setup = None;
                     browser.player_setup = None;
                     browser.server_password.clear();
+                    browser.join_password.clear();
+                    if remote
+                        && (error == "ui-server-join-password-required"
+                            || error == "ui-server-join-password-invalid")
+                        && let Ok(address) = browser.server_address.parse::<SocketAddr>()
+                    {
+                        browser.join_password_prompt = Some(address);
+                    }
                     browser.error = error;
                     if !cfg!(target_arch = "wasm32") && !remote {
                         browser.request = Some(Request::Refresh);
@@ -859,9 +925,17 @@ pub fn lifecycle(world: &mut World) {
             browser.dirty = true;
             return;
         }
+        let join_password = match browser.take_join_password_for_save() {
+            Ok(join_password) => join_password,
+            Err(error) => {
+                browser.error = error;
+                browser.dirty = true;
+                return;
+            }
+        };
         if let Some(setup) = browser.setup.as_mut() {
             if setup.state == Some(sc_world::protocol::SetupState::Create) && !setup.submitting {
-                match setup.requests.try_send((settings, password)) {
+                match setup.requests.try_send((settings, password, join_password)) {
                     Ok(()) => setup.submitting = true,
                     Err(_) => browser.error = "ui-server-setup-disconnected".into(),
                 }
@@ -905,8 +979,16 @@ fn run_desktop(world: &mut World, request: Request) {
         let (address, name, female, skin) = (*address, name.clone(), *female, skin.clone());
         let use_token = matches!(request, Request::Connect(..));
         let root = &world.resource::<Browser>().library.root;
-        let credential = sc_server::server_connection::server_credentials(root, address);
+        let credential = world
+            .get_resource::<crate::server_directory::Directory>()
+            .map(|directory| directory.credentials_path(root, address))
+            .unwrap_or_else(|| sc_server::server_connection::server_credentials(root, address));
         let legacy = sc_server::server_connection::credentials(root, address, &name);
+        let join_password = {
+            let mut browser = world.resource_mut::<Browser>();
+            let value = std::mem::take(&mut browser.join_password);
+            (!value.is_empty()).then_some(value)
+        };
         let update_name = use_token
             && world
                 .get_resource::<crate::server_directory::Directory>()
@@ -933,11 +1015,12 @@ fn run_desktop(world: &mut World, request: Request) {
                     .as_ref()
                     .map_err(Clone::clone)
                     .and_then(|token| {
-                        Client::remote_with_token(
+                        Client::remote_with_join_password(
                             address,
                             (name, update_name, female, skin),
                             &credential,
                             token.clone(),
+                            join_password,
                             Some(&worker_cancel),
                             Some(&bridge),
                         )
@@ -982,6 +1065,22 @@ fn run_desktop(world: &mut World, request: Request) {
     let quit_to_home = matches!(request, Request::QuitToHome);
     let label = request.busy_key();
     let catalog = world.resource::<sc_world::catalog::Catalog>().clone();
+    let create_join_password = if matches!(request, Request::Create) {
+        match world
+            .resource_mut::<Browser>()
+            .take_join_password_for_save()
+        {
+            Ok(password) => password,
+            Err(error) => {
+                let mut browser = world.resource_mut::<Browser>();
+                browser.error = error;
+                browser.dirty = true;
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let (library, settings, elapsed, bind) = {
         let b = world.resource::<Browser>();
         (
@@ -1032,8 +1131,8 @@ fn run_desktop(world: &mut World, request: Request) {
                     Request::Properties(path) => {
                         return library.properties(&path, &catalog).map(Job::Properties);
                     }
-                    Request::Apply(draft, rules) => {
-                        library.apply_properties(&draft, rules, None, &catalog)?;
+                    Request::Apply(draft, rules, join_password) => {
+                        library.apply_properties(&draft, rules, join_password.as_deref(), &catalog)?;
                         return Ok(Job::Closed);
                     }
                     Request::ApplyPlayer(draft, edit) => {
@@ -1046,7 +1145,12 @@ fn run_desktop(world: &mut World, request: Request) {
                         };
                     }
                     Request::Create => {
-                        let (core, _lease) = library.create(settings, None, catalog, elapsed)?;
+                        let (core, _lease) = library.create(
+                            settings,
+                            create_join_password.as_deref(),
+                            catalog,
+                            elapsed,
+                        )?;
                         return Ok(Job::CreatedLocal(core.storage.save));
                     }
                     Request::Load(path, profile) => {
@@ -1126,75 +1230,97 @@ fn field(p: &mut ChildSpawnerCommands, key: &'static str, field: Field, value: &
                 ..default()
             },
         ));
-        p.spawn(Node {
-            width: Val::Px(400.),
-            height: Val::Px(60.),
-            position_type: PositionType::Relative,
-            ..default()
-        })
-        .with_children(|p| {
-            let mut input = p.spawn((
-                TextInput,
-                bevy::input_focus::tab_navigation::TabIndex(
-                    if matches!(field, Field::Name | Field::Address) {
-                        0
-                    } else {
-                        1
-                    },
-                ),
-                field,
-                EditableText::new(value),
-                TextCursorStyle::default(),
-                TextFont::from_font_size(30.),
-                TextColor(if field == Field::Password {
-                    Color::NONE
-                } else {
-                    Color::WHITE
-                }),
+        inline_password_input(p, key, field, value, 400., true);
+    });
+}
+fn inline_password_input(
+    p: &mut ChildSpawnerCommands,
+    key: &'static str,
+    field: Field,
+    value: &str,
+    width: f32,
+    enabled: bool,
+) {
+    let masked = matches!(field, Field::Password | Field::JoinPassword);
+    let mask_char = if field == Field::JoinPassword { "*" } else { "•" };
+    p.spawn(Node {
+        width: Val::Px(width),
+        height: Val::Px(if enabled { 60. } else { 50. }),
+        position_type: PositionType::Relative,
+        align_items: AlignItems::Center,
+        ..default()
+    })
+    .with_children(|p| {
+        if !enabled {
+            p.spawn((
                 Node {
-                    width: Val::Px(400.),
+                    width: Val::Px(width),
                     height: Val::Px(50.),
                     padding: UiRect::horizontal(Val::Px(10.)),
                     border: UiRect::all(Val::Px(2.)),
                     ..default()
                 },
-                BackgroundColor(Color::srgb_u8(28, 29, 28)),
-                BorderColor::all(Color::srgb_u8(100, 104, 100)),
+                BackgroundColor(Color::srgb_u8(20, 21, 20)),
+                BorderColor::all(Color::srgb_u8(62, 64, 62)),
             ));
-            input.observe(edited);
-            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            input.observe(sc_ui_hud::web_touch::edit_text(
-                key,
-                field == Field::Password,
+            return;
+        }
+        let mut input = p.spawn((
+            TextInput,
+            bevy::input_focus::tab_navigation::TabIndex(
+                if matches!(field, Field::Name | Field::Address) {
+                    0
+                } else {
+                    1
+                },
+            ),
+            field,
+            EditableText::new(value),
+            TextCursorStyle::default(),
+            TextFont::from_font_size(30.),
+            TextColor(if masked { Color::NONE } else { Color::WHITE }),
+            Node {
+                width: Val::Px(width),
+                height: Val::Px(50.),
+                padding: UiRect::horizontal(Val::Px(10.)),
+                border: UiRect::all(Val::Px(2.)),
+                ..default()
+            },
+            BackgroundColor(Color::srgb_u8(28, 29, 28)),
+            BorderColor::all(Color::srgb_u8(100, 104, 100)),
+        ));
+        input.observe(edited);
+        #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+        input.observe(sc_ui_hud::web_touch::edit_text(key, masked));
+        #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
+        let _ = key;
+        if masked {
+            p.spawn((
+                PasswordMask(field),
+                text(&mask_char.repeat(value.chars().count()), 24.),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(12.),
+                    top: px(10.),
+                    max_width: px(width - 20.),
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
             ));
-            if field == Field::Password {
-                p.spawn((
-                    PasswordMask,
-                    text(&"•".repeat(value.chars().count()), 24.),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: px(12.),
-                        top: px(10.),
-                        max_width: px(380.),
-                        overflow: Overflow::clip(),
-                        ..default()
-                    },
-                ));
-            }
-            if field == Field::Seed {
-                p.spawn((
-                    SeedHint,
-                    localized("ui-world-seed-hint", 18.),
-                    TextColor(Color::srgb_u8(96, 96, 96)),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(10.),
-                        top: Val::Px(13.),
-                        ..default()
-                    },
-                ));
-            }
-        });
+        }
+        if field == Field::Seed {
+            p.spawn((
+                SeedHint,
+                localized("ui-world-seed-hint", 18.),
+                TextColor(Color::srgb_u8(96, 96, 96)),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(10.),
+                    top: Val::Px(13.),
+                    ..default()
+                },
+            ));
+        }
     });
 }
 fn sidebar_title(page: Page, browser: &Browser, locale: &I18n) -> String {
@@ -1333,12 +1459,21 @@ fn server_list(
         );
     }
     p.spawn(frontend::list_panel()).with_children(|p| {
-        if directory.scanning() && directory.online.is_empty() && !directory.managing {
+        if directory.scanning() && !directory.has_any_world() && !directory.managing {
             p.spawn(localized("ui-server-discovering", 24.));
-        } else if directory.online.is_empty() && !directory.managing {
+        } else if !directory.has_any_world() && !directory.managing {
             p.spawn(localized("ui-server-list-empty", 24.));
         }
-        let mut spawn_server_row = |address: SocketAddr, status: Option<&sc_server::server_management::Status>| {
+        let join_password_suffix = |access| {
+            if access == sc_world::server_management::JoinAccess::PasswordRequired {
+                format!(" | {}", locale.text("ui-option-join-password-required"))
+            } else {
+                String::new()
+            }
+        };
+        let spawn_server_row = |p: &mut ChildSpawnerCommands,
+                                address: SocketAddr,
+                                status: Option<&sc_server::server_management::Status>| {
             let endpoint = directory
                 .label(address)
                 .map_or_else(|| address.to_string(), |key| locale.text(key));
@@ -1350,13 +1485,14 @@ fn server_list(
                         world.rules.name.clone()
                     },
                     format!(
-                        "{} | {} | {} | {address}",
+                        "{} | {}{} | {} | {address}",
                         locale.mode_name(world.rules.mode),
                         locale.text(if world.joined {
                             "ui-server-world-joined"
                         } else {
                             "ui-server-world-new-character"
                         }),
+                        join_password_suffix(world.rules.join_access),
                         endpoint
                     ),
                     if world.joined {
@@ -1384,11 +1520,37 @@ fn server_list(
         };
         if directory.managing {
             for &address in directory.addresses() {
-                spawn_server_row(address, directory.online.get(&address));
+                spawn_server_row(p, address, directory.online.get(&address));
             }
         } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            for (&address, beacon) in &directory.lan {
+                let name = if beacon.name.is_empty() {
+                    address.to_string()
+                } else {
+                    beacon.name.clone()
+                };
+                let detail = format!(
+                    "{} | {}{} | {address}",
+                    locale.text("ui-server-lan"),
+                    locale.mode_name(beacon.mode),
+                    join_password_suffix(beacon.join_access),
+                );
+                world_row(
+                    p,
+                    assets,
+                    Action::SelectServer(address),
+                    directory.selected == Some(address),
+                    &name,
+                    &detail,
+                    Color::srgb_u8(124, 197, 114),
+                );
+            }
             for (&address, status) in &directory.online {
-                spawn_server_row(address, Some(status));
+                if directory.is_lan(address) {
+                    continue;
+                }
+                spawn_server_row(p, address, Some(status));
             }
         }
     });
@@ -1905,6 +2067,7 @@ pub fn draw(
                 || browser.delete_confirmation.is_some()
                 || browser.server_delete.is_some()
                 || browser.server_password_open
+                || browser.join_password_prompt.is_some()
                 || player_delete_open
             {
                 p.spawn((
@@ -1933,7 +2096,9 @@ pub fn draw(
                         BackgroundColor(Color::srgb_u8(24, 25, 24)),
                     ))
                     .with_children(|p| {
-                        if browser.server_password_open {
+                        if browser.join_password_prompt.is_some() {
+                            p.spawn(localized("ui-server-join-password-prompt", 24.));
+                        } else if browser.server_password_open {
                             p.spawn(localized("ui-server-edit-password-required", 24.));
                             if browser
                                 .server_properties
@@ -1974,7 +2139,14 @@ pub fn draw(
                             p.spawn(localized("ui-world-discard-title", 30.));
                             p.spawn(localized("ui-world-discard-message", 24.));
                         }
-                        if browser.server_password_open
+                        if browser.join_password_prompt.is_some() {
+                            field(
+                                p,
+                                "ui-server-join-password",
+                                Field::JoinPassword,
+                                &browser.join_password,
+                            );
+                        } else if browser.server_password_open
                             || browser.server_delete == Some(ServerDelete::World)
                         {
                             field(
@@ -1984,7 +2156,10 @@ pub fn draw(
                                 &browser.server_password,
                             );
                         }
-                        if browser.server_password_open || browser.server_delete.is_some() {
+                        if browser.join_password_prompt.is_some()
+                            || browser.server_password_open
+                            || browser.server_delete.is_some()
+                        {
                             p.spawn((
                                 ErrorLabel,
                                 text("", 20.),
@@ -1997,7 +2172,10 @@ pub fn draw(
                             ..default()
                         })
                         .with_children(|p| {
-                            if browser.server_password_open {
+                            if browser.join_password_prompt.is_some() {
+                                button(p, "ui-world-play", 240., Action::ConfirmJoinPassword);
+                                button(p, "ui-server-cancel", 240., Action::Back);
+                            } else if browser.server_password_open {
                                 button(p, "ui-world-apply", 240., Action::ConfirmServerEdit);
                                 button(p, "ui-server-cancel", 240., Action::Back);
                             } else if browser.delete_confirmation.is_some()
@@ -2088,6 +2266,8 @@ fn activate(
         || (browser.discard_open && !matches!(action, Action::Discard | Action::KeepEditing))
         || (browser.server_password_open
             && !matches!(action, Action::ConfirmServerEdit | Action::Back))
+        || (browser.join_password_prompt.is_some()
+            && !matches!(action, Action::ConfirmJoinPassword | Action::Back))
         || (browser.server_properties.is_some()
             && directory.as_ref().is_some_and(|directory| directory.busy()))
         || ((browser.delete_confirmation.is_some()
@@ -2119,6 +2299,17 @@ fn activate(
         Action::PlayServer if game.page == Page::Multiplayer => {
             if let Some(directory) = directory.as_deref() {
                 play_server(&mut browser, directory, &mut game);
+            }
+        }
+        Action::ConfirmJoinPassword if game.page == Page::Multiplayer => {
+            if let Some(address) = browser.join_password_prompt {
+                if !sc_world::server_management::valid_password(&browser.join_password) {
+                    browser.error = "ui-server-join-password-length".into();
+                } else if let Some(directory) = directory.as_deref() {
+                    browser.join_password_prompt = None;
+                    browser.error.clear();
+                    play_server_with_password(&mut browser, directory, &mut game, address);
+                }
             }
         }
         Action::ManageServers if game.page == Page::Multiplayer => {
@@ -2163,6 +2354,7 @@ fn activate(
                     respawn: rules.adventure_respawn,
                     mechanics: rules.survival_mechanics,
                     friendly_fire: rules.friendly_fire,
+                    join_access: rules.join_access,
                     ..Default::default()
                 };
                 browser.server_player = directory
@@ -2172,6 +2364,7 @@ fn activate(
                     .into();
                 browser.server_properties = Some((address, world));
                 browser.server_password.clear();
+                browser.join_password.clear();
                 browser.error.clear();
                 frontend::navigate_quietly(&mut game, Page::Properties);
             }
@@ -2391,6 +2584,7 @@ fn activate(
             let mut form = Settings::default();
             form.enter_new(false, &mut browser.random);
             browser.form = form;
+            browser.join_password.clear();
             browser.error.clear();
             frontend::navigate_quietly(&mut game, Page::NewWorld);
         }
@@ -2407,9 +2601,17 @@ fn activate(
             if browser.form.name.valid_name()
                 && changed(&browser)
                 && let Ok(rules) = browser.form.rules()
-                && let Some(draft) = browser.properties.take()
             {
-                browser.request = Some(Request::Apply(Box::new(draft), rules));
+                match browser.take_join_password_for_save() {
+                    Ok(join_password) => {
+                        if let Some(draft) = browser.properties.take() {
+                            browser.error.clear();
+                            browser.request =
+                                Some(Request::Apply(Box::new(draft), rules, join_password));
+                        }
+                    }
+                    Err(error) => browser.error = error,
+                }
             }
         }
         Action::Discard => {
@@ -2447,25 +2649,42 @@ fn activate(
         }
         Action::PlayerOption(option) if game.page == Page::WorldOptions => {
             if option.toggle(&mut browser.form) {
-                browser.options_description = Some(option);
+                browser.options_description = Some(options::description_key(option));
+            }
+        }
+        Action::CycleJoinAccess if game.page == Page::WorldOptions => {
+            if !browser.is_web_local_world() {
+                browser.form.join_access = browser.form.join_access.next();
+                if browser.form.join_access
+                    != sc_world::server_management::JoinAccess::PasswordRequired
+                {
+                    browser.join_password.clear();
+                }
+                browser.options_description = Some("ui-option-join-access-description");
             }
         }
         Action::Create if browser.form.name.valid_name() => {
             browser.error.clear();
             if let Some(address) = browser.server_create {
                 if let Some(directory) = directory.as_deref_mut() {
-                    let result = take_server_password(&mut browser).and_then(|password| {
-                        directory.manage(
-                            &browser.library.root,
-                            address,
-                            sc_server::server_management::Action::Create {
-                                settings: Box::new(browser.form.clone()),
-                                password,
-                                join_password: None,
-                            },
-                            None,
-                        )
-                    });
+                    let result = take_server_password(&mut browser)
+                        .and_then(|password| {
+                            browser
+                                .take_join_password_for_save()
+                                .map(|join_password| (password, join_password))
+                        })
+                        .and_then(|(password, join_password)| {
+                            directory.manage(
+                                &browser.library.root,
+                                address,
+                                sc_server::server_management::Action::Create {
+                                    settings: Box::new(browser.form.clone()),
+                                    password,
+                                    join_password,
+                                },
+                                None,
+                            )
+                        });
                     browser.error = result.err().unwrap_or_default();
                 }
             } else {
@@ -2498,19 +2717,46 @@ fn play_server(
 ) {
     let Some(address) = directory
         .selected
-        .filter(|address| directory.online.contains_key(address))
+        .filter(|address| directory.is_joinable(*address))
     else {
         return;
     };
+    if let Some(access) = directory.join_access(address) {
+        if access == sc_world::server_management::JoinAccess::NotAllowed {
+            browser.error = "ui-server-join-not-allowed".into();
+            return;
+        }
+        #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
+        if access == sc_world::server_management::JoinAccess::PasswordRequired {
+            let creds = directory.credentials_path(&browser.library.root, address);
+            if sc_server::server_connection::read_join_password(&creds).is_none() {
+                browser.server_address = address.to_string();
+                browser.join_password.clear();
+                browser.error.clear();
+                browser.join_password_prompt = Some(address);
+                return;
+            }
+        }
+    }
+    play_server_with_password(browser, directory, game, address);
+}
+
+fn play_server_with_password(
+    browser: &mut Browser,
+    directory: &crate::server_directory::Directory,
+    game: &mut Session,
+    address: SocketAddr,
+) {
+    let is_lan = directory.is_lan(address);
     let world = directory
         .online
         .get(&address)
         .and_then(|status| status.world.as_ref());
     browser.server_address = address.to_string();
-    let Some(world) = world else {
+    if !is_lan && world.is_none() {
         browser.open_server_create(game, address);
         return;
-    };
+    }
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     {
         let _ = world;
@@ -2522,10 +2768,15 @@ fn play_server(
     #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
     {
         let has_token = directory.token(&browser.library.root, address).is_some();
-        if world.joined && has_token {
+        let can_resume = if is_lan {
+            has_token
+        } else {
+            world.is_some_and(|w| w.joined) && has_token
+        };
+        if can_resume {
             let name = directory
                 .player_name(address)
-                .or(world.character_name.as_deref())
+                .or_else(|| world.and_then(|w| w.character_name.as_deref()))
                 .unwrap_or("Player")
                 .to_string();
             browser.server_player = name.clone();
@@ -2533,8 +2784,8 @@ fn play_server(
             browser.request = Some(Request::Connect(
                 address,
                 name,
-                world.character_female,
-                world.character_skin.clone(),
+                world.is_some_and(|w| w.character_female),
+                world.map_or_else(String::new, |w| w.character_skin.clone()),
             ));
         } else {
             let saved_name = directory
@@ -2600,15 +2851,18 @@ fn apply_server_changes(
                 return Err("ui-world-invalid-name".into());
             }
             if !browser.server_password_open {
+                browser.validate_join_password_for_save()?;
                 browser.server_password_open = true;
                 return Ok(());
             }
+            let password = take_server_password(browser)?;
+            let join_password = browser.take_join_password_for_save()?;
             (
                 Remote::Edit {
                     world: id,
                     rules: Some(rules),
-                    password: Some(take_server_password(browser)?),
-                    join_password: None,
+                    password: Some(password),
+                    join_password,
                     character: None,
                 },
                 None,
@@ -2630,7 +2884,7 @@ fn server_changes(
     world: &sc_server::server_management::WorldInfo,
 ) -> Result<Option<sc_world::world_rules::Rules>, String> {
     let rules = browser.form.rules()?;
-    Ok((rules != world.rules).then_some(rules))
+    Ok((rules != world.rules || browser.has_join_password_edit()).then_some(rules))
 }
 fn play_selected(browser: &mut Browser, game: &mut Session) {
     if let Some(entry) = browser.selected.and_then(|i| browser.entries.get(i)).cloned() {
@@ -2646,12 +2900,19 @@ fn play_selected(browser: &mut Browser, game: &mut Session) {
     }
 }
 fn changed(browser: &Browser) -> bool {
-    browser
-        .properties
-        .as_ref()
-        .is_some_and(|draft| browser.form.rules().is_ok_and(|rules| rules != draft.rules))
+    browser.properties.as_ref().is_some_and(|draft| {
+        browser.has_join_password_edit()
+            || browser.form.rules().is_ok_and(|rules| rules != draft.rules)
+    })
 }
 fn back(browser: &mut Browser, game: &mut Session) {
+    if browser.join_password_prompt.is_some() {
+        browser.join_password_prompt = None;
+        browser.join_password.clear();
+        browser.error.clear();
+        browser.dirty = true;
+        return;
+    }
     if game.page == Page::PlayerSetup {
         if let Some(form) = browser.player_setup.as_mut() {
             if form.skin_open {
@@ -2721,23 +2982,36 @@ fn edited(
     event: On<bevy::text::TextEditChange>,
     mut inputs: Query<(&Field, &mut EditableText)>,
     mut browser: ResMut<Browser>,
-    mut masks: Query<&mut Text, With<PasswordMask>>,
+    mut masks: Query<(&PasswordMask, &mut Text)>,
 ) {
     let Ok((field, mut editable)) = inputs.get_mut(event.event_target()) else {
         return;
     };
     let value = editable.value().to_string();
-    if *field == Field::Password {
-        browser.server_password = value
+    if matches!(field, Field::Password | Field::JoinPassword) {
+        let filtered: String = value
             .chars()
             .filter(|c| !c.is_control())
             .take(128)
             .collect();
-        for mut mask in &mut masks {
-            **mask = "•".repeat(browser.server_password.chars().count());
+        let mask_char = if *field == Field::JoinPassword {
+            "*"
+        } else {
+            "•"
+        };
+        if *field == Field::JoinPassword {
+            browser.join_password = filtered.clone();
+            browser.options_description = Some("ui-option-join-password-description");
+        } else {
+            browser.server_password = filtered.clone();
         }
-        if editable.value() != browser.server_password.as_str() {
-            editable.editor_mut().set_text(&browser.server_password);
+        for (which, mut mask) in &mut masks {
+            if which.0 == *field {
+                **mask = mask_char.repeat(filtered.chars().count());
+            }
+        }
+        if editable.value() != filtered.as_str() {
+            editable.editor_mut().set_text(&filtered);
         }
         return;
     }
@@ -2863,16 +3137,20 @@ pub fn refresh(
                 }
             }
             Action::PlayServer => directory.as_ref().is_some_and(|directory| {
-                directory
-                    .selected
-                    .is_some_and(|address| directory.online.contains_key(&address))
+                directory.selected.is_some_and(|address| {
+                    directory.is_joinable(address)
+                        && directory.join_access(address)
+                            != Some(sc_world::server_management::JoinAccess::NotAllowed)
+                })
             }),
             Action::ServerProperties => directory.as_ref().is_some_and(|directory| {
                 directory
                     .selected
+                    .filter(|address| !directory.is_lan(*address))
                     .and_then(|address| directory.online.get(&address))
                     .is_some_and(|info| info.world.is_some())
             }),
+            Action::CycleJoinAccess => !browser.is_web_local_world(),
             Action::RemoveServer => directory.as_ref().is_some_and(|directory| {
                 directory
                     .selected
@@ -3094,7 +3372,7 @@ mod loading_tests {
         lifecycle(app.world_mut());
         assert_eq!(
             proposals.try_recv().unwrap(),
-            (draft.clone(), "capture password".into())
+            (draft.clone(), "capture password".into(), None)
         );
         assert!(
             app.world()
@@ -3400,7 +3678,7 @@ mod loading_tests {
                     sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap();
                 let (core, lease) = browser
                     .library
-                    .create(browser.form.clone(), catalog.clone(), 1)
+                    .create(browser.form.clone(), None, catalog.clone(), 1)
                     .unwrap();
                 let path = core.storage.save.clone();
                 drop(core);

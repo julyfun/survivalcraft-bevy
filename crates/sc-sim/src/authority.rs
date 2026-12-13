@@ -974,16 +974,18 @@ impl Core {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn ensure_identity(&mut self) -> Result<&mut sc_world::server_management::Identity, String> {
-        if self.online.is_none() {
-            let next = self
-                .simulation
-                .player_ids()
-                .next_back()
-                .unwrap_or(0)
-                .saturating_add(1);
-            self.online = Some(sc_world::server_management::Identity::create(None, next)?);
+        if self.online.is_some() {
+            return self.online.as_mut().ok_or_else(|| "Identity missing".into());
         }
-        Ok(self.online.as_mut().expect("identity initialized"))
+        let next = self
+            .simulation
+            .player_ids()
+            .next_back()
+            .unwrap_or(0)
+            .saturating_add(1);
+        Ok(self
+            .online
+            .insert(sc_world::server_management::Identity::create(None, next)?))
     }
 
     #[cfg(not(target_arch = "wasm32"))]

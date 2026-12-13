@@ -8,7 +8,7 @@ use std::{
 /// no UI object, filesystem path, Core or player state is transported.
 pub struct SetupChannel {
     pub status: std::sync::mpsc::SyncSender<(sc_world::protocol::SetupState, String)>,
-    pub requests: std::sync::mpsc::Receiver<(sc_world::world_browser::Settings, String)>,
+    pub requests: std::sync::mpsc::Receiver<(sc_world::world_browser::Settings, String, Option<String>)>,
 }
 
 pub fn address(value: &str) -> Result<SocketAddr, &'static str> {

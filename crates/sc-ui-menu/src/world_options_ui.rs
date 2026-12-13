@@ -16,7 +16,15 @@ fn label_key(option: PlayerOption) -> &'static str {
         PlayerOption::FriendlyFire => "ui-option-friendly-fire",
     }
 }
-fn description_key(option: PlayerOption) -> &'static str {
+pub(super) fn join_access_key(access: sc_world::server_management::JoinAccess) -> &'static str {
+    use sc_world::server_management::JoinAccess;
+    match access {
+        JoinAccess::Allowed => "ui-option-join-allowed",
+        JoinAccess::PasswordRequired => "ui-option-join-password-required",
+        JoinAccess::NotAllowed => "ui-option-join-not-allowed",
+    }
+}
+pub(super) fn description_key(option: PlayerOption) -> &'static str {
     match option {
         PlayerOption::Respawn => "ui-option-respawn-description",
         PlayerOption::Mechanics => "ui-option-mechanics-description",
@@ -24,6 +32,9 @@ fn description_key(option: PlayerOption) -> &'static str {
     }
 }
 pub(super) fn draw(p: &mut ChildSpawnerCommands, browser: &Browser, locale: &I18n) {
+    let web_local = browser.is_web_local_world();
+    let password_enabled = !web_local
+        && browser.form.join_access == sc_world::server_management::JoinAccess::PasswordRequired;
     p.spawn((
         Node {
             width: Val::Percent(100.),
@@ -70,15 +81,64 @@ pub(super) fn draw(p: &mut ChildSpawnerCommands, browser: &Browser, locale: &I18
                 );
             });
         }
+        p.spawn(Node {
+            column_gap: Val::Px(20.),
+            align_items: AlignItems::Center,
+            flex_shrink: 0.,
+            ..default()
+        })
+        .with_children(|p| {
+            p.spawn((
+                localized("ui-option-join-access", 24.),
+                TextColor(Color::srgb_u8(160, 160, 160)),
+                Node {
+                    width: Val::Px(410.),
+                    ..default()
+                },
+            ));
+            button(
+                p,
+                join_access_key(browser.form.join_access),
+                310.,
+                Action::CycleJoinAccess,
+            );
+        });
+        p.spawn(Node {
+            column_gap: Val::Px(20.),
+            align_items: AlignItems::Center,
+            flex_shrink: 0.,
+            ..default()
+        })
+        .with_children(|p| {
+            p.spawn((
+                localized("ui-option-join-password", 24.),
+                TextColor(if password_enabled {
+                    Color::srgb_u8(160, 160, 160)
+                } else {
+                    Color::srgb_u8(100, 100, 100)
+                }),
+                Node {
+                    width: Val::Px(410.),
+                    ..default()
+                },
+            ));
+            inline_password_input(
+                p,
+                "ui-option-join-password",
+                Field::JoinPassword,
+                &browser.join_password,
+                310.,
+                password_enabled,
+            );
+        });
     });
+    let description = browser
+        .options_description
+        .or(web_local.then_some("ui-option-join-access-web-disabled"))
+        .map(|key| locale.text(key))
+        .unwrap_or_default();
     p.spawn((
-        text(
-            &browser
-                .options_description
-                .map(|option| locale.text(description_key(option)))
-                .unwrap_or_default(),
-            20.,
-        ),
+        text(&description, 20.),
         TextColor(Color::srgb_u8(160, 160, 160)),
         Node {
             height: Val::Px(80.),

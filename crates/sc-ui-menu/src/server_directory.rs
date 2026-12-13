@@ -188,6 +188,10 @@ pub struct Directory {
     presets: Vec<Preset>,
     book: Option<Book>,
     pub online: BTreeMap<SocketAddr, Status>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub lan: BTreeMap<SocketAddr, sc_server::lan::Beacon>,
+    #[cfg(not(target_arch = "wasm32"))]
+    lan_scanner: Option<sc_server::lan::Scanner>,
     pub selected: Option<SocketAddr>,
     pub managing: bool,
     refresh: bool,
@@ -209,6 +213,10 @@ impl Plugin for ServerDirectory {
             presets,
             book: None,
             online: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            lan: BTreeMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            lan_scanner: None,
             selected: None,
             managing: false,
             refresh: true,
@@ -241,8 +249,58 @@ impl Directory {
     }
 
     pub fn token(&self, root: &Path, address: SocketAddr) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.is_lan(address) {
+            return sc_server::server_connection::read_token(&self.credentials_path(root, address))
+                .ok()
+                .flatten();
+        }
         let route = transport::route_for(self, address);
         transport::token(root, address, route.as_deref())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn credentials_path(&self, root: &Path, address: SocketAddr) -> std::path::PathBuf {
+        if let Some(beacon) = self.lan.get(&address) {
+            sc_server::server_connection::world_credentials(root, beacon.world_id)
+        } else {
+            sc_server::server_connection::server_credentials(root, address)
+        }
+    }
+
+    pub fn is_lan(&self, address: SocketAddr) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.lan.contains_key(&address)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = address;
+            false
+        }
+    }
+
+    pub fn is_joinable(&self, address: SocketAddr) -> bool {
+        self.is_lan(address) || self.online.contains_key(&address)
+    }
+
+    pub fn has_any_world(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.lan.is_empty() {
+            return true;
+        }
+        !self.online.is_empty()
+    }
+
+    pub fn join_access(&self, address: SocketAddr) -> Option<sc_server::server_management::JoinAccess> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(beacon) = self.lan.get(&address) {
+            return Some(beacon.join_access);
+        }
+        self.online
+            .get(&address)
+            .and_then(|status| status.world.as_ref())
+            .map(|world| world.rules.join_access)
     }
 
     pub fn refresh(&mut self) {
@@ -525,6 +583,11 @@ fn update(
         if directory.on_page {
             directory.on_page = false;
             directory.scan = None;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                directory.lan_scanner = None;
+                directory.lan.clear();
+            }
         }
         return;
     }
@@ -549,9 +612,34 @@ fn update(
     }
     if directory.managing {
         directory.scan = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            directory.lan_scanner = None;
+        }
         return;
     }
     let mut dirty = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if directory.lan_scanner.is_none() {
+            directory.lan_scanner = sc_server::lan::Scanner::open();
+        }
+        if let Some(scanner) = &mut directory.lan_scanner
+            && scanner.poll()
+        {
+            directory.lan = scanner
+                .entries()
+                .map(|(address, beacon)| (address, beacon.clone()))
+                .collect();
+            if directory
+                .selected
+                .is_some_and(|address| !directory.is_joinable(address))
+            {
+                directory.selected = None;
+            }
+            dirty = true;
+        }
+    }
     if directory.refresh {
         directory.refresh = false;
         let round = ScanRound::new(directory.addresses(), &directory.presets);

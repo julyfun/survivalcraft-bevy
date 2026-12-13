@@ -478,12 +478,12 @@ impl Client {
                         last_ping = Instant::now();
                     }
                     if let Some(setup) = setup
-                        && let Ok((settings, password)) = setup.requests.try_recv()
+                        && let Ok((settings, password, join_password)) = setup.requests.try_recv()
                     {
                         proposal = Some(sc_server::server_management::Action::Create {
                             settings: Box::new(settings),
                             password,
-                            join_password: None,
+                            join_password,
                         });
                         io.send(&ClientMessage::InspectServer {
                             version: VERSION,

@@ -622,7 +622,7 @@ fn setup_normal_client_bridge_keeps_heartbeat_and_commits_resume_credentials_onl
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(!save.exists());
-    requests.send((settings(), PASSWORD.into())).unwrap();
+    requests.send((settings(), PASSWORD.into(), None)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let (client, welcome) = loop {
         server.cycle().unwrap();
@@ -694,7 +694,7 @@ fn setup_cancel_after_proposal_drains_welcome_and_retains_the_accepted_identity(
             std::thread::sleep(Duration::from_millis(2));
         }
         if !waiting {
-            requests.send((settings(), PASSWORD.into())).unwrap();
+            requests.send((settings(), PASSWORD.into(), None)).unwrap();
         }
         // Hold the real wire at the proposal/commit boundary to deterministically
         // cancel at the race window. Production generation/admission are unchanged.

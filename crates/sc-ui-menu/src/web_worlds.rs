@@ -144,7 +144,7 @@ pub(super) fn run(world: &mut World, request: Request) {
             elapsed: browser.started.elapsed().as_millis() as u64,
         },
         Request::Properties(path) => Operation::Properties { path },
-        Request::Apply(draft, rules) => Operation::Apply {
+        Request::Apply(draft, rules, _) => Operation::Apply {
             path: draft.path(),
             draft,
             rules,
