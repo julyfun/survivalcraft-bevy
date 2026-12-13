@@ -26,6 +26,7 @@ pub(super) struct Patient<'a> {
 }
 pub(super) struct Context<'a> {
     pub player: PlayerId,
+    pub female: bool,
     pub position: [f32; 3],
     pub frame: &'a Frame,
     pub rules: &'a Rules,
@@ -150,6 +151,7 @@ fn apply_effects(
 ) {
     let mut sounds = Vec::new();
     let mut noise = false;
+    let voice_paths = sc_core::player_profile::voice(context.female);
     for effect in effects {
         match effect {
             sickness::Effect::Moan | sickness::Effect::PukeSound => {
@@ -163,9 +165,9 @@ fn apply_effects(
                 {
                     sounds.push(Effect::Sound {
                         directory: if effect == sickness::Effect::Moan {
-                            "Audio/Creatures/MaleMoan"
+                            voice_paths.moan
                         } else {
-                            "Audio/Creatures/MalePuke"
+                            voice_paths.puke
                         },
                         pitch,
                         position: context.position,
@@ -232,6 +234,7 @@ pub(super) fn update_sickness(
         let delayed = disease.delayed(frame.game_time);
         let context = Context {
             player,
+            female: values.female,
             position: body.body.position,
             frame: &frame,
             rules: &rules,

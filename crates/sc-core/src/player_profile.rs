@@ -83,3 +83,26 @@ pub fn model_asset(female: bool) -> &'static str {
         "imported/Models/HumanMale.glb#Scene0"
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Voice {
+    pub pain: &'static str,
+    pub moan: &'static str,
+    pub puke: &'static str,
+}
+
+pub const fn voice(female: bool) -> Voice {
+    if female {
+        Voice {
+            pain: "Audio/Creatures/FemalePain",
+            moan: "Audio/Creatures/FemaleMoan",
+            puke: "Audio/Creatures/FemalePuke",
+        }
+    } else {
+        Voice {
+            pain: "Audio/Creatures/MalePain",
+            moan: "Audio/Creatures/MaleMoan",
+            puke: "Audio/Creatures/MalePuke",
+        }
+    }
+}

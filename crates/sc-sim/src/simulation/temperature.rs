@@ -47,6 +47,7 @@ type PlayerData = (
     &'static Identity,
     &'static PhysicalBody,
     &'static mut Life,
+    &'static CharacterValues,
     &'static mut Conditions,
     &'static Equipment,
     &'static mut PlayerProjection,
@@ -65,8 +66,17 @@ pub(super) fn update(
         .collect();
     ordered.sort_by_key(|(id, _)| *id);
     for (_, entity) in ordered {
-        let Ok((_, identity, body, mut life, mut conditions, equipment, mut projection, pending)) =
-            players.get_mut(entity)
+        let Ok((
+            _,
+            identity,
+            body,
+            mut life,
+            values,
+            mut conditions,
+            equipment,
+            mut projection,
+            pending,
+        )) = players.get_mut(entity)
         else {
             continue;
         };
@@ -158,7 +168,7 @@ pub(super) fn update(
                     if frame.age > *last + 1. {
                         *last = frame.age;
                         events.blasts.push(sc_world::blast::Effect::Sound {
-                            directory: "Audio/Creatures/MaleMoan".into(),
+                            directory: sc_core::player_profile::voice(values.female).moan.into(),
                             pitch: -0.1 + 0.2 * random.unit(),
                             position: body.body.position,
                             minimum: 4.,

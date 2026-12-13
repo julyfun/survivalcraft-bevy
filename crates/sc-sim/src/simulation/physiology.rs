@@ -429,6 +429,7 @@ fn process_gear(
                         && sc_world::food::properties(transfer.source.value)
                             .is_some_and(|properties| properties.nutrition > 0.);
                     if feeding {
+                        let female = values.female;
                         super::disease::feed(
                             &mut super::disease::Patient {
                                 life: &mut life,
@@ -439,6 +440,7 @@ fn process_gear(
                             },
                             &super::disease::Context {
                                 player: request.player,
+                                female,
                                 position: body.body.position,
                                 frame: &frame,
                                 rules: &rules,

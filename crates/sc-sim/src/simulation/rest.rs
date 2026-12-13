@@ -302,7 +302,7 @@ pub(super) fn fatigue(
                     if frame.game_time > *last + 1. {
                         *last = frame.game_time;
                         events.disease.push(super::disease::Effect::Sound {
-                            directory: "Audio/Creatures/MaleMoan",
+                            directory: sc_core::player_profile::voice(values.female).moan,
                             pitch: -0.1 + 0.2 * random.unit(),
                             position: body.body.position,
                             minimum: 4.,

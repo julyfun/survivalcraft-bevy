@@ -606,7 +606,9 @@ fn update_players(
                         *last = c.time;
                         events.players.push(PlayerEffect::Blast(
                             sc_world::blast::Effect::CreatureSound {
-                                directory: "Audio/Creatures/MalePain".into(),
+                                directory: sc_core::player_profile::voice(values.female)
+                                    .pain
+                                    .into(),
                                 pitch: -0.1 + 0.2 * random.unit(),
                                 position: physical.body.position,
                                 minimum: 4.,

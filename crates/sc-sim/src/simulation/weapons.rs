@@ -42,6 +42,7 @@ pub enum Effect {
         direction: Vec3,
     },
     Moan {
+        directory: &'static str,
         position: Vec3,
         pitch: f32,
     },
@@ -584,6 +585,7 @@ fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String
         if runtime.frame.age > *last + 1. {
             *last = runtime.frame.age;
             runtime.events.effects.push(Effect::Moan {
+                directory: sc_core::player_profile::voice(pawn.values.female).moan,
                 position: pawn.body.eye_with_yaw(pawn.values.yaw),
                 pitch: -0.1 + 0.2 * random.unit(),
             });
@@ -705,10 +707,14 @@ fn publish_effect(world: &mut World, effect: Effect) -> Result<(), String> {
                 },
             )?;
         }
-        Effect::Moan { position, pitch } => effects::publish_blast(
+        Effect::Moan {
+            directory,
+            position,
+            pitch,
+        } => effects::publish_blast(
             world,
             sc_world::blast::Effect::Sound {
-                directory: "Audio/Creatures/MaleMoan".into(),
+                directory: directory.into(),
                 pitch,
                 position: position.to_array(),
                 minimum: 4.,
