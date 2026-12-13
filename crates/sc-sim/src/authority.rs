@@ -777,7 +777,7 @@ impl Core {
             .calendar
             .view(core.simulation.time().elapsed);
         core.simulation.terrain_mut().set_environment(environment);
-        core.simulation.terrain_mut().weather = core.simulation.time().weather.view();
+        core.simulation.terrain_mut().weather = core.simulation.time().weather_view();
         core.simulation.terrain_mut().moving =
             sc_world::moving_blocks::colliders_from(core.simulation.moving_active());
         Ok(core)
@@ -1073,6 +1073,15 @@ impl Core {
             }
             return self.simulation.cycle_period(id);
         }
+        if matches!(intent, Intent::ToggleFog) {
+            if self.mode() != sc_world::world_rules::Mode::Creative {
+                return Err("Fog changes require Creative mode".into());
+            }
+            if let Some(error) = &self.simulation_error {
+                return Err(error.clone());
+            }
+            return self.simulation.toggle_fog();
+        }
         if matches!(intent, Intent::Choke) {
             if self.simulation_error.is_none()
                 && let Err(error) = self.simulation.choke_player(id)
@@ -1128,7 +1137,9 @@ impl Core {
             | Intent::ClothingMove { .. }
             | Intent::CloseCrafting => unreachable!("inventory handled by ECS transaction"),
             Intent::Save => self.simulation.request_save(true),
-            Intent::CycleTime => unreachable!("time change handled before inventory dispatch"),
+            Intent::CycleTime | Intent::ToggleFog => {
+                unreachable!("creative climate change handled before inventory dispatch")
+            }
             Intent::Respawn
             | Intent::Sleep
             | Intent::WakeUp
@@ -1398,7 +1409,7 @@ impl Core {
     pub fn world_state(&self) -> ServerMessage {
         ServerMessage::WorldState {
             rules: self.rules(),
-            weather: self.simulation.time().weather.view(),
+            weather: self.simulation.time().weather_view(),
             environment: self
                 .simulation
                 .time()

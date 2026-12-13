@@ -214,6 +214,7 @@ ui-delay-invalid = This delay or item cannot be edited.
 
 ui-too-many-creatures = Too many creatures
 
+ui-fog-button = Fog
 ui-time-button = Time [T]
 ui-touch-time-button = Time
 ui-time-pointer-hint = Hold Alt to click

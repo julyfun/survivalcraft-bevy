@@ -530,7 +530,7 @@ impl Peer {
             rules: core.rules(),
             lightning: core.simulation.storm().shown.clone(),
             game_time: core.simulation.time().calendar.game_time,
-            weather: core.simulation.time().weather.view(),
+            weather: core.simulation.time().weather_view(),
             environment: core
                 .simulation
                 .time()

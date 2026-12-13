@@ -38,7 +38,7 @@ pub fn prepare_course(core: &mut sc_sim::authority::Core) -> Result<(), String> 
         .time_mut()
         .weather
         .update(elapsed, 25., season);
-    core.simulation.terrain_mut().weather = core.simulation.time().weather.view();
+    core.simulation.terrain_mut().weather = core.simulation.time().weather_view();
     // Isolated course population is prepared before the same production server
     // takes ownership; the rendering client only receives creature snapshots.
     core.simulation.clear_creatures();

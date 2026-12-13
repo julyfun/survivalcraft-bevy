@@ -160,7 +160,7 @@ pub fn prepare_course(core: &mut sc_sim::authority::Core) {
     // Existing reference courses specify dry weather; weather courses opt in.
     core.simulation.time_mut().weather = sc_world::weather::State::new(core.simulation.seed());
     core.simulation.time_mut().weather.enabled = false;
-    core.simulation.terrain_mut().weather = core.simulation.time().weather.view();
+    core.simulation.terrain_mut().weather = core.simulation.time().weather_view();
     core.simulation.set_naked_spawn(true);
     core.simulation.terrain_mut().chunks.clear();
     core.simulation.terrain_mut().storage_mut().pending.clear();

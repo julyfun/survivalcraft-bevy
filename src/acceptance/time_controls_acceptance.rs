@@ -2,33 +2,39 @@
 use super::*;
 use sc_world::world_rules::{Mode, Rules};
 
+fn harness(mode: Mode, weather: bool) -> (Harness, usize, usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = core(dir.path(), mode != Mode::Creative).unwrap();
+    c.simulation.time_mut().weather.enabled = weather;
+    c.apply_initial_rules(Rules {
+        mode,
+        ..Default::default()
+    })
+    .unwrap();
+    let runtime = Runtime::new(
+        c,
+        Some("127.0.0.1:0".parse().unwrap()),
+        Arc::new(AtomicBool::new(false)),
+        None,
+    )
+    .unwrap();
+    let mut h = Harness {
+        runtime,
+        peers: Vec::new(),
+        _dir: dir,
+    };
+    let local = h.add(false, None).unwrap();
+    let tcp = h.add(true, None).unwrap();
+    for who in [local, tcp] {
+        inventory_command(&mut h, who, Intent::Input(Input::default()), true).unwrap();
+    }
+    (h, local, tcp)
+}
+
 #[test]
 fn time_controls_authority_permissions_replication_and_persistence() {
     for mode in Mode::ALL {
-        let dir = tempfile::tempdir().unwrap();
-        let mut c = core(dir.path(), mode != Mode::Creative).unwrap();
-        c.apply_initial_rules(Rules {
-            mode,
-            ..Default::default()
-        })
-        .unwrap();
-        let runtime = Runtime::new(
-            c,
-            Some("127.0.0.1:0".parse().unwrap()),
-            Arc::new(AtomicBool::new(false)),
-            None,
-        )
-        .unwrap();
-        let mut h = Harness {
-            runtime,
-            peers: Vec::new(),
-            _dir: dir,
-        };
-        let local = h.add(false, None).unwrap();
-        let tcp = h.add(true, None).unwrap();
-        for who in [local, tcp] {
-            inventory_command(&mut h, who, Intent::Input(Input::default()), true).unwrap();
-        }
+        let (mut h, local, tcp) = harness(mode, false);
         let before = h.runtime.core.simulation.time().calendar.offset;
         let elapsed = h.runtime.core.simulation.time().elapsed;
         for who in [local, tcp] {
@@ -104,4 +110,71 @@ fn time_controls_authority_permissions_replication_and_persistence() {
             assert_eq!(h.runtime.core.simulation.time().calendar.offset, before);
         }
     }
+}
+
+#[test]
+fn fog_controls_authority_permissions_replication_and_persistence() {
+    for mode in Mode::ALL {
+        let (mut h, local, tcp) = harness(mode, true);
+        let elapsed = h.runtime.core.simulation.time().elapsed;
+        let sequence = h.peers[local].send(Intent::ToggleFog).unwrap();
+        h.wait(|h| h.peers[local].accepted(sequence).is_some())
+            .unwrap();
+        assert_eq!(
+            h.peers[local].accepted(sequence),
+            Some(mode == Mode::Creative),
+            "{}",
+            mode.name()
+        );
+        assert_eq!(h.runtime.core.simulation.time().elapsed, elapsed);
+        if mode == Mode::Creative {
+            h.wait(|h| {
+                h.peers
+                    .iter()
+                    .all(|p| p.weather.as_ref().is_some_and(|w| w.enabled && w.fog_started))
+            })
+            .unwrap();
+            inventory_command(
+                &mut h,
+                local,
+                Intent::Input(Input {
+                    active: true,
+                    ..Default::default()
+                }),
+                true,
+            )
+            .unwrap();
+            h.wait(|h| {
+                h.peers
+                    .iter()
+                    .all(|p| p.weather.as_ref().is_some_and(|w| w.fog_intensity > 0.))
+            })
+            .unwrap();
+            let save_after_tick = h.runtime.core.tick() + 1;
+            h.peers[tcp].saved_tick = 0;
+            let save_seq = h.peers[tcp].send(Intent::Save).unwrap();
+            h.wait(|h| {
+                h.peers[tcp].accepted(save_seq) == Some(true)
+                    && h.peers[tcp].saved_tick >= save_after_tick
+            })
+            .unwrap();
+            let restored = Core::open(h.runtime.core.launch_config(), catalog()).unwrap();
+            let t = restored.simulation.time();
+            assert!(t.weather.enabled);
+            assert!(t.weather.fog_started(t.elapsed));
+            assert!(t.weather.fog_end.is_none());
+
+            inventory_command(&mut h, tcp, Intent::ToggleFog, true).unwrap();
+            h.wait(|h| {
+                h.peers
+                    .iter()
+                    .all(|p| p.weather.as_ref().is_some_and(|w| !w.fog_started))
+            })
+            .unwrap();
+        }
+    }
+
+    // Weather-disabled Creative world must reject ToggleFog.
+    let (mut h, local, _) = harness(Mode::Creative, false);
+    inventory_command(&mut h, local, Intent::ToggleFog, false).unwrap();
 }

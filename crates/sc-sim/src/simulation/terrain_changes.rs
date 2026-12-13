@@ -145,7 +145,7 @@ pub(super) fn publish_environment(
     mut terrain: ResMut<Terrain>,
 ) -> Result<(), String> {
     let environment = environment?;
-    terrain.weather = time.weather.view();
+    terrain.weather = time.weather_view();
     terrain.set_environment(environment);
     for id in &connected.0 {
         let entity = identities

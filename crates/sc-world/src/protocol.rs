@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 57;
+pub const VERSION: u32 = 58;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -123,6 +123,7 @@ pub enum Intent {
     },
     Save,
     CycleTime,
+    ToggleFog,
     Sleep,
     InspectStats,
     Choke,
@@ -582,8 +583,8 @@ mod remote_player_tests {
     use super::*;
 
     #[test]
-    fn remote_player_view_round_trips_held_item_and_aim_on_v57() {
-        assert_eq!(VERSION, 57);
+    fn remote_player_view_round_trips_held_item_and_aim_on_v58() {
+        assert_eq!(VERSION, 58);
         let aim = crate::weapon_aim::View {
             slot: 0,
             direction: [0., 0., -1.],

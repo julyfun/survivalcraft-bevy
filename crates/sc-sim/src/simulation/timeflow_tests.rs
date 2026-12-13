@@ -139,7 +139,7 @@ fn ecs_time_climate_preserves_the_lightning_rng_boundary_and_session_clocks() {
             serde_json::to_value(&state.weather).unwrap(),
             serde_json::to_value(&weather).unwrap()
         );
-        assert_eq!(state.weather.view(), weather.view());
+        assert_eq!(state.weather_view(), weather.view(elapsed));
         assert_eq!(state.elapsed, elapsed);
         assert_eq!(state.calendar.game_time, calendar.game_time);
         assert_eq!(
@@ -329,7 +329,7 @@ fn climate_and_storm_resources_survive_interleaved_authority_phases() {
         assert_eq!(authority.time().elapsed, elapsed);
         assert_eq!(authority.time().calendar.game_time, calendar.game_time);
         assert_eq!(authority.time().policy.factor, 1.5);
-        assert_eq!(authority.time().weather.view(), weather.view());
+        assert_eq!(authority.time().weather_view(), weather.view(elapsed));
         assert_eq!(
             authority.time().weather.random.state(),
             weather.random.state()

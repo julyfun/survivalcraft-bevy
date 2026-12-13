@@ -207,6 +207,7 @@ ui-delay-invalid = 无法编辑此延时或物品。
 
 ui-too-many-creatures = 生物数量过多
 
+ui-fog-button = 雾
 ui-time-button = 时间 [T]
 ui-touch-time-button = 时间
 ui-time-pointer-hint = 按住 Alt 可用鼠标点击

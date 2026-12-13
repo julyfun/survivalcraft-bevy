@@ -5961,7 +5961,7 @@ pub fn weather() -> Result<serde_json::Value, String> {
             "Rain exposure or roof shelter does not affect wetness",
         )?;
         require(
-            h.peers[owner].weather == Some(h.runtime.core.simulation.time().weather.view()),
+            h.peers[owner].weather == Some(h.runtime.core.simulation.time().weather_view()),
             "Weather snapshot differs from authority",
         )?;
         let paused = serde_json::to_value(&h.runtime.core.simulation.time().weather).unwrap();
@@ -6084,7 +6084,7 @@ pub fn weather() -> Result<serde_json::Value, String> {
                 c.step();
             }
             require(
-                a.simulation.time().weather.view() == b.simulation.time().weather.view(),
+                a.simulation.time().weather_view() == b.simulation.time().weather_view(),
                 "Weather forks diverged after reload",
             )?;
         }

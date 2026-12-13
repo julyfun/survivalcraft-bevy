@@ -116,7 +116,7 @@ impl Welcome {
             rules: Default::default(),
             lightning: None,
             game_time: 0.,
-            weather: sc_world::weather::State::new(0).view(),
+            weather: sc_world::weather::State::new(0).view(0.),
             environment: sc_world::calendar::State::default().view(0.),
             seed: 0,
             seed_text: String::new(),
@@ -713,8 +713,10 @@ impl Client {
         None
     }
     pub fn queue(&mut self, intent: Intent) {
-        if matches!(intent, Intent::CycleTime)
-            && self.pending.iter().any(|i| matches!(i, Intent::CycleTime))
+        if (matches!(intent, Intent::CycleTime)
+            && self.pending.iter().any(|i| matches!(i, Intent::CycleTime)))
+            || (matches!(intent, Intent::ToggleFog)
+                && self.pending.iter().any(|i| matches!(i, Intent::ToggleFog)))
         {
             return;
         }

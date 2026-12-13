@@ -2,13 +2,20 @@
 use sc_core::noise::Random;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
+    pub enabled: bool,
+    pub fog_started: bool,
     pub precipitation: f32,
     pub lightning: f32,
     pub fog_intensity: f32,
     pub fog_progress: f32,
     pub fog_seed: i32,
+}
+impl Default for View {
+    fn default() -> Self {
+        State::new(0).view(0.)
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct State {
@@ -81,7 +88,7 @@ impl State {
     }
     pub fn fog_started(&self, time: f64) -> bool {
         time >= self.fog_start
-            && time < self.fog_end.unwrap_or(f64::INFINITY) - f64::from(self.fog_ramp)
+            && time + f64::from(self.fog_ramp) < self.fog_end.unwrap_or(f64::INFINITY)
     }
     pub fn manual_precipitation_start(&mut self, time: f64) {
         self.precipitation_start = time;
@@ -100,6 +107,13 @@ impl State {
     pub fn manual_fog_end(&mut self, time: f64) {
         self.fog_ramp = 3.;
         self.fog_end = Some(time + 3.);
+    }
+    pub fn toggle_manual_fog(&mut self, time: f64) {
+        if self.fog_started(time) {
+            self.manual_fog_end(time);
+        } else {
+            self.manual_fog_start(time);
+        }
     }
     pub fn update(&mut self, time: f64, dt: f32, season: u8) {
         self.update_precipitation(time, dt, season);
@@ -172,8 +186,10 @@ impl State {
             self.fog_intensity = (self.fog_intensity - dt / self.fog_ramp).clamp(0., 1.);
         }
     }
-    pub fn view(&self) -> View {
+    pub fn view(&self, time: f64) -> View {
         View {
+            enabled: self.enabled,
+            fog_started: self.enabled && self.fog_started(time),
             precipitation: self.precipitation,
             lightning: self.lightning,
             fog_intensity: self.fog_intensity,
@@ -430,5 +446,37 @@ mod tests {
                 assert!(loaded.valid());
             }
         }
+    }
+
+    #[test]
+    fn manual_fog_toggle_handles_boundaries_and_view_state() {
+        let mut state = super::State::new(7);
+        assert!(state.view(0.).enabled);
+        assert!(!state.view(0.).fog_started);
+
+        // Start, ramp partially, stop mid-fade at power-of-two crossing (62.1), and re-start.
+        state.toggle_manual_fog(60.1);
+        assert!(state.view(60.1).fog_started);
+        state.update_fog(62.1, 1.5, 0);
+        assert!(state.fog_intensity > 0. && state.fog_intensity < 1.);
+        state.toggle_manual_fog(62.1);
+        assert!(!state.view(62.1).fog_started);
+        state.update_fog(63.1, 1.0, 0);
+        assert!(state.fog_intensity > 0.);
+        state.toggle_manual_fog(63.1);
+        assert!(state.view(63.1).fog_started);
+
+        // Natural fog window can also be ended manually.
+        state.fog_start = 100.;
+        state.fog_end = Some(400.);
+        state.fog_ramp = 25.;
+        assert!(state.view(150.).fog_started);
+        state.toggle_manual_fog(150.);
+        assert!(!state.view(150.).fog_started);
+
+        // Disabled weather always reports enabled=false, fog_started=false in View.
+        state.enabled = false;
+        assert!(!state.view(150.).enabled);
+        assert!(!state.view(150.).fog_started);
     }
 }

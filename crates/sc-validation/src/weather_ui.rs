@@ -55,7 +55,7 @@ pub fn prepare_course(
         .time_mut()
         .weather
         .update(elapsed, 1., season);
-    core.simulation.terrain_mut().weather = core.simulation.time().weather.view();
+    core.simulation.terrain_mut().weather = core.simulation.time().weather_view();
     core.save()
 }
 #[derive(Resource, Default)]

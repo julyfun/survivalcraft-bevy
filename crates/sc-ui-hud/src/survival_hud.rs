@@ -337,7 +337,7 @@ pub fn activate(
     }
     match panel {
         Panel::More => {
-            if let Some(mut more) = more.filter(|_| crate::time_controls::visible(&game)) {
+            if let Some(mut more) = more.filter(|_| crate::time_controls::more_visible(&game)) {
                 more.0 = !more.0;
             }
         }
@@ -432,7 +432,7 @@ pub fn update(
                 .set_if_neq(Val::Px(top));
         }
         let show = match panel {
-            Panel::More => crate::time_controls::visible(&game),
+            Panel::More => crate::time_controls::more_visible(&game),
             Panel::Flight => show_hud && creative,
             Panel::Crouch => show_hud && weapon,
             _ => show_hud,

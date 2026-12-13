@@ -9,6 +9,11 @@ pub struct WorldTime {
     pub weather: sc_world::weather::State,
     pub policy: sc_world::sleep::TimePolicy,
 }
+impl WorldTime {
+    pub fn weather_view(&self) -> sc_world::weather::View {
+        self.weather.view(self.elapsed)
+    }
+}
 impl Default for WorldTime {
     fn default() -> Self {
         Self {
@@ -30,6 +35,7 @@ pub enum Operation {
         season: u8,
     },
     CyclePeriod,
+    ToggleFog,
 }
 #[derive(Resource, Default)]
 pub struct Requests(pub Vec<Operation>);
@@ -237,6 +243,14 @@ fn process(
                 let elapsed = state.elapsed;
                 events.period = Some(state.calendar.next_period(elapsed));
             }
+            Operation::ToggleFog => {
+                if !state.weather.enabled {
+                    events.error = Some("Fog changes require weather effects".into());
+                    return;
+                }
+                let elapsed = state.elapsed;
+                state.weather.toggle_manual_fog(elapsed);
+            }
         }
         frame.age = state.elapsed;
         frame.game_time = state.calendar.game_time;
@@ -300,6 +314,17 @@ impl AuthorityWorld {
             .resource_mut::<effects::Outbox>()
             .0
             .push((player, sc_world::protocol::ServerMessage::TimeNotice(period)));
+        self.request_save(true);
+        Ok(())
+    }
+    pub fn toggle_fog(&mut self) -> Result<(), String> {
+        self.world.insert_resource(self.phase_frame());
+        let events = run_time_step(&mut self.world, Operation::ToggleFog);
+        if let Some(error) = events.error {
+            return Err(error);
+        }
+        let weather = self.time().weather_view();
+        self.terrain_mut().weather = weather;
         self.request_save(true);
         Ok(())
     }
