@@ -167,7 +167,7 @@ pub(super) fn draw_skin_dialog(
         return;
     }
     let selected_id = player_profile::normalize_skin(&form.skin, form.female);
-    let backdrop = frontend::list_dialog(
+    let dialog = frontend::list_dialog(
         p,
         (Text::new(""), Localized("ui-player-select-skin")),
         540.,
@@ -246,7 +246,7 @@ pub(super) fn draw_skin_dialog(
         },
     );
     p.commands()
-        .entity(backdrop)
+        .entity(dialog.backdrop)
         .insert((Button, Action::Back))
         .observe(activate);
 }

@@ -1845,7 +1845,7 @@ pub fn draw(
                 }
             });
             if browser.mode_open && matches!(game.page, Page::NewWorld | Page::Properties) {
-                let backdrop = frontend::list_dialog(
+                let dialog = frontend::list_dialog(
                     p,
                     (Text::new(""), Localized("ui-world-select-mode")),
                     620.,
@@ -1893,7 +1893,7 @@ pub fn draw(
                     },
                 );
                 p.commands()
-                    .entity(backdrop)
+                    .entity(dialog.backdrop)
                     .insert((Button, Action::Back))
                     .observe(activate);
             }

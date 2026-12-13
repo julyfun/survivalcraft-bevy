@@ -1,12 +1,14 @@
 //! Creative inventory UI: 614x382 panel, 8x4 grid, categories and pages.
+use crate::ui::frontend;
 use sc_client::{
     Page,
     Session,
     client::Client,
 };
+use sc_i18n::i18n::Localized;
 use sc_world::protocol::Intent;
 use bevy::{
-    input::mouse::AccumulatedMouseScroll,
+    input::mouse::{AccumulatedMouseScroll, MouseScrollUnit},
     prelude::*,
     ui_widgets::{Activate, Button},
     window::PrimaryWindow,
@@ -24,6 +26,7 @@ enum Action {
     Category(i8),
     Page(i8),
     Choose,
+    Close,
     Select(usize),
 }
 #[derive(Resource, Default)]
@@ -44,34 +47,25 @@ fn label(text: &str, size: f32) -> impl Bundle {
         Pickable::IGNORE,
     )
 }
-fn button(p: &mut ChildSpawnerCommands, text: &str, width: f32, action: Action) {
+fn arrow_button(
+    p: &mut ChildSpawnerCommands,
+    assets: &AssetServer,
+    rect: Rect,
+    action: Action,
+) {
     p.spawn((
         Button,
         action,
-        Node {
-            width: Val::Px(width),
-            height: Val::Px(60.),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            border: UiRect::all(Val::Px(2.)),
-            ..default()
-        },
-        BackgroundColor(Color::srgb(0.18, 0.19, 0.18)),
-        BorderColor::all(Color::srgb(0.5, 0.52, 0.47)),
+        frontend::button(56., 60., frontend::ButtonStyle::Neutral),
     ))
-    .with_children(|p| {
-        if matches!(action, Action::Choose) {
-            p.spawn((CategoryLabel, label(text, 24.)));
-        } else {
-            p.spawn(label(text, 24.));
-        }
-    })
+    .with_child(frontend::arrow(assets, rect))
     .observe(activate);
 }
 type InventoryRoots = Or<(With<Panel>, With<Dialog>)>;
 
 pub fn mount(
     mut commands: Commands,
+    assets: Res<AssetServer>,
     game: Res<Session>,
     roots: Query<(Entity, &crate::ui::panel_motion::Motion), InventoryRoots>,
 ) {
@@ -89,7 +83,6 @@ pub fn mount(
     if !roots.is_empty() {
         return;
     }
-    let root = crate::ui::inventory_panel_root();
     commands
         .spawn((
             Panel,
@@ -97,7 +90,7 @@ pub fn mount(
             Visibility::Hidden,
             crate::ui::INVENTORY_PANEL,
             Pickable::IGNORE,
-            root.clone(),
+            crate::ui::inventory_panel_root(),
         ))
         .with_children(|p| {
             p.spawn(Node {
@@ -119,9 +112,21 @@ pub fn mount(
                     ..default()
                 })
                 .with_children(|p| {
-                    button(p, "<", 56., Action::Category(-1));
-                    button(p, ">", 56., Action::Category(1));
-                    button(p, "Terrain", 240., Action::Choose);
+                    arrow_button(p, &assets, frontend::ARROW_LEFT, Action::Category(-1));
+                    arrow_button(p, &assets, frontend::ARROW_RIGHT, Action::Category(1));
+                    p.spawn((
+                        Button,
+                        Action::Choose,
+                        frontend::button(240., 60., frontend::ButtonStyle::Neutral),
+                    ))
+                    .with_child((
+                        CategoryLabel,
+                        label("Terrain", 24.),
+                        crate::ui::text_effects::TextOutline,
+                        TextLayout::no_wrap(),
+                        TextColor(Color::srgb_u8(255, 250, 235)),
+                    ))
+                    .observe(activate);
                     p.spawn((
                         PageLabel,
                         label("1/1", 18.),
@@ -134,8 +139,8 @@ pub fn mount(
                         },
                         TextLayout::justify(Justify::Center),
                     ));
-                    button(p, "^", 56., Action::Page(-1));
-                    button(p, "v", 56., Action::Page(1));
+                    arrow_button(p, &assets, frontend::ARROW_UP, Action::Page(-1));
+                    arrow_button(p, &assets, frontend::ARROW_DOWN, Action::Page(1));
                 });
                 p.spawn((
                     Grid,
@@ -162,42 +167,43 @@ pub fn mount(
             crate::ui::panel_motion::Motion::dialog(),
             Visibility::Hidden,
             ZIndex(45),
-            root,
+            frontend::screen(),
         ))
         .with_children(|p| {
-            p.spawn((
-                CategoryList,
-                ScrollPosition::default(),
-                Node {
-                    width: Val::Px(400.),
-                    height: Val::Px(504.),
-                    overflow: Overflow::scroll_y(),
-                    flex_direction: FlexDirection::Column,
-                    ..default()
+            let dialog = frontend::list_dialog(
+                p,
+                (Text::new(""), Localized("ui-creative-select-category")),
+                420.,
+                460.,
+                |p| {
+                    for (i, name) in sc_world::creative::catalog().categories.iter().enumerate() {
+                        p.spawn((
+                            Button,
+                            Action::Select(i),
+                            Node {
+                                height: Val::Px(56.),
+                                min_height: Val::Px(56.),
+                                width: Val::Percent(100.),
+                                flex_shrink: 0.,
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            BackgroundColor(Color::NONE),
+                        ))
+                        .with_children(|p| {
+                            p.spawn((label(name, 24.), TextColor(category_color(name))));
+                        })
+                        .observe(activate);
+                    }
                 },
-                BackgroundColor(Color::srgb(0.18, 0.19, 0.18)),
-            ))
-            .with_children(|p| {
-                for (i, name) in sc_world::creative::catalog().categories.iter().enumerate() {
-                    p.spawn((
-                        Button,
-                        Action::Select(i),
-                        Node {
-                            height: Val::Px(56.),
-                            min_height: Val::Px(56.),
-                            width: Val::Percent(100.),
-                            justify_content: JustifyContent::Center,
-                            align_items: AlignItems::Center,
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgb(0.18, 0.19, 0.18)),
-                    ))
-                    .with_children(|p| {
-                        p.spawn((label(name, 24.), TextColor(category_color(name))));
-                    })
-                    .observe(activate);
-                }
-            });
+            );
+            p.commands().entity(dialog.root).remove::<GlobalZIndex>();
+            p.commands().entity(dialog.scroll).insert(CategoryList);
+            p.commands()
+                .entity(dialog.backdrop)
+                .insert((Button, Action::Close))
+                .observe(activate);
         });
 }
 fn category_color(name: &str) -> Color {
@@ -215,6 +221,7 @@ fn page(client: &mut Client, category: usize, value: usize) {
         page: value as u16,
     });
 }
+#[expect(clippy::too_many_arguments, reason = "creative controls, modal and UI audio")]
 fn activate(
     event: On<Activate>,
     actions: Query<&Action>,
@@ -222,6 +229,8 @@ fn activate(
     mut client: ResMut<Client>,
     mut dialog: ResMut<CategoryDialog>,
     voltage: Option<Res<crate::voltage_ui::State>>,
+    mut commands: Commands,
+    assets: Res<AssetServer>,
 ) {
     if voltage.as_ref().is_some_and(|v| v.blocks()) {
         return;
@@ -232,23 +241,36 @@ fn activate(
     let Ok(action) = actions.get(event.entity) else {
         return;
     };
-    match *action {
-        Action::Choose => dialog.open = !dialog.open,
+    let clicked = match *action {
+        Action::Choose => {
+            dialog.open = !dialog.open;
+            true
+        }
+        Action::Close if dialog.open => {
+            dialog.open = false;
+            false
+        }
         Action::Select(i) if dialog.open => {
             page(&mut client, i, 0);
             dialog.open = false;
+            true
         }
         Action::Category(delta) if !dialog.open => {
             let i = (game.inventory.category as i32 + delta as i32)
                 .clamp(0, sc_world::creative::catalog().categories.len() as i32 - 1)
                 as usize;
             page(&mut client, i, 0);
+            true
         }
         Action::Page(delta) if !dialog.open => {
             let i = (game.inventory.page as i32 + delta as i32).max(0) as usize;
             page(&mut client, game.inventory.category, i);
+            true
         }
-        _ => {}
+        _ => false,
+    };
+    if clicked && game.sound {
+        frontend::click(&mut commands, &assets);
     }
 }
 #[allow(clippy::too_many_arguments)] // Bevy system parameters.
@@ -291,7 +313,7 @@ pub fn input(
     window: Single<&Window, With<PrimaryWindow>>,
     grid: Single<(&ComputedNode, &UiGlobalTransform), With<Grid>>,
     dialog: Res<CategoryDialog>,
-    mut list: Single<&mut ScrollPosition, With<CategoryList>>,
+    list: Single<(&ComputedNode, &mut ScrollPosition), With<CategoryList>>,
     mut client: ResMut<Client>,
     voltage: Option<Res<crate::voltage_ui::State>>,
 ) {
@@ -302,10 +324,15 @@ pub fn input(
         return;
     }
     if dialog.open {
-        list.0.y = (list.0.y - scroll.delta.y * 56.).clamp(
-            0.,
-            (sc_world::creative::catalog().categories.len() as f32 * 56. - 504.).max(0.),
-        );
+        let (computed, mut position) = list.into_inner();
+        let max_scroll = ((computed.content_size().y - computed.size().y)
+            * computed.inverse_scale_factor())
+        .max(0.);
+        let step = match scroll.unit {
+            MouseScrollUnit::Line => scroll.delta.y * 56.,
+            MouseScrollUnit::Pixel => scroll.delta.y,
+        };
+        position.0.y = (position.0.y - step).clamp(0., max_scroll);
         return;
     }
     let delta = i32::from(keys.just_pressed(KeyCode::ArrowRight))
@@ -329,5 +356,78 @@ pub fn input(
             game.inventory.category,
             (game.inventory.page as i32 - scroll.delta.y as i32).max(0) as usize,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_client::client::Welcome;
+    use sc_world::world_rules::Mode;
+
+    #[test]
+    fn creative_panel_uses_bevelled_buttons_atlas_arrows_and_list_dialog() {
+        let mut game = Session::from_welcome(&Welcome::menu());
+        game.started = true;
+        game.page = Page::Craft;
+        game.rules.mode = Mode::Creative;
+        game.survival = false;
+        game.inventory.creative = true;
+        let mut client = Client::dormant();
+        client.connected = true;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<AudioSource>()
+            .insert_resource(game)
+            .insert_resource(client)
+            .init_resource::<CategoryDialog>()
+            .add_systems(Update, mount);
+        app.update();
+
+        let world = app.world_mut();
+        assert_eq!(
+            world
+                .query::<&frontend::ButtonStyle>()
+                .iter(world)
+                .filter(|style| **style == frontend::ButtonStyle::Neutral)
+                .count(),
+            5
+        );
+        let arrow_rects: Vec<Rect> = world
+            .query::<&ImageNode>()
+            .iter(world)
+            .filter_map(|img| img.rect)
+            .collect();
+        for rect in [
+            frontend::ARROW_LEFT,
+            frontend::ARROW_RIGHT,
+            frontend::ARROW_UP,
+            frontend::ARROW_DOWN,
+        ] {
+            assert!(arrow_rects.contains(&rect));
+        }
+        assert_eq!(
+            world.query::<&frontend::AutoScrollbar>().iter(world).count(),
+            1
+        );
+        assert_eq!(world.query::<&CategoryList>().iter(world).count(), 1);
+        assert_eq!(world.query::<&GlobalZIndex>().iter(world).count(), 0);
+
+        let choose = world
+            .query::<(Entity, &Action)>()
+            .iter(world)
+            .find_map(|(e, a)| matches!(a, Action::Choose).then_some(e))
+            .unwrap();
+        let close = world
+            .query::<(Entity, &Action)>()
+            .iter(world)
+            .find_map(|(e, a)| matches!(a, Action::Close).then_some(e))
+            .unwrap();
+        world.trigger(Activate { entity: choose });
+        assert!(world.resource::<CategoryDialog>().open);
+        world.trigger(Activate { entity: close });
+        assert!(!world.resource::<CategoryDialog>().open);
     }
 }

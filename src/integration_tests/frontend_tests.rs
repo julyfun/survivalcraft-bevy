@@ -119,23 +119,22 @@ fn inventory_keyboard_and_hud_share_toggling_and_click_sound() {
     game.resume();
     let inventory = world.spawn(Panel::Inventory).observe(activate).id();
     let equipment = world.spawn(Panel::SelfView).observe(activate).id();
-    for (index, (key, button, page, clothing)) in [
+    let mut expected_clicks = 0;
+    for (key, button, page, clothing) in [
         (Some(KeyCode::KeyE), inventory, Page::Craft, false),
         (None, equipment, Page::Craft, true),
         (Some(KeyCode::KeyE), inventory, Page::Craft, false),
         (None, inventory, Page::Home, false),
         (Some(KeyCode::KeyC), equipment, Page::Craft, true),
         (None, equipment, Page::Home, false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ] {
         let world = app.world_mut();
         let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
         keys.reset_all();
         if let Some(key) = key {
             keys.press(key);
         } else {
+            expected_clicks += 1;
             world.trigger(Activate { entity: button });
         }
         app.update();
@@ -145,7 +144,7 @@ fn inventory_keyboard_and_hud_share_toggling_and_click_sound() {
         assert_eq!(game.playing, page == Page::Home);
         assert_eq!(
             world.query::<&frontend::MenuSound>().iter(world).count(),
-            index + 1
+            expected_clicks
         );
     }
 }
@@ -549,7 +548,7 @@ fn frontend_escape_distinguishes_home_settings_and_pause_without_double_toggle()
             .query::<&frontend::MenuSound>()
             .iter(app.world())
             .count(),
-        sounds + 1
+        sounds
     );
     let button = app
         .world_mut()

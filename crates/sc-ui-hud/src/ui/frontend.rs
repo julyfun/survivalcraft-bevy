@@ -238,15 +238,22 @@ pub struct AutoScrollbar {
     initialized: bool,
 }
 
+pub struct ListDialog {
+    pub root: Entity,
+    pub backdrop: Entity,
+    pub scroll: Entity,
+}
+
 pub fn list_dialog(
     parent: &mut ChildSpawnerCommands,
     title: impl Bundle,
     width: f32,
     height: f32,
     items: impl FnOnce(&mut ChildSpawnerCommands),
-) -> Entity {
+) -> ListDialog {
     let mut backdrop = Entity::PLACEHOLDER;
-    parent
+    let mut scroll = Entity::PLACEHOLDER;
+    let root = parent
         .spawn((
             GlobalZIndex(110),
             bevy::input_focus::tab_navigation::TabGroup::modal(),
@@ -300,7 +307,7 @@ pub fn list_dialog(
                 BorderColor::all(Color::srgb_u8(160, 160, 160)),
             ))
             .with_children(|p| {
-                let scroll = p
+                scroll = p
                     .spawn((
                         Node {
                             width: Val::Percent(100.),
@@ -334,8 +341,13 @@ pub fn list_dialog(
                     Pickable::IGNORE,
                 ));
             });
-        });
-    backdrop
+        })
+        .id();
+    ListDialog {
+        root,
+        backdrop,
+        scroll,
+    }
 }
 
 fn update_scrollbars(
@@ -421,11 +433,16 @@ pub fn list_panel() -> impl Bundle {
     )
 }
 
-pub fn back_arrow(assets: &AssetServer) -> impl Bundle {
+pub const ARROW_LEFT: Rect = Rect::new(497., 657., 529., 689.);
+pub const ARROW_RIGHT: Rect = Rect::new(531., 657., 563., 689.);
+pub const ARROW_UP: Rect = Rect::new(307., 661., 339., 693.);
+pub const ARROW_DOWN: Rect = Rect::new(463., 657., 495., 689.);
+
+pub fn arrow(assets: &AssetServer, rect: Rect) -> impl Bundle {
     (
         ImageNode {
             image: assets.load("imported/Atlases/AtlasTexture.png"),
-            rect: Some(Rect::new(497., 657., 529., 689.)),
+            rect: Some(rect),
             ..default()
         },
         Node {
@@ -435,6 +452,10 @@ pub fn back_arrow(assets: &AssetServer) -> impl Bundle {
         },
         Pickable::IGNORE,
     )
+}
+
+pub fn back_arrow(assets: &AssetServer) -> impl Bundle {
+    arrow(assets, ARROW_LEFT)
 }
 
 pub fn label(parent: &mut ChildSpawnerCommands, key: &'static str, size: f32) {
