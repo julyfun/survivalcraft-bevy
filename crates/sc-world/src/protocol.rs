@@ -395,6 +395,12 @@ pub struct ChunkData {
     pub revision: u64,
     pub data: String,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TrailView {
+    pub id: u64,
+    pub position: [f32; 3],
+    pub size: f32,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
 pub enum ServerMessage {
@@ -460,6 +466,10 @@ pub enum ServerMessage {
         burning: Vec<crate::on_fire::View>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         thermometers: Vec<sc_core::meters::View>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fuses: Vec<[i32; 3]>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        trails: Vec<TrailView>,
     },
     #[serde(rename = "E")]
     EntityDelta(String),

@@ -84,6 +84,8 @@ pub struct Client {
     entity_wire: sc_world::entity_wire::Receiver,
     pub burning: Vec<sc_world::on_fire::View>,
     pub thermometers: Vec<sc_core::meters::View>,
+    pub fuses: Vec<[i32; 3]>,
+    pub trails: Vec<sc_world::protocol::TrailView>,
     pub pickables: Vec<sc_world::pickables::Pickable>,
     pub projectiles: Vec<sc_world::projectiles::Projectile>,
     pub blast_effects: Vec<sc_world::blast::Effect>,
@@ -217,6 +219,8 @@ impl Client {
             entity_wire: Default::default(),
             burning: Vec::new(),
             thermometers: Vec::new(),
+            fuses: Vec::new(),
+            trails: Vec::new(),
             pickables: Vec::new(),
             projectiles: Vec::new(),
             blast_effects: Vec::new(),
@@ -1291,6 +1295,8 @@ pub fn receive(
                 client.entity_wire = Default::default();
                 client.burning.clear();
                 client.thermometers.clear();
+                client.fuses.clear();
+                client.trails.clear();
                 client.pickables.clear();
                 client.projectiles.clear();
                 client.world_resets = client.world_resets.saturating_add(1);
@@ -1419,9 +1425,13 @@ pub fn receive(
             ServerMessage::WorldEntities {
                 burning,
                 thermometers,
+                fuses,
+                trails,
             } => {
                 client.burning = burning;
                 client.thermometers = thermometers;
+                client.fuses = fuses;
+                client.trails = trails;
             }
             ServerMessage::EntityDelta(data) => {
                 let client = &mut *client;

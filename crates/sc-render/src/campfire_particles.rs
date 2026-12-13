@@ -25,6 +25,7 @@ pub struct Pool {
     pub size: f32,
     pub age: f32,
     pub distance: f32,
+    pub rate: f32,
 }
 impl Pool {
     pub fn new(seed: u32, position: Vec3, size: f32) -> Self {
@@ -38,6 +39,7 @@ impl Pool {
             size,
             age: 0.,
             distance: 256.,
+            rate: 5.,
         }
     }
     pub fn draw(&mut self, camera: Vec3, forward: Vec3) -> bool {
@@ -55,7 +57,7 @@ impl Pool {
         self.age += dt;
         let mut active = false;
         if self.visible || self.age < 2. {
-            self.generate += if self.stopped { 0. } else { 5. * dt };
+            self.generate += if self.stopped { 0. } else { self.rate * dt };
             for p in &mut self.particles {
                 if p.active {
                     active = true;

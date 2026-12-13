@@ -11,6 +11,16 @@ use bevy::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 #[derive(Component)]
 pub struct Flame(u64, usize);
+fn flame_kind(id: u16, data: u32) -> Option<Kind> {
+    match id {
+        17 => Some(Kind::WickerLamp),
+        31 => Some(Kind::Torch(data)),
+        65 => Some(Kind::Furnace),
+        132 => Some(Kind::Lantern),
+        209 if data != 0 => Some(Kind::Campfire(data)),
+        _ => None,
+    }
+}
 struct ChunkEffects {
     revision: u64,
     flames: Vec<([i32; 3], Kind)>,
@@ -23,6 +33,7 @@ pub struct Presentation {
     scan: sc_core::fire_sound::Scan,
     pub fire_volume: f32,
     cached: ChunkCells,
+    last_fuses: Vec<[i32; 3]>,
     campfires: Vec<[i32; 3]>,
     last_terrain_revision: Option<u64>,
     last_world_resets: u64,
@@ -86,66 +97,70 @@ pub fn update(
     let rescan = world_reset
         || display.last_terrain_revision != Some(client.terrain_revision)
         || display.cached.len() != world.chunks.len();
-    if rescan {
-        let mut changed = world_reset;
+    let fuses_changed = display.last_fuses != client.fuses;
+    if rescan || fuses_changed {
+        let mut changed = world_reset || fuses_changed;
         if world_reset {
             display.cached.clear();
+            display.systems.clear();
             display.last_world_resets = client.world_resets;
         }
-        let before = display.cached.len();
-        display.cached.retain(|k, _| world.chunks.contains_key(k));
-        if display.cached.len() != before {
-            changed = true;
-        }
-        for (&k, chunk) in &world.chunks {
-            let revision = client.revision(k);
-            if display
-                .cached
-                .get(&k)
-                .is_some_and(|c| c.revision == revision)
-            {
-                continue;
+        if rescan {
+            let before = display.cached.len();
+            display.cached.retain(|k, _| world.chunks.contains_key(k));
+            if display.cached.len() != before {
+                changed = true;
             }
-            changed = true;
-            let origin = IVec3::new(k.x * 16, 0, k.y * 16);
-            let mut flames = Vec::new();
-            let mut fires = Vec::new();
-            for (p, id) in chunk.positions_matching(|id| matches!(id, 31 | 65 | 104 | 132 | 209)) {
-                let point = (origin + p).to_array();
-                let kind = match id {
-                    31 => Kind::Torch(chunk.data(p.x, p.y, p.z)),
-                    65 => Kind::Furnace,
-                    104 => {
+            for (&k, chunk) in &world.chunks {
+                let revision = client.revision(k);
+                if display
+                    .cached
+                    .get(&k)
+                    .is_some_and(|c| c.revision == revision)
+                {
+                    continue;
+                }
+                changed = true;
+                let origin = IVec3::new(k.x * 16, 0, k.y * 16);
+                let mut flames = Vec::new();
+                let mut fires = Vec::new();
+                for (p, id) in chunk
+                    .positions_matching(|id| matches!(id, 17 | 31 | 65 | 104 | 132 | 209))
+                {
+                    let point = (origin + p).to_array();
+                    if id == 104 {
                         fires.push(point);
                         continue;
                     }
-                    132 => Kind::Lantern,
-                    _ => {
-                        let data = chunk.data(p.x, p.y, p.z);
-                        if data == 0 {
-                            continue;
-                        }
-                        Kind::Campfire(data)
+                    if let Some(kind) = flame_kind(id, chunk.data(p.x, p.y, p.z)) {
+                        flames.push((point, kind));
                     }
-                };
-                flames.push((point, kind));
+                }
+                display.cached.insert(
+                    k,
+                    ChunkEffects {
+                        revision,
+                        flames,
+                        fires,
+                    },
+                );
             }
-            display.cached.insert(
-                k,
-                ChunkEffects {
-                    revision,
-                    flames,
-                    fires,
-                },
-            );
+            display.last_terrain_revision = Some(client.terrain_revision);
         }
-        display.last_terrain_revision = Some(client.terrain_revision);
         if changed {
-            let cells: BTreeMap<_, _> = display
+            display.last_fuses.clone_from(&client.fuses);
+            let mut cells: BTreeMap<_, _> = display
                 .cached
                 .values()
                 .flat_map(|c| c.flames.iter().copied())
                 .collect();
+            for &cell in &client.fuses {
+                let value = world.value(IVec3::from_array(cell));
+                let props = sc_world::explosions::properties(value);
+                if props.keg || props.detonator {
+                    cells.insert(cell, Kind::Fuse(value));
+                }
+            }
             let fires = display
                 .cached
                 .values()
@@ -161,6 +176,7 @@ pub fn update(
             display.scan.reconcile(&fires);
         }
     }
+    display.systems.sync_trails(&client.trails);
     let dt = time.delta_secs();
     let visible = game.world_view_visible();
     let animate = game.world_view_animating();

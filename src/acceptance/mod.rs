@@ -359,6 +359,7 @@ impl Peer {
                 ServerMessage::WorldEntities {
                     burning,
                     thermometers,
+                    ..
                 } => {
                     self.burning = burning;
                     self.thermometers = thermometers;

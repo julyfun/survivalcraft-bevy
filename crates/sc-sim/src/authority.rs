@@ -1396,9 +1396,36 @@ impl Core {
     }
 
     pub fn world_entities(&self, center: Vec3) -> ServerMessage {
+        let limit = 128f32.powi(2);
+        let fuses = self
+            .simulation
+            .fuses()
+            .into_iter()
+            .map(|f| f.cell)
+            .filter(|&cell| {
+                center.distance_squared(IVec3::from_array(cell).as_vec3() + Vec3::splat(0.5))
+                    <= limit
+            })
+            .collect();
+        let trails = self
+            .simulation
+            .projectiles()
+            .filter_map(|p| {
+                let trail = p.trail.as_ref().filter(|t| !t.stopped)?;
+                (center.distance_squared(Vec3::from_array(trail.position)) <= limit).then_some(
+                    sc_world::protocol::TrailView {
+                        id: p.id,
+                        position: trail.position,
+                        size: trail.size,
+                    },
+                )
+            })
+            .collect();
         ServerMessage::WorldEntities {
             burning: self.burning_views(center),
             thermometers: self.meter_views(center.to_array()),
+            fuses,
+            trails,
         }
     }
 
