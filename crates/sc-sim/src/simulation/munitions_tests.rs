@@ -317,3 +317,47 @@ fn resident_fuses_keep_save_schema_loaded_chunks_and_exact_rng_on_actual_reload(
         );
     }
 }
+
+#[test]
+fn fireworks_expire_and_skip_collided_projectiles() {
+    let mut authority = AuthorityWorld::new().unwrap();
+    let mut high = projectile(215 | (2 << 14), 10);
+    high.creation_time = 1.0;
+    let mut alt = projectile(215 | (1 << 17), 11);
+    alt.creation_time = 1.0;
+    let mut collided = projectile(215, 12);
+    collided.creation_time = 1.0;
+    collided.removed = true;
+    let mut items = vec![high, alt, collided];
+    let mut registered = BTreeSet::new();
+
+    let first = authority
+        .munition_bombs(
+            &mut items,
+            &mut registered,
+            Some(Clock {
+                elapsed: 1.85,
+                time: 1.85,
+                dt: 0.05,
+            }),
+        )
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].value, 215 | (2 << 14));
+    assert!(items[0].removed && !items[1].removed && items[2].removed);
+
+    let second = authority
+        .munition_bombs(
+            &mut items,
+            &mut registered,
+            Some(Clock {
+                elapsed: 2.35,
+                time: 2.35,
+                dt: 0.05,
+            }),
+        )
+        .unwrap();
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].value, 215 | (1 << 17));
+    assert!(items.iter().all(|p| p.removed));
+}

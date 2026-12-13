@@ -38,10 +38,14 @@ pub(super) fn run(
     };
     environment.fault = exploding::prepare_bodies(environment.world).err();
     for bomb in munitions::poll_projectile_bombs(environment.world, Some(clock))? {
-        environment.try_explode_block(
-            Vec3::from_array(bomb.position).floor().as_ivec3(),
-            bomb.value,
-        );
+        if sc_world::fireworks::supported(bomb.value) {
+            environment.explode_fireworks(Vec3::from_array(bomb.position), bomb.value);
+        } else {
+            environment.try_explode_block(
+                Vec3::from_array(bomb.position).floor().as_ivec3(),
+                bomb.value,
+            );
+        }
     }
     let survival = environment.survival();
     if let Err(error) = exploding::admit_deferred_blasts(environment.world, survival) {
@@ -157,6 +161,43 @@ impl Environment<'_> {
             self.fault.get_or_insert(error);
         }
         self.world.resource_mut::<SaveRequest>().record(true);
+    }
+
+    fn explode_fireworks(&mut self, position: Vec3, value: u32) {
+        let mut offsets = [Vec3::ZERO; 3];
+        let pitch = {
+            let random = &mut self
+                .world
+                .resource_mut::<blast_runtime::Runtime>()
+                .bullet_random;
+            for offset in &mut offsets {
+                *offset = Vec3::new(-3. + 6. * random.unit(), -15., -3. + 6. * random.unit());
+            }
+            -0.4 * random.unit()
+        };
+        for offset in offsets {
+            if projectiles::World::ray(self, position, position + offset, true).is_some() {
+                return;
+            }
+        }
+        let serial = self
+            .world
+            .resource_mut::<effects::VisualSequence>()
+            .allocate();
+        let seed = self.world.resource::<Frame>().tick as u32 ^ serial as u32;
+        self.emit(Effect::Fireworks {
+            position: position.to_array(),
+            data: value >> 14,
+            seed,
+            serial,
+        });
+        self.emit(Effect::Sound {
+            directory: "Audio/FireworksPop".into(),
+            pitch,
+            position: position.to_array(),
+            minimum: 80.,
+        });
+        self.noise(position, 1., 60.);
     }
 
     fn try_explode_block(&mut self, cell: IVec3, value: u32) -> bool {
@@ -547,10 +588,6 @@ impl projectiles::World for Environment<'_> {
                     stop = true;
                 }
                 "FireworksBlockBehavior" => {
-                    self.world
-                        .resource_mut::<blast_runtime::Runtime>()
-                        .unsupported
-                        .insert(behavior.into());
                     stop = true;
                 }
                 _ => {}

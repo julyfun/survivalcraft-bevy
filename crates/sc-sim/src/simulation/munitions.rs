@@ -132,7 +132,7 @@ fn execute(world: &mut World, operation: Operation) -> Result<Events, String> {
                     .get::<ProjectileBody>(entity)
                     .ok_or("Bomb projectile component is missing")?;
                 let (id, value) = (projectile.state.id, projectile.state.value);
-                if sc_world::bomb::supported(value)
+                if sc_world::fireworks::is_timed(value)
                     && world
                         .resource_mut::<super::weapons::Launcher>()
                         .bombs
@@ -141,13 +141,16 @@ fn execute(world: &mut World, operation: Operation) -> Result<Events, String> {
                     let mut projectile = world
                         .get_mut::<ProjectileBody>(entity)
                         .ok_or("Bomb projectile component is missing")?;
-                    sc_world::bomb::register(&mut projectile.state);
+                    sc_world::fireworks::register_timed(&mut projectile.state);
                 }
-                if periodic && let Some(clock) = clock {
+                if let Some(clock) = clock {
                     let mut projectile = world
                         .get_mut::<ProjectileBody>(entity)
                         .ok_or("Bomb projectile component is missing")?;
-                    if sc_world::bomb::expired(&projectile.state, clock.elapsed) {
+                    let expired = (periodic
+                        && sc_world::bomb::expired(&projectile.state, clock.elapsed))
+                        || sc_world::fireworks::expired(&projectile.state, clock.elapsed);
+                    if expired {
                         projectile.state.removed = true;
                         events.bombs.push(BombExpiry {
                             position: projectile.state.position,
@@ -286,7 +289,7 @@ impl AuthorityWorld {
         if let Some(clock) = clock {
             clock.validate()?;
         }
-        if !items.iter().any(|p| sc_world::bomb::supported(p.value)) {
+        if !items.iter().any(|p| sc_world::fireworks::is_timed(p.value)) {
             return Ok(Vec::new());
         }
         let mut order = Vec::with_capacity(items.len());

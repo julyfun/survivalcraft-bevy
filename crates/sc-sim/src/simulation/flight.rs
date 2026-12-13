@@ -1055,8 +1055,8 @@ pub(super) fn add_projectile(
     let mut state = kernel::Projectile::create(id, debris, time, owner, water);
     let mut launcher = world.resource_mut::<super::weapons::Launcher>();
     launcher.next = next;
-    if sc_world::bomb::supported(state.value) && launcher.bombs.insert(id) {
-        sc_world::bomb::register(&mut state);
+    if sc_world::fireworks::is_timed(state.value) && launcher.bombs.insert(id) {
+        sc_world::fireworks::register_timed(&mut state);
     }
     insert_projectile(world, state);
     Ok(id)

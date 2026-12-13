@@ -45,6 +45,7 @@ pub enum Effect {
         directory: &'static str,
         position: Vec3,
         pitch: f32,
+        minimum: f32,
     },
 }
 #[derive(Resource, Default)]
@@ -233,8 +234,8 @@ fn process(
             .iter_mut()
             .chain(projectiles.iter_mut().map(|p| &mut p.into_inner().state))
         {
-            if sc_world::bomb::supported(p.value) && bombs.insert(p.id) {
-                sc_world::bomb::register(p);
+            if sc_world::fireworks::is_timed(p.value) && bombs.insert(p.id) {
+                sc_world::fireworks::register_timed(p);
             }
         }
     }
@@ -312,8 +313,8 @@ fn launch(
     let id = runtime.launcher.next;
     runtime.launcher.next += 1;
     let mut state = Projectile::create(id, debris, runtime.frame.age, Some(owner << 1), water);
-    if sc_world::bomb::supported(state.value) && runtime.launcher.bombs.insert(id) {
-        sc_world::bomb::register(&mut state);
+    if sc_world::fireworks::is_timed(state.value) && runtime.launcher.bombs.insert(id) {
+        sc_world::fireworks::register_timed(&mut state);
     }
     runtime.shots.push(state);
     true
@@ -379,8 +380,25 @@ fn call(
     let throw_profiles = runtime.throwing;
     let count = pawn.equipment.inventory.slot(slot).count;
     let Actions { weapon, ranged, .. } = &mut *pawn.actions;
-    let mut fire = |shot| {
+    let mut fire = |shot: weapon_aim::Shot| {
+        let shot_value = shot.value;
+        let shot_pos = shot.position;
         if launch(shot, bounds, pawn.id, &mut launch_context) {
+            if sc_world::fireworks::supported(shot_value) {
+                let pitch = -0.2
+                    + 0.4 * ((runtime.frame.tick.wrapping_mul(2654435761) & 1023) as f32 / 1023.);
+                runtime.events.effects.push(Effect::Moan {
+                    directory: "Audio/FireworksWhoosh",
+                    position: shot_pos,
+                    pitch,
+                    minimum: 8.,
+                });
+                runtime.events.effects.push(Effect::Noise {
+                    position: shot_pos,
+                    loudness: 1.,
+                    range: 10.,
+                });
+            }
             ranged.get_or_insert_default().attacks += 1;
             true
         } else {
@@ -588,6 +606,7 @@ fn update(pawn: &mut Pawn<'_>, runtime: &mut Runtime<'_>) -> Result<bool, String
                 directory: sc_core::player_profile::voice(pawn.values.female).moan,
                 position: pawn.body.eye_with_yaw(pawn.values.yaw),
                 pitch: -0.1 + 0.2 * random.unit(),
+                minimum: 4.,
             });
         }
         cancel(pawn, runtime)?;
@@ -711,13 +730,14 @@ fn publish_effect(world: &mut World, effect: Effect) -> Result<(), String> {
             directory,
             position,
             pitch,
+            minimum,
         } => effects::publish_blast(
             world,
             sc_world::blast::Effect::Sound {
                 directory: directory.into(),
                 pitch,
                 position: position.to_array(),
-                minimum: 4.,
+                minimum,
             },
         )?,
     }

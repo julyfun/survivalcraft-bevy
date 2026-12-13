@@ -21,6 +21,7 @@ pub mod fire_geometry;
 pub mod first_person;
 pub mod food_view;
 pub mod gun_smoke;
+pub mod fireworks_view;
 pub mod gun_smoke_view;
 pub mod health_view;
 pub mod hit_value_view;

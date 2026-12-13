@@ -44,6 +44,7 @@ pub mod entity_wire;
 pub mod explosions;
 pub mod feeding_audio;
 pub mod fire;
+pub mod fireworks;
 pub mod fish_profile;
 pub mod flightless;
 pub mod fluids;

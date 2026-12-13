@@ -50,6 +50,12 @@ pub enum Effect {
         cell: [i32; 3],
         batch: u64,
     },
+    Fireworks {
+        position: [f32; 3],
+        data: u32,
+        seed: u32,
+        serial: u64,
+    },
 }
 
 fn offset_i8(anchor: [i32; 3], p: [i32; 3]) -> Option<[i8; 3]> {
@@ -157,9 +163,9 @@ impl Effect {
     pub fn position(&self) -> Vec3 {
         match self {
             Self::Explosion { center, .. } => IVec3::from_array(*center).as_vec3(),
-            Self::GunSmoke { position, .. } | Self::DeathParticles { position, .. } => {
-                Vec3::from_array(*position)
-            }
+            Self::GunSmoke { position, .. }
+            | Self::DeathParticles { position, .. }
+            | Self::Fireworks { position, .. } => Vec3::from_array(*position),
             Self::Debris(e) => Vec3::from_array(e.position),
             Self::BurntDebris { cell, .. } => IVec3::from_array(*cell).as_vec3(),
             Self::Sound { position, .. }

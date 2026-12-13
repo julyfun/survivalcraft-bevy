@@ -63,6 +63,7 @@ pub fn clear(world: &mut World) {
     despawn::<sc_render::blast_view::ExplosionSprite>(world);
     despawn::<sc_render::burnt_view::Sprite>(world);
     despawn::<sc_render::kill_view::Sprite>(world);
+    despawn::<sc_render::fireworks_view::Batch>(world);
     despawn::<sc_render::gun_smoke_view::Sprite>(world);
     despawn::<sc_render::lamp_view::Light>(world);
     despawn::<sc_render::block_debris_view::Fragments>(world);
@@ -90,6 +91,7 @@ pub fn clear(world: &mut World) {
     reset::<sc_render::blast_view::Presentation>(world);
     reset::<sc_render::burnt_view::Presentation>(world);
     reset::<sc_render::kill_view::Presentation>(world);
+    reset::<sc_render::fireworks_view::Presentation>(world);
     reset::<sc_render::gun_smoke_view::Presentation>(world);
     reset::<sc_render::first_person::AimPose>(world);
     reset::<sc_render::block_debris_view::Presentation>(world);

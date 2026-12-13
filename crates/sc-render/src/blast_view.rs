@@ -103,6 +103,7 @@ pub struct View<'w> {
     killed: ResMut<'w, crate::kill_view::Presentation>,
     fragments: ResMut<'w, crate::block_debris_view::Presentation>,
     smoke: ResMut<'w, crate::gun_smoke_view::Presentation>,
+    fireworks: ResMut<'w, crate::fireworks_view::Presentation>,
 }
 pub fn quad(slot: usize) -> Mesh {
     let x = (slot % 3) as f32 / 3.;
@@ -204,6 +205,7 @@ pub fn update(
         mut killed,
         mut fragments,
         mut smoke,
+        mut fireworks,
     } = view;
     if display.graphics.is_none() {
         let quads = (0..9).map(|i| meshes.add(quad(i))).collect();
@@ -230,6 +232,12 @@ pub fn update(
                 serial,
             } => smoke.pending.push((position, direction, seed, serial)),
             Effect::BurntDebris { cell, batch } => burnt.pending.push((cell, batch)),
+            Effect::Fireworks {
+                position,
+                data,
+                seed,
+                serial,
+            } => fireworks.pending.push((position, data, seed, serial)),
             Effect::DeathParticles {
                 position,
                 size,
