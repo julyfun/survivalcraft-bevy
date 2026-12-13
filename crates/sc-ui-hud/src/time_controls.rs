@@ -128,26 +128,16 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                         },
                         Pickable::IGNORE,
                     ));
-                    p.spawn((
-                        Text::new(""),
-                        sc_i18n::i18n::Localized(desktop),
+                    p.spawn(survival_hud::control_label(
                         survival_hud::ControlLabel::Fixed(desktop, touch),
-                        TextFont {
-                            font_size: FontSize::Px(15.),
-                            ..default()
-                        },
-                        TextColor(Color::WHITE),
-                        TextShadow {
-                            offset: Vec2::ONE,
-                            color: Color::BLACK,
-                        },
+                        Justify::Center,
                         Node {
                             position_type: PositionType::Absolute,
                             top: Val::Px(64.),
-                            right: Val::Px(0.),
+                            left: Val::Px(0.),
+                            width: Val::Percent(100.),
                             ..default()
                         },
-                        Pickable::IGNORE,
                     ));
                 })
                 .observe(activate);
@@ -420,6 +410,30 @@ mod tests {
             let locale = sc_i18n::i18n::I18n::new(Some(language), None).unwrap();
             let fog_label = locale.text("ui-fog-button");
             assert!(!fog_label.is_empty() && !fog_label.starts_with("ui-"));
+        }
+    }
+
+    #[test]
+    fn more_labels_share_hud_typography_and_center_under_buttons() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .add_systems(Startup, setup);
+        app.update();
+        let mut labels = app.world_mut().query_filtered::<(
+            &TextFont,
+            &TextLayout,
+            &Node,
+            Has<crate::ui::text_effects::TextOutline>,
+        ), With<survival_hud::ControlLabel>>();
+        let rows: Vec<_> = labels.iter(app.world()).collect();
+        assert_eq!(rows.len(), MoreAction::ALL.len());
+        for (font, layout, node, outlined) in rows {
+            assert_eq!(font.font_size, FontSize::Px(13.));
+            assert_eq!(layout.justify, Justify::Center);
+            assert_eq!(node.left, Val::Px(0.));
+            assert_eq!(node.width, Val::Percent(100.));
+            assert!(outlined);
         }
     }
 }

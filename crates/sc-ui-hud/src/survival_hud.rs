@@ -82,6 +82,27 @@ pub fn pointer_requested(game: &Session, keys: &ButtonInput<KeyCode>) -> bool {
         && (keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight))
 }
 
+pub(crate) fn control_label(label: ControlLabel, justify: Justify, node: Node) -> impl Bundle {
+    (
+        Text::default(),
+        sc_i18n::i18n::Localized(label.key(false, false)),
+        label,
+        TextFont {
+            font_size: FontSize::Px(13.),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        crate::ui::text_effects::TextOutline,
+        TextLayout::default().with_justify(justify),
+        TextShadow {
+            offset: Vec2::ONE,
+            color: Color::BLACK,
+        },
+        node,
+        Pickable::IGNORE,
+    )
+}
+
 pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     let atlas = assets.load("imported/Atlases/AtlasTexture.png");
     for panel in [
@@ -167,25 +188,9 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                     }
                     Panel::More => return,
                 };
-                p.spawn((
-                    Text::default(),
-                    sc_i18n::i18n::Localized(label.key(false, false)),
+                p.spawn(control_label(
                     label,
-                    TextFont {
-                        font_size: FontSize::Px(13.),
-                        ..default()
-                    },
-                    TextColor(Color::WHITE),
-                    crate::ui::text_effects::TextOutline,
-                    TextLayout::default().with_justify(if right {
-                        Justify::Right
-                    } else {
-                        Justify::Left
-                    }),
-                    TextShadow {
-                        offset: Vec2::ONE,
-                        color: Color::BLACK,
-                    },
+                    if right { Justify::Right } else { Justify::Left },
                     Node {
                         position_type: PositionType::Absolute,
                         top: Val::Px(16.),
@@ -194,7 +199,6 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                         width: Val::Px(240.),
                         ..default()
                     },
-                    Pickable::IGNORE,
                 ));
             })
             .observe(activate);

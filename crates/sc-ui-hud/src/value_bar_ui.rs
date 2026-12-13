@@ -77,7 +77,7 @@ pub fn color(value: f32, i: usize, vertical: bool) -> Color {
     let rgba: [u8; 4] = std::array::from_fn(|k| (off[k] + (on[k] - off[k]) * blend) as u8);
     Color::srgba_u8(rgba[0], rgba[1], rgba[2], rgba[3])
 }
-const BUSY_STEP_SECONDS: f32 = 1. / 6.;
+const BUSY_STEP_SECONDS: f32 = 0.25;
 
 pub fn busy_color(elapsed: f32, i: usize) -> Color {
     let lit = (elapsed.max(0.) / BUSY_STEP_SECONDS) as usize % 5;

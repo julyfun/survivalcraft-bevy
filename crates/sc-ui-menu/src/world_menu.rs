@@ -1099,7 +1099,9 @@ fn button(
     primary: bool,
 ) {
     let style = match (action, primary) {
-        (Action::Play | Action::PlayServer, _) => frontend::ButtonStyle::Green,
+        (Action::Play | Action::PlayServer | Action::Create | Action::Apply, _) => {
+            frontend::ButtonStyle::Green
+        }
         (_, true) => frontend::ButtonStyle::Warm,
         (_, false) => frontend::ButtonStyle::Neutral,
     };
@@ -1829,9 +1831,7 @@ pub fn draw(
                             ..default()
                         })
                         .with_children(|p| {
-                            let idle = browser.server_properties.is_none()
-                                || directory.as_ref().is_none_or(|directory| !directory.busy());
-                            button(p, "ui-world-apply", 190., Action::Apply, idle);
+                            button(p, "ui-world-apply", 190., Action::Apply, true);
                             button(p, "ui-player-edit", 210., Action::EditPlayer, false);
                             let can_delete = browser
                                 .server_properties
