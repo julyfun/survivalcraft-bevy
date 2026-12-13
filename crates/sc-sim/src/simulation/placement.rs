@@ -134,6 +134,23 @@ fn place(context: Context, mut players: Query<PlayerData>) {
                 .or_else(|| sc_electric::wire_through::placement(item, direction.to_array()))
                 .or_else(|| {
                     sc_electric::electricity::placement(item, terrain.value(hit.adjacent), hit.face)
+                })
+                .or_else(|| {
+                    let id = item & 1023;
+                    if !matches!(id, 226 | 229 | 232 | 233) {
+                        return None;
+                    }
+                    let adjacent = terrain.value(hit.adjacent);
+                    if adjacent & 1023 != 18 {
+                        return Some(0);
+                    }
+                    let water_data = adjacent >> 14;
+                    let data = if matches!(id, 226 | 229) {
+                        (water_data & !0x1f00) | ((hit.face as u32 & 7) << 8)
+                    } else {
+                        water_data
+                    };
+                    Some(id | (data << 14))
                 }) {
             (value, false)
         } else {

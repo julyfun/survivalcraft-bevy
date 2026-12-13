@@ -52,7 +52,7 @@ impl Pending {
 }
 #[derive(Component)]
 struct Job {
-    pending: VecDeque<(IVec3, bool)>,
+    pending: VecDeque<IVec3>,
     waiting: Option<After>,
 }
 #[derive(Clone, Copy)]
@@ -100,8 +100,8 @@ pub fn configure(app: &mut App) {
             schedule.set_executor(SingleThreadedExecutor::new());
         });
 }
-fn extend(queue: &mut VecDeque<(IVec3, bool)>, cell: IVec3) {
-    queue.extend(NEIGHBORS.map(|d| (cell + d, true)));
+fn extend(queue: &mut VecDeque<IVec3>, cell: IVec3) {
+    queue.extend(NEIGHBORS.map(|d| cell + d));
 }
 fn advance(
     mut request: ResMut<Request>,
@@ -132,8 +132,15 @@ fn advance(
                 return Err("Terrain notifications must complete before support resumes".into());
             }
         }
-        while let Some((cell, neighbor_changed)) = job.pending.pop_front() {
+        while let Some(cell) = job.pending.pop_front() {
             let value = terrain.value(cell);
+            let transformed = sc_world::block_updates::neighbor_transform(&terrain, cell, value);
+            if transformed != value {
+                terrain.ensure(sc_world::terrain::key(cell));
+                spread.0.change(&mut terrain, cell, transformed);
+                job.waiting = Some(After::Stair(cell));
+                return Ok(Signal::Flush);
+            }
             if let Some(direction) = sc_world::shapes::stair_direction(value) {
                 let next = sc_world::shapes::corner(
                     value,
@@ -170,20 +177,13 @@ fn advance(
                     job.waiting = Some(After::Stair(cell));
                     return Ok(Signal::Flush);
                 }
-            } else if neighbor_changed
-                && let Some(next) = electric_replacement(&terrain, cell, value)
-            {
+            } else if let Some(next) = wire_replacement(&terrain, cell, value) {
                 spread.0.destroy(&mut terrain, &catalog, cell, next);
                 job.waiting = Some(After::Emissions);
                 return Ok(Signal::Flush);
-            } else if neighbor_changed && let Some(face) = sc_core::torch::support_face(value) {
-                let support = terrain.value(cell - NEIGHBORS[face]);
-                if !terrain.collidable[(support & 1023) as usize] {
-                    spread.0.destroy(&mut terrain, &catalog, cell, 0);
-                    job.waiting = Some(After::Emissions);
-                    return Ok(Signal::Flush);
-                }
-            } else if let Some(no_drop) = sc_world::block_updates::unsupported(&terrain, cell, value) {
+            } else if let Some(no_drop) =
+                sc_world::block_updates::unsupported(&terrain, cell, value)
+            {
                 if no_drop {
                     spread.0.destroy_no_drop(&mut terrain, cell);
                 } else {
@@ -191,14 +191,6 @@ fn advance(
                 }
                 job.waiting = Some(After::Emissions);
                 return Ok(Signal::Flush);
-            } else if neighbor_changed && sc_world::locomotion_state::is_ladder(value) {
-                let face = (value >> 14 & 3) as usize;
-                let support = terrain.value(cell - NEIGHBORS[face]);
-                if sc_world::ladders::face_transparent(support, face).unwrap_or(true) {
-                    spread.0.destroy(&mut terrain, &catalog, cell, 0);
-                    job.waiting = Some(After::Emissions);
-                    return Ok(Signal::Flush);
-                }
             }
         }
         commands.entity(handle.0).despawn();
@@ -246,73 +238,38 @@ fn reaction(mut pending: ResMut<Pending>, terrain: Res<Terrain>, mut reply: ResM
     })());
 }
 
-pub fn supported_by(value: u32, support: u32, face: usize, valid_cell: bool) -> bool {
-    let p = sc_world::thermal::properties(support);
-    if matches!(value & 1023, 133 | 138) {
-        // Wire domains and batteries use the block-wide IsTransparent field.
-        p.collidable && !p.transparent
-    } else {
-        // Mounted elements query a face and allow the top of fences.
-        !valid_cell
-            || (p.collidable && !sc_world::ladders::face_transparent(support, face).unwrap_or(true))
-            || (face == 4 && sc_world::electric_shapes::fence(support))
+pub use sc_world::block_updates::supported_by;
+
+fn wire_replacement(terrain: &Terrain, cell: IVec3, value: u32) -> Option<u32> {
+    if value & 1023 != 133 {
+        return None;
     }
-}
-fn electric_replacement(terrain: &Terrain, cell: IVec3, value: u32) -> Option<u32> {
-    const NORMALS: [IVec3; 6] = [
-        IVec3::Z,
-        IVec3::X,
-        IVec3::NEG_Z,
-        IVec3::NEG_X,
-        IVec3::Y,
-        IVec3::NEG_Y,
-    ];
-    let valid = |face: usize| {
-        let p = cell - NORMALS[face];
-        let support = terrain.value(p);
-        supported_by(value, support, face, (0..256).contains(&p.y))
-    };
-    let next = match value & 1023 {
-        133 => {
-            let old = value >> 14 & 63;
-            let mut mask = old;
-            for face in 0..6 {
-                if mask & (1 << face) != 0 && !valid(face) {
-                    mask &= !(1 << face)
-                }
-            }
-            if old == mask {
-                return None;
-            }
-            if mask == 0 {
-                0
-            } else {
-                electricity::set_data(value, ((value >> 14) & !63) | mask)
-            }
-        }
-        id if matches!(id, 138 | 139 | 141 | 142)
-            || sc_electric::logic_gates::supported(value)
-            || sc_electric::delay_gates::supported(value)
-            || sc_electric::stateful_electric::supported(value)
-            || sc_electric::signal_converter::supported(value) =>
+    let old = value >> 14 & 63;
+    let mut mask = old;
+    for face in 0..6 {
+        let p = cell - NEIGHBORS[face];
+        if mask & (1 << face) != 0
+            && !supported_by(value, terrain.value(p), face, (0..256).contains(&p.y))
         {
-            let face = electricity::mounted_face(value) as usize;
-            if face > 5 || valid(face) {
-                return None;
-            }
-            0
+            mask &= !(1 << face);
         }
-        _ => return None,
-    };
-    Some(next)
+    }
+    if old == mask {
+        return None;
+    }
+    Some(if mask == 0 {
+        0
+    } else {
+        electricity::set_data(value, ((value >> 14) & !63) | mask)
+    })
 }
 
 fn begin_support(world: &mut World, cell: IVec3) -> Handle {
     Handle(
         world
             .spawn(Job {
-                pending: std::iter::once((cell, false))
-                    .chain(NEIGHBORS.map(|d| (cell + d, true)))
+                pending: std::iter::once(cell)
+                    .chain(NEIGHBORS.map(|d| cell + d))
                     .collect(),
                 waiting: None,
             })

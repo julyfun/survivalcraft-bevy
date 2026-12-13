@@ -290,6 +290,29 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
     if let Some(placed) = sc_core::torch::placement(item, face) {
         return (placed, false);
     }
+    if item & 1023 == 197 {
+        return (
+            if face < 4 {
+                197 | (([2u32, 3, 0, 1][face]) << 14)
+            } else {
+                0
+            },
+            false,
+        );
+    }
+    if item & 1023 == 199 {
+        return (if face < 4 { 199 | ((face as u32) << 14) } else { 0 }, false);
+    }
+    if item & 1023 == 185 {
+        return (
+            if face < 4 {
+                185 | ((((item >> 14) & !3) | face as u32) << 14)
+            } else {
+                0
+            },
+            false,
+        );
+    }
     if item & 1023 == 120 {
         return (
             if face < 4 {
@@ -362,8 +385,14 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
             return (id | (((data & !15) | placement_rotation(forward)) << 14), false);
         }
         "posted_sign" => {
+            if face < 4 {
+                let attached = if id == 97 { 98 } else { 211 };
+                let color = data >> 4;
+                return (attached | (((color << 2) | face as u32) << 14), false);
+            }
+            let hanging = u32::from(face == 5) << 3;
             return (
-                id | (((data & !15) | (placement_rotation(forward) * 2)) << 14),
+                id | (((data & !15) | (placement_rotation(forward) * 2) | hanging) << 14),
                 false,
             );
         }

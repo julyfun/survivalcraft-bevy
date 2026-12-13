@@ -225,11 +225,22 @@ pub fn supported(value: u32) -> bool {
         || crate::stateful_electric::supported(value)
         || crate::signal_converter::supported(value)
 }
+pub fn is_mounted_electric(value: u32) -> bool {
+    matches!(
+        value & 1023,
+        86 | 139 | 141 | 142 | 144 | 147 | 151 | 152 | 179 | 182 | 185 | 199 | 253 | 254
+    ) || crate::logic_gates::supported(value)
+        || crate::delay_gates::supported(value)
+        || crate::stateful_electric::supported(value)
+        || crate::signal_converter::supported(value)
+}
 pub fn mounted_face(value: u32) -> u8 {
     let data = value >> 14;
     match value & 1023 {
         138 => 4,
-        141 => ((data >> 1) & 7) as u8,
+        86 => (((data >> 1) + 4) % 6) as u8,
+        141 | 144 => ((data >> 1) & 7) as u8,
+        185 | 199 => (data & 3) as u8,
         id if crate::trapdoor::is_trapdoor(id as u16) => crate::trapdoor::mounting_face(value),
         _ if crate::logic_gates::supported(value)
             || crate::delay_gates::supported(value)

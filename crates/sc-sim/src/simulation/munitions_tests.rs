@@ -275,7 +275,7 @@ fn resident_fuses_keep_save_schema_loaded_chunks_and_exact_rng_on_actual_reload(
     };
     let mut core = Core::open(config.clone(), catalog.clone()).unwrap();
     core.edit(IVec3::new(2, 65, 0), 105);
-    core.edit(IVec3::new(1, 65, 0), 147);
+    core.edit(IVec3::new(1, 65, 0), 147 | (4 << 14));
     assert!(core.ignite_fuse(IVec3::new(2, 65, 0)));
     assert!(core.ignite_fuse(IVec3::new(1, 65, 0)));
     core.simulation.tick_fuses(0.125).unwrap();
