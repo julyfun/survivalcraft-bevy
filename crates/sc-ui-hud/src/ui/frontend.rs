@@ -244,6 +244,156 @@ pub struct ListDialog {
     pub scroll: Entity,
 }
 
+pub struct ModalDialog {
+    pub root: Entity,
+    pub backdrop: Entity,
+    pub panel: Entity,
+}
+
+pub fn scroll_area(
+    parent: &mut ChildSpawnerCommands,
+    items: impl FnOnce(&mut ChildSpawnerCommands),
+) -> Entity {
+    let scroll = parent
+        .spawn((
+            Node {
+                width: Val::Percent(100.),
+                height: Val::Percent(100.),
+                padding: UiRect::axes(Val::Px(12.), Val::Px(6.)),
+                flex_direction: FlexDirection::Column,
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },
+            ScrollPosition::default(),
+        ))
+        .with_children(items)
+        .id();
+    parent.spawn((
+        AutoScrollbar {
+            scroll,
+            last_y: 0.,
+            visible_for: 0.9,
+            initialized: false,
+        },
+        Node {
+            position_type: PositionType::Absolute,
+            right: Val::Px(4.),
+            top: Val::Px(6.),
+            width: Val::Px(4.),
+            height: Val::Px(0.),
+            border_radius: BorderRadius::all(Val::Px(2.)),
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+        Pickable::IGNORE,
+    ));
+    scroll
+}
+
+fn list_dialog_contents(
+    parent: &mut ChildSpawnerCommands,
+    title: impl Bundle,
+    width: f32,
+    height: f32,
+    items: impl FnOnce(&mut ChildSpawnerCommands),
+) -> Entity {
+    let mut scroll = Entity::PLACEHOLDER;
+    parent.spawn((
+        title,
+        TextFont::from_font_size(20.),
+        TextColor(Color::WHITE),
+        shadow(),
+        Node {
+            margin: UiRect::bottom(Val::Px(8.)),
+            ..default()
+        },
+        Pickable::IGNORE,
+    ));
+    parent
+        .spawn((
+            Node {
+                width: Val::Px(width),
+                max_width: Val::Percent(94.),
+                height: Val::Px(height),
+                max_height: Val::Percent(82.),
+                border: UiRect::all(Val::Px(3.)),
+                border_radius: BorderRadius::all(Val::Px(6.)),
+                position_type: PositionType::Relative,
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(Color::BLACK),
+            BorderColor::all(Color::srgb_u8(160, 160, 160)),
+        ))
+        .with_children(|p| {
+            scroll = scroll_area(p, items);
+        });
+    scroll
+}
+
+/// Standalone animated modal dialog (fade/scale panel + backdrop, despawned on close).
+pub fn modal_dialog(
+    commands: &mut Commands,
+    panel_node: Node,
+    content: impl FnOnce(&mut ChildSpawnerCommands),
+) -> ModalDialog {
+    let mut backdrop = Entity::PLACEHOLDER;
+    let mut panel = Entity::PLACEHOLDER;
+    let root = commands
+        .spawn((
+            GlobalZIndex(110),
+            bevy::input_focus::tab_navigation::TabGroup::modal(),
+            super::panel_motion::DespawnWhenClosed,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.),
+                height: Val::Percent(100.),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|p| {
+            backdrop = p.spawn(screen()).id();
+            let mut motion = super::panel_motion::Motion::dialog();
+            motion.open = true;
+            panel = p.spawn((motion, panel_node)).with_children(content).id();
+        })
+        .id();
+    commands
+        .entity(root)
+        .insert(super::panel_motion::Backdrop(panel));
+    ModalDialog {
+        root,
+        backdrop,
+        panel,
+    }
+}
+
+pub fn modal_list_dialog(
+    commands: &mut Commands,
+    title: impl Bundle,
+    width: f32,
+    height: f32,
+    items: impl FnOnce(&mut ChildSpawnerCommands),
+) -> ModalDialog {
+    modal_dialog(
+        commands,
+        Node {
+            max_width: Val::Percent(94.),
+            max_height: Val::Percent(92.),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        |p| {
+            list_dialog_contents(p, title, width, height, items);
+        },
+    )
+}
+
 pub fn list_dialog(
     parent: &mut ChildSpawnerCommands,
     title: impl Bundle,
@@ -270,77 +420,9 @@ pub fn list_dialog(
         ))
         .with_children(|p| {
             backdrop = p
-                .spawn((
-                    BackgroundColor(Color::BLACK.with_alpha(0.52)),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        width: Val::Percent(100.),
-                        height: Val::Percent(100.),
-                        ..default()
-                    },
-                ))
+                .spawn((BackgroundColor(Color::BLACK.with_alpha(0.52)), screen()))
                 .id();
-            p.spawn((
-                title,
-                TextFont::from_font_size(20.),
-                TextColor(Color::WHITE),
-                shadow(),
-                Node {
-                    margin: UiRect::bottom(Val::Px(8.)),
-                    ..default()
-                },
-                Pickable::IGNORE,
-            ));
-            p.spawn((
-                Node {
-                    width: Val::Px(width),
-                    max_width: Val::Percent(94.),
-                    height: Val::Px(height),
-                    max_height: Val::Percent(82.),
-                    border: UiRect::all(Val::Px(3.)),
-                    border_radius: BorderRadius::all(Val::Px(6.)),
-                    position_type: PositionType::Relative,
-                    overflow: Overflow::clip(),
-                    ..default()
-                },
-                BackgroundColor(Color::BLACK),
-                BorderColor::all(Color::srgb_u8(160, 160, 160)),
-            ))
-            .with_children(|p| {
-                scroll = p
-                    .spawn((
-                        Node {
-                            width: Val::Percent(100.),
-                            height: Val::Percent(100.),
-                            padding: UiRect::axes(Val::Px(12.), Val::Px(6.)),
-                            flex_direction: FlexDirection::Column,
-                            overflow: Overflow::scroll_y(),
-                            ..default()
-                        },
-                        ScrollPosition::default(),
-                    ))
-                    .with_children(items)
-                    .id();
-                p.spawn((
-                    AutoScrollbar {
-                        scroll,
-                        last_y: 0.,
-                        visible_for: 0.9,
-                        initialized: false,
-                    },
-                    Node {
-                        position_type: PositionType::Absolute,
-                        right: Val::Px(4.),
-                        top: Val::Px(6.),
-                        width: Val::Px(4.),
-                        height: Val::Px(0.),
-                        border_radius: BorderRadius::all(Val::Px(2.)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::NONE),
-                    Pickable::IGNORE,
-                ));
-            });
+            scroll = list_dialog_contents(p, title, width, height, items);
         })
         .id();
     ListDialog {

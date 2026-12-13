@@ -155,20 +155,14 @@ pub(super) fn draw(
     let _ = (assets, matches!(form.target, PlayerTarget::EnterLocal(_)));
 }
 
-pub(super) fn draw_skin_dialog(
-    p: &mut ChildSpawnerCommands,
-    browser: &Browser,
+pub(super) fn spawn_skin_dialog(
+    commands: &mut Commands,
+    form: &super::PlayerForm,
     portrait: Option<&sc_render::clothing_view::Presentation>,
-) {
-    let Some(form) = &browser.player_setup else {
-        return;
-    };
-    if !form.skin_open {
-        return;
-    }
+) -> frontend::ModalDialog {
     let selected_id = player_profile::normalize_skin(&form.skin, form.female);
-    let dialog = frontend::list_dialog(
-        p,
+    frontend::modal_list_dialog(
+        commands,
         (Text::new(""), Localized("ui-player-select-skin")),
         540.,
         380.,
@@ -244,11 +238,7 @@ pub(super) fn draw_skin_dialog(
                 .observe(activate);
             }
         },
-    );
-    p.commands()
-        .entity(dialog.backdrop)
-        .insert((Button, Action::Back))
-        .observe(activate);
+    )
 }
 
 fn row(

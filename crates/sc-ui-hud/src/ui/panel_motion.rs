@@ -17,14 +17,30 @@ pub struct Motion {
 #[require(BackgroundColor, Visibility)]
 pub struct Backdrop(pub Entity);
 
+/// Despawns a backdrop root once its target [`Motion`] finishes closing (or disappears).
+#[derive(Component)]
+pub struct DespawnWhenClosed;
+
 pub(super) const BACKDROP_ALPHA: f32 = 0.78;
 
 pub(super) fn fade_backdrop(
+    mut commands: Commands,
     panels: Query<&Motion>,
-    mut backdrops: Query<(&Backdrop, &mut BackgroundColor, &mut Visibility)>,
+    mut backdrops: Query<(
+        Entity,
+        &Backdrop,
+        Has<DespawnWhenClosed>,
+        &mut BackgroundColor,
+        &mut Visibility,
+    )>,
 ) {
-    for (backdrop, mut color, mut visibility) in &mut backdrops {
-        let alpha = BACKDROP_ALPHA * panels.get(backdrop.0).map_or(0., Motion::progress);
+    for (entity, backdrop, despawn, mut color, mut visibility) in &mut backdrops {
+        let motion = panels.get(backdrop.0).ok();
+        let alpha = BACKDROP_ALPHA * motion.map_or(0., Motion::progress);
+        if despawn && motion.is_none_or(|m| !m.open && m.progress() <= 0.) {
+            commands.entity(entity).despawn();
+            continue;
+        }
         color.set_if_neq(BackgroundColor(Color::srgba(0., 0., 0., alpha)));
         visibility.set_if_neq(if alpha > 0. {
             Visibility::Inherited

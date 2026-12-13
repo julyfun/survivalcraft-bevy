@@ -525,11 +525,23 @@ pub struct MenuScroll(Page);
 pub struct BusyDialog;
 #[derive(Component)]
 pub struct BusyLabel;
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum MenuDialog {
+    Mode(Page),
+    Skin(bool),
+    JoinPassword,
+    ServerPassword,
+    PlayerDelete,
+    ServerDelete(ServerDelete),
+    WorldDelete,
+    Discard,
+}
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     Directory,
     Back,
+    CloseDialog,
     New,
     Select(usize),
     SelectServer(SocketAddr),
@@ -589,7 +601,7 @@ pub struct CreateButton;
 #[derive(Component)]
 struct PasswordMask(Field);
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ServerDelete {
+pub enum ServerDelete {
     Character,
     World,
 }
@@ -1750,6 +1762,255 @@ fn sync_busy_dialog(
     }
 }
 
+fn active_menu_dialog(game: &Session, browser: &Browser) -> Option<MenuDialog> {
+    if browser.mode_open && matches!(game.page, Page::NewWorld | Page::Properties) {
+        Some(MenuDialog::Mode(game.page))
+    } else if game.page == Page::PlayerSetup
+        && let Some(form) = &browser.player_setup
+        && form.skin_open
+    {
+        Some(MenuDialog::Skin(form.female))
+    } else if browser.join_password_prompt.is_some() {
+        Some(MenuDialog::JoinPassword)
+    } else if browser.server_password_open {
+        Some(MenuDialog::ServerPassword)
+    } else if browser
+        .player_setup
+        .as_ref()
+        .is_some_and(|form| form.delete_open)
+    {
+        Some(MenuDialog::PlayerDelete)
+    } else if let Some(kind) = browser.server_delete {
+        Some(MenuDialog::ServerDelete(kind))
+    } else if browser.delete_confirmation.is_some() {
+        Some(MenuDialog::WorldDelete)
+    } else if browser.discard_open {
+        Some(MenuDialog::Discard)
+    } else {
+        None
+    }
+}
+
+fn sync_menu_dialogs(
+    commands: &mut Commands,
+    game: &Session,
+    browser: &Browser,
+    locale: &I18n,
+    rebuild: bool,
+    portrait: Option<&sc_render::clothing_view::Presentation>,
+    dialogs: &mut Query<
+        (Entity, &MenuDialog, &mut sc_ui_hud::ui::panel_motion::Motion),
+        Without<BusyDialog>,
+    >,
+) {
+    let desired = active_menu_dialog(game, browser);
+    let mut matched = false;
+    for (entity, kind, mut motion) in dialogs {
+        if Some(*kind) == desired && !rebuild && !matched {
+            matched = true;
+        } else {
+            motion.open = false;
+            commands.entity(entity).remove::<MenuDialog>();
+        }
+    }
+    if matched {
+        return;
+    }
+    let Some(kind) = desired else { return };
+    let dialog = match kind {
+        MenuDialog::Mode(page) => frontend::modal_list_dialog(
+            commands,
+            (Text::new(""), Localized("ui-world-select-mode")),
+            620.,
+            420.,
+            |p| {
+                for &mode in if page == Page::Properties {
+                    &sc_world::world_browser::EDIT_MODES[..]
+                } else {
+                    &sc_world::world_browser::NEW_MODES[..]
+                } {
+                    p.spawn((
+                        Button,
+                        Action::Choose(mode),
+                        Node {
+                            width: Val::Percent(100.),
+                            padding: UiRect::axes(Val::Px(14.), Val::Px(12.)),
+                            flex_shrink: 0.,
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            row_gap: Val::Px(4.),
+                            ..default()
+                        },
+                        BackgroundColor(Color::NONE),
+                    ))
+                    .with_children(|p| {
+                        p.spawn((
+                            localized(mode_key(mode), 30.),
+                            TextLayout::justify(Justify::Center),
+                        ));
+                        let description = locale.mode_description(
+                            sc_world::world_rules::Mode::ALL[mode as usize],
+                        );
+                        p.spawn((
+                            sc_ui_hud::ui::text(
+                                sc_ui_hud::ui::widen_word_spaces(description, locale),
+                                18.,
+                            ),
+                            TextColor(Color::srgb_u8(144, 144, 144)),
+                            TextLayout::justify(Justify::Center),
+                            Pickable::IGNORE,
+                        ));
+                    })
+                    .observe(activate);
+                }
+            },
+        ),
+        MenuDialog::Skin(_) => {
+            let form = browser
+                .player_setup
+                .as_ref()
+                .expect("MenuDialog::Skin requires player_setup");
+            player_setup::spawn_skin_dialog(commands, form, portrait)
+        }
+        _ => {
+            let dialog = frontend::modal_dialog(
+                commands,
+                Node {
+                    width: Val::Px(800.),
+                    max_width: Val::Percent(98.),
+                    padding: UiRect::all(Val::Px(25.)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(20.),
+                    ..default()
+                },
+                |p| {
+                    match kind {
+                        MenuDialog::JoinPassword => {
+                            p.spawn(localized("ui-server-join-password-prompt", 24.));
+                        }
+                        MenuDialog::ServerPassword => {
+                            p.spawn(localized("ui-server-edit-password-required", 24.));
+                            if browser
+                                .server_properties
+                                .as_ref()
+                                .is_some_and(|(_, world)| !world.managed)
+                            {
+                                p.spawn(localized("ui-server-password-unconfigured", 20.));
+                            }
+                        }
+                        MenuDialog::PlayerDelete => {
+                            p.spawn(localized("ui-player-delete", 30.));
+                            p.spawn(localized("ui-player-delete-confirm", 24.));
+                        }
+                        MenuDialog::ServerDelete(kind) => {
+                            p.spawn(localized(
+                                if kind == ServerDelete::Character {
+                                    "ui-server-delete-character"
+                                } else {
+                                    "ui-world-delete"
+                                },
+                                30.,
+                            ));
+                            p.spawn(localized(
+                                if kind == ServerDelete::Character {
+                                    "ui-server-delete-character-confirm"
+                                } else {
+                                    "ui-server-delete-world-confirm"
+                                },
+                                24.,
+                            ));
+                        }
+                        MenuDialog::WorldDelete => {
+                            if let Some(entry) = &browser.delete_confirmation {
+                                let mut args = fluent_bundle::FluentArgs::new();
+                                args.set("name", entry.name.clone());
+                                p.spawn(localized("ui-world-delete-title", 30.));
+                                p.spawn(text(
+                                    &locale.format("ui-world-delete-message", Some(&args)),
+                                    24.,
+                                ));
+                            }
+                        }
+                        MenuDialog::Discard => {
+                            p.spawn(localized("ui-world-discard-title", 30.));
+                            p.spawn(localized("ui-world-discard-message", 24.));
+                        }
+                        MenuDialog::Mode(_) | MenuDialog::Skin(_) => unreachable!(),
+                    }
+                    if kind == MenuDialog::JoinPassword {
+                        field(
+                            p,
+                            "ui-server-join-password",
+                            Field::JoinPassword,
+                            &browser.join_password,
+                        );
+                    } else if matches!(
+                        kind,
+                        MenuDialog::ServerPassword
+                            | MenuDialog::ServerDelete(ServerDelete::World)
+                    ) {
+                        field(
+                            p,
+                            "ui-server-password",
+                            Field::Password,
+                            &browser.server_password,
+                        );
+                    }
+                    if matches!(
+                        kind,
+                        MenuDialog::JoinPassword
+                            | MenuDialog::ServerPassword
+                            | MenuDialog::ServerDelete(_)
+                    ) {
+                        p.spawn((
+                            ErrorLabel,
+                            text("", 20.),
+                            TextColor(Color::srgb(1., 0.2, 0.2)),
+                        ));
+                    }
+                    p.spawn(Node {
+                        column_gap: Val::Px(20.),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    })
+                    .with_children(|p| match kind {
+                        MenuDialog::JoinPassword => {
+                            button(p, "ui-world-play", 240., Action::ConfirmJoinPassword);
+                            button(p, "ui-server-cancel", 240., Action::Back);
+                        }
+                        MenuDialog::ServerPassword => {
+                            button(p, "ui-world-apply", 240., Action::ConfirmServerEdit);
+                            button(p, "ui-server-cancel", 240., Action::Back);
+                        }
+                        MenuDialog::WorldDelete
+                        | MenuDialog::ServerDelete(_)
+                        | MenuDialog::PlayerDelete => {
+                            button(p, "ui-world-delete-yes", 240., Action::ConfirmDelete);
+                            button(p, "ui-world-delete-no", 240., Action::CancelDelete);
+                        }
+                        MenuDialog::Discard => {
+                            button(p, "ui-world-discard", 240., Action::Discard);
+                            button(p, "ui-world-keep", 240., Action::KeepEditing);
+                        }
+                        MenuDialog::Mode(_) | MenuDialog::Skin(_) => unreachable!(),
+                    });
+                },
+            );
+            commands
+                .entity(dialog.panel)
+                .insert(BackgroundColor(Color::srgb_u8(24, 25, 24)));
+            dialog
+        }
+    };
+    if matches!(kind, MenuDialog::Mode(_) | MenuDialog::Skin(_)) {
+        commands
+            .entity(dialog.backdrop)
+            .insert((Button, Action::CloseDialog))
+            .observe(activate);
+    }
+    commands.entity(dialog.panel).insert(kind);
+}
+
 #[expect(clippy::too_many_arguments, reason = "Bevy UI draw resources")]
 pub fn draw(
     mut commands: Commands,
@@ -1761,6 +2022,10 @@ pub fn draw(
     directory: Option<Res<crate::server_directory::Directory>>,
     portrait: Option<Res<sc_render::clothing_view::Presentation>>,
     busy_dialog: Option<Single<&mut sc_ui_hud::ui::panel_motion::Motion, With<BusyDialog>>>,
+    mut menu_dialogs: Query<
+        (Entity, &MenuDialog, &mut sc_ui_hud::ui::panel_motion::Motion),
+        Without<BusyDialog>,
+    >,
     mut busy_labels: Query<&mut Text, With<BusyLabel>>,
     scrolls: Query<(&MenuScroll, &ScrollPosition)>,
 ) {
@@ -1769,6 +2034,21 @@ pub fn draw(
         active_busy_key(&game, &browser, directory.as_deref()).map(|key| locale.text(key)),
         busy_dialog,
         &mut busy_labels,
+    );
+    if browser.drawn.is_some_and(|prev| prev != game.page) {
+        browser.mode_open = false;
+        if let Some(form) = browser.player_setup.as_mut() {
+            form.skin_open = false;
+        }
+    }
+    sync_menu_dialogs(
+        &mut commands,
+        &game,
+        &browser,
+        &locale,
+        locale.is_changed(),
+        portrait.as_deref(),
+        &mut menu_dialogs,
     );
     if locale.is_changed() {
         browser.dirty = true;
@@ -2063,195 +2343,6 @@ pub fn draw(
                     }
                 }
             });
-            if browser.mode_open && matches!(game.page, Page::NewWorld | Page::Properties) {
-                let dialog = frontend::list_dialog(
-                    p,
-                    (Text::new(""), Localized("ui-world-select-mode")),
-                    620.,
-                    420.,
-                    |p| {
-                        for &mode in if game.page == Page::Properties {
-                            &sc_world::world_browser::EDIT_MODES[..]
-                        } else {
-                            &sc_world::world_browser::NEW_MODES[..]
-                        } {
-                            p.spawn((
-                                Button,
-                                Action::Choose(mode),
-                                Node {
-                                    width: Val::Percent(100.),
-                                    padding: UiRect::axes(Val::Px(14.), Val::Px(12.)),
-                                    flex_shrink: 0.,
-                                    flex_direction: FlexDirection::Column,
-                                    align_items: AlignItems::Center,
-                                    row_gap: Val::Px(4.),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::NONE),
-                            ))
-                            .with_children(|p| {
-                                p.spawn((
-                                    localized(mode_key(mode), 30.),
-                                    TextLayout::justify(Justify::Center),
-                                ));
-                                let description = locale.mode_description(
-                                    sc_world::world_rules::Mode::ALL[mode as usize],
-                                );
-                                p.spawn((
-                                    sc_ui_hud::ui::text(
-                                        sc_ui_hud::ui::widen_word_spaces(description, &locale),
-                                        18.,
-                                    ),
-                                    TextColor(Color::srgb_u8(144, 144, 144)),
-                                    TextLayout::justify(Justify::Center),
-                                    Pickable::IGNORE,
-                                ));
-                            })
-                            .observe(activate);
-                        }
-                    },
-                );
-                p.commands()
-                    .entity(dialog.backdrop)
-                    .insert((Button, Action::Back))
-                    .observe(activate);
-            }
-            if game.page == Page::PlayerSetup {
-                player_setup::draw_skin_dialog(p, &browser, portrait.as_deref());
-            }
-            let player_delete_open = browser
-                .player_setup
-                .as_ref()
-                .is_some_and(|form| form.delete_open);
-            if browser.discard_open
-                || browser.delete_confirmation.is_some()
-                || browser.server_delete.is_some()
-                || browser.server_password_open
-                || browser.join_password_prompt.is_some()
-                || player_delete_open
-            {
-                p.spawn((
-                    GlobalZIndex(110),
-                    BackgroundColor(Color::BLACK.with_alpha(0.52)),
-                    bevy::input_focus::tab_navigation::TabGroup::modal(),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        width: Val::Percent(100.),
-                        height: Val::Percent(100.),
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    },
-                ))
-                .with_children(|p| {
-                    p.spawn((
-                        Node {
-                            width: Val::Px(800.),
-                            max_width: Val::Percent(98.),
-                            padding: UiRect::all(Val::Px(25.)),
-                            flex_direction: FlexDirection::Column,
-                            row_gap: Val::Px(20.),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgb_u8(24, 25, 24)),
-                    ))
-                    .with_children(|p| {
-                        if browser.join_password_prompt.is_some() {
-                            p.spawn(localized("ui-server-join-password-prompt", 24.));
-                        } else if browser.server_password_open {
-                            p.spawn(localized("ui-server-edit-password-required", 24.));
-                            if browser
-                                .server_properties
-                                .as_ref()
-                                .is_some_and(|(_, world)| !world.managed)
-                            {
-                                p.spawn(localized("ui-server-password-unconfigured", 20.));
-                            }
-                        } else if player_delete_open {
-                            p.spawn(localized("ui-player-delete", 30.));
-                            p.spawn(localized("ui-player-delete-confirm", 24.));
-                        } else if let Some(kind) = browser.server_delete {
-                            p.spawn(localized(
-                                if kind == ServerDelete::Character {
-                                    "ui-server-delete-character"
-                                } else {
-                                    "ui-world-delete"
-                                },
-                                30.,
-                            ));
-                            p.spawn(localized(
-                                if kind == ServerDelete::Character {
-                                    "ui-server-delete-character-confirm"
-                                } else {
-                                    "ui-server-delete-world-confirm"
-                                },
-                                24.,
-                            ));
-                        } else if let Some(entry) = &browser.delete_confirmation {
-                            let mut args = fluent_bundle::FluentArgs::new();
-                            args.set("name", entry.name.clone());
-                            p.spawn(localized("ui-world-delete-title", 30.));
-                            p.spawn(text(
-                                &locale.format("ui-world-delete-message", Some(&args)),
-                                24.,
-                            ));
-                        } else {
-                            p.spawn(localized("ui-world-discard-title", 30.));
-                            p.spawn(localized("ui-world-discard-message", 24.));
-                        }
-                        if browser.join_password_prompt.is_some() {
-                            field(
-                                p,
-                                "ui-server-join-password",
-                                Field::JoinPassword,
-                                &browser.join_password,
-                            );
-                        } else if browser.server_password_open
-                            || browser.server_delete == Some(ServerDelete::World)
-                        {
-                            field(
-                                p,
-                                "ui-server-password",
-                                Field::Password,
-                                &browser.server_password,
-                            );
-                        }
-                        if browser.join_password_prompt.is_some()
-                            || browser.server_password_open
-                            || browser.server_delete.is_some()
-                        {
-                            p.spawn((
-                                ErrorLabel,
-                                text("", 20.),
-                                TextColor(Color::srgb(1., 0.2, 0.2)),
-                            ));
-                        }
-                        p.spawn(Node {
-                            column_gap: Val::Px(20.),
-                            justify_content: JustifyContent::Center,
-                            ..default()
-                        })
-                        .with_children(|p| {
-                            if browser.join_password_prompt.is_some() {
-                                button(p, "ui-world-play", 240., Action::ConfirmJoinPassword);
-                                button(p, "ui-server-cancel", 240., Action::Back);
-                            } else if browser.server_password_open {
-                                button(p, "ui-world-apply", 240., Action::ConfirmServerEdit);
-                                button(p, "ui-server-cancel", 240., Action::Back);
-                            } else if browser.delete_confirmation.is_some()
-                                || browser.server_delete.is_some()
-                                || player_delete_open
-                            {
-                                button(p, "ui-world-delete-yes", 240., Action::ConfirmDelete);
-                                button(p, "ui-world-delete-no", 240., Action::CancelDelete);
-                            } else {
-                                button(p, "ui-world-discard", 240., Action::Discard);
-                                button(p, "ui-world-keep", 240., Action::KeepEditing);
-                            }
-                        });
-                    });
-                });
-            }
         });
 }
 fn connection_error(error: &str, locale: &I18n) -> String {
@@ -2281,13 +2372,14 @@ fn mode_key(mode: u8) -> &'static str {
 fn activate(
     event: On<Activate>,
     actions: Query<(&Action, Has<InteractionDisabled>)>,
+    active_panels: sc_ui_hud::ui::panel_motion::ActivePanel,
     mut commands: Commands,
     assets: Option<Res<AssetServer>>,
     mut browser: ResMut<Browser>,
     mut game: ResMut<Session>,
     mut directory: Option<ResMut<crate::server_directory::Directory>>,
 ) {
-    if frontend::transitioning(&game) {
+    if frontend::transitioning(&game) || !active_panels.contains(event.entity) {
         return;
     }
     let Ok((action, false)) = actions.get(event.entity) else {
@@ -2321,8 +2413,8 @@ fn activate(
         .player_setup
         .as_ref()
         .is_some_and(|form| form.delete_open);
-    if (browser.mode_open && !matches!(action, Action::Choose(_) | Action::Back))
-        || (skin_open && !matches!(action, Action::PlayerSkinChoose(_) | Action::Back))
+    if (browser.mode_open && !matches!(action, Action::Choose(_) | Action::CloseDialog | Action::Back))
+        || (skin_open && !matches!(action, Action::PlayerSkinChoose(_) | Action::CloseDialog | Action::Back))
         || (browser.discard_open && !matches!(action, Action::Discard | Action::KeepEditing))
         || (browser.server_password_open
             && !matches!(action, Action::ConfirmServerEdit | Action::Back))
@@ -2471,7 +2563,7 @@ fn activate(
                 form.skin_open = true;
             }
         }
-        Action::PlayerSkinChoose(index) if game.page == Page::PlayerSetup => {
+        Action::PlayerSkinChoose(index) if game.page == Page::PlayerSetup && skin_open => {
             if let Some(skin) = sc_core::player_profile::SKINS.get(index)
                 && let Some(form) = browser.player_setup.as_mut()
             {
@@ -2627,6 +2719,17 @@ fn activate(
             }
         }
         Action::CancelDelete if browser.server_delete.is_some() => back(&mut browser, &mut game),
+        Action::CloseDialog => {
+            if browser.mode_open {
+                browser.mode_open = false;
+            } else if let Some(form) = browser.player_setup.as_mut()
+                && form.skin_open
+            {
+                form.skin_open = false;
+            } else {
+                return;
+            }
+        }
         Action::Back => back(&mut browser, &mut game),
         Action::New
             if browser.directory_ready()
@@ -2752,7 +2855,7 @@ fn activate(
                 browser.mode_open = true;
             }
         }
-        Action::Choose(mode) => {
+        Action::Choose(mode) if browser.mode_open => {
             browser.form.mode = mode;
             browser.mode_open = false;
         }
