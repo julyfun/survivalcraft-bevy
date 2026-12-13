@@ -33,6 +33,32 @@ pub fn server_credentials(root: &Path, address: SocketAddr) -> PathBuf {
     root.join(format!("server-{key}-{}.json", address.port()))
 }
 
+pub fn world_credentials(root: &Path, world_id: [u8; 16]) -> PathBuf {
+    let mut hex = String::with_capacity(32);
+    for byte in world_id {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    root.join(format!("world-{hex}.json"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_join_password(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path.with_extension("join-password"))
+        .ok()
+        .filter(|password| !password.is_empty())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_join_password(path: &Path, password: &str) -> Result<(), String> {
+    sc_core::save::write_bytes_atomic(&path.with_extension("join-password"), password.as_bytes())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn clear_join_password(path: &Path) {
+    let _ = std::fs::remove_file(path.with_extension("join-password"));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn trust_key(path: &Path, key: [u8; 32]) -> Result<(), String> {
     use std::fs;

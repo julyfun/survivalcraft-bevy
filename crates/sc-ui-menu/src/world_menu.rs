@@ -1055,6 +1055,12 @@ fn run_desktop(world: &mut World, request: Request) {
                     }
                     _ => return Err("Invalid world lifecycle request".into()),
                 };
+                #[cfg(not(target_arch = "wasm32"))]
+                let bind = bind.or_else(|| {
+                    (core.join_policy().access()
+                        != sc_world::server_management::JoinAccess::NotAllowed)
+                        .then(|| std::net::SocketAddr::from(([0, 0, 0, 0], 0)))
+                });
                 Client::local_locked_with_profile(core, bind, lease, profile)
                     .map(|connection| Job::World(Box::new(connection)))
             })();

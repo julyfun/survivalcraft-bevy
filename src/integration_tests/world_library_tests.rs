@@ -282,3 +282,133 @@ fn world_library_failed_exit_save_is_reported_and_server_still_releases_lease() 
     assert!(!client.connected);
     assert!(WorldLock::acquire(&path).is_ok());
 }
+
+#[test]
+fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
+    use sc_server::server_connection;
+    use sc_world::server_management::JoinAccess;
+
+    let directory = tempfile::tempdir().unwrap();
+    let library = Library {
+        root: directory.path().into(),
+    };
+    let mut form = settings("LanSecret", 2, "42");
+    form.join_access = JoinAccess::PasswordRequired;
+    let (core, lease) = library
+        .create(form, Some("secret1"), catalog(), 999)
+        .unwrap();
+    let path = core.storage.save.clone();
+    let world_id = core.online.as_ref().expect("world id").id;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let (mut owner, _) = Client::local_locked(core, Some(address), lease).unwrap();
+
+    let guest_dir = tempfile::tempdir().unwrap();
+    let creds = server_connection::world_credentials(guest_dir.path(), world_id);
+
+    // Without password -> required.
+    let err = Client::remote_with_join_password(
+        address,
+        ("Guest".into(), false, false, String::new()),
+        &creds,
+        None,
+        None,
+        None,
+        None,
+    )
+    .err()
+    .expect("password required");
+    assert_eq!(err, "ui-server-join-password-required");
+
+    // Wrong password -> invalid.
+    let err = Client::remote_with_join_password(
+        address,
+        ("Guest".into(), false, false, String::new()),
+        &creds,
+        None,
+        Some("wrong99".into()),
+        None,
+        None,
+    )
+    .err()
+    .expect("wrong password");
+    assert_eq!(err, "ui-server-join-password-invalid");
+
+    // Wait past per-IP 1s join failure cooldown, then join with correct password.
+    std::thread::sleep(Duration::from_millis(1050));
+    let (mut guest, welcome) = Client::remote_with_join_password(
+        address,
+        ("Guest".into(), false, false, String::new()),
+        &creds,
+        None,
+        Some("secret1".into()),
+        None,
+        None,
+    )
+    .unwrap();
+    let guest_id = welcome.you.id;
+    assert_eq!(
+        server_connection::read_join_password(&creds).as_deref(),
+        Some("secret1")
+    );
+    guest.shutdown().unwrap();
+
+    // Rejoin without passing password -> uses cached join password and resumes character.
+    let token = server_connection::read_token(&creds).unwrap();
+    let (mut guest2, welcome2) = Client::remote_with_join_password(
+        address,
+        ("Guest".into(), false, false, String::new()),
+        &creds,
+        token.clone(),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(welcome2.you.id, guest_id);
+    guest2.shutdown().unwrap();
+    owner.shutdown().unwrap();
+
+    // Host rotates the join password and reopens on a new port.
+    let draft = library.properties(&path, &catalog()).unwrap();
+    library
+        .apply_properties(&draft, draft.rules.clone(), Some("secret2"), &catalog())
+        .unwrap();
+    let (core, lease) = library.load(&path, catalog()).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address2 = listener.local_addr().unwrap();
+    drop(listener);
+    let (mut owner2, _) = Client::local_locked(core, Some(address2), lease).unwrap();
+
+    // Cached old password fails and gets cleared automatically.
+    let err = Client::remote_with_join_password(
+        address2,
+        ("Guest".into(), false, false, String::new()),
+        &creds,
+        token.clone(),
+        None,
+        None,
+        None,
+    )
+    .err()
+    .expect("stale cached password rejected");
+    assert_eq!(err, "ui-server-join-password-invalid");
+    assert!(server_connection::read_join_password(&creds).is_none());
+
+    // Supplying the new password resumes the same character on the new port.
+    std::thread::sleep(Duration::from_millis(1050));
+    let (mut guest3, welcome3) = Client::remote_with_join_password(
+        address2,
+        ("Guest".into(), false, false, String::new()),
+        &creds,
+        token,
+        Some("secret2".into()),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(welcome3.you.id, guest_id);
+    guest3.shutdown().unwrap();
+    owner2.shutdown().unwrap();
+}

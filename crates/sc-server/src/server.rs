@@ -598,6 +598,8 @@ pub struct Runtime {
     join_failures: HashMap<std::net::IpAddr, Instant>,
     #[cfg(not(target_arch = "wasm32"))]
     world_deleted: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    lan: Option<crate::lan::Advertiser>,
 }
 /// A single lease covers loading, administration and the running ServerApp.
 /// Passing it into Runtime avoids releasing/reacquiring the lock at handoff.
@@ -695,6 +697,8 @@ impl Runtime {
             join_failures: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             world_deleted: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            lan: None,
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -738,6 +742,12 @@ impl Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn enable_server_key(&mut self, key: Arc<crate::server_management::ServerKey>) {
         self.management_key = Some(key);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enable_lan(&mut self) {
+        self.lan = self
+            .address()
+            .and_then(|addr| crate::lan::Advertiser::open(addr.port()));
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn take_deleted_listener(&mut self) -> Option<TcpListener> {
@@ -803,6 +813,10 @@ impl Runtime {
 
     /// Poll ordered transport commands without advancing the simulation clock.
     pub fn poll_io(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(lan) = &mut self.lan {
+            lan.tick(&self.core);
+        }
         if let Some(listener) = &self.listener {
             for _ in 0..16 {
                 match listener.accept() {
@@ -2050,7 +2064,7 @@ impl LocalHost {
         Self::with_lock(core, bind, lease)
     }
     pub fn with_lock(
-        core: Core,
+        mut core: Core,
         bind: Option<SocketAddr>,
         lease: WorldLock,
     ) -> Result<(Self, ClientIo, Option<String>), String> {
@@ -2059,7 +2073,21 @@ impl LocalHost {
             .and_then(|id| core.player(id))
             .map(|a| a.token.clone());
         let stop = Arc::new(AtomicBool::new(false));
+        #[cfg(not(target_arch = "wasm32"))]
+        let server_key = if bind.is_some() {
+            core.ensure_identity()?;
+            Some(Arc::new(crate::server_management::ServerKey::open(
+                &core.storage.save,
+            )?))
+        } else {
+            None
+        };
         let mut runtime = Runtime::with_lock(core, bind, stop.clone(), None, lease)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(key) = server_key {
+            runtime.enable_server_key(key);
+            runtime.enable_lan();
+        }
         let io = runtime.attach_local();
         let thread = thread::Builder::new()
             .name("Survivalcraft ServerApp".into())

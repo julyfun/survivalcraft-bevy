@@ -27,11 +27,21 @@ mod network_timing_tests;
 const SERVER_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_DEFERRED_TERRAIN: usize = 2048;
 
+#[derive(Default)]
+struct HandshakeOptions<'a> {
+    token: Option<String>,
+    credentials: Option<&'a Path>,
+    join_password: Option<String>,
+    cancel: Option<&'a std::sync::atomic::AtomicBool>,
+    setup: Option<&'a sc_server::server_connection::SetupChannel>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct RemoteConnection {
     address: SocketAddr,
     name: String,
     token: String,
+    credentials: Option<std::path::PathBuf>,
 }
 
 type ReconnectResult = Result<(Client, Welcome), String>;
@@ -253,10 +263,10 @@ impl Client {
             io,
             Some(host),
             (name, false, female, skin),
-            resume,
-            None,
-            None,
-            None,
+            HandshakeOptions {
+                token: resume,
+                ..Default::default()
+            },
         )
     }
     /// Called by the lifecycle worker or final app drop. Flush requests and observe the
@@ -335,10 +345,10 @@ impl Client {
             io,
             Some(host),
             ("Player".into(), false, false, String::new()),
-            resume,
-            None,
-            None,
-            None,
+            HandshakeOptions {
+                token: resume,
+                ..Default::default()
+            },
         )
     }
     pub fn remote(
@@ -382,28 +392,60 @@ impl Client {
         cancel: Option<&std::sync::atomic::AtomicBool>,
         setup: Option<&sc_server::server_connection::SetupChannel>,
     ) -> Result<(Self, Welcome), String> {
+        Self::remote_with_join_password(address, profile, credentials, token, None, cancel, setup)
+    }
+
+    pub fn remote_with_join_password(
+        address: std::net::SocketAddr,
+        profile: (String, bool, bool, String),
+        credentials: &Path,
+        token: Option<String>,
+        join_password: Option<String>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        setup: Option<&sc_server::server_connection::SetupChannel>,
+    ) -> Result<(Self, Welcome), String> {
         Self::handshake(
             ClientIo::connect(address)?,
             None,
             profile,
-            token,
-            Some(credentials),
-            cancel,
-            setup,
+            HandshakeOptions {
+                token,
+                credentials: Some(credentials),
+                join_password,
+                cancel,
+                setup,
+            },
         )
     }
     fn handshake(
         mut io: ClientIo,
         host: Option<LocalHost>,
         (name, update_name, female, skin): (String, bool, bool, String),
-        token: Option<String>,
-        credentials: Option<&Path>,
-        cancel: Option<&std::sync::atomic::AtomicBool>,
-        setup: Option<&sc_server::server_connection::SetupChannel>,
+        options: HandshakeOptions<'_>,
     ) -> Result<(Self, Welcome), String> {
+        let HandshakeOptions {
+            token,
+            credentials,
+            join_password,
+            cancel,
+            setup,
+        } = options;
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
             return Err("Connection canceled".into());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let (sealed_join_password, used_join_password) = if host.is_none()
+            && let Some(cred_path) = credentials
+        {
+            Self::inspect_for_join(&mut io, cred_path, join_password, cancel)?
+        } else {
+            (None, None)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (sealed_join_password, used_join_password): (Option<Vec<u8>>, Option<String>) = {
+            let _ = join_password;
+            (None, None)
+        };
         io.send(&ClientMessage::Hello {
             version: VERSION,
             name,
@@ -411,7 +453,7 @@ impl Client {
             female,
             skin,
             token,
-            join_password: None,
+            join_password: sealed_join_password,
         })?;
         let mut last_reply = Instant::now();
         let mut last_ping = Instant::now();
@@ -498,17 +540,102 @@ impl Client {
                                 fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                             }
                             sc_core::save::write_atomic(path, token)?;
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if let Some(password) = used_join_password.as_deref() {
+                                let _ = sc_server::server_connection::write_join_password(
+                                    path, password,
+                                );
+                            }
                         }
                         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
                             let _ = io.send(&ClientMessage::Goodbye);
                             return Err("Connection canceled".into());
                         }
                         incoming.extend(messages);
-                        let (client, welcome, _) = Self::accept(io, host, m, incoming)?;
+                        let (mut client, welcome, _) = Self::accept(io, host, m, incoming)?;
+                        if let Some(remote) = &mut client.remote {
+                            remote.credentials = credentials.map(Path::to_path_buf);
+                        }
                         return Ok((client, welcome));
                     }
-                    ServerMessage::Error(e) => return Err(e),
+                    ServerMessage::Error(e) => {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if e == "ui-server-join-password-invalid"
+                            && let Some(path) = credentials
+                        {
+                            sc_server::server_connection::clear_join_password(path);
+                        }
+                        return Err(e);
+                    }
                     _ => incoming.push(m),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        Err("Server handshake timed out".into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn inspect_for_join(
+        io: &mut ClientIo,
+        credentials: &Path,
+        join_password: Option<String>,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<(Option<Vec<u8>>, Option<String>), String> {
+        use sc_server::server_management::{JoinAccess, seal_join_password};
+        io.send(&ClientMessage::InspectServer {
+            version: VERSION,
+            token: None,
+        })?;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
+                return Err("Connection canceled".into());
+            }
+            for message in io.receive()? {
+                match message {
+                    ServerMessage::Error(error) => return Err(error),
+                    ServerMessage::ServerInfo(status) => {
+                        if status.version != VERSION {
+                            return Err("Protocol version mismatch".into());
+                        }
+                        if let Some(challenge) = status.challenge {
+                            sc_server::server_connection::trust_key(credentials, challenge.key)?;
+                            let Some(world) = status.world else {
+                                return Ok((None, None));
+                            };
+                            if world.rules.join_access == JoinAccess::NotAllowed {
+                                return Err("ui-server-join-not-allowed".into());
+                            }
+                            if world.rules.join_access == JoinAccess::PasswordRequired {
+                                let password = join_password
+                                    .filter(|p| !p.is_empty())
+                                    .or_else(|| {
+                                        sc_server::server_connection::read_join_password(
+                                            credentials,
+                                        )
+                                    })
+                                    .ok_or("ui-server-join-password-required")?;
+                                let sealed = seal_join_password(challenge, &password)?;
+                                return Ok((Some(sealed), Some(password)));
+                            }
+                            return Ok((None, None));
+                        }
+                        if credentials.with_extension("public-key").exists() {
+                            return Err("ui-server-key-changed".into());
+                        }
+                        let Some(world) = status.world else {
+                            return Ok((None, None));
+                        };
+                        return match world.rules.join_access {
+                            JoinAccess::NotAllowed => Err("ui-server-join-not-allowed".into()),
+                            JoinAccess::PasswordRequired => {
+                                Err("ui-server-join-password-required".into())
+                            }
+                            JoinAccess::Allowed => Ok((None, None)),
+                        };
+                    }
+                    _ => {}
                 }
             }
             std::thread::sleep(Duration::from_millis(3));
@@ -556,6 +683,7 @@ impl Client {
             address,
             name: you.name.clone(),
             token: token.clone(),
+            credentials: None,
         });
         client.input = Input {
             yaw: you.yaw,
@@ -700,10 +828,11 @@ impl Client {
                         io,
                         None,
                         (remote.name, false, false, String::new()),
-                        Some(remote.token),
-                        None,
-                        None,
-                        None,
+                        HandshakeOptions {
+                            token: Some(remote.token),
+                            credentials: remote.credentials.as_deref(),
+                            ..Default::default()
+                        },
                     )
                 });
                 let _ = send.send(result);
