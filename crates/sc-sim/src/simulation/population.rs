@@ -516,11 +516,42 @@ pub(super) fn update_resident_population(
     enabled: bool,
     living: bool,
 ) -> Result<(), String> {
-    let clock = world.resource::<timeflow::WorldTime>();
-    if !enabled || (world.resource::<Population>().0.is_none() && clock.calendar.game_time < 1.) {
+    if !enabled {
         return Ok(());
     }
-    let view = clock.calendar.view(clock.elapsed);
+    let (accelerated, view, game_time, dt, age) = {
+        let clock = world.resource::<timeflow::WorldTime>();
+        let frame = world.resource::<Frame>();
+        (
+            clock.policy.updates > 1,
+            clock.calendar.view(clock.elapsed),
+            frame.game_time,
+            frame.dt,
+            frame.age,
+        )
+    };
+    let valid_clocks = game_time.is_finite() && age.is_finite() && dt.is_finite() && dt >= 0.;
+    let population = &world.resource::<Population>().0;
+    if population.is_none() && valid_clocks && game_time < 1. {
+        return Ok(());
+    }
+    if accelerated && valid_clocks {
+        let work = match population {
+            None => original::Work::Lighting,
+            Some(state) => state.work(game_time, dt, view.season, living),
+        };
+        match work {
+            original::Work::None => return Ok(()),
+            original::Work::Manage => {}
+            original::Work::Lighting => {
+                // Spawn points require lighting for the current sky. During sleep the
+                // world can advance past a spawn interval before the outer tick ends.
+                world
+                    .run_system_cached(terrain_lighting::update_logical_lighting)
+                    .map_err(|error| format!("Lighting system failed: {error}"))??;
+            }
+        }
+    }
     let policy = Policy {
         enabled,
         season: view.season,

@@ -250,6 +250,27 @@ pub(super) fn run_action(
     loose_enabled: bool,
     operation: Operation,
 ) -> Result<bool, String> {
+    if terrain_changes::accelerated_valid_clock(world) {
+        let (age, dt) = {
+            let frame = world.resource::<Frame>();
+            (frame.age, frame.dt)
+        };
+        let synced = matches!(operation, Operation::Update)
+            && terrain_changes::chunks_synced(
+                world.resource::<Terrain>(),
+                &world.resource::<Chunks>().0,
+            );
+        if let Some(state) = world.resource_mut::<items::Campfire>().0.as_mut() {
+            match &operation {
+                Operation::Modified if !state.has_modified() => return Ok(false),
+                Operation::Update if synced && !state.has_work() => {
+                    state.advance_idle(age, dt);
+                    return Ok(false);
+                }
+                _ => {}
+            }
+        }
+    }
     let fuel = matches!(operation, Operation::Fuel { .. });
     let events = run_schedule(world, operation);
     if let Some(error) = events.error {

@@ -107,6 +107,12 @@ impl State {
     pub fn cells(&self) -> impl Iterator<Item = &[i32; 3]> {
         self.slots.iter().flatten()
     }
+    pub fn has_work(&self) -> bool {
+        self.cells().next().is_some() || !self.modified.is_empty() || self.volume > 0.
+    }
+    pub fn has_modified(&self) -> bool {
+        !self.modified.is_empty()
+    }
     pub fn valid(&self) -> bool {
         let unique: std::collections::BTreeSet<_> = self.cells().collect();
         unique.len() == self.cells().count()
@@ -214,6 +220,14 @@ impl State {
         }
         false
     }
+    pub fn advance_idle(&mut self, time: f64, dt: f32) -> bool {
+        if crate::spread::periodic(time, dt, 5.) {
+            self.index = self.index.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    }
     pub fn update(
         &mut self,
         world: &mut impl World,
@@ -222,8 +236,7 @@ impl State {
         real_time: f64,
         real_dt: f32,
     ) {
-        if crate::spread::periodic(time, dt, 5.) {
-            self.index = self.index.wrapping_add(1);
+        if self.advance_idle(time, dt) {
             let reduce: Vec<_> = self
                 .cells()
                 .copied()

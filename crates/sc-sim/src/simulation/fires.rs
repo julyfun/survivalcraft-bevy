@@ -259,6 +259,24 @@ pub(super) fn run_action(
     loose_enabled: bool,
     operation: Operation,
 ) -> Result<bool, String> {
+    if terrain_changes::accelerated_valid_clock(world) {
+        let age = world.resource::<Frame>().age;
+        let synced = matches!(operation, Operation::Update)
+            && terrain_changes::chunks_synced(
+                world.resource::<Terrain>(),
+                &world.resource::<Store>().chunks,
+            );
+        if let Some(state) = world.resource_mut::<Store>().state.as_mut() {
+            match &operation {
+                Operation::Modified if !state.has_modified() => return Ok(false),
+                Operation::Update if synced && !state.has_work() => {
+                    state.advance_idle(age);
+                    return Ok(false);
+                }
+                _ => {}
+            }
+        }
+    }
     let events = run_schedule(world, operation);
     if let Some(error) = events.error {
         return Err(error);

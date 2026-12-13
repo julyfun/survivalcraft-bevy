@@ -62,6 +62,12 @@ fn key(p: [f32; 3]) -> [i32; 2] {
 fn inside(p: [f32; 3], a: [f32; 2], b: [f32; 2]) -> bool {
     p[0] >= a[0] && p[0] <= b[0] && p[2] >= a[1] && p[2] <= b[1]
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    None,
+    Manage,
+    Lighting,
+}
 impl State {
     pub fn new(seed: u32) -> Self {
         Self {
@@ -300,6 +306,23 @@ impl State {
             }
         }
     }
+    fn random_spawn_due(time: f64, dt: f32, season: u8) -> bool {
+        crate::vitals::periodic(time, dt, if season == 2 { 120. } else { 60. }, 2.)
+    }
+    pub fn work(&self, time: f64, dt: f32, season: u8, living: bool) -> Work {
+        if time >= self.next[2]
+            || (living
+                && (!self.new_chunks.is_empty()
+                    || !self.spawn_chunks.is_empty()
+                    || Self::random_spawn_due(time, dt, season)))
+        {
+            Work::Lighting
+        } else if self.next.iter().any(|&at| time >= at) {
+            Work::Manage
+        } else {
+            Work::None
+        }
+    }
     pub fn update(
         &mut self,
         w: &mut impl World,
@@ -321,7 +344,7 @@ impl State {
         for k in std::mem::take(&mut self.spawn_chunks) {
             self.spawn_chunk(w, k, 2, true, mode);
         }
-        if crate::vitals::periodic(time, dt, if season == 2 { 120. } else { 60. }, 2.) {
+        if Self::random_spawn_due(time, dt, season) {
             self.random_spawn(w);
         }
     }

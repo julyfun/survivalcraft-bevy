@@ -329,7 +329,9 @@ struct StateSync {
     creatures: sc_world::creature_wire::Sender,
     status_tick: u64,
     world_tick: u64,
+    snapshot_tick: u64,
     urgent_status: bool,
+    asleep: bool,
     lightning_shown: bool,
 }
 
@@ -348,7 +350,9 @@ impl StateSync {
         self.creatures = Default::default();
         self.status_tick = tick;
         self.world_tick = tick;
+        self.snapshot_tick = tick;
         self.urgent_status = false;
+        self.asleep = false;
         self.lightning_shown = core.simulation.storm().shown.is_some();
     }
 
@@ -1207,28 +1211,31 @@ impl Runtime {
                     )?;
                     self.egress.charge(bytes);
                 }
+                let asleep = player.view.health > 0.
+                    && player
+                        .view
+                        .sleep
+                        .as_ref()
+                        .is_some_and(|s| s.sleeping && s.factor >= 1.);
+                let hurt = player.life.as_ref().is_some_and(|life| life.change < 0.);
                 let local = peer.io.supports_local_share();
-                if (local
-                    || peer.force_state_sync
-                    || urgent_status
-                    || peer.sync.urgent_status
+                let force_sync = peer.force_state_sync || asleep != peer.sync.asleep || hurt;
+                let send_status = force_sync
                     || peer.sync.status.is_none()
-                    || tick.saturating_sub(peer.sync.status_tick) >= 15)
-                    && let Some(status) = self.core.player_status(id)
-                {
+                    || tick.saturating_sub(peer.sync.status_tick) >= if asleep { 6 } else { 15 }
+                    || (!asleep && (local || urgent_status || peer.sync.urgent_status));
+                if send_status && let Some(status) = self.core.player_status(id) {
                     let bytes =
                         StateSync::send_if_changed(&mut peer.io, &mut peer.sync.status, &status)?;
                     self.egress.charge(bytes);
                     peer.sync.status_tick = tick;
                     peer.sync.urgent_status = urgent_status;
                 }
-                if (local
-                    || peer.force_state_sync
-                    || lightning_shown != peer.sync.lightning_shown
+                let send_world = force_sync
                     || peer.sync.world.is_none()
-                    || tick.saturating_sub(peer.sync.world_tick) >= 15)
-                    && let Some(encoded) = &world_state_encoded
-                {
+                    || tick.saturating_sub(peer.sync.world_tick) >= 15
+                    || (!asleep && (local || lightning_shown != peer.sync.lightning_shown));
+                if send_world && let Some(encoded) = &world_state_encoded {
                     let bytes = StateSync::send_encoded(
                         &mut peer.io,
                         &mut peer.sync.world,
@@ -1239,15 +1246,22 @@ impl Runtime {
                     peer.sync.world_tick = tick;
                     peer.sync.lightning_shown = lightning_shown;
                 }
+                peer.sync.asleep = asleep;
                 peer.force_state_sync = false;
                 if peer.io.backlogged() {
                     return Ok(());
                 }
-                let Some((_, _, bytes)) = peer.send_snapshot(&self.core.snapshot(id))? else {
-                    return Ok(());
-                };
-                self.egress.charge(bytes);
-                if peer.io.backlogged() {
+                if !asleep
+                    || force_sync
+                    || tick.saturating_sub(peer.sync.snapshot_tick) >= 15
+                {
+                    let Some((_, _, bytes)) = peer.send_snapshot(&self.core.snapshot(id))? else {
+                        return Ok(());
+                    };
+                    self.egress.charge(bytes);
+                    peer.sync.snapshot_tick = tick;
+                }
+                if asleep || peer.io.backlogged() {
                     return Ok(());
                 }
                 let entities = self.core.world_entities(position);
@@ -2401,4 +2415,142 @@ fn saved_broadcast_skips_unauthenticated_peers() {
             .any(|m| matches!(m, ServerMessage::Saved { .. }))
     );
     assert!(pending.receive().unwrap().is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn sleep_blackout_trims_nonessential_sync_and_resumes_on_wake() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = Core::open(
+        sc_sim::authority::Config {
+            seed: 42,
+            flat: true,
+            survival: true,
+            natural_spawning: false,
+            save: directory.path().join("sleep-sync.server.json"),
+            source: None,
+        },
+        sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap();
+    let mut runtime = Runtime::new(core, None, Arc::default(), None).unwrap();
+    let mut client = runtime.attach_local();
+    client
+        .send(&ClientMessage::Hello {
+            version: VERSION,
+            name: "Sleeper".into(),
+            token: None,
+            update_name: false,
+            female: false,
+            skin: String::new(),
+            join_password: None,
+        })
+        .unwrap();
+    runtime.poll_io();
+    let _ = client.receive().unwrap();
+    let id = runtime.peers[0].id.unwrap();
+    runtime.peers[0].ready = true;
+
+    // Put player into full blackout sleep (factor == 1.0) at night.
+    runtime.core.simulation.time_mut().elapsed = 100.;
+    runtime.core.simulation.time_mut().calendar.offset = -100. / 1200.
+        - f64::from(runtime.core.simulation.time().calendar.starts[1]);
+    runtime
+        .core
+        .simulation
+        .configure_player(id, |actor| {
+            actor.input.active = true;
+            actor.sleep = Some(sc_world::sleep::State {
+                start: Some(100.),
+                manual: true,
+                factor: 1.,
+                ..Default::default()
+            });
+            actor.fatigue = Some(sc_world::sleep::Fatigue::new(0.2));
+            actor.view.health = 1.;
+            actor.vitals.temperature = 12.;
+            actor.view.food = 1.;
+        })
+        .unwrap();
+
+    // First sleep tick sends the edge status/world/snapshot, then suppresses heavy sync.
+    runtime.cycle();
+    let first = client.receive().unwrap();
+    assert!(
+        first
+            .iter()
+            .any(|m| matches!(m, ServerMessage::Snapshot { .. }))
+    );
+    assert!(
+        !first.iter().any(|m| matches!(
+            m,
+            ServerMessage::LocalChunk { .. }
+                | ServerMessage::LocalLight { .. }
+                | ServerMessage::LocalCreatures(_)
+                | ServerMessage::LocalEntities { .. }
+                | ServerMessage::MovingBlocks { .. }
+        ))
+    );
+
+    // Subsequent 15 sleep ticks: snapshot fires once on the 15th tick, heavy sync stays silent.
+    let mut snapshots = 0usize;
+    let mut statuses = 0usize;
+    let mut heavy = 0usize;
+    for _ in 0..15 {
+        let tick = runtime.core.tick();
+        runtime
+            .core
+            .simulation
+            .configure_player(id, |actor| {
+                actor.input.active = true;
+                actor.last_input = tick;
+                actor.view.health = 1.;
+                actor.vitals.temperature = 12.;
+                actor.view.food = 1.;
+            })
+            .unwrap();
+        runtime.cycle();
+        for message in client.receive().unwrap() {
+            match message {
+                ServerMessage::Snapshot { .. } => snapshots += 1,
+                ServerMessage::PlayerStatus { .. } => statuses += 1,
+                ServerMessage::LocalChunk { .. }
+                | ServerMessage::LocalLight { .. }
+                | ServerMessage::LocalCreatures(_)
+                | ServerMessage::LocalEntities { .. }
+                | ServerMessage::MovingBlocks { .. } => heavy += 1,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(snapshots, 1);
+    assert_eq!(heavy, 0);
+    assert!(statuses <= 3);
+
+    // Wake player: immediate status, snapshot, and world sync resume on the wake tick.
+    runtime
+        .core
+        .simulation
+        .configure_player(id, |actor| {
+            if let Some(sleep) = actor.sleep.as_mut() {
+                sleep.start = None;
+            }
+        })
+        .unwrap();
+    runtime.cycle();
+    let woke = client.receive().unwrap();
+    assert!(
+        woke.iter()
+            .any(|m| matches!(m, ServerMessage::PlayerStatus { .. }))
+    );
+    assert!(
+        woke.iter()
+            .any(|m| matches!(m, ServerMessage::Snapshot { .. }))
+    );
+    assert!(woke.iter().any(|m| matches!(
+        m,
+        ServerMessage::LocalChunk { .. }
+            | ServerMessage::LocalCreatures(_)
+            | ServerMessage::LocalEntities { .. }
+    )));
 }

@@ -338,13 +338,6 @@ fn prepare_players(
 
 fn update_population(world: &mut World) -> Result<(), String> {
     let policy = *world.resource::<Policy>();
-    if policy.natural_spawning && world.resource::<timeflow::WorldTime>().policy.updates > 1 {
-        // Spawn points require lighting for the current sky. During sleep the
-        // world can advance past a spawn interval before the outer tick ends.
-        world
-            .run_system_cached(terrain_lighting::update_logical_lighting)
-            .map_err(|error| format!("Lighting system failed: {error}"))??;
-    }
     population::update_resident_population(
         world,
         policy.natural_spawning,

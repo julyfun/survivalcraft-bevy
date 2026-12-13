@@ -113,6 +113,8 @@ fn accelerated_population_sees_the_current_night_lighting_epoch() {
     authority.update_logical_lighting().unwrap();
     let daylight = authority.lighting().last_sky;
     authority.time_mut().calendar.mode = 2;
+    authority.time_mut().calendar.game_time = 1.;
+    authority.world.insert_resource(authority.phase_frame());
     authority.world.insert_resource(Policy {
         natural_spawning: true,
         living_environment: true,
@@ -127,6 +129,28 @@ fn accelerated_population_sees_the_current_night_lighting_epoch() {
         authority.lighting().last_sky,
         Some(sc_world::lighting::sky(view.sky, view.moon))
     );
+
+    // Non-spawn substeps skip redundant lighting rebuilds during sleep.
+    let night = authority.lighting().last_sky;
+    authority.time_mut().calendar.mode = 1;
+    authority.time_mut().calendar.game_time = 1.05;
+    authority.world.insert_resource(authority.phase_frame());
+    update_population(&mut authority.world).unwrap();
+    assert_eq!(authority.lighting().last_sky, night);
+
+    // Manager-only despawn timer (next[3] = 3.0) runs without forcing lighting.
+    authority.time_mut().calendar.game_time = 3.0;
+    authority.world.insert_resource(authority.phase_frame());
+    update_population(&mut authority.world).unwrap();
+    assert_eq!(authority.lighting().last_sky, night);
+    assert_eq!(authority.population_state().as_ref().unwrap().next[3], 5.);
+
+    // Even when living_environment is false, next[2] (5.0) refreshes lighting for stored restores.
+    authority.world.resource_mut::<Policy>().living_environment = false;
+    authority.time_mut().calendar.game_time = 5.0;
+    authority.world.insert_resource(authority.phase_frame());
+    update_population(&mut authority.world).unwrap();
+    assert_eq!(authority.lighting().last_sky, daylight);
 }
 
 fn run_tick(authority: &mut AuthorityWorld) -> Result<(), String> {

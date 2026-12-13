@@ -66,6 +66,21 @@ pub(super) fn run_fluid_step(world: &mut World) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn chunks_synced(terrain: &Terrain, known: &BTreeSet<[i32; 2]>) -> bool {
+    known.len() == terrain.chunks.len()
+        && known
+            .iter()
+            .all(|&key| terrain.chunks.contains_key(&IVec2::from_array(key)))
+}
+
+pub(super) fn accelerated_valid_clock(world: &World) -> bool {
+    let frame = world.resource::<Frame>();
+    world.resource::<timeflow::WorldTime>().policy.updates > 1
+        && frame.age.is_finite()
+        && frame.dt.is_finite()
+        && frame.dt >= 0.
+}
+
 fn validate(frame: &Frame) -> Result<(), String> {
     if !frame.age.is_finite() || !frame.dt.is_finite() || frame.dt < 0. {
         return Err("Fluid clock must be finite and delta nonnegative".into());

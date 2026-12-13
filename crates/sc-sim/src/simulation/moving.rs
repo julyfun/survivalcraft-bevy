@@ -386,6 +386,18 @@ fn run_schedule(world: &mut World, enabled: bool) -> Events {
 }
 
 pub(super) fn run_action(world: &mut World, enabled: bool) -> Result<(), String> {
+    if terrain_changes::accelerated_valid_clock(world) {
+        let state = world.resource::<State>();
+        let registry = world.resource::<Registry>();
+        if state.pending.is_empty()
+            && registry.active.is_empty()
+            && registry.retired.is_empty()
+            && !state.had_sets
+            && state.next < u64::MAX
+        {
+            return Ok(());
+        }
+    }
     let events = run_schedule(world, enabled);
     if let Some(error) = events.error {
         return Err(error);

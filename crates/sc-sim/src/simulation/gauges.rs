@@ -369,11 +369,35 @@ pub(super) fn notify_terrain_changed(world: &mut World, cell: IVec3) -> Result<(
     Ok(())
 }
 
+impl Store {
+    fn has_work(&self) -> bool {
+        !self.cells.is_empty() || self.index < self.copy.len() || !self.modified.is_empty()
+    }
+}
+
 pub(super) fn run_action(
     world: &mut World,
     loose_enabled: bool,
     operation: Operation,
 ) -> Result<(), String> {
+    if terrain_changes::accelerated_valid_clock(world) {
+        let store = world.resource::<Store>();
+        let skip = store.initialized
+            && match &operation {
+                Operation::Modified => store.modified.is_empty(),
+                Operation::Update => {
+                    !store.has_work()
+                        && terrain_changes::chunks_synced(
+                            world.resource::<Terrain>(),
+                            &store.chunks,
+                        )
+                }
+                _ => false,
+            };
+        if skip {
+            return Ok(());
+        }
+    }
     let events = run_schedule(world, operation)?;
     world
         .resource_mut::<SaveRequest>()
@@ -400,8 +424,7 @@ impl AuthorityWorld {
             .filter_map(|&entity| self.world.get::<Gauge>(entity))
     }
     pub fn has_meters(&self) -> bool {
-        let store = self.world.resource::<Store>();
-        !store.cells.is_empty() || store.index < store.copy.len() || !store.modified.is_empty()
+        self.world.resource::<Store>().has_work()
     }
     pub fn meters_initialized(&self) -> bool {
         self.world.resource::<Store>().initialized

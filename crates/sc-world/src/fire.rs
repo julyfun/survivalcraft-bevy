@@ -139,6 +139,9 @@ impl State {
             || !self.expand.is_empty()
             || !self.modified.is_empty()
     }
+    pub fn has_modified(&self) -> bool {
+        !self.modified.is_empty()
+    }
     pub fn valid(&self) -> bool {
         use std::collections::BTreeSet;
         let points: BTreeSet<_> = self.cells().map(|f| f.point).collect();
@@ -311,6 +314,12 @@ impl State {
                 }
             }
         }
+    }
+    pub fn advance_idle(&mut self, time: f64) {
+        self.index = 0;
+        self.last_duration = (time - self.last_time) as f32;
+        self.last_time = time;
+        self.sound_volume = 0.;
     }
     pub fn update(&mut self, profiles: &Profiles, world: &mut impl World, time: f64, dt: f32) {
         if self.copy.is_empty() {
