@@ -176,6 +176,17 @@ impl Read<'_> {
         });
         view
     }
+    pub fn remote_view(&self, tick: u64) -> sc_world::protocol::RemotePlayerView {
+        let mut remote = sc_world::protocol::RemotePlayerView::from(&self.network_view(tick, false));
+        remote.held = self
+            .view
+            .inventory
+            .slots
+            .get(usize::from(self.view.selected))
+            .filter(|s| s.count > 0)
+            .map_or(0, |s| s.value);
+        remote
+    }
     pub fn bounds(&self, inset: f32) -> (Vec3, Vec3) {
         let feet = self.body.as_ref().map_or_else(
             || Vec3::from_array(self.view.position) - Vec3::Y * sc_world::locomotion::EYE,

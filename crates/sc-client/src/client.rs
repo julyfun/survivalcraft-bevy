@@ -1741,44 +1741,78 @@ pub fn checkpoint(
 pub struct AvatarTarget {
     pub eye: Vec3,
     yaw: f32,
+    pitch: f32,
     crouch: f32,
     pub dead: bool,
     flying: bool,
     poking: f32,
+    held: u32,
+    aim_hand: f32,
+    hand_offset: [f32; 3],
+    hand_rotation: [f32; 3],
+}
+fn aim_pose(aim: Option<&sc_world::weapon_aim::View>) -> (f32, [f32; 3], [f32; 3]) {
+    aim.map_or((0., [0.; 3], [0.; 3]), |a| {
+        (a.hand, a.hand_offset, a.hand_rotation)
+    })
 }
 impl From<&PlayerView> for AvatarTarget {
     fn from(view: &PlayerView) -> Self {
+        let held = view
+            .inventory
+            .slots
+            .get(usize::from(view.selected))
+            .filter(|s| s.count > 0)
+            .map_or(0, |s| s.value);
+        let (aim_hand, hand_offset, hand_rotation) = aim_pose(view.aim.as_ref());
         Self {
             eye: Vec3::from_array(view.position),
             yaw: view.yaw,
+            pitch: view.pitch,
             crouch: view.crouch,
             dead: view.health <= 0.,
             flying: view.flying,
             poking: view.poking,
+            held,
+            aim_hand,
+            hand_offset,
+            hand_rotation,
         }
     }
 }
 impl From<&PlayerMotion> for AvatarTarget {
     fn from(view: &PlayerMotion) -> Self {
+        let (aim_hand, hand_offset, hand_rotation) = aim_pose(view.aim.as_ref());
         Self {
             eye: Vec3::from_array(view.position),
             yaw: view.yaw,
+            pitch: view.pitch,
             crouch: view.crouch,
             dead: view.health <= 0.,
             flying: view.flying,
             poking: view.poking,
+            held: 0,
+            aim_hand,
+            hand_offset,
+            hand_rotation,
         }
     }
 }
 impl From<&RemotePlayerView> for AvatarTarget {
     fn from(view: &RemotePlayerView) -> Self {
+        let (aim_hand, hand_offset, hand_rotation) = aim_pose(view.aim.as_ref());
         Self {
             eye: Vec3::from_array(view.position),
             yaw: view.yaw,
+            pitch: view.pitch,
             crouch: view.crouch,
             dead: view.health <= 0.,
             flying: view.flying,
             poking: view.poking,
+            held: view.held,
+            aim_hand,
+            hand_offset,
+            hand_rotation,
         }
     }
 }
@@ -1839,10 +1873,16 @@ pub struct PlayerAvatar(pub PlayerId);
 pub struct AvatarPose {
     feet: Vec3,
     yaw: Quat,
+    pitch: f32,
     phase: f32,
     stride: f32,
     fall: f32,
+    dead: bool,
     poking: f32,
+    held: u32,
+    aim_hand: f32,
+    hand_offset: Vec3,
+    hand_rotation: Vec3,
 }
 
 impl AvatarPose {
@@ -1850,16 +1890,32 @@ impl AvatarPose {
         Self {
             feet: target.feet(),
             yaw: Quat::from_rotation_y(target.yaw),
+            pitch: target.pitch,
             phase: 0.,
             stride: 0.,
             fall: 0.,
+            dead: target.dead,
             poking: target.poking,
+            held: target.held,
+            aim_hand: target.aim_hand,
+            hand_offset: Vec3::from_array(target.hand_offset),
+            hand_rotation: Vec3::from_array(target.hand_rotation),
         }
     }
 
     fn advance(&mut self, target: AvatarTarget, dt: f32) -> Transform {
         self.poking = target.poking;
+        self.dead = target.dead;
+        self.held = target.held;
         let blend = (dt * 15.).min(1.);
+        self.pitch += blend * (target.pitch - self.pitch);
+        self.aim_hand += blend * (target.aim_hand - self.aim_hand);
+        self.hand_offset = self
+            .hand_offset
+            .lerp(Vec3::from_array(target.hand_offset), blend);
+        self.hand_rotation = self
+            .hand_rotation
+            .lerp(Vec3::from_array(target.hand_rotation), blend);
         let previous = self.feet;
         let next = target.feet();
         let teleported = previous.distance_squared(next) > 16.;
@@ -1898,9 +1954,39 @@ impl AvatarPose {
     }
 
     pub fn striking_arm(&self) -> f32 {
-        -std::f32::consts::FRAC_PI_2
+        std::f32::consts::FRAC_PI_2
             * crate::bridge::poke_amount(self.poking)
             * (1. - self.fall)
+    }
+
+    pub fn aim_arm(&self, right: bool) -> (f32, f32) {
+        if self.aim_hand <= 0.001 {
+            return (0., 0.);
+        }
+        let alive = 1. - self.fall;
+        let weight = (self.aim_hand / 1.4).clamp(0., 1.);
+        if right {
+            (
+                (self.aim_hand + self.pitch * 0.7 * weight).clamp(-1.4, 2.2) * alive,
+                0.,
+            )
+        } else {
+            let x = (self.aim_hand * 0.85 + self.pitch * 0.6 * weight).clamp(-1.4, 2.2) * alive;
+            let y = -0.35 * weight * alive;
+            (x, y)
+        }
+    }
+
+    pub fn held(&self) -> u32 {
+        if self.dead { 0 } else { self.held }
+    }
+
+    pub fn hand_offset(&self) -> Vec3 {
+        self.hand_offset
+    }
+
+    pub fn hand_rotation(&self) -> Vec3 {
+        self.hand_rotation
     }
 }
 
@@ -2027,4 +2113,42 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
     assert!(is_tcp_io(&raw));
     let worker = raw.into_live().unwrap();
     assert!(is_tcp_io(&worker));
+}
+
+#[test]
+fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
+    let mut remote = RemotePlayerView {
+        id: 2,
+        name: "Peer".into(),
+        female: false,
+        skin: String::new(),
+        position: [0., 65., 0.],
+        yaw: 0.,
+        pitch: 0.25,
+        flying: false,
+        crouch: 0.,
+        health: 1.,
+        poking: 0.3,
+        held: 191 | (8 << 14),
+        aim: Some(sc_world::weapon_aim::View {
+            slot: 0,
+            direction: [0., 0., -1.],
+            offset: [0.; 3],
+            rotation: [0.; 3],
+            hand: 1.4,
+            hand_offset: [0.05, 0.02, -0.03],
+            hand_rotation: [0.1, 0.2, 0.3],
+        }),
+        clothes_layers: Default::default(),
+    };
+    let mut pose = AvatarPose::new(AvatarTarget::from(&remote));
+    assert_eq!(pose.held(), remote.held);
+    assert!(pose.striking_arm() > 0., "forward strike rotates +X");
+    let (rx, _) = pose.aim_arm(true);
+    let (lx, ly) = pose.aim_arm(false);
+    assert!(rx > 1.0 && lx > 1.0 && ly < 0.0);
+
+    remote.health = 0.;
+    pose.advance(AvatarTarget::from(&remote), 0.1);
+    assert_eq!(pose.held(), 0);
 }

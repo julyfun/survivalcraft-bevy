@@ -1303,7 +1303,7 @@ impl Core {
                     if !near(player.view.position) {
                         return None;
                     }
-                    Some(RemotePlayerView::from(&player.network_view(tick, false)))
+                    Some(player.remote_view(tick))
                 })
                 .collect(),
         }

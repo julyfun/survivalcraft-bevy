@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 56;
+pub const VERSION: u32 = 57;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -305,11 +305,21 @@ pub struct RemotePlayerView {
     #[serde(default)]
     pub poking: f32,
     #[serde(default)]
+    pub held: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<crate::weapon_aim::View>,
+    #[serde(default)]
     pub clothes_layers: [Vec<u32>; 4],
 }
 
 impl From<&PlayerView> for RemotePlayerView {
     fn from(v: &PlayerView) -> Self {
+        let held = v
+            .inventory
+            .slots
+            .get(usize::from(v.selected))
+            .filter(|s| s.count > 0)
+            .map_or(0, |s| s.value);
         Self {
             id: v.id,
             name: v.name.clone(),
@@ -322,6 +332,8 @@ impl From<&PlayerView> for RemotePlayerView {
             crouch: v.crouch,
             health: v.health,
             poking: v.poking,
+            held,
+            aim: v.aim.clone(),
             clothes_layers: v.clothes.layers.clone(),
         }
     }
@@ -563,4 +575,43 @@ pub enum SetupState {
     Create,
     Waiting,
     Creating,
+}
+
+#[cfg(test)]
+mod remote_player_tests {
+    use super::*;
+
+    #[test]
+    fn remote_player_view_round_trips_held_item_and_aim_on_v57() {
+        assert_eq!(VERSION, 57);
+        let aim = crate::weapon_aim::View {
+            slot: 0,
+            direction: [0., 0., -1.],
+            offset: [0.1, 0.2, 0.3],
+            rotation: [0.4, 0.5, 0.6],
+            hand: 1.4,
+            hand_offset: [0.02, 0.03, -0.04],
+            hand_rotation: [0.1, -0.2, 0.3],
+        };
+        let remote = RemotePlayerView {
+            id: 2,
+            name: "Archer".into(),
+            female: false,
+            skin: String::new(),
+            position: [1., 65., 2.],
+            yaw: 0.5,
+            pitch: 0.2,
+            flying: false,
+            crouch: 0.,
+            health: 1.,
+            poking: 0.4,
+            held: 191 | (15 << 14),
+            aim: Some(aim.clone()),
+            clothes_layers: Default::default(),
+        };
+        let encoded = serde_json::to_string(&remote).unwrap();
+        let decoded: RemotePlayerView = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.held, remote.held);
+        assert_eq!(decoded.aim, Some(aim));
+    }
 }

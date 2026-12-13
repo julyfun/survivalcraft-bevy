@@ -167,28 +167,42 @@ pub fn model_mesh(m: &Model) -> Mesh {
             .collect(),
     ))
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArmRole {
+    None,
+    Right,
+    Left,
+}
 struct RigPart {
     mesh: Handle<Mesh>,
     layer: usize,
     pivot: Vec3,
     swing: f32,
-    striking: bool,
+    arm: ArmRole,
 }
 
 #[derive(Component)]
 pub struct AvatarLimb {
     swing: f32,
-    striking: bool,
+    arm: ArmRole,
 }
+
+#[derive(Component)]
+pub struct AvatarHeldItem;
 
 impl AvatarLimb {
     fn rotation(&self, pose: &AvatarPose) -> Quat {
-        let strike = if self.striking {
-            pose.striking_arm()
-        } else {
-            0.
-        };
-        Quat::from_rotation_x(pose.swing() * self.swing + strike)
+        match self.arm {
+            ArmRole::Right => {
+                let (aim_x, _) = pose.aim_arm(true);
+                Quat::from_rotation_x(pose.swing() * self.swing + pose.striking_arm() + aim_x)
+            }
+            ArmRole::Left => {
+                let (aim_x, aim_y) = pose.aim_arm(false);
+                Quat::from_euler(EulerRot::YXZ, aim_y, pose.swing() * self.swing + aim_x, 0.)
+            }
+            ArmRole::None => Quat::from_rotation_x(pose.swing() * self.swing),
+        }
     }
 }
 
@@ -243,7 +257,11 @@ fn avatar_rig(geometry: &Geometry, meshes: &mut Assets<Mesh>) -> Vec<RigPart> {
                 layer,
                 pivot,
                 swing,
-                striking: layer == 0 && part_index == 4, // Hand1
+                arm: match (layer, part_index) {
+                    (0, 0) => ArmRole::Right, // Hand2
+                    (0, 4) => ArmRole::Left,  // Hand1
+                    _ => ArmRole::None,
+                },
             });
         }
         if !indices.is_empty() {
@@ -258,7 +276,7 @@ fn avatar_rig(geometry: &Geometry, meshes: &mut Assets<Mesh>) -> Vec<RigPart> {
             layer,
             pivot: Vec3::ZERO,
             swing: 0.,
-            striking: false,
+            arm: ArmRole::None,
         });
     }
     parts
@@ -287,6 +305,13 @@ struct SkinPreview {
     skin: String,
     female: bool,
 }
+#[derive(Default)]
+struct HeldVisual {
+    entity: Option<Entity>,
+    cache: Option<(u32, u8, u32)>,
+    texture: String,
+    material: Option<Handle<crate::air_fog_view::FogMaterial>>,
+}
 struct Visual {
     root: Option<Entity>,
     layers: Layers,
@@ -295,6 +320,7 @@ struct Visual {
     materials: [Handle<ClothingMaterial>; 2],
     textures: [Handle<Image>; 2],
     entities: Vec<Entity>,
+    held: HeldVisual,
 }
 impl Presentation {
     pub fn is_open(&self) -> bool {
@@ -396,6 +422,7 @@ fn visual(
         materials,
         textures,
         entities: Vec::new(),
+        held: HeldVisual::default(),
     })
 }
 fn clothing_material(texture: Handle<Image>, terrain_tint: Option<Color>) -> ClothingMaterial {
@@ -421,6 +448,7 @@ fn release(
     commands: &mut Commands,
     images: &mut Assets<Image>,
     materials: &mut Assets<ClothingMaterial>,
+    fog_materials: &mut Assets<crate::air_fog_view::FogMaterial>,
 ) {
     for e in v.entities {
         if let Ok(mut entity) = commands.get_entity(e) {
@@ -433,6 +461,78 @@ fn release(
     for h in v.textures {
         images.remove(h.id());
     }
+    if let Some(h) = v.held.material {
+        fog_materials.remove(h.id());
+    }
+}
+fn third_person_held_mesh(value: u32, catalog: &sc_world::catalog::Catalog) -> Mesh {
+    if let Some(mesh) = crate::draw_models::mesh(value, crate::draw_models::Mode::Third) {
+        return mesh;
+    }
+    crate::first_person::held_mesh(value, catalog)
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "syncs per-avatar held item mesh, material, lighting and hand transform"
+)]
+fn sync_held_item(
+    commands: &mut Commands,
+    held_visual: &mut HeldVisual,
+    pose: &AvatarPose,
+    light: u8,
+    catalog: &sc_world::catalog::Catalog,
+    assets: &AssetServer,
+    meshes: &mut Assets<Mesh>,
+    fog_materials: &mut Assets<crate::air_fog_view::FogMaterial>,
+) {
+    let Some(entity) = held_visual.entity else {
+        return;
+    };
+    let value = pose.held();
+    if value == 0 {
+        commands.entity(entity).insert(Visibility::Hidden);
+        return;
+    }
+    let model = crate::draw_models::model(value);
+    let key = model.map_or(value, |m| m.value);
+    let texture = model.map_or("Textures/Blocks.png", |m| {
+        m.texture(crate::draw_models::Mode::Third)
+    });
+    if held_visual.material.is_none() || held_visual.texture != texture {
+        let handle = fog_materials.add(crate::air_fog_view::material(StandardMaterial {
+            base_color_texture: Some(assets.load(format!("imported/{texture}"))),
+            alpha_mode: AlphaMode::Mask(0.001),
+            unlit: true,
+            ..default()
+        }));
+        if let Some(old) = held_visual.material.replace(handle.clone()) {
+            fog_materials.remove(old.id());
+        }
+        held_visual.texture = texture.to_owned();
+        commands.entity(entity).insert(MeshMaterial3d(handle));
+    }
+    let brightness = crate::render::dark_area_brightness().to_bits();
+    if held_visual.cache != Some((key, light, brightness)) {
+        let mut mesh = third_person_held_mesh(value, catalog);
+        crate::item_lighting::shade(&mut mesh, key, light);
+        commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
+        held_visual.cache = Some((key, light, brightness));
+    }
+    let grip = Vec3::new(0.04, -0.56, -0.05) + pose.hand_offset();
+    let aim_rot = Quat::from_euler(
+        EulerRot::YXZ,
+        pose.hand_rotation().y,
+        pose.hand_rotation().x,
+        pose.hand_rotation().z,
+    );
+    let local = if model.is_some() {
+        Transform::from_translation(grip).with_rotation(aim_rot)
+    } else {
+        Transform::from_translation(grip)
+            .with_rotation(aim_rot * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_4))
+            .with_scale(Vec3::splat(0.25))
+    };
+    commands.entity(entity).insert((local, Visibility::Visible));
 }
 fn refresh(
     v: &mut Visual,
@@ -511,16 +611,22 @@ pub struct View<'w> {
     game: Res<'w, Session>,
     portrait: Option<Res<'w, sc_client::bridge::PortraitPreview>>,
     client: Res<'w, Client>,
+    catalog: Res<'w, sc_world::catalog::Catalog>,
     assets: Res<'w, AssetServer>,
     terrain: Res<'w, sc_world::terrain::Terrain>,
     display: ResMut<'w, Presentation>,
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "world avatar clothing, lighting, and held-item visuals"
+)]
 pub fn update(
     mut commands: Commands,
     view: View,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ClothingMaterial>>,
+    mut fog_materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     roots: Query<(Entity, &PlayerAvatar, &AvatarPose, &Transform)>,
     mut cameras: Query<&mut Camera>,
 ) {
@@ -528,6 +634,7 @@ pub fn update(
         game,
         portrait,
         client,
+        catalog,
         assets,
         terrain,
         mut display,
@@ -746,7 +853,7 @@ pub fn update(
         .collect();
     for id in removed {
         if let Some(v) = display.avatars.remove(&id) {
-            release(v, &mut commands, &mut images, &mut materials);
+            release(v, &mut commands, &mut images, &mut materials, &mut fog_materials);
         }
     }
     if !roots.is_empty() && display.rig.is_empty() {
@@ -759,11 +866,11 @@ pub fn update(
         let (avatar_female, avatar_skin) = client
             .avatar_profile(&game, avatar.0)
             .unwrap_or_else(|| (false, sc_core::player_profile::texture_path("", false)));
-        let brightness =
-            crate::render::light_intensity(terrain.light_at(pose.light_probe(transform)));
+        let light = terrain.light_at(pose.light_probe(transform));
+        let brightness = crate::render::light_intensity(light);
         // World lighting values scale sRGB texture bytes.
         let tint = Color::srgb(brightness, brightness, brightness);
-        if let Some(v) = display.avatars.get(&avatar.0) {
+        if let Some(v) = display.avatars.get_mut(&avatar.0) {
             for handle in &v.materials {
                 if materials
                     .get(handle)
@@ -773,6 +880,16 @@ pub fn update(
                     material.base.base_color = tint;
                 }
             }
+            sync_held_item(
+                &mut commands,
+                &mut v.held,
+                pose,
+                light,
+                &catalog,
+                &assets,
+                &mut meshes,
+                &mut fog_materials,
+            );
             if &v.layers == layers && v.skin == avatar_skin && v.female == avatar_female {
                 continue;
             }
@@ -801,10 +918,11 @@ pub fn update(
             continue;
         };
         v.root = Some(root);
+        let mut hand2 = None;
         for part in &display.rig {
             let limb = AvatarLimb {
                 swing: part.swing,
-                striking: part.striking,
+                arm: part.arm,
             };
             let child = commands
                 .spawn((
@@ -815,7 +933,27 @@ pub fn update(
                     ChildOf(root),
                 ))
                 .id();
+            if part.arm == ArmRole::Right {
+                hand2 = Some(child);
+            }
             v.entities.push(child);
+        }
+        if let Some(hand) = hand2 {
+            let held_entity = commands
+                .spawn((AvatarHeldItem, Visibility::Hidden, ChildOf(hand)))
+                .id();
+            v.held.entity = Some(held_entity);
+            v.entities.push(held_entity);
+            sync_held_item(
+                &mut commands,
+                &mut v.held,
+                pose,
+                light,
+                &catalog,
+                &assets,
+                &mut meshes,
+                &mut fog_materials,
+            );
         }
         display.avatars.insert(avatar.0, v);
     }
