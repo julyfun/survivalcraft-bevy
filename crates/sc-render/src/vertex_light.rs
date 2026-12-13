@@ -2,7 +2,7 @@
 //! This shades replica geometry; sunlight/flood propagation remains authoritative.
 use sc_core::builtin::Json;
 use sc_world::terrain::Terrain;
-use bevy::math::IVec3;
+use bevy::math::{IVec3, Vec3};
 use serde::Deserialize;
 #[derive(Deserialize)]
 struct Data {
@@ -116,4 +116,16 @@ pub fn corner(point: IVec3, face: usize, mut sample: impl FnMut(IVec3) -> (u8, i
         }
     }
     (i32::from(light) - (shade / 6).max(0)).max(0) as u8
+}
+pub fn trilinear(corners: [[[f32; 2]; 2]; 2], p: Vec3) -> f32 {
+    let (x, y, z) = (p.x.clamp(0., 1.), p.y.clamp(0., 1.), p.z.clamp(0., 1.));
+    let (ix, iy, iz) = (1. - x, 1. - y, 1. - z);
+    corners[0][0][0] * ix * iy * iz
+        + corners[0][0][1] * ix * iy * z
+        + corners[0][1][0] * ix * y * iz
+        + corners[0][1][1] * ix * y * z
+        + corners[1][0][0] * x * iy * iz
+        + corners[1][0][1] * x * iy * z
+        + corners[1][1][0] * x * y * iz
+        + corners[1][1][1] * x * y * z
 }

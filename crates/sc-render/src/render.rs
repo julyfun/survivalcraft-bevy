@@ -388,6 +388,19 @@ pub fn occludes(value: u32, face: usize, current: u16) -> bool {
         && !matches!(next, 61 | 86 | 168 | 208 | 261)
 }
 const OPPOSITE: [usize; 6] = [2, 3, 0, 1, 5, 4];
+const FACE_SHADE: [f32; 6] = [0.84, 0.62, 0.84, 0.62, 1., 0.5];
+fn nearest_face(n: Vec3) -> usize {
+    let a = n.abs();
+    if a.y >= a.x && a.y >= a.z {
+        if n.y >= 0. { 4 } else { 5 }
+    } else if a.x >= a.z {
+        if n.x >= 0. { 1 } else { 3 }
+    } else if n.z >= 0. {
+        0
+    } else {
+        2
+    }
+}
 static DARK_AREA_BRIGHTNESS: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(sc_world::lighting::DEFAULT_BRIGHTNESS.to_bits());
 pub fn dark_area_brightness() -> f32 {
@@ -628,6 +641,36 @@ fn terrain_mesh(
     // Adjacent faces share corner samples. Every face touches only its two Z planes.
     const LIGHT_PLANE: usize = 17 * 257 * 6;
     let mut corner_light = cache_light.then(|| vec![u8::MAX; 2 * LIGHT_PLANE]);
+    let corner_level = |cache: &mut Option<Vec<u8>>, x: usize, y: usize, z: usize, face: usize| {
+        let read = || {
+            crate::vertex_light::level(
+                world,
+                IVec3::new(k.x * 16 + x as i32, y as i32, k.y * 16 + z as i32),
+                face,
+            )
+        };
+        if let Some(light) = cache {
+            let cached = &mut light[(z % 2) * LIGHT_PLANE + (x * 257 + y) * 6 + face];
+            if *cached == u8::MAX {
+                *cached = read();
+            }
+            *cached
+        } else {
+            read()
+        }
+    };
+    let cell_corners =
+        |cache: &mut Option<Vec<u8>>, x: usize, y: usize, z: usize, emitted: u8| -> [[[[f32; 2]; 2]; 2]; 6] {
+        std::array::from_fn(|face| {
+            std::array::from_fn(|dx| {
+                std::array::from_fn(|dy| {
+                    std::array::from_fn(|dz| {
+                        sample_light(corner_level(cache, x + dx, y + dy, z + dz, face).max(emitted))
+                    })
+                })
+            })
+        })
+    };
     for z in shaft(cell.map(|p| p.z)) {
         if let Some(light) = &mut corner_light {
             light[((z as usize + 1) % 2) * LIGHT_PLANE..][..LIGHT_PLANE].fill(u8::MAX);
@@ -718,14 +761,7 @@ fn terrain_mesh(
                             });
                             let [a, b, c] = points;
                             let normal = (b - a).cross(c - a).normalize_or_zero();
-                            let shade = if normal.y.abs() > 0.5 {
-                                if normal.y > 0. { 1. } else { 0.5 }
-                            } else if normal.x.abs() > 0.5 {
-                                0.62
-                            } else {
-                                0.84
-                            };
-                            let color = lit_color([1.; 4], light * shade);
+                            let color = lit_color([1.; 4], light * FACE_SHADE[nearest_face(normal)]);
                             for (point, vertex) in points.into_iter().zip(vertices) {
                                 out.indices.push(out.pos.len() as u32);
                                 out.pos.push(point.to_array());
@@ -743,33 +779,51 @@ fn terrain_mesh(
                     && let Some(model) = crate::draw_models::model(86)
                 {
                     let out = if split { &mut cutout } else { &mut opaque };
-                    // Reuse the item's original model and atlas UVs on the mounted face.
                     let geometry = model.geometry(crate::draw_models::Mode::Third);
                     let face = sc_world::shapes::spike_face(value);
                     let rotation = Quat::from_rotation_arc(Vec3::Y, NORMALS[face].as_vec3());
-                    let cell = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
-                    let light = sample_light(world.light_at(cell + NORMALS[face]));
-                    let origin = Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5);
+                    let cell_origin = Vec3::new(x as f32, y as f32, z as f32);
+                    let corners = cell_corners(
+                        &mut corner_light,
+                        x as usize,
+                        y,
+                        z as usize,
+                        sc_world::lighting::emitted(value),
+                    );
                     let retracted = data & 1 != 0;
-                    let offset = out.pos.len() as u32;
-                    for v in &geometry.vertices {
-                        let mut local = Vec3::from_array(v.position);
-                        if retracted {
-                            local.y = local.y.min(0.10047865);
-                        }
-                        out.pos
-                            .push((origin + rotation * (local - 0.5 * Vec3::Y)).to_array());
-                        if !compact {
-                            out.normals.push(NORMALS[face].as_vec3().to_array());
-                        }
-                        out.uv.push(v.uv);
-                        let [r, g, b, a] = v.color;
-                        let color = Color::srgba_u8(r, g, b, a).to_linear().to_f32_array();
-                        out.push_color(lit_color(color, light));
-                    }
                     for tri in geometry.indices.chunks_exact(3) {
-                        out.indices
-                            .extend([offset + tri[0], offset + tri[2], offset + tri[1]]);
+                        let vertices = [tri[0], tri[2], tri[1]]
+                            .map(|i| geometry.vertices[i as usize]);
+                        let unclipped = vertices.map(|v| {
+                            Vec3::splat(0.5) + rotation * (Vec3::from_array(v.position) - 0.5 * Vec3::Y)
+                        });
+                        let normal = (unclipped[1] - unclipped[0])
+                            .cross(unclipped[2] - unclipped[0])
+                            .normalize_or_zero();
+                        let tri_face = if normal.length_squared() > 0. {
+                            nearest_face(normal)
+                        } else {
+                            face
+                        };
+                        for (v, base_local) in vertices.into_iter().zip(unclipped) {
+                            let local_pos = if retracted {
+                                let mut local = Vec3::from_array(v.position);
+                                local.y = local.y.min(0.10047865);
+                                Vec3::splat(0.5) + rotation * (local - 0.5 * Vec3::Y)
+                            } else {
+                                base_local
+                            };
+                            let light = crate::vertex_light::trilinear(corners[tri_face], local_pos);
+                            out.indices.push(out.pos.len() as u32);
+                            out.pos.push((cell_origin + local_pos).to_array());
+                            if !compact {
+                                out.normals.push(NORMALS[tri_face].as_vec3().to_array());
+                            }
+                            out.uv.push(v.uv);
+                            let [r, g, b, a] = v.color;
+                            let color = Color::srgba_u8(r, g, b, a).to_linear().to_f32_array();
+                            out.push_color(lit_color(color, light));
+                        }
                     }
                     continue;
                 }
@@ -785,21 +839,21 @@ fn terrain_mesh(
                     let paint = sc_world::shapes::paint(value);
                     let origin = Vec3::new(x as f32, y as f32, z as f32);
                     let cell = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
-                    let own_level = world.light_at(cell);
+                    let corners = (!matches!(id, 131 | 244)).then(|| {
+                        cell_corners(
+                            &mut corner_light,
+                            x as usize,
+                            y,
+                            z as usize,
+                            sc_world::lighting::emitted(value),
+                        )
+                    });
                     for (i, v) in shape.vertices.iter().enumerate() {
-                        // Unlit furnaces are opaque cells; their original shaded
-                        // mesh samples the exposed face rather than the solid
-                        // cell's zero light. Transparent mesh cells use own light.
-                        let level = own_level.max(if id == 64 {
-                            world.light_at(cell + NORMALS[v[5] as usize])
-                        } else {
-                            0
-                        });
-                        let light = sample_light(level);
+                        let face = v[5] as usize;
                         out.pos
                             .push((origin + Vec3::new(v[0], v[1], v[2])).to_array());
                         if !compact {
-                            out.normals.push(NORMALS[v[5] as usize].as_vec3().to_array());
+                            out.normals.push(NORMALS[face].as_vec3().to_array());
                         }
                         out.uv.push(if paint.is_some() {
                             shape.painted_uv[i]
@@ -807,7 +861,8 @@ fn terrain_mesh(
                             [v[3], v[4]]
                         });
                         let appearance = sc_world::electric_shapes::appearance(value, i);
-                        let base_color = shape.colors.get(i).map_or([1.; 4], |c| {
+                        let baked_color = shape.colors.get(i);
+                        let base_color = baked_color.map_or([1.; 4], |c| {
                             Color::srgba_u8(c[0], c[1], c[2], c[3])
                                 .to_linear()
                                 .to_f32_array()
@@ -832,14 +887,28 @@ fn terrain_mesh(
                         } else {
                             base_color
                         };
-                        out.push_color(lit_color(
-                            color,
-                            if appearance.map_or(shape.emissive.get(i) == Some(&true), |a| a.1) {
-                                1.
+                        let emissive =
+                            appearance.map_or(shape.emissive.get(i) == Some(&true), |a| a.1);
+                        let intensity = if emissive {
+                            1.
+                        } else {
+                            let light = corners.as_ref().map_or_else(
+                                || sample_light(world.light_at(cell)),
+                                |c| {
+                                    crate::vertex_light::trilinear(
+                                        c[face],
+                                        Vec3::new(v[0], v[1], v[2]),
+                                    )
+                                },
+                            );
+                            let shade = if appearance.is_none() && baked_color.is_none() {
+                                FACE_SHADE[face]
                             } else {
-                                light
-                            },
-                        ));
+                                1.
+                            };
+                            light * shade
+                        };
+                        out.push_color(lit_color(color, intensity));
                     }
                     for tri in shape.indices.chunks_exact(3) {
                         let a = shape.vertices[tri[0] as usize];
@@ -879,8 +948,7 @@ fn terrain_mesh(
                     let tint = world.tint_at(cell, 197, true);
                     let color = lit_color(
                         tint,
-                        sample_light(world.display_light_at(cell))
-                            * [0.84, 0.62, 0.84, 0.62, 1., 0.5][OPPOSITE[face]],
+                        sample_light(world.display_light_at(cell)) * FACE_SHADE[OPPOSITE[face]],
                     );
                     let base = out.pos.len() as u32;
                     for (i, corner) in CORNERS[face].iter().enumerate() {
@@ -1084,11 +1152,7 @@ fn terrain_mesh(
                         let [r, g, b, a] = spec.color;
                         tint = Color::srgba_u8(r, g, b, a).to_linear().to_f32_array();
                     }
-                    let face_factor = if plant {
-                        1.
-                    } else {
-                        [0.84, 0.62, 0.84, 0.62, 1., 0.5][face]
-                    };
+                    let face_factor = if plant { 1. } else { FACE_SHADE[face] };
                     // An MSAA fragment can shade just outside its triangle.
                     // Retain the face's atlas tile so it cannot sample a neighbor.
                     if !compact {
@@ -1164,25 +1228,13 @@ fn terrain_mesh(
                         let level = if plant {
                             world.light_at(cell)
                         } else {
-                            let read = || {
-                                crate::vertex_light::level(
-                                    world,
-                                    cell + IVec3::from_array(*vertex),
-                                    face,
-                                )
-                            };
-                            if let Some(light) = &mut corner_light {
-                                let plane = ((z + dz) as usize % 2) * LIGHT_PLANE;
-                                let column = (x + dx) as usize * 257;
-                                let cached =
-                                    &mut light[plane + (column + y + dy as usize) * 6 + face];
-                                if *cached == u8::MAX {
-                                    *cached = read();
-                                }
-                                *cached
-                            } else {
-                                read()
-                            }
+                            corner_level(
+                                &mut corner_light,
+                                (x + dx) as usize,
+                                y + dy as usize,
+                                (z + dz) as usize,
+                                face,
+                            )
                         }
                         .max(sc_world::lighting::emitted(value));
                         let vertex_tint = if id == 8 && face == 4 {
