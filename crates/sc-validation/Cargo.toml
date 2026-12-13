@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+dev = ["bevy/dynamic_linking"]
+
 [dependencies]
 sc-core = { path = "../sc-core" }
 sc-electric = { path = "../sc-electric" }

@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
+dev = ["bevy/dynamic_linking"]
 web-preview = []
 
 [dependencies]
