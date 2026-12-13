@@ -554,6 +554,8 @@ pub(crate) fn spawn_world_camera(commands: &mut Commands, position: Vec3, body: 
             shadow_maps_enabled: false,
             ..default()
         },
+        bevy::camera::visibility::RenderLayers::layer(0)
+            .with(sc_render::first_person::LAYER),
         Transform::default(),
     ));
 }
@@ -575,7 +577,7 @@ fn setup(
         UiCamera,
         Camera2d,
         Camera {
-            order: 1,
+            order: 2,
             clear_color: if started {
                 ClearColorConfig::None
             } else {

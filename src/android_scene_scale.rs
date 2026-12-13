@@ -28,8 +28,12 @@ pub(crate) fn install(app: &mut App, preset: Option<u32>) {
         bevy::log::info!("SCB benchmark scene scale: 100%");
         return;
     }
-    app.insert_resource(Override(preset))
-        .add_systems(PostUpdate, resize.before(CameraUpdateSystems));
+    app.insert_resource(Override(preset)).add_systems(
+        PostUpdate,
+        resize
+            .before(sc_render::first_person::sync_overlay_camera)
+            .before(CameraUpdateSystems),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

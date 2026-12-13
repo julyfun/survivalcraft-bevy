@@ -8,10 +8,14 @@ use crate::render::{CORNERS, tile};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::{
     asset::RenderAssetUsages,
+    camera::{RenderTarget, visibility::RenderLayers},
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
 };
+
+pub const LAYER: usize = 4;
 
 pub fn projection() -> Projection {
     Projection::Perspective(PerspectiveProjection {
@@ -26,6 +30,8 @@ pub struct AimPose {
     offset: Vec3,
     rotation: Vec3,
 }
+#[derive(Component)]
+pub struct FirstPersonCamera;
 #[derive(Component)]
 pub struct Hand;
 #[derive(Component)]
@@ -53,10 +59,29 @@ fn spawn_camera_attachments(
 ) {
     commands.spawn((
         ChildOf(camera),
+        FirstPersonCamera,
+        Camera3d::default(),
+        Camera {
+            order: 1,
+            clear_color: ClearColorConfig::None,
+            ..default()
+        },
+        Msaa::Off,
+        bevy::light::cluster::ClusterConfig::Single,
+        Tonemapping::None,
+        DebandDither::Disabled,
+        projection(),
+        Transform::IDENTITY,
+        RenderLayers::layer(LAYER),
+    ));
+    commands.spawn((
+        ChildOf(camera),
         Hand,
         Mesh3d(hand_mesh),
         MeshMaterial3d(hand_material),
         Transform::default(),
+        Visibility::Visible,
+        RenderLayers::layer(LAYER),
     ));
     commands.spawn((
         ChildOf(camera),
@@ -64,7 +89,55 @@ fn spawn_camera_attachments(
         Mesh3d::default(),
         MeshMaterial3d(held_material),
         Visibility::Hidden,
+        RenderLayers::layer(LAYER),
     ));
+}
+#[expect(
+    clippy::type_complexity,
+    reason = "syncs main player camera state to the first-person overlay camera"
+)]
+pub fn sync_overlay_camera(
+    main: Option<
+        Single<
+            (Ref<Camera>, Ref<RenderTarget>, Ref<Projection>, Ref<Msaa>),
+            (With<Player>, Without<FirstPersonCamera>),
+        >,
+    >,
+    mut overlay: Query<(
+        &mut Camera,
+        &mut RenderTarget,
+        &mut Projection,
+        &mut Msaa,
+        Ref<FirstPersonCamera>,
+    )>,
+    hand: Query<&Visibility, With<Hand>>,
+    held: Query<&Visibility, With<Held>>,
+) {
+    let Some(main) = main else {
+        return;
+    };
+    let (main_cam, main_target, main_proj, main_msaa) = main.into_inner();
+    let visible = hand.iter().any(|v| *v != Visibility::Hidden)
+        || held.iter().any(|v| *v != Visibility::Hidden);
+    let active = main_cam.is_active && visible;
+    for (mut cam, mut target, mut proj, mut msaa, marker) in &mut overlay {
+        let added = marker.is_added();
+        if cam.is_active != active {
+            cam.is_active = active;
+        }
+        if added || main_cam.is_changed() {
+            cam.viewport.clone_from(&main_cam.viewport);
+        }
+        if added || main_target.is_changed() {
+            *target = (*main_target).clone();
+        }
+        if added || main_proj.is_changed() {
+            *proj = (*main_proj).clone();
+        }
+        if added || main_msaa.is_changed() {
+            *msaa = *main_msaa;
+        }
+    }
 }
 pub fn attach_camera(
     mut commands: Commands,
@@ -158,6 +231,7 @@ pub fn setup(
                 MeshMaterial3d(held.clone()),
                 NoFrustumCulling,
                 Visibility::Hidden,
+                RenderLayers::layer(LAYER),
             ))
             .id();
         let drop = commands
@@ -440,5 +514,75 @@ pub fn clear(world: &mut World) {
     };
     if let Ok(mut entity) = world.get_entity_mut(entity) {
         entity.insert((Visibility::Hidden, Mesh3d::default()));
+    }
+}
+
+#[cfg(test)]
+mod overlay_camera_tests {
+    use super::*;
+
+    #[test]
+    fn overlay_camera_tracks_main_camera_and_hides_when_first_person_hidden() {
+        let mut app = App::new();
+        app.add_systems(Update, sync_overlay_camera);
+        let target = RenderTarget::Image(Handle::<Image>::default().into());
+        let main = app
+            .world_mut()
+            .spawn((
+                Player::default(),
+                Camera3d::default(),
+                Camera {
+                    order: 0,
+                    is_active: true,
+                    ..default()
+                },
+                target.clone(),
+                projection(),
+                Msaa::Sample4,
+            ))
+            .id();
+        let mut commands = app.world_mut().commands();
+        spawn_camera_attachments(
+            &mut commands,
+            main,
+            Handle::default(),
+            Handle::default(),
+            Handle::default(),
+        );
+        app.world_mut().flush();
+        app.update();
+
+        let world = app.world_mut();
+        let (cam, synced_target, msaa, layers, player_tag) = world
+            .query_filtered::<(
+                &Camera,
+                &RenderTarget,
+                &Msaa,
+                &RenderLayers,
+                Option<&Player>,
+            ), With<FirstPersonCamera>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(cam.order, 1);
+        assert!(matches!(cam.clear_color, ClearColorConfig::None));
+        assert!(cam.is_active);
+        assert!(matches!(synced_target, RenderTarget::Image(_)));
+        assert_eq!(*msaa, Msaa::Sample4);
+        assert_eq!(*layers, RenderLayers::layer(LAYER));
+        assert!(player_tag.is_none());
+
+        for mut vis in world
+            .query_filtered::<&mut Visibility, Or<(With<Hand>, With<Held>)>>()
+            .iter_mut(world)
+        {
+            *vis = Visibility::Hidden;
+        }
+        app.update();
+        let cam = app
+            .world_mut()
+            .query_filtered::<&Camera, With<FirstPersonCamera>>()
+            .single(app.world())
+            .unwrap();
+        assert!(!cam.is_active);
     }
 }
