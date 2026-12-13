@@ -175,6 +175,9 @@ pub fn update(
         return;
     }
     if !air.height_enabled && qa.0.is_none() {
+        for (_, _, mut visibility) in &mut layers {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
         return;
     }
     let mut frame = if let Some(f) = &qa.0 {
@@ -184,6 +187,7 @@ pub fn update(
             return;
         };
         if !qa.is_changed()
+            && layers.iter().any(|(_, _, v)| *v != Visibility::Hidden)
             && display.frame.as_ref().is_some_and(|previous| {
                 previous.input == input
                     && previous.game_time == game.game_time

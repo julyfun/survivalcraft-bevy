@@ -44,20 +44,12 @@ pub fn update(
     game: Res<Session>,
     mut camera: Single<(&Transform, &mut DistanceFog), With<Player>>,
     mut clear: ResMut<ClearColor>,
-    mut sky: Query<&mut Visibility, With<sc_render::sky::SkyLayer>>,
     mut view: ResMut<Presentation>,
 ) {
     view.active = liquid_fog::sample(&world, camera.0.translation, game.elapsed);
     apply(view.active.as_ref(), &mut camera.1);
     if view.active.is_some() {
         clear.0 = camera.1.color.with_alpha(1.);
-    }
-    for mut visible in &mut sky {
-        *visible = if view.active.is_some() {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        };
     }
     if let FogFalloff::Linear { start, end } = camera.1.falloff {
         view.applied_falloff = [start, end];

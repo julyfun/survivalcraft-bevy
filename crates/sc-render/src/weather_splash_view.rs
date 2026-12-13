@@ -26,10 +26,11 @@ pub struct SplashExtension {
     #[storage(102, read_only, visibility(fragment))]
     shared_fog: Handle<ShaderBuffer>,
     pub fixed: bool,
+    pub(crate) model: bool,
 }
 impl From<&SplashExtension> for Uniform {
     fn from(extension: &SplashExtension) -> Self {
-        extension.fog.material(extension.fixed, false)
+        extension.fog.material(extension.fixed, extension.model)
     }
 }
 impl MaterialExtension for SplashExtension {

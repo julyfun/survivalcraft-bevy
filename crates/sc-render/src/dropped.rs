@@ -33,7 +33,6 @@ pub struct DropView<'w> {
     world: Res<'w, Terrain>,
     assets: Res<'w, AssetServer>,
     time: Res<'w, Time>,
-    fog: Res<'w, crate::air_fog_view::Presentation>,
 }
 type DropQuery<'w, 's> = Query<
     'w,
@@ -150,13 +149,15 @@ pub fn lit_mesh(
         .clone()
 }
 pub fn material(texture: Handle<Image>) -> crate::weather_splash_view::SplashMaterial {
-    crate::weather_splash_view::item_material(StandardMaterial {
+    let mut m = crate::weather_splash_view::particle_material(StandardMaterial {
         base_color_texture: Some(texture),
         unlit: true,
         alpha_mode: AlphaMode::Premultiplied,
         perceptual_roughness: 1.,
         ..default()
-    })
+    });
+    m.extension.model = true;
+    m
 }
 
 fn transform(item: &Pickable, time: f64, camera: Vec3) -> Transform {
@@ -213,7 +214,6 @@ pub fn update(
         world,
         assets,
         time,
-        fog,
     } = view;
     let mut existing = BTreeSet::new();
     let by_id: HashMap<_, _> = client.pickables.iter().map(|p| (p.id, p)).collect();
@@ -270,26 +270,12 @@ pub fn update(
             } else {
                 color
             };
-            let alpha = fog
-                .active
-                .as_ref()
-                .and_then(|f| {
-                    crate::world_fog::item_alpha(
-                        f,
-                        camera.translation,
-                        Vec3::from_array(item.position),
-                        *camera.forward(),
-                        true,
-                        64.,
-                    )
-                })
-                .unwrap_or(0);
-            let fade = Color::srgba_u8(alpha, alpha, alpha, alpha).to_linear();
+            let fade = (0.25 * (48. - distance)).clamp(0., 1.);
             let color = Color::linear_rgba(
-                color[0] * fade.red,
-                color[1] * fade.green,
-                color[2] * fade.blue,
-                fade.alpha,
+                color[0] * fade,
+                color[1] * fade,
+                color[2] * fade,
+                fade,
             );
             if current.base.base_color != color
                 && let Some(mut material) = materials.get_mut(&drop.material)
@@ -349,4 +335,18 @@ fn sample_position(item: &Pickable, time: f64) -> Vec3 {
         p.y += 0.25 * (3. * (time - item.creation_time) as f32).clamp(0., 1.);
     }
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::air_fog_view::Uniform;
+
+    #[test]
+    fn dropped_material_uses_model_fog_blending() {
+        let m = material(Handle::default());
+        assert!(m.base.fog_enabled);
+        assert_eq!(m.base.alpha_mode, AlphaMode::Premultiplied);
+        assert_eq!(Uniform::from(&m.extension).layer.w, 1.);
+    }
 }
