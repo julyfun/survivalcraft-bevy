@@ -194,6 +194,7 @@ pub fn prepare(draft: &str, rules: &str, before: String) -> Result<String, Strin
             &draft,
             rules,
             None,
+            None,
             before,
             catalog.as_ref().ok_or("Missing catalog")?,
         )?;

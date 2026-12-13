@@ -107,6 +107,7 @@ pub fn decode(request: Array, world: &mut Terrain) -> IVec2 {
                         &light.unchecked_into::<Uint8Array>().to_vec(),
                     )
                 }),
+                light_revision: 0,
                 variants: Arc::new(
                     variants
                         .chunks_exact(2)
