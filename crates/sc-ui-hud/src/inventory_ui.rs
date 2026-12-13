@@ -63,8 +63,22 @@ pub struct Gesture {
     pub split: Option<usize>,
     context: Option<sc_world::protocol::BenchTarget>,
     shift: u8,
+    alt: u8,
+    mouse_consumed: bool,
     creative_context: Option<(usize, usize)>,
     weapon_context: Option<sc_world::weapon_editor::Binding>,
+}
+
+impl Gesture {
+    fn mouse_pressed(&self) -> bool {
+        self.pressed
+            .as_ref()
+            .is_some_and(|press| matches!(press.pointer, SlotPointer::Mouse(_)))
+    }
+
+    pub fn mouse_active(&self) -> bool {
+        self.mouse_consumed || self.mouse_pressed()
+    }
 }
 fn label(text: &str, size: f32) -> impl Bundle {
     (
@@ -464,6 +478,11 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
         crate::value_bar_ui::spawn(p, HealthBar(i), true);
     });
 }
+type Dialogs<'w> = (
+    Option<Res<'w, crate::creative_ui::CategoryDialog>>,
+    Option<Res<'w, crate::vital_stats_ui::DialogState>>,
+    Option<Res<'w, crate::voltage_ui::State>>,
+);
 // Read the ordered window event stream: the generic pointer backend folds all cursor moves
 // into one frame position, which otherwise turns a fast press/move/release into a click at its end.
 // Geometry comes from Bevy's computed layout, so resizing and DPI changes remain supported.
@@ -482,12 +501,11 @@ pub fn input(
     )>,
     active_panels: crate::ui::panel_motion::ActivePanel,
     time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
     mut game: ResMut<Session>,
     mut client: ResMut<Client>,
     mut gesture: ResMut<Gesture>,
-    dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
-    stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
-    voltage: Option<Res<crate::voltage_ui::State>>,
+    (dialog, stats_dialog, voltage): Dialogs,
     ui_scale: Option<Res<UiScale>>,
     cameras: Query<&GlobalTransform, With<sc_client::Player>>,
     processing_cells: Query<
@@ -495,12 +513,14 @@ pub fn input(
         With<crate::weapon_ui::ProcessingOnly>,
     >,
 ) {
+    gesture.mouse_consumed = false;
     // Inventory UI clears the split source when the modal panel changes;
     // ordinary help dialogs clear input while retaining that source.
     if gesture.page != Some(game.page) {
         gesture.pressed = None;
         gesture.split = None;
         gesture.shift = 0;
+        gesture.alt = 0;
         gesture.page = Some(game.page);
     }
     if gesture.weapon_context != game.weapon_edit {
@@ -518,6 +538,7 @@ pub fn input(
         }
         gesture.pressed = None;
         gesture.shift = 0;
+        gesture.alt = 0;
         return;
     }
     if dialog.as_ref().is_some_and(|d| d.open) {
@@ -577,9 +598,21 @@ pub fn input(
         if let WindowEvent::CursorMoved(event) = event {
             gesture.mouse_cursor = event.position;
         }
+        if let WindowEvent::KeyboardInput(event) = event
+            && matches!(event.key_code, KeyCode::AltLeft | KeyCode::AltRight)
+        {
+            let bit = if event.key_code == KeyCode::AltLeft { 1 } else { 2 };
+            if event.state == ButtonState::Pressed {
+                gesture.alt |= bit;
+            } else {
+                gesture.alt &= !bit;
+            }
+            continue;
+        }
         if matches!(event, WindowEvent::WindowFocused(e) if !e.focused) {
             gesture.pressed = None;
             gesture.shift = 0;
+            gesture.alt = 0;
         }
         if !inventory_open && !playing {
             continue;
@@ -588,6 +621,9 @@ pub fn input(
             .pressed
             .as_ref()
             .is_some_and(|press| matches!(press.pointer, SlotPointer::Touch(_)));
+        let mouse_pressed = gesture.mouse_pressed();
+        let mouse_start = inventory_open
+            || (playing && (gesture.alt != 0 || crate::survival_hud::pointer_requested(&game, &keys)));
         let (point, button) = match event {
             WindowEvent::KeyboardInput(event)
                 if inventory_open
@@ -605,14 +641,21 @@ pub fn input(
                 }
                 continue;
             }
-            WindowEvent::CursorMoved(_) if inventory_open && !touch_active => {
+            WindowEvent::CursorMoved(_) if (mouse_start || mouse_pressed) && !touch_active => {
+                if mouse_pressed {
+                    gesture.mouse_consumed = true;
+                }
                 (gesture.mouse_cursor, None)
             }
             WindowEvent::MouseButtonInput(event)
-                if inventory_open
-                    && !touch_active
-                    && matches!(event.button, MouseButton::Left | MouseButton::Right) =>
+                if !touch_active
+                    && matches!(event.button, MouseButton::Left | MouseButton::Right)
+                    && match event.state {
+                        ButtonState::Pressed => mouse_start && gesture.pressed.is_none(),
+                        ButtonState::Released => mouse_pressed,
+                    } =>
             {
+                gesture.mouse_consumed = true;
                 (
                     gesture.mouse_cursor,
                     Some((SlotPointer::Mouse(event.button), event.state)),
@@ -676,8 +719,7 @@ pub fn input(
                     continue;
                 }
                 let Some(to) = hit(gesture.cursor) else {
-                    if inventory_open
-                        && press.dragging
+                    if press.dragging
                         && press.source.count > 0
                         && let Some((inventory, slot)) = game.world_drop_source(press.from)
                         && let Ok(camera) = cameras.single()
@@ -734,8 +776,9 @@ pub fn input(
                         );
                     }
                 } else if !press.held && press.from == to {
-                    if (pointer.right()
-                        || (matches!(pointer, SlotPointer::Mouse(_)) && gesture.shift != 0))
+                    if inventory_open
+                        && (pointer.right()
+                            || (matches!(pointer, SlotPointer::Mouse(_)) && gesture.shift != 0))
                         && press.source.count > 0
                     {
                         if let Some(target) = game.acquire_other_slot(press.from) {
@@ -1293,6 +1336,7 @@ mod tests {
         app.insert_resource(game)
             .insert_resource(client)
             .insert_resource(Gesture::default())
+            .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<sc_client::options::Options>()
             .insert_resource(Time::<()>::default())
             .add_message::<WindowEvent>()
@@ -1405,5 +1449,234 @@ mod tests {
             v.slot(2).count == 0 && v.slot(10).count == 39
         });
         assert_eq!(inv.count(9), 44);
+    }
+
+    fn playing_app(survival: bool) -> (App, Entity) {
+        let mut game = Session::from_welcome(&sc_client::client::Welcome::menu());
+        game.started = true;
+        game.resume();
+        game.survival = survival;
+        game.inventory = if survival {
+            Inventory::default()
+        } else {
+            Inventory::creative()
+        };
+        game.inventory.add_slot(0, 9, 5);
+        let mut client = Client::dormant();
+        client.connected = true;
+        let mut app = App::new();
+        app.insert_resource(game)
+            .insert_resource(client)
+            .init_resource::<Gesture>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<bevy::input::mouse::AccumulatedMouseMotion>()
+            .init_resource::<bevy::input::mouse::AccumulatedMouseScroll>()
+            .insert_resource(sc_world::terrain::Terrain::new(42, true))
+            .insert_resource(sc_world::throwable::Profiles::load().unwrap())
+            .init_resource::<sc_client::options::Options>()
+            .insert_resource(Time::<()>::default())
+            .add_message::<WindowEvent>()
+            .add_systems(Update, (input, crate::player_input::move_player).chain());
+        let mut window = Window::default();
+        window.resolution.set(800., 600.);
+        let window = app.world_mut().spawn((window, PrimaryWindow)).id();
+        app.world_mut()
+            .spawn((sc_client::Player::default(), Transform::IDENTITY, GlobalTransform::IDENTITY));
+        app.world_mut().spawn((
+            Cell(0),
+            ComputedNode {
+                size: Vec2::splat(72.),
+                ..default()
+            },
+            UiGlobalTransform::from_xy(100., 500.),
+        ));
+        (app, window)
+    }
+
+    fn step(app: &mut App, events: impl IntoIterator<Item = WindowEvent>) {
+        for event in events {
+            app.world_mut().write_message(event);
+        }
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(20));
+        app.update();
+    }
+
+    #[test]
+    fn touch_hotbar_drag_out_drops_in_survival_and_creative_and_respects_multitouch_and_cancel() {
+        for survival in [true, false] {
+            let (mut app, window) = playing_app(survival);
+            let touch = |id, phase, position| {
+                WindowEvent::TouchInput(TouchInput {
+                    phase,
+                    position,
+                    window,
+                    force: None,
+                    id,
+                })
+            };
+            step(
+                &mut app,
+                [
+                    touch(1, TouchPhase::Started, Vec2::new(100., 500.)),
+                    touch(2, TouchPhase::Started, Vec2::new(300., 300.)),
+                    touch(2, TouchPhase::Ended, Vec2::new(300., 300.)),
+                    touch(1, TouchPhase::Moved, Vec2::new(100., 300.)),
+                    touch(1, TouchPhase::Ended, Vec2::new(100., 300.)),
+                ],
+            );
+            let pending = app.world().resource::<Client>().pending_intents();
+            assert_eq!(pending.len(), 1);
+            assert!(matches!(
+                pending.back(),
+                Some(Intent::WorldDrop {
+                    inventory: sc_world::protocol::WorldDropSource::Bag,
+                    slot: 0,
+                    single: false,
+                    ..
+                })
+            ));
+
+            step(
+                &mut app,
+                [
+                    touch(3, TouchPhase::Started, Vec2::new(100., 500.)),
+                    touch(3, TouchPhase::Moved, Vec2::new(100., 300.)),
+                    touch(3, TouchPhase::Canceled, Vec2::new(100., 300.)),
+                ],
+            );
+            assert!(app.world().resource::<Gesture>().pressed.is_none());
+            assert_eq!(app.world().resource::<Client>().pending_intents().len(), 1);
+        }
+    }
+
+    #[test]
+    fn alt_mouse_hotbar_drag_out_and_early_alt_release() {
+        let (mut app, window) = playing_app(true);
+        let moved = |position| {
+            WindowEvent::CursorMoved(CursorMoved {
+                window,
+                position,
+                delta: None,
+            })
+        };
+        let button = |btn, state| {
+            WindowEvent::MouseButtonInput(MouseButtonInput {
+                window,
+                button: btn,
+                state,
+            })
+        };
+        let alt = |state| {
+            WindowEvent::KeyboardInput(bevy::input::keyboard::KeyboardInput {
+                key_code: KeyCode::AltLeft,
+                logical_key: bevy::input::keyboard::Key::Alt,
+                state,
+                text: None,
+                repeat: false,
+                window,
+            })
+        };
+        let mut expected = 0usize;
+
+        // Without Alt, mouse drag on closed hotbar is ignored.
+        step(
+            &mut app,
+            [
+                moved(Vec2::new(100., 500.)),
+                button(MouseButton::Left, ButtonState::Pressed),
+                moved(Vec2::new(100., 300.)),
+                button(MouseButton::Left, ButtonState::Released),
+            ],
+        );
+        assert_eq!(app.world().resource::<Client>().pending_intents().len(), expected);
+
+        // With Alt, left/right drag drop stack/single; right click does not quick-transfer;
+        // a second mouse button press mid-drag does not clobber the active drag.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::AltLeft);
+        for (btn, other, expect_single) in [
+            (MouseButton::Left, MouseButton::Right, false),
+            (MouseButton::Right, MouseButton::Left, true),
+        ] {
+            step(
+                &mut app,
+                [
+                    moved(Vec2::new(100., 500.)),
+                    button(btn, ButtonState::Pressed),
+                    button(other, ButtonState::Pressed),
+                    moved(Vec2::new(100., 300.)),
+                    button(btn, ButtonState::Released),
+                ],
+            );
+            expected += 1;
+            let pending = app.world().resource::<Client>().pending_intents();
+            assert_eq!(pending.len(), expected);
+            assert!(matches!(
+                pending.back(),
+                Some(Intent::WorldDrop {
+                    inventory: sc_world::protocol::WorldDropSource::Bag,
+                    slot: 0,
+                    single,
+                    ..
+                }) if *single == expect_single
+            ));
+        }
+        step(
+            &mut app,
+            [
+                moved(Vec2::new(100., 500.)),
+                button(MouseButton::Right, ButtonState::Pressed),
+                button(MouseButton::Right, ButtonState::Released),
+            ],
+        );
+        assert_eq!(app.world().resource::<Client>().pending_intents().len(), expected);
+
+        // Same-frame press before Alt release starts drag; releasing Alt early suppresses
+        // digging and release-frame camera jump, then completes the drop cleanly.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::AltLeft);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        step(
+            &mut app,
+            [
+                alt(ButtonState::Pressed),
+                moved(Vec2::new(100., 500.)),
+                button(MouseButton::Left, ButtonState::Pressed),
+                alt(ButtonState::Released),
+            ],
+        );
+        assert!(app.world().resource::<Gesture>().mouse_active());
+        assert!(!app.world().resource::<Client>().input.dig);
+
+        let before_yaw = app.world().resource::<Client>().input.yaw;
+        app.world_mut()
+            .resource_mut::<bevy::input::mouse::AccumulatedMouseMotion>()
+            .delta = Vec2::new(40., 0.);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        step(
+            &mut app,
+            [
+                moved(Vec2::new(100., 300.)),
+                button(MouseButton::Left, ButtonState::Released),
+            ],
+        );
+        expected += 1;
+        assert!(app.world().resource::<Gesture>().mouse_active());
+        assert_eq!(app.world().resource::<Client>().input.yaw, before_yaw);
+        assert!(!app.world().resource::<Client>().input.dig);
+        assert_eq!(app.world().resource::<Client>().pending_intents().len(), expected);
+
+        // Next frame resumes normal gameplay control.
+        step(&mut app, []);
+        assert!(!app.world().resource::<Gesture>().mouse_active());
     }
 }

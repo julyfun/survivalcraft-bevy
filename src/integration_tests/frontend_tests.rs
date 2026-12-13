@@ -587,6 +587,7 @@ fn frontend_focus_loss_releases_controls_and_keeps_world_active() {
     let mut app = app(directory.path());
     app.insert_resource(CaptureWindow(false))
         .init_resource::<sc_client::options::Options>()
+        .init_resource::<sc_ui_hud::inventory_ui::Gesture>()
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<AccumulatedMouseMotion>()
         .init_resource::<AccumulatedMouseScroll>()

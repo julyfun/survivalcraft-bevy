@@ -715,6 +715,7 @@ fn cursor(
     capture: Res<CaptureWindow>,
     keys: Res<ButtonInput<KeyCode>>,
     options: Res<client_options::Options>,
+    gesture: Res<inventory_ui::Gesture>,
 ) {
     #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
     let focused = window.0.focused;
@@ -725,7 +726,8 @@ fn cursor(
         && !capture.0
         && !voltage.open()
         && options.controls == client_options::Controls::Mouse
-        && !survival_hud::pointer_requested(&game, &keys);
+        && !survival_hud::pointer_requested(&game, &keys)
+        && !gesture.mouse_active();
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     // Winit reapplies the grab mode on any CursorOptions change, including visibility.
     sc_server::web_socket::request_pointer_capture(playing);

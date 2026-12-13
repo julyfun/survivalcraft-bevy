@@ -57,6 +57,7 @@ pub fn move_player(
     dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
     stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
     voltage: Option<Res<crate::voltage_ui::State>>,
+    gesture: Option<Res<crate::inventory_ui::Gesture>>,
 ) {
     let (keys, motion, scroll, mouse, throwables, options, touches, mut touch) = controls;
     let touch_mode = options.is_some_and(|options| options.controls == options::Controls::Touch);
@@ -88,7 +89,9 @@ pub fn move_player(
         && game.intro.is_none()
         && !game.just_entered
         && !stats_modal
-        && (touch_mode || !crate::survival_hud::pointer_requested(&game, &keys));
+        && (touch_mode
+            || (!crate::survival_hud::pointer_requested(&game, &keys)
+                && !gesture.is_some_and(|g| g.mouse_active())));
     let touch = touch
         .as_mut()
         .map_or_else(touch_controls::Frame::default, |state| {

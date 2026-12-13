@@ -717,6 +717,9 @@ impl Client {
             self.pending.push_back(intent);
         }
     }
+    pub fn pending_intents(&self) -> &VecDeque<Intent> {
+        &self.pending
+    }
     /// send_input always sends one Input before draining this FIFO. Only use
     /// this receipt for UI coalescing; snapshots remain the item authority.
     pub fn queue_tracked(&mut self, intent: Intent) -> Option<u64> {
