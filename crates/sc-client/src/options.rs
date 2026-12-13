@@ -57,6 +57,8 @@ pub struct Options {
     pub performance: bool,
     pub vsync: bool,
     pub dark_area_brightness: f32,
+    pub move_sensitivity: f32,
+    pub look_sensitivity: f32,
     pub controls: Controls,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_scale: Option<f32>,
@@ -77,6 +79,8 @@ impl Default for Options {
             performance: true,
             vsync: true,
             dark_area_brightness: sc_world::lighting::DEFAULT_BRIGHTNESS,
+            move_sensitivity: crate::sensitivity::DEFAULT,
+            look_sensitivity: crate::sensitivity::DEFAULT,
             controls: Controls::default(),
             ui_scale: None,
             #[cfg(target_os = "android")]
@@ -118,6 +122,8 @@ impl Options {
             Self::default()
         };
         options.dark_area_brightness = options.dark_area_brightness.clamp(0., 1.);
+        options.move_sensitivity = crate::sensitivity::sanitize(options.move_sensitivity);
+        options.look_sensitivity = crate::sensitivity::sanitize(options.look_sensitivity);
         options.path = Some(path.to_owned());
         Ok(options)
     }
@@ -163,6 +169,29 @@ impl Options {
         }
         self.dark_area_brightness = clamped;
         self.save()
+    }
+
+    fn update_sensitivity(field: &mut f32, value: f32) -> bool {
+        let sanitized = crate::sensitivity::sanitize(value);
+        if (sanitized - *field).abs() < f32::EPSILON {
+            return false;
+        }
+        *field = sanitized;
+        true
+    }
+
+    pub fn set_move_sensitivity(&mut self, value: f32) -> Result<(), String> {
+        if Self::update_sensitivity(&mut self.move_sensitivity, value) {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    pub fn set_look_sensitivity(&mut self, value: f32) -> Result<(), String> {
+        if Self::update_sensitivity(&mut self.look_sensitivity, value) {
+            self.save()?;
+        }
+        Ok(())
     }
 
     pub fn set_ui_scale(&mut self, scale: f32) -> Result<(), String> {
@@ -212,6 +241,38 @@ mod tests {
         loaded.set_dark_area_brightness(0.8).unwrap();
         let reloaded = Options::load(&path).unwrap();
         assert!((reloaded.dark_area_brightness() - 0.8).abs() < 1e-6);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sensitivities_default_sanitize_and_persist() {
+        let mut options: Options = serde_json::from_str("{}").unwrap();
+        assert_eq!(options.move_sensitivity, 0.5);
+        assert_eq!(options.look_sensitivity, 0.5);
+        options.set_move_sensitivity(-1.).unwrap();
+        options.set_look_sensitivity(2.).unwrap();
+        assert_eq!(options.move_sensitivity, 0.);
+        assert_eq!(options.look_sensitivity, 1.);
+        options.set_move_sensitivity(f32::NAN).unwrap();
+        assert_eq!(options.move_sensitivity, 0.5);
+
+        let path = std::env::temp_dir().join(format!(
+            "scb-options-sensitivity-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"{"move_sensitivity":-0.5,"look_sensitivity":3.0}"#,
+        )
+        .unwrap();
+        let mut loaded = Options::load(&path).unwrap();
+        assert_eq!(loaded.move_sensitivity, 0.);
+        assert_eq!(loaded.look_sensitivity, 1.);
+        loaded.set_move_sensitivity(0.25).unwrap();
+        loaded.set_look_sensitivity(0.75).unwrap();
+        let reloaded = Options::load(&path).unwrap();
+        assert!((reloaded.move_sensitivity - 0.25).abs() < 1e-6);
+        assert!((reloaded.look_sensitivity - 0.75).abs() < 1e-6);
         let _ = std::fs::remove_file(&path);
     }
 }

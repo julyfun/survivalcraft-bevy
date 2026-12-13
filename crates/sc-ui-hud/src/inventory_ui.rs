@@ -1328,7 +1328,6 @@ mod tests {
             selected: 0,
             elapsed: 0.,
             save_now: false,
-            sensitivity: 1.,
             sound: false,
             notice: String::new(),
         };

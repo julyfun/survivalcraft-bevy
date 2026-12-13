@@ -94,7 +94,6 @@ pub struct Session {
     pub selected: usize,
     pub elapsed: f64,
     pub save_now: bool,
-    pub sensitivity: f32,
     pub sound: bool,
     pub notice: String,
 }
@@ -149,7 +148,6 @@ impl Session {
             selected: welcome.you.selected as usize,
             elapsed: welcome.elapsed,
             save_now: false,
-            sensitivity: 1.,
             sound: true,
             notice: String::new(),
         }

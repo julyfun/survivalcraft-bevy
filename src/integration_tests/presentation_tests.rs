@@ -438,6 +438,7 @@ fn hotbar_highlight_updates_same_frame_before_inventory_setup() {
             inventory_ready: false,
         })
         .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<sc_client::options::Options>()
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<AccumulatedMouseMotion>()
         .init_resource::<AccumulatedMouseScroll>()

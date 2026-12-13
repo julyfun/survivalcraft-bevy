@@ -7,7 +7,7 @@ use bevy::{
     },
     prelude::*,
     ui::CornerRadius,
-    window::WindowFocused,
+    window::{PrimaryWindow, WindowFocused},
 };
 
 const HOLD_SECONDS: f64 = 0.2;
@@ -62,8 +62,17 @@ pub struct Frame {
     pub place: Option<Vec2>,
 }
 
+pub fn touch_unit(window: Option<&Window>) -> f32 {
+    window
+        .map(Window::size)
+        .filter(|size| size.is_finite() && size.min_element() > 0.)
+        .map(|size| crate::ui_layout::root(size.x, size.y, 1.).0)
+        .filter(|unit| unit.is_finite() && *unit > 0.)
+        .unwrap_or(1.)
+}
+
 impl State {
-    pub fn frame(&mut self, enabled: bool) -> Frame {
+    pub fn frame(&mut self, enabled: bool, move_sensitivity: f32, unit: f32) -> Frame {
         if !enabled {
             *self = Self::default();
             return Frame::default();
@@ -75,12 +84,13 @@ impl State {
             dig_pressed: std::mem::take(&mut self.dig_pressed),
             ..Default::default()
         };
+        let radius = sc_client::sensitivity::touch_move_radius(move_sensitivity);
         for contact in &self.contacts {
             match contact.zone {
                 Zone::Move => {
-                    let drag = contact.last - contact.origin;
+                    let drag = (contact.last - contact.origin) / unit;
                     frame.movement = drag.normalize_or_zero()
-                        * ((drag.length() - DRAG_DISTANCE) / 48.).clamp(0., 1.);
+                        * ((drag.length() - DRAG_DISTANCE) / radius).clamp(0., 1.);
                 }
                 Zone::View if contact.digging => frame.dig = Some(contact.last),
                 Zone::View | Zone::Look => {}
@@ -127,12 +137,14 @@ pub fn read(
     mut pointers: MessageReader<PointerInput>,
     mut focus: MessageReader<WindowFocused>,
     time: Res<Time<Real>>,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
     mut state: ResMut<State>,
 ) {
     let state = &mut *state;
     if focus.read().any(|event| !event.focused) {
         *state = State::default();
     }
+    let drag_distance = DRAG_DISTANCE * touch_unit(window.as_deref().copied());
     let now = time.elapsed_secs_f64();
     for input in pointers.read() {
         let Some(index) = state
@@ -152,7 +164,7 @@ pub fn read(
             PointerAction::Move { .. } => {
                 let position = input.location.position;
                 let drag = position - contact.origin;
-                if !contact.dragged && drag.length_squared() > DRAG_DISTANCE * DRAG_DISTANCE {
+                if !contact.dragged && drag.length_squared() > drag_distance * drag_distance {
                     contact.dragged = true;
                     contact.last = contact.origin;
                 }
@@ -283,5 +295,43 @@ pub fn display(
         font.reborrow()
             .map_unchanged(|font| &mut font.font_size)
             .set_if_neq(FontSize::VMin(PAD_LABEL_SIZE * layout.scale));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_pad_scales_with_sensitivity_and_remains_usable_at_zero() {
+        let mut state = State::default();
+        state.contacts.push(Contact {
+            id: PointerId::Touch(1),
+            button: PointerButton::Primary,
+            zone: Zone::Move,
+            start: 0.,
+            origin: Vec2::ZERO,
+            last: Vec2::new(26., 0.),
+            started: true,
+            dragged: true,
+            digging: false,
+        });
+        let low = state.frame(true, 0., 1.).movement.x;
+        let mid = state.frame(true, 0.5, 1.).movement.x;
+        let high = state.frame(true, 1., 1.).movement.x;
+        assert!(low > 0. && low < mid && mid < high && high <= 1.);
+        state.contacts[0].last = Vec2::new(80., 0.);
+        assert_eq!(state.frame(true, 0., 1.).movement.x, 1.);
+
+        let scaled_a = {
+            state.contacts[0].last = Vec2::new(26. * 0.75, 0.);
+            state.frame(true, 0.5, 0.75).movement.x
+        };
+        let scaled_b = {
+            state.contacts[0].last = Vec2::new(26. * 1.5, 0.);
+            state.frame(true, 0.5, 1.5).movement.x
+        };
+        assert!((scaled_a - scaled_b).abs() < 1e-6);
+        assert!((scaled_a - mid).abs() < 1e-6);
     }
 }

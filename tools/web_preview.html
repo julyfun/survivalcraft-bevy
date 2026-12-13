@@ -703,18 +703,24 @@
         try { localStorage.setItem("survivalcraft-ui-scale", String(Math.round(scale * 100) / 100)); return true; }
         catch { return false; }
     };
-    window.loadGameDarkAreaBrightness = () => {
+    const loadUnitOption = (key) => {
         try {
-            const raw = localStorage.getItem("survivalcraft-dark-area-brightness");
+            const raw = localStorage.getItem(key);
             if (raw === null) return undefined;
             const value = Number(raw);
-            return value >= 0 && value <= 1 ? value : undefined;
+            return Number.isFinite(value) ? value : undefined;
         } catch { return undefined; }
     };
-    window.saveGameDarkAreaBrightness = (value) => {
-        try { localStorage.setItem("survivalcraft-dark-area-brightness", String(Math.round(value * 10) / 10)); return true; }
+    const saveUnitOption = (key, value, digits) => {
+        try { localStorage.setItem(key, String(Math.round(value * digits) / digits)); return true; }
         catch { return false; }
     };
+    window.loadGameDarkAreaBrightness = () => loadUnitOption("survivalcraft-dark-area-brightness");
+    window.saveGameDarkAreaBrightness = (v) => saveUnitOption("survivalcraft-dark-area-brightness", v, 10);
+    window.loadGameMoveSensitivity = () => loadUnitOption("survivalcraft-move-sensitivity");
+    window.saveGameMoveSensitivity = (v) => saveUnitOption("survivalcraft-move-sensitivity", v, 100);
+    window.loadGameLookSensitivity = () => loadUnitOption("survivalcraft-look-sensitivity");
+    window.saveGameLookSensitivity = (v) => saveUnitOption("survivalcraft-look-sensitivity", v, 100);
     window.loadGameTouchControls = () => {
         try {
             const saved = localStorage.getItem("survivalcraft-controls");

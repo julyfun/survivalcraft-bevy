@@ -21,7 +21,6 @@ fn reset<T: Resource + Default>(world: &mut World) {
 fn loading_session(world: &mut World, welcome: &Welcome, keep_cover: bool) -> Session {
     let mut game = Session::from_welcome(welcome);
     let mut previous = world.resource_mut::<Session>();
-    game.sensitivity = previous.sensitivity;
     game.sound = previous.sound;
     game.menu_navigation = previous.menu_navigation.take().map(|navigation| {
         if keep_cover && previous.page == sc_client::Page::Loading {

@@ -64,6 +64,7 @@ fn step(stage: usize) -> ([i32; 3], [u8; 3]) {
 pub fn drive(
     mut s: ResMut<Capture>,
     game: Res<Session>,
+    options: Res<sc_client::options::Options>,
     ready: Res<sc_render::world_ready::Bridge>,
     time: Res<Time<Real>>,
     window: Single<Entity, With<PrimaryWindow>>,
@@ -94,9 +95,7 @@ pub fn drive(
         let d = IVec3::from_array(p).as_vec3() + Vec3::new(0.5, height, 0.5) - camera.0.translation;
         let yaw = (-d.x).atan2(-d.z);
         let pitch = (d.y / d.length()).asin();
-        let delta = (yaw - camera.1.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-            - std::f32::consts::PI;
-        motion.delta = Vec2::new(-delta, -(pitch - camera.1.pitch)) / (0.002 * game.sensitivity);
+        motion.delta = crate::mouse_delta_for_look(camera.1, yaw, pitch, &options);
     }
     if s.stage > 0 && matches!(s.frame, 8 | 10) {
         let pressed = s.frame == 8;

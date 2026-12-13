@@ -65,6 +65,7 @@ fn target(stage: usize) -> Vec3 {
 pub fn drive(
     mut s: ResMut<Capture>,
     game: Res<Session>,
+    options: Res<sc_client::options::Options>,
     ready: Res<sc_render::world_ready::Bridge>,
     time: Res<Time<Real>>,
     window: Single<Entity, With<PrimaryWindow>>,
@@ -104,11 +105,7 @@ pub fn drive(
             let d = target(s.stage) - camera.0.translation;
             ((-d.x).atan2(-d.z), (d.y / d.length()).asin())
         };
-        let yaw_delta = (yaw - camera.1.yaw + std::f32::consts::PI)
-            .rem_euclid(std::f32::consts::TAU)
-            - std::f32::consts::PI;
-        motion.delta =
-            Vec2::new(-yaw_delta, -(pitch - camera.1.pitch)) / (0.002 * game.sensitivity);
+        motion.delta = crate::mouse_delta_for_look(camera.1, yaw, pitch, &options);
     }
     if s.stage > 0 && s.stage != 21 && matches!(s.frame, 8 | 10) {
         let pressed = s.frame == 8;

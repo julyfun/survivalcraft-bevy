@@ -16,7 +16,7 @@ type Controls<'w> = (
     Res<'w, AccumulatedMouseScroll>,
     Res<'w, ButtonInput<MouseButton>>,
     Res<'w, sc_world::throwable::Profiles>,
-    Option<Res<'w, options::Options>>,
+    Res<'w, options::Options>,
     Option<Res<'w, Touches>>,
     Option<ResMut<'w, touch_controls::State>>,
 );
@@ -60,7 +60,8 @@ pub fn move_player(
     gesture: Option<Res<crate::inventory_ui::Gesture>>,
 ) {
     let (keys, motion, scroll, mouse, throwables, options, touches, mut touch) = controls;
-    let touch_mode = options.is_some_and(|options| options.controls == options::Controls::Touch);
+    let touch_mode = options.controls == options::Controls::Touch;
+    let touch_unit = touch_controls::touch_unit(window.as_deref().copied());
     let (pos, p, view) = &mut *camera;
     game.selected = game
         .selected
@@ -95,7 +96,7 @@ pub fn move_player(
     let touch = touch
         .as_mut()
         .map_or_else(touch_controls::Frame::default, |state| {
-            state.frame(control && touch_mode)
+            state.frame(control && touch_mode, options.move_sensitivity, touch_unit)
         });
     if game.playing
         && game.health <= 0.
@@ -113,12 +114,13 @@ pub fn move_player(
     }
     if control {
         let look = if touch_mode {
-            touch.look * 0.004
+            (touch.look / touch_unit)
+                * sc_client::sensitivity::touch_look_scale(options.look_sensitivity)
         } else {
-            motion.delta * 0.002
+            motion.delta * sc_client::sensitivity::mouse_look_scale(options.look_sensitivity)
         };
-        p.yaw = (p.yaw - look.x * game.sensitivity).rem_euclid(std::f32::consts::TAU);
-        p.pitch = (p.pitch - look.y * game.sensitivity).clamp(-1.553, 1.553);
+        p.yaw = (p.yaw - look.x).rem_euclid(std::f32::consts::TAU);
+        p.pitch = (p.pitch - look.y).clamp(-1.553, 1.553);
         pos.rotation = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.);
         for (i, k) in [
             KeyCode::Digit1,

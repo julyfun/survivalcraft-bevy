@@ -147,6 +147,7 @@ fn time_controls_pointer_releases_game_actions_but_keeps_world_active() {
     use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
     let mut app = app();
     app.init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<sc_client::options::Options>()
         .insert_resource(AccumulatedMouseMotion {
             delta: Vec2::new(20., 30.),
         })

@@ -10,6 +10,7 @@ pub mod client;
 pub mod network_timing;
 pub mod options;
 pub mod player;
+pub mod sensitivity;
 pub mod session;
 pub mod source_numbers;
 pub mod walk_bob;

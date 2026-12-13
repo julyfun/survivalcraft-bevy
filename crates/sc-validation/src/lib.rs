@@ -102,3 +102,15 @@ pub mod weather_ui;
 pub mod world_drop_capture;
 pub mod world_fog_ui;
 pub mod world_menu_capture;
+
+pub(crate) fn mouse_delta_for_look(
+    player: &sc_client::player::Player,
+    yaw: f32,
+    pitch: f32,
+    options: &sc_client::options::Options,
+) -> bevy::prelude::Vec2 {
+    let yaw_delta = (yaw - player.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI;
+    bevy::prelude::Vec2::new(-yaw_delta, player.pitch - pitch)
+        / sc_client::sensitivity::mouse_look_scale(options.look_sensitivity)
+}

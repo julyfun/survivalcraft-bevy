@@ -41,6 +41,7 @@ struct Shot(String);
 pub fn drive(
     mut s: ResMut<Capture>,
     game: Res<Session>,
+    options: Res<sc_client::options::Options>,
     client: Res<Client>,
     ready: Res<sc_render::world_ready::Bridge>,
     time: Res<Time<Real>>,
@@ -137,9 +138,7 @@ pub fn drive(
     } else {
         (0., -0.35)
     };
-    let delta = (yaw - camera.1.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-        - std::f32::consts::PI;
-    motion.delta = Vec2::new(-delta, -(pitch - camera.1.pitch)) / (0.002 * game.sensitivity);
+    motion.delta = crate::mouse_delta_for_look(camera.1, yaw, pitch, &options);
 }
 #[expect(
     clippy::too_many_arguments,

@@ -39,6 +39,14 @@ extern "C" {
     fn load_dark_area_brightness() -> Option<f32>;
     #[wasm_bindgen(js_namespace = window, js_name = saveGameDarkAreaBrightness)]
     fn save_dark_area_brightness(brightness: f32) -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = loadGameMoveSensitivity)]
+    fn load_move_sensitivity() -> Option<f32>;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGameMoveSensitivity)]
+    fn save_move_sensitivity(value: f32) -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = loadGameLookSensitivity)]
+    fn load_look_sensitivity() -> Option<f32>;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGameLookSensitivity)]
+    fn save_look_sensitivity(value: f32) -> bool;
     #[wasm_bindgen(js_namespace = window, js_name = gameFullscreenState)]
     fn browser_fullscreen_state() -> u8;
     #[wasm_bindgen(js_namespace = window, js_name = toggleGameFullscreen)]
@@ -59,6 +67,10 @@ pub fn load_web() -> Options {
         ui_scale: load_ui_scale(),
         dark_area_brightness: load_dark_area_brightness()
             .map_or(sc_world::lighting::DEFAULT_BRIGHTNESS, |v| v.clamp(0., 1.)),
+        move_sensitivity: load_move_sensitivity()
+            .map_or(sc_client::sensitivity::DEFAULT, sc_client::sensitivity::sanitize),
+        look_sensitivity: load_look_sensitivity()
+            .map_or(sc_client::sensitivity::DEFAULT, sc_client::sensitivity::sanitize),
         ..Options::default()
     }
 }
@@ -141,7 +153,8 @@ pub enum Toggle {
 enum Setting {
     Distance,
     DarkAreaBrightness,
-    Sensitivity,
+    MoveSensitivity,
+    LookSensitivity,
     UiScale,
 }
 
@@ -150,16 +163,17 @@ impl Setting {
         match self {
             Self::Distance => (0., (ViewDistance::LEVELS.len() - 1) as f32, 1., 0),
             Self::DarkAreaBrightness => (0., 10., 1., 0),
-            Self::Sensitivity => (0.2, 3., 0.1, 1),
+            Self::MoveSensitivity | Self::LookSensitivity => (0., 1., 0.05, 2),
             Self::UiScale => (50., 100., 5., 0),
         }
     }
 
-    fn value(self, options: &Options, game: &Session, ui_scale_percent: f32) -> f32 {
+    fn value(self, options: &Options, ui_scale_percent: f32) -> f32 {
         match self {
             Self::Distance => options.view_distance.index() as f32,
             Self::DarkAreaBrightness => (options.dark_area_brightness() * 10.).round(),
-            Self::Sensitivity => game.sensitivity,
+            Self::MoveSensitivity => options.move_sensitivity,
+            Self::LookSensitivity => options.look_sensitivity,
             Self::UiScale => ui_scale_percent,
         }
     }
@@ -280,7 +294,6 @@ fn setup(
     assets: Res<AssetServer>,
     locale: Res<I18n>,
     options: Res<Options>,
-    game: Res<Session>,
     layout: Res<sc_ui_hud::ui_layout::Settings>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
 ) {
@@ -360,7 +373,8 @@ fn setup(
                                 setting_button(p, Toggle::Performance);
                             }
                             Category::Controls => {
-                                slider(p, Setting::Sensitivity, game.sensitivity);
+                                slider(p, Setting::MoveSensitivity, options.move_sensitivity);
+                                slider(p, Setting::LookSensitivity, options.look_sensitivity);
                                 setting_button(p, Toggle::Controls);
                             }
                             Category::Interface => {
@@ -484,6 +498,28 @@ fn activate(
     }
 }
 
+fn save_sensitivity(setting: Setting, options: &mut Options, game: &mut Session, value: f32) {
+    let result = match setting {
+        Setting::MoveSensitivity => options.set_move_sensitivity(value),
+        Setting::LookSensitivity => options.set_look_sensitivity(value),
+        _ => return,
+    };
+    if let Err(error) = result {
+        game.notice = error;
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    {
+        let saved = match setting {
+            Setting::MoveSensitivity => save_move_sensitivity(options.move_sensitivity),
+            Setting::LookSensitivity => save_look_sensitivity(options.look_sensitivity),
+            _ => true,
+        };
+        if !saved {
+            game.notice = "Could not save sensitivity".into();
+        }
+    }
+}
+
 fn slide(
     event: On<ValueChange<f32>>,
     settings: Query<(&Setting, &SliderValue)>,
@@ -528,7 +564,9 @@ fn slide(
                 let _ = save_dark_area_brightness(options.dark_area_brightness());
             }
         }
-        Setting::Sensitivity => game.sensitivity = event.value,
+        Setting::MoveSensitivity | Setting::LookSensitivity => {
+            save_sensitivity(setting, &mut options, &mut game, event.value);
+        }
         Setting::UiScale => {}
     }
     if changed {
@@ -552,11 +590,17 @@ fn update(
     if !active(&game) {
         return;
     }
-    let sensitivity = (game.sensitivity * 10.).round();
     let delta =
         i32::from(keys.just_pressed(KeyCode::Equal)) - i32::from(keys.just_pressed(KeyCode::Minus));
     if delta != 0 {
-        game.sensitivity = (sensitivity + delta as f32).clamp(2., 30.) / 10.;
+        let (min, max, step, _) = Setting::LookSensitivity.range();
+        let steps = (options.look_sensitivity / step).round() + delta as f32;
+        save_sensitivity(
+            Setting::LookSensitivity,
+            &mut options,
+            &mut game,
+            (steps * step).clamp(min, max),
+        );
     }
     for (key, option) in [
         (KeyCode::KeyL, Toggle::Language),
@@ -613,7 +657,7 @@ fn draw(
         } else if !visible {
             continue;
         }
-        let wanted = setting.value(&options, &game, ui_scale_percent);
+        let wanted = setting.value(&options, ui_scale_percent);
         if wanted != value.0 {
             commands.entity(entity).insert(SliderValue(wanted));
         }
@@ -642,7 +686,7 @@ fn draw(
         let (min, max, _, _) = thumb.0.range();
         node.map_unchanged(|node| &mut node.left)
             .set_if_neq(Val::Percent(
-                100. * (thumb.0.value(&options, &game, ui_scale_percent) - min) / (max - min),
+                100. * (thumb.0.value(&options, ui_scale_percent) - min) / (max - min),
             ));
     }
     for (mut text, label) in &mut labels {
@@ -663,9 +707,13 @@ fn draw(
                 args.set("value", (options.dark_area_brightness() * 10.).round() as i32);
                 "ui-setting-dark-area-brightness"
             }
-            Label::Slider(Setting::Sensitivity) => {
-                args.set("value", format!("{:.1}", game.sensitivity));
-                "ui-setting-sensitivity"
+            Label::Slider(Setting::MoveSensitivity) => {
+                args.set("value", format!("{:.1}", options.move_sensitivity * 10.));
+                "ui-setting-move-sensitivity"
+            }
+            Label::Slider(Setting::LookSensitivity) => {
+                args.set("value", format!("{:.1}", options.look_sensitivity * 10.));
+                "ui-setting-look-sensitivity"
             }
             Label::Slider(Setting::UiScale) => {
                 args.set("value", ui_scale_percent.round() as i32);

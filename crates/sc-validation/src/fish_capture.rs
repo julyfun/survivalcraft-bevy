@@ -94,6 +94,7 @@ pub fn track(
     state: Res<Capture>,
     profiles: Res<sc_sim::simulation::models::Profiles>,
     game: Res<Session>,
+    options: Res<sc_client::options::Options>,
     client: Res<Client>,
     camera: Single<(&Transform, &sc_client::player::Player), With<sc_client::Player>>,
     mut motion: MessageWriter<MouseMotion>,
@@ -114,10 +115,8 @@ pub fn track(
     }
     let yaw = (-delta.x).atan2(-delta.z);
     let pitch = (delta.y / delta.length()).asin();
-    let turn = (yaw - camera.1.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-        - std::f32::consts::PI;
     motion.write(MouseMotion {
-        delta: Vec2::new(-turn, camera.1.pitch - pitch) / (0.002 * game.sensitivity),
+        delta: crate::mouse_delta_for_look(camera.1, yaw, pitch, &options),
     });
 }
 pub fn drive(state: Res<Capture>, mut client: ResMut<Client>) {
