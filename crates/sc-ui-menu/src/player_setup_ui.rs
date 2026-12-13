@@ -61,7 +61,7 @@ pub(super) fn draw(
                 } else {
                     "ui-vitals-male"
                 };
-                button(p, sex_key, 280., Action::PlayerSex, false);
+                button(p, sex_key, 280., Action::PlayerSex);
             });
             // Name row
             row(p, "ui-player-name", |p| {
@@ -140,8 +140,8 @@ pub(super) fn draw(
     })
     .with_children(|p| {
         if is_edit {
-            button(p, "ui-world-apply", 240., Action::PlayerApply, true);
-            button(p, "ui-player-delete", 240., Action::PlayerDelete, false);
+            button(p, "ui-world-apply", 240., Action::PlayerApply);
+            button(p, "ui-player-delete", 240., Action::PlayerDelete);
         } else {
             p.spawn((
                 Button,

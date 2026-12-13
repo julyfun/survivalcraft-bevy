@@ -282,7 +282,7 @@ ui-menu-resume = 继续游戏
 ui-home-credit = 原作：Candy Rufus Games
 ui-world-scanning = 正在扫描存档……
 
-ui-world-summary = { $count } 个世界 · { $size }
+ui-world-summary = { $count } 个世界，{ $size }
 
 ui-world-none = 没有存档
 ui-world-delete = 删除

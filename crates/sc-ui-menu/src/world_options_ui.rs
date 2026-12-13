@@ -67,7 +67,6 @@ pub(super) fn draw(p: &mut ChildSpawnerCommands, browser: &Browser, locale: &I18
                     value_key(option, &browser.form),
                     310.,
                     Action::PlayerOption(option),
-                    false,
                 );
             });
         }

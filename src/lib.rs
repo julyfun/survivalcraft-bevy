@@ -386,11 +386,6 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
     let language_preference = config_root.join("client-settings.json");
     let locale = i18n::I18n::new(locale.as_deref(), Some(&language_preference))?;
     let resolution: bevy::window::WindowResolution = (1180, 720).into();
-    let title = if welcome.you.name.is_empty() {
-        "Survivalcraft 2 · Bevy 0.20.1".to_owned()
-    } else {
-        format!("Survivalcraft 2 · Bevy 0.20.1 · {}", welcome.you.name)
-    };
     let mut task_pools = bevy::app::TaskPoolPlugin::default();
     if cfg!(target_os = "android") {
         task_pools.task_pool_options.compute.max_threads = 1;
@@ -452,7 +447,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title,
+                        title: ui::APP_TITLE.into(),
                         resolution,
                         #[cfg(all(target_os = "android", feature = "android-profile"))]
                         present_mode: present_mode.unwrap_or(profile.present),

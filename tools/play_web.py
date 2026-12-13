@@ -234,7 +234,20 @@ def create_app(presets, presentation_pack=None):
     return app
 
 
-def publish(bundle, assets=None):
+def app_version(release=False):
+    out = subprocess.run(
+        ['git', 'describe', '--tags', '--long', '--abbrev=9',
+         '--match', '[0-9]*.[0-9]*.[0-9]*', '--match', 'v[0-9]*.[0-9]*.[0-9]*', '--exclude', '*-*'],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    if out.returncode != 0:
+        return 'unknown'
+    tag, count, g_hash = out.stdout.strip().rsplit('-', 2)
+    base = tag.removeprefix('v')
+    return base if release else f'{base}-dev.{count}+{g_hash[1:10]}'
+
+
+def publish(bundle, assets=None, release=False):
     """Keep code and project assets together for the lifetime of an open page."""
     assets = ROOT / 'assets' if assets is None else assets
     builds = PREVIEW / 'builds'
@@ -250,7 +263,7 @@ def publish(bundle, assets=None):
             shutil.copyfile(source, stage / name)
         html = (ROOT / 'tools' / 'web_preview.html').read_text(encoding='utf-8').replace(
             '__WEB_WASM_BYTES__', str((stage / 'game_bg.wasm').stat().st_size), 1,
-        )
+        ).replace('__WEB_APP_VERSION__', app_version(release), 1)
         (stage / 'index.html').write_text(html, encoding='utf-8')
         stage_assets(assets, stage / 'assets', imported=False)
 
@@ -317,7 +330,7 @@ def build(release=False):
         ], check=True)
         for name in BUNDLE_FILES[2:]:
             shutil.copyfile(ROOT / 'tools' / name, bundle / name)
-        publish(bundle)
+        publish(bundle, release=release)
 
 
 def main():

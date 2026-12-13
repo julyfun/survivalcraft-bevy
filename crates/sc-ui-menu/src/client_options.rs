@@ -260,7 +260,7 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
                             height: Val::Px(44.),
                             ..default()
                         },
-                        ButtonStyle::Warm,
+                        ButtonStyle::Neutral,
                     ),
                     // The track owns the pointer; Bevy still measures the thumb when dragging.
                     Pickable::IGNORE,

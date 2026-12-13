@@ -2355,12 +2355,6 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         || capture_server_setup.is_some()
         || capture_entry_readiness;
     let show_window = cfg!(target_os = "macos") || !(capture_controls_window || capture_loose);
-    let title = "Survivalcraft 2 · Bevy 0.20.1";
-    let title = if welcome.you.name.is_empty() {
-        title.to_owned()
-    } else {
-        format!("{title} · {}", welcome.you.name)
-    };
     let mut task_pools = bevy::app::TaskPoolPlugin::default();
     if cfg!(target_os = "android") {
         // Transform propagation can run inline with one compute worker.
@@ -2571,7 +2565,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title,
+                        title: ui::APP_TITLE.into(),
                         resolution,
                         #[cfg(all(target_os = "android", feature = "android-profile"))]
                         present_mode: present_mode.unwrap_or(profile.present),

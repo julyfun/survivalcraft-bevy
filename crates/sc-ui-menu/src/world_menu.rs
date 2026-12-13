@@ -1091,19 +1091,12 @@ fn mode_description(locale: &I18n, mode: u8) -> impl Bundle {
         Pickable::IGNORE,
     )
 }
-fn button(
-    p: &mut ChildSpawnerCommands,
-    key: &'static str,
-    width: f32,
-    action: Action,
-    primary: bool,
-) {
-    let style = match (action, primary) {
-        (Action::Play | Action::PlayServer | Action::Create | Action::Apply, _) => {
+fn button(p: &mut ChildSpawnerCommands, key: &'static str, width: f32, action: Action) {
+    let style = match action {
+        Action::Play | Action::PlayServer | Action::Create | Action::Apply => {
             frontend::ButtonStyle::Green
         }
-        (_, true) => frontend::ButtonStyle::Warm,
-        (_, false) => frontend::ButtonStyle::Neutral,
+        _ => frontend::ButtonStyle::Neutral,
     };
     let mut entity = p.spawn((Button, action, frontend::button(width, 48., style)));
     if action == Action::Create {
@@ -1406,8 +1399,8 @@ fn server_list(
     })
     .with_children(|p| {
         if directory.managing {
-            button(p, "ui-server-add", 160., Action::AddServer, true);
-            button(p, "ui-server-remove", 160., Action::RemoveServer, false);
+            button(p, "ui-server-add", 160., Action::AddServer);
+            button(p, "ui-server-remove", 160., Action::RemoveServer);
         } else {
             p.spawn(Node {
                 flex_grow: 1.,
@@ -1417,14 +1410,13 @@ fn server_list(
                 ..default()
             })
             .with_children(|p| {
-                button(p, "ui-world-play", 132., Action::PlayServer, true);
-                button(p, "ui-server-manage", 190., Action::ManageServers, false);
+                button(p, "ui-world-play", 132., Action::PlayServer);
+                button(p, "ui-server-manage", 190., Action::ManageServers);
                 button(
                     p,
                     "ui-server-list-refresh",
                     132.,
                     Action::RefreshServers,
-                    false,
                 );
             });
             button(
@@ -1432,7 +1424,6 @@ fn server_list(
                 "ui-world-properties",
                 52.,
                 Action::ServerProperties,
-                false,
             );
         }
     });
@@ -1709,19 +1700,19 @@ pub fn draw(
                             ..default()
                         })
                         .with_children(|p| {
-                            button(p, "ui-world-play", 132., Action::Play, true);
-                            button(p, "ui-world-new", 148., Action::New, false);
+                            button(p, "ui-world-play", 132., Action::Play);
+                            button(p, "ui-world-new", 148., Action::New);
                             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-                            button(p, "ui-world-directory", 244., Action::Directory, false);
+                            button(p, "ui-world-directory", 244., Action::Directory);
                             if browser
                                 .selected
                                 .and_then(|i| browser.entries.get(i))
                                 .is_some_and(|e| e.error.is_some())
                             {
-                                button(p, "ui-world-delete", 100., Action::Delete, false);
+                                button(p, "ui-world-delete", 100., Action::Delete);
                             }
                         });
-                        button(p, "ui-world-properties", 52., Action::Properties, false);
+                        button(p, "ui-world-properties", 52., Action::Properties);
                     });
                 } else if matches!(game.page, Page::NewWorld | Page::Properties) {
                     p.spawn(Node {
@@ -1792,7 +1783,7 @@ pub fn draw(
                                 },
                             ));
                             let key = mode_key(browser.form.mode);
-                            button(p, key, 310., Action::Mode, false);
+                            button(p, key, 310., Action::Mode);
                         });
                         p.spawn(Node {
                             column_gap: Val::Px(20.),
@@ -1807,7 +1798,7 @@ pub fn draw(
                                     ..default()
                                 },
                             ));
-                            button(p, "ui-world-options-open", 310., Action::Options, false);
+                            button(p, "ui-world-options-open", 310., Action::Options);
                         });
                         p.spawn((
                             mode_description(&locale, browser.form.mode),
@@ -1824,21 +1815,21 @@ pub fn draw(
                         ));
                     });
                     if game.page == Page::NewWorld {
-                        button(p, "ui-world-create", 310., Action::Create, true);
+                        button(p, "ui-world-create", 310., Action::Create);
                     } else {
                         p.spawn(Node {
                             column_gap: Val::Px(20.),
                             ..default()
                         })
                         .with_children(|p| {
-                            button(p, "ui-world-apply", 190., Action::Apply, true);
-                            button(p, "ui-player-edit", 210., Action::EditPlayer, false);
+                            button(p, "ui-world-apply", 190., Action::Apply);
+                            button(p, "ui-player-edit", 210., Action::EditPlayer);
                             let can_delete = browser
                                 .server_properties
                                 .as_ref()
                                 .is_none_or(|(_, world)| world.managed);
                             if can_delete {
-                                button(p, "ui-world-delete", 180., Action::Delete, false);
+                                button(p, "ui-world-delete", 180., Action::Delete);
                             }
                         });
                     }
@@ -2001,23 +1992,17 @@ pub fn draw(
                         })
                         .with_children(|p| {
                             if browser.server_password_open {
-                                button(p, "ui-world-apply", 240., Action::ConfirmServerEdit, true);
-                                button(p, "ui-server-cancel", 240., Action::Back, false);
+                                button(p, "ui-world-apply", 240., Action::ConfirmServerEdit);
+                                button(p, "ui-server-cancel", 240., Action::Back);
                             } else if browser.delete_confirmation.is_some()
                                 || browser.server_delete.is_some()
                                 || player_delete_open
                             {
-                                button(
-                                    p,
-                                    "ui-world-delete-yes",
-                                    240.,
-                                    Action::ConfirmDelete,
-                                    false,
-                                );
-                                button(p, "ui-world-delete-no", 240., Action::CancelDelete, true);
+                                button(p, "ui-world-delete-yes", 240., Action::ConfirmDelete);
+                                button(p, "ui-world-delete-no", 240., Action::CancelDelete);
                             } else {
-                                button(p, "ui-world-discard", 240., Action::Discard, false);
-                                button(p, "ui-world-keep", 240., Action::KeepEditing, true);
+                                button(p, "ui-world-discard", 240., Action::Discard);
+                                button(p, "ui-world-keep", 240., Action::KeepEditing);
                             }
                         });
                     });

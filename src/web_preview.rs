@@ -71,6 +71,7 @@ pub fn start(
                 .set(ImagePlugin::default_nearest())
                 .set(WindowPlugin {
                     primary_window: Some(Window {
+                        title: sc_ui_hud::ui::APP_TITLE.into(),
                         canvas: Some("#game".into()),
                         resolution: (viewport[0].max(1), viewport[1].max(1)).into(),
                         fit_canvas_to_parent: true,

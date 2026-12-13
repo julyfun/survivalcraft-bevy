@@ -293,7 +293,7 @@ ui-world-summary =
     { $count ->
         [one] { $count } world
        *[other] { $count } worlds
-    } · { $size }
+    }, { $size }
 
 ui-world-none = No worlds
 ui-world-delete = Delete
