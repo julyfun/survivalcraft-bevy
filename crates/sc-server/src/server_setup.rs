@@ -290,7 +290,7 @@ impl Lobby {
                         if version != VERSION {
                             let _ = visitor
                                 .io
-                                .send(&ServerMessage::Error("Protocol version mismatch".into()));
+                                .send(&ServerMessage::ServerInfo(Status::new(None, None)));
                             dead.push(index);
                             break;
                         }

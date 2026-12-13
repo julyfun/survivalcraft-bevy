@@ -2,7 +2,10 @@
 use crate::world_menu::Browser;
 use bevy::prelude::*;
 use sc_client::{Page, Session};
-use sc_server::server_management::{Action, Status};
+use sc_server::{
+    server_connection::Inspection,
+    server_management::Action,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -187,7 +190,7 @@ impl ScanRound {
 pub struct Directory {
     presets: Vec<Preset>,
     book: Option<Book>,
-    pub online: BTreeMap<SocketAddr, Status>,
+    pub online: BTreeMap<SocketAddr, Inspection>,
     #[cfg(not(target_arch = "wasm32"))]
     pub lan: BTreeMap<SocketAddr, sc_server::lan::Beacon>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -280,8 +283,20 @@ impl Directory {
         }
     }
 
-    pub fn is_joinable(&self, address: SocketAddr) -> bool {
+    pub fn is_listed(&self, address: SocketAddr) -> bool {
         self.is_lan(address) || self.online.contains_key(&address)
+    }
+
+    pub fn is_compatible(&self, address: SocketAddr) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(beacon) = self.lan.get(&address) {
+            return beacon.version == sc_world::protocol::VERSION;
+        }
+        self.compatible_online(address).is_some()
+    }
+
+    pub fn compatible_online(&self, address: SocketAddr) -> Option<&sc_server::server_management::Status> {
+        self.online.get(&address).and_then(Inspection::compatible)
     }
 
     pub fn has_any_world(&self) -> bool {
@@ -295,10 +310,9 @@ impl Directory {
     pub fn join_access(&self, address: SocketAddr) -> Option<sc_server::server_management::JoinAccess> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(beacon) = self.lan.get(&address) {
-            return Some(beacon.join_access);
+            return (beacon.version == sc_world::protocol::VERSION).then_some(beacon.join_access);
         }
-        self.online
-            .get(&address)
+        self.compatible_online(address)
             .and_then(|status| status.world.as_ref())
             .map(|world| world.rules.join_access)
     }
@@ -439,7 +453,7 @@ impl Directory {
         if !self.managing
             && self
                 .selected
-                .is_some_and(|address| !self.online.contains_key(&address))
+                .is_some_and(|address| !self.is_listed(address))
         {
             self.selected = None;
             changed = true;
@@ -633,7 +647,7 @@ fn update(
                 .collect();
             if directory
                 .selected
-                .is_some_and(|address| !directory.is_joinable(address))
+                .is_some_and(|address| !directory.is_listed(address))
             {
                 directory.selected = None;
             }
@@ -659,12 +673,12 @@ mod tests {
     use super::*;
     use sc_world::protocol::VERSION;
 
-    fn dummy_status() -> Status {
-        Status {
+    fn dummy_status() -> Inspection {
+        Inspection::Compatible(Box::new(sc_server::server_management::Status {
             version: VERSION,
             challenge: None,
             world: None,
-        }
+        }))
     }
 
     #[test]
@@ -799,7 +813,7 @@ mod tests {
     }
 }
 
-type Reply = Result<Option<Status>, String>;
+type Reply = Result<Option<Inspection>, String>;
 type DiscoveryReply = Result<Vec<SocketAddr>, String>;
 
 #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
@@ -944,6 +958,7 @@ mod transport {
         started: Instant,
         sent: bool,
         token: Option<String>,
+        managing: bool,
         action: Option<Action>,
     }
 
@@ -961,6 +976,7 @@ mod transport {
                 started: Instant::now(),
                 sent: false,
                 token: token(root, address, Some(route)),
+                managing: action.is_some(),
                 action,
             })
         }
@@ -972,7 +988,7 @@ mod transport {
             self.advance().transpose()
         }
 
-        fn advance(&mut self) -> Result<Option<Option<Status>>, String> {
+        fn advance(&mut self) -> Result<Option<Option<Inspection>>, String> {
             if self.socket.state() == 0 {
                 return Ok(None);
             }
@@ -987,6 +1003,9 @@ mod transport {
                 match reply {
                     ServerMessage::ServerInfo(status) => {
                         if let Some(action) = self.action.take() {
+                            if status.version != VERSION {
+                                return Err("Protocol version mismatch".into());
+                            }
                             let challenge =
                                 status.challenge.ok_or("ui-server-management-unavailable")?;
                             let ciphertext =
@@ -994,11 +1013,16 @@ mod transport {
                             self.socket
                                 .send(&ClientMessage::ManageServer { ciphertext })?;
                         } else {
-                            return Ok(Some(Some(status)));
+                            return Ok(Some(Some(Inspection::from_status(status))));
                         }
                     }
                     ServerMessage::ManagementResult { error } if error.is_empty() => {
                         return Ok(Some(None));
+                    }
+                    ServerMessage::Error(error)
+                        if !self.managing && error == "Protocol version mismatch" =>
+                    {
+                        return Ok(Some(Some(Inspection::LegacyIncompatible)));
                     }
                     ServerMessage::ManagementResult { error } | ServerMessage::Error(error) => {
                         return Err(error);

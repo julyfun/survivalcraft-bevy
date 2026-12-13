@@ -1476,40 +1476,71 @@ fn server_list(
                 String::new()
             }
         };
+        let version_label = |version: u32| {
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("version", version);
+            locale.format("ui-server-version", Some(&args))
+        };
+        let incompatible_color = Color::srgb_u8(224, 108, 108);
         let spawn_server_row = |p: &mut ChildSpawnerCommands,
                                 address: SocketAddr,
-                                status: Option<&sc_server::server_management::Status>| {
+                                entry: Option<&sc_server::server_connection::Inspection>| {
+            use sc_server::server_connection::Inspection;
             let endpoint = directory
                 .label(address)
                 .map_or_else(|| address.to_string(), |key| locale.text(key));
-            let (name, detail, color) = match status.and_then(|status| status.world.as_ref()) {
-                Some(world) => (
-                    if world.rules.name.is_empty() {
-                        endpoint.clone()
-                    } else {
-                        world.rules.name.clone()
-                    },
-                    format!(
-                        "{} | {}{} | {} | {address}",
-                        locale.mode_name(world.rules.mode),
-                        locale.text(if world.joined {
-                            "ui-server-world-joined"
+            let (name, detail, color) = match entry {
+                Some(Inspection::Compatible(status)) => match status.world.as_ref() {
+                    Some(world) => (
+                        if world.rules.name.is_empty() {
+                            endpoint.clone()
                         } else {
-                            "ui-server-world-new-character"
-                        }),
-                        join_password_suffix(world.rules.join_access),
-                        endpoint
+                            world.rules.name.clone()
+                        },
+                        format!(
+                            "{} | {}{} | {} | {} | {address}",
+                            locale.mode_name(world.rules.mode),
+                            locale.text(if world.joined {
+                                "ui-server-world-joined"
+                            } else {
+                                "ui-server-world-new-character"
+                            }),
+                            join_password_suffix(world.rules.join_access),
+                            version_label(status.version),
+                            endpoint
+                        ),
+                        if world.joined {
+                            Color::srgb_u8(124, 197, 114)
+                        } else {
+                            Color::srgb_u8(217, 181, 108)
+                        },
                     ),
-                    if world.joined {
-                        Color::srgb_u8(124, 197, 114)
-                    } else {
-                        Color::srgb_u8(217, 181, 108)
-                    },
-                ),
-                None if status.is_some() => (
+                    None => (
+                        endpoint,
+                        format!(
+                            "{} | {} | {address}",
+                            locale.text("ui-server-world-uncreated"),
+                            version_label(status.version)
+                        ),
+                        Color::srgb_u8(153, 180, 221),
+                    ),
+                },
+                Some(Inspection::Incompatible(version)) => (
                     endpoint,
-                    format!("{} | {address}", locale.text("ui-server-world-uncreated")),
-                    Color::srgb_u8(153, 180, 221),
+                    format!(
+                        "{} | {} | {address}",
+                        locale.text("ui-server-version-incompatible"),
+                        version_label(*version)
+                    ),
+                    incompatible_color,
+                ),
+                Some(Inspection::LegacyIncompatible) => (
+                    endpoint,
+                    format!(
+                        "{} | {address}",
+                        locale.text("ui-server-version-incompatible")
+                    ),
+                    incompatible_color,
                 ),
                 None => (endpoint, address.to_string(), Color::srgb_u8(160, 160, 160)),
             };
@@ -1535,12 +1566,29 @@ fn server_list(
                 } else {
                     beacon.name.clone()
                 };
-                let detail = format!(
-                    "{} | {}{} | {address}",
-                    locale.text("ui-server-lan"),
-                    locale.mode_name(beacon.mode),
-                    join_password_suffix(beacon.join_access),
-                );
+                let compatible = beacon.version == sc_world::protocol::VERSION;
+                let (detail, color) = if compatible {
+                    (
+                        format!(
+                            "{} | {}{} | {} | {address}",
+                            locale.text("ui-server-lan"),
+                            locale.mode_name(beacon.mode),
+                            join_password_suffix(beacon.join_access),
+                            version_label(beacon.version),
+                        ),
+                        Color::srgb_u8(124, 197, 114),
+                    )
+                } else {
+                    (
+                        format!(
+                            "{} | {} | {} | {address}",
+                            locale.text("ui-server-lan"),
+                            locale.text("ui-server-version-incompatible"),
+                            version_label(beacon.version),
+                        ),
+                        incompatible_color,
+                    )
+                };
                 world_row(
                     p,
                     assets,
@@ -1548,14 +1596,14 @@ fn server_list(
                     directory.selected == Some(address),
                     &name,
                     &detail,
-                    Color::srgb_u8(124, 197, 114),
+                    color,
                 );
             }
-            for (&address, status) in &directory.online {
+            for (&address, entry) in &directory.online {
                 if directory.is_lan(address) {
                     continue;
                 }
-                spawn_server_row(p, address, Some(status));
+                spawn_server_row(p, address, Some(entry));
             }
         }
     });
@@ -2359,9 +2407,9 @@ fn activate(
         Action::ServerProperties if game.page == Page::Multiplayer => {
             if let Some(directory) = directory.as_deref()
                 && let Some(address) = directory.selected
+                && !directory.is_lan(address)
                 && let Some(world) = directory
-                    .online
-                    .get(&address)
+                    .compatible_online(address)
                     .and_then(|status| status.world.clone())
             {
                 let rules = &world.rules;
@@ -2734,12 +2782,13 @@ fn play_server(
     directory: &crate::server_directory::Directory,
     game: &mut Session,
 ) {
-    let Some(address) = directory
-        .selected
-        .filter(|address| directory.is_joinable(*address))
-    else {
+    let Some(address) = directory.selected.filter(|address| directory.is_listed(*address)) else {
         return;
     };
+    if !directory.is_compatible(address) {
+        browser.error = "ui-server-incompatible".into();
+        return;
+    }
     if let Some(access) = directory.join_access(address) {
         if access == sc_world::server_management::JoinAccess::NotAllowed {
             browser.error = "ui-server-join-not-allowed".into();
@@ -2766,11 +2815,18 @@ fn play_server_with_password(
     game: &mut Session,
     address: SocketAddr,
 ) {
+    if !directory.is_compatible(address) {
+        browser.error = "ui-server-incompatible".into();
+        return;
+    }
     let is_lan = directory.is_lan(address);
-    let world = directory
-        .online
-        .get(&address)
-        .and_then(|status| status.world.as_ref());
+    let world = (!is_lan)
+        .then(|| {
+            directory
+                .compatible_online(address)
+                .and_then(|status| status.world.as_ref())
+        })
+        .flatten();
     browser.server_address = address.to_string();
     if !is_lan && world.is_none() {
         browser.open_server_create(game, address);
@@ -3157,7 +3213,7 @@ pub fn refresh(
             }
             Action::PlayServer => directory.as_ref().is_some_and(|directory| {
                 directory.selected.is_some_and(|address| {
-                    directory.is_joinable(address)
+                    directory.is_compatible(address)
                         && directory.join_access(address)
                             != Some(sc_world::server_management::JoinAccess::NotAllowed)
                 })
@@ -3166,7 +3222,7 @@ pub fn refresh(
                 directory
                     .selected
                     .filter(|address| !directory.is_lan(*address))
-                    .and_then(|address| directory.online.get(&address))
+                    .and_then(|address| directory.compatible_online(address))
                     .is_some_and(|info| info.world.is_some())
             }),
             Action::CycleJoinAccess => !browser.is_web_local_world(),
@@ -3530,7 +3586,9 @@ mod loading_tests {
             directory.selected = Some(address);
             directory.online.insert(
                 address,
-                sc_server::server_management::Status::new(None, None),
+                sc_server::server_connection::Inspection::Compatible(Box::new(
+                    sc_server::server_management::Status::new(None, None),
+                )),
             );
         }
         action(&mut app, Action::PlayServer);

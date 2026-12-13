@@ -842,7 +842,11 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
         server.finish().unwrap();
     });
 
-    let status = server_connection::inspect(address, None).unwrap();
+    let status = server_connection::inspect(address, None)
+        .unwrap()
+        .compatible()
+        .cloned()
+        .expect("compatible server");
     assert!(status.world.is_none());
 
     // 1. Standalone Create transitions Lobby -> Running with 0 players (no Hello required).
@@ -856,7 +860,11 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
         },
     )
     .unwrap();
-    let status = server_connection::inspect(address, None).unwrap();
+    let status = server_connection::inspect(address, None)
+        .unwrap()
+        .compatible()
+        .cloned()
+        .expect("compatible server");
     let world_id = status.world.expect("created world").id;
 
     // 2. Player creates character and receives a resume token.
@@ -889,7 +897,7 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if server_connection::inspect(address, Some(old_token.clone()))
-            .is_ok_and(|s| s.world.is_none())
+            .is_ok_and(|entry| entry.compatible().is_some_and(|s| s.world.is_none()))
         {
             break;
         }

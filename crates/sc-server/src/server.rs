@@ -894,9 +894,9 @@ impl Runtime {
                     #[cfg(not(target_arch = "wasm32"))]
                     ClientMessage::InspectServer { version, token } if peer.id.is_none() => {
                         if version != VERSION {
-                            let _ = peer
-                                .io
-                                .send(&ServerMessage::Error("Protocol version mismatch".into()));
+                            let _ = peer.io.send(&ServerMessage::ServerInfo(
+                                crate::server_management::Status::new(None, None),
+                            ));
                             dead.push(i);
                             break;
                         }

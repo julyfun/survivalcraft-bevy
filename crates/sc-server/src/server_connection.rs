@@ -184,11 +184,33 @@ pub fn list_servers_with_timeout(
         .collect())
 }
 
+/// Result of inspecting a server's protocol compatibility and status.
+#[derive(Clone, Debug)]
+pub enum Inspection {
+    Compatible(Box<crate::server_management::Status>),
+    Incompatible(u32),
+    LegacyIncompatible,
+}
+
+impl Inspection {
+    pub fn from_status(status: crate::server_management::Status) -> Self {
+        if status.version == sc_world::protocol::VERSION {
+            Self::Compatible(Box::new(status))
+        } else {
+            Self::Incompatible(status.version)
+        }
+    }
+
+    pub fn compatible(&self) -> Option<&crate::server_management::Status> {
+        match self {
+            Self::Compatible(status) => Some(status),
+            Self::Incompatible(_) | Self::LegacyIncompatible => None,
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-pub fn inspect(
-    address: SocketAddr,
-    token: Option<String>,
-) -> Result<crate::server_management::Status, String> {
+pub fn inspect(address: SocketAddr, token: Option<String>) -> Result<Inspection, String> {
     inspect_with_timeout(address, token, std::time::Duration::from_secs(5))
 }
 
@@ -197,7 +219,7 @@ pub fn inspect_with_timeout(
     address: SocketAddr,
     token: Option<String>,
     timeout: std::time::Duration,
-) -> Result<crate::server_management::Status, String> {
+) -> Result<Inspection, String> {
     use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
     let deadline = std::time::Instant::now() + timeout;
     let mut io = crate::server::ClientIo::connect_with_timeout(address, remaining_until(deadline)?)?;
@@ -205,10 +227,14 @@ pub fn inspect_with_timeout(
         version: VERSION,
         token,
     })?;
-    exchange_until(&mut io, deadline, |message| match message {
-        ServerMessage::ServerInfo(status) if status.version == VERSION => Some(status),
+    match exchange_until(&mut io, deadline, |message| match message {
+        ServerMessage::ServerInfo(status) => Some(Inspection::from_status(status)),
         _ => None,
-    })
+    }) {
+        Ok(inspection) => Ok(inspection),
+        Err(error) if error == "Protocol version mismatch" => Ok(Inspection::LegacyIncompatible),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -232,10 +258,15 @@ pub fn manage(
         &mut io,
         std::time::Instant::now() + std::time::Duration::from_secs(5),
         |message| match message {
-            ServerMessage::ServerInfo(status) => status.challenge,
+            ServerMessage::ServerInfo(status) if status.version != VERSION => {
+                Some(Err("Protocol version mismatch"))
+            }
+            ServerMessage::ServerInfo(status) => {
+                Some(status.challenge.ok_or("ui-server-management-unavailable"))
+            }
             _ => None,
         },
-    )?;
+    )??;
     trust_key(credentials, challenge.key)?;
     io.send(&ClientMessage::ManageServer {
         ciphertext: crate::server_management::seal(challenge, action)?,
@@ -269,5 +300,63 @@ fn exchange_until<T>(
         }
         let left = remaining_until(deadline)?;
         std::thread::sleep(left.min(std::time::Duration::from_millis(10)));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
+    use std::{net::TcpListener, thread, time::Duration};
+
+    #[allow(clippy::expect_used)]
+    fn serve_once(reply: ServerMessage) -> (SocketAddr, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let addr = listener.local_addr().expect("local addr");
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept client");
+            let mut wire = sc_electric::wire::Wire::new(stream).expect("wire");
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            let _: ClientMessage = wire_receive_one(&mut wire, deadline).expect("receive inspect");
+            let _ = wire_send_and_flush(&mut wire, &reply, deadline);
+        });
+        (addr, handle)
+    }
+
+    #[test]
+    fn inspect_classifies_incompatible_and_legacy_servers_and_manage_rejects_mismatch() {
+        let other = VERSION.wrapping_sub(1);
+        let status = crate::server_management::Status {
+            version: other,
+            world: None,
+            challenge: None,
+        };
+        let (addr, h) = serve_once(ServerMessage::ServerInfo(status.clone()));
+        assert!(matches!(
+            inspect_with_timeout(addr, None, Duration::from_secs(2)).expect("inspect incompatible"),
+            Inspection::Incompatible(v) if v == other
+        ));
+        h.join().expect("join incompatible server");
+
+        let (addr, h) = serve_once(ServerMessage::Error("Protocol version mismatch".into()));
+        assert!(matches!(
+            inspect_with_timeout(addr, None, Duration::from_secs(2)).expect("inspect legacy"),
+            Inspection::LegacyIncompatible
+        ));
+        h.join().expect("join legacy server");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (addr, h) = serve_once(ServerMessage::ServerInfo(status));
+        let err = manage(
+            addr,
+            &dir.path().join("creds.json"),
+            crate::server_management::Action::DeleteWorld {
+                world: [0; 16],
+                password: "password".into(),
+            },
+        )
+        .expect_err("manage mismatch must fail");
+        assert_eq!(err, "Protocol version mismatch");
+        h.join().expect("join manage server");
     }
 }

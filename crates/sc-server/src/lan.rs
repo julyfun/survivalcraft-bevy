@@ -122,10 +122,7 @@ impl Scanner {
                     let Ok(beacon) = serde_json::from_slice::<Beacon>(&buf[..len]) else {
                         continue;
                     };
-                    if beacon.version != VERSION
-                        || beacon.tcp_port == 0
-                        || beacon.world_id == [0; 16]
-                    {
+                    if beacon.tcp_port == 0 || beacon.world_id == [0; 16] {
                         continue;
                     }
                     let address = SocketAddr::new(sender.ip(), beacon.tcp_port);
@@ -192,5 +189,22 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, "127.0.0.1:41234".parse::<SocketAddr>().unwrap());
         assert_eq!(found[0].1, &beacon);
+
+        let incompatible = Beacon {
+            version: VERSION.wrapping_sub(1),
+            world_id: [8; 16],
+            tcp_port: 41235,
+            name: "OldLanWorld".into(),
+            mode: Mode::Creative,
+            players: 2,
+            join_access: JoinAccess::Allowed,
+        };
+        sender
+            .send_to(&serde_json::to_vec(&incompatible).unwrap(), ("127.0.0.1", port))
+            .unwrap();
+        assert!(scanner.poll());
+        let found: Vec<_> = scanner.entries().collect();
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|(_, b)| *b == &incompatible));
     }
 }
