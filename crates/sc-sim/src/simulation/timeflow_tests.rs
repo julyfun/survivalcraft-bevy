@@ -77,7 +77,7 @@ fn ecs_time_sleep_acceleration_requires_all_living_online_players_and_rechecks_a
     assert_eq!(app.world().resource::<WorldTime>().policy.updates, 20);
     assert_eq!(
         update_budget(&app.world().resource::<WorldTime>().policy),
-        40
+        80
     );
     run(&mut app, Operation::Next { completed: 1 });
     assert_eq!(app.world().resource::<Frame>().dt, 0.05);

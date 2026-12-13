@@ -176,7 +176,7 @@ pub(super) fn attacked(conditions: &mut Conditions, feet: [f32; 3], time: f64) -
     woke
 }
 
-pub const REFERENCE_HZ: f64 = 60.;
+pub const REFERENCE_HZ: f64 = 120.;
 #[derive(Resource)]
 pub struct Clock {
     pub fade_dt: f32,
