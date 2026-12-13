@@ -519,6 +519,8 @@ impl Browser {
 }
 #[derive(Component)]
 pub struct Root;
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub struct MenuScroll(Page, bool);
 #[derive(Component)]
 pub struct BusyDialog;
 #[derive(Component)]
@@ -1449,6 +1451,7 @@ fn server_list(
     browser: &Browser,
     locale: &I18n,
     assets: &AssetServer,
+    scroll: (MenuScroll, ScrollPosition),
 ) {
     if directory.managing {
         field(
@@ -1458,7 +1461,9 @@ fn server_list(
             &browser.server_address,
         );
     }
-    p.spawn(frontend::list_panel()).with_children(|p| {
+    p.spawn(frontend::list_panel())
+        .insert(scroll)
+        .with_children(|p| {
         if directory.scanning() && !directory.has_any_world() && !directory.managing {
             p.spawn(localized("ui-server-discovering", 24.));
         } else if !directory.has_any_world() && !directory.managing {
@@ -1701,6 +1706,7 @@ pub fn draw(
     portrait: Option<Res<sc_render::clothing_view::Presentation>>,
     busy_dialog: Option<Single<&mut sc_ui_hud::ui::panel_motion::Motion, With<BusyDialog>>>,
     mut busy_labels: Query<&mut Text, With<BusyLabel>>,
+    scrolls: Query<(&MenuScroll, &ScrollPosition)>,
 ) {
     sync_busy_dialog(
         &mut commands,
@@ -1714,6 +1720,17 @@ pub fn draw(
     if browser.drawn == Some(game.page) && !browser.dirty {
         return;
     }
+    let scroll_key = MenuScroll(
+        game.page,
+        game.page == Page::Multiplayer && directory.as_ref().is_some_and(|d| d.managing),
+    );
+    let scroll = (
+        scroll_key,
+        scrolls
+            .iter()
+            .find_map(|(key, pos)| (*key == scroll_key).then(|| pos.clone()))
+            .unwrap_or_default(),
+    );
     browser.drawn = Some(game.page);
     browser.dirty = false;
     for root in &roots {
@@ -1802,7 +1819,7 @@ pub fn draw(
             })
             .with_children(|p| {
                 if game.page == Page::WorldOptions {
-                    options::draw(p, &browser, &locale);
+                    options::draw(p, &browser, &locale, scroll);
                 } else if game.page == Page::PlayerSetup {
                     player_setup::draw(
                         p,
@@ -1825,10 +1842,12 @@ pub fn draw(
                     });
                 } else if game.page == Page::Multiplayer {
                     if let Some(directory) = directory.as_deref() {
-                        server_list(p, directory, &browser, &locale, &assets);
+                        server_list(p, directory, &browser, &locale, &assets, scroll);
                     }
                 } else if game.page == Page::Worlds {
-                    p.spawn(frontend::list_panel()).with_children(|p| {
+                    p.spawn(frontend::list_panel())
+                        .insert(scroll)
+                        .with_children(|p| {
                         if !browser.directory_ready() {
                             p.spawn(localized("ui-world-directory-hint", 24.));
                         } else if browser.entries.is_empty() && !browser.busy() {
@@ -3072,7 +3091,7 @@ pub fn refresh(
     mut labels: Query<&mut Text, (With<ErrorLabel>, Without<PlayerErrorLabel>)>,
     mut create: Query<&mut Node, With<CreateButton>>,
     mut hint: Query<&mut Visibility, With<SeedHint>>,
-    mut scroll: Query<&mut ScrollPosition>,
+    mut scroll: Query<(&ComputedNode, &mut ScrollPosition), With<MenuScroll>>,
     wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
     buttons: Query<(Entity, &Action, Has<InteractionDisabled>), With<frontend::ButtonStyle>>,
     mut directory: Option<ResMut<crate::server_directory::Directory>>,
@@ -3248,8 +3267,14 @@ pub fn refresh(
             };
         }
     }
-    for mut position in &mut scroll {
-        let y = (position.y - wheel.delta.y * 40.).max(0.);
+    for (computed, mut position) in &mut scroll {
+        let mut y = (position.y - wheel.delta.y * 40.).max(0.);
+        if computed.size().y > 0. {
+            let max_y = ((computed.content_size().y - computed.size().y)
+                * computed.inverse_scale_factor())
+            .max(0.);
+            y = y.min(max_y);
+        }
         position
             .reborrow()
             .map_unchanged(|position| &mut position.y)

@@ -31,7 +31,12 @@ pub(super) fn description_key(option: PlayerOption) -> &'static str {
         PlayerOption::FriendlyFire => "ui-option-friendly-fire-description",
     }
 }
-pub(super) fn draw(p: &mut ChildSpawnerCommands, browser: &Browser, locale: &I18n) {
+pub(super) fn draw(
+    p: &mut ChildSpawnerCommands,
+    browser: &Browser,
+    locale: &I18n,
+    scroll: (MenuScroll, ScrollPosition),
+) {
     let web_local = browser.is_web_local_world();
     let password_enabled = !web_local
         && browser.form.join_access == sc_world::server_management::JoinAccess::PasswordRequired;
@@ -49,7 +54,7 @@ pub(super) fn draw(p: &mut ChildSpawnerCommands, browser: &Browser, locale: &I18
             align_items: AlignItems::Center,
             ..default()
         },
-        ScrollPosition::default(),
+        scroll,
         BackgroundColor(Color::srgba(0.05, 0.06, 0.04, 0.75)),
         BorderColor::all(Color::srgb_u8(100, 104, 100)),
     ))
