@@ -104,6 +104,11 @@ fn catalog() -> Catalog {
                 dig: 2,
                 resilience: DT * 0.5,
                 power: [1.; 3],
+                in_hand: sc_world::catalog::InHand {
+                    scale: 0.3,
+                    offset: [0., 0.12, 0.],
+                    rotation: [0., 0., 45.],
+                },
             },
         );
     }

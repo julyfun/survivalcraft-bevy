@@ -1,6 +1,13 @@
 use bevy::prelude::*;
 use std::{collections::HashMap, path::Path, sync::Arc};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InHand {
+    pub scale: f32,
+    pub offset: [f32; 3],
+    pub rotation: [f32; 3],
+}
+
 #[derive(Clone)]
 pub struct Block {
     pub name: String,
@@ -20,6 +27,7 @@ pub struct Block {
     pub dig: usize,
     pub resilience: f32,
     pub power: [f32; 3],
+    pub in_hand: InHand,
 }
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Recipe {
@@ -68,6 +76,22 @@ impl DatabaseProfiles {
             .as_ref()
             .map_err(String::clone)
     }
+}
+
+fn parse_vec3(value: &str, key: &str, class: &str) -> Result<[f32; 3], String> {
+    let mut parts = value.split(',').map(str::trim);
+    let (Some(x), Some(y), Some(z), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(format!("Invalid {key} for {class}: {value}"));
+    };
+    let parse = |s: &str| {
+        s.parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("Invalid {key} for {class}: {value}"))
+    };
+    Ok([parse(x)?, parse(y)?, parse(z)?])
 }
 
 fn block_classes() -> Result<HashMap<&'static str, u16>, String> {
@@ -205,6 +229,16 @@ impl Catalog {
                         },
                         |p| p.power,
                     ),
+                    in_hand: InHand {
+                        scale: get("InHandScale")
+                            .trim()
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|v| v.is_finite())
+                            .ok_or_else(|| format!("Invalid InHandScale for {class}"))?,
+                        offset: parse_vec3(get("InHandOffset"), "InHandOffset", class)?,
+                        rotation: parse_vec3(get("InHandRotation"), "InHandRotation", class)?,
+                    },
                 },
             );
         }
@@ -343,5 +377,47 @@ impl Catalog {
             });
         }
         Some(recipe.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_in_hand_transforms_from_blocks_data() {
+        let catalog = Catalog::load(&sc_core::test_fixtures::workspace_path("assets")).unwrap();
+        assert_eq!(
+            catalog.blocks[&2].in_hand,
+            InHand {
+                scale: 0.3,
+                offset: [0., 0.12, 0.],
+                rotation: [0., 0., 45.],
+            }
+        );
+        assert_eq!(
+            catalog.blocks[&80].in_hand,
+            InHand {
+                scale: 0.4,
+                offset: [0., 0.2, 0.],
+                rotation: [0., 0., 0.],
+            }
+        );
+        assert_eq!(
+            catalog.blocks[&212].in_hand,
+            InHand {
+                scale: 0.4,
+                offset: [0., 0.05, 0.],
+                rotation: [90., 0., 0.],
+            }
+        );
+        assert_eq!(
+            catalog.blocks[&90].in_hand,
+            InHand {
+                scale: 0.35,
+                offset: [0., 0.05, -0.15],
+                rotation: [60., 0., 0.],
+            }
+        );
     }
 }

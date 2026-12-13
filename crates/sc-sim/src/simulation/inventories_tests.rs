@@ -105,6 +105,7 @@ fn ecs_inventory_personal_recipe_consumption_and_remains_match_the_original_stor
         dig: 2,
         resilience: 1.,
         power: [1.; 3],
+        in_hand: crate::simulation::tests::TEST_IN_HAND,
     };
     app.world_mut()
         .resource_mut::<Catalog>()

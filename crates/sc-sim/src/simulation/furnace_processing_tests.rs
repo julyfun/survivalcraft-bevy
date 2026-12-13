@@ -29,6 +29,7 @@ fn fixture() -> (App, crate::authority::Actor) {
             dig: 0,
             resilience: 1.,
             power: [1.; 3],
+            in_hand: crate::simulation::tests::TEST_IN_HAND,
         },
     );
     catalog.recipes.push(Recipe {

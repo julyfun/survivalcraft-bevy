@@ -465,11 +465,18 @@ fn release(
         fog_materials.remove(h.id());
     }
 }
-fn third_person_held_mesh(value: u32, catalog: &sc_world::catalog::Catalog) -> Mesh {
-    if let Some(mesh) = crate::draw_models::mesh(value, crate::draw_models::Mode::Third) {
-        return mesh;
-    }
-    crate::first_person::held_mesh(value, catalog)
+fn third_person_held_transform(
+    in_hand: sc_world::catalog::InHand,
+    hand_offset: Vec3,
+    hand_rotation: Vec3,
+) -> Transform {
+    let bone_bind = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    let rot = Vec3::from_array(in_hand.rotation.map(f32::to_radians)) + hand_rotation;
+    let item_rot = Quat::from_euler(EulerRot::XZY, rot.x, rot.z, rot.y);
+    let bone_offset = Vec3::new(0.05, 0.05, -0.56) + Vec3::from_array(in_hand.offset) + hand_offset;
+    Transform::from_translation(bone_bind * bone_offset)
+        .with_rotation(bone_bind * item_rot)
+        .with_scale(Vec3::splat(in_hand.scale))
 }
 #[expect(
     clippy::too_many_arguments,
@@ -489,10 +496,15 @@ fn sync_held_item(
         return;
     };
     let value = pose.held();
-    if value == 0 {
+    let Some(in_hand) = catalog
+        .blocks
+        .get(&((value & 1023) as u16))
+        .filter(|_| value != 0)
+        .map(|b| b.in_hand)
+    else {
         commands.entity(entity).insert(Visibility::Hidden);
         return;
-    }
+    };
     let model = crate::draw_models::model(value);
     let key = model.map_or(value, |m| m.value);
     let texture = model.map_or("Textures/Blocks.png", |m| {
@@ -513,25 +525,13 @@ fn sync_held_item(
     }
     let brightness = crate::render::dark_area_brightness().to_bits();
     if held_visual.cache != Some((key, light, brightness)) {
-        let mut mesh = third_person_held_mesh(value, catalog);
+        let mut mesh =
+            crate::first_person::held_mesh(value, crate::draw_models::Mode::Third, catalog);
         crate::item_lighting::shade(&mut mesh, key, light);
         commands.entity(entity).insert(Mesh3d(meshes.add(mesh)));
         held_visual.cache = Some((key, light, brightness));
     }
-    let grip = Vec3::new(0.04, -0.56, -0.05) + pose.hand_offset();
-    let aim_rot = Quat::from_euler(
-        EulerRot::YXZ,
-        pose.hand_rotation().y,
-        pose.hand_rotation().x,
-        pose.hand_rotation().z,
-    );
-    let local = if model.is_some() {
-        Transform::from_translation(grip).with_rotation(aim_rot)
-    } else {
-        Transform::from_translation(grip)
-            .with_rotation(aim_rot * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_4))
-            .with_scale(Vec3::splat(0.25))
-    };
+    let local = third_person_held_transform(in_hand, pose.hand_offset(), pose.hand_rotation());
     commands.entity(entity).insert((local, Visibility::Visible));
 }
 fn refresh(
@@ -1007,5 +1007,107 @@ fn capture(
         })
     {
         warn!("Cannot write clothing portrait debug report: {error}");
+    }
+}
+
+#[cfg(test)]
+mod held_transform_tests {
+    use super::*;
+    use sc_world::catalog::InHand;
+
+    #[test]
+    fn third_person_held_transform_matches_block_spear_and_three_axis_order() {
+        let dirt = third_person_held_transform(
+            InHand {
+                scale: 0.3,
+                offset: [0., 0.12, 0.],
+                rotation: [0., 0., 45.],
+            },
+            Vec3::ZERO,
+            Vec3::ZERO,
+        );
+        assert!((dirt.translation - Vec3::new(0.05, -0.56, -0.17)).length() < 1e-5);
+        assert_eq!(dirt.scale, Vec3::splat(0.3));
+        assert!((dirt.rotation * Vec3::Z - Vec3::Y).length() < 1e-5);
+        let expected_x = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4) * Vec3::X;
+        assert!((dirt.rotation * Vec3::X - expected_x).length() < 1e-5);
+
+        let spear = third_person_held_transform(
+            InHand {
+                scale: 0.4,
+                offset: [0., 0.2, 0.],
+                rotation: [0., 0., 0.],
+            },
+            Vec3::ZERO,
+            Vec3::ZERO,
+        );
+        assert!((spear.translation - Vec3::new(0.05, -0.56, -0.25)).length() < 1e-5);
+        assert_eq!(spear.scale, Vec3::splat(0.4));
+        assert!((spear.rotation * Vec3::Y - Vec3::NEG_Z).length() < 1e-5);
+
+        let three_axis = third_person_held_transform(
+            InHand {
+                scale: 0.35,
+                offset: [0.02, 0.1, -0.04],
+                rotation: [30., 45., 60.],
+            },
+            Vec3::new(-0.01, 0.03, 0.02),
+            Vec3::new(0.2, -0.3, 0.4),
+        );
+        // Independently evaluate row-vector chain: (p * scale) * Ry * Rz * Rx * T_item * T_hand * M_bone.
+        let p = Vec3::new(0.3, -0.7, 0.5);
+        let row_mul = |v: Vec4, m: Mat4| {
+            Vec4::new(
+                v.dot(m.col(0)),
+                v.dot(m.col(1)),
+                v.dot(m.col(2)),
+                v.dot(m.col(3)),
+            )
+        };
+        let row_rot_x = |a: f32| {
+            let (s, c) = a.sin_cos();
+            Mat4::from_cols_array(&[1., 0., 0., 0., 0., c, -s, 0., 0., s, c, 0., 0., 0., 0., 1.])
+        };
+        let row_rot_y = |a: f32| {
+            let (s, c) = a.sin_cos();
+            Mat4::from_cols_array(&[c, 0., s, 0., 0., 1., 0., 0., -s, 0., c, 0., 0., 0., 0., 1.])
+        };
+        let row_rot_z = |a: f32| {
+            let (s, c) = a.sin_cos();
+            Mat4::from_cols_array(&[c, -s, 0., 0., s, c, 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.])
+        };
+        let row_trans = |t: Vec3| Mat4::from_translation(t).transpose();
+        let mut expected = (p * 0.35).extend(1.);
+        for m in [
+            row_rot_y(45f32.to_radians() - 0.3),
+            row_rot_z(60f32.to_radians() + 0.4),
+            row_rot_x(30f32.to_radians() + 0.2),
+            row_trans(Vec3::new(0.01, 0.13, -0.02)),
+            row_trans(Vec3::new(0.05, 0.05, -0.56)),
+            row_rot_x(-std::f32::consts::FRAC_PI_2),
+        ] {
+            expected = row_mul(expected, m);
+        }
+        assert!((three_axis.transform_point(p) - expected.truncate()).length() < 1e-5);
+    }
+
+    #[test]
+    fn third_person_musket_aim_combines_parent_arm_and_item_pose() {
+        let local = third_person_held_transform(
+            InHand {
+                scale: 0.4,
+                offset: [0., 0.05, 0.],
+                rotation: [90., 0., 0.],
+            },
+            Vec3::new(-0.08, -0.08, 0.07),
+            Vec3::new(-1.7, 0., 0.),
+        );
+        let arm = Transform::from_translation(Vec3::new(0.181, 1.242, -0.003))
+            .with_rotation(Quat::from_rotation_x(1.4));
+        let model_space = arm * local;
+        assert_eq!(model_space.scale, Vec3::splat(0.4));
+        let forward = model_space.rotation * Vec3::NEG_Z;
+        assert!(forward.z < -0.9, "expected aimed musket to point forward: {forward:?}");
+        assert!(model_space.translation.z < -0.4);
     }
 }

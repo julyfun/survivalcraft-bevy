@@ -265,8 +265,8 @@ fn held_material(texture: Handle<Image>) -> crate::air_fog_view::FogMaterial {
         ..default()
     })
 }
-pub fn held_mesh(value: u32, catalog: &Catalog) -> Mesh {
-    if let Some(mesh) = crate::draw_models::mesh(value, crate::draw_models::Mode::First) {
+pub fn held_mesh(value: u32, mode: crate::draw_models::Mode, catalog: &Catalog) -> Mesh {
+    if let Some(mesh) = crate::draw_models::mesh(value, mode) {
         return mesh;
     }
     if let Some(mesh) = crate::item_models::mesh(value) {
@@ -413,7 +413,7 @@ pub fn update(
             );
         }
         if *previous != Some((key, light, brightness)) {
-            let mut mesh = held_mesh(v, &catalog);
+            let mut mesh = held_mesh(v, crate::draw_models::Mode::First, &catalog);
             crate::item_lighting::shade(&mut mesh, key, light);
             *held.2 = Mesh3d(meshes.add(mesh));
             *previous = Some((key, light, brightness));
@@ -536,7 +536,7 @@ mod overlay_camera_tests {
                     is_active: true,
                     ..default()
                 },
-                target.clone(),
+                target,
                 projection(),
                 Msaa::Sample4,
             ))

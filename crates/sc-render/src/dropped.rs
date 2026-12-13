@@ -146,7 +146,7 @@ pub fn lit_mesh(
             } else if flat(value) {
                 sprite(value, catalog)
             } else {
-                crate::first_person::held_mesh(value, catalog)
+                crate::first_person::held_mesh(value, crate::draw_models::Mode::World, catalog)
             };
             if value & 1023 != 248 || mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some() {
                 let canonical = crate::draw_models::model(value).map_or(value, |m| m.value);

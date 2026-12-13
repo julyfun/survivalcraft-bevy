@@ -5,6 +5,12 @@ use sc_world::{
     protocol::CreatureView,
 };
 
+pub(super) const TEST_IN_HAND: sc_world::catalog::InHand = sc_world::catalog::InHand {
+    scale: 0.3,
+    offset: [0., 0.12, 0.],
+    rotation: [0., 0., 45.],
+};
+
 pub(super) fn fixture() -> (App, Actor) {
     let directory = tempfile::tempdir().unwrap();
     let catalog = Catalog {

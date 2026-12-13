@@ -232,6 +232,7 @@ fn ecs_world_drop_crafting_output_respects_complete_batches_and_remains_capacity
             dig: 2,
             resilience: 1.,
             power: [1.; 3],
+            in_hand: crate::simulation::tests::TEST_IN_HAND,
         },
     );
     catalog.recipes.push(sc_world::catalog::Recipe {
