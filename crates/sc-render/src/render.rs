@@ -834,9 +834,25 @@ fn terrain_mesh(
                     }))
                 });
                 if let Some(shape) = sc_world::shapes::variant(value) {
-                    let out = if split { &mut cutout } else { &mut opaque };
+                    let out = if split && !matches!(id, 226 | 229) {
+                        &mut cutout
+                    } else {
+                        &mut opaque
+                    };
                     let offset = out.pos.len() as u32;
                     let paint = sc_world::shapes::paint(value);
+                    let sucker_tint = match id {
+                        226 => Some(
+                            [[20, 20, 20], [50, 20, 20], [80, 30, 30], [20, 20, 40]]
+                                [((data >> 11) & 3) as usize],
+                        ),
+                        229 => Some(
+                            [[100, 40, 20], [90, 30, 20], [100, 30, 30], [80, 20, 10]]
+                                [((data >> 11) & 3) as usize],
+                        ),
+                        _ => None,
+                    }
+                    .map(|[r, g, b]| Color::srgb_u8(r, g, b).to_linear().to_f32_array());
                     let origin = Vec3::new(x as f32, y as f32, z as f32);
                     let cell = IVec3::new(k.x * 16 + x, y as i32, k.y * 16 + z);
                     let corners = (!matches!(id, 131 | 244)).then(|| {
@@ -875,6 +891,13 @@ fn terrain_mesh(
                                 p[1] * base_color[1],
                                 p[2] * base_color[2],
                                 p[3] * base_color[3],
+                            ]
+                        } else if let Some(tint) = sucker_tint {
+                            [
+                                tint[0] * base_color[0],
+                                tint[1] * base_color[1],
+                                tint[2] * base_color[2],
+                                base_color[3],
                             ]
                         } else if id == 87 {
                             let tint = world.tint_at(cell, 8, true);
@@ -933,9 +956,10 @@ fn terrain_mesh(
                             [offset + tri[0], offset + tri[1], offset + tri[2]]
                         });
                     }
-                    if !matches!(id, 131 | 244)
-                        || (data & 7 == 0)
-                        || (data & 8 != 0 && data & 7 != 7)
+                    if fluid_surface.is_none()
+                        && (!matches!(id, 131 | 244)
+                            || (data & 7 == 0)
+                            || (data & 8 != 0 && data & 7 != 7))
                     {
                         continue;
                     }

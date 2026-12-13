@@ -138,19 +138,24 @@ pub fn variant(value: u32) -> Option<&'static Variant> {
     if sc_electric::electricity::supported(value) {
         return crate::electric_shapes::variant(value);
     }
-    let b = block((value & 1023) as u16)?;
+    let id = (value & 1023) as u16;
+    let b = block(id)?;
     let data = value >> 14;
-    let index = match b.kind.as_str() {
-        "pumpkin" | "mounted_face" => data & 7,
-        "workbench" | "cactus" | "grass_trap" | "keg" | "single" => 0,
-        "torch" | "furnace" | "campfire" => data,
-        "ladder" => data.min(4),
-        "slab" | "christmas_tree" | "magnet" => data & 1,
-        "attached_sign" | "jack_o_lantern" | "wall_face" => data & 3,
-        "fence" | "fence_gate" | "posted_sign" | "pressure_plate" | "gravestone" => data & 15,
-        "led" | "piston" => data & 63,
-        "rotateable_mounted" => ((data >> 2) & 7) * 4 + (data & 3),
-        _ => data & 31,
+    let index = if matches!(id, 226 | 229) {
+        ((data >> 8) & 7) * 4 + ((data >> 11) & 3)
+    } else {
+        match b.kind.as_str() {
+            "pumpkin" | "mounted_face" => data & 7,
+            "workbench" | "cactus" | "grass_trap" | "keg" | "single" => 0,
+            "torch" | "furnace" | "campfire" => data,
+            "ladder" => data.min(4),
+            "slab" | "christmas_tree" | "magnet" => data & 1,
+            "attached_sign" | "jack_o_lantern" | "wall_face" => data & 3,
+            "fence" | "fence_gate" | "posted_sign" | "pressure_plate" | "gravestone" => data & 15,
+            "led" | "piston" => data & 63,
+            "rotateable_mounted" => ((data >> 2) & 7) * 4 + (data & 3),
+            _ => data & 31,
+        }
     } as usize;
     let variant = b.variants.get(index)?;
     (!variant.vertices.is_empty()).then_some(variant)
