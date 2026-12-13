@@ -642,8 +642,6 @@ fn input(
     mut game: ResMut<Session>,
     mut dialog: ResMut<creative_ui::CategoryDialog>,
     voltage: Res<voltage_ui::State>,
-    mut commands: Commands,
-    assets: Option<Res<AssetServer>>,
 ) {
     let escape = keys.just_pressed(KeyCode::Escape);
     if voltage.blocks() {
@@ -687,11 +685,6 @@ fn input(
         game.resume_pause();
     } else {
         return;
-    }
-    if game.sound
-        && let Some(assets) = assets.as_deref()
-    {
-        ui::frontend::click(&mut commands, assets);
     }
 }
 #[cfg(all(

@@ -498,14 +498,11 @@ const MENU_MUSIC: [&str; 6] = [
 const BUTTON_CLICK: &str = "imported/Audio/UI/ButtonClick.wav";
 
 pub fn click(commands: &mut Commands, assets: &AssetServer) {
-    click_clip(
-        commands,
-        || assets.load(BUTTON_CLICK),
-        sc_audio::sound_settings::DEFAULT_VOLUME,
-    );
+    click_clip(commands, || assets.load(BUTTON_CLICK));
 }
 
-fn click_clip(commands: &mut Commands, clip: impl FnOnce() -> Handle<AudioSource>, volume: f32) {
+fn click_clip(commands: &mut Commands, clip: impl FnOnce() -> Handle<AudioSource>) {
+    let volume = sc_audio::sound_settings::DEFAULT_VOLUME;
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     if sc_core::web_bridge::play_effect(BUTTON_CLICK, volume, 1., false) {
         return;
@@ -640,7 +637,7 @@ fn switch_page(
         nav = Navigation::default();
     } else if let Some(switch) = &mut nav.switch {
         if switch.start.is_none() && switch.click && game.sound {
-            click_clip(&mut commands, || audio.click.clone(), 1.);
+            click_clip(&mut commands, || audio.click.clone());
         }
         let elapsed = (now - *switch.start.get_or_insert(now)) as f32;
         if elapsed >= HALF_SWITCH && !switch.swapped {
@@ -868,4 +865,89 @@ fn frontend_music_and_cover_follow_menu_navigation() {
     }
     assert_eq!(app.world().resource::<Session>().page, Page::Loading);
     assert_eq!(cover(app.world_mut()).0, Visibility::Hidden);
+}
+
+#[cfg(test)]
+#[test]
+fn pause_settings_clicks_once_at_default_volume_and_escape_is_silent() {
+    use std::time::Duration;
+
+    let mut game = Session::from_welcome(&sc_client::client::Welcome::menu());
+    game.started = true;
+    game.playing = false;
+    game.page = Page::Pause;
+    game.sound = true;
+    let mut client = sc_client::client::Client::dormant();
+    client.connected = true;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<AudioSource>()
+        .init_asset_loader::<bevy::audio::AudioLoader>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .insert_resource(game)
+        .insert_resource(client)
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            Duration::from_millis(20),
+        ))
+        .add_systems(Startup, setup)
+        .add_systems(Update, (super::navigation, switch_page).chain());
+    app.update();
+
+    let settings = app
+        .world_mut()
+        .spawn((bevy::ui_widgets::Button, super::Action::Settings))
+        .observe(super::activate)
+        .id();
+    let clicks = |world: &mut World| -> Vec<f32> {
+        world
+            .query::<(&MenuSound, &PlaybackSettings)>()
+            .iter(world)
+            .filter(|(sound, _)| **sound == MenuSound::Click)
+            .map(|(_, playback)| playback.volume.to_linear())
+            .collect()
+    };
+
+    app.world_mut()
+        .trigger(bevy::ui_widgets::Activate { entity: settings });
+    app.update();
+    assert_eq!(
+        clicks(app.world_mut()),
+        vec![sc_audio::sound_settings::DEFAULT_VOLUME]
+    );
+    for _ in 0..14 {
+        app.update();
+    }
+    assert_eq!(app.world().resource::<Session>().page, Page::Settings);
+
+    // Escape from Settings -> Pause and Pause -> Playing must stay silent.
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Escape);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    for _ in 0..15 {
+        app.update();
+    }
+    assert_eq!(app.world().resource::<Session>().page, Page::Pause);
+    assert_eq!(clicks(app.world_mut()).len(), 1);
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Escape);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    assert!(app.world().resource::<Session>().playing);
+    assert_eq!(clicks(app.world_mut()).len(), 1);
+
+    app.world_mut().resource_mut::<Session>().pause_world();
+    app.world_mut().resource_mut::<Session>().sound = false;
+    app.world_mut()
+        .trigger(bevy::ui_widgets::Activate { entity: settings });
+    app.update();
+    assert_eq!(clicks(app.world_mut()).len(), 1);
 }

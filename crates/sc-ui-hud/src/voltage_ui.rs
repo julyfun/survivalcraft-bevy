@@ -234,8 +234,6 @@ pub fn navigation(
     camera: Single<&Transform, With<sc_client::Player>>,
     dialog: Res<crate::creative_ui::CategoryDialog>,
     stats: Res<crate::vital_stats_ui::DialogState>,
-    mut commands: Commands,
-    assets: Option<Res<AssetServer>>,
 ) {
     state.closed = false;
     if let Some(seq) = state.pending
@@ -256,21 +254,13 @@ pub fn navigation(
         return;
     }
     let edit = keys.just_pressed(KeyCode::KeyG);
-    let click = |commands: &mut Commands| {
-        if let Some(assets) = assets.as_deref() {
-            crate::ui::frontend::click(commands, assets);
-        }
-    };
     if state.open() {
         if keys.just_pressed(KeyCode::KeyC) || keys.just_pressed(KeyCode::KeyE) {
             state.close();
-            state.closed = false; // The inventory handler owns this key and its sound.
+            state.closed = false; // The inventory handler owns this key.
         } else if edit {
             keys.clear_just_pressed(KeyCode::KeyG);
             state.close();
-            if game.sound {
-                click(&mut commands);
-            }
         }
         return;
     }
@@ -354,9 +344,6 @@ pub fn navigation(
     client.input.aim = false;
     client.input.aim_started = false;
     client.input.cancel_aim = true;
-    if game.sound {
-        click(&mut commands);
-    }
 }
 #[expect(
     clippy::too_many_arguments,

@@ -171,10 +171,6 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             });
         });
 }
-#[expect(
-    clippy::too_many_arguments,
-    reason = "input, mutually exclusive dialogs and UI sound"
-)]
 pub fn navigation(
     keys: Res<ButtonInput<KeyCode>>,
     mut game: ResMut<Session>,
@@ -182,8 +178,6 @@ pub fn navigation(
     dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
     stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
     voltage: Option<Res<crate::voltage_ui::State>>,
-    mut commands: Commands,
-    assets: Option<Res<AssetServer>>,
 ) {
     if game.weapon_edit.is_some()
         && (!client.connected
@@ -216,12 +210,7 @@ pub fn navigation(
     {
         return;
     }
-    if open(&mut game, &mut client)
-        && game.sound
-        && let Some(assets) = assets.as_deref()
-    {
-        crate::ui::frontend::click(&mut commands, assets);
-    }
+    open(&mut game, &mut client);
 }
 /// Toggle the selected weapon's panel from gameplay or another inventory panel.
 pub fn open(game: &mut Session, client: &mut Client) -> bool {

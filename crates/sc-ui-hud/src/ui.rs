@@ -246,6 +246,7 @@ pub fn activate(
         return;
     };
     if game.page == Page::Pause
+        && !matches!(action, Action::Settings)
         && game.sound
         && let Some(assets) = assets
     {
@@ -334,8 +335,6 @@ pub fn navigation(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut game: ResMut<Session>,
     client: Res<sc_client::client::Client>,
-    mut commands: Commands,
-    assets: Option<Res<AssetServer>>,
 ) {
     if game.playing || !keys.just_pressed(KeyCode::Escape) {
         return;
@@ -351,15 +350,10 @@ pub fn navigation(
             } else {
                 Page::Home
             };
-            frontend::navigate(&mut game, to);
+            frontend::navigate_quietly(&mut game, to);
         }
         Page::Pause if client.connected => {
             game.resume_pause();
-            if game.sound
-                && let Some(assets) = assets.as_deref()
-            {
-                frontend::click(&mut commands, assets);
-            }
         }
         Page::Home if !game.started => {}
         _ => return,

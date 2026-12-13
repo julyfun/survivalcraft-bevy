@@ -2801,7 +2801,6 @@ pub fn refresh(
     mut game: ResMut<Session>,
     focus: Res<InputFocus>,
     inputs: Query<(Entity, &Field)>,
-    assets: Option<Res<AssetServer>>,
     locale: Res<I18n>,
     mut labels: Query<&mut Text, (With<ErrorLabel>, Without<PlayerErrorLabel>)>,
     mut create: Query<&mut Node, With<CreateButton>>,
@@ -2945,11 +2944,6 @@ pub fn refresh(
         } else {
             back(&mut browser, &mut game);
             browser.dirty = true;
-        }
-        if game.sound
-            && let Some(assets) = assets.as_deref()
-        {
-            frontend::click(&mut commands, assets);
         }
         // Returning Worlds -> Home must not also trigger Home's quit handler
         // later in this same frame. Each page consumes the navigation it owns.
