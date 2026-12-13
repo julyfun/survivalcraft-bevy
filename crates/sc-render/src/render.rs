@@ -102,7 +102,6 @@ pub fn setup(
             perceptual_roughness: 1.,
             reflectance: 0.,
             unlit: true,
-            cull_mode: None,
             alpha_mode: AlphaMode::Mask(0.35),
             ..default()
         }));
@@ -674,8 +673,10 @@ fn terrain_mesh(
                         out.uv.push(v.uv);
                         out.push_color(v.color);
                     }
-                    out.indices
-                        .extend(wire.indices.into_iter().map(|i| i + offset));
+                    for tri in wire.indices.chunks_exact(3) {
+                        out.indices
+                            .extend([tri[0] + offset, tri[2] + offset, tri[1] + offset]);
+                    }
                     if id == 133 {
                         continue;
                     }
@@ -1194,21 +1195,24 @@ fn terrain_mesh(
                             sample_light(level) * face_factor,
                         ));
                     }
-                    if !plant && matches!(face, 1 | 2 | 4) {
+                    let tris = if !plant && matches!(face, 1 | 2 | 4) {
                         // Source face ordering uses the other diagonal on +X,
                         // -Z and +Y. This affects corner-light interpolation as
                         // well as the geometry of a non-planar fluid top.
-                        out.indices
-                            .extend(sc_world::fluids::TOP_TRIANGLES.map(|i| offset + i));
+                        let [a, b, c, d, e, f] = sc_world::fluids::TOP_TRIANGLES.map(|i| offset + i);
+                        [[a, b, c], [d, e, f]]
                     } else {
-                        out.indices.extend([
-                            offset,
-                            offset + 1,
-                            offset + 2,
-                            offset,
-                            offset + 2,
-                            offset + 3,
-                        ]);
+                        [
+                            [offset, offset + 1, offset + 2],
+                            [offset, offset + 2, offset + 3],
+                        ]
+                    };
+                    let double_sided = plant || fluid_surface.is_some();
+                    for [a, b, c] in tris {
+                        out.indices.extend([a, b, c]);
+                        if double_sided {
+                            out.indices.extend([a, c, b]);
+                        }
                     }
                 }
             }
