@@ -282,10 +282,8 @@ type MenuVisibility<'w, 's> = Query<
     ),
     (With<Menu>, Without<Hud>),
 >;
-#[allow(clippy::too_many_arguments)] // Bevy system parameters.
 pub fn refresh(
     game: Res<Session>,
-    locale: Res<I18n>,
     mut menus: MenuVisibility,
     mut hud: Query<&mut Visibility, (With<Hud>, Without<Menu>)>,
     mut info: Query<&mut Text, (With<MenuText>, Without<ItemName>)>,
@@ -293,7 +291,7 @@ pub fn refresh(
     for (mut visibility, motion, pause) in &mut menus {
         if let Some(mut motion) = motion {
             if game.started {
-                if game.page == Page::Settings {
+                if matches!(game.page, Page::Settings | Page::Help) {
                     motion.hide();
                 } else if game.page == Page::Pause && frontend::transitioning(&game) {
                     motion.show();
@@ -306,7 +304,7 @@ pub fn refresh(
         } else {
             visibility.set_if_neq(
                 if (pause && game.started && game.page == Page::Pause)
-                    || (!pause && !game.started && matches!(game.page, Page::Home | Page::Help))
+                    || (!pause && !game.started && game.page == Page::Home)
                 {
                     Visibility::Inherited
                 } else {
@@ -323,12 +321,12 @@ pub fn refresh(
         });
     }
     for mut t in &mut info {
-        let s = match game.page {
-            Page::Home => game.notice.clone(),
-            Page::Help => widen_word_spaces(locale.text("ui-controls-help"), &locale),
-            _ => String::new(),
+        let s = if game.page == Page::Home {
+            game.notice.as_str()
+        } else {
+            ""
         };
-        sc_i18n::native_fonts::set_text(&mut t, &s);
+        sc_i18n::native_fonts::set_text(&mut t, s);
     }
 }
 

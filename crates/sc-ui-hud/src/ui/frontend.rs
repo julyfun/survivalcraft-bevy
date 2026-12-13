@@ -93,7 +93,8 @@ fn scroll_panorama(
     mut materials: ResMut<Assets<Panorama>>,
     mut panorama: Single<(&Backdrop, &mut Visibility)>,
 ) {
-    let visible = game.page == Page::Settings || (!game.started && game.page != Page::Loading);
+    let visible =
+        matches!(game.page, Page::Settings | Page::Help) || (!game.started && game.page != Page::Loading);
     panorama.1.set_if_neq(if visible {
         Visibility::Inherited
     } else {
@@ -519,6 +520,7 @@ pub const ARROW_LEFT: Rect = Rect::new(497., 657., 529., 689.);
 pub const ARROW_RIGHT: Rect = Rect::new(531., 657., 563., 689.);
 pub const ARROW_UP: Rect = Rect::new(307., 661., 339., 693.);
 pub const ARROW_DOWN: Rect = Rect::new(463., 657., 495., 689.);
+pub const HELP_TOPIC_ICON: Rect = Rect::new(331., 595., 395., 659.);
 
 pub fn arrow(assets: &AssetServer, rect: Rect) -> impl Bundle {
     (

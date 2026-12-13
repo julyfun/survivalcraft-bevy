@@ -77,10 +77,37 @@ ui-setting-view-distance = View distance: { $meters } m
 ui-setting-dark-area-brightness = Dark Areas Brightness: { $value }
 ui-setting-scene-resolution = 3D resolution: { $value }%
 ui-setting-view-distance-limited = View distance: { $meters } m (server limit: { $limit } m)
-ui-controls-help =
-    WASD move   /   Mouse look   /   Space jump or swim   /   Shift toggle crouch
-    Left click dig   /   Right click build   /   1-9 / 0 select   /   E inventory / craft   /   C body / clothing   /   F creative flight   /   Esc pause
-    G edit item/block   /   Drag the crossbow string to cock
+ui-help-topics = Help Topics
+ui-help-ok = OK
+ui-help-keyboard-title = Keyboard Controls
+ui-help-key-move = W / A / S / D
+ui-help-desc-move = movement
+ui-help-key-look = Mouse Move
+ui-help-desc-look = looking
+ui-help-key-jump = Space
+ui-help-desc-jump = jump or swim
+ui-help-key-sneak = Shift
+ui-help-desc-sneak = toggle sneaking
+ui-help-key-dig = Left Mouse Click
+ui-help-desc-dig = dig, attack, aim
+ui-help-key-place = Right Mouse Click
+ui-help-desc-place = place block, use, interact
+ui-help-key-slot = 1 - 9 / 0
+ui-help-desc-slot = select inventory slot
+ui-help-key-inventory = E
+ui-help-desc-inventory = open inventory / crafting panel
+ui-help-key-body = C
+ui-help-desc-body = open body / clothing panel
+ui-help-key-edit = G
+ui-help-desc-edit = edit block or item
+ui-help-key-fly = F
+ui-help-desc-fly = toggle fly mode (creative)
+ui-help-key-perf = P
+ui-help-desc-perf = toggle performance overlay
+ui-help-key-pause = Escape
+ui-help-desc-pause = show game menu
+ui-help-key-crossbow = Drag Crossbow String
+ui-help-desc-crossbow = cock crossbow
 ui-item-count = { $count ->
     [one] { $count } item
    *[other] { $count } items
