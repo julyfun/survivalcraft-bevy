@@ -25,6 +25,7 @@ use std::{
 mod network_timing_tests;
 
 const SERVER_TIMEOUT: Duration = Duration::from_secs(25);
+const MAX_DEFERRED_TERRAIN: usize = 2048;
 
 #[derive(Clone, PartialEq, Eq)]
 struct RemoteConnection {
@@ -81,6 +82,7 @@ pub struct Client {
     pub hit_values: Vec<sc_world::hit_values::Emission>,
     pub saves_received: u64,
     incoming: Vec<ServerMessage>,
+    deferred_terrain: VecDeque<ServerMessage>,
     pending: VecDeque<Intent>,
     move_sounds: BTreeSet<u64>,
     tracked: std::collections::BTreeMap<u64, Option<bool>>,
@@ -213,6 +215,7 @@ impl Client {
             hit_values: Vec::new(),
             saves_received: 0,
             incoming: Vec::new(),
+            deferred_terrain: VecDeque::new(),
             pending: VecDeque::new(),
             move_sounds: BTreeSet::new(),
             tracked: Default::default(),
@@ -594,6 +597,8 @@ impl Client {
         self.io = None;
         self.input = Input::default();
         self.dig_pressed = false;
+        self.incoming.clear();
+        self.deferred_terrain.clear();
         self.pending.clear();
         self.tracked.clear();
         self.move_sounds.clear();
@@ -961,6 +966,36 @@ fn apply_light_replica(
     }
     world.lights.insert(k, meta);
 }
+fn is_tcp_io(io: &ClientIo) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        matches!(io, ClientIo::Tcp(_) | ClientIo::TcpWorker(_))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = io;
+        false
+    }
+}
+
+fn partition_tcp_messages(
+    messages: Vec<ServerMessage>,
+    deferred_terrain: &mut VecDeque<ServerMessage>,
+) -> Vec<ServerMessage> {
+    let mut immediate = Vec::with_capacity(messages.len());
+    for m in messages {
+        if matches!(m, ServerMessage::WorldReset { .. }) {
+            deferred_terrain.clear();
+            immediate.push(m);
+        } else if sc_server::server::is_terrain_message(&m) {
+            deferred_terrain.push_back(m);
+        } else {
+            immediate.push(m);
+        }
+    }
+    immediate
+}
+
 fn coalesce_snapshots(messages: &mut Vec<ServerMessage>, player: PlayerId) {
     let mut newer = None;
     messages.reverse();
@@ -1024,7 +1059,9 @@ pub fn receive(
         client.received = client.received.max(echo.arrived);
         client.rtt.receive(echo);
     }
+    let client = &mut *client;
     let mut messages = std::mem::take(&mut client.incoming);
+    let deferred_len = client.deferred_terrain.len();
     let Some(io) = &mut client.io else { return };
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     if matches!(io, ClientIo::Web(socket) if !socket.is_local() && socket.is_closed()) {
@@ -1037,8 +1074,12 @@ pub fn receive(
     let browser_local = matches!(io, ClientIo::Web(socket) if socket.is_local());
     #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
     let browser_local = false;
+    let tcp = is_tcp_io(io);
     let started = Instant::now();
-    if !messages.is_empty() {
+    let paused_tcp_read = tcp && deferred_len >= MAX_DEFERRED_TERRAIN;
+    let should_receive = if tcp {
+        !paused_tcp_read
+    } else if !messages.is_empty() {
         let deferred_terrain = messages
             .iter()
             .filter(|m| sc_server::server::is_terrain_message(m))
@@ -1046,13 +1087,17 @@ pub fn receive(
         io.release_terrain(deferred_terrain);
         // Finish the current batch (including its trailing Snapshot) before draining more.
         client.received = Instant::now();
+        false
     } else {
+        true
+    };
+    if should_receive {
         match io.receive() {
             Ok(m) => {
                 if !m.is_empty() {
                     client.received = Instant::now();
+                    messages.extend(m);
                 }
-                messages.extend(m)
             }
             Err(e) => {
                 client.connection_lost(&mut game, &locale, format!("Disconnected: {e}"));
@@ -1060,31 +1105,45 @@ pub fn receive(
             }
         }
     }
-    if !browser_local && client.received.elapsed() > SERVER_TIMEOUT {
+    if !browser_local && !paused_tcp_read && client.received.elapsed() > SERVER_TIMEOUT {
         client.connection_lost(&mut game, &locale, locale.text("ui-server-timeout"));
         return;
+    }
+    if tcp {
+        messages = partition_tcp_messages(messages, &mut client.deferred_terrain);
     }
     coalesce_snapshots(&mut messages, client.id);
     let mut messages = messages.into_iter();
     let mut applied_terrain = false;
-    while let Some(m) = messages.next() {
-        if sc_server::server::is_terrain_message(&m) {
-            if applied_terrain && started.elapsed() >= Duration::from_millis(3) {
-                // Preserve FIFO across snapshots, terrain revisions and world resets.
-                client.incoming.push(m);
-                client.incoming.extend(messages);
-                let deferred_terrain = client
-                    .incoming
-                    .iter()
-                    .filter(|m| sc_server::server::is_terrain_message(m))
-                    .count();
-                if let Some(io) = &client.io {
-                    io.defer_terrain(deferred_terrain);
+    loop {
+        let m = if let Some(m) = messages.next() {
+            if !tcp && sc_server::server::is_terrain_message(&m) {
+                if applied_terrain && started.elapsed() >= Duration::from_millis(3) {
+                    // Preserve FIFO across snapshots, terrain revisions and world resets.
+                    client.incoming.push(m);
+                    client.incoming.extend(messages);
+                    let deferred_terrain = client
+                        .incoming
+                        .iter()
+                        .filter(|m| sc_server::server::is_terrain_message(m))
+                        .count();
+                    if let Some(io) = &client.io {
+                        io.defer_terrain(deferred_terrain);
+                    }
+                    break;
                 }
-                break;
+                applied_terrain = true;
             }
+            m
+        } else if tcp && (!applied_terrain || started.elapsed() < Duration::from_millis(3)) {
+            let Some(m) = client.deferred_terrain.pop_front() else {
+                break;
+            };
             applied_terrain = true;
-        }
+            m
+        } else {
+            break;
+        };
         match m {
             ServerMessage::Pong { .. } => {}
             ServerMessage::WorldReset { tick } => {
@@ -1929,4 +1988,43 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
     app.world_mut().resource_mut::<Client>().avatar = Some(AvatarTarget::from(&owner));
     app.update();
     assert_eq!(query.single(app.world()).unwrap().0.0, 2);
+}
+
+#[cfg(test)]
+#[test]
+fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_reset() {
+    let chunk = |x| {
+        ServerMessage::Chunk(ChunkData {
+            key: [x, 0],
+            revision: 1,
+            data: String::new(),
+        })
+    };
+    let mut deferred = VecDeque::from([chunk(1), chunk(2)]);
+    let immediate = partition_tcp_messages(
+        vec![
+            chunk(3),
+            ServerMessage::Pong { nonce: 7 },
+            ServerMessage::WorldReset { tick: 10 },
+            chunk(4),
+            ServerMessage::Saved { tick: 10 },
+        ],
+        &mut deferred,
+    );
+    assert_eq!(immediate.len(), 3);
+    assert!(matches!(immediate[0], ServerMessage::Pong { nonce: 7 }));
+    assert!(matches!(immediate[1], ServerMessage::WorldReset { tick: 10 }));
+    assert!(matches!(immediate[2], ServerMessage::Saved { tick: 10 }));
+    assert_eq!(deferred.len(), 1);
+    assert!(matches!(
+        deferred.front(),
+        Some(ServerMessage::Chunk(ChunkData { key: [4, 0], .. }))
+    ));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _accepted = listener.accept().unwrap();
+    let raw = ClientIo::Tcp(sc_electric::wire::Wire::new(stream).unwrap());
+    assert!(is_tcp_io(&raw));
+    let worker = raw.into_live().unwrap();
+    assert!(is_tcp_io(&worker));
 }

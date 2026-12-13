@@ -1263,6 +1263,7 @@ impl Runtime {
                         && (io.supports_local_share() || egress.has(512))
                 };
                 if can_stream(&peer.io, &self.egress) {
+                let terrain_limit = if local { 8 } else { 1 };
                 let phases = if !local && peer.prefer_light {
                     [true, false]
                 } else {
@@ -1274,10 +1275,9 @@ impl Runtime {
                         break;
                     }
                     if !send_lights {
-                        let chunk_limit = if local { 8 } else { 3 };
                         let mut sent_chunks = 0usize;
                         let mut offset_idx = 0usize;
-                        while sent_chunks < chunk_limit
+                        while sent_chunks < terrain_limit
                             && offset_idx < peer.view_offsets.len()
                             && can_stream(&peer.io, &self.egress)
                         {
@@ -1352,9 +1352,8 @@ impl Runtime {
                             sent_chunks += 1;
                         }
                     } else if sky_ready {
-                        let light_limit = if local { 8 } else { 3 };
                         let mut light_updates: Vec<(i32, IVec2, u64)> =
-                            Vec::with_capacity(light_limit + 1);
+                            Vec::with_capacity(terrain_limit + 1);
                         for (&k, &physical) in &peer.known {
                             if physical
                                 != self
@@ -1376,9 +1375,9 @@ impl Runtime {
                                 let order = |(d, key, _): &(i32, IVec2, u64)| (*d, key.x, key.y);
                                 let pos = light_updates
                                     .partition_point(|existing| order(existing) < order(&item));
-                                if pos < light_limit {
+                                if pos < terrain_limit {
                                     light_updates.insert(pos, item);
-                                    light_updates.truncate(light_limit);
+                                    light_updates.truncate(terrain_limit);
                                 }
                             }
                         }
