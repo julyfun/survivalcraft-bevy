@@ -6,6 +6,86 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+pub const MIN_PASSWORD_LEN: usize = 6;
+pub const MAX_PASSWORD_LEN: usize = 128;
+
+pub fn valid_password(password: &str) -> bool {
+    password.chars().count() >= MIN_PASSWORD_LEN && password.len() <= MAX_PASSWORD_LEN
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JoinAccess {
+    NotAllowed,
+    #[default]
+    Allowed,
+    PasswordRequired,
+}
+
+impl JoinAccess {
+    pub const ALL: [Self; 3] = [Self::Allowed, Self::PasswordRequired, Self::NotAllowed];
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Allowed => Self::PasswordRequired,
+            Self::PasswordRequired => Self::NotAllowed,
+            Self::NotAllowed => Self::Allowed,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JoinPolicy {
+    NotAllowed,
+    #[default]
+    Allowed,
+    PasswordRequired { hash: String },
+}
+
+impl JoinPolicy {
+    pub fn access(&self) -> JoinAccess {
+        match self {
+            Self::NotAllowed => JoinAccess::NotAllowed,
+            Self::Allowed => JoinAccess::Allowed,
+            Self::PasswordRequired { .. } => JoinAccess::PasswordRequired,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_update(
+        current: &Self,
+        access: JoinAccess,
+        password: Option<&str>,
+    ) -> Result<Self, String> {
+        match access {
+            JoinAccess::NotAllowed => Ok(Self::NotAllowed),
+            JoinAccess::Allowed => Ok(Self::Allowed),
+            JoinAccess::PasswordRequired => match password.filter(|p| !p.is_empty()) {
+                Some(password) => Ok(Self::PasswordRequired {
+                    hash: Identity::hash_password_with(password, "ui-server-join-password-length")?,
+                }),
+                None => match current {
+                    Self::PasswordRequired { hash } => {
+                        Ok(Self::PasswordRequired { hash: hash.clone() })
+                    }
+                    _ => Err("ui-server-join-password-required".into()),
+                },
+            },
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn verify(&self, password: Option<&str>) -> Result<(), String> {
+        match self {
+            Self::NotAllowed => Err("ui-server-join-not-allowed".into()),
+            Self::Allowed => Ok(()),
+            Self::PasswordRequired { hash } => {
+                let password = password.ok_or("ui-server-join-password-required")?;
+                Identity::verify_hash(hash, password, "ui-server-join-password-invalid")
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Status {
     pub version: u32,
@@ -51,11 +131,15 @@ pub enum Action {
     Create {
         settings: Box<Settings>,
         password: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join_password: Option<String>,
     },
     Edit {
         world: [u8; 16],
         rules: Option<Rules>,
         password: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join_password: Option<String>,
         #[serde(default)]
         character: Option<CharacterRename>,
     },
@@ -83,9 +167,9 @@ pub struct CharacterRename {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Request {
+struct Sealed<T> {
     nonce: [u8; 32],
-    action: Action,
+    payload: T,
 }
 
 pub fn random<const N: usize>() -> Result<[u8; N], String> {
@@ -94,16 +178,24 @@ pub fn random<const N: usize>() -> Result<[u8; N], String> {
     Ok(bytes)
 }
 
-pub fn seal(challenge: Challenge, action: Action) -> Result<Vec<u8>, String> {
+fn seal_payload<T: Serialize>(challenge: Challenge, payload: T) -> Result<Vec<u8>, String> {
     use rand_chacha::rand_core::SeedableRng;
-    let request = Request {
+    let envelope = Sealed {
         nonce: challenge.nonce,
-        action,
+        payload,
     };
-    let bytes = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+    let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
     crypto_box::PublicKey::from(challenge.key)
         .seal(&mut rand_chacha::ChaCha20Rng::from_seed(random()?), &bytes)
         .map_err(|_| "Cannot protect management request".into())
+}
+
+pub fn seal(challenge: Challenge, action: Action) -> Result<Vec<u8>, String> {
+    seal_payload(challenge, action)
+}
+
+pub fn seal_join_password(challenge: Challenge, password: &str) -> Result<Vec<u8>, String> {
+    seal_payload(challenge, password)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -132,11 +224,11 @@ impl ServerKey {
         })
     }
 
-    pub fn open_request(
+    fn open_payload<T: serde::de::DeserializeOwned>(
         &self,
         challenge: Option<Challenge>,
         bytes: &[u8],
-    ) -> Result<Action, String> {
+    ) -> Result<T, String> {
         let challenge = challenge.ok_or("Request a management challenge first")?;
         if bytes.len() > 8192 {
             return Err("Management request too large".into());
@@ -145,12 +237,28 @@ impl ServerKey {
             .0
             .unseal(bytes)
             .map_err(|_| "Invalid management request")?;
-        let request =
-            serde_json::from_slice::<Request>(&bytes).map_err(|_| "Invalid management request")?;
-        if request.nonce != challenge.nonce {
+        let envelope =
+            serde_json::from_slice::<Sealed<T>>(&bytes).map_err(|_| "Invalid management request")?;
+        if envelope.nonce != challenge.nonce {
             return Err("Expired management challenge".into());
         }
-        Ok(request.action)
+        Ok(envelope.payload)
+    }
+
+    pub fn open_request(
+        &self,
+        challenge: Option<Challenge>,
+        bytes: &[u8],
+    ) -> Result<Action, String> {
+        self.open_payload(challenge, bytes)
+    }
+
+    pub fn open_join_password(
+        &self,
+        challenge: Option<Challenge>,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        self.open_payload(challenge, bytes)
     }
 }
 
@@ -158,6 +266,8 @@ impl ServerKey {
 pub struct Identity {
     pub id: [u8; 16],
     pub admin_hash: Option<String>,
+    #[serde(default)]
+    pub join_policy: JoinPolicy,
     pub next_player: u64,
 }
 
@@ -168,14 +278,22 @@ impl Identity {
         Ok(Self {
             id: random()?,
             admin_hash,
+            join_policy: JoinPolicy::Allowed,
             next_player,
         })
     }
 
     pub fn hash_password(password: &str) -> Result<String, String> {
+        Self::hash_password_with(password, "ui-server-password-length")
+    }
+
+    pub(crate) fn hash_password_with(
+        password: &str,
+        length_error: &'static str,
+    ) -> Result<String, String> {
         use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
-        if !(8..=128).contains(&password.len()) {
-            return Err("ui-server-password-length".into());
+        if !valid_password(password) {
+            return Err(length_error.into());
         }
         let salt = SaltString::encode_b64(&random::<16>()?).map_err(|error| error.to_string())?;
         Argon2::default()
@@ -184,23 +302,31 @@ impl Identity {
             .map_err(|error| error.to_string())
     }
 
-    pub fn authorize(&self, id: [u8; 16], password: &str) -> Result<(), String> {
+    pub(crate) fn verify_hash(
+        hash: &str,
+        password: &str,
+        invalid_error: &'static str,
+    ) -> Result<(), String> {
         use argon2::{Argon2, PasswordHash, PasswordVerifier};
-        self.check(id)?;
-        let hash = self
-            .admin_hash
-            .as_ref()
-            .ok_or("ui-server-password-unconfigured")?;
         let hash = PasswordHash::new(hash).map_err(|_| "Invalid password hash")?;
-        if password.len() <= 128
+        if password.len() <= MAX_PASSWORD_LEN
             && Argon2::default()
                 .verify_password(password.as_bytes(), &hash)
                 .is_ok()
         {
             Ok(())
         } else {
-            Err("ui-server-password-invalid".into())
+            Err(invalid_error.into())
         }
+    }
+
+    pub fn authorize(&self, id: [u8; 16], password: &str) -> Result<(), String> {
+        self.check(id)?;
+        let hash = self
+            .admin_hash
+            .as_ref()
+            .ok_or("ui-server-password-unconfigured")?;
+        Self::verify_hash(hash, password, "ui-server-password-invalid")
     }
 
     pub fn check(&self, id: [u8; 16]) -> Result<(), String> {
@@ -215,4 +341,79 @@ impl Identity {
 pub fn valid_name(value: &str) -> bool {
     let name = value.trim();
     !name.is_empty() && name.chars().count() <= 32 && !name.chars().any(char::is_control)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_length_limit_is_six_to_128() {
+        assert!(!valid_password("12345"));
+        assert!(!valid_password("密码"));
+        assert!(valid_password("密码一二三四"));
+        assert!(valid_password("123456"));
+        assert!(valid_password(&"a".repeat(128)));
+        assert!(!valid_password(&"a".repeat(129)));
+        assert_eq!(
+            Identity::hash_password("12345").unwrap_err(),
+            "ui-server-password-length"
+        );
+        assert!(Identity::hash_password("123456").is_ok());
+    }
+
+    #[test]
+    fn join_policy_transitions_and_verification() {
+        let mut policy = JoinPolicy::Allowed;
+        assert_eq!(policy.verify(None), Ok(()));
+
+        assert_eq!(
+            JoinPolicy::from_update(&policy, JoinAccess::PasswordRequired, None).unwrap_err(),
+            "ui-server-join-password-required"
+        );
+        assert_eq!(
+            JoinPolicy::from_update(&policy, JoinAccess::PasswordRequired, Some("12345"))
+                .unwrap_err(),
+            "ui-server-join-password-length"
+        );
+
+        policy = JoinPolicy::from_update(&policy, JoinAccess::PasswordRequired, Some("secret"))
+            .unwrap();
+        assert_eq!(policy.access(), JoinAccess::PasswordRequired);
+        assert_eq!(
+            policy.verify(None).unwrap_err(),
+            "ui-server-join-password-required"
+        );
+        assert_eq!(
+            policy.verify(Some("wrong1")).unwrap_err(),
+            "ui-server-join-password-invalid"
+        );
+        assert_eq!(policy.verify(Some("secret")), Ok(()));
+
+        // Empty password preserves existing hash when staying PasswordRequired.
+        let kept = JoinPolicy::from_update(&policy, JoinAccess::PasswordRequired, Some("")).unwrap();
+        assert_eq!(kept, policy);
+
+        // Switching away clears the hash.
+        let open = JoinPolicy::from_update(&policy, JoinAccess::NotAllowed, None).unwrap();
+        assert_eq!(open, JoinPolicy::NotAllowed);
+        assert_eq!(
+            open.verify(Some("secret")).unwrap_err(),
+            "ui-server-join-not-allowed"
+        );
+    }
+
+    #[test]
+    fn sealed_join_password_round_trips_and_checks_nonce() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = ServerKey::open(&dir.path().join("world.server.json")).unwrap();
+        let challenge = key.challenge().unwrap();
+        let sealed = seal_join_password(challenge.clone(), "abc123").unwrap();
+        assert_eq!(
+            key.open_join_password(Some(challenge), &sealed).unwrap(),
+            "abc123"
+        );
+        let other_challenge = key.challenge().unwrap();
+        assert!(key.open_join_password(Some(other_challenge), &sealed).is_err());
+    }
 }

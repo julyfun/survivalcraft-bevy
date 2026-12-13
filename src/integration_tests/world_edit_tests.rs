@@ -21,6 +21,7 @@ fn create(library: &Library, mode: u8) -> std::path::PathBuf {
                 original_version: "2.4".into(),
                 ..Default::default()
             },
+            None,
             catalog(),
             42,
         )
@@ -43,7 +44,7 @@ fn change(library: &Library, path: &Path, mode: Mode, name: &str) {
     let mut rules = draft.rules.clone();
     rules.mode = mode;
     rules.name = name.into();
-    library.apply_properties(&draft, rules, &catalog()).unwrap();
+    library.apply_properties(&draft, rules, None, &catalog()).unwrap();
 }
 fn json(path: &Path) -> serde_json::Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
@@ -194,7 +195,7 @@ fn world_edit_rejects_stale_drafts_invalid_names_and_cruel_mode_changes() {
     let bytes = fs::read(&path).unwrap();
     assert!(
         library
-            .apply_properties(&old, old.rules.clone(), &catalog())
+            .apply_properties(&old, old.rules.clone(), None, &catalog())
             .is_err()
     );
     assert_eq!(fs::read(&path).unwrap(), bytes);
@@ -202,10 +203,10 @@ fn world_edit_rejects_stale_drafts_invalid_names_and_cruel_mode_changes() {
     let draft = library.properties(&path, &catalog()).unwrap();
     let mut rules = draft.rules.clone();
     rules.mode = Mode::Creative;
-    assert!(library.apply_properties(&draft, rules, &catalog()).is_err());
+    assert!(library.apply_properties(&draft, rules, None, &catalog()).is_err());
     let mut rules = draft.rules.clone();
     rules.name = " invalid".into();
-    assert!(library.apply_properties(&draft, rules, &catalog()).is_err());
+    assert!(library.apply_properties(&draft, rules, None, &catalog()).is_err());
     change(&library, &path, Mode::Cruel, "Still Cruel");
     assert_eq!(json(&path)["world_rules"]["name"], "Still Cruel");
 }
@@ -223,13 +224,13 @@ fn world_edit_lock_is_enforced_by_the_running_server() {
     assert!(library.properties(&path, &catalog()).is_err());
     assert!(
         library
-            .apply_properties(&draft, draft.rules.clone(), &catalog())
+            .apply_properties(&draft, draft.rules.clone(), None, &catalog())
             .is_err()
     );
     client.shutdown().unwrap();
     assert!(
         library
-            .apply_properties(&draft, draft.rules.clone(), &catalog())
+            .apply_properties(&draft, draft.rules.clone(), None, &catalog())
             .is_err()
     );
 }
@@ -256,7 +257,7 @@ fn world_edit_adventure_baseline_survives_renaming_and_restarts_original_state()
     let mut rules = draft.rules.clone();
     rules.name = "Later".into();
     rules.adventure_respawn = false;
-    library.apply_properties(&draft, rules, &catalog()).unwrap();
+    library.apply_properties(&draft, rules, None, &catalog()).unwrap();
     assert_eq!(fs::read(&snapshot).unwrap(), baseline);
     let (mut core, lease) = library.load(&path, catalog()).unwrap();
     core.simulation
@@ -296,7 +297,7 @@ fn world_edit_recovers_failed_snapshot_commit_without_replacing_unrelated_bytes(
     let before = fs::read(&path).unwrap();
     let mut rules = draft.rules.clone();
     rules.mode = Mode::Adventure;
-    assert!(library.apply_properties(&draft, rules, &catalog()).is_err());
+    assert!(library.apply_properties(&draft, rules, None, &catalog()).is_err());
     assert_eq!(before, fs::read(&path).unwrap());
     assert!(path.with_extension("world-edit.json").is_file());
     // A manual or broken external writer must never be silently overwritten.

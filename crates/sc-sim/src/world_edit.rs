@@ -166,12 +166,13 @@ pub fn apply(
     draft: &Draft,
     rules: Rules,
     player: Option<PlayerEdit>,
+    join_password: Option<&str>,
     lease: &WorldLock,
     catalog: &Catalog,
 ) -> Result<(), String> {
     recover(&draft.path, lease, catalog)?;
     let before = fs::read_to_string(&draft.path).map_err(|e| e.to_string())?;
-    if let Some(transaction) = prepare(draft, rules, player, before, catalog)? {
+    if let Some(transaction) = prepare(draft, rules, player, join_password, before, catalog)? {
         let journal = draft.path.with_extension("world-edit.json");
         sc_core::save::write_atomic(&journal, &transaction)?;
         recover(&draft.path, lease, catalog)?;
@@ -182,6 +183,7 @@ pub fn prepare(
     draft: &Draft,
     mut rules: Rules,
     player: Option<PlayerEdit>,
+    join_password: Option<&str>,
     before: String,
     catalog: &Catalog,
 ) -> Result<Option<Transaction>, String> {
@@ -198,7 +200,8 @@ pub fn prepare(
     if original.mode == Mode::Cruel && rules.mode != Mode::Cruel {
         return Err("Cruel mode cannot be changed".into());
     }
-    if rules == original && player.is_none() {
+    let join_password = join_password.filter(|p| !p.is_empty());
+    if rules == original && player.is_none() && join_password.is_none() {
         return Ok(None);
     }
     let reset = !matches!(rules.mode, Mode::Creative | Mode::Adventure);
@@ -247,9 +250,31 @@ pub fn prepare(
         settings.respawn = rules.adventure_respawn;
         settings.mechanics = rules.survival_mechanics;
         settings.friendly_fire = rules.friendly_fire;
+        settings.join_access = rules.join_access;
         if reset {
             settings.reset_non_creative(Some(&original_settings));
         }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if rules.join_access != original.join_access || join_password.is_some() {
+        let next = saved
+            .players
+            .keys()
+            .next_back()
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let online = match &mut saved.online {
+            Some(online) => online,
+            None => saved
+                .online
+                .insert(sc_world::server_management::Identity::create(None, next)?),
+        };
+        online.join_policy = sc_world::server_management::JoinPolicy::from_update(
+            &online.join_policy,
+            rules.join_access,
+            join_password,
+        )?;
     }
     match player {
         Some(PlayerEdit::Rename(id, name)) => {

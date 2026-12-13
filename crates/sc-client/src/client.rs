@@ -411,6 +411,7 @@ impl Client {
             female,
             skin,
             token,
+            join_password: None,
         })?;
         let mut last_reply = Instant::now();
         let mut last_ping = Instant::now();
@@ -440,6 +441,7 @@ impl Client {
                         proposal = Some(sc_server::server_management::Action::Create {
                             settings: Box::new(settings),
                             password,
+                            join_password: None,
                         });
                         io.send(&ClientMessage::InspectServer {
                             version: VERSION,

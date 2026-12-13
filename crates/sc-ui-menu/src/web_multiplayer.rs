@@ -107,6 +107,7 @@ impl Join {
                 self.proposal = Some(sc_server::server_management::Action::Create {
                     settings: Box::new(settings),
                     password,
+                    join_password: None,
                 });
                 self.socket.send(&ClientMessage::InspectServer {
                     version: VERSION,
@@ -124,6 +125,7 @@ impl Join {
                 update_name: self.update_name,
                 female: false,
                 skin: String::new(),
+                join_password: None,
             })?;
         }
         let mut messages = self.socket.receive()?.into_iter();

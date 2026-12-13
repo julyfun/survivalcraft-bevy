@@ -973,21 +973,67 @@ impl Core {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn enable_management(&mut self, password: Option<&str>) -> Result<(), String> {
-        if let Some(identity) = &mut self.online {
-            if identity.admin_hash.is_none() {
-                identity.admin_hash = password
-                    .map(sc_world::server_management::Identity::hash_password)
-                    .transpose()?;
-            }
-        } else {
+    pub fn ensure_identity(&mut self) -> Result<&mut sc_world::server_management::Identity, String> {
+        if self.online.is_none() {
             let next = self
                 .simulation
                 .player_ids()
                 .next_back()
                 .unwrap_or(0)
                 .saturating_add(1);
-            self.online = Some(sc_world::server_management::Identity::create(password, next)?);
+            self.online = Some(sc_world::server_management::Identity::create(None, next)?);
+        }
+        Ok(self.online.as_mut().expect("identity initialized"))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn apply_join_policy(
+        &mut self,
+        access: sc_world::server_management::JoinAccess,
+        password: Option<&str>,
+    ) -> Result<(), String> {
+        let identity = self.ensure_identity()?;
+        let updated = sc_world::server_management::JoinPolicy::from_update(
+            &identity.join_policy,
+            access,
+            password,
+        )?;
+        let effective_access = updated.access();
+        identity.join_policy = updated;
+        let mut rules = self.rules();
+        rules.join_access = effective_access;
+        self.simulation.set_world_rules(Some(rules));
+        if let Some(mut settings) = self.simulation.world_settings().cloned() {
+            settings.join_access = effective_access;
+            self.simulation.set_world_settings(Some(settings));
+        }
+        Ok(())
+    }
+
+    pub fn join_policy(&self) -> sc_world::server_management::JoinPolicy {
+        self.online
+            .as_ref()
+            .map(|o| o.join_policy.clone())
+            .unwrap_or(match self.rules().join_access {
+                sc_world::server_management::JoinAccess::NotAllowed => {
+                    sc_world::server_management::JoinPolicy::NotAllowed
+                }
+                sc_world::server_management::JoinAccess::Allowed => {
+                    sc_world::server_management::JoinPolicy::Allowed
+                }
+                sc_world::server_management::JoinAccess::PasswordRequired => {
+                    sc_world::server_management::JoinPolicy::NotAllowed
+                }
+            })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enable_management(&mut self, password: Option<&str>) -> Result<(), String> {
+        let identity = self.ensure_identity()?;
+        if identity.admin_hash.is_none() {
+            identity.admin_hash = password
+                .map(sc_world::server_management::Identity::hash_password)
+                .transpose()?;
         }
         Ok(())
     }

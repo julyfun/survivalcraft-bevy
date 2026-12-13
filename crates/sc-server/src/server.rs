@@ -424,6 +424,8 @@ struct Peer {
     transport_failed: bool,
     #[cfg(not(target_arch = "wasm32"))]
     management_challenge: Option<crate::server_management::Challenge>,
+    #[cfg(not(target_arch = "wasm32"))]
+    remote_ip: Option<std::net::IpAddr>,
 }
 
 fn ordered_command(message: &ClientMessage) -> bool {
@@ -469,6 +471,8 @@ impl Peer {
             transport_failed: false,
             #[cfg(not(target_arch = "wasm32"))]
             management_challenge: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            remote_ip: None,
         }
     }
 
@@ -587,7 +591,11 @@ pub struct Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     management_key: Option<Arc<crate::server_management::ServerKey>>,
     #[cfg(not(target_arch = "wasm32"))]
+    management_enabled: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     last_management: Option<Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
+    join_failures: HashMap<std::net::IpAddr, Instant>,
     #[cfg(not(target_arch = "wasm32"))]
     world_deleted: bool,
 }
@@ -680,7 +688,11 @@ impl Runtime {
             #[cfg(not(target_arch = "wasm32"))]
             management_key: None,
             #[cfg(not(target_arch = "wasm32"))]
+            management_enabled: false,
+            #[cfg(not(target_arch = "wasm32"))]
             last_management: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            join_failures: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             world_deleted: false,
         }
@@ -700,6 +712,7 @@ impl Runtime {
             update_name: false,
             female: false,
             skin: String::new(),
+            join_password: None,
         })?;
         runtime.poll_io();
         Ok((runtime, io))
@@ -719,6 +732,11 @@ impl Runtime {
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn enable_management(&mut self, key: Arc<crate::server_management::ServerKey>) {
+        self.management_key = Some(key);
+        self.management_enabled = true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enable_server_key(&mut self, key: Arc<crate::server_management::ServerKey>) {
         self.management_key = Some(key);
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -788,9 +806,14 @@ impl Runtime {
         if let Some(listener) = &self.listener {
             for _ in 0..16 {
                 match listener.accept() {
-                    Ok((s, _)) if self.peers.len() < 32 => {
+                    Ok((s, addr)) if self.peers.len() < 32 => {
                         if let Ok(w) = Wire::new(s) {
-                            self.peers.push(Peer::new(ServerIo::Tcp(w)));
+                            let mut peer = Peer::new(ServerIo::Tcp(w));
+                            #[cfg(not(target_arch = "wasm32"))]
+                            {
+                                peer.remote_ip = Some(addr.ip());
+                            }
+                            self.peers.push(peer);
                         }
                     }
                     Ok(_) => {}
@@ -894,6 +917,7 @@ impl Runtime {
                         update_name,
                         female,
                         skin,
+                        join_password,
                     } if peer.id.is_none() => {
                         if version != VERSION {
                             let _ = peer
@@ -902,8 +926,24 @@ impl Runtime {
                             dead.push(i);
                             break;
                         }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if matches!(peer.io, ServerIo::Tcp(_)) {
+                            let challenge = peer.management_challenge.take();
+                            let remote_ip = peer.remote_ip;
+                            if let Err(reason) = self.authorize_join(
+                                remote_ip,
+                                challenge,
+                                join_password.as_deref(),
+                            ) {
+                                let _ = self.peers[i].io.send(&ServerMessage::Error(reason));
+                                dead.push(i);
+                                break;
+                            }
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        let _ = join_password;
                         if crate::server_connection::valid_name(&name)
-                            && matches!(peer.io, ServerIo::Tcp(_))
+                            && matches!(self.peers[i].io, ServerIo::Tcp(_))
                             && let Some(token) = token.as_deref()
                             && let Some(old) = self.stale_peer_for(token, &dead, &goodbyes)
                         {
@@ -1525,6 +1565,14 @@ impl Runtime {
             .as_ref()
             .ok_or("ui-server-management-unavailable")?;
         let action = key.open_request(challenge, ciphertext)?;
+        if !self.management_enabled
+            && matches!(
+                action,
+                Action::Create { .. } | Action::Edit { .. } | Action::DeleteWorld { .. }
+            )
+        {
+            return Err("ui-server-management-unavailable".into());
+        }
         let online = self
             .core
             .online
@@ -1552,18 +1600,22 @@ impl Runtime {
                 world,
                 rules,
                 password,
+                join_password,
                 character,
             } => {
                 online.check(world)?;
                 let character = character
                     .map(|rename| self.core.character_rename(rename))
                     .transpose()?;
-                let Some(rules) = rules.filter(|rules| *rules != self.core.rules()) else {
+                let join_password = join_password.filter(|p| !p.is_empty());
+                let rules_changed = rules.as_ref().is_some_and(|r| *r != self.core.rules());
+                if !rules_changed && join_password.is_none() {
                     if let Some((id, name)) = character {
                         self.core.rename_character(id, name)?;
                     }
                     return Ok(false);
-                };
+                }
+                let rules = rules.unwrap_or_else(|| self.core.rules());
                 self.authorize_management(
                     world,
                     password
@@ -1579,6 +1631,7 @@ impl Runtime {
                     &draft,
                     rules,
                     character.map(|(id, name)| sc_sim::authority::edit::PlayerEdit::Rename(id, name)),
+                    join_password.as_deref(),
                     lease,
                     &catalog,
                 )?;
@@ -1626,6 +1679,56 @@ impl Runtime {
             .as_ref()
             .ok_or("ui-server-management-unavailable")?
             .authorize(world, password)
+    }
+
+    fn authorize_join(
+        &mut self,
+        remote_ip: Option<std::net::IpAddr>,
+        challenge: Option<crate::server_management::Challenge>,
+        ciphertext: Option<&[u8]>,
+    ) -> Result<(), String> {
+        let policy = self.core.join_policy();
+        let decrypted = if matches!(
+            policy,
+            crate::server_management::JoinPolicy::PasswordRequired { .. }
+        ) {
+            if let Some(ip) = remote_ip
+                && self
+                    .join_failures
+                    .get(&ip)
+                    .is_some_and(|last| last.elapsed() < Duration::from_secs(1))
+            {
+                return Err("ui-server-management-retry".into());
+            }
+            match ciphertext {
+                Some(bytes) => {
+                    let key = self
+                        .management_key
+                        .as_ref()
+                        .ok_or("ui-server-join-password-required")?;
+                    Some(
+                        key.open_join_password(challenge, bytes)
+                            .map_err(|_| "ui-server-join-password-invalid")?,
+                    )
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        if let Err(error) = policy.verify(decrypted.as_deref()) {
+            if error == "ui-server-join-password-invalid"
+                && let Some(ip) = remote_ip
+            {
+                self.join_failures
+                    .retain(|_, last| last.elapsed() < Duration::from_secs(1));
+                if self.join_failures.len() < 256 {
+                    self.join_failures.insert(ip, Instant::now());
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -2255,6 +2358,7 @@ fn saved_broadcast_skips_unauthenticated_peers() {
             update_name: false,
             female: false,
             skin: String::new(),
+            join_password: None,
         })
         .unwrap();
     runtime.poll_io();

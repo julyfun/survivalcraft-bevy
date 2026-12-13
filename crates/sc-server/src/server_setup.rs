@@ -266,7 +266,7 @@ impl Lobby {
             .filter_map(|(i, v)| v.order.map(|order| (i, order)))
             .min_by_key(|(_, order)| *order)
             .map(|(i, _)| i);
-        let mut proposal: Option<(usize, Settings, Option<String>)> = None;
+        let mut proposal: Option<(usize, Settings, Option<String>, Option<String>)> = None;
         let mut dead = Vec::new();
         for (index, visitor) in self.visitors.iter_mut().enumerate() {
             let timeout = if visitor.hello.is_some() { 15 } else { 5 };
@@ -305,12 +305,15 @@ impl Lobby {
                         let action = self.key.open_request(visitor.challenge.take(), &ciphertext);
                         if visitor.hello.is_some() {
                             let error = match action {
-                                Ok(Action::Create { settings, password })
-                                    if owner == Some(index)
-                                        && visitor.shown == Some(SetupState::Create)
-                                        && proposal.is_none() =>
+                                Ok(Action::Create {
+                                    settings,
+                                    password,
+                                    join_password,
+                                }) if owner == Some(index)
+                                    && visitor.shown == Some(SetupState::Create)
+                                    && proposal.is_none() =>
                                 {
-                                    proposal = Some((index, *settings, Some(password)));
+                                    proposal = Some((index, *settings, Some(password), join_password));
                                     continue;
                                 }
                                 Err(error) => error,
@@ -323,10 +326,13 @@ impl Lobby {
                             });
                         } else {
                             let error = match action {
-                                Ok(Action::Create { settings, password })
-                                    if owner.is_none() && proposal.is_none() =>
+                                Ok(Action::Create {
+                                    settings,
+                                    password,
+                                    join_password,
+                                }) if owner.is_none() && proposal.is_none() =>
                                 {
-                                    proposal = Some((index, *settings, Some(password)));
+                                    proposal = Some((index, *settings, Some(password), join_password));
                                     continue;
                                 }
                                 Ok(Action::Create { .. }) => "ui-server-setup-not-owner".into(),
@@ -401,9 +407,11 @@ impl Lobby {
                 }
             }
         }
-        if let Some((owner, settings, password)) = proposal.filter(|(i, _, _)| !dead.contains(i)) {
+        if let Some((owner, settings, password, join_password)) =
+            proposal.filter(|(i, _, _, _)| !dead.contains(i))
+        {
             let standalone = self.visitors[owner].hello.is_none();
-            let result = self.create(settings, password.as_deref());
+            let result = self.create(settings, password.as_deref(), join_password.as_deref());
             match result {
                 Ok(core) => {
                     if standalone {
@@ -488,7 +496,12 @@ impl Lobby {
         }
         Ok(None)
     }
-    pub fn create(&mut self, mut settings: Settings, password: Option<&str>) -> Result<Core, String> {
+    pub fn create(
+        &mut self,
+        mut settings: Settings,
+        password: Option<&str>,
+        join_password: Option<&str>,
+    ) -> Result<Core, String> {
         settings.validate_supported()?;
         if !sc_world::world_browser::NEW_MODES.contains(&settings.mode)
             || settings.original_version != "2.4"
@@ -519,10 +532,16 @@ impl Lobby {
             },
             self.catalog.clone(),
         )?;
+        let join_access = settings.join_access;
         core.apply_initial_rules(settings.rules()?)?;
         core.simulation.set_world_settings(Some(settings));
         #[cfg(not(target_arch = "wasm32"))]
-        core.enable_management(password)?;
+        {
+            core.enable_management(password)?;
+            core.apply_join_policy(join_access, join_password)?;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (join_access, join_password);
         core.ensure_adventure_snapshot()?;
         core.save()?;
         Ok(core)

@@ -199,6 +199,7 @@ impl Peer {
             update_name: false,
             female: false,
             skin: String::new(),
+            join_password: None,
         })?;
         Ok(Self {
             stats: None,

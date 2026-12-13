@@ -137,6 +137,7 @@ fn electric_memory_mode_conversion_library_and_adventure_snapshot_preserve_save(
                 original_version: "2.4".into(),
                 ..Default::default()
             },
+            None,
             Catalog::load(Path::new("assets")).unwrap(),
             42,
         )
@@ -155,7 +156,7 @@ fn electric_memory_mode_conversion_library_and_adventure_snapshot_preserve_save(
         let draft = library.properties(&path, &cat).unwrap();
         let mut rules = draft.rules.clone();
         rules.mode = mode;
-        library.apply_properties(&draft, rules, &cat).unwrap();
+        library.apply_properties(&draft, rules, None, &cat).unwrap();
         assert_eq!(saved(&path)["version"], sc_sim::authority::SAVE_VERSION);
         let cfg = sc_sim::world_extensions::saved_config(&path).unwrap();
         let mut loaded = open(cfg).unwrap();

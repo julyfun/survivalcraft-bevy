@@ -854,7 +854,7 @@ pub fn lifecycle(world: &mut World) {
             return;
         }
         let password = std::mem::take(&mut browser.server_password);
-        if !(8..=128).contains(&password.len()) {
+        if !sc_world::server_management::valid_password(&password) {
             browser.error = "ui-server-password-length".into();
             browser.dirty = true;
             return;
@@ -1033,7 +1033,7 @@ fn run_desktop(world: &mut World, request: Request) {
                         return library.properties(&path, &catalog).map(Job::Properties);
                     }
                     Request::Apply(draft, rules) => {
-                        library.apply_properties(&draft, rules, &catalog)?;
+                        library.apply_properties(&draft, rules, None, &catalog)?;
                         return Ok(Job::Closed);
                     }
                     Request::ApplyPlayer(draft, edit) => {
@@ -1046,7 +1046,7 @@ fn run_desktop(world: &mut World, request: Request) {
                         };
                     }
                     Request::Create => {
-                        let (core, _lease) = library.create(settings, catalog, elapsed)?;
+                        let (core, _lease) = library.create(settings, None, catalog, elapsed)?;
                         return Ok(Job::CreatedLocal(core.storage.save));
                     }
                     Request::Load(path, profile) => {
@@ -2455,6 +2455,7 @@ fn activate(
                             sc_server::server_management::Action::Create {
                                 settings: Box::new(browser.form.clone()),
                                 password,
+                                join_password: None,
                             },
                             None,
                         )
@@ -2601,6 +2602,7 @@ fn apply_server_changes(
                     world: id,
                     rules: Some(rules),
                     password: Some(take_server_password(browser)?),
+                    join_password: None,
                     character: None,
                 },
                 None,
@@ -2611,7 +2613,7 @@ fn apply_server_changes(
 }
 
 fn take_server_password(browser: &mut Browser) -> Result<String, String> {
-    if !(8..=128).contains(&browser.server_password.len()) {
+    if !sc_world::server_management::valid_password(&browser.server_password) {
         return Err("ui-server-password-length".into());
     }
     Ok(std::mem::take(&mut browser.server_password))

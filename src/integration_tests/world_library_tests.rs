@@ -44,7 +44,7 @@ fn world_library_empty_menu_and_invalid_creation_do_not_write() {
         {
             invalid.starting_position = 2;
         }
-        assert!(library.create(invalid, catalog(), 42).is_err());
+        assert!(library.create(invalid, None, catalog(), 42).is_err());
     }
     assert!(!root.exists());
     assert_eq!(settings("Seed", 2, "42").generator_seed(999), 1552);
@@ -59,7 +59,7 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
         root: directory.path().into(),
     };
     let (core, lease) = library
-        .create(settings("Alpha", 2, "42"), catalog(), 999)
+        .create(settings("Alpha", 2, "42"), None, catalog(), 999)
         .unwrap();
     let path = core.storage.save.clone();
     assert!(path.ends_with("Worlds/World/world.server.json"));
@@ -122,7 +122,7 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
     assert_eq!(entries[0].players, 1);
     assert!(entries[0].error.is_none());
     let (beta, lease) = library
-        .create(settings("Beta", 0, "0"), catalog(), 999)
+        .create(settings("Beta", 0, "0"), None, catalog(), 999)
         .unwrap();
     assert!(
         beta.storage
@@ -158,7 +158,7 @@ fn world_library_lists_corruption_without_replacing_it_and_enforces_capacity() {
     }
     assert!(
         library
-            .create(settings("Thirty First", 2, "42"), catalog(), 999)
+            .create(settings("Thirty First", 2, "42"), None, catalog(), 999)
             .is_err()
     );
     assert!(!directory.path().join("Worlds").exists());
@@ -172,7 +172,7 @@ fn world_library_rejects_settings_drift_and_unsupported_versions() {
         root: directory.path().into(),
     };
     let (core, lease) = library
-        .create(settings("Stable", 3, "42"), catalog(), 999)
+        .create(settings("Stable", 3, "42"), None, catalog(), 999)
         .unwrap();
     let path = core.storage.save.clone();
     drop(core);
@@ -207,7 +207,7 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
     };
     let mut form = settings("Network", 1, "42");
     form.friendly_fire = false;
-    let (core, lease) = library.create(form, catalog(), 999).unwrap();
+    let (core, lease) = library.create(form, None, catalog(), 999).unwrap();
     let path = core.storage.save.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -225,6 +225,7 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
             update_name: false,
             female: false,
             skin: String::new(),
+            join_password: None,
         })
         .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(4);
@@ -269,7 +270,7 @@ fn world_library_failed_exit_save_is_reported_and_server_still_releases_lease() 
         root: directory.path().into(),
     };
     let (core, lease) = library
-        .create(settings("Failure", 2, "42"), catalog(), 999)
+        .create(settings("Failure", 2, "42"), None, catalog(), 999)
         .unwrap();
     let path = core.storage.save.clone();
     let (mut client, _) = Client::local_locked(core, None, lease).unwrap();

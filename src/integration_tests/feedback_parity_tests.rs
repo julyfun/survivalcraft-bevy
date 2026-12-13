@@ -323,7 +323,7 @@ fn falling_state_survives_save_reload_and_rejects_inconsistent_legacy_headers() 
     // Flat worlds permit Adventure/Creative properties; ordinary survival
     // mode administration is deliberately unavailable for these private courses.
     rules.mode = sc_world::world_rules::Mode::Adventure;
-    library.apply_properties(&draft, rules, &catalog).unwrap();
+    library.apply_properties(&draft, rules, None, &catalog).unwrap();
     let mut reloaded = make_core(dir.path());
     assert_eq!(
         reloaded.simulation.moving_active().next().unwrap().position,
@@ -402,6 +402,7 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
             update_name: false,
             female: false,
             skin: String::new(),
+            join_password: None,
         })
         .unwrap();
     }

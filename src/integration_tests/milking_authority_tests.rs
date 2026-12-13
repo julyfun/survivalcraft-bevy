@@ -278,6 +278,7 @@ fn udder_world_library_mode_conversion_and_adventure_restart_preserve_cooldown_a
                 original_version: "2.4".into(),
                 ..Default::default()
             },
+            None,
             Catalog::load(std::path::Path::new("assets")).unwrap(),
             42,
         )
@@ -308,7 +309,7 @@ fn udder_world_library_mode_conversion_and_adventure_restart_preserve_cooldown_a
         let draft = library.properties(&path, &catalog).unwrap();
         let mut rules = draft.rules.clone();
         rules.mode = mode;
-        library.apply_properties(&draft, rules, &catalog).unwrap();
+        library.apply_properties(&draft, rules, None, &catalog).unwrap();
         assert!(library.list().unwrap().iter().all(|e| e.error.is_none()));
         let cfg = sc_sim::world_extensions::saved_config(&path).unwrap();
         let mut c = Core::open(cfg, catalog).unwrap();

@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 58;
+pub const VERSION: u32 = 59;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -176,6 +176,8 @@ pub enum ClientMessage {
         female: bool,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         skin: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        join_password: Option<Vec<u8>>,
     },
     Command {
         sequence: u64,
@@ -583,8 +585,8 @@ mod remote_player_tests {
     use super::*;
 
     #[test]
-    fn remote_player_view_round_trips_held_item_and_aim_on_v58() {
-        assert_eq!(VERSION, 58);
+    fn remote_player_view_round_trips_held_item_and_aim_on_v59() {
+        assert_eq!(VERSION, 59);
         let aim = crate::weapon_aim::View {
             slot: 0,
             direction: [0., 0., -1.],

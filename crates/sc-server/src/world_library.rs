@@ -156,6 +156,7 @@ impl Library {
     pub fn create(
         &self,
         settings: Settings,
+        join_password: Option<&str>,
         catalog: Catalog,
         elapsed_millis: u64,
     ) -> Result<(Core, WorldLock), String> {
@@ -187,7 +188,12 @@ impl Library {
             .ok_or("No available world directory")?
             .join("world.server.json");
         let lease = WorldLock::acquire(&save)?;
-        let core = initialize(Config { save, ..config }, settings, catalog)?;
+        let join_access = settings.join_access;
+        let mut core = initialize(Config { save, ..config }, settings, catalog)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        core.apply_join_policy(join_access, join_password)?;
+        #[cfg(target_arch = "wasm32")]
+        let _ = (join_access, join_password);
         core.save()?;
         Ok((core, lease))
     }
@@ -207,11 +213,12 @@ impl Library {
         &self,
         draft: &Draft,
         rules: sc_world::world_rules::Rules,
+        join_password: Option<&str>,
         catalog: &Catalog,
     ) -> Result<(), String> {
         let expected = self.resolve(draft.path())?;
         let lease = WorldLock::acquire(&expected)?;
-        sc_sim::authority::edit::apply(draft, rules, None, &lease, catalog)
+        sc_sim::authority::edit::apply(draft, rules, None, join_password, &lease, catalog)
     }
     pub fn apply_player(
         &self,
@@ -221,7 +228,7 @@ impl Library {
     ) -> Result<(), String> {
         let expected = self.resolve(draft.path())?;
         let lease = WorldLock::acquire(&expected)?;
-        sc_sim::authority::edit::apply(draft, draft.rules.clone(), Some(edit), &lease, catalog)
+        sc_sim::authority::edit::apply(draft, draft.rules.clone(), Some(edit), None, &lease, catalog)
     }
     pub fn delete(&self, entry: &Entry) -> Result<(), String> {
         self.resolve(&entry.path)?;

@@ -13,7 +13,7 @@ fn change(library: &Library, path: &std::path::Path, mode: Mode) {
     let mut rules = draft.rules.clone();
     rules.mode = mode;
     rules.adventure_respawn = true;
-    library.apply_properties(&draft, rules, &catalog).unwrap();
+    library.apply_properties(&draft, rules, None, &catalog).unwrap();
 }
 fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -30,6 +30,7 @@ fn setup(mode: Mode, tcp: bool) -> (Harness, usize, usize, u64, String) {
                 original_version: "2.4".into(),
                 ..Default::default()
             },
+            None,
             cat.clone(),
             42,
         )

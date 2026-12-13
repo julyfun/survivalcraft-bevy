@@ -53,6 +53,7 @@ pub struct Rules {
     pub adventure_respawn: bool,
     pub survival_mechanics: bool,
     pub friendly_fire: bool,
+    pub join_access: crate::server_management::JoinAccess,
 }
 impl Default for Rules {
     fn default() -> Self {
@@ -63,6 +64,7 @@ impl Default for Rules {
             adventure_respawn: true,
             survival_mechanics: true,
             friendly_fire: true,
+            join_access: crate::server_management::JoinAccess::Allowed,
         }
     }
 }
@@ -124,6 +126,7 @@ pub fn import_rules(path: &std::path::Path) -> Result<Rules, String> {
         adventure_respawn: boolean("IsAdventureRespawnAllowed")?,
         survival_mechanics: boolean("AreAdventureSurvivalMechanicsEnabled")?,
         friendly_fire: boolean("IsFriendlyFireEnabled")?,
+        join_access: crate::server_management::JoinAccess::Allowed,
     };
     if !r.valid() {
         return Err("Invalid original world name".into());

@@ -36,6 +36,7 @@ fn connect(server: &Service, name: &str) -> ClientIo {
         update_name: false,
         female: false,
         skin: String::new(),
+        join_password: None,
     })
     .unwrap();
     io
@@ -104,6 +105,7 @@ fn create(server: &mut Service, io: &mut ClientIo, settings: Settings) {
         Action::Create {
             settings: Box::new(settings),
             password: PASSWORD.into(),
+            join_password: None,
         },
     );
 }
@@ -150,6 +152,7 @@ fn managed_server_authenticates_world_changes_and_character_lifecycle() {
             world: world.id,
             rules: None,
             password: None,
+            join_password: None,
             character: Some(rename("  Scout  ")),
         },
     );
@@ -174,6 +177,7 @@ fn managed_server_authenticates_world_changes_and_character_lifecycle() {
             world: world.id,
             rules: None,
             password: None,
+            join_password: None,
             character: Some(rename("neighbor")),
         },
     );
@@ -201,6 +205,7 @@ fn managed_server_authenticates_world_changes_and_character_lifecycle() {
             world: world.id,
             rules: Some(rules.clone()),
             password: None,
+            join_password: None,
             character: Some(rename("Navigator")),
         },
     );
@@ -216,6 +221,7 @@ fn managed_server_authenticates_world_changes_and_character_lifecycle() {
             world: world.id,
             rules: Some(rules.clone()),
             password: Some("wrong password".into()),
+            join_password: None,
             character: Some(rename("Navigator")),
         },
     );
@@ -238,6 +244,7 @@ fn managed_server_authenticates_world_changes_and_character_lifecycle() {
             world: world.id,
             rules: Some(rules),
             password: Some(PASSWORD.into()),
+            join_password: None,
             character: Some(rename("Navigator")),
         },
     );
@@ -264,6 +271,7 @@ fn managed_server_authenticates_world_changes_and_character_lifecycle() {
             world: world.id,
             rules: None,
             password: None,
+            join_password: None,
             character: Some(rename("Explorer")),
         },
     );
@@ -354,6 +362,7 @@ fn managed_server_resumes_the_same_character_with_a_local_profile_name() {
             update_name: true,
             female: false,
             skin: String::new(),
+            join_password: None,
         })
         .unwrap();
     let ServerMessage::Welcome {
@@ -428,6 +437,7 @@ fn setup_first_hello_wins_spectator_cannot_create_and_disconnect_transfers_lease
             update_name: false,
             female: false,
             skin: String::new(),
+            join_password: None,
         })
         .unwrap();
     state(&mut server, &mut delayed, SetupState::Waiting);
@@ -509,6 +519,7 @@ fn setup_rejects_unsupported_configuration_then_hands_every_connection_to_one_wo
         update_name: false,
         female: false,
         skin: String::new(),
+        join_password: None,
     })
     .unwrap();
     until(&mut server, &mut late, |m| {
@@ -559,6 +570,7 @@ fn setup_rejects_unsupported_configuration_then_hands_every_connection_to_one_wo
             update_name: false,
             female: false,
             skin: String::new(),
+            join_password: None,
         })
         .unwrap();
     assert!(
@@ -730,7 +742,7 @@ fn setup_cancel_after_proposal_drains_welcome_and_retains_the_accepted_identity(
         };
         cancel.store(true, Ordering::Release);
         drop(status_rx);
-        let core = lobby.create(proposal, Some(PASSWORD)).unwrap();
+        let core = lobby.create(proposal, Some(PASSWORD), None).unwrap();
         let mut runtime = Runtime::with_lock(
             core,
             None,
@@ -761,6 +773,7 @@ fn setup_invalid_protocol_and_expired_owner_do_not_block_the_next_visitor() {
         update_name: false,
         female: false,
         skin: String::new(),
+        join_password: None,
     })
     .unwrap();
     assert!(
@@ -839,6 +852,7 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
         Action::Create {
             settings: Box::new(settings()),
             password: PASSWORD.into(),
+            join_password: None,
         },
     )
     .unwrap();
@@ -890,6 +904,7 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
         Action::Create {
             settings: Box::new(settings()),
             password: PASSWORD.into(),
+            join_password: None,
         },
     )
     .unwrap();

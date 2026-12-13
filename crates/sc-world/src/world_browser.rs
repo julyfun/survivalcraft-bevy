@@ -188,6 +188,8 @@ pub struct Settings {
     pub supernatural: bool,
     #[serde(rename = "IsFriendlyFireEnabled")]
     pub friendly_fire: bool,
+    #[serde(rename = "JoinAccess", default)]
+    pub join_access: crate::server_management::JoinAccess,
     #[serde(rename = "StartingPositionMode")]
     pub starting_position: u8,
     #[serde(rename = "TerrainGenerationMode")]
@@ -232,6 +234,7 @@ impl Default for Settings {
             mechanics: true,
             supernatural: true,
             friendly_fire: true,
+            join_access: crate::server_management::JoinAccess::Allowed,
             starting_position: 0,
             terrain: 0,
             island: [400.; 2],
@@ -260,6 +263,7 @@ impl Settings {
             adventure_respawn: self.respawn,
             survival_mechanics: self.mechanics,
             friendly_fire: self.friendly_fire,
+            join_access: self.join_access,
         })
     }
     /// Fail closed until the corresponding generation adapters are implemented.
@@ -277,6 +281,7 @@ impl Settings {
             respawn: self.respawn,
             mechanics: self.mechanics,
             friendly_fire: self.friendly_fire,
+            join_access: self.join_access,
             ..Default::default()
         };
         if self != &baseline {
@@ -380,6 +385,7 @@ impl Settings {
             && self.mechanics == other.mechanics
             && self.supernatural == other.supernatural
             && self.friendly_fire == other.friendly_fire
+            && self.join_access == other.join_access
             && self.texture == other.texture
             && self.palette == other.palette
     }
