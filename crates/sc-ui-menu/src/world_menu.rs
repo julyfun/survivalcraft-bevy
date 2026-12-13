@@ -1866,10 +1866,9 @@ fn sync_menu_dialogs(
             },
         ),
         MenuDialog::Skin(_) => {
-            let form = browser
-                .player_setup
-                .as_ref()
-                .expect("MenuDialog::Skin requires player_setup");
+            let Some(form) = browser.player_setup.as_ref() else {
+                return;
+            };
             player_setup::spawn_skin_dialog(commands, form, portrait)
         }
         _ => {
@@ -2369,6 +2368,7 @@ fn mode_key(mode: u8) -> &'static str {
         "ui-mode-adventure",
     ][mode as usize]
 }
+#[expect(clippy::too_many_arguments, reason = "Bevy observer parameters")]
 fn activate(
     event: On<Activate>,
     actions: Query<(&Action, Has<InteractionDisabled>)>,
