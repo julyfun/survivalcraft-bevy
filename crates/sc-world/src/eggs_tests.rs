@@ -87,12 +87,13 @@ fn egg_packing_and_invalid_type_access_follow_original_short_circuits() {
 #[test]
 fn eggs_original_all_2016_eight_way_selector_pairs() {
     let r = reference();
-    for row in r["selector"].as_array().unwrap() {
-        let levels = std::array::from_fn(|i| row["levels"][i].as_f64().unwrap() as f32);
+    let rows = r["selector"].as_array().unwrap();
+    assert_eq!(rows.len(), 2016);
+    for row in rows {
+        let levels: [f32; 8] = std::array::from_fn(|i| row["levels"][i].as_f64().unwrap() as f32);
         assert_eq!(
-            crate::herding::selected::<8>(row["alive"].as_bool().unwrap(), levels),
+            crate::herding::selected(row["alive"].as_bool().unwrap(), levels),
             row["selected"].as_u64().map(|v| v as usize)
         );
     }
-    assert_eq!(r["selector"].as_array().unwrap().len(), 2016);
 }

@@ -30,16 +30,36 @@ pub fn center<'a>(
     // 3D vector division multiplies by the single-precision reciprocal.
     (count > 0).then(|| sum * (1. / count as f32))
 }
-/// Declared stable order for process-dependent original equal-priority components:
-/// Walk, look, flee, chase, herd. Strictly higher importance wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Behavior {
+    Walk,
+    Look,
+    Fear,
+    Chase,
+    Herd,
+    Eat,
+    RandomFeed,
+    LayEgg,
+    Fly,
+    Swim,
+    FlyEscape,
+    SwimEscape,
+    Mount,
+}
+
 pub fn selected<const N: usize>(alive: bool, levels: [f32; N]) -> Option<usize> {
+    select(alive, levels.into_iter().enumerate())
+}
+
+/// Only positive importance wins. Ties keep the first candidate.
+pub fn select<T>(alive: bool, candidates: impl IntoIterator<Item = (T, f32)>) -> Option<T> {
     let mut result = None;
     let mut best = 0.;
     if alive {
-        for (i, value) in levels.into_iter().enumerate() {
+        for (candidate, value) in candidates {
             if value > best {
                 best = value;
-                result = Some(i);
+                result = Some(candidate);
             }
         }
     }
@@ -168,3 +188,18 @@ impl State {
     }
 }
 
+#[test]
+fn selection_preserves_candidate_order() {
+    use Behavior::*;
+    let behaviors = [
+        Walk, Look, Fear, Chase, Herd, Eat, RandomFeed, LayEgg, Fly, Swim, FlyEscape, SwimEscape,
+        Mount,
+    ];
+    for winner in behaviors {
+        let candidates = behaviors.map(|b| (b, if b == winner { 2. } else { 1. }));
+        assert_eq!(select(true, candidates), Some(winner));
+    }
+    assert_eq!(select(true, [(Mount, 1.), (Walk, 1.)]), Some(Mount));
+    assert_eq!(select(true, behaviors.map(|b| (b, 0.))), None);
+    assert_eq!(select(false, [(Walk, 1.)]), None);
+}

@@ -447,6 +447,7 @@ impl Engine<'_> {
         herds: &BTreeMap<BodyId, &str>,
     ) -> Result<(), String> {
         use crate::creature_reactions::{VoiceCall, select_voice};
+        use sc_world::herding::Behavior::*;
         use sc_world::{
             chase_server::chase_profile, creature_behavior as behavior, creature_fear as fear,
         };
@@ -607,16 +608,6 @@ impl Engine<'_> {
         if lp.is_some() && n.laying.is_none() {
             n.laying = Some(sc_world::lay_egg::State::new(seed ^ 0x4c415945));
         }
-        let li = n.laying.as_ref().map_or(0., |s| s.importance);
-        let ri = n.random_feed.as_ref().map_or(0., |r| r.importance);
-        let ei = n.eating.as_ref().map_or(0., |e| e.importance);
-        let fi = n.fear.as_ref().map_or(0., |f| f.importance);
-        let ci = n.chase.as_ref().map_or(0., |c| c.importance);
-        let hi = n.herd.as_ref().map_or(0., |h| h.importance);
-        let ai = n.fly.as_ref().map_or(0., |s| s.importance);
-        let wi = n.swim.as_ref().map_or(0., |s| s.importance);
-        let xi = n.fly_escape.as_ref().map_or(0., |s| s.importance);
-        let si = n.swim_escape.as_ref().map_or(0., |s| s.importance);
         let mount_behavior = if let Some(mount) = self
             .ecs
             .resource::<sc_world::riding::Profiles>()
@@ -641,25 +632,32 @@ impl Engine<'_> {
         } else {
             sc_world::riding::Behavior::Free
         };
-        let levels = [
-            b.walk.importance,
-            b.look.importance,
-            fi,
-            ci,
-            hi,
-            ei,
-            ri,
-            li,
-            ai,
-            wi,
-            xi,
-            si,
-            mount_behavior.importance(),
+        let idle_candidates = [(Walk, b.walk.importance), (Look, b.look.importance)];
+        let actions = [
+            (Fear, n.fear.as_ref().map_or(0., |s| s.importance)),
+            (Chase, n.chase.as_ref().map_or(0., |s| s.importance)),
+            (Herd, n.herd.as_ref().map_or(0., |s| s.importance)),
+            (Eat, n.eating.as_ref().map_or(0., |s| s.importance)),
+            (
+                RandomFeed,
+                n.random_feed.as_ref().map_or(0., |s| s.importance),
+            ),
+            (LayEgg, n.laying.as_ref().map_or(0., |s| s.importance)),
+            (Fly, n.fly.as_ref().map_or(0., |s| s.importance)),
+            (Swim, n.swim.as_ref().map_or(0., |s| s.importance)),
+            (
+                FlyEscape,
+                n.fly_escape.as_ref().map_or(0., |s| s.importance),
+            ),
+            (
+                SwimEscape,
+                n.swim_escape.as_ref().map_or(0., |s| s.importance),
+            ),
+            (Mount, mount_behavior.importance()),
         ];
-        let selected = sc_world::herding::selected(me.health > 0., levels);
-        let mount_active = selected == Some(12);
-        let fear_active = selected == Some(2);
-        let chase_active = selected == Some(3);
+        let selected =
+            sc_world::herding::select(me.health > 0., idle_candidates.into_iter().chain(actions));
+        let mount_active = selected == Some(Mount);
         let mut idle = b.update_components(
             self.terrain,
             &mut n.pilot,
@@ -672,10 +670,12 @@ impl Engine<'_> {
                 time: self.frame.game_time,
                 dt,
             },
-            levels[2..].iter().copied().fold(0., f32::max),
+            actions
+                .iter()
+                .fold(0_f32, |best, &(_, value)| best.max(value)),
             [idle_profile.walk, idle_profile.look],
         );
-        for (fly, state, slot) in [(true, n.fly.as_mut(), 8), (false, n.swim.as_mut(), 9)] {
+        for (kind, state) in [(Fly, n.fly.as_mut()), (Swim, n.swim.as_mut())] {
             if let Some(state) = state {
                 idle += state.update(
                     &crate::roaming_server::Environment {
@@ -688,8 +688,8 @@ impl Engine<'_> {
                         position: me.position,
                         center: 0.5 * (me.min + me.max),
                         dt,
-                        active: selected == Some(slot),
-                        fly,
+                        active: selected == Some(kind),
+                        fly: kind == Fly,
                     },
                 );
             }
@@ -719,7 +719,7 @@ impl Engine<'_> {
             );
         }
         if let (Some(f), Some(p)) = (n.fear.as_mut(), fp) {
-            f.active = fear_active;
+            f.active = selected == Some(Fear);
             let attacker = f
                 .attacker
                 .and_then(|id| frames.get(&id))
@@ -800,7 +800,7 @@ impl Engine<'_> {
                     health: me.health,
                     change,
                     time: self.frame.game_time,
-                    active: selected == Some(10),
+                    active: selected == Some(FlyEscape),
                     threats: &threats,
                 },
             );
@@ -848,7 +848,7 @@ impl Engine<'_> {
                     health: me.health,
                     change,
                     dt,
-                    active: selected == Some(11),
+                    active: selected == Some(SwimEscape),
                     attacker,
                     herd,
                 },
@@ -856,7 +856,7 @@ impl Engine<'_> {
         }
         let mut voices = Vec::new();
         if let (Some(chase), Some(p)) = (n.chase.as_mut(), cp) {
-            chase.active = chase_active;
+            chase.active = selected == Some(Chase);
             let context = creature_chase::Context {
                 me: &me,
                 bodies: &bodies,
@@ -905,7 +905,7 @@ impl Engine<'_> {
                 let idle = h.update(
                     &mut b.path,
                     &sc_world::herding::Context {
-                        active: selected == Some(4),
+                        active: selected == Some(Herd),
                         periodic: sc_world::vitals::periodic(
                             self.frame.game_time,
                             dt,
@@ -952,7 +952,7 @@ impl Engine<'_> {
                     eye: me.eye,
                     time: self.frame.game_time,
                     dt,
-                    active: selected == Some(5),
+                    active: selected == Some(Eat),
                     periodic: sc_world::vitals::periodic(
                         self.frame.game_time,
                         dt,
@@ -977,7 +977,7 @@ impl Engine<'_> {
                 &sc_world::random_feed::Context {
                     position: me.position,
                     forward: me.rotation.forward(),
-                    active: selected == Some(6),
+                    active: selected == Some(RandomFeed),
                     standing,
                     dt,
                     auto,
@@ -1001,7 +1001,7 @@ impl Engine<'_> {
                     look: n.motion.look,
                     clock: self.frame.game_time,
                     dt,
-                    active: selected == Some(7),
+                    active: selected == Some(LayEgg),
                     standing,
                 },
                 frequency,

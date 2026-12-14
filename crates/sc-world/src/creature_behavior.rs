@@ -179,10 +179,11 @@ impl State {
     }
     pub fn initialize_components(&mut self, pilot: &mut Pilot, position: Vec3, present: [bool; 2]) {
         if !self.initialized {
-            if present[0] {
+            let [walk, look] = present;
+            if walk {
                 self.walk.importance = self.walk_random.unit();
             }
-            if present[1] {
+            if look {
                 self.look.importance = self.look_random.unit();
             }
             self.path.stop(pilot, position);
@@ -248,19 +249,20 @@ impl State {
         present: [bool; 2],
     ) -> u8 {
         self.initialize_components(pilot, c.position, present);
+        let [walk, look] = present;
         let alive = c.health > 0. && !c.embedded;
-        self.walk.active = present[0]
+        self.walk.active = walk
             && alive
             && self.walk.importance > 0.
             && self.walk.importance >= self.look.importance
             && self.walk.importance >= other;
-        self.look.active = present[1]
+        self.look.active = look
             && alive
             && self.look.importance > 0.
             && !self.walk.active
             && self.look.importance >= other;
         let mut idle = 0;
-        if present[0] {
+        if walk {
             if !self.walk.running {
                 if self.walk_random.unit() < 0.05 * c.dt {
                     self.walk.importance = float(&mut self.walk_random, 1., 2.);
@@ -287,7 +289,7 @@ impl State {
                 self.look_random_order = true;
             }
         }
-        if present[1] {
+        if look {
             if !self.look.running {
                 if c.standing && self.look_random.unit() < 0.05 * c.dt {
                     self.look.importance = float(&mut self.look_random, 1., 5.);

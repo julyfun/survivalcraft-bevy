@@ -356,6 +356,10 @@ fn steed_smooths_turn_forwards_jump_and_requires_continuous_obstruction() {
 #[test]
 fn steed_stubbornness_and_waiting_compete_with_ordinary_behaviors() {
     use Behavior::*;
+    use crate::herding::{
+        Behavior::{Walk, Fear, Mount},
+        select,
+    };
     let profiles =
         Profiles::from_database(crate::body_profile::original_database().unwrap()).unwrap();
     for (base, saddled) in &profiles.saddled {
@@ -377,14 +381,12 @@ fn steed_stubbornness_and_waiting_compete_with_ordinary_behaviors() {
     assert_eq!(s.stubborn_end_time, 0.);
     for (mode, level) in [(Ride, 275.), (Dump, 220.), (Stubborn, 210.)] {
         assert_eq!(mode.importance(), level);
+        let mount = (Mount, level);
         assert_eq!(
-            crate::herding::selected(true, [10., 200., mode.importance()]),
-            Some(2)
+            select(true, [(Walk, 10.), (Fear, 200.), mount]),
+            Some(Mount)
         );
-        assert_eq!(
-            crate::herding::selected(true, [level + 1., mode.importance()]),
-            Some(0)
-        );
+        assert_eq!(select(true, [(Fear, level + 1.), mount]), Some(Fear));
     }
 }
 
