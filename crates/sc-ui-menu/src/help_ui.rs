@@ -2,7 +2,7 @@
 use bevy::{
     input_focus::tab_navigation::{TabGroup, TabIndex},
     prelude::*,
-    ui_widgets::{Activate, Button},
+    ui_widgets::{Activate, Button, ScrollArea},
 };
 use sc_client::{Page, Session};
 use sc_i18n::i18n::{I18n, Localized};
@@ -54,9 +54,6 @@ struct PageRoot;
 #[derive(Component)]
 struct HelpDialog(Topic);
 
-#[derive(Component)]
-struct DetailScroll;
-
 #[derive(Component, Clone, Copy)]
 enum Action {
     Back,
@@ -68,7 +65,7 @@ pub fn install(app: &mut App) {
     app.init_resource::<State>()
         .add_systems(Startup, setup)
         .add_systems(Update, escape.before(sc_ui_hud::ui::navigation))
-        .add_systems(Update, (sync, scroll_detail).after(sc_ui_hud::ui::navigation));
+        .add_systems(Update, sync.after(sc_ui_hud::ui::navigation));
 }
 
 fn setup(mut commands: Commands, assets: Res<AssetServer>, locale: Res<I18n>) {
@@ -313,7 +310,7 @@ fn sync(
                         });
                     }
                 });
-                p.commands().entity(scroll).insert(DetailScroll);
+                p.commands().entity(scroll).insert(ScrollArea);
             });
             p.spawn((
                 Button,
@@ -330,29 +327,4 @@ fn sync(
         .insert((Button, Action::Close))
         .observe(activate);
     commands.entity(dialog.panel).insert(HelpDialog(topic));
-}
-
-fn scroll_detail(
-    wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
-    active_panels: ActivePanel,
-    mut scrollers: Query<(Entity, &ComputedNode, &mut ScrollPosition), With<DetailScroll>>,
-) {
-    if wheel.delta.y == 0. {
-        return;
-    }
-    let step = match wheel.unit {
-        bevy::input::mouse::MouseScrollUnit::Line => -wheel.delta.y * 42.,
-        bevy::input::mouse::MouseScrollUnit::Pixel => -wheel.delta.y,
-    };
-    for (entity, computed, mut pos) in &mut scrollers {
-        if !active_panels.contains(entity) {
-            continue;
-        }
-        let inv = computed.inverse_scale_factor();
-        let max_y = ((computed.content_size().y - computed.size().y) * inv).max(0.);
-        let next = (pos.y + step).clamp(0., max_y);
-        pos.reborrow()
-            .map_unchanged(|p| &mut p.y)
-            .set_if_neq(next);
-    }
 }

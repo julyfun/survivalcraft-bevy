@@ -1925,10 +1925,9 @@ fn message_dialog(
             delete_actions,
         ),
         MenuDialog::WorldDelete => {
-            let entry = browser
-                .delete_confirmation
-                .as_ref()
-                .expect("world to delete");
+            let Some(entry) = &browser.delete_confirmation else {
+                unreachable!("the delete dialog comes from a pending world confirmation");
+            };
             let mut args = fluent_bundle::FluentArgs::new();
             args.set("name", entry.name.as_str());
             (

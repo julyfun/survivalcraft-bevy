@@ -6,7 +6,7 @@ use sc_i18n::i18n::Localized;
 use bevy::{
     audio::Volume,
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
-    picking::hover::Hovered,
+    picking::{events::PointerDrag, hover::Hovered, pointer::PointerId},
     prelude::*,
     render::render_resource::AsBindGroup,
     shader::ShaderRef,
@@ -280,6 +280,7 @@ pub fn scroll_area(
             ScrollPosition::default(),
         ))
         .with_children(items)
+        .observe(drag_scroll_area)
         .id();
     parent.spawn((
         AutoScrollbar {
@@ -301,6 +302,25 @@ pub fn scroll_area(
         Pickable::IGNORE,
     ));
     scroll
+}
+
+fn drag_scroll_area(
+    mut event: On<PointerDrag>,
+    scale: Res<UiScale>,
+    active: super::panel_motion::ActivePanel,
+    mut scrollers: Query<(&ComputedNode, &mut ScrollPosition)>,
+) {
+    if matches!(event.pointer.id, PointerId::Touch(_))
+        && active.contains(event.entity)
+        && let Ok((node, mut position)) = scrollers.get_mut(event.entity)
+    {
+        event.propagate(false);
+        position.y = (position.y - event.delta.y / scale.0).clamp(0., scroll_range(node));
+    }
+}
+
+fn scroll_range(node: &ComputedNode) -> f32 {
+    ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.)
 }
 
 fn list_dialog_contents(
@@ -441,30 +461,9 @@ pub fn list_dialog(
 
 fn update_scrollbars(
     time: Res<Time<Real>>,
-    mut touches: MessageReader<bevy::input::touch::TouchInput>,
-    mut last_touch: Local<Option<(u64, f32)>>,
     mut scrollers: Query<(&ComputedNode, &mut ScrollPosition)>,
     mut bars: Query<(&mut AutoScrollbar, &mut Node, &mut BackgroundColor)>,
 ) {
-    let mut touch_dy = 0.;
-    for event in touches.read() {
-        use bevy::input::touch::TouchPhase;
-        match event.phase {
-            TouchPhase::Started => *last_touch = Some((event.id, event.position.y)),
-            TouchPhase::Moved if last_touch.is_some_and(|(id, _)| id == event.id) => {
-                if let Some((_, y)) = last_touch.as_mut() {
-                    touch_dy += *y - event.position.y;
-                    *y = event.position.y;
-                }
-            }
-            TouchPhase::Ended | TouchPhase::Canceled
-                if last_touch.is_some_and(|(id, _)| id == event.id) =>
-            {
-                *last_touch = None;
-            }
-            _ => {}
-        }
-    }
     let dt = time.delta_secs().min(0.1);
     for (mut bar, mut node, mut color) in &mut bars {
         let Ok((computed, mut scroll)) = scrollers.get_mut(bar.scroll) else {
@@ -473,14 +472,12 @@ fn update_scrollbars(
         let inv = computed.inverse_scale_factor();
         let view_h = computed.size().y * inv;
         let content_h = computed.content_size().y * inv;
-        let max_scroll = (content_h - view_h).max(0.);
+        let max_scroll = scroll_range(computed);
         if max_scroll <= 1. || view_h <= 12. {
             color.set_if_neq(BackgroundColor(Color::NONE));
             continue;
         }
-        if touch_dy.abs() > 0.1 {
-            scroll.y = (scroll.y + touch_dy).clamp(0., max_scroll);
-        } else if scroll.y > max_scroll {
+        if scroll.y > max_scroll {
             scroll.y = max_scroll;
         }
         if !bar.initialized || (scroll.y - bar.last_y).abs() > 0.5 {

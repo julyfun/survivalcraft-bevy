@@ -10,7 +10,7 @@ use bevy::{
     picking::hover::PointerCaptureMap,
     prelude::*,
     ui_widgets::{
-        Activate, Button, Slider, SliderDragState, SliderPrecision, SliderRange, SliderStep,
+        Activate, Button, ScrollArea, Slider, SliderDragState, SliderPrecision, SliderRange, SliderStep,
         SliderThumb, SliderValue, TrackClick, ValueChange,
     },
     window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode},
@@ -135,6 +135,9 @@ impl Category {
 #[derive(Component)]
 struct Section(Category);
 
+#[derive(Component)]
+struct SettingsScroll;
+
 #[derive(Component, Clone, Copy)]
 pub enum Toggle {
     Section(Category),
@@ -188,100 +191,160 @@ enum Label {
     Slider(Setting),
 }
 
-fn setting_button(parent: &mut ChildSpawnerCommands, option: Toggle) {
-    parent
-        .spawn((
-            Button,
-            option,
-            TabIndex(0),
-            frontend::button(390., 54., ButtonStyle::Neutral),
-        ))
-        .with_child((
-            sc_ui_hud::ui::label("", 21.),
-            Label::Button(option),
-            frontend::shadow(),
-        ));
+impl Label {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Slider(Setting::Distance) => "ui-setting-view-distance",
+            Self::Slider(Setting::DarkAreaBrightness) => "ui-setting-dark-area-brightness",
+            Self::Slider(Setting::MoveSensitivity) => "ui-setting-move-sensitivity",
+            Self::Slider(Setting::LookSensitivity) => "ui-setting-look-sensitivity",
+            Self::Slider(Setting::UiScale) => "ui-setting-ui-scale",
+            Self::Button(Toggle::Controls) => "ui-setting-controls",
+            Self::Button(Toggle::Language) => "ui-setting-language",
+            Self::Button(Toggle::Performance) => "ui-setting-performance",
+            Self::Button(Toggle::Vsync) => "ui-setting-vsync",
+            #[cfg(target_os = "android")]
+            Self::Button(Toggle::SceneResolution) => "ui-setting-scene-resolution",
+            Self::Button(Toggle::Sound) => "ui-setting-sound",
+            Self::Button(Toggle::Fullscreen) => "ui-setting-fullscreen",
+            Self::Button(Toggle::Back | Toggle::Section(_)) => unreachable!(),
+        }
+    }
 }
 
-fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
-    let (min, max, step, precision) = setting.range();
+fn setting_row(
+    parent: &mut ChildSpawnerCommands,
+    name: &'static str,
+    control: impl FnOnce(&mut ChildSpawnerCommands),
+) {
     parent
         .spawn(Node {
-            width: Val::Percent(90.),
-            max_width: Val::Px(600.),
+            width: Val::Percent(100.),
+            max_width: Val::Px(960.),
+            align_self: AlignSelf::Center,
             align_items: AlignItems::Center,
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(6.),
+            column_gap: Val::Px(20.),
+            flex_shrink: 0.,
             ..default()
         })
         .with_children(|p| {
             p.spawn((
-                sc_ui_hud::ui::label("", 23.),
-                Label::Slider(setting),
+                sc_ui_hud::ui::label("", 22.),
+                Localized(name),
+                TextLayout::justify(Justify::Right),
                 frontend::shadow(),
+                Node {
+                    width: Val::Percent(42.),
+                    ..default()
+                },
             ));
+            p.spawn(Node {
+                flex_grow: 1.,
+                flex_basis: Val::Px(0.),
+                min_width: Val::Px(0.),
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(12.),
+                ..default()
+            })
+            .with_children(control);
+        });
+}
+
+fn setting_button(parent: &mut ChildSpawnerCommands, option: Toggle) {
+    let label = Label::Button(option);
+    setting_row(parent, label.name(), |p| {
+        p.spawn((
+            Button,
+            option,
+            TabIndex(0),
+            frontend::button(250., 54., ButtonStyle::Neutral),
+        ))
+        .with_child((
+            sc_ui_hud::ui::label("", 21.),
+            label,
+            frontend::shadow(),
+        ));
+    });
+}
+
+fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
+    let (min, max, step, precision) = setting.range();
+    let label = Label::Slider(setting);
+    setting_row(parent, label.name(), |p| {
+        p.spawn((
+            Node {
+                flex_grow: 1.,
+                flex_basis: Val::Px(0.),
+                min_width: Val::Px(40.),
+                max_width: Val::Px(310.),
+                height: Val::Px(54.),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            Slider {
+                track_click: if matches!(setting, Setting::UiScale) {
+                    TrackClick::Drag
+                } else {
+                    TrackClick::Snap
+                },
+                ..default()
+            },
+            SliderRange::new(min, max),
+            SliderStep(step),
+            SliderPrecision(precision),
+            SliderValue(value),
+            TabIndex(0),
+            setting,
+        ))
+        .with_children(|p| {
             p.spawn((
                 Node {
                     width: Val::Percent(100.),
-                    height: Val::Px(54.),
+                    height: Val::Px(8.),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb_u8(85, 89, 75)),
+                Pickable::IGNORE,
+            ));
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(30.),
+                    left: Val::Px(0.),
+                    top: Val::Px(0.),
+                    bottom: Val::Px(0.),
                     align_items: AlignItems::Center,
                     ..default()
                 },
-                Slider {
-                    track_click: if matches!(setting, Setting::UiScale) {
-                        TrackClick::Drag
-                    } else {
-                        TrackClick::Snap
-                    },
-                    ..default()
-                },
-                SliderRange::new(min, max),
-                SliderStep(step),
-                SliderPrecision(precision),
-                SliderValue(value),
-                TabIndex(0),
-                setting,
+                Pickable::IGNORE,
             ))
-            .with_children(|p| {
-                p.spawn((
-                    Node {
-                        width: Val::Percent(100.),
-                        height: Val::Px(8.),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb_u8(85, 89, 75)),
-                    Pickable::IGNORE,
-                ));
-                p.spawn((
+            .with_child((
+                SliderThumb,
+                Thumb(setting),
+                frontend::bevel(
                     Node {
                         position_type: PositionType::Absolute,
-                        right: Val::Px(30.),
-                        left: Val::Px(0.),
-                        top: Val::Px(0.),
-                        bottom: Val::Px(0.),
-                        align_items: AlignItems::Center,
+                        width: Val::Px(30.),
+                        height: Val::Px(44.),
                         ..default()
                     },
-                    Pickable::IGNORE,
-                ))
-                .with_child((
-                    SliderThumb,
-                    Thumb(setting),
-                    frontend::bevel(
-                        Node {
-                            position_type: PositionType::Absolute,
-                            width: Val::Px(30.),
-                            height: Val::Px(44.),
-                            ..default()
-                        },
-                        ButtonStyle::Neutral,
-                    ),
-                    // The track owns the pointer; Bevy still measures the thumb when dragging.
-                    Pickable::IGNORE,
-                ));
-            })
-            .observe(slide);
-        });
+                    ButtonStyle::Neutral,
+                ),
+                // The track owns the pointer; Bevy still measures the thumb when dragging.
+                Pickable::IGNORE,
+            ));
+        })
+        .observe(slide);
+        p.spawn((
+            sc_ui_hud::ui::label("", 19.),
+            label,
+            frontend::shadow(),
+            Node {
+                width: Val::Percent(42.),
+                ..default()
+            },
+        ));
+    });
 }
 
 pub fn install(app: &mut App) {
@@ -344,49 +407,54 @@ fn setup(
                     }
                 });
                 p.spawn(frontend::list_panel()).with_children(|p| {
-                    for category in Category::ALL {
-                        p.spawn((
-                            Section(category),
-                            Node {
-                                flex_grow: 1.,
-                                padding: UiRect::all(Val::Px(26.)),
-                                row_gap: Val::Px(18.),
-                                flex_direction: FlexDirection::Column,
-                                align_items: AlignItems::Center,
-                                justify_content: JustifyContent::Center,
-                                ..default()
-                            },
-                        ))
-                        .with_children(|p| match category {
-                            Category::Performance => {
-                                slider(p, Setting::Distance, options.view_distance.index() as f32);
-                                slider(
-                                    p,
-                                    Setting::DarkAreaBrightness,
-                                    (options.dark_area_brightness() * 10.).round(),
-                                );
-                                #[cfg(target_os = "android")]
-                                setting_button(p, Toggle::SceneResolution);
-                                if DESKTOP_FULLSCREEN {
-                                    setting_button(p, Toggle::Vsync);
+                    let scroll = frontend::scroll_area(p, |p| {
+                        for category in Category::ALL {
+                            p.spawn((
+                                Section(category),
+                                Node {
+                                    flex_shrink: 0.,
+                                    padding: UiRect::vertical(Val::Px(10.)),
+                                    row_gap: Val::Px(8.),
+                                    flex_direction: FlexDirection::Column,
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|p| match category {
+                                Category::Performance => {
+                                    slider(
+                                        p,
+                                        Setting::Distance,
+                                        options.view_distance.index() as f32,
+                                    );
+                                    slider(
+                                        p,
+                                        Setting::DarkAreaBrightness,
+                                        (options.dark_area_brightness() * 10.).round(),
+                                    );
+                                    #[cfg(target_os = "android")]
+                                    setting_button(p, Toggle::SceneResolution);
+                                    if DESKTOP_FULLSCREEN {
+                                        setting_button(p, Toggle::Vsync);
+                                    }
+                                    setting_button(p, Toggle::Performance);
                                 }
-                                setting_button(p, Toggle::Performance);
-                            }
-                            Category::Controls => {
-                                slider(p, Setting::MoveSensitivity, options.move_sensitivity);
-                                slider(p, Setting::LookSensitivity, options.look_sensitivity);
-                                setting_button(p, Toggle::Controls);
-                            }
-                            Category::Interface => {
-                                slider(p, Setting::UiScale, layout.scale * 100.);
-                                setting_button(p, Toggle::Language);
-                                if fullscreen_state(window.as_deref().copied()).is_some() {
-                                    setting_button(p, Toggle::Fullscreen);
+                                Category::Controls => {
+                                    slider(p, Setting::MoveSensitivity, options.move_sensitivity);
+                                    slider(p, Setting::LookSensitivity, options.look_sensitivity);
+                                    setting_button(p, Toggle::Controls);
                                 }
-                            }
-                            Category::Audio => setting_button(p, Toggle::Sound),
-                        });
-                    }
+                                Category::Interface => {
+                                    slider(p, Setting::UiScale, layout.scale * 100.);
+                                    setting_button(p, Toggle::Language);
+                                    if fullscreen_state(window.as_deref().copied()).is_some() {
+                                        setting_button(p, Toggle::Fullscreen);
+                                    }
+                                }
+                                Category::Audio => setting_button(p, Toggle::Sound),
+                            });
+                        }
+                    });
+                    p.commands().entity(scroll).insert((ScrollArea, SettingsScroll));
                 });
             });
         });
@@ -460,7 +528,7 @@ fn activate(
     let sound = game.sound;
     match option {
         Toggle::Section(section) => {
-            *category = section;
+            category.set_if_neq(section);
         }
         Toggle::Back => {
             let to = if game.started {
@@ -627,6 +695,7 @@ fn draw(
     client: Res<sc_client::client::Client>,
     mut commands: Commands,
     mut root: Single<&mut Visibility, With<PageRoot>>,
+    mut scroll: Single<&mut ScrollPosition, With<SettingsScroll>>,
     mut sections: Query<(&mut Node, &Section), Without<Thumb>>,
     mut tabs: Query<(&Toggle, &mut ButtonStyle)>,
     mut thumbs: Query<(&mut Node, &Thumb), Without<Section>>,
@@ -635,6 +704,9 @@ fn draw(
     window: Option<Single<&Window, With<PrimaryWindow>>>,
 ) {
     let visible = game.page == Page::Settings;
+    if visible && (**root == Visibility::Hidden || category.is_changed()) {
+        scroll.y = 0.;
+    }
     root.set_if_neq(if visible {
         Visibility::Inherited
     } else {
@@ -700,52 +772,41 @@ fn draw(
                     args.set("limit", client.mesh_radius_limit() * 16);
                     "ui-setting-view-distance-limited"
                 } else {
-                    "ui-setting-view-distance"
+                    "ui-setting-distance-value"
                 }
             }
             Label::Slider(Setting::DarkAreaBrightness) => {
-                args.set("value", (options.dark_area_brightness() * 10.).round() as i32);
-                "ui-setting-dark-area-brightness"
+                args.set(
+                    "value",
+                    (options.dark_area_brightness() * 10.).round() as i32,
+                );
+                "ui-setting-number"
             }
-            Label::Slider(Setting::MoveSensitivity) => {
-                args.set("value", format!("{:.1}", options.move_sensitivity * 10.));
-                "ui-setting-move-sensitivity"
-            }
-            Label::Slider(Setting::LookSensitivity) => {
-                args.set("value", format!("{:.1}", options.look_sensitivity * 10.));
-                "ui-setting-look-sensitivity"
+            Label::Slider(setting @ (Setting::MoveSensitivity | Setting::LookSensitivity)) => {
+                args.set(
+                    "value",
+                    format!("{:.1}", setting.value(&options, ui_scale_percent) * 10.),
+                );
+                "ui-setting-number"
             }
             Label::Slider(Setting::UiScale) => {
                 args.set("value", ui_scale_percent.round() as i32);
-                "ui-setting-ui-scale"
+                "ui-setting-percent"
             }
             Label::Button(option) => match option {
                 Toggle::Controls => match options.controls {
                     Controls::Mouse => "ui-setting-controls-mouse",
                     Controls::Touch => "ui-setting-controls-touch",
                 },
-                Toggle::Language => {
-                    args.set("language", locale.text("ui-language-name"));
-                    "ui-setting-language"
-                }
-                Toggle::Performance => state_label(
-                    &mut args,
-                    &locale,
-                    options.performance,
-                    "ui-setting-performance",
-                ),
-                Toggle::Vsync => state_label(
-                    &mut args,
-                    &locale,
-                    vsync_enabled(&options, window.as_deref().copied()),
-                    "ui-setting-vsync",
-                ),
+                Toggle::Language => "ui-language-name",
+                Toggle::Performance => state_key(options.performance),
+                Toggle::Vsync => state_key(vsync_enabled(&options, window.as_deref().copied())),
                 #[cfg(target_os = "android")]
                 Toggle::SceneResolution => {
                     args.set("value", options.scene_resolution() as i32);
-                    "ui-setting-scene-resolution"
+                    "ui-setting-percent"
                 }
-                Toggle::Sound => state_label(&mut args, &locale, game.sound, "ui-setting-sound"),
+                Toggle::Sound => state_key(game.sound),
                 Toggle::Fullscreen => {
                     if fullscreen_state(window.as_deref().copied()) == Some(true) {
                         "ui-setting-fullscreen-exit"
@@ -761,17 +822,8 @@ fn draw(
     }
 }
 
-fn state_label(
-    args: &mut fluent_bundle::FluentArgs,
-    locale: &I18n,
-    on: bool,
-    key: &'static str,
-) -> &'static str {
-    args.set(
-        "state",
-        locale.text(if on { "ui-sound-on" } else { "ui-sound-off" }),
-    );
-    key
+fn state_key(on: bool) -> &'static str {
+    if on { "ui-sound-on" } else { "ui-sound-off" }
 }
 #[cfg(test)]
 #[test]
