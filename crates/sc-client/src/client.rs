@@ -2021,6 +2021,10 @@ impl AvatarTarget {
         sc_world::locomotion::eye_offset(self.crouch, self.yaw).y
     }
 
+    fn visible_held(self) -> u32 {
+        if self.dead { 0 } else { self.held }
+    }
+
     fn feet(self) -> Vec3 {
         self.eye - sc_world::locomotion::eye_offset(self.crouch, self.yaw)
     }
@@ -2080,47 +2084,118 @@ impl Client {
 #[derive(Component)]
 pub struct PlayerAvatar(pub PlayerId);
 
+#[derive(Clone, Copy, Default)]
+pub struct AvatarAngles {
+    // Head yaw/pitch and model-space hand rotations. The hand bind maps local +Y to -Z.
+    pub head: Vec2,
+    pub hand1: Vec3,
+    pub hand2: Vec3,
+    pub leg: f32,
+}
+
+fn range(a: f32, b: f32, x: f32) -> f32 {
+    a.lerp(b, sc_core::noise::noise1(x))
+}
+
+impl AvatarAngles {
+    pub fn preview(time: f64, seed: f64) -> Self {
+        let t = ((time + 1000. * seed) % 10000.) as f32;
+        let hand = |start, offset: f32| {
+            let spread = range(start, 0., (t + offset) * 0.7);
+            let swing = range(-0.3, 0.3, (t + (offset + 100.)) * 0.7);
+            Vec3::new(swing, 0., -spread)
+        };
+        Self {
+            head: Vec2::new(
+                range(-0.75, 0.75, (t + 100.) * 0.2),
+                range(-0.5, 0.5, (t + 200.) * 0.17),
+            ),
+            hand1: hand(0.2, 100.),
+            hand2: hand(-0.2, 300.),
+            leg: 0.,
+        }
+    }
+
+    fn world(target: AvatarTarget, t: f32, swing: f32, poke: f32) -> Self {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        if target.dead {
+            return Self::default();
+        }
+        let yaw_limit = 80f32.to_radians();
+        let spread = 0.15 * if target.flying { 4. } else { 1. };
+        let aim = target.aim_hand;
+        let weight = (aim / 1.4).clamp(0., 1.);
+        let pitch = target.pitch * weight;
+        let raise = if target.held != 0 { 0.3 } else { 0. };
+        Self {
+            head: Vec2::new(
+                range(-0.3, 0.3, 1.02 * t - 100.).clamp(-yaw_limit, yaw_limit),
+                (range(-0.3, 0.3, 0.96 * t - 200.) + target.pitch).clamp(-FRAC_PI_4, FRAC_PI_4),
+            ),
+            hand1: Vec3::new(
+                range(-0.1, 0.1, t) + 0.65 * swing + (0.85 * aim + 0.6 * pitch).clamp(-1.4, 2.2),
+                -0.35 * weight,
+                -range(0., spread, 1.1 * t + 100.),
+            ),
+            hand2: Vec3::new(
+                range(-0.1, 0.1, 0.9 * t + 200.) - 0.65 * swing + raise
+                    + FRAC_PI_2 * crate::bridge::poke_amount(poke)
+                    + (aim + 0.7 * pitch).clamp(-1.4, 2.2),
+                0.,
+                range(0., spread, 1.05 * t + 300.),
+            ),
+            leg: 0.9 * swing,
+        }
+    }
+
+    fn approach(&mut self, target: Self, dt: f32) {
+        let blend = (12. * dt).min(1.);
+        self.head = self.head.lerp(target.head, blend);
+        self.hand1 = self.hand1.lerp(target.hand1, blend);
+        self.hand2 = self.hand2.lerp(target.hand2, blend);
+        self.leg = self.leg.lerp(target.leg, blend);
+    }
+}
+
+fn avatar_time(game_time: f64, id: PlayerId) -> f32 {
+    let seed = sc_core::noise::hash((id ^ (id >> 32)) as u32) % 10000;
+    ((0.75 * game_time + f64::from(seed)) % 10000.) as f32
+}
+
 #[derive(Component)]
 pub struct AvatarPose {
     feet: Vec3,
     yaw: Quat,
-    pitch: f32,
     phase: f32,
     stride: f32,
     fall: f32,
-    dead: bool,
     poking: crate::bridge::PokePhase,
     held: u32,
-    aim_hand: f32,
+    pub angles: AvatarAngles,
     hand_offset: Vec3,
     hand_rotation: Vec3,
 }
 
 impl AvatarPose {
-    fn new(target: AvatarTarget) -> Self {
+    fn new(target: AvatarTarget, t: f32) -> Self {
         Self {
             feet: target.feet(),
             yaw: Quat::from_rotation_y(target.yaw),
-            pitch: target.pitch,
             phase: 0.,
             stride: 0.,
             fall: 0.,
-            dead: target.dead,
             poking: crate::bridge::PokePhase::new(target.poking),
-            held: target.held,
-            aim_hand: target.aim_hand,
+            held: target.visible_held(),
+            angles: AvatarAngles::world(target, t, 0., target.poking),
             hand_offset: Vec3::from_array(target.hand_offset),
             hand_rotation: Vec3::from_array(target.hand_rotation),
         }
     }
 
-    fn advance(&mut self, target: AvatarTarget, dt: f32) -> Transform {
+    fn advance(&mut self, target: AvatarTarget, dt: f32, t: f32) -> Transform {
         self.poking.advance(target.poking, dt);
-        self.dead = target.dead;
-        self.held = target.held;
+        self.held = target.visible_held();
         let blend = (dt * 15.).min(1.);
-        self.pitch += blend * (target.pitch - self.pitch);
-        self.aim_hand += blend * (target.aim_hand - self.aim_hand);
         self.hand_offset = self
             .hand_offset
             .lerp(Vec3::from_array(target.hand_offset), blend);
@@ -2149,6 +2224,11 @@ impl AvatarPose {
         } else {
             0.
         };
+        let swing = self.phase.sin() * self.stride;
+        self.angles.approach(
+            AvatarAngles::world(target, t, swing, self.poking.value()),
+            dt,
+        );
         let fall = self.fall * self.fall;
         let tilt = Quat::from_rotation_x(fall * std::f32::consts::FRAC_PI_2);
         let pivot = self.yaw * Vec3::NEG_Z * (0.5 * sc_world::locomotion::HEIGHT * fall);
@@ -2160,36 +2240,8 @@ impl AvatarPose {
         transform.translation + transform.up() * (0.95 * sc_world::locomotion::HEIGHT)
     }
 
-    pub fn swing(&self) -> f32 {
-        self.phase.sin() * self.stride * (1. - self.fall)
-    }
-
-    pub fn striking_arm(&self) -> f32 {
-        std::f32::consts::FRAC_PI_2
-            * crate::bridge::poke_amount(self.poking.value())
-            * (1. - self.fall)
-    }
-
-    pub fn aim_arm(&self, right: bool) -> (f32, f32) {
-        if self.aim_hand <= 0.001 {
-            return (0., 0.);
-        }
-        let alive = 1. - self.fall;
-        let weight = (self.aim_hand / 1.4).clamp(0., 1.);
-        if right {
-            (
-                (self.aim_hand + self.pitch * 0.7 * weight).clamp(-1.4, 2.2) * alive,
-                0.,
-            )
-        } else {
-            let x = (self.aim_hand * 0.85 + self.pitch * 0.6 * weight).clamp(-1.4, 2.2) * alive;
-            let y = -0.35 * weight * alive;
-            (x, y)
-        }
-    }
-
     pub fn held(&self) -> u32 {
-        if self.dead { 0 } else { self.held }
+        self.held
     }
 
     pub fn hand_offset(&self) -> Vec3 {
@@ -2223,7 +2275,7 @@ pub fn avatars(
     }
     for (entity, id, mut pose, mut transform) in &mut avatars {
         if let Some(target) = targets.remove(&id.0) {
-            let next = pose.advance(target, dt);
+            let next = pose.advance(target, dt, avatar_time(game.game_time, id.0));
             transform.translation = next.translation;
             transform.rotation = next.rotation;
         } else {
@@ -2231,7 +2283,7 @@ pub fn avatars(
         }
     }
     for (id, target) in targets {
-        let pose = AvatarPose::new(target);
+        let pose = AvatarPose::new(target, avatar_time(game.game_time, id));
         commands.spawn((
             PlayerAvatar(id),
             Visibility::Visible,
@@ -2295,7 +2347,7 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
         .iter(app.world())
         .find(|(id, _, _)| id.0 == 2)
         .unwrap();
-    assert!(gait.swing().abs() > 0.1);
+    assert!(gait.angles.leg.abs() > 0.1);
     for _ in 0..10 {
         app.update();
     }
@@ -2376,14 +2428,17 @@ fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
         }),
         clothes_layers: Default::default(),
     };
-    let mut pose = AvatarPose::new(AvatarTarget::from(&remote));
+    let target = AvatarTarget::from(&remote);
+    let mut pose = AvatarPose::new(target, 0.);
     assert_eq!(pose.held(), remote.held);
-    assert!(pose.striking_arm() > 0., "forward strike rotates +X");
-    let (rx, _) = pose.aim_arm(true);
-    let (lx, ly) = pose.aim_arm(false);
-    assert!(rx > 1.0 && lx > 1.0 && ly < 0.0);
+    let rest = AvatarAngles::world(target, 0., 0., 0.);
+    assert!(pose.angles.hand2.x > rest.hand2.x, "forward strike rotates +X");
+    assert!(rest.hand2.x > 1. && rest.hand1.x > 1. && rest.hand1.y < 0.);
 
     remote.health = 0.;
-    pose.advance(AvatarTarget::from(&remote), 0.1);
+    pose.advance(AvatarTarget::from(&remote), 0.1, 0.);
     assert_eq!(pose.held(), 0);
+    assert_eq!(pose.angles.head, Vec2::ZERO);
+    assert_eq!(pose.angles.hand1, Vec3::ZERO);
+    assert_eq!(pose.angles.hand2, Vec3::ZERO);
 }

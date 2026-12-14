@@ -1,7 +1,7 @@
 //! Original male meshes, texture layering order and default fabric tints.
 use sc_client::{
     Session,
-    client::{AvatarPose, Client, PlayerAvatar},
+    client::{AvatarAngles, AvatarPose, Client, PlayerAvatar},
 };
 use crate::air_fog_view::Uniform;
 use sc_world::clothing;
@@ -167,77 +167,104 @@ pub fn model_mesh(m: &Model) -> Mesh {
             .collect(),
     ))
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ArmRole {
-    None,
-    Right,
-    Left,
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum Bone {
+    Body,
+    Head,
+    Hand1,
+    Hand2,
+    Leg1,
+    Leg2,
 }
+
+impl Bone {
+    fn rotation(self, angles: &AvatarAngles) -> Quat {
+        // Column vectors apply spread, then swing, then the aiming yaw.
+        let hand = |v: Vec3| Quat::from_euler(EulerRot::YXZ, v.y, v.x, v.z);
+        match self {
+            Self::Body => Quat::IDENTITY,
+            Self::Head => Quat::from_rotation_y(angles.head.x) * Quat::from_rotation_x(angles.head.y),
+            Self::Hand1 => hand(angles.hand1),
+            Self::Hand2 => hand(angles.hand2),
+            Self::Leg1 => Quat::from_rotation_x(-angles.leg),
+            Self::Leg2 => Quat::from_rotation_x(angles.leg),
+        }
+    }
+}
+
 struct RigPart {
     mesh: Handle<Mesh>,
     layer: usize,
     pivot: Vec3,
-    swing: f32,
-    arm: ArmRole,
-}
-
-#[derive(Component)]
-pub struct AvatarLimb {
-    swing: f32,
-    arm: ArmRole,
+    bone: Bone,
 }
 
 #[derive(Component)]
 pub struct AvatarHeldItem;
 
-impl AvatarLimb {
-    fn rotation(&self, pose: &AvatarPose) -> Quat {
-        match self.arm {
-            ArmRole::Right => {
-                let (aim_x, _) = pose.aim_arm(true);
-                Quat::from_rotation_x(pose.swing() * self.swing + pose.striking_arm() + aim_x)
-            }
-            ArmRole::Left => {
-                let (aim_x, aim_y) = pose.aim_arm(false);
-                Quat::from_euler(EulerRot::YXZ, aim_y, pose.swing() * self.swing + aim_x, 0.)
-            }
-            ArmRole::None => Quat::from_rotation_x(pose.swing() * self.swing),
+enum RigView {
+    Preview,
+    World(Entity),
+}
+
+fn spawn_rig(
+    commands: &mut Commands,
+    root: Entity,
+    rig: &[RigPart],
+    materials: &[Handle<ClothingMaterial>],
+    view: RigView,
+) {
+    let layers = match view {
+        RigView::Preview => RenderLayers::layer(2),
+        RigView::World(_) => RenderLayers::default(),
+    };
+    for part in rig {
+        let Some(material) = materials.get(part.layer) else {
+            continue;
+        };
+        let child = commands
+            .spawn((
+                Mesh3d(part.mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_translation(part.pivot),
+                part.bone,
+                layers.clone(),
+                ChildOf(root),
+            ))
+            .id();
+        if part.bone == Bone::Hand2 && let RigView::World(item) = view {
+            commands.entity(item).insert(ChildOf(child));
         }
     }
 }
 
 fn avatar_rig(geometry: &Geometry, meshes: &mut Assets<Mesh>) -> Vec<RigPart> {
-    // The exported bind-pose indices are ordered by original model mesh. Each
-    // moving part is recentered on that mesh's bone to keep its texture and pivot.
-    let layers: [&[(usize, Vec3, f32)]; 2] = [
+    use Bone::*;
+    // Bind-pose indices follow the original mesh order, with layer-specific pivots.
+    let layers: [&[(Bone, usize, Vec3)]; 2] = [
         &[
-            (60, Vec3::new(0.181, 1.242, -0.003), -0.65), // Hand2
-            (96, Vec3::ZERO, 0.),                         // Head
-            (72, Vec3::new(0.020, 0.712, -0.008), 0.9),   // Leg2
-            (72, Vec3::new(-0.020, 0.712, -0.008), -0.9), // Leg1
-            (60, Vec3::new(-0.181, 1.242, -0.003), 0.65), // Hand1
-            (192, Vec3::ZERO, 0.),                        // Body
+            (Hand2, 60, Vec3::new(0.181, 1.242, -0.003)),
+            (Head, 96, Vec3::new(0.000006, 1.380558, 0.023484)),
+            (Leg2, 72, Vec3::new(0.020, 0.712, -0.008)),
+            (Leg1, 72, Vec3::new(-0.020, 0.712, -0.008)),
+            (Hand1, 60, Vec3::new(-0.181, 1.242, -0.003)),
+            (Body, 192, Vec3::ZERO),
         ],
         &[
-            (102, Vec3::new(0.021, 0.717, -0.009), 0.9),   // Leg2
-            (90, Vec3::ZERO, 0.),                          // Head
-            (102, Vec3::new(-0.021, 0.717, -0.009), -0.9), // Leg1
-            (144, Vec3::ZERO, 0.),                         // Body
+            (Leg2, 102, Vec3::new(0.021, 0.717, -0.009)),
+            (Head, 90, Vec3::new(0.000006, 1.38555, 0.023404)),
+            (Leg1, 102, Vec3::new(-0.021, 0.717, -0.009)),
+            (Body, 144, Vec3::ZERO),
         ],
     ];
     let mut parts = Vec::new();
     for (layer, (model, ranges)) in geometry.models.iter().zip(layers).enumerate() {
         let mut indices = model.indices.as_slice();
-        let mut fixed = Vec::new();
-        for (part_index, &(count, pivot, swing)) in ranges.iter().enumerate() {
+        for &(bone, count, pivot) in ranges {
             let Some((part, remaining)) = indices.split_at_checked(count) else {
                 return Vec::new();
             };
             indices = remaining;
-            if swing == 0. {
-                fixed.extend_from_slice(part);
-                continue;
-            }
             let (Some(&first), Some(&last)) = (part.iter().min(), part.iter().max()) else {
                 continue;
             };
@@ -256,28 +283,12 @@ fn avatar_rig(geometry: &Geometry, meshes: &mut Assets<Mesh>) -> Vec<RigPart> {
                 mesh: meshes.add(model_mesh(&Model { vertices, indices })),
                 layer,
                 pivot,
-                swing,
-                arm: match (layer, part_index) {
-                    (0, 0) => ArmRole::Right, // Hand2
-                    (0, 4) => ArmRole::Left,  // Hand1
-                    _ => ArmRole::None,
-                },
+                bone,
             });
         }
         if !indices.is_empty() {
             return Vec::new();
         }
-        let mesh = meshes.add(model_mesh(&Model {
-            vertices: model.vertices.clone(),
-            indices: fixed,
-        }));
-        parts.push(RigPart {
-            mesh,
-            layer,
-            pivot: Vec3::ZERO,
-            swing: 0.,
-            arm: ArmRole::None,
-        });
     }
     parts
 }
@@ -290,10 +301,9 @@ pub struct Presentation {
     was_open: bool,
     pub target: Option<Handle<Image>>,
     camera: Option<Entity>,
-    meshes: Vec<Handle<Mesh>>,
     rig: Vec<RigPart>,
     textures: BTreeMap<String, Handle<Image>>,
-    portraits: Option<Visual>,
+    portraits: Option<(Entity, Visual)>,
     skin_previews: Vec<SkinPreview>,
     avatars: BTreeMap<u64, WorldVisual>,
 }
@@ -305,9 +315,8 @@ struct SkinPreview {
     skin: String,
     female: bool,
 }
-#[derive(Default)]
 struct HeldVisual {
-    entity: Option<Entity>,
+    entity: Entity,
     cache: Option<(u32, u8, u32)>,
     texture: String,
     material: Option<Handle<crate::air_fog_view::FogMaterial>>,
@@ -315,6 +324,7 @@ struct HeldVisual {
 struct WorldVisual {
     root: Entity,
     visual: Visual,
+    held: HeldVisual,
     level: f32,
     next_sample: f64,
 }
@@ -324,8 +334,6 @@ struct Visual {
     female: bool,
     materials: [Handle<ClothingMaterial>; 2],
     textures: [Handle<Image>; 2],
-    entities: Vec<Entity>,
-    held: HeldVisual,
 }
 impl Presentation {
     pub fn is_open(&self) -> bool {
@@ -425,8 +433,6 @@ fn visual(
         female,
         materials,
         textures,
-        entities: Vec::new(),
-        held: HeldVisual::default(),
     })
 }
 fn clothing_material(texture: Handle<Image>, terrain_tint: Option<Color>) -> ClothingMaterial {
@@ -448,24 +454,19 @@ fn clothing_material(texture: Handle<Image>, terrain_tint: Option<Color>) -> Clo
     }
 }
 fn release(
-    v: Visual,
-    commands: &mut Commands,
+    world: WorldVisual,
     images: &mut Assets<Image>,
     materials: &mut Assets<ClothingMaterial>,
     fog_materials: &mut Assets<crate::air_fog_view::FogMaterial>,
 ) {
-    for e in v.entities {
-        if let Ok(mut entity) = commands.get_entity(e) {
-            entity.despawn();
-        }
-    }
+    let v = world.visual;
     for h in v.materials {
         materials.remove(h.id());
     }
     for h in v.textures {
         images.remove(h.id());
     }
-    if let Some(h) = v.held.material {
+    if let Some(h) = world.held.material {
         fog_materials.remove(h.id());
     }
 }
@@ -496,9 +497,7 @@ fn sync_held_item(
     meshes: &mut Assets<Mesh>,
     fog_materials: &mut Assets<crate::air_fog_view::FogMaterial>,
 ) {
-    let Some(entity) = held_visual.entity else {
-        return;
-    };
+    let entity = held_visual.entity;
     let value = pose.held();
     let Some(in_hand) = catalog
         .blocks
@@ -680,17 +679,15 @@ pub fn update(
     };
     let setup_preview = game.page == sc_client::Page::PlayerSetup;
     let open = game.clothing_open || setup_preview;
-    let active = open;
     if display.was_open != open {
         display.audit_frames = 0;
         display.was_open = open;
     }
-    if display.meshes.is_empty() {
-        display.meshes = geometry
-            .models
-            .iter()
-            .map(|m| meshes.add(model_mesh(m)))
-            .collect();
+    if display.rig.is_empty() {
+        display.rig = avatar_rig(geometry, &mut meshes);
+        if display.rig.is_empty() {
+            return;
+        }
         for skin in sc_core::player_profile::SKINS {
             let path = sc_core::player_profile::texture_path(skin.id, skin.female);
             display
@@ -715,7 +712,7 @@ pub fn update(
         target_image.texture_descriptor.usage |=
             bevy::render::render_resource::TextureUsages::COPY_SRC;
         let target = images.add(target_image);
-        let camera = spawn_portrait_camera(&mut commands, geometry, target.clone(), -2, 0., active);
+        let camera = spawn_portrait_camera(&mut commands, geometry, target.clone(), -2, 0., open);
         display.camera = Some(camera);
         // Portrait preview lights its model independently of world time.
         // Keep its fixed incoming light direction with the approved PBR renderer.
@@ -741,7 +738,7 @@ pub fn update(
     if let Some(camera) = display.camera
         && let Ok(mut c) = cameras.get_mut(camera)
     {
-        c.is_active = active;
+        c.is_active = open;
     }
     let portrait_layers: Layers = if setup_preview {
         Default::default()
@@ -752,14 +749,14 @@ pub fn update(
         sc_core::player_profile::texture_path(&game.player_skin, game.player_female);
     let portrait_female = game.player_female;
     let portrait_scale = model_scale(portrait_female);
-    if active
-        && display.portraits.as_ref().is_none_or(|v| {
+    if open
+        && display.portraits.as_ref().is_none_or(|(_, v)| {
             v.layers != portrait_layers
                 || v.skin != portrait_skin
                 || v.female != portrait_female
         })
     {
-        if let Some(mut v) = display.portraits.take() {
+        if let Some((root, mut v)) = display.portraits.take() {
             refresh(
                 &mut v,
                 &portrait_layers,
@@ -768,13 +765,9 @@ pub fn update(
                 &display.textures,
                 &mut images,
             );
-            for &entity in &v.entities {
-                commands
-                    .entity(entity)
-                    .insert(Transform::from_scale(portrait_scale));
-            }
-            display.portraits = Some(v);
-        } else if let Some(mut v) = visual(
+            commands.entity(root).insert(Transform::from_scale(portrait_scale));
+            display.portraits = Some((root, v));
+        } else if let Some(v) = visual(
             &portrait_layers,
             &portrait_skin,
             portrait_female,
@@ -783,24 +776,16 @@ pub fn update(
             &mut materials,
             None,
         ) {
-            for index in 0..2 {
-                v.entities.push(
-                    commands
-                        .spawn((
-                            Mesh3d(display.meshes[index].clone()),
-                            MeshMaterial3d(v.materials[index].clone()),
-                            Transform::from_scale(portrait_scale),
-                            RenderLayers::layer(2),
-                        ))
-                        .id(),
-                );
-            }
-            display.portraits = Some(v);
+            let root = commands
+                .spawn((Transform::from_scale(portrait_scale), Visibility::Inherited))
+                .id();
+            spawn_rig(&mut commands, root, &display.rig, &v.materials, RigView::Preview);
+            display.portraits = Some((root, v));
         }
         display.audit_frames = 0;
     }
     let skin_open = setup_preview && portrait.as_ref().is_some_and(|p| p.skin_open);
-    if skin_open && !display.meshes.is_empty() {
+    if skin_open {
         let skins: Vec<_> = sc_core::player_profile::SKINS
             .iter()
             .filter(|s| s.female == portrait_female)
@@ -829,13 +814,17 @@ pub fn update(
                 let material = materials.add(clothing_material(texture.clone(), None));
                 let entity = commands
                     .spawn((
-                        Mesh3d(display.meshes[0].clone()),
-                        MeshMaterial3d(material.clone()),
-                        Transform::from_translation(Vec3::X * offset_x)
-                            .with_scale(portrait_scale),
-                        RenderLayers::layer(2),
+                        Transform::from_translation(Vec3::X * offset_x).with_scale(portrait_scale),
+                        Visibility::Inherited,
                     ))
                     .id();
+                spawn_rig(
+                    &mut commands,
+                    entity,
+                    &display.rig,
+                    std::slice::from_ref(&material),
+                    RigView::Preview,
+                );
                 display.skin_previews.push(SkinPreview {
                     target,
                     camera,
@@ -885,11 +874,8 @@ pub fn update(
         .collect();
     for id in removed {
         if let Some(v) = display.avatars.remove(&id) {
-            release(v.visual, &mut commands, &mut images, &mut materials, &mut fog_materials);
+            release(v, &mut images, &mut materials, &mut fog_materials);
         }
-    }
-    if !roots.is_empty() && display.rig.is_empty() {
-        display.rig = avatar_rig(geometry, &mut meshes);
     }
     let now = time.elapsed_secs_f64();
     let display = &mut *display;
@@ -908,7 +894,7 @@ pub fn update(
                 let level = sample().unwrap_or_else(|| {
                     f32::from(sc_world::lighting::sky(game.environment.sky, game.environment.moon))
                 });
-                let Some(mut v) = visual(
+                let Some(v) = visual(
                     layers,
                     &avatar_skin,
                     avatar_female,
@@ -919,33 +905,23 @@ pub fn update(
                 ) else {
                     continue;
                 };
-                for part in &display.rig {
-                    let limb = AvatarLimb {
-                        swing: part.swing,
-                        arm: part.arm,
-                    };
-                    let child = commands
-                        .spawn((
-                            Mesh3d(part.mesh.clone()),
-                            MeshMaterial3d(v.materials[part.layer].clone()),
-                            Transform::from_translation(part.pivot)
-                                .with_rotation(limb.rotation(pose)),
-                            limb,
-                            ChildOf(root),
-                        ))
-                        .id();
-                    if part.arm == ArmRole::Right {
-                        let held = commands
-                            .spawn((AvatarHeldItem, Visibility::Hidden, ChildOf(child)))
-                            .id();
-                        v.held.entity = Some(held);
-                        v.entities.push(held);
-                    }
-                    v.entities.push(child);
-                }
+                let held = commands.spawn((AvatarHeldItem, Visibility::Hidden)).id();
+                spawn_rig(
+                    &mut commands,
+                    root,
+                    &display.rig,
+                    &v.materials,
+                    RigView::World(held),
+                );
                 entry.insert(WorldVisual {
                     root,
                     visual: v,
+                    held: HeldVisual {
+                        entity: held,
+                        cache: None,
+                        texture: String::new(),
+                        material: None,
+                    },
                     level,
                     next_sample,
                 })
@@ -970,7 +946,7 @@ pub fn update(
         }
         sync_held_item(
             &mut commands,
-            &mut v.held,
+            &mut world.held,
             pose,
             world.level.round() as u8,
             &catalog,
@@ -981,12 +957,36 @@ pub fn update(
     }
 }
 pub fn animate(
-    poses: Query<&AvatarPose>,
-    mut limbs: Query<(&ChildOf, &AvatarLimb, &mut Transform)>,
+    time: Res<Time<Real>>,
+    display: Res<Presentation>,
+    poses: Query<(&Children, &AvatarPose)>,
+    children: Query<&Children>,
+    cameras: Query<&Camera>,
+    mut bones: Query<(&Bone, &mut Transform)>,
 ) {
-    for (parent, limb, mut transform) in &mut limbs {
-        if let Ok(pose) = poses.get(parent.parent()) {
-            transform.rotation = limb.rotation(pose);
+    let mut apply = |parts: &Children, angles: &AvatarAngles| {
+        for child in parts.iter() {
+            if let Ok((bone, mut transform)) = bones.get_mut(child) {
+                transform.rotation = bone.rotation(angles);
+            }
+        }
+    };
+    for (parts, pose) in &poses {
+        apply(parts, &pose.angles);
+    }
+    let mut preview = |root, seed| {
+        if let Ok(parts) = children.get(root) {
+            apply(parts, &AvatarAngles::preview(time.elapsed_secs_f64(), seed));
+        }
+    };
+    if display.was_open
+        && let Some((root, _)) = &display.portraits
+    {
+        preview(*root, 1.);
+    }
+    for (slot, skin) in display.skin_previews.iter().enumerate() {
+        if cameras.get(skin.camera).is_ok_and(|c| c.is_active) {
+            preview(skin.entity, slot as f64 + 2.);
         }
     }
 }
