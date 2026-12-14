@@ -1,6 +1,5 @@
 use sc_core::save::WorldLock;
-use sc_electric::wire::Wire;
-use sc_server::{server::Runtime, server_setup::*};
+use sc_server::{server::Runtime, server_setup::*, wire::Wire};
 use sc_world::{
     catalog::Catalog,
     protocol::{ClientMessage, ServerMessage, SetupState, VERSION},

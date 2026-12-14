@@ -3,7 +3,7 @@ use crate::server_connection::{
     DirectoryRequest, DirectoryResponse, inspect_with_timeout, remaining_until, wire_receive_one,
     wire_send_and_flush,
 };
-use sc_electric::wire::Wire;
+use crate::wire::Wire;
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     sync::{

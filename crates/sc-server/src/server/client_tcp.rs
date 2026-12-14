@@ -1,7 +1,7 @@
 //! The renderer owns commands and snapshots, while the socket is serviced independently.
 use super::{Echo, EchoSlot};
 use sc_world::protocol::{ClientMessage, ServerMessage};
-use sc_electric::wire::{Traffic, Wire};
+use crate::wire::{Traffic, Wire};
 use std::{
     net::SocketAddr,
     sync::{

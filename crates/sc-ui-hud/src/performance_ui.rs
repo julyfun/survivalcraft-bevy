@@ -1,4 +1,5 @@
 //! Presentation-only telemetry. GPU time is never inferred from FPS or CPU time.
+use sc_server::wire::Traffic;
 use sc_i18n::bitmap_ui::{Face, measure, quads};
 use bevy::platform::time::Instant;
 use bevy::{
@@ -24,7 +25,7 @@ pub struct Timing {
     pub cpu_ms: Option<f64>,
     pub next: f64,
     memory: memory::Usage,
-    traffic: Option<(f64, sc_electric::wire::Traffic)>,
+    traffic: Option<(f64, Traffic)>,
 }
 #[derive(Component)]
 pub struct Display {
@@ -211,9 +212,9 @@ fn usage_label(ms: Option<f64>, frame_ms: Option<f64>) -> String {
 }
 
 fn bandwidth_sample(
-    previous: &mut Option<(f64, sc_electric::wire::Traffic)>,
+    previous: &mut Option<(f64, Traffic)>,
     now: f64,
-    current: Option<sc_electric::wire::Traffic>,
+    current: Option<Traffic>,
 ) -> Option<(f64, f64)> {
     let Some(current) = current else {
         *previous = None;
@@ -332,7 +333,7 @@ fn usage_labels_use_the_frame_duration_and_preserve_missing_measurements() {
 
 #[test]
 fn bandwidth_samples_compute_rates_and_reset_on_reconnect() {
-    let sample = |id, received, sent| sc_electric::wire::Traffic { id, received, sent };
+    let sample = |id, received, sent| Traffic { id, received, sent };
     let mut prev = None;
     assert_eq!(bandwidth_sample(&mut prev, 1., Some(sample(1, 1000, 200))), None);
     assert_eq!(

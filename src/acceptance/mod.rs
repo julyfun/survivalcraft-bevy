@@ -1269,7 +1269,7 @@ fn malformed_transport() -> Result<serde_json::Value, String> {
     let mut oversized =
         std::net::TcpStream::connect(h.runtime.address().unwrap()).map_err(|e| e.to_string())?;
     oversized
-        .write_all(&((sc_electric::wire::MAX_FRAME + 1) as u32).to_le_bytes())
+        .write_all(&((sc_server::wire::MAX_FRAME + 1) as u32).to_le_bytes())
         .map_err(|e| e.to_string())?;
     let mut invalid =
         std::net::TcpStream::connect(h.runtime.address().unwrap()).map_err(|e| e.to_string())?;
@@ -1298,7 +1298,7 @@ fn framing_and_startup() -> Result<serde_json::Value, String> {
     let mut sender =
         TcpStream::connect(listener.local_addr().unwrap()).map_err(|e| e.to_string())?;
     let (socket, _) = listener.accept().map_err(|e| e.to_string())?;
-    let mut receiver = sc_electric::wire::Wire::new(socket).map_err(|e| e.to_string())?;
+    let mut receiver = sc_server::wire::Wire::new(socket).map_err(|e| e.to_string())?;
     let body = serde_json::to_vec(&ClientMessage::Goodbye).unwrap();
     let mut frame = (body.len() as u32).to_le_bytes().to_vec();
     frame.extend(body);

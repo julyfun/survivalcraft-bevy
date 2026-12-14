@@ -10,7 +10,6 @@ web-preview = []
 
 [dependencies]
 sc-core = { path = "../sc-core" }
-sc-electric = { path = "../sc-electric" }
 sc-world = { path = "../sc-world" }
 sc-sim = { path = "../sc-sim" }
 sc-server = { path = "../sc-server" }

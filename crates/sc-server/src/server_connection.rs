@@ -123,7 +123,7 @@ pub(crate) fn remaining_until(deadline: std::time::Instant) -> Result<std::time:
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn wire_send_and_flush<T: serde::Serialize>(
-    wire: &mut sc_electric::wire::Wire,
+    wire: &mut crate::wire::Wire,
     value: &T,
     deadline: std::time::Instant,
 ) -> Result<(), String> {
@@ -140,7 +140,7 @@ pub(crate) fn wire_send_and_flush<T: serde::Serialize>(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn wire_receive_one<T: serde::de::DeserializeOwned>(
-    wire: &mut sc_electric::wire::Wire,
+    wire: &mut crate::wire::Wire,
     deadline: std::time::Instant,
 ) -> Result<T, String> {
     loop {
@@ -168,7 +168,7 @@ pub fn list_servers_with_timeout(
     let deadline = std::time::Instant::now() + timeout;
     let socket = std::net::TcpStream::connect_timeout(&directory, remaining_until(deadline)?)
         .map_err(|error| error.to_string())?;
-    let mut wire = sc_electric::wire::Wire::new(socket).map_err(|error| error.to_string())?;
+    let mut wire = crate::wire::Wire::new(socket).map_err(|error| error.to_string())?;
     wire_send_and_flush(&mut wire, &DirectoryRequest { list: true }, deadline)?;
     let reply: DirectoryResponse = wire_receive_one(&mut wire, deadline)?;
     let mut active: Vec<u16> = reply
@@ -315,7 +315,7 @@ mod tests {
         let addr = listener.local_addr().expect("local addr");
         let handle = thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept client");
-            let mut wire = sc_electric::wire::Wire::new(stream).expect("wire");
+            let mut wire = crate::wire::Wire::new(stream).expect("wire");
             let deadline = std::time::Instant::now() + Duration::from_secs(2);
             let _: ClientMessage = wire_receive_one(&mut wire, deadline).expect("receive inspect");
             let _ = wire_send_and_flush(&mut wire, &reply, deadline);

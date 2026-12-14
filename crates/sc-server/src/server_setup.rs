@@ -9,7 +9,7 @@ use sc_world::{
     world_browser::Settings,
 };
 use crate::server::{Runtime, ServerIo, WorldLock};
-use sc_electric::wire::Wire;
+use crate::wire::Wire;
 use std::{
     net::{SocketAddr, TcpListener},
     path::PathBuf,

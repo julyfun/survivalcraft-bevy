@@ -5,7 +5,7 @@ use sc_world::{
     terrain::key,
 };
 use crate::server_setup::Service;
-use sc_electric::wire::Wire;
+use crate::wire::{Traffic, Wire};
 use bevy::{
     app::ScheduleRunnerPlugin, ecs::schedule::SingleThreadedExecutor, platform::time::Instant,
     prelude::*,
@@ -2003,7 +2003,7 @@ impl ClientIo {
         }
     }
 
-    pub fn traffic(&self) -> Option<sc_electric::wire::Traffic> {
+    pub fn traffic(&self) -> Option<Traffic> {
         match self {
             Self::Tcp(wire) => Some(wire.traffic()),
             #[cfg(not(target_arch = "wasm32"))]

@@ -12,5 +12,6 @@ pub use sc_world::server_management;
 pub mod server_setup;
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub mod web_socket;
+pub mod wire;
 pub mod world_delete;
 pub mod world_library;

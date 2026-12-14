@@ -189,7 +189,7 @@ impl Welcome {
     }
 }
 impl Client {
-    pub fn traffic(&self) -> Option<sc_electric::wire::Traffic> {
+    pub fn traffic(&self) -> Option<sc_server::wire::Traffic> {
         self.io.as_ref().and_then(ClientIo::traffic)
     }
 
@@ -2423,7 +2423,7 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let _accepted = listener.accept().unwrap();
-    let raw = ClientIo::Tcp(sc_electric::wire::Wire::new(stream).unwrap());
+    let raw = ClientIo::Tcp(sc_server::wire::Wire::new(stream).unwrap());
     assert!(is_tcp_io(&raw));
     let worker = raw.into_live().unwrap();
     assert!(is_tcp_io(&worker));

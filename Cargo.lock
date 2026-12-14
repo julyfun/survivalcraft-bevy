@@ -4885,7 +4885,6 @@ dependencies = [
  "fluent-bundle",
  "sc-audio",
  "sc-core",
- "sc-electric",
  "sc-i18n",
  "sc-server",
  "sc-sim",
@@ -4916,9 +4915,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "flate2",
- "libc",
  "sc-core",
- "serde",
  "serde_json",
 ]
 
@@ -4971,7 +4968,6 @@ dependencies = [
  "libc",
  "rand_chacha",
  "sc-core",
- "sc-electric",
  "sc-sim",
  "sc-world",
  "serde",
@@ -5040,7 +5036,6 @@ dependencies = [
  "sc-audio",
  "sc-client",
  "sc-core",
- "sc-electric",
  "sc-i18n",
  "sc-render",
  "sc-server",
