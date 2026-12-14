@@ -1,8 +1,7 @@
 //! Ordered default-component AI operates on the same entities as damage and motion.
 use super::{entities::*, *};
 use sc_world::{
-    animal_eating,
-    combat,
+    animal_eating, combat,
     creature_chase::{self, Body},
     creature_motion::Rotation,
     material_audio,
@@ -41,8 +40,16 @@ pub fn configure(app: &mut App) {
         .init_resource::<Events>()
         .init_schedule(BrainStep)
         .add_systems(BrainStep, advance)
-        .add_systems(actors::ActorsStep, advance.in_set(Phase::Brains));
-    app.add_systems(AuthorityStep, advance.in_set(FixturePhase::Brains));
+        .add_systems(
+            actors::ActorsStep,
+            (riding::advance, advance).chain().in_set(Phase::Brains),
+        );
+    app.add_systems(
+        AuthorityStep,
+        (riding::advance, advance)
+            .chain()
+            .in_set(FixturePhase::Brains),
+    );
 }
 pub(super) fn entity(world: &World, id: BodyId) -> Option<Entity> {
     let ids = world.resource::<Identities>();
@@ -413,9 +420,18 @@ impl Engine<'_> {
                     .map(|p| (BodyId::Creature(id), p.herd.as_str()))
             })
             .collect();
+        let riders: BTreeMap<_, _> = ids
+            .players
+            .values()
+            .filter_map(|&e| {
+                let rider = self.ecs.get::<riding::Rider>(e)?;
+                self.ecs.get::<Simulated>(e)?;
+                Some((rider.mount, e))
+            })
+            .collect();
         let mut frames = frames;
         for (id, entity) in creatures {
-            self.update(id, entity, &mut frames, &herds)?;
+            self.update(id, entity, riders.get(&id).copied(), &mut frames, &herds)?;
             if self.events.error.is_some() {
                 break;
             }
@@ -426,15 +442,14 @@ impl Engine<'_> {
         &mut self,
         id: u64,
         entity: Entity,
+        rider: Option<Entity>,
         frames: &mut BTreeMap<BodyId, Body>,
         herds: &BTreeMap<BodyId, &str>,
     ) -> Result<(), String> {
-        use sc_world::{
-            chase_server::chase_profile,
-            creature_behavior as behavior,
-            creature_fear as fear,
-        };
         use crate::creature_reactions::{VoiceCall, select_voice};
+        use sc_world::{
+            chase_server::chase_profile, creature_behavior as behavior, creature_fear as fear,
+        };
         let dt = self.frame.dt;
         let mode = self.rules.mode;
         let name = self
@@ -504,6 +519,8 @@ impl Engine<'_> {
         let size = Vec3::from_array(body.profile.size);
         let mass = body.profile.mass;
         let embedded = body.embedded_in_ice();
+        let [cx, _, cz] = body.motion.collision;
+        let blocked = (cx != 0. || cz != 0.) && me.velocity.xz().length_squared() < 0.25;
         let change = self
             .ecs
             .get::<Life>(entity)
@@ -595,30 +612,54 @@ impl Engine<'_> {
         let ei = n.eating.as_ref().map_or(0., |e| e.importance);
         let fi = n.fear.as_ref().map_or(0., |f| f.importance);
         let ci = n.chase.as_ref().map_or(0., |c| c.importance);
-        // Stable equal-priority order: walk, look, flee, chase, herd, eat-pickable, random-feed, lay-egg.
-        // Original hash-code ordering is process dependent.
         let hi = n.herd.as_ref().map_or(0., |h| h.importance);
         let ai = n.fly.as_ref().map_or(0., |s| s.importance);
         let wi = n.swim.as_ref().map_or(0., |s| s.importance);
         let xi = n.fly_escape.as_ref().map_or(0., |s| s.importance);
         let si = n.swim_escape.as_ref().map_or(0., |s| s.importance);
-        let selected = sc_world::herding::selected(
-            me.health > 0.,
-            [
-                b.walk.importance,
-                b.look.importance,
-                fi,
-                ci,
-                hi,
-                ei,
-                ri,
-                li,
-                ai,
-                wi,
-                xi,
-                si,
-            ],
-        );
+        let mount_behavior = if let Some(mount) = self
+            .ecs
+            .resource::<sc_world::riding::Profiles>()
+            .mounts
+            .get(&name)
+        {
+            let nearby = bodies.iter().any(|b| {
+                b.player && b.health > 0. && b.position.distance_squared(me.position) < 16.
+            });
+            let fed = n
+                .eating
+                .as_ref()
+                .is_some_and(|e| e.satiation > 0. || e.feed);
+            n.steed
+                .get_or_insert_with(|| Box::new(sc_world::riding::Steed::new(seed ^ 0x52494445)))
+                .behavior(
+                    mount,
+                    self.frame.game_time,
+                    dt,
+                    rider.is_some(),
+                    nearby,
+                    fed,
+                )
+        } else {
+            sc_world::riding::Behavior::Free
+        };
+        let levels = [
+            b.walk.importance,
+            b.look.importance,
+            fi,
+            ci,
+            hi,
+            ei,
+            ri,
+            li,
+            ai,
+            wi,
+            xi,
+            si,
+            mount_behavior.importance(),
+        ];
+        let selected = sc_world::herding::selected(me.health > 0., levels);
+        let mount_active = selected == Some(12);
         let fear_active = selected == Some(2);
         let chase_active = selected == Some(3);
         let mut idle = b.update_components(
@@ -633,15 +674,7 @@ impl Engine<'_> {
                 time: self.frame.game_time,
                 dt,
             },
-            fi.max(ci)
-                .max(hi)
-                .max(ei)
-                .max(ri)
-                .max(li)
-                .max(ai)
-                .max(wi)
-                .max(xi)
-                .max(si),
+            levels[2..].iter().copied().fold(0., f32::max),
             [idle_profile.walk, idle_profile.look],
         );
         for (fly, state, slot) in [(true, n.fly.as_mut(), 8), (false, n.swim.as_mut(), 9)] {
@@ -673,18 +706,20 @@ impl Engine<'_> {
             );
             self.emit_creature_tone(tone, me.position);
         }
-        b.path.update_with_search(
-            &mut b.path_random,
-            &mut n.pilot,
-            &sc_world::creature_path::Context {
-                time: self.frame.game_time,
-                position: me.position,
-                walk: n.motion.speeds[0],
-                size,
-                auto_interact: cp.map_or(0., |p| p.auto_interact),
-            },
-            |request, result| self.paths.queue(id, request, result),
-        );
+        if !mount_active {
+            b.path.update_with_search(
+                &mut b.path_random,
+                &mut n.pilot,
+                &sc_world::creature_path::Context {
+                    time: self.frame.game_time,
+                    position: me.position,
+                    walk: n.motion.speeds[0],
+                    size,
+                    auto_interact: cp.map_or(0., |p| p.auto_interact),
+                },
+                |request, result| self.paths.queue(id, request, result),
+            );
+        }
         if let (Some(f), Some(p)) = (n.fear.as_mut(), fp) {
             f.active = fear_active;
             let attacker = f
@@ -980,6 +1015,20 @@ impl Engine<'_> {
         };
         if let Some(look) = laying.look {
             n.motion.look_order = look;
+        }
+        if mount_active && let Some(steed) = n.steed.as_mut() {
+            b.path.stop(&mut n.pilot, me.position);
+            n.pilot.orders = default();
+            n.pilot.next = self.frame.game_time;
+            steed.drive = Some(riding::orders(
+                self.ecs,
+                steed,
+                mount_behavior,
+                rider,
+                blocked,
+                &self.frame,
+                self.rules.survival,
+            ));
         }
         n.behavior = Some(b);
         self.ecs

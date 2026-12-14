@@ -50,6 +50,8 @@ pub mod tick;
 pub mod timeflow;
 pub mod weapons;
 
+use bevy::{ecs::schedule::ScheduleLabel, prelude::*};
+use entities::{CharacterValues, Conditions, Controller, Identity, Life, Metabolism, PhysicalBody};
 use sc_world::{
     body_space::BodySpace,
     catalog::Catalog,
@@ -58,8 +60,6 @@ use sc_world::{
     protocol::{DT, Input, PlayerId},
     terrain::Terrain,
 };
-use bevy::{ecs::schedule::ScheduleLabel, prelude::*};
-use entities::{CharacterValues, Conditions, Controller, Identity, Life, Metabolism, PhysicalBody};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -378,7 +378,6 @@ fn configure_fixture_schedule(app: &mut App) {
         .add_systems(
             AuthorityStep,
             (
-                riding::advance,
                 drive_players,
                 collect_navigation_bodies,
                 drive_creatures,
@@ -656,13 +655,19 @@ fn drive_creatures(
                 air_walk: profile.in_air_walk_factor,
                 bodies: &navigation.0,
             };
-            let mut orders = state.pilot.update(
-                &mut state.pilot_random,
-                &context,
-                &terrain,
-                &mut body.motion.smooth_rise,
-                &Orders::default(),
-            );
+            let mut orders =
+                if let Some((orders, factor)) = state.steed.as_mut().and_then(|s| s.drive.take()) {
+                    body.profile.walk *= factor;
+                    orders
+                } else {
+                    state.pilot.update(
+                        &mut state.pilot_random,
+                        &context,
+                        &terrain,
+                        &mut body.motion.smooth_rise,
+                        &Orders::default(),
+                    )
+                };
             orders.jump = orders.jump.max(state.collision_jump);
             state.collision_jump = 0.;
             orders.jump = state.auto.update(
@@ -680,7 +685,8 @@ fn drive_creatures(
                     jump: orders.jump,
                 },
             );
-            state.motion.update(
+            state.motion.update_with_speed(
+                body.profile.walk,
                 body,
                 &terrain,
                 &sc_world::creature_motion::Drive {

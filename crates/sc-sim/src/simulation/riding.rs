@@ -11,6 +11,7 @@ pub struct Rider {
 
 enum State {
     Mounting(Transition),
+    Thrown,
     Riding { displaced: f32 },
     Dismounting { motion: Transition, target: Vec3 },
 }
@@ -59,7 +60,7 @@ impl Rider {
         let phase = match self.state {
             State::Mounting(_) => RidePhase::Mounting,
             State::Riding { .. } => RidePhase::Riding,
-            State::Dismounting { .. } => RidePhase::Dismounting,
+            State::Thrown | State::Dismounting { .. } => RidePhase::Dismounting,
         };
         RidingView {
             mount: self.mount,
@@ -78,7 +79,7 @@ impl Rider {
                     (motion.offset, facing + motion.yaw, facing)
                 }
             }
-            State::Riding { .. } => (seat, values.yaw, self.mount_yaw),
+            State::Thrown | State::Riding { .. } => (seat, values.yaw, self.mount_yaw),
             State::Dismounting { motion, target } => {
                 let yaw = -target.x.signum() * std::f32::consts::FRAC_PI_3;
                 if motion.step(*target, yaw, dt) {
@@ -96,6 +97,7 @@ impl Rider {
 
     pub(super) fn finished(&mut self, error: f32, dt: f32) -> bool {
         match &mut self.state {
+            State::Thrown => true,
             State::Mounting(_) => false,
             State::Riding { displaced } => {
                 *displaced = if error > 0.4 { *displaced + dt } else { 0. };
@@ -233,6 +235,58 @@ pub(super) fn advance(
     }
 }
 
+pub(super) fn orders(
+    world: &mut World,
+    steed: &mut sc_world::riding::Steed,
+    behavior: sc_world::riding::Behavior,
+    rider: Option<Entity>,
+    blocked: bool,
+    frame: &Frame,
+    survival: bool,
+) -> (sc_world::navigation::Orders, f32) {
+    use sc_world::riding::Behavior;
+    let stop = (
+        sc_world::navigation::Orders {
+            walk: Some(Vec2::ZERO),
+            ..default()
+        },
+        1.,
+    );
+    let Some(player) = rider else { return stop };
+    let mut player = world.entity_mut(player);
+    let Ok((mut rider, mut life, controller, conditions, equipment)) = player
+        .get_components_mut::<(&mut Rider, &mut Life, &Controller, &Conditions, &Equipment)>()
+    else {
+        return stop;
+    };
+    if matches!(rider.state, State::Dismounting { .. }) {
+        return stop;
+    }
+    match behavior {
+        Behavior::Ride => {
+            let active = controller.active(frame.tick) && !conditions.sleep_blocked();
+            let input = &controller.input;
+            let axes = if active { input.axes } else { [0.; 3] };
+            let factor = equipment.clothing.as_ref().map_or(1., |c| c.steed);
+            (
+                steed.control(axes, active && input.jump, blocked, frame.dt),
+                factor,
+            )
+        }
+        Behavior::Dump if matches!(rider.state, State::Riding { .. }) => {
+            let (orders, throw) = steed.buck(frame.dt);
+            if orders.jump > 0. {
+                life::injure(&mut life, 0.01, !survival, false, "Thrown by mount");
+            }
+            if throw {
+                rider.state = State::Thrown;
+            }
+            (orders, 1.)
+        }
+        _ => stop,
+    }
+}
+
 type Projection = (
     Entity,
     &'static PhysicalBody,
@@ -275,6 +329,10 @@ mod tests {
     use super::*;
 
     fn scene(count: u64) -> (App, Entity) {
+        scene_with(count, "Horse_Bay_Saddled")
+    }
+
+    fn scene_with(count: u64, name: &str) -> (App, Entity) {
         let (mut app, mut actor) = crate::simulation::tests::fixture();
         let world = app.world_mut();
         world.resource_mut::<Rules>().survival = false;
@@ -286,15 +344,8 @@ mod tests {
             spawn_player(world, actor.clone(), true).unwrap();
         }
         world.insert_resource(Catalog::load(std::path::Path::new("assets")).unwrap());
-        let id = residents::spawn_from_template(
-            world,
-            42,
-            "Horse_Bay_Saddled",
-            Vec3::new(0.5, 65., -1.),
-            0.,
-            0.,
-        )
-        .unwrap();
+        let id = residents::spawn_from_template(world, 42, name, Vec3::new(0.5, 65., -1.), 0., 0.)
+            .unwrap();
         let mount = world.resource::<Identities>().creatures[&id];
         (app, mount)
     }
@@ -318,6 +369,74 @@ mod tests {
             }
         }
         panic!("mounting timed out");
+    }
+
+    #[test]
+    fn steed_drive_uses_clothing_and_wins_over_navigation() {
+        let (mut app, horse) = scene(1);
+        let world = app.world_mut();
+        let player = world.resource::<Identities>().players[&1];
+        step(world, false);
+        let mut behavior = world.get_mut::<CreatureBehavior>(horse).unwrap();
+        let nav = behavior.navigation.as_mut().unwrap();
+        nav.pilot.next = 10.;
+        nav.pilot.orders.walk = Some(Vec2::X);
+        nav.pilot.target.point = Some(Vec3::X);
+        world.resource_mut::<brains::Policy>().enabled = true;
+        world
+            .get_mut::<Equipment>(player)
+            .unwrap()
+            .clothing
+            .as_mut()
+            .unwrap()
+            .steed = 1.5;
+        let input = &mut world.get_mut::<Controller>(player).unwrap().input;
+        input.axes = [1., 0., -1.];
+        input.jump = true;
+        step(world, true);
+        assert!(world.resource::<brains::Events>().error.is_none());
+        let nav = world
+            .get::<CreatureBehavior>(horse)
+            .unwrap()
+            .navigation
+            .as_ref()
+            .unwrap();
+        assert_eq!(nav.motion.last_walk, Some(Vec2::Y * 0.33));
+        assert_eq!(nav.motion.last_jump, 1.);
+        assert!(nav.motion.last_turn.x > 0.);
+        assert_eq!(
+            world.get::<PhysicalBody>(horse).unwrap().body.profile.walk,
+            nav.motion.speeds[0] * 1.5
+        );
+        assert!(nav.pilot.target.point.is_none());
+        assert_eq!(nav.pilot.orders.walk, None);
+        assert!(world.get::<PhysicalBody>(horse).unwrap().body.velocity[2] < 0.);
+    }
+
+    #[test]
+    fn steed_bucking_hurts_and_releases_only_unsaddled_dump_riders() {
+        for name in ["Horse_Bay", "Camel", "Donkey"] {
+            let (mut app, _) = scene_with(1, name);
+            let world = app.world_mut();
+            let player = world.resource::<Identities>().players[&1];
+            step(world, true);
+            settle(world);
+            world.resource_mut::<Rules>().survival = true;
+            world.resource_mut::<brains::Policy>().enabled = true;
+            for _ in 0..600 {
+                step(world, false);
+                if world.get::<Rider>(player).is_none() {
+                    break;
+                }
+            }
+            assert!(world.resource::<brains::Events>().error.is_none());
+            assert_eq!(
+                world.get::<Life>(player).unwrap().health < 1.,
+                name != "Donkey",
+                "{name}"
+            );
+            assert_eq!(view(world, 1).riding.is_none(), name != "Donkey", "{name}");
+        }
     }
 
     #[test]

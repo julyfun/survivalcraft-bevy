@@ -115,6 +115,16 @@ pub struct Drive<'a> {
 }
 impl Motion {
     pub fn update(&mut self, body: &mut Body, world: &Terrain, c: &Drive) {
+        self.update_with_speed(self.speeds[0], body, world, c);
+    }
+
+    pub fn update_with_speed(
+        &mut self,
+        walk_speed: f32,
+        body: &mut Body,
+        world: &Terrain,
+        c: &Drive,
+    ) {
         body.motion.slip = None;
         body.motion.footfalls.clear();
         body.stun_time = (body.stun_time - c.dt).max(0.);
@@ -140,7 +150,7 @@ impl Motion {
                 let mut velocity = Vec3::from_array(body.velocity);
                 let right = self.rotation.right();
                 let forward = Rotation::axis(right, self.look.y).transform(self.rotation.forward());
-                if self.speeds[0] > 0.
+                if walk_speed > 0.
                     && let Some(mut walk) = orders.walk
                 {
                     if p.walk_speed_when_turning > 0. && orders.turn.x.abs() > 0.02 {
@@ -148,7 +158,7 @@ impl Motion {
                             p.walk_speed_when_turning * (2. * orders.turn.x.abs()).clamp(0., 1.),
                         );
                     }
-                    let mut speed = self.speeds[0];
+                    let mut speed = walk_speed;
                     if body.immersion_factor > 0.2 {
                         speed *= 0.66;
                     }

@@ -37,6 +37,8 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub laying: Option<crate::lay_egg::State>,
     #[serde(skip)]
+    pub steed: Option<Box<crate::riding::Steed>>,
+    #[serde(skip)]
     pub attack_order: bool,
     #[serde(skip)]
     pub look_at: Option<bevy::math::Vec3>,
@@ -70,6 +72,7 @@ impl State {
             eating: None,
             random_feed: None,
             laying: None,
+            steed: None,
             attack_order: false,
             look_at: None,
             collision_jump: 0.,

@@ -1,9 +1,11 @@
+use crate::navigation::Orders;
 use crate::{
     body_profile::{component, guid_index},
     catalog::parse_vec3,
 };
-use bevy::math::{Quat, Vec3};
+use bevy::math::{Quat, Vec2, Vec3};
 use roxmltree::Document;
+use sc_core::noise::Random;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -81,9 +83,10 @@ impl Profiles {
         let mut mounts = HashMap::new();
         let mut saddled = HashMap::new();
         for (&name, &node) in &templates {
-            if let Some(base) = name.strip_suffix("_Saddled")
-                && templates.contains_key(base)
-            {
+            let base = name
+                .strip_suffix("_Saddled")
+                .filter(|base| templates.contains_key(base));
+            if let Some(base) = base {
                 saddled.insert(base.to_owned(), name.to_owned());
             }
             let get = |key| component(node, key, &by, 0);
@@ -117,7 +120,7 @@ impl Profiles {
                 Mount {
                     mount_offset: offset("MountOffset")?,
                     dismount_offset: offset("DismountOffset")?,
-                    steed: !get("SteedBehavior")?.is_empty(),
+                    steed: base.is_some() && !get("SteedBehavior")?.is_empty(),
                     dump_rider: !get("DumpRiderBehavior")?.is_empty(),
                     stubborn_probability,
                 },
@@ -128,6 +131,250 @@ impl Profiles {
             mounts,
             saddled,
         })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Behavior {
+    Free,
+    Wait,
+    Ride,
+    Dump,
+    Stubborn,
+}
+
+impl Behavior {
+    pub fn importance(self) -> f32 {
+        match self {
+            Self::Free => 0.,
+            Self::Wait => 4.,
+            Self::Ride => 275.,
+            Self::Dump => 220.,
+            Self::Stubborn => 210.,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Steed {
+    random: Random,
+    pub stubborn_end_time: f64,
+    wait_until: f64,
+    gear: usize,
+    held: bool,
+    remaining: f32,
+    blocked: f32,
+    turn: f32,
+    buck_in: f32,
+    pub drive: Option<(Orders, f32)>,
+}
+
+impl Steed {
+    pub fn new(seed: u32) -> Self {
+        Self {
+            random: Random::new(seed),
+            stubborn_end_time: 0.,
+            wait_until: 0.,
+            gear: 1,
+            held: false,
+            remaining: 0.,
+            blocked: 0.,
+            turn: 0.,
+            buck_in: 0.,
+            drive: None,
+        }
+    }
+
+    pub fn behavior(
+        &mut self,
+        mount: &Mount,
+        time: f64,
+        dt: f32,
+        ridden: bool,
+        nearby: bool,
+        fed: bool,
+    ) -> Behavior {
+        if fed {
+            self.stubborn_end_time = 0.;
+        }
+        if !ridden {
+            self.gear = 1;
+            self.held = false;
+            self.turn = 0.;
+            self.blocked = 0.;
+            self.buck_in = 0.;
+            return if mount.steed && (nearby || time < self.wait_until) {
+                Behavior::Wait
+            } else {
+                Behavior::Free
+            };
+        }
+        if !mount.steed && mount.dump_rider {
+            return Behavior::Dump;
+        }
+        if mount.steed {
+            self.wait_until = time + 10.;
+        }
+        if let Some(p) = mount.stubborn_probability
+            && !fed
+        {
+            if time >= self.stubborn_end_time && self.random.unit() < p * dt {
+                self.stubborn_end_time = time + 60. + 60. * f64::from(self.random.unit());
+            }
+            if time < self.stubborn_end_time {
+                self.gear = 1;
+                self.turn = 0.;
+                return Behavior::Stubborn;
+            }
+        }
+        if mount.steed {
+            Behavior::Ride
+        } else {
+            Behavior::Free
+        }
+    }
+
+    pub fn control(&mut self, axes: [f32; 3], jump: bool, obstructed: bool, dt: f32) -> Orders {
+        const SPEEDS: [f32; 5] = [-0.33, 0., 0.33, 0.66, 1.];
+        let forward = -axes[2];
+        if forward.abs() <= 0.25 {
+            self.held = false;
+        } else if !self.held && forward.abs() > 0.5 {
+            self.held = true;
+            let gear = self
+                .gear
+                .saturating_add_signed(forward.signum() as isize)
+                .min(4);
+            if gear != self.gear {
+                self.gear = gear;
+                self.remaining = match gear {
+                    0 => 1.25,
+                    4 => 8. + 4. * self.random.unit(),
+                    _ => 0.,
+                };
+            }
+        }
+        if self.remaining > 0. {
+            self.remaining -= dt;
+            if self.remaining <= 0. {
+                self.gear = self.gear.clamp(1, 3);
+            }
+        }
+        self.blocked = if obstructed && self.gear != 1 {
+            self.blocked + dt
+        } else {
+            0.
+        };
+        if self.blocked > 0.75 {
+            self.gear = 1;
+            self.blocked = 0.;
+        }
+        self.turn += (axes[0].clamp(-0.5, 0.5) - self.turn) * (2. * dt).min(1.);
+        Orders {
+            walk: Some(Vec2::Y * SPEEDS[self.gear]),
+            turn: Vec2::X * self.turn,
+            jump: f32::from(jump),
+            ..Orders::default()
+        }
+    }
+
+    pub fn buck(&mut self, dt: f32) -> (Orders, bool) {
+        self.buck_in -= dt;
+        let jump = self.buck_in <= 0.;
+        if jump {
+            self.buck_in = 0.6 + self.random.unit();
+            self.turn = 2. * self.random.unit() - 1.;
+        }
+        let throw = jump && self.random.unit() < 0.25;
+        (
+            Orders {
+                walk: Some(Vec2::Y),
+                turn: Vec2::X * self.turn,
+                jump: f32::from(jump),
+                ..Orders::default()
+            },
+            throw,
+        )
+    }
+}
+
+#[test]
+fn steed_shifts_once_per_press_and_times_out_at_both_limits() {
+    let mut s = Steed::new(1);
+    let mut step = |forward: f32, dt| {
+        s.control([0., 0., -forward], false, false, dt)
+            .walk
+            .unwrap()
+            .y
+    };
+    assert_eq!(step(0.5_f32, 0.), 0.);
+    for (before, after) in [(0., 0.33), (0.33, 0.66), (0.66, 1.)] {
+        assert_eq!(step(0.25, 0.), before);
+        assert_eq!(step(1., 0.), after);
+        assert_eq!(step(0.26, 0.), after);
+        assert_eq!(step(1., 0.), after);
+    }
+    assert_eq!(step(1., 7.99), 1.);
+    assert_eq!(step(1., 4.02), 0.66);
+    for after in [0.33, 0., -0.33] {
+        step(0., 0.);
+        assert_eq!(step(-1., 0.), after);
+    }
+    assert_eq!(step(-1., 1.), -0.33);
+    assert_eq!(step(-1., 0.25), 0.);
+}
+
+#[test]
+fn steed_smooths_turn_forwards_jump_and_requires_continuous_obstruction() {
+    let mut s = Steed::new(2);
+    let o = s.control([1., 0., -1.], true, false, 0.1);
+    assert_eq!(o.jump, 1.);
+    assert_eq!(o.turn, Vec2::X * 0.1);
+    for (blocked, dt, speed) in [
+        (true, 0.75, 0.33),
+        (false, 0.1, 0.33),
+        (true, 0.75, 0.33),
+        (true, 0.01, 0.),
+    ] {
+        let o = s.control([-1., 0., -1.], false, blocked, dt);
+        assert_eq!(o.walk, Some(Vec2::Y * speed));
+        assert_eq!(o.jump, 0.);
+        assert!(o.turn.x.abs() <= 0.5);
+    }
+}
+
+#[test]
+fn steed_stubbornness_and_waiting_compete_with_ordinary_behaviors() {
+    use Behavior::*;
+    let profiles =
+        Profiles::from_database(crate::body_profile::original_database().unwrap()).unwrap();
+    for (base, saddled) in &profiles.saddled {
+        assert!(!profiles.mounts[base].steed);
+        assert!(profiles.mounts[saddled].steed);
+    }
+    let mut m = profiles.mounts["Horse_Palomino_Saddled"].clone();
+    let mut s = Steed::new(3);
+    assert_eq!(s.behavior(&m, 1., 1., false, true, false), Wait);
+    assert_eq!(s.behavior(&m, 2., 1., true, false, false), Ride);
+    assert_eq!(s.behavior(&m, 3., 1., false, false, false), Wait);
+    assert_eq!(s.behavior(&m, 30., 1., false, false, false), Free);
+    m.stubborn_probability = Some(1.);
+    assert_eq!(s.behavior(&m, 31., 1., true, false, true), Ride);
+    assert_eq!(s.behavior(&m, 32., 1., true, false, false), Stubborn);
+    assert!((92. ..=152.).contains(&s.stubborn_end_time));
+    assert_eq!(s.behavior(&m, 90., 0., true, false, false), Stubborn);
+    assert_eq!(s.behavior(&m, 91., 0., true, false, true), Ride);
+    assert_eq!(s.stubborn_end_time, 0.);
+    for (mode, level) in [(Ride, 275.), (Dump, 220.), (Stubborn, 210.)] {
+        assert_eq!(mode.importance(), level);
+        assert_eq!(
+            crate::herding::selected(true, [10., 200., mode.importance()]),
+            Some(2)
+        );
+        assert_eq!(
+            crate::herding::selected(true, [level + 1., mode.importance()]),
+            Some(0)
+        );
     }
 }
 
