@@ -78,40 +78,11 @@ def convert(kind, data):
     return ".bin", data
 
 
-def normalize_ui_atlas(atlas_png, atlas_txt):
-    """Un-premultiply the UI atlas for Bevy straight-alpha blending and unify *_Pressed highlight fill."""
-    if not atlas_png.is_file():
-        return
+def normalize_ui_atlas(atlas_png):
+    """Un-premultiply the UI atlas for Bevy's straight-alpha blending."""
     image = Image.open(atlas_png).convert("RGBA")
     px = image.load()
     width, height = image.size
-    if atlas_txt.is_file():
-        for line in atlas_txt.read_text(encoding="utf-8").splitlines():
-            parts = line.split()
-            if len(parts) < 5 or not parts[0].endswith("_Pressed"):
-                continue
-            x0, y0, w, h = map(int, parts[1:5])
-            dim = next(
-                (
-                    px[x, y][0]
-                    for y in range(y0, min(y0 + h, height))
-                    for x in range(x0, min(x0 + w, width))
-                    if px[x, y][3] == 128 and px[x, y][0] == px[x, y][1] == px[x, y][2] in (63, 95)
-                ),
-                None,
-            )
-            if dim is None:
-                continue
-            for y in range(y0, min(y0 + h, height)):
-                for x in range(x0, min(x0 + w, width)):
-                    r, g, b, a = px[x, y]
-                    if 128 <= a < 255 and max(r, g, b) - min(r, g, b) <= 2:
-                        t = (a - 128) / 127.0
-                        expected = dim + t * (255 - dim)
-                        if abs(r - expected) <= 3:
-                            na = round(192 + t * 63)
-                            nv = round(144 + t * 111)
-                            px[x, y] = (nv, nv, nv, na)
     for y in range(height):
         for x in range(width):
             r, g, b, a = px[x, y]
@@ -151,6 +122,8 @@ def unpack(source, output):
         dest = output / (name + ext)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(payload)
+        if dest == output / "Atlases/AtlasTexture.png":
+            normalize_ui_atlas(dest)
         records.append(dict(name=name, type=kind, file=name + ext, bytes=length,
                             sha256=hashlib.sha256(raw).hexdigest()))
     for entry in records:
@@ -168,7 +141,6 @@ def unpack(source, output):
         dest = model.with_suffix(".glb")
         dest.write_bytes(glb(model.read_bytes(), string, skin.read_bytes() if skin.is_file() else None))
         entry["gltf"] = dest.relative_to(output).as_posix()
-    normalize_ui_atlas(output / "Atlases/AtlasTexture.png", output / "Atlases/Atlas.txt")
     (output / "catalog.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
     print(f"Imported {count} entries to {output}")
 

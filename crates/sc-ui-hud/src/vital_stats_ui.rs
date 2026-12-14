@@ -12,7 +12,6 @@ use crate::ui::panel_motion::{Backdrop, Motion};
 use bevy::{
     image::ImageSampler,
     input::mouse::{AccumulatedMouseScroll, MouseScrollUnit},
-    picking::{events::PointerDrag, pointer::PointerId},
     prelude::*,
     ui_widgets::{Activate, Button},
 };
@@ -404,7 +403,6 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>, images: Res<Asset
                 );
                 p.spawn((
                     Scroll,
-                    ScrollPosition::default(),
                     Node {
                         position_type: PositionType::Absolute,
                         left: Val::Px(30.),
@@ -417,7 +415,6 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>, images: Res<Asset
                         ..default()
                     },
                 ))
-                .observe(drag_description)
                 .with_children(|p| {
                     p.spawn((
                         Label::Description,
@@ -603,20 +600,6 @@ fn activate(
 fn scroll_description(node: &ComputedNode, position: &mut ScrollPosition, delta: f32) {
     let maximum = ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.);
     position.0.y = (position.0.y - delta).clamp(0., maximum);
-}
-
-fn drag_description(
-    event: On<PointerDrag>,
-    dialog: Res<DialogState>,
-    scale: Res<UiScale>,
-    mut viewport: Query<(&ComputedNode, &mut ScrollPosition), With<Scroll>>,
-) {
-    if dialog.open()
-        && matches!(event.pointer.id, PointerId::Touch(_))
-        && let Ok((node, mut position)) = viewport.get_mut(event.entity)
-    {
-        scroll_description(node, &mut position, event.delta.y / scale.0);
-    }
 }
 
 pub fn navigation(

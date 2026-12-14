@@ -6,7 +6,7 @@ use sc_i18n::i18n::Localized;
 use bevy::{
     audio::Volume,
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
-    picking::{events::PointerDrag, hover::Hovered, pointer::PointerId},
+    picking::{events::PointerDrag, hover::Hovered, pointer::PointerButton},
     prelude::*,
     render::render_resource::AsBindGroup,
     shader::ShaderRef,
@@ -147,14 +147,10 @@ fn bevel_colors(base: [u8; 3], hovered: bool, pressed: bool) -> (Color, BorderCo
 
 impl ButtonStyle {
     fn finish(self, hovered: bool, pressed: bool, disabled: bool) -> (Color, BorderColor) {
-        let base = if disabled {
-            [108, 104, 96]
-        } else {
-            match self {
-                Self::Neutral => [181, 172, 154],
-                Self::Warm => [218, 178, 96],
-                Self::Green => [50, 150, 35],
-            }
+        let base = match self {
+            Self::Neutral => [181, 172, 154],
+            Self::Warm => [218, 178, 96],
+            Self::Green => [50, 150, 35],
         };
         bevel_colors(base, hovered && !disabled, pressed && !disabled)
     }
@@ -183,7 +179,7 @@ pub fn bevel(node: Node, style: ButtonStyle) -> impl Bundle {
     let (fill, edges) = style.finish(false, false, false);
     (
         Node {
-            border: UiRect::all(Val::Px(2.)),
+            border: UiRect::all(Val::Px(3.)),
             border_radius: BorderRadius::all(Val::Px(6.)),
             ..node
         },
@@ -250,9 +246,6 @@ pub fn sidebar(
 }
 
 #[derive(Component)]
-struct TouchScroll;
-
-#[derive(Component)]
 pub struct AutoScrollbar {
     scroll: Entity,
     last_y: f32,
@@ -297,18 +290,14 @@ pub fn scroll_area_with_padding(
     items: impl FnOnce(&mut ChildSpawnerCommands),
 ) -> Entity {
     let scroll = parent
-        .spawn((
-            TouchScroll,
-            Node {
-                width: Val::Percent(100.),
-                height: Val::Percent(100.),
-                padding,
-                flex_direction: FlexDirection::Column,
-                overflow: Overflow::scroll_y(),
-                ..default()
-            },
-            ScrollPosition::default(),
-        ))
+        .spawn(Node {
+            width: Val::Percent(100.),
+            height: Val::Percent(100.),
+            padding,
+            flex_direction: FlexDirection::Column,
+            overflow: Overflow::scroll_y(),
+            ..default()
+        })
         .with_children(items)
         .id();
     parent.spawn((
@@ -340,15 +329,20 @@ fn drag_scroll_area(
     mut commands: Commands,
     parents: Query<&ChildOf>,
     pressed: Query<(), With<Pressed>>,
-    mut scrollers: Query<(&ComputedNode, &mut ScrollPosition), With<TouchScroll>>,
+    mut scrollers: Query<(&Node, &ComputedNode, &mut ScrollPosition)>,
 ) {
-    if matches!(event.pointer.id, PointerId::Touch(_))
+    if event.button == PointerButton::Primary
+        && let Ok((node, computed, mut position)) = scrollers.get_mut(event.entity)
+        && node.overflow.y == OverflowAxis::Scroll
         && active.contains(event.entity)
-        && let Ok((node, mut position)) = scrollers.get_mut(event.entity)
     {
+        let range = scroll_range(computed);
+        if range <= 0. {
+            return;
+        }
         event.propagate(false);
-        position.y = (position.y - event.delta.y / scale.0).clamp(0., scroll_range(node));
-        if event.distance.length() >= 8. {
+        position.y = (position.y - event.delta.y / scale.0).clamp(0., range);
+        if event.distance.length() > 8. {
             let target = event.original_event_target();
             for entity in std::iter::once(target)
                 .chain(parents.iter_ancestors(target))
@@ -547,7 +541,6 @@ fn update_scrollbars(
 
 pub fn list_panel() -> impl Bundle {
     (
-        TouchScroll,
         Node {
             width: Val::Percent(100.),
             flex_grow: 1.,
@@ -557,7 +550,6 @@ pub fn list_panel() -> impl Bundle {
             border: UiRect::all(Val::Px(2.)),
             ..default()
         },
-        ScrollPosition::default(),
         BackgroundColor(Color::srgba(0.05, 0.06, 0.04, 0.75)),
         BorderColor::all(Color::srgb_u8(100, 104, 100)),
     )
