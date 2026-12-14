@@ -59,6 +59,7 @@ enum Action {
     Back,
     Topic(Topic),
     Close,
+    Dismiss,
 }
 
 pub fn install(app: &mut App) {
@@ -182,13 +183,13 @@ fn activate(
             }
             state.open = Some(topic);
         }
-        Action::Close => {
+        Action::Close | Action::Dismiss => {
             if state.open.take().is_none() {
                 return;
             }
         }
     }
-    if game.sound {
+    if game.sound && !matches!(action, Action::Dismiss) {
         frontend::click(&mut commands, &assets);
     }
 }
@@ -324,7 +325,7 @@ fn sync(
     );
     commands
         .entity(dialog.backdrop)
-        .insert((Button, Action::Close))
+        .insert((Button, Action::Dismiss))
         .observe(activate);
     commands.entity(dialog.panel).insert(HelpDialog(topic));
 }

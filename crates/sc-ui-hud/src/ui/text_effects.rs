@@ -61,7 +61,7 @@ fn extract_outline(
         };
         let transform =
             Affine2::from(transform) * Affine2::from_translation(node.content_box().min);
-        let tint = LinearRgba::new(0., 0., 0., color.0.alpha());
+        let tint = LinearRgba::new(0., 0., 0., color.0.alpha() * 0.85);
         let scale = node.inverse_scale_factor().recip();
         let (_, batch) = nodes
             .uinodes

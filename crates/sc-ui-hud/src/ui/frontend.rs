@@ -22,7 +22,8 @@ pub fn install(app: &mut App) {
         .add_systems(Update, style_buttons)
         .add_systems(Update, animate.after(super::refresh))
         .add_systems(Update, scroll_panorama.after(switch_page))
-        .add_systems(Update, update_scrollbars);
+        .add_systems(Update, update_scrollbars)
+        .add_observer(drag_scroll_area);
 }
 
 pub fn screen() -> Node {
@@ -114,38 +115,48 @@ pub enum ButtonStyle {
     Green,
 }
 
+fn bevel_colors(base: [u8; 3], hovered: bool, pressed: bool) -> (Color, BorderColor) {
+    let scale = |k: f32| {
+        Color::srgb_u8(
+            (base[0] as f32 * k).round().clamp(0., 255.) as u8,
+            (base[1] as f32 * k).round().clamp(0., 255.) as u8,
+            (base[2] as f32 * k).round().clamp(0., 255.) as u8,
+        )
+    };
+    let center = scale(0.60);
+    let fill = if hovered && !pressed {
+        center.mix(&Color::WHITE, 0.10)
+    } else {
+        center
+    };
+    let (top, left, right, bottom) = if pressed {
+        (0.30, 0.45, 0.80, 1.00)
+    } else {
+        (1.00, 0.80, 0.45, 0.30)
+    };
+    (
+        fill,
+        BorderColor {
+            top: scale(top),
+            left: scale(left),
+            right: scale(right),
+            bottom: scale(bottom),
+        },
+    )
+}
+
 impl ButtonStyle {
     fn finish(self, hovered: bool, pressed: bool, disabled: bool) -> (Color, BorderColor) {
-        let (fill, light, dark) = match (self, disabled) {
-            (Self::Green, true) => ([47, 77, 34], [79, 114, 61], [27, 48, 20]),
-            (_, true) => ([52, 50, 45], [85, 82, 73], [25, 24, 21]),
-            (Self::Neutral, false) => ([101, 94, 76], [192, 182, 156], [42, 39, 33]),
-            (Self::Warm, false) => ([136, 112, 62], [227, 204, 152], [60, 47, 25]),
-            (Self::Green, false) => ([48, 83, 37], [108, 145, 85], [25, 47, 19]),
-        };
-        let color = |[r, g, b]: [u8; 3]| Color::srgb_u8(r, g, b);
-        let fill = color(fill);
-        let lift = if pressed && !disabled {
-            fill.mix(&Color::BLACK, 0.18)
-        } else if hovered && !disabled {
-            fill.mix(&Color::WHITE, 0.12)
+        let base = if disabled {
+            [108, 104, 96]
         } else {
-            fill
+            match self {
+                Self::Neutral => [181, 172, 154],
+                Self::Warm => [218, 178, 96],
+                Self::Green => [50, 150, 35],
+            }
         };
-        let (light, dark) = if pressed && !disabled {
-            (color(dark), color(light))
-        } else {
-            (color(light), color(dark))
-        };
-        (
-            lift,
-            BorderColor {
-                top: light,
-                left: light,
-                bottom: dark,
-                right: dark,
-            },
-        )
+        bevel_colors(base, hovered && !disabled, pressed && !disabled)
     }
 }
 
@@ -172,12 +183,19 @@ pub fn bevel(node: Node, style: ButtonStyle) -> impl Bundle {
     let (fill, edges) = style.finish(false, false, false);
     (
         Node {
-            border: UiRect::all(Val::Px(3.)),
-            border_radius: BorderRadius::all(Val::Px(5.)),
+            border: UiRect::all(Val::Px(2.)),
+            border_radius: BorderRadius::all(Val::Px(6.)),
             ..node
         },
         BackgroundColor(fill),
         edges,
+        BoxShadow::new(
+            Color::srgba_u8(0, 0, 0, 48),
+            Val::Px(2.),
+            Val::Px(2.),
+            Val::Px(0.),
+            Val::Px(0.),
+        ),
     )
 }
 
@@ -232,6 +250,9 @@ pub fn sidebar(
 }
 
 #[derive(Component)]
+struct TouchScroll;
+
+#[derive(Component)]
 pub struct AutoScrollbar {
     scroll: Entity,
     last_y: f32,
@@ -277,6 +298,7 @@ pub fn scroll_area_with_padding(
 ) -> Entity {
     let scroll = parent
         .spawn((
+            TouchScroll,
             Node {
                 width: Val::Percent(100.),
                 height: Val::Percent(100.),
@@ -288,7 +310,6 @@ pub fn scroll_area_with_padding(
             ScrollPosition::default(),
         ))
         .with_children(items)
-        .observe(drag_scroll_area)
         .id();
     parent.spawn((
         AutoScrollbar {
@@ -316,7 +337,10 @@ fn drag_scroll_area(
     mut event: On<PointerDrag>,
     scale: Res<UiScale>,
     active: super::panel_motion::ActivePanel,
-    mut scrollers: Query<(&ComputedNode, &mut ScrollPosition)>,
+    mut commands: Commands,
+    parents: Query<&ChildOf>,
+    pressed: Query<(), With<Pressed>>,
+    mut scrollers: Query<(&ComputedNode, &mut ScrollPosition), With<TouchScroll>>,
 ) {
     if matches!(event.pointer.id, PointerId::Touch(_))
         && active.contains(event.entity)
@@ -324,6 +348,17 @@ fn drag_scroll_area(
     {
         event.propagate(false);
         position.y = (position.y - event.delta.y / scale.0).clamp(0., scroll_range(node));
+        if event.distance.length() >= 8. {
+            let target = event.original_event_target();
+            for entity in std::iter::once(target)
+                .chain(parents.iter_ancestors(target))
+                .take_while(|&entity| entity != event.entity)
+            {
+                if pressed.contains(entity) {
+                    commands.entity(entity).remove::<Pressed>();
+                }
+            }
+        }
     }
 }
 
@@ -512,6 +547,7 @@ fn update_scrollbars(
 
 pub fn list_panel() -> impl Bundle {
     (
+        TouchScroll,
         Node {
             width: Val::Percent(100.),
             flex_grow: 1.,
@@ -559,14 +595,14 @@ pub fn label(parent: &mut ChildSpawnerCommands, key: &'static str, size: f32) {
         Localized(key),
         super::text_effects::TextOutline,
         TextLayout::no_wrap(),
-        TextColor(Color::srgb_u8(255, 250, 235)),
+        TextColor(Color::WHITE),
     ));
 }
 
 pub fn shadow() -> TextShadow {
     TextShadow {
         color: Color::BLACK,
-        offset: Vec2::splat(1.5),
+        offset: Vec2::ONE,
     }
 }
 
@@ -580,14 +616,36 @@ type Buttons<'w, 's> = Query<
         Has<InteractionDisabled>,
         &'static mut BackgroundColor,
         &'static mut BorderColor,
+        Option<&'static Children>,
     ),
 >;
 
-fn style_buttons(mut buttons: Buttons) {
-    for (style, hovered, pressed, disabled, mut background, mut border) in &mut buttons {
+fn style_buttons(
+    mut buttons: Buttons,
+    mut labels: Query<&mut TextColor>,
+    mut icons: Query<&mut ImageNode>,
+) {
+    for (style, hovered, pressed, disabled, mut background, mut border, children) in &mut buttons {
         let (fill, edges) = style.finish(hovered.get(), pressed, disabled);
         background.set_if_neq(BackgroundColor(fill));
         border.set_if_neq(edges);
+        if let Some(children) = children {
+            let tint = if disabled {
+                Color::srgb_u8(112, 112, 112)
+            } else {
+                Color::WHITE
+            };
+            for child in children.iter() {
+                if let Ok(mut text) = labels.get_mut(child) {
+                    text.set_if_neq(TextColor(tint));
+                }
+                if let Ok(mut icon) = icons.get_mut(child) {
+                    icon.reborrow()
+                        .map_unchanged(|icon| &mut icon.color)
+                        .set_if_neq(tint);
+                }
+            }
+        }
     }
 }
 

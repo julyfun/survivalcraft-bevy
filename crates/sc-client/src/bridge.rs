@@ -119,21 +119,21 @@ pub struct TextOutline;
 
 impl TextOutline {
     pub const OFFSETS: [Vec2; 8] = [
-        Vec2::new(-1.25, 0.),
-        Vec2::new(1.25, 0.),
-        Vec2::new(0., -1.25),
-        Vec2::new(0., 1.25),
-        Vec2::new(-0.88, -0.88),
-        Vec2::new(-0.88, 0.88),
-        Vec2::new(0.88, -0.88),
-        Vec2::new(0.88, 0.88),
+        Vec2::new(-0.9, 0.),
+        Vec2::new(0.9, 0.),
+        Vec2::new(0., -0.9),
+        Vec2::new(0., 0.9),
+        Vec2::new(-0.64, -0.64),
+        Vec2::new(-0.64, 0.64),
+        Vec2::new(0.64, -0.64),
+        Vec2::new(0.64, 0.64),
     ];
 
     pub fn with_shadow() -> (Self, TextShadow) {
         (
             Self,
             TextShadow {
-                offset: Vec2::splat(2.),
+                offset: Vec2::ONE,
                 color: Color::BLACK,
             },
         )

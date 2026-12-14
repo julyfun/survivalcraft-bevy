@@ -131,7 +131,7 @@ pub fn mount(
                         label("Terrain", 24.),
                         crate::ui::text_effects::TextOutline,
                         TextLayout::no_wrap(),
-                        TextColor(Color::srgb_u8(255, 250, 235)),
+                        TextColor(Color::WHITE),
                     ))
                     .observe(activate);
                     p.spawn((

@@ -2882,7 +2882,9 @@ fn activate(
         }
         _ => return,
     }
-    click(&mut commands);
+    if *action != Action::CloseDialog {
+        click(&mut commands);
+    }
     browser.dirty = true;
 }
 

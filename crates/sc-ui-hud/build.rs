@@ -33,15 +33,14 @@ fn emit_git_rerun_hints() {
     }
 }
 
-fn parse_semver_tag(tag: &str) -> Option<&str> {
+fn parse_version_tag(tag: &str) -> Option<&str> {
     let v = tag.strip_prefix('v').unwrap_or(tag);
-    let mut parts = v.split('.');
-    let valid = (0..3).all(|_| {
-        parts
-            .next()
-            .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-    }) && parts.next().is_none();
-    valid.then_some(v)
+    let mut count = 0;
+    let valid = v.split('.').all(|p| {
+        count += 1;
+        !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())
+    });
+    (valid && matches!(count, 3 | 4)).then_some(v)
 }
 
 fn parse_git_describe(desc: &str) -> Option<(String, String, String)> {
@@ -49,7 +48,7 @@ fn parse_git_describe(desc: &str) -> Option<(String, String, String)> {
     let g_hash = parts.next()?;
     let count = parts.next()?;
     let tag = parts.next()?;
-    let version = parse_semver_tag(tag)?;
+    let version = parse_version_tag(tag)?;
     if count.is_empty() || !count.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
@@ -78,7 +77,11 @@ fn compute_app_version(is_release: bool) -> String {
     };
 
     if is_release {
-        base
+        if base.bytes().filter(|&b| b == b'.').count() == 2 {
+            format!("{base}.{count}")
+        } else {
+            base
+        }
     } else {
         format!("{base}-dev.{count}+{hash}")
     }
