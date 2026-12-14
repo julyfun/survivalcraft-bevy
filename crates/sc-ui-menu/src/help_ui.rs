@@ -270,6 +270,7 @@ fn sync(
                     width: Val::Percent(100.),
                     flex_grow: 1.,
                     flex_basis: Val::Px(0.),
+                    min_height: Val::Px(0.),
                     border: UiRect::all(Val::Px(2.)),
                     position_type: PositionType::Relative,
                     overflow: Overflow::clip(),

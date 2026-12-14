@@ -485,7 +485,7 @@ fn update_scrollbars(
             bar.visible_for = (bar.visible_for - dt).max(0.);
         }
         let track = (view_h - 12.).max(1.);
-        let thumb_h = (track * (view_h / content_h)).clamp(24., track);
+        let thumb_h = (track * (view_h / content_h)).max(24.).min(track);
         let ratio = (scroll.y / max_scroll).clamp(0., 1.);
         let top = 6. + (track - thumb_h) * ratio;
         node.reborrow()
