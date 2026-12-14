@@ -251,6 +251,18 @@ pub struct ModalDialog {
     pub panel: Entity,
 }
 
+pub fn dialog_frame(node: Node) -> impl Bundle {
+    (
+        Node {
+            border: UiRect::all(Val::Px(3.)),
+            border_radius: BorderRadius::all(Val::Px(6.)),
+            ..node
+        },
+        BackgroundColor(Color::BLACK),
+        BorderColor::all(Color::srgb_u8(160, 160, 160)),
+    )
+}
+
 pub fn scroll_area(
     parent: &mut ChildSpawnerCommands,
     items: impl FnOnce(&mut ChildSpawnerCommands),
@@ -311,21 +323,15 @@ fn list_dialog_contents(
         Pickable::IGNORE,
     ));
     parent
-        .spawn((
-            Node {
-                width: Val::Px(width),
-                max_width: Val::Percent(94.),
-                height: Val::Px(height),
-                max_height: Val::Percent(82.),
-                border: UiRect::all(Val::Px(3.)),
-                border_radius: BorderRadius::all(Val::Px(6.)),
-                position_type: PositionType::Relative,
-                overflow: Overflow::clip(),
-                ..default()
-            },
-            BackgroundColor(Color::BLACK),
-            BorderColor::all(Color::srgb_u8(160, 160, 160)),
-        ))
+        .spawn(dialog_frame(Node {
+            width: Val::Px(width),
+            max_width: Val::Percent(94.),
+            height: Val::Px(height),
+            max_height: Val::Percent(82.),
+            position_type: PositionType::Relative,
+            overflow: Overflow::clip(),
+            ..default()
+        }))
         .with_children(|p| {
             scroll = scroll_area(p, items);
         });
@@ -335,7 +341,7 @@ fn list_dialog_contents(
 /// Standalone animated modal dialog (fade/scale panel + backdrop, despawned on close).
 pub fn modal_dialog(
     commands: &mut Commands,
-    panel_node: Node,
+    panel_bundle: impl Bundle,
     content: impl FnOnce(&mut ChildSpawnerCommands),
 ) -> ModalDialog {
     let mut backdrop = Entity::PLACEHOLDER;
@@ -360,7 +366,7 @@ pub fn modal_dialog(
             backdrop = p.spawn(screen()).id();
             let mut motion = super::panel_motion::Motion::dialog();
             motion.open = true;
-            panel = p.spawn((motion, panel_node)).with_children(content).id();
+            panel = p.spawn((motion, panel_bundle)).with_children(content).id();
         })
         .id();
     commands

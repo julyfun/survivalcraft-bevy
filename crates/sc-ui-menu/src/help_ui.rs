@@ -245,19 +245,17 @@ fn sync(
     let Some(topic) = desired else { return };
     let dialog = frontend::modal_dialog(
         &mut commands,
-        Node {
+        frontend::dialog_frame(Node {
             width: Val::Px(640.),
             max_width: Val::Percent(94.),
             height: Val::Px(420.),
             max_height: Val::Percent(82.),
             padding: UiRect::all(Val::Px(16.)),
-            border: UiRect::all(Val::Px(3.)),
-            border_radius: BorderRadius::all(Val::Px(6.)),
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
             row_gap: Val::Px(12.),
             ..default()
-        },
+        }),
         |p| {
             p.spawn((
                 sc_ui_hud::ui::label("", 28.),
@@ -331,11 +329,7 @@ fn sync(
         .entity(dialog.backdrop)
         .insert((Button, Action::Close))
         .observe(activate);
-    commands.entity(dialog.panel).insert((
-        HelpDialog(topic),
-        BackgroundColor(Color::BLACK),
-        BorderColor::all(Color::srgb_u8(160, 160, 160)),
-    ));
+    commands.entity(dialog.panel).insert(HelpDialog(topic));
 }
 
 fn scroll_detail(

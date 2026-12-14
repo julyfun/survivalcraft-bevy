@@ -1871,135 +1871,7 @@ fn sync_menu_dialogs(
             };
             player_setup::spawn_skin_dialog(commands, form, portrait)
         }
-        _ => {
-            let dialog = frontend::modal_dialog(
-                commands,
-                Node {
-                    width: Val::Px(800.),
-                    max_width: Val::Percent(98.),
-                    padding: UiRect::all(Val::Px(25.)),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(20.),
-                    ..default()
-                },
-                |p| {
-                    match kind {
-                        MenuDialog::JoinPassword => {
-                            p.spawn(localized("ui-server-join-password-prompt", 24.));
-                        }
-                        MenuDialog::ServerPassword => {
-                            p.spawn(localized("ui-server-edit-password-required", 24.));
-                            if browser
-                                .server_properties
-                                .as_ref()
-                                .is_some_and(|(_, world)| !world.managed)
-                            {
-                                p.spawn(localized("ui-server-password-unconfigured", 20.));
-                            }
-                        }
-                        MenuDialog::PlayerDelete => {
-                            p.spawn(localized("ui-player-delete", 30.));
-                            p.spawn(localized("ui-player-delete-confirm", 24.));
-                        }
-                        MenuDialog::ServerDelete(kind) => {
-                            p.spawn(localized(
-                                if kind == ServerDelete::Character {
-                                    "ui-server-delete-character"
-                                } else {
-                                    "ui-world-delete"
-                                },
-                                30.,
-                            ));
-                            p.spawn(localized(
-                                if kind == ServerDelete::Character {
-                                    "ui-server-delete-character-confirm"
-                                } else {
-                                    "ui-server-delete-world-confirm"
-                                },
-                                24.,
-                            ));
-                        }
-                        MenuDialog::WorldDelete => {
-                            if let Some(entry) = &browser.delete_confirmation {
-                                let mut args = fluent_bundle::FluentArgs::new();
-                                args.set("name", entry.name.clone());
-                                p.spawn(localized("ui-world-delete-title", 30.));
-                                p.spawn(text(
-                                    &locale.format("ui-world-delete-message", Some(&args)),
-                                    24.,
-                                ));
-                            }
-                        }
-                        MenuDialog::Discard => {
-                            p.spawn(localized("ui-world-discard-title", 30.));
-                            p.spawn(localized("ui-world-discard-message", 24.));
-                        }
-                        MenuDialog::Mode(_) | MenuDialog::Skin(_) => unreachable!(),
-                    }
-                    if kind == MenuDialog::JoinPassword {
-                        field(
-                            p,
-                            "ui-server-join-password",
-                            Field::JoinPassword,
-                            &browser.join_password,
-                        );
-                    } else if matches!(
-                        kind,
-                        MenuDialog::ServerPassword
-                            | MenuDialog::ServerDelete(ServerDelete::World)
-                    ) {
-                        field(
-                            p,
-                            "ui-server-password",
-                            Field::Password,
-                            &browser.server_password,
-                        );
-                    }
-                    if matches!(
-                        kind,
-                        MenuDialog::JoinPassword
-                            | MenuDialog::ServerPassword
-                            | MenuDialog::ServerDelete(_)
-                    ) {
-                        p.spawn((
-                            ErrorLabel,
-                            text("", 20.),
-                            TextColor(Color::srgb(1., 0.2, 0.2)),
-                        ));
-                    }
-                    p.spawn(Node {
-                        column_gap: Val::Px(20.),
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    })
-                    .with_children(|p| match kind {
-                        MenuDialog::JoinPassword => {
-                            button(p, "ui-world-play", 240., Action::ConfirmJoinPassword);
-                            button(p, "ui-server-cancel", 240., Action::Back);
-                        }
-                        MenuDialog::ServerPassword => {
-                            button(p, "ui-world-apply", 240., Action::ConfirmServerEdit);
-                            button(p, "ui-server-cancel", 240., Action::Back);
-                        }
-                        MenuDialog::WorldDelete
-                        | MenuDialog::ServerDelete(_)
-                        | MenuDialog::PlayerDelete => {
-                            button(p, "ui-world-delete-yes", 240., Action::ConfirmDelete);
-                            button(p, "ui-world-delete-no", 240., Action::CancelDelete);
-                        }
-                        MenuDialog::Discard => {
-                            button(p, "ui-world-discard", 240., Action::Discard);
-                            button(p, "ui-world-keep", 240., Action::KeepEditing);
-                        }
-                        MenuDialog::Mode(_) | MenuDialog::Skin(_) => unreachable!(),
-                    });
-                },
-            );
-            commands
-                .entity(dialog.panel)
-                .insert(BackgroundColor(Color::srgb_u8(24, 25, 24)));
-            dialog
-        }
+        _ => message_dialog(commands, kind, browser, locale),
     };
     if matches!(kind, MenuDialog::Mode(_) | MenuDialog::Skin(_)) {
         commands
@@ -2008,6 +1880,156 @@ fn sync_menu_dialogs(
             .observe(activate);
     }
     commands.entity(dialog.panel).insert(kind);
+}
+
+fn message_dialog(
+    commands: &mut Commands,
+    kind: MenuDialog,
+    browser: &Browser,
+    locale: &I18n,
+) -> frontend::ModalDialog {
+    let delete_actions = [
+        ("ui-world-delete-yes", Action::ConfirmDelete),
+        ("ui-world-delete-no", Action::CancelDelete),
+    ];
+    let (title, message, actions) = match kind {
+        MenuDialog::JoinPassword => (
+            "ui-server-join-password",
+            locale.text("ui-server-join-password-prompt"),
+            [
+                ("ui-world-play", Action::ConfirmJoinPassword),
+                ("ui-server-cancel", Action::Back),
+            ],
+        ),
+        MenuDialog::ServerPassword => (
+            "ui-server-password",
+            locale.text("ui-server-edit-password-required"),
+            [
+                ("ui-world-apply", Action::ConfirmServerEdit),
+                ("ui-server-cancel", Action::Back),
+            ],
+        ),
+        MenuDialog::PlayerDelete => (
+            "ui-player-delete",
+            locale.text("ui-player-delete-confirm"),
+            delete_actions,
+        ),
+        MenuDialog::ServerDelete(ServerDelete::Character) => (
+            "ui-server-delete-character",
+            locale.text("ui-server-delete-character-confirm"),
+            delete_actions,
+        ),
+        MenuDialog::ServerDelete(ServerDelete::World) => (
+            "ui-world-delete-title",
+            locale.text("ui-server-delete-world-confirm"),
+            delete_actions,
+        ),
+        MenuDialog::WorldDelete => {
+            let entry = browser
+                .delete_confirmation
+                .as_ref()
+                .expect("world to delete");
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("name", entry.name.as_str());
+            (
+                "ui-world-delete-title",
+                locale.format("ui-world-delete-message", Some(&args)),
+                delete_actions,
+            )
+        }
+        MenuDialog::Discard => (
+            "ui-world-discard-title",
+            locale.text("ui-world-discard-message"),
+            [
+                ("ui-world-discard", Action::Discard),
+                ("ui-world-keep", Action::KeepEditing),
+            ],
+        ),
+        MenuDialog::Mode(_) | MenuDialog::Skin(_) => unreachable!(),
+    };
+    frontend::modal_dialog(
+        commands,
+        frontend::dialog_frame(Node {
+            width: Val::Px(620.),
+            max_width: Val::Percent(94.),
+            padding: UiRect::all(Val::Px(20.)),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: Val::Px(8.),
+            ..default()
+        }),
+        |p| {
+            p.spawn((
+                localized(title, 28.),
+                TextLayout::justify(Justify::Center),
+                frontend::shadow(),
+            ));
+            let description = (
+                TextLayout::justify(Justify::Center),
+                TextColor(Color::srgb_u8(170, 170, 170)),
+            );
+            p.spawn((text(&message, 21.), description));
+            if kind == MenuDialog::ServerPassword
+                && browser
+                    .server_properties
+                    .as_ref()
+                    .is_some_and(|(_, world)| !world.managed)
+            {
+                p.spawn((
+                    localized("ui-server-password-unconfigured", 19.),
+                    description,
+                ));
+            }
+            match kind {
+                MenuDialog::JoinPassword => {
+                    inline_password_input(
+                        p,
+                        "ui-server-join-password",
+                        Field::JoinPassword,
+                        &browser.join_password,
+                        320.,
+                        true,
+                    );
+                }
+                MenuDialog::ServerPassword | MenuDialog::ServerDelete(ServerDelete::World) => {
+                    if kind == MenuDialog::ServerDelete(ServerDelete::World) {
+                        p.spawn((localized("ui-server-password", 20.), description));
+                    }
+                    inline_password_input(
+                        p,
+                        "ui-server-password",
+                        Field::Password,
+                        &browser.server_password,
+                        320.,
+                        true,
+                    );
+                }
+                _ => {}
+            }
+            if matches!(
+                kind,
+                MenuDialog::JoinPassword | MenuDialog::ServerPassword | MenuDialog::ServerDelete(_)
+            ) {
+                p.spawn((
+                    ErrorLabel,
+                    text("", 19.),
+                    TextLayout::justify(Justify::Center),
+                    TextColor(Color::srgb(1., 0.45, 0.4)),
+                ));
+            }
+            p.spawn(Node {
+                margin: UiRect::top(Val::Px(12.)),
+                column_gap: Val::Px(34.),
+                justify_content: JustifyContent::Center,
+                ..default()
+            })
+            .with_children(|p| {
+                for (label, action) in actions {
+                    button(p, label, 174., action);
+                }
+            });
+        },
+    )
 }
 
 #[expect(clippy::too_many_arguments, reason = "Bevy UI draw resources")]
