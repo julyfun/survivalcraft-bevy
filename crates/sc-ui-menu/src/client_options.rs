@@ -229,10 +229,10 @@ fn setting_row(
         })
         .with_children(|p| {
             p.spawn((
-                sc_ui_hud::ui::label("", 22.),
+                sc_ui_hud::ui::label("", 19.),
                 Localized(name),
                 TextLayout::justify(Justify::Right),
-                frontend::shadow(),
+                TextColor(Color::srgb_u8(160, 160, 160)),
                 Node {
                     width: Val::Percent(42.),
                     ..default()
@@ -336,9 +336,9 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
         })
         .observe(slide);
         p.spawn((
-            sc_ui_hud::ui::label("", 19.),
+            sc_ui_hud::ui::label("", 18.),
             label,
-            frontend::shadow(),
+            TextColor(Color::srgb_u8(218, 218, 218)),
             Node {
                 width: Val::Percent(42.),
                 ..default()
