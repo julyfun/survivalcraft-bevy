@@ -55,14 +55,22 @@ impl Emitters {
             if active.contains(&point) {
                 continue;
             }
-            let (offset, size, distance) = match kind {
-                Kind::Campfire(data) => (
+            let serial = self.next;
+            let seed = 9217 ^ serial as u32;
+            let origin = IVec3::from_array(point).as_vec3();
+            let fire = |offset, size, distance| {
+                let mut pool = Pool::new(seed, origin + offset, size);
+                pool.distance = distance;
+                pool
+            };
+            let pool = match kind {
+                Kind::Campfire(data) => fire(
                     Vec3::new(0.5, 0.15, 0.5),
                     0.2 + (0.5 - 0.2) * (data as f32 / 15.),
                     256.,
                 ),
-                Kind::Furnace => (Vec3::new(0.5, 0.2, 0.5), 0.15, 16.),
-                Kind::Torch(data) => (
+                Kind::Furnace => fire(Vec3::new(0.5, 0.2, 0.5), 0.15, 16.),
+                Kind::Torch(data) => fire(
                     match data {
                         0 => Vec3::new(0.5, 0.58, 0.27),
                         1 => Vec3::new(0.27, 0.58, 0.5),
@@ -73,19 +81,12 @@ impl Emitters {
                     0.15,
                     32.,
                 ),
-                Kind::JackOLantern => (Vec3::new(0.5, 0.1, 0.5), 0.1, 32.),
-                Kind::WickerLamp => (Vec3::new(0.5, 0.2, 0.5), 0.2, 32.),
-                Kind::Fuse(offset) => (offset, 0.15, 32.),
+                Kind::JackOLantern => fire(Vec3::new(0.5, 0.1, 0.5), 0.1, 32.),
+                Kind::WickerLamp => fire(Vec3::new(0.5, 0.2, 0.5), 0.2, 32.),
+                Kind::Fuse(offset) => Pool::fuse(seed, origin + offset),
                 Kind::Trail(_) => continue,
             };
-            let serial = self.next;
             self.next += 1;
-            let mut pool = Pool::new(
-                9217 ^ serial as u32,
-                IVec3::from_array(point).as_vec3() + offset,
-                size,
-            );
-            pool.distance = distance;
             self.items.push(Emitter {
                 point,
                 kind,
