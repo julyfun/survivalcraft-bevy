@@ -10,7 +10,7 @@ pub enum Kind {
     Torch(u32),
     JackOLantern,
     WickerLamp,
-    Fuse(u32),
+    Fuse(Vec3),
     Trail(u64),
 }
 pub struct Emitter {
@@ -24,13 +24,6 @@ pub struct Emitter {
 pub struct Emitters {
     pub items: Vec<Emitter>,
     next: u64,
-}
-fn fuse_offset(value: u32) -> Vec3 {
-    sc_world::shapes::boxes(value)
-        .first()
-        .map_or(Vec3::splat(0.5), |b| {
-            Vec3::new((b[0] + b[3]) * 0.5, b[4], (b[2] + b[5]) * 0.5)
-        })
 }
 fn trail_size(size: f32) -> f32 {
     (size * 0.45).clamp(0.1, 0.22)
@@ -82,7 +75,7 @@ impl Emitters {
                 ),
                 Kind::JackOLantern => (Vec3::new(0.5, 0.1, 0.5), 0.1, 32.),
                 Kind::WickerLamp => (Vec3::new(0.5, 0.2, 0.5), 0.2, 32.),
-                Kind::Fuse(value) => (fuse_offset(value), 0.15, 32.),
+                Kind::Fuse(offset) => (offset, 0.15, 32.),
                 Kind::Trail(_) => continue,
             };
             let serial = self.next;

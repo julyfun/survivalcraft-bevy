@@ -155,11 +155,13 @@ pub fn update(
                 .flat_map(|c| c.flames.iter().copied())
                 .collect();
             for &cell in &client.fuses {
-                let value = world.value(IVec3::from_array(cell));
-                let props = sc_world::explosions::properties(value);
-                if props.keg || props.detonator {
-                    cells.insert(cell, Kind::Fuse(value));
-                }
+                let offset = match world.get(IVec3::from_array(cell)) {
+                    105 | 234 => Vec3::new(0.592289, 0.432572, 0.523557),
+                    106 | 235 => Vec3::new(0.633512, 0.660302, 0.539465),
+                    107 | 236 => Vec3::new(0.737635, 0.998464, 0.549800),
+                    _ => continue,
+                };
+                cells.insert(cell, Kind::Fuse(offset));
             }
             let fires = display
                 .cached
