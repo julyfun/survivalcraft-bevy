@@ -246,11 +246,77 @@ fn publish_health_effects(
     for id in events.creature_deaths.drain(..) {
         emit(id, &mut outbox);
     }
-    events.error = error;
+    events.error = events.error.take().or(error);
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct Damage<'w, 's> {
+    commands: Commands<'w, 's>,
+    riders: Query<'w, 's, (Entity, &'static riding::Rider)>,
+}
+
+impl Damage<'_, '_> {
+    pub(super) fn apply(
+        &mut self,
+        id: u64,
+        body: &sc_world::locomotion::Body,
+        health: &mut f32,
+        amount: f32,
+        profile: &sc_world::health::Damage,
+        boat: bool,
+    ) {
+        let before = *health;
+        *health = (before - amount).max(0.);
+        let destroyed = *health <= 0.;
+        if destroyed || (boat && boat::submerged(body)) {
+            for (entity, rider) in &self.riders {
+                if rider.mount == id {
+                    self.commands.entity(entity).remove::<riding::Rider>();
+                }
+            }
+        }
+        let sinking =
+            boat && body.immersion_factor > 0. && boat::stage(*health) > boat::stage(before);
+        if !destroyed && !sinking {
+            return;
+        }
+        let position = Vec3::from_array(body.position);
+        let destruction = destroyed.then(|| profile.destruction_sound.clone());
+        self.commands.queue(move |world: &mut World| {
+            if !world.resource::<Identities>().creatures.contains_key(&id) {
+                return;
+            }
+            if destroyed {
+                residents::remove_creature(world, id);
+            }
+            let seed = world.resource::<Rules>().seed;
+            let clock = world.resource::<Frame>().game_time;
+            let audio = effects::material_state(world, seed);
+            let sinking_sound =
+                sinking.then(|| audio.fixed("Audio/Sinking".into(), 1., 0., position, 4., clock));
+            let breaking_sound = destruction
+                .and_then(|directory| audio.select(&directory, 1., 0., position, 4., clock));
+            for sound in sinking_sound.into_iter().chain(breaking_sound) {
+                if let Err(error) = effects::publish_material(world, sound, true) {
+                    world.resource_mut::<Events>().error = Some(error);
+                }
+            }
+        });
+    }
+}
+#[derive(bevy::ecs::system::SystemParam)]
 struct DamageTargets<'w, 's> {
+    damage: Damage<'w, 's>,
+    profiles: Res<'w, Profiles>,
+    bodies: Query<
+        'w,
+        's,
+        (
+            &'static CreatureIdentity,
+            &'static PhysicalBody,
+            Has<boat::Boat>,
+        ),
+    >,
     identities: Res<'w, Identities>,
     lives: Query<'w, 's, &'static mut Life>,
 }
@@ -266,6 +332,20 @@ impl DamageTargets<'_, '_> {
         let Ok(mut life) = self.lives.get_mut(entity) else {
             return false;
         };
+        if let BodyId::Creature(id) = request.target
+            && let Ok((kind, physical, boat)) = self.bodies.get(entity)
+            && let Some(profile) = self.profiles.damage(&kind.model)
+        {
+            self.damage.apply(
+                id,
+                &physical.body,
+                &mut life.health,
+                request.amount.max(0.),
+                profile,
+                boat,
+            );
+            return true;
+        }
         injure(
             &mut life,
             request.amount,
@@ -639,6 +719,7 @@ type CreatureHealthData = (
     &'static PhysicalBody,
     &'static CreatureIdentity,
     &'static mut Life,
+    Has<boat::Boat>,
 );
 type CreatureLootData = (
     Entity,
@@ -649,6 +730,7 @@ type CreatureLootData = (
     &'static mut CreatureBehavior,
 );
 fn update_creatures(
+    mut damage: Damage,
     terrain: Res<Terrain>,
     frame: Res<Frame>,
     profiles: Res<Profiles>,
@@ -659,19 +741,38 @@ fn update_creatures(
     let mut ids: Vec<_> = creatures.iter().map(|(e, id, ..)| (id.id, e)).collect();
     ids.sort_by_key(|(id, _)| *id);
     for (_, entity) in ids {
-        let Ok((_, identity, physical, creature, mut life)) = creatures.get_mut(entity) else {
+        let Ok((_, identity, physical, creature, mut life, boat)) = creatures.get_mut(entity)
+        else {
             continue;
         };
         let BodyId::Creature(id) = identity.id else {
             continue;
         };
         let body = &physical.body;
+        let burning = fires.get(entity).is_ok_and(ignition::BodyFire::burning);
+        if let Some(profile) = profiles.damage(&creature.model) {
+            let mut amount = (body.motion.collision[1].abs() - profile.fall)
+                .max(0.)
+                .powi(2)
+                / 15.;
+            if body.crushed > 0. {
+                amount += frame.dt;
+            }
+            if burning {
+                amount += frame.dt / profile.fire;
+            }
+            if boat && boat::submerged(body) {
+                amount += 0.005 * frame.dt;
+            }
+            damage.apply(id, body, &mut life.health, amount, profile, boat);
+            continue;
+        }
         let c = context(
             &terrain,
             &frame,
             body,
             body.position[1] + body.profile.size[1] * 0.95,
-            fires.get(entity).is_ok_and(ignition::BodyFire::burning),
+            burning,
         );
         let life = &mut *life;
         let state = life.state.get_or_insert_with(Default::default);

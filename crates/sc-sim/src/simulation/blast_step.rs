@@ -694,7 +694,7 @@ impl projectiles::World for Environment<'_> {
         };
         let attack = self
             .world
-            .resource::<sc_world::on_fire::Profiles>()
+            .resource::<sc_world::health::Profiles>()
             .attack(template);
         if power > 0. {
             if let BodyId::Player(player) = id {
@@ -712,7 +712,6 @@ impl projectiles::World for Environment<'_> {
                 .attack_random
                 .range(0, 5);
             let damage = power / attack;
-            self.injure(id, damage, "Attacked");
             if damage > 0. {
                 self.world
                     .resource_mut::<blast_runtime::Runtime>()
@@ -737,6 +736,7 @@ impl projectiles::World for Environment<'_> {
                 b.total_impulse = (Vec3::from_array(b.total_impulse) + impulse).to_array();
                 b.stun_time = b.stun_time.max(0.2);
             }
+            self.injure(id, damage, "Attacked");
         }
     }
     fn can_burn_body(&self, id: u64) -> bool {

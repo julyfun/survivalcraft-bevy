@@ -25,7 +25,15 @@ pub enum Category {
 }
 #[derive(bevy::prelude::Resource, Clone)]
 pub struct Profiles(Arc<ProfileData>);
+pub struct Damage {
+    pub attack: f32,
+    pub fall: f32,
+    pub fire: f32,
+    pub destruction_sound: String,
+}
+
 struct ProfileData {
+    damage: HashMap<String, Damage>,
     entries: HashMap<String, Profile>,
     fallback: Profile,
 }
@@ -41,34 +49,59 @@ impl Profiles {
     }
 
     pub fn from_database(doc: &roxmltree::Document<'_>) -> Result<Self, String> {
-        let by = doc
-            .descendants()
-            .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
-            .collect();
+        let by = crate::body_profile::guid_index(doc);
+        let mut damage = HashMap::new();
         let mut entries = HashMap::new();
         for node in doc
             .descendants()
             .filter(|n| n.has_tag_name("EntityTemplate"))
         {
-            let values = crate::body_profile::component(node, "Health", &by, 0)?;
+            let mut values = crate::body_profile::component(node, "Damage", &by, 0)?;
+            let destructible = !values.is_empty();
+            if !destructible {
+                values = crate::body_profile::component(node, "Health", &by, 0)?;
+            }
             if values.is_empty() {
                 continue;
             }
             let name = node
                 .attribute("Name")
                 .ok_or("Health template name is missing")?;
-            let creature = crate::body_profile::component(node, "Creature", &by, 0)?;
-            let category = match creature.get("Category").map(String::as_str) {
-                Some("LandPredator" | "LandOther") => Category::Land,
-                Some("WaterPredator" | "WaterOther") => Category::Water,
-                _ => Category::Air,
-            };
             let number = |key: &str| -> Result<f32, String> {
                 values
                     .get(key)
                     .ok_or_else(|| format!("Health {name}: missing {key}"))?
                     .parse()
                     .map_err(|e| format!("Health {name}/{key}: {e}"))
+            };
+            let attack = number("AttackResilience")?;
+            let fall = number("FallResilience")?;
+            let fire = number("FireResilience")?;
+            if !attack.is_finite() || attack <= 0. {
+                return Err(format!("Invalid body attack resilience for {name}"));
+            }
+            if destructible {
+                if !fire.is_finite() || fire <= 0. || !fall.is_finite() || fall < 0. {
+                    return Err(format!("Invalid damage resilience for {name}"));
+                }
+                damage.insert(
+                    name.to_owned(),
+                    Damage {
+                        attack,
+                        fall,
+                        fire,
+                        destruction_sound: values.remove("DestructionSoundName").ok_or_else(
+                            || format!("Damage {name}: missing DestructionSoundName"),
+                        )?,
+                    },
+                );
+                continue;
+            }
+            let creature = crate::body_profile::component(node, "Creature", &by, 0)?;
+            let category = match creature.get("Category").map(String::as_str) {
+                Some("LandPredator" | "LandOther") => Category::Land,
+                Some("WaterPredator" | "WaterOther") => Category::Water,
+                _ => Category::Air,
             };
             entries.insert(
                 name.to_owned(),
@@ -81,9 +114,9 @@ impl Profiles {
                     can_strand: values
                         .get("CanStrand")
                         .is_some_and(|v| v.eq_ignore_ascii_case("true")),
-                    attack: number("AttackResilience")?,
-                    fall: number("FallResilience")?,
-                    fire: number("FireResilience")?,
+                    attack,
+                    fall,
+                    fire,
                     corpse: number("CorpseDuration")?,
                     category,
                 },
@@ -93,7 +126,18 @@ impl Profiles {
             .get("Player")
             .cloned()
             .ok_or("Health database has no Player profile")?;
-        Ok(Self(Arc::new(ProfileData { entries, fallback })))
+        Ok(Self(Arc::new(ProfileData {
+            entries,
+            fallback,
+            damage,
+        })))
+    }
+    pub fn damage(&self, name: &str) -> Option<&Damage> {
+        self.0.damage.get(name)
+    }
+    pub fn attack(&self, name: &str) -> f32 {
+        self.damage(name)
+            .map_or_else(|| self.get(name).attack, |p| p.attack)
     }
     pub fn get(&self, name: &str) -> &Profile {
         self.0.entries.get(name).unwrap_or(&self.0.fallback)

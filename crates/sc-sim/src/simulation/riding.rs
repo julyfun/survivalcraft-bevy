@@ -138,8 +138,10 @@ impl Mounts<'_, '_> {
         let entity = *self.ids.creatures.get(&id)?;
         let (kind, facing, body, life) = self.creatures.get(entity).ok()?;
         let mount = self.profiles.mounts.get(&kind.model)?;
-        (life.health > 0. && life.state.as_ref().is_none_or(|s| s.despawn_time.is_none()))
-            .then_some((body, facing.0, mount))
+        (!(mount.boat && boat::submerged(&body.body))
+            && life.health > 0.
+            && life.state.as_ref().is_none_or(|s| s.despawn_time.is_none()))
+        .then_some((body, facing.0, mount))
     }
 
     fn rider(
@@ -596,6 +598,106 @@ mod tests {
             Vec3::new(-1.5, 0.3, 0.),
             std::f32::consts::FRAC_PI_3,
         );
+    }
+
+    #[test]
+    fn boat_damage_uses_resilience_without_regeneration() {
+        let (mut app, boat) = scene_with(1, "Boat");
+        let world = app.world_mut();
+        step(world, false);
+        let target = world.get::<Identity>(boat).unwrap().id;
+        for melee in [true, false] {
+            let report = strikes::apply(
+                world,
+                strikes::Request {
+                    target,
+                    source: None,
+                    power: 20.,
+                    direction: Vec3::X,
+                    melee,
+                    experience: true,
+                },
+            )
+            .unwrap()
+            .unwrap();
+            assert!((report.outcome.damage - 20.).abs() < 1e-5);
+        }
+        assert!((world.get::<Life>(boat).unwrap().health - 0.8).abs() < 1e-6);
+        world.resource_mut::<Frame>().dt = 1.;
+        world
+            .get_mut::<PhysicalBody>(boat)
+            .unwrap()
+            .body
+            .motion
+            .collision[1] = -9.;
+        world.run_schedule(life::LifeStep);
+        assert!((world.get::<Life>(boat).unwrap().health - 0.65).abs() < 1e-6);
+        world
+            .get_mut::<PhysicalBody>(boat)
+            .unwrap()
+            .body
+            .motion
+            .collision[1] = 7.5;
+        let mut fire = sc_world::on_fire::State::new(1);
+        fire.set(None, 2.);
+        world.entity_mut(boat).insert(ignition::BodyFire(fire));
+        world.run_schedule(life::LifeStep);
+        assert!((world.get::<Life>(boat).unwrap().health - 0.6).abs() < 1e-6);
+        world.entity_mut(boat).remove::<ignition::BodyFire>();
+        world.resource_mut::<Frame>().dt = 0.25;
+        world.get_mut::<PhysicalBody>(boat).unwrap().body.crushed = 0.01;
+        world.run_schedule(life::LifeStep);
+        assert!((world.get::<Life>(boat).unwrap().health - 0.35).abs() < 1e-6);
+    }
+
+    #[test]
+    fn boat_submersion_and_destruction_release_riders() {
+        for destroy in [false, true] {
+            let (mut app, boat) = scene_with(1, "Boat");
+            let world = app.world_mut();
+            let player = world.resource::<Identities>().players[&1];
+            step(world, false);
+            step(world, true);
+            settle(world);
+            let id = world.get::<Rider>(player).unwrap().mount;
+            if destroy {
+                let report = strikes::apply(
+                    world,
+                    strikes::Request {
+                        target: BodyId::Creature(id),
+                        source: None,
+                        power: 200.,
+                        direction: Vec3::X,
+                        melee: true,
+                        experience: true,
+                    },
+                )
+                .unwrap()
+                .unwrap();
+                assert!(report.experience.is_empty() && !report.outcome.killed);
+                assert!(world.get_entity(boat).is_err());
+                assert!(!world.resource::<Identities>().creatures.contains_key(&id));
+                world.run_schedule(life::LifeStep);
+                let events = world.resource::<life::Events>();
+                assert!(events.loot.is_empty() && events.creature_deaths.is_empty());
+            } else {
+                world.resource_mut::<Frame>().dt = 1.;
+                for immersion in [0.95, 0.951] {
+                    world
+                        .get_mut::<PhysicalBody>(boat)
+                        .unwrap()
+                        .body
+                        .immersion_factor = immersion;
+                    world.run_schedule(life::LifeStep);
+                    if immersion == 0.95 {
+                        assert!(world.get::<Rider>(player).is_some());
+                        assert_eq!(world.get::<Life>(boat).unwrap().health, 1.);
+                    }
+                }
+                assert_eq!(world.get::<Life>(boat).unwrap().health, 0.995);
+            }
+            assert!(world.get::<Rider>(player).is_none());
+        }
     }
 
     #[test]

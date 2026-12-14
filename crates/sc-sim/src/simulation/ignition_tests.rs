@@ -356,7 +356,6 @@ fn ecs_ignition_capabilities_are_validated_injectable_and_stale_targets_do_not_c
     assert!(profiles.supports("Player"));
     assert!(profiles.supports("Cow"));
     assert!(profiles.supports("Boat"));
-    assert_eq!(profiles.attack("Boat"), 1.);
     assert!(profiles.supports("unknown-template"));
     let (mut app, entity) = fixture();
     let xml = sc_world::body_profile::reference_xml()

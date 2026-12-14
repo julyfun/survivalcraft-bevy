@@ -23,11 +23,29 @@ pub(super) fn sync_template(mut world: DeferredWorld, HookContext { entity, .. }
     }
 }
 
+pub(super) fn stage(health: f32) -> usize {
+    if health < 0.33 {
+        2
+    } else if health < 0.66 {
+        1
+    } else {
+        0
+    }
+}
+
+fn density(health: f32, base: f32) -> f32 {
+    [base, 0.7, 1.15][stage(health)]
+}
+
+pub(super) fn submerged(body: &Body) -> bool {
+    body.immersion_factor > 0.95
+}
+
 impl Boat {
     fn update(&mut self, body: &mut Body, yaw: &mut f32, axes: [f32; 3], dt: f32) {
         self.turn_speed += 2.5 * dt * (axes[0] - self.turn_speed);
         if body.immersion_factor <= 0.01
-            || body.immersion_factor > 0.95
+            || submerged(body)
             || body.standing.is_some()
             || body.standing_body.is_some()
         {
@@ -42,13 +60,23 @@ impl Boat {
 
 pub(super) fn drive(
     frame: Res<Frame>,
+    catalog: Res<Catalog>,
     riders: Query<(&riding::Rider, &Controller, &Conditions), With<Simulated>>,
     mut boats: Query<
-        (&Identity, &mut Boat, &mut PhysicalBody, &mut CreatureFacing),
+        (
+            &Identity,
+            &Life,
+            &mut Boat,
+            &mut PhysicalBody,
+            &mut CreatureFacing,
+        ),
         With<Simulated>,
     >,
 ) {
-    for (identity, mut boat, mut physical, mut facing) in &mut boats {
+    for (identity, life, mut boat, mut physical, mut facing) in &mut boats {
+        if let Some(profile) = catalog.bodies.get(&identity.name) {
+            physical.body.profile.density = density(life.health, profile.density);
+        }
         let axes = riders
             .iter()
             .find_map(|(rider, controller, conditions)| {
@@ -88,6 +116,13 @@ pub(super) fn place(world: &mut World, player: PlayerId, point: Vec3) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boat_density_thresholds_are_strict() {
+        for (health, expected) in [(0.66, 0.2), (0.659, 0.7), (0.33, 0.7), (0.329, 1.15)] {
+            assert_eq!(density(health, 0.2), expected);
+        }
+    }
 
     #[test]
     fn boat_thrust_and_smoothed_steering_require_free_flotation() {

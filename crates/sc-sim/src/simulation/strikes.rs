@@ -100,6 +100,7 @@ type TargetData = (
     Option<&'static Metabolism>,
     Option<&'static mut PlayerProjection>,
     Option<&'static BodyPending>,
+    Has<boat::Boat>,
 );
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -112,6 +113,7 @@ struct Context<'w> {
 }
 
 fn process(
+    mut damage: life::Damage,
     mut requests: ResMut<Requests>,
     mut events: ResMut<Events>,
     mut state: ResMut<State>,
@@ -153,6 +155,7 @@ fn process(
                 metabolism,
                 mut projection,
                 pending,
+                boat,
             ) = targets
                 .get_mut(entity)
                 .map_err(|_| "Strike target components are missing")?;
@@ -173,11 +176,6 @@ fn process(
             } else {
                 &creature.ok_or("Strike creature identity is missing")?.model
             };
-            let profile = metadata.get(template);
-            let resilience = profile.attack;
-            if !resilience.is_finite() || resilience <= 0. {
-                return Err("Strike target resilience must be finite and positive".into());
-            }
             let shared = state
                 .0
                 .get_or_insert_with(|| kernel::Shared::new(rules.seed));
@@ -196,9 +194,26 @@ fn process(
                 experience: Vec::new(),
                 save_requested: false,
             };
+            if let BodyId::Creature(id) = request.target
+                && let Some(profile) = metadata.damage(template)
+            {
+                damage.apply(
+                    id,
+                    &physical.body,
+                    &mut health.health,
+                    request.power.max(0.) / profile.attack,
+                    profile,
+                    boat,
+                );
+                report.outcome.damage = (report.health - health.health) * profile.attack;
+                report.health = health.health;
+                return Ok(Some(report));
+            }
             if blocked {
                 return Ok(Some(report));
             }
+            let profile = metadata.get(template);
+            let resilience = profile.attack;
             let mut power = request.power;
             if power > 0.
                 && let BodyId::Player(id) = request.target
