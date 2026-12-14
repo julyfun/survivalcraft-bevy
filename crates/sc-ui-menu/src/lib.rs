@@ -3,6 +3,7 @@
 
 pub mod client_options;
 pub mod help_ui;
+mod option_rows;
 pub mod server_directory;
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub mod web_multiplayer;

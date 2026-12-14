@@ -1,5 +1,9 @@
 //! Desktop layout only; switches and persistence belong to Settings and Library.
 use super::*;
+use crate::option_rows;
+
+const LABEL_COLOR: Color = Color::srgb_u8(128, 128, 128);
+
 pub(super) fn value_key(option: PlayerOption, form: &Settings) -> &'static str {
     match (option, option.value(form)) {
         (PlayerOption::Respawn, false) => "ui-option-not-allowed",
@@ -31,6 +35,18 @@ pub(super) fn description_key(option: PlayerOption) -> &'static str {
         PlayerOption::FriendlyFire => "ui-option-friendly-fire-description",
     }
 }
+
+fn option_button(p: &mut ChildSpawnerCommands, key: &'static str, action: Action) {
+    let size = if key == "ui-option-join-password-required" {
+        option_rows::LONG_VALUE_SIZE
+    } else {
+        option_rows::VALUE_SIZE
+    };
+    p.spawn((option_rows::button(), action))
+        .with_child((option_rows::value(size), Localized(key)))
+        .observe(activate);
+}
+
 pub(super) fn draw(
     p: &mut ChildSpawnerCommands,
     browser: &Browser,
@@ -50,7 +66,7 @@ pub(super) fn draw(
             padding: UiRect::all(Val::Px(20.)),
             border: UiRect::all(Val::Px(2.)),
             flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(6.),
+            row_gap: Val::Px(option_rows::GAP),
             align_items: AlignItems::Center,
             ..default()
         },
@@ -63,76 +79,33 @@ pub(super) fn draw(
             if !option.available(&browser.form) {
                 continue;
             }
-            p.spawn(Node {
-                column_gap: Val::Px(20.),
-                align_items: AlignItems::Center,
-                flex_shrink: 0.,
-                ..default()
-            })
-            .with_children(|p| {
-                p.spawn((
-                    localized(label_key(option), 24.),
-                    TextColor(Color::srgb_u8(160, 160, 160)),
-                    Node {
-                        width: Val::Px(410.),
-                        ..default()
-                    },
-                ));
-                button(
+            option_rows::row(p, label_key(option), LABEL_COLOR, |p| {
+                option_button(
                     p,
                     value_key(option, &browser.form),
-                    310.,
                     Action::PlayerOption(option),
                 );
             });
         }
-        p.spawn(Node {
-            column_gap: Val::Px(20.),
-            align_items: AlignItems::Center,
-            flex_shrink: 0.,
-            ..default()
-        })
-        .with_children(|p| {
-            p.spawn((
-                localized("ui-option-join-access", 24.),
-                TextColor(Color::srgb_u8(160, 160, 160)),
-                Node {
-                    width: Val::Px(410.),
-                    ..default()
-                },
-            ));
-            button(
+        option_rows::row(p, "ui-option-join-access", LABEL_COLOR, |p| {
+            option_button(
                 p,
                 join_access_key(browser.form.join_access),
-                310.,
                 Action::CycleJoinAccess,
             );
         });
-        p.spawn(Node {
-            column_gap: Val::Px(20.),
-            align_items: AlignItems::Center,
-            flex_shrink: 0.,
-            ..default()
-        })
-        .with_children(|p| {
-            p.spawn((
-                localized("ui-option-join-password", 24.),
-                TextColor(if password_enabled {
-                    Color::srgb_u8(160, 160, 160)
-                } else {
-                    Color::srgb_u8(100, 100, 100)
-                }),
-                Node {
-                    width: Val::Px(410.),
-                    ..default()
-                },
-            ));
+        let password_color = if password_enabled {
+            LABEL_COLOR
+        } else {
+            Color::srgb_u8(100, 100, 100)
+        };
+        option_rows::row(p, "ui-option-join-password", password_color, |p| {
             inline_password_input(
                 p,
-                "ui-option-join-password",
+                "ui-server-join-password",
                 Field::JoinPassword,
                 &browser.join_password,
-                310.,
+                option_rows::BUTTON_WIDTH,
                 password_enabled,
             );
         });
@@ -143,8 +116,8 @@ pub(super) fn draw(
         .map(|key| locale.text(key))
         .unwrap_or_default();
     p.spawn((
-        text(&description, 20.),
-        TextColor(Color::srgb_u8(160, 160, 160)),
+        text(&description, option_rows::LABEL_SIZE),
+        TextColor(LABEL_COLOR),
         Node {
             height: Val::Px(80.),
             max_width: Val::Px(900.),

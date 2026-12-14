@@ -1,4 +1,5 @@
 //! Client preferences. Simulation options are passed to the authority at creation.
+use crate::option_rows;
 use sc_client::{
     Page,
     Session,
@@ -212,72 +213,28 @@ impl Label {
     }
 }
 
-fn setting_row(
-    parent: &mut ChildSpawnerCommands,
-    name: &'static str,
-    control: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    parent
-        .spawn(Node {
-            width: Val::Percent(100.),
-            max_width: Val::Px(960.),
-            align_self: AlignSelf::Center,
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(20.),
-            flex_shrink: 0.,
-            ..default()
-        })
-        .with_children(|p| {
-            p.spawn((
-                sc_ui_hud::ui::label("", 19.),
-                Localized(name),
-                TextLayout::justify(Justify::Right),
-                TextColor(Color::srgb_u8(160, 160, 160)),
-                Node {
-                    width: Val::Percent(42.),
-                    ..default()
-                },
-            ));
-            p.spawn(Node {
-                flex_grow: 1.,
-                flex_basis: Val::Px(0.),
-                min_width: Val::Px(0.),
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(12.),
-                ..default()
-            })
-            .with_children(control);
-        });
-}
-
 fn setting_button(parent: &mut ChildSpawnerCommands, option: Toggle) {
     let label = Label::Button(option);
-    setting_row(parent, label.name(), |p| {
-        p.spawn((
-            Button,
-            option,
-            TabIndex(0),
-            frontend::button(250., 54., ButtonStyle::Neutral),
-        ))
-        .with_child((
-            sc_ui_hud::ui::label("", 21.),
-            label,
-            frontend::shadow(),
-        ));
+    let size = match option {
+        Toggle::Controls | Toggle::Fullscreen => option_rows::LONG_VALUE_SIZE,
+        _ => option_rows::VALUE_SIZE,
+    };
+    option_rows::row(parent, label.name(), Color::WHITE, |p| {
+        p.spawn((option_rows::button(), option, TabIndex(0)))
+            .with_child((option_rows::value(size), label));
     });
 }
 
 fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
     let (min, max, step, precision) = setting.range();
     let label = Label::Slider(setting);
-    setting_row(parent, label.name(), |p| {
+    option_rows::row(parent, label.name(), Color::WHITE, |p| {
         p.spawn((
             Node {
                 flex_grow: 1.,
                 flex_basis: Val::Px(0.),
                 min_width: Val::Px(40.),
-                max_width: Val::Px(310.),
-                height: Val::Px(54.),
+                height: Val::Px(option_rows::HEIGHT),
                 align_items: AlignItems::Center,
                 ..default()
             },
@@ -300,10 +257,10 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
             p.spawn((
                 Node {
                     width: Val::Percent(100.),
-                    height: Val::Px(8.),
+                    height: Val::Px(6.),
                     ..default()
                 },
-                BackgroundColor(Color::srgb_u8(85, 89, 75)),
+                BackgroundColor(Color::srgb_u8(24, 112, 0)),
                 Pickable::IGNORE,
             ));
             p.spawn((
@@ -325,7 +282,7 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
                     Node {
                         position_type: PositionType::Absolute,
                         width: Val::Px(30.),
-                        height: Val::Px(44.),
+                        height: Val::Px(45.),
                         ..default()
                     },
                     ButtonStyle::Neutral,
@@ -336,11 +293,11 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
         })
         .observe(slide);
         p.spawn((
-            sc_ui_hud::ui::label("", 18.),
+            sc_ui_hud::ui::label("", option_rows::LABEL_SIZE),
             label,
-            TextColor(Color::srgb_u8(218, 218, 218)),
             Node {
-                width: Val::Percent(42.),
+                width: Val::Px(100.),
+                flex_shrink: 0.,
                 ..default()
             },
         ));
@@ -414,7 +371,7 @@ fn setup(
                                 Node {
                                     flex_shrink: 0.,
                                     padding: UiRect::vertical(Val::Px(10.)),
-                                    row_gap: Val::Px(8.),
+                                    row_gap: Val::Px(option_rows::GAP),
                                     flex_direction: FlexDirection::Column,
                                     ..default()
                                 },
