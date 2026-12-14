@@ -321,6 +321,28 @@ impl AuthorityWorld {
     }
 }
 
+pub(super) fn saddle(world: &mut World, id: u64) -> Result<bool, String> {
+    let Some(creature) = read(world, id).filter(|c| c.view.health > 0.) else {
+        return Ok(false);
+    };
+    let riding = &world.resource::<Catalog>().database_profiles()?.riding;
+    let Some(template) = riding.saddled.get(creature.view.model).cloned() else {
+        return Ok(false);
+    };
+    let body = creature.body.as_ref().ok_or("Missing mount body")?;
+    spawn_moving(
+        world,
+        world.resource::<Rules>().seed,
+        &template,
+        Vec3::from_array(body.position),
+        creature.view.yaw,
+        0.,
+        body.velocity,
+    )?;
+    remove_creature(world, id);
+    Ok(true)
+}
+
 pub(super) fn spawn_from_template(
     world: &mut World,
     seed: u32,
@@ -328,6 +350,18 @@ pub(super) fn spawn_from_template(
     position: Vec3,
     yaw: f32,
     duration: f32,
+) -> Result<u64, String> {
+    spawn_moving(world, seed, template, position, yaw, duration, [0.; 3])
+}
+
+fn spawn_moving(
+    world: &mut World,
+    seed: u32,
+    template: &str,
+    position: Vec3,
+    yaw: f32,
+    duration: f32,
+    velocity: [f32; 3],
 ) -> Result<u64, String> {
     let profile = *world
         .resource::<Catalog>()
@@ -347,7 +381,7 @@ pub(super) fn spawn_from_template(
     if id == 0 || id >= u64::MAX / 2 {
         return Err("Creature identity space exhausted".into());
     }
-    let bundle = CreatureBundle::born(CreatureBirth {
+    let mut bundle = CreatureBundle::born(CreatureBirth {
         id,
         template,
         position,
@@ -357,6 +391,7 @@ pub(super) fn spawn_from_template(
         age: world.resource::<timeflow::WorldTime>().elapsed,
         profile,
     });
+    bundle.body.body.velocity = velocity;
     spawn_creature_bundle(world, bundle, false)?;
     world.resource_mut::<population::Allocation>().next = Some(id + 1);
     world

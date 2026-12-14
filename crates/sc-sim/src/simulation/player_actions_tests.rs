@@ -405,3 +405,87 @@ fn touch_short_tap_on_body_triggers_melee_without_changing_mouse_right_click() {
         }
     ));
 }
+
+fn saddle_scene(template: &str, survival: bool) -> (AuthorityWorld, u64) {
+    let (mut world, mut actor) = fixture(158);
+    if !survival {
+        actor.view.inventory.enable_creative();
+    }
+    actor.input.use_item = true;
+    actor.input.action_direction = Some(Vec3::NEG_Z.to_array());
+    add_resident(&mut world, actor);
+    let id = world
+        .spawn_creature_from_template(42, template, Vec3::new(0.5, 65., -3.), 1.2, 2.)
+        .unwrap();
+    (world, id)
+}
+
+#[test]
+fn saddle_replaces_the_body_before_consuming_the_item() {
+    for survival in [true, false] {
+        let (mut world, id) = saddle_scene("Horse_Bay", survival);
+        let velocity = [1., -2., 3.];
+        world
+            .configure_creature(id, |c| c.body.as_mut().unwrap().velocity = velocity)
+            .unwrap();
+        let old = world.creature(id).unwrap().entity;
+        world
+            .run_player_action(
+                Rules {
+                    survival,
+                    ..default()
+                },
+                1,
+                true,
+                true,
+            )
+            .unwrap();
+        assert!(world.world.get_entity(old).is_err());
+        assert!(world.creature(id).is_none());
+        assert_eq!(world.creature_count(), 1);
+        let new = world.creatures().next().unwrap();
+        assert_eq!(new.view.model, "Horse_Bay_Saddled");
+        assert_eq!(new.view.yaw, 1.2);
+        let body = new.body.as_ref().unwrap();
+        assert_eq!(body.position, [0.5, 65., -3.]);
+        assert_eq!(body.velocity, velocity);
+        assert_eq!(new.model_state.as_ref().unwrap().spawn_duration, 0.);
+        assert_eq!(
+            world.player(1).unwrap().view.inventory.item(0),
+            (!survival).then_some(158)
+        );
+        assert!(world.save_requested());
+        assert!(world.outbox().iter().any(|(id, msg)| {
+            *id == 1 && matches!(msg, sc_world::protocol::ServerMessage::Effect(name) if name == "place")
+        }));
+    }
+}
+
+#[test]
+fn saddle_taps_stop_at_the_first_body_or_terrain_without_attacking() {
+    for (template, health, blocked) in [
+        ("Horse_Bay_Saddled", 1., false),
+        ("Horse_Bay", 0., false),
+        ("Zebra", 1., false),
+        ("Camel", 1., true),
+    ] {
+        let (mut world, id) = saddle_scene(template, true);
+        world
+            .configure_creature(id, |c| c.view.health = health)
+            .unwrap();
+        let behind = world
+            .spawn_creature_from_template(42, "Donkey", Vec3::new(0.5, 65., -4.), 0., 0.)
+            .unwrap();
+        if blocked {
+            world.terrain_mut().edit(IVec3::new(0, 66, -1), 3);
+        }
+        let rules = Rules { survival: true, ..default() };
+        let handled = world.run_world_interaction(rules, 1, true, true).unwrap();
+        assert_eq!(handled, !blocked);
+        assert_eq!(world.creature(id).unwrap().view.health, health);
+        assert_eq!(world.creature(behind).unwrap().view.health, 1.);
+        assert_eq!(world.player(1).unwrap().view.inventory.item(0), Some(158));
+        assert!(!world.save_requested());
+        assert!(world.outbox().is_empty());
+    }
+}

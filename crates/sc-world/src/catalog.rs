@@ -50,6 +50,7 @@ pub struct Catalog {
 }
 
 pub struct DatabaseProfiles {
+    pub riding: crate::riding::Profiles,
     pub health: crate::health::Profiles,
     pub look_speed: crate::body_profile::PlayerLookSpeed,
     pub ignition: crate::on_fire::Profiles,
@@ -61,6 +62,7 @@ impl DatabaseProfiles {
         let doc = roxmltree::Document::parse(xml)
             .map_err(|error| format!("Invalid original entity database: {error}"))?;
         Ok(Self {
+            riding: crate::riding::Profiles::from_database(&doc)?,
             health: crate::health::Profiles::from_database(&doc)?,
             look_speed: crate::body_profile::PlayerLookSpeed::from_database(&doc)?,
             ignition: crate::on_fire::Profiles::from_database(&doc)?,
@@ -78,7 +80,7 @@ impl DatabaseProfiles {
     }
 }
 
-fn parse_vec3(value: &str, key: &str, class: &str) -> Result<[f32; 3], String> {
+pub(crate) fn parse_vec3(value: &str, key: &str, class: &str) -> Result<[f32; 3], String> {
     let mut parts = value.split(',').map(str::trim);
     let (Some(x), Some(y), Some(z), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())

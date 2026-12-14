@@ -197,6 +197,7 @@ pub enum Resolution {
     Done,
     Melee(melee::Request),
     Mine(RayHit),
+    Saddle(BodyId),
     Milk {
         target: BodyId,
         item: u32,
@@ -378,8 +379,11 @@ fn resolve_block_interaction(world: &mut World, cursor: Cursor) -> Result<Resolu
     let matches = raycast::is_match(a.held);
     let mode = raycast::block_mode(a.held, a.dig);
     let (hit, body_hit) = cursor.select(world.resource::<Terrain>(), mode);
-    if body_hit && a.use_item && !a.dig {
-        if matches && let Some((target, _)) = cursor.nearest {
+    if body_hit && a.use_item && !a.dig && let Some((target, _)) = cursor.nearest {
+        if a.held.is_some_and(|v| v & 1023 == 158) {
+            return Ok(Resolution::Saddle(target));
+        }
+        if matches {
             return Ok(Resolution::MatchBody { target, eye: a.eye });
         }
         if a.touch
@@ -627,6 +631,14 @@ pub(super) fn run_action(
             Resolution::Mine(hit) => {
                 mining::run_action(world, player, hit, loose_enabled)?;
                 return Ok(false);
+            }
+            Resolution::Saddle(target) => {
+                if let BodyId::Creature(id) = target && residents::saddle(world, id)? {
+                    run_edit(world, player, Edit::RemoveSelected(1))?;
+                    publish_place(world, player);
+                    world.resource_mut::<SaveRequest>().record(true);
+                }
+                return Ok(true);
             }
             Resolution::Milk { target, item } => {
                 milk(world, player, target, item)?;

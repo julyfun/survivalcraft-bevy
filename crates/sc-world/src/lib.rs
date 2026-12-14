@@ -94,6 +94,7 @@ pub mod random_feed;
 pub mod raycast;
 pub mod region_store;
 pub mod regions;
+pub mod riding;
 pub mod sections;
 pub mod server_management;
 pub mod shapes;

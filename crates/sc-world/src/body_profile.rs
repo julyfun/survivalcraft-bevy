@@ -122,12 +122,17 @@ pub fn component(
     }
     Ok(result)
 }
+pub(crate) fn guid_index<'a, 'input>(
+    doc: &'a Document<'input>,
+) -> HashMap<&'a str, Node<'a, 'input>> {
+    doc.descendants()
+        .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
+        .collect()
+}
+
 pub fn load(xml: &str) -> Result<BTreeMap<String, BodyProfile>, String> {
     let doc = Document::parse(xml).map_err(|e| e.to_string())?;
-    let by: HashMap<_, _> = doc
-        .descendants()
-        .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
-        .collect();
+    let by = guid_index(&doc);
     let mut profiles = BTreeMap::new();
     for entity in doc
         .descendants()
@@ -235,10 +240,7 @@ impl PlayerLookSpeed {
     }
 
     pub fn from_database(doc: &Document<'_>) -> Result<Self, String> {
-        let by = doc
-            .descendants()
-            .filter_map(|n| n.attribute("Guid").map(|id| (id, n)))
-            .collect();
+        let by = guid_index(doc);
         let player = doc
             .descendants()
             .find(|n| n.has_tag_name("EntityTemplate") && n.attribute("Name") == Some("Player"))
