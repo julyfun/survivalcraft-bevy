@@ -350,6 +350,7 @@ fn properties_steps() -> Vec<Step> {
 }
 #[derive(Resource, Default)]
 pub struct Capture {
+    pause_only: bool,
     server_entry: bool,
     server_setup: Option<String>,
     enabled: bool,
@@ -369,6 +370,10 @@ pub struct Capture {
     loading_image: Option<String>,
 }
 impl Capture {
+    pub fn pause_menu() -> Self {
+        Self { enabled: true, pause_only: true, ..Default::default() }
+    }
+
     pub fn new(
         enabled: bool,
         properties: bool,
@@ -383,6 +388,21 @@ impl Capture {
             properties,
             readiness,
             ..Default::default()
+        }
+    }
+
+    fn steps(&self) -> Vec<Step> {
+        if self.pause_only {
+            vec![Step::Escape, Step::Page(Page::Pause), Step::Shot("pause-start"),
+                Step::Scroll(-40.), Step::Shot("pause-statistics-tail"), Step::Done]
+        } else if let Some(kind) = &self.server_setup {
+            setup_steps(kind)
+        } else if self.server_entry {
+            server_steps()
+        } else if self.properties {
+            properties_steps()
+        } else {
+            steps()
         }
     }
 }
@@ -428,7 +448,7 @@ pub fn drive(
     locale: Res<sc_i18n::i18n::I18n>,
     mut exit: MessageWriter<AppExit>,
     seeds: Query<(&Text, Has<bevy::text::EditableText>), With<sc_ui_menu::world_menu::ReadOnlySeed>>,
-    menu_info: Query<(&sc_ui_hud::ui::pause::Stat, &Text, &InheritedVisibility)>,
+    menu_info: Query<(&Text, &InheritedVisibility)>,
 ) {
     let landscape = &scene.landscape;
     let world = &scene.world;
@@ -448,19 +468,11 @@ pub fn drive(
     if state.readiness {
         state.render_samples.push(serde_json::json!({"time":time.elapsed_secs_f64(),"page":format!("{:?}",game.page),"playing":game.playing,"world":game.rules.name,"render":readiness.status()}));
     }
+    let steps = state.steps();
     assert!(
         time.elapsed_secs() < 150.,
         "World menu native timeout at {:?}, phase {}, error {}",
-        (if let Some(kind) = &state.server_setup {
-            setup_steps(kind)
-        } else if state.server_entry {
-            server_steps()
-        } else if state.properties {
-            properties_steps()
-        } else {
-            steps()
-        })
-        .get(state.step),
+        steps.get(state.step),
         state.phase,
         browser.error
     );
@@ -468,15 +480,7 @@ pub fn drive(
         return;
     }
     assert_eq!(window.2.grab_mode, CursorGrabMode::None);
-    let step = (if let Some(kind) = &state.server_setup {
-        setup_steps(kind)
-    } else if state.server_entry {
-        server_steps()
-    } else if state.properties {
-        properties_steps()
-    } else {
-        steps()
-    })[state.step];
+    let step = steps[state.step];
     // Selection itself must not activate an already selected source-style row.
     // This helper only avoids an unnecessary click; activation tests use Click.
     let step = if let Step::Select(index) = step {
@@ -546,14 +550,11 @@ pub fn drive(
         Step::Shot(name) => {
             if name.starts_with("pause-") {
                 assert_eq!(game.page, Page::Pause);
-                let expected = sc_ui_hud::ui::pause::age(&game, &locale);
-                assert!(
-                    menu_info
-                        .iter()
-                        .any(|(stat, text, visible)| *stat == sc_ui_hud::ui::pause::Stat::Age
-                            && visible.get()
-                            && text.0 == expected)
-                );
+                let combat = locale.text("ui-pause-combat-statistics");
+                if !menu_info.iter().any(|(text, visible)| visible.get() && text.0 == combat) {
+                    return;
+                }
+                assert!(menu_info.iter().any(|(text, visible)| visible.get() && text.0 == "0 (0%)"));
                 let row: Option<Vec<_>> = [
                     sc_ui_hud::ui::Action::Resume,
                     sc_ui_hud::ui::Action::Leave,
@@ -948,7 +949,15 @@ pub fn drive(
             }
         }
         Step::Scroll(y) => {
-            if state.phase == 8 {
+            let pause = game.page == Page::Pause;
+            if pause && state.phase == 8 {
+                events.write(WindowEvent::CursorMoved(CursorMoved {
+                    window: window.0,
+                    position: Vec2::new(window.1.width(), window.1.height()) * 0.5,
+                    delta: None,
+                }));
+            }
+            if state.phase == if pause { 9 } else { 8 } {
                 let event = bevy::input::mouse::MouseWheel {
                     window: window.0,
                     unit: bevy::input::mouse::MouseScrollUnit::Line,
@@ -977,7 +986,9 @@ pub fn drive(
                 &mut exit,
                 format!(
                     "validation/{}-native-{}.json",
-                    if state.server_setup.is_some() {
+                    if state.pause_only {
+                        "pause-menu"
+                    } else if state.server_setup.is_some() {
                         "server-setup"
                     } else if state.server_entry {
                         "server-entry"

@@ -250,7 +250,7 @@ fn inventory_and_equipment_crossfade_in_both_directions() {
 }
 
 #[test]
-fn frontend_pause_uses_authoritative_world_age_and_leaves_notices_in_hud() {
+fn frontend_pause_leaves_notices_in_hud() {
     let directory = tempfile::tempdir().unwrap();
     let mut app = app(directory.path());
     app.insert_resource(sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap())
@@ -262,36 +262,12 @@ fn frontend_pause_uses_authoritative_world_age_and_leaves_notices_in_hud() {
             let mut game = app.world_mut().resource_mut::<Session>();
             game.started = true;
             game.page = Page::Pause;
-            game.elapsed = 12600.; // declared replicated, persisted world-duration fixture
-            game.game_time = 1.;
-            game.environment.day = 800.;
             game.notice = sc_i18n::i18n::vital_notice(
                 &I18n::new(Some(locale), None).unwrap(),
                 "You are panting, slow down".into(),
             );
         }
         app.update();
-        let age = |app: &App| {
-            sc_i18n::i18n::without_isolation(&pause::age(
-                app.world().resource::<Session>(),
-                app.world().resource::<I18n>(),
-            ))
-        };
-        let actual = age(&app);
-        assert_eq!(
-            actual,
-            if locale == "zh-CN" {
-                "10.5 天"
-            } else {
-                "10.5 days"
-            }
-        );
-        // Neither wall-clock UI frames nor creative day-offset changes may add
-        // survival time. The server's persisted elapsed time is the sole input.
-        app.world_mut().resource_mut::<Session>().game_time = 99999.;
-        app.world_mut().resource_mut::<Session>().environment.day = 900.;
-        app.update();
-        assert_eq!(age(&app), actual);
         app.world_mut().resource_mut::<Session>().page = Page::Home;
         app.update();
         assert_eq!(

@@ -85,6 +85,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
     let mut stats_inventory_dpi = 1.;
     let mut capture_feeding = false;
     let mut capture_world_menu = false;
+    let mut capture_pause_menu = false;
     let mut capture_server_entry = false;
     let mut capture_server_setup = None;
     let mut capture_entry_menu = false;
@@ -1057,6 +1058,11 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
                 play = true;
             }
             "--capture-world-menu" => capture_world_menu = true,
+            "--capture-pause-menu" => {
+                capture_pause_menu = true;
+                flat = true;
+                play = true;
+            }
             "--verify-terrain-feedback" => {
                 let directory =
                     PathBuf::from(args.next().ok_or("Missing feedback reference directory")?);
@@ -1584,6 +1590,9 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
             "World menu capture requires a fresh private --save-dir and the disconnected menu"
                 .into(),
         );
+    }
+    if capture_pause_menu && save_directory.as_ref().is_none_or(|path| path.exists()) {
+        return Err("Pause menu capture requires a fresh --save-dir".into());
     }
     let creative_feeding = feeding_kind == Some(feeding_course::Kind::Creative);
     if world_drop_kind == Some(world_drop_capture::Kind::Creative) || creative_feeding {
@@ -2270,7 +2279,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
             String::new(),
         ));
     }
-    if connection.connected {
+    if connection.connected && !capture_pause_menu {
         browser.begin_entry(&mut game);
     }
     let language_preference = config_root.join("client-settings.json");
@@ -2322,6 +2331,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         || capture_world_drop
         || capture_feeding
         || capture_world_menu
+        || capture_pause_menu
         || capture_sleep
         || capture_stats
         || capture_stats_inventory
@@ -2388,13 +2398,17 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .insert_resource(item_processing_capture::Capture::new(
             capture_item_processing,
         ))
-        .insert_resource(world_menu_capture::Capture::new(
-            capture_world_menu,
-            capture_world_properties,
-            capture_entry_menu,
-            capture_server_entry,
-            capture_server_setup,
-        ))
+        .insert_resource(if capture_pause_menu {
+            world_menu_capture::Capture::pause_menu()
+        } else {
+            world_menu_capture::Capture::new(
+                capture_world_menu,
+                capture_world_properties,
+                capture_entry_menu,
+                capture_server_entry,
+                capture_server_setup,
+            )
+        })
         .insert_resource(vital_stats_capture::Capture::new(capture_stats))
         .insert_resource(stats_inventory_capture::Capture::new(
             capture_stats_inventory,
@@ -2646,6 +2660,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             vital_stats_capture::drive
+                .run_if(resource_exists::<render::Landscape>)
                 .after(client::receive)
                 .after(behavior_ui::capture_input)
                 .before(vital_stats_ui::navigation)
@@ -2654,6 +2669,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             sleep_capture::drive
+                .run_if(resource_exists::<render::Landscape>)
                 .after(client::receive)
                 .before(input)
                 .before(inventory_ui::input),
@@ -2674,6 +2690,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             hotbar_capture::observe
+                .run_if(resource_exists::<render::Landscape>)
                 .after(native_fonts::apply)
                 .after(ui::refresh)
                 .after(render::stream),
@@ -2687,6 +2704,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             modes_capture::observe
+                .run_if(resource_exists::<render::Landscape>)
                 .after(health_view::update)
                 .after(render::stream)
                 .after(native_fonts::apply),
@@ -2694,6 +2712,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             feeding_capture::drive
+                .run_if(resource_exists::<render::Landscape>)
                 .after(behavior_ui::capture_input)
                 .after(client::receive)
                 .before(inventory_ui::input),
@@ -2701,6 +2720,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             feeding_capture::observe
+                .run_if(resource_exists::<render::Landscape>)
                 .after(inventory_ui::drag_feedback)
                 .after(native_fonts::apply)
                 .after(material_audio_view::update)
@@ -2709,6 +2729,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             world_drop_capture::drive
+                .run_if(resource_exists::<render::Landscape>)
                 .after(behavior_ui::capture_input)
                 .after(client::receive)
                 .before(inventory_ui::input),
@@ -2723,6 +2744,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             chest_capture::drive
+                .run_if(resource_exists::<render::Landscape>)
                 .after(client::receive)
                 .before(inventory_ui::input),
         )
@@ -2743,6 +2765,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             stats_inventory_capture::drive
+                .run_if(resource_exists::<render::Landscape>)
                 .after(client::receive)
                 .before(vital_stats_ui::navigation)
                 .before(inventory_ui::input),
@@ -2757,6 +2780,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             item_processing_capture::observe
+                .run_if(resource_exists::<render::Landscape>)
                 .after(inventory_ui::drag_feedback)
                 .after(native_fonts::apply)
                 .after(client::send_input),
@@ -2788,6 +2812,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             feedback_motion_capture::drive
+                .run_if(resource_exists::<render::Landscape>)
                 .after(player_input::move_player)
                 .before(client::send_input),
         )
@@ -2802,10 +2827,14 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             surface_feedback_capture::drive
+                .run_if(resource_exists::<render::Landscape>)
                 .after(player_input::move_player)
                 .before(client::send_input),
         )
-        .add_systems(PostUpdate, surface_feedback_capture::observe)
+        .add_systems(
+            PostUpdate,
+            surface_feedback_capture::observe.run_if(resource_exists::<render::Landscape>),
+        )
         .add_systems(
             Update,
             repair_capture::drive
@@ -2836,6 +2865,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             hud_feedback_capture::drive
+                .run_if(resource_exists::<render::Landscape>)
                 .after(survival_hud::update)
                 .before(input)
                 .before(player_input::move_player),
@@ -2843,6 +2873,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             client_options_capture::drive
+                .run_if(resource_exists::<render::Landscape>)
                 .after(hud_feedback_capture::drive)
                 .before(input)
                 .before(player_input::move_player),
@@ -2850,6 +2881,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             hud_feedback_capture::observe
+                .run_if(resource_exists::<render::Landscape>)
                 .after(inventory_ui::display)
                 .after(native_fonts::apply),
         )
@@ -2991,6 +3023,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             ranged_capture::observe
+                .run_if(resource_exists::<render::Landscape>)
                 .after(first_person::update)
                 .after(gun_smoke_view::update)
                 .after(weapon_view::update)
@@ -3007,6 +3040,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
         .add_systems(
             Update,
             weapon_editor_capture::observe
+                .run_if(resource_exists::<render::Landscape>)
                 .after(weapon_ui::controls)
                 .after(inventory_ui::drag_feedback)
                 .after(native_fonts::apply)

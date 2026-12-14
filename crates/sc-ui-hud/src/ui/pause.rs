@@ -1,96 +1,386 @@
 use super::panel_motion::{Backdrop, Motion};
 use super::{Action, Menu, PauseMenu, activate, frontend, label, screen_root};
-use sc_client::{
-    Page,
-    Session,
-    client::Client,
+use bevy::{
+    prelude::*,
+    ui_widgets::{Button, ScrollArea},
 };
-use sc_i18n::i18n::{I18n, Localized};
-use sc_world::terrain::Terrain;
-use bevy::{prelude::*, ui_widgets::Button};
+use fluent_bundle::FluentArgs;
+use sc_client::{Page, Session, client::Client};
+use sc_i18n::i18n::I18n;
+use sc_world::{
+    player_statistics::{Death, Summary},
+    world_rules::Mode,
+};
 
 pub fn install(app: &mut App) {
     app.add_systems(Update, update.after(super::refresh));
 }
 
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub enum Stat {
-    Mode,
-    Terrain,
-    Seed,
-    Version,
-    Age,
-    Name,
-    Level,
-    Location,
-    RangedAttacks,
-    RangedHits,
-}
-
 #[derive(Component)]
-struct Combat;
+struct PauseScroll;
 
 #[derive(Component)]
 struct ConnectionStatus;
 
-const WORLD: &[(Stat, &str)] = &[
-    (Stat::Mode, "ui-pause-stat-mode"),
-    (Stat::Terrain, "ui-pause-stat-terrain"),
-    (Stat::Seed, "ui-pause-stat-seed"),
-    (Stat::Version, "ui-pause-stat-version"),
-    (Stat::Age, "ui-pause-stat-age"),
-];
-const PLAYER: &[(Stat, &str)] = &[
-    (Stat::Name, "ui-pause-stat-name"),
-    (Stat::Level, "ui-pause-stat-level"),
-    (Stat::Location, "ui-pause-stat-location"),
-];
-const COMBAT: &[(Stat, &str)] = &[
-    (Stat::RangedAttacks, "ui-pause-stat-ranged-attacks"),
-    (Stat::RangedHits, "ui-pause-stat-ranged-hits"),
-];
-
-fn section(p: &mut ChildSpawnerCommands, heading: &'static str, rows: &[(Stat, &'static str)]) {
+fn heading(p: &mut ChildSpawnerCommands, name: &str) {
     p.spawn((
-        label("", 23.),
-        Localized(heading),
+        label(name, 23.),
         TextLayout::justify(Justify::Center),
+        Node {
+            margin: UiRect::top(Val::Px(8.)),
+            flex_shrink: 0.,
+            ..default()
+        },
     ));
-    for &(stat, key) in rows {
+}
+
+fn row(p: &mut ChildSpawnerCommands, name: &str, value: &str) {
+    p.spawn(Node {
+        column_gap: Val::Px(14.),
+        flex_shrink: 0.,
+        ..default()
+    })
+    .with_children(|p| {
         p.spawn((
-            StatRow,
+            label(name, 17.),
+            TextLayout::justify(Justify::Right),
+            TextColor(Color::srgb_u8(191, 189, 179)),
             Node {
-                width: Val::Percent(100.),
-                column_gap: Val::Px(14.),
+                width: Val::Percent(49.),
                 ..default()
             },
-        ))
-        .with_children(|p| {
-            p.spawn((
-                label("", 17.),
-                Localized(key),
-                TextLayout::justify(Justify::Right),
-                TextColor(Color::srgb_u8(191, 189, 179)),
-                Node {
-                    width: Val::Percent(49.),
-                    ..default()
-                },
-            ));
-            p.spawn((
-                stat,
-                label("", 17.),
-                Node {
-                    min_width: Val::Px(0.),
-                    flex_grow: 1.,
-                    ..default()
-                },
-            ));
-        });
+        ));
+        p.spawn((
+            label(value, 17.),
+            Node {
+                min_width: Val::Px(0.),
+                flex_grow: 1.,
+                flex_basis: Val::Px(0.),
+                ..default()
+            },
+        ));
+    });
+}
+
+fn section(
+    p: &mut ChildSpawnerCommands,
+    locale: &I18n,
+    title: &str,
+    rows: impl IntoIterator<Item = (&'static str, String)>,
+) {
+    heading(p, &locale.text(title));
+    for (key, value) in rows {
+        row(p, &locale.text(key), &value);
     }
 }
 
-#[derive(Component)]
-struct StatRow;
+fn count(value: u64) -> String {
+    let mut digits = value.to_string();
+    let mut index = digits.len();
+    while index > 3 {
+        index -= 3;
+        digits.insert(index, ',');
+    }
+    digits
+}
+
+fn percent(part: f64, total: f64) -> f64 {
+    if total > 0. { 100. * part / total } else { 0. }
+}
+
+fn distance(meters: f64) -> String {
+    if meters < 1000. {
+        format!("{meters:.0} m")
+    } else {
+        format!("{:.2} km", meters / 1000.)
+    }
+}
+
+fn message(locale: &I18n, key: &str, value: String) -> String {
+    let mut args = FluentArgs::new();
+    args.set("value", value);
+    locale.format(key, Some(&args))
+}
+
+fn statistics(
+    p: &mut ChildSpawnerCommands,
+    game: &Session,
+    locale: &I18n,
+    summary: &Summary,
+    deaths: &[Death],
+) {
+    let s = &summary.lifetime;
+    let world = &summary.world;
+    let mode = game.rules.mode;
+    let version = game.rules.original_serialization_version.as_str();
+    let days = |seconds: f64| format!("{:.1}", (seconds / 1200.).max(0.));
+    let elapsed = |since: Option<f64>, key| {
+        since.map_or_else(
+            || locale.text("ui-pause-unrecorded"),
+            |time| message(locale, key, days(game.elapsed - time)),
+        )
+    };
+    let offset = |value: f32| {
+        if value == 0. {
+            locale.text("ui-pause-normal")
+        } else {
+            format!("{value:+}")
+        }
+    };
+    let season = game.environment.season as usize;
+    let season = locale.text(
+        [
+            "ui-pause-summer",
+            "ui-pause-autumn",
+            "ui-pause-winter",
+            "ui-pause-spring",
+        ][season.min(3)],
+    );
+    let season = if !world.changing_seasons {
+        message(locale, "ui-pause-fixed-season", season)
+    } else if game.environment.time_of_season < 0.25 {
+        message(locale, "ui-pause-early-season", season)
+    } else if game.environment.time_of_season >= 0.75 {
+        message(locale, "ui-pause-late-season", season)
+    } else {
+        season
+    };
+    let environment = locale.text(if world.environment == 0 {
+        "ui-pause-living"
+    } else {
+        "ui-pause-static"
+    });
+    let terrain = [
+        "ui-pause-continent",
+        "ui-pause-island",
+        "ui-pause-flat-continent",
+        "ui-pause-flat-island",
+    ]
+    .get(usize::from(world.terrain))
+    .copied()
+    .unwrap_or("ui-pause-unrecorded");
+    section(
+        p,
+        locale,
+        "ui-pause-game-statistics",
+        [
+            (
+                "ui-pause-stat-mode",
+                format!("{}, {environment}", locale.mode_name(mode)),
+            ),
+            ("ui-pause-stat-terrain", locale.text(terrain)),
+            (
+                "ui-pause-stat-seed",
+                if game.seed_text.is_empty() {
+                    locale.text("ui-pause-stat-seed-none")
+                } else {
+                    game.seed_text.clone()
+                },
+            ),
+            ("ui-pause-stat-sea", offset(world.sea_level as f32)),
+            ("ui-pause-stat-temperature", offset(world.temperature)),
+            ("ui-pause-stat-humidity", offset(world.humidity)),
+            ("ui-pause-stat-biome", format!("{}×", world.biome)),
+        ]
+        .into_iter()
+        .chain(world.changing_seasons.then(|| {
+            (
+                "ui-pause-stat-year",
+                message(locale, "ui-pause-days", world.year_days.to_string()),
+            )
+        }))
+        .chain([
+            ("ui-pause-stat-season", season),
+            ("ui-pause-stat-designs", "0/1,024".into()),
+            (
+                "ui-pause-stat-version",
+                if version.is_empty() {
+                    locale.text("ui-pause-early-version")
+                } else {
+                    version.to_owned()
+                },
+            ),
+        ]),
+    );
+    let location = if mode == Mode::Creative {
+        summary.position.map_or_else(
+            || locale.text("ui-pause-unrecorded"),
+            |[x, y, z]| {
+                let mut args = FluentArgs::new();
+                args.set("horizontal", format!("{x:.0}, {z:.0}"));
+                args.set("altitude", format!("{y:.0}"));
+                locale.format("ui-pause-position", Some(&args))
+            },
+        )
+    } else {
+        message(
+            locale,
+            "ui-pause-position-unavailable",
+            locale.mode_name(mode),
+        )
+    };
+    let times = |value| message(locale, "ui-pause-times", count(value));
+    section(
+        p,
+        locale,
+        "ui-pause-player-statistics",
+        [
+            ("ui-pause-stat-name", game.player_name.clone()),
+            (
+                "ui-pause-stat-sex",
+                locale.text(if game.player_female {
+                    "ui-vitals-female"
+                } else {
+                    "ui-vitals-male"
+                }),
+            ),
+            (
+                "ui-pause-stat-first-spawn",
+                elapsed(s.first_spawn, "ui-pause-days-ago"),
+            ),
+            (
+                "ui-pause-stat-alive",
+                elapsed(s.last_spawn, "ui-pause-days"),
+            ),
+            ("ui-pause-stat-respawns", times(s.respawns)),
+            (
+                "ui-pause-stat-level",
+                message(locale, "ui-pause-level", count(s.highest_level as u64)),
+            ),
+            ("ui-pause-stat-location", location),
+        ],
+    );
+    if version <= "1.29" {
+        p.spawn((
+            label(&locale.text("ui-pause-old-world"), 17.),
+            TextLayout::justify(Justify::Center),
+            Node {
+                flex_shrink: 0.,
+                margin: UiRect::top(Val::Px(8.)),
+                ..default()
+            },
+        ));
+        return;
+    }
+    let hits = |hits, attacks| {
+        format!(
+            "{} ({:.0}%)",
+            count(hits),
+            percent(hits as f64, attacks as f64)
+        )
+    };
+    section(
+        p,
+        locale,
+        "ui-pause-combat-statistics",
+        [
+            ("ui-pause-stat-player-kills", count(s.player_kills)),
+            ("ui-pause-stat-land-kills", count(s.land_kills)),
+            ("ui-pause-stat-water-kills", count(s.water_kills)),
+            ("ui-pause-stat-air-kills", count(s.air_kills)),
+            ("ui-pause-stat-melee-attacks", count(summary.melee_attacks)),
+            (
+                "ui-pause-stat-melee-hits",
+                hits(summary.melee_hits, summary.melee_attacks),
+            ),
+            (
+                "ui-pause-stat-ranged-attacks",
+                count(summary.ranged.attacks),
+            ),
+            (
+                "ui-pause-stat-ranged-hits",
+                hits(summary.ranged.hits, summary.ranged.attacks),
+            ),
+            ("ui-pause-stat-hits-received", count(s.hits_received)),
+        ],
+    );
+    section(
+        p,
+        locale,
+        "ui-pause-work-statistics",
+        [
+            ("ui-pause-stat-dug", count(s.blocks_dug)),
+            ("ui-pause-stat-placed", count(s.blocks_placed)),
+            ("ui-pause-stat-interacted", count(s.blocks_interacted)),
+            ("ui-pause-stat-crafted", count(s.items_crafted)),
+            ("ui-pause-stat-furniture", count(0)),
+        ],
+    );
+    let traveled = |meters| format!("{} ({:.1}%)", distance(meters), percent(meters, s.distance));
+    let altitude = |index: usize| {
+        s.altitude.map_or_else(
+            || locale.text("ui-pause-unrecorded"),
+            |bounds| distance(f64::from(bounds[index])),
+        )
+    };
+    section(
+        p,
+        locale,
+        "ui-pause-movement-statistics",
+        [
+            ("ui-pause-stat-distance", distance(s.distance)),
+            ("ui-pause-stat-walked", traveled(s.walked)),
+            ("ui-pause-stat-fallen", traveled(s.fallen)),
+            ("ui-pause-stat-climbed", traveled(s.climbed)),
+            ("ui-pause-stat-flown", traveled(s.flown)),
+            ("ui-pause-stat-swum", traveled(s.swum)),
+            ("ui-pause-stat-ridden", traveled(0.)),
+            ("ui-pause-stat-lowest", altitude(0)),
+            ("ui-pause-stat-highest", altitude(1)),
+            ("ui-pause-stat-dive", format!("{:.1} m", s.deepest_dive)),
+            ("ui-pause-stat-jumps", count(s.jumps)),
+        ],
+    );
+    section(
+        p,
+        locale,
+        "ui-pause-body-statistics",
+        [
+            (
+                "ui-pause-stat-health-lost",
+                format!("{}%", count((summary.health_lost * 100.).round() as u64)),
+            ),
+            (
+                "ui-pause-stat-food",
+                message(locale, "ui-pause-items", count(summary.food.eaten)),
+            ),
+            ("ui-pause-stat-sleeps", times(summary.sleep.went)),
+            (
+                "ui-pause-stat-time-slept",
+                message(locale, "ui-pause-days", days(summary.sleep.slept)),
+            ),
+            ("ui-pause-stat-sickness", times(summary.food.sick)),
+            ("ui-pause-stat-puke", times(summary.food.puked)),
+            ("ui-pause-stat-flu", times(0)),
+        ],
+    );
+    section(
+        p,
+        locale,
+        "ui-pause-other-statistics",
+        [
+            ("ui-pause-stat-lightning", times(summary.lightning_strikes)),
+            (
+                "ui-pause-stat-easiest",
+                locale.mode_name(s.easiest_mode.unwrap_or(mode)),
+            ),
+        ],
+    );
+    if !deaths.is_empty() {
+        heading(p, &locale.text("ui-pause-deaths"));
+        for death in deaths {
+            row(
+                p,
+                &message(
+                    locale,
+                    "ui-pause-death-day",
+                    format!("{:.0}", death.day.floor() + 1.),
+                ),
+                &sc_i18n::i18n::death_cause(locale, &death.cause),
+            );
+        }
+    }
+}
 
 pub(super) fn setup(commands: &mut Commands) {
     let menu = commands
@@ -112,39 +402,17 @@ pub(super) fn setup(commands: &mut Commands) {
                 ..default()
             })
             .with_children(|p| {
-                p.spawn((
-                    Node {
-                        flex_grow: 1.,
-                        flex_basis: Val::Px(0.),
-                        min_height: Val::Px(0.),
-                        flex_direction: FlexDirection::Column,
-                        align_items: AlignItems::Center,
-                        padding: UiRect::axes(Val::Px(14.), Val::Px(10.)),
-                        border: UiRect::all(Val::Px(3.)),
-                        border_radius: BorderRadius::all(Val::Px(8.)),
-                        overflow: Overflow::scroll_y(),
-                        row_gap: Val::Px(3.),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.025, 0.025, 0.023, 0.90)),
-                    BorderColor::all(Color::srgb_u8(133, 133, 127)),
-                    PauseScroll,
-                    ScrollPosition::default(),
-                ))
+                p.spawn(frontend::dialog_frame(Node {
+                    flex_grow: 1.,
+                    flex_basis: Val::Px(0.),
+                    min_height: Val::Px(0.),
+                    ..default()
+                }))
                 .with_children(|p| {
-                    section(p, "ui-pause-game-statistics", WORLD);
-                    section(p, "ui-pause-player-statistics", PLAYER);
-                    p.spawn((
-                        Combat,
-                        Node {
-                            width: Val::Percent(100.),
-                            flex_direction: FlexDirection::Column,
-                            align_items: AlignItems::Center,
-                            row_gap: Val::Px(3.),
-                            ..default()
-                        },
-                    ))
-                    .with_children(|p| section(p, "ui-pause-combat-statistics", COMBAT));
+                    let scroll = frontend::scroll_area(p, |_| {});
+                    p.commands()
+                        .entity(scroll)
+                        .insert((PauseScroll, ScrollArea));
                 });
                 p.spawn((
                     ConnectionStatus,
@@ -240,40 +508,23 @@ fn backdrop_fades_at_full_size_through_both_pause_transitions() {
     assert_eq!(alpha(&app), 0.);
 }
 
-#[derive(Component)]
-struct PauseScroll;
-
-pub fn age(game: &Session, locale: &I18n) -> String {
-    let mut args = fluent_bundle::FluentArgs::new();
-    args.set("days", format!("{:.1}", (game.elapsed / 1200.).max(0.)));
-    locale.format("ui-pause-days", Some(&args))
-}
-
-type ConnectionStatusFilter = (
-    With<ConnectionStatus>,
-    Without<Stat>,
-    Without<StatRow>,
-    Without<Combat>,
-);
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "statistics data, scroll input and independent UI nodes"
-)]
 fn update(
+    mut commands: Commands,
     game: Res<Session>,
     locale: Res<I18n>,
-    world: Res<Terrain>,
-    client: Res<Client>,
-    wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
-    mut labels: Query<(&Stat, &mut Text, &ChildOf)>,
-    mut rows: Query<&mut Node, With<StatRow>>,
-    mut combat: Query<&mut Node, (With<Combat>, Without<StatRow>)>,
-    mut scroll: Query<&mut ScrollPosition, With<PauseScroll>>,
-    mut status: Single<(&mut Text, &mut Node), ConnectionStatusFilter>,
+    mut client: ResMut<Client>,
+    mut scroll: Single<(Entity, &mut ScrollPosition), With<PauseScroll>>,
+    mut status: Single<(&mut Text, &mut Node), With<ConnectionStatus>>,
+    mut previous: Local<Option<(bool, bool, usize)>>,
 ) {
     if game.page != Page::Pause {
+        *previous = None;
         return;
+    }
+    let entering = previous.is_none();
+    if entering || client.connected && previous.is_some_and(|(connected, _, _)| !connected) {
+        client.load_pause_statistics();
+        scroll.1.y = 0.;
     }
     let (text, node) = &mut *status;
     let disconnected = !client.connected && !game.notice.is_empty();
@@ -287,66 +538,30 @@ fn update(
     if disconnected {
         sc_i18n::native_fonts::set_text(text, &game.notice);
     }
-    for mut node in &mut combat {
-        node.reborrow()
-            .map_unchanged(|n| &mut n.display)
-            .set_if_neq(if client.ranged.is_some() {
-                Display::Flex
-            } else {
-                Display::None
-            });
+    let state = (
+        client.connected,
+        client.pause_statistics.is_some(),
+        client.pause_deaths.len(),
+    );
+    if *previous == Some(state) && !locale.is_changed() {
+        return;
     }
-    for mut scroll in &mut scroll {
-        scroll.y = (scroll.y - 40. * wheel.delta.y).max(0.);
-    }
-    for (stat, mut text, parent) in &mut labels {
-        let value = match stat {
-            Stat::Mode => locale.mode_name(game.rules.mode),
-            Stat::Terrain => locale.text(if world.flat {
-                "ui-pause-terrain-flat"
+    *previous = Some(state);
+    commands
+        .entity(scroll.0)
+        .despawn_children()
+        .with_children(|p| {
+            if let Some(summary) = &client.pause_statistics {
+                statistics(p, &game, &locale, summary, &client.pause_deaths);
             } else {
-                "ui-pause-terrain-standard"
-            }),
-            Stat::Seed => {
-                if game.seed_text.is_empty() {
-                    locale.text("ui-pause-stat-seed-none")
-                } else {
-                    game.seed_text.clone()
-                }
+                heading(
+                    p,
+                    &locale.text(if client.connected {
+                        "ui-pause-loading"
+                    } else {
+                        "ui-pause-unavailable"
+                    }),
+                );
             }
-            Stat::Version => game.rules.original_serialization_version.clone(),
-            Stat::Age => age(&game, &locale),
-            Stat::Name => game.player_name.clone(),
-            Stat::Level => (game.personal_crafting.level.floor() as u32).to_string(),
-            Stat::Location => client
-                .avatar
-                .filter(|_| game.rules.mode != sc_world::world_rules::Mode::Cruel)
-                .map_or_else(String::new, |avatar| {
-                    format!(
-                        "{:.0}, {:.0}, {:.0}",
-                        avatar.eye.x,
-                        avatar.eye.y - sc_world::locomotion::EYE,
-                        avatar.eye.z
-                    )
-                }),
-            Stat::RangedAttacks => client
-                .ranged
-                .as_ref()
-                .map_or_else(String::new, |v| v.attacks.to_string()),
-            Stat::RangedHits => client
-                .ranged
-                .as_ref()
-                .map_or_else(String::new, |v| v.hits.to_string()),
-        };
-        if let Ok(mut row) = rows.get_mut(parent.parent()) {
-            row.reborrow()
-                .map_unchanged(|n| &mut n.display)
-                .set_if_neq(if value.is_empty() {
-                    Display::None
-                } else {
-                    Display::Flex
-                });
-        }
-        sc_i18n::native_fonts::set_text(&mut text, &value);
-    }
+        });
 }
