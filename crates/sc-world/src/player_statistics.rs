@@ -20,6 +20,7 @@ pub struct Lifetime {
     pub items_crafted: u64,
     pub distance: f64,
     pub walked: f64,
+    #[serde(skip_serializing_if = "zero")]
     pub ridden: f64,
     pub fallen: f64,
     pub climbed: f64,
@@ -28,6 +29,14 @@ pub struct Lifetime {
     pub altitude: Option<[f32; 2]>,
     pub deepest_dive: f32,
     pub jumps: u64,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip_serializing_if requires a reference to the field"
+)]
+fn zero(value: &f64) -> bool {
+    *value == 0.
 }
 
 impl Lifetime {

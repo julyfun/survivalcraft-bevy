@@ -131,7 +131,23 @@ impl Mounts<'_, '_> {
         let entity = *self.ids.creatures.get(&id)?;
         let (kind, facing, body, life) = self.creatures.get(entity).ok()?;
         let mount = self.profiles.mounts.get(&kind.model)?;
-        (life.health > 0.).then_some((body, facing.0, mount))
+        (life.health > 0. && life.state.as_ref().is_none_or(|s| s.despawn_time.is_none()))
+            .then_some((body, facing.0, mount))
+    }
+
+    fn rider(
+        &self,
+        mount: u64,
+        mount_yaw: f32,
+        profile: &sc_world::riding::Mount,
+        state: State,
+    ) -> Rider {
+        Rider {
+            mount,
+            mount_yaw,
+            seat: self.profiles.seat(profile),
+            state,
+        }
     }
 
     fn best(
@@ -170,13 +186,34 @@ impl Mounts<'_, '_> {
                 Some((id, score, physical, yaw, offset))
             })
             .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
-            .map(|(mount, _, parent, mount_yaw, profile)| Rider {
-                mount,
-                mount_yaw,
-                seat: Vec3::from_array(profile.mount_offset)
-                    + Vec3::from_array(self.profiles.rider_offset),
-                state: State::Mounting(Transition::start(physical, yaw, parent, mount_yaw)),
+            .map(|(mount, _, parent, facing, profile)| {
+                self.rider(
+                    mount,
+                    facing,
+                    profile,
+                    State::Mounting(Transition::start(physical, yaw, parent, facing)),
+                )
             })
+    }
+}
+
+pub(super) fn restore(
+    In(riders): In<Vec<(Entity, u64)>>,
+    mut commands: Commands,
+    mounts: Mounts,
+    mut players: Query<(&Life, &mut PlayerProjection), Without<BodyPending>>,
+) {
+    let mut occupied = BTreeSet::new();
+    for (entity, mount) in riders {
+        if let Ok((life, mut projection)) = players.get_mut(entity)
+            && life.health > 0.
+            && let Some((_, yaw, profile)) = mounts.get(mount)
+            && occupied.insert(mount)
+        {
+            let rider = mounts.rider(mount, yaw, profile, State::Riding { displaced: 0. });
+            projection.0.riding = Some(rider.view());
+            commands.entity(entity).insert(rider);
+        }
     }
 }
 
@@ -193,6 +230,7 @@ pub(super) fn advance(
     frame: Res<Frame>,
     mounts: Mounts,
     terrain: Res<Terrain>,
+    inactive: Query<&Rider, Without<Simulated>>,
     mut players: Query<Player, With<Simulated>>,
 ) {
     let requested = |controller: &Controller, conditions: &Conditions| {
@@ -200,7 +238,7 @@ pub(super) fn advance(
             && controller.active(frame.tick)
             && !conditions.sleep_blocked()
     };
-    let mut occupied = BTreeSet::new();
+    let mut occupied: BTreeSet<_> = inactive.iter().map(|r| r.mount).collect();
     for &entity in mounts.ids.players.values() {
         let Ok((body, life, conditions, controller, Some(mut rider))) = players.get_mut(entity)
         else {
@@ -300,9 +338,10 @@ type Projection = (
 pub(super) fn project(
     mut commands: Commands,
     mounts: Mounts,
+    inactive: Query<&Rider, Without<Simulated>>,
     mut players: Query<Projection, With<Simulated>>,
 ) {
-    let mut occupied = BTreeSet::new();
+    let mut occupied: BTreeSet<_> = inactive.iter().map(|r| r.mount).collect();
     for (entity, _, _, life, _, rider, mut projection) in &mut players {
         projection.0.riding = rider.and_then(|r| {
             if life.health > 0. && mounts.get(r.mount).is_some() {
@@ -609,6 +648,138 @@ mod tests {
             assert_eq!(
                 view(&authority.world, 1).riding.unwrap().phase,
                 RidePhase::Mounting
+            );
+        }
+    }
+
+    #[test]
+    fn riding_save_restores_seat_and_remote_snapshot_or_releases_invalid_mount() {
+        use crate::authority::{Config, Core};
+        use sc_world::protocol::{Input, Intent, ServerMessage};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("world.json");
+        let catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
+        let open = || {
+            Core::open(
+                Config {
+                    seed: 42,
+                    flat: true,
+                    survival: false,
+                    natural_spawning: false,
+                    save: path.clone(),
+                    source: None,
+                },
+                catalog.clone(),
+            )
+            .unwrap()
+        };
+        let mut core = open();
+        let (id, token) = core.join("Rider".into(), None).unwrap();
+        let (peer, _) = core.join("Peer".into(), None).unwrap();
+        let pos = Vec3::from_array(core.player(id).unwrap().view.position)
+            - Vec3::Y * sc_world::locomotion::EYE;
+        let model = "Horse_Bay_Saddled";
+        let mount = core
+            .spawn_creature(model, pos - Vec3::Z * 1.4, 0., 0.)
+            .unwrap();
+        for seq in 1..=24 {
+            core.command(
+                id,
+                seq,
+                core.tick(),
+                Intent::Input(Input {
+                    active: true,
+                    toggle_mount: seq == 2,
+                    ..default()
+                }),
+            )
+            .unwrap();
+            core.step();
+            assert!(
+                core.simulation_error.is_none(),
+                "{:?}",
+                core.simulation_error
+            );
+        }
+        let ServerMessage::Snapshot { others, .. } = core.snapshot(peer) else {
+            panic!()
+        };
+        assert_eq!(others[0].riding, Some(mount));
+        core.save().unwrap();
+        let read_save =
+            || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+        let initial = read_save();
+        let index = initial["creatures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|c| c["view"]["id"] == mount)
+            .unwrap();
+        let horse = &initial["creatures"][index];
+        assert!(horse.get("stubborn_end_time").is_none());
+        assert!(horse["navigation"].get("steed").is_none());
+        core.configure_creature(mount, |c| {
+            c.navigation
+                .as_mut()
+                .unwrap()
+                .steed(42 ^ mount as u32)
+                .stubborn_end_time = 120.;
+        });
+        core.save().unwrap();
+        let saved = read_save();
+        assert_eq!(saved["creatures"][index]["stubborn_end_time"], 120.);
+        assert_eq!(saved["players"][id.to_string()]["mount"], mount);
+        assert!(
+            saved["players"][id.to_string()]["view"]
+                .get("riding")
+                .is_none()
+        );
+        assert!(saved["players"][peer.to_string()].get("mount").is_none());
+        let mut loaded = open();
+        loaded.join("Rider".into(), Some(&token)).unwrap();
+        let horse = loaded.simulation.creature(mount).unwrap();
+        assert_eq!(horse.view.model, model);
+        assert_eq!(
+            horse
+                .navigation
+                .as_ref()
+                .unwrap()
+                .steed
+                .as_ref()
+                .unwrap()
+                .stubborn_end_time,
+            120.
+        );
+        let player = loaded.player(id).unwrap();
+        assert_eq!(player.view.riding.unwrap().phase, RidePhase::Riding);
+        loaded.step();
+        assert_eq!(loaded.player(id).unwrap().view.riding.unwrap().mount, mount);
+        let Some(ServerMessage::PauseStatistics {
+            summary: Some(summary),
+            ..
+        }) = loaded.pause_statistics(id, 1, 0)
+        else {
+            panic!()
+        };
+        assert!(summary.lifetime.ridden > 0.);
+        for case in 0..3 {
+            let mut data = saved.clone();
+            let creature = &mut data["creatures"][index];
+            match case {
+                0 => data["players"][id.to_string()]["mount"] = u64::MAX.into(),
+                1 => creature["view"]["health"] = 0.into(),
+                _ => creature["view"]["model"] = "Cow_Brown".into(),
+            }
+            std::fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+            let loaded = open();
+            let player = loaded.player(id).unwrap();
+            assert!(player.view.riding.is_none());
+            assert!(
+                loaded
+                    .simulation
+                    .world
+                    .get::<Rider>(player.entity)
+                    .is_none()
             );
         }
     }

@@ -498,7 +498,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                     (
                         walk_bob::restore,
                         client::receive,
-                        player::smooth_camera,
+                        player::smooth_camera.after(wildlife::update),
                         item_icons::request,
                         item_icons::render,
                     )

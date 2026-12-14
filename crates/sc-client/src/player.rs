@@ -25,6 +25,7 @@ impl Default for Player {
 pub fn smooth_camera(
     game: Res<Session>,
     client: Res<Client>,
+    seats: crate::camera_motion::Seats,
     mut camera: Single<(&mut Transform, &Player)>,
 ) {
     if client.prediction.ready()
@@ -35,7 +36,10 @@ pub fn smooth_camera(
     }
     if game.intro.is_none()
         && game.health > 0.
-        && let Some(position) = camera.1.motion.sample(bevy::platform::time::Instant::now())
+        && let Some(position) = client
+            .avatar
+            .and_then(|target| target.seated_eye(&seats))
+            .or_else(|| camera.1.motion.sample(bevy::platform::time::Instant::now()))
     {
         camera.0.translation = position;
     }

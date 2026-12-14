@@ -99,6 +99,24 @@ fn run(app: &mut App) {
 }
 
 #[test]
+fn riding_save_keeps_occupied_mount_out_of_distant_population_storage() {
+    let mut app = fixture();
+    let rider = player(&mut app, 1, [0.5, 65., 0.5], false);
+    for id in [1, 2] {
+        creature(&mut app, id, "Horse_Bay", [70.5, 65., 0.5], false);
+    }
+    let world = app.world_mut();
+    world
+        .run_system_cached_with(riding::restore, vec![(rider, 1)])
+        .unwrap();
+    world.resource_mut::<Population>().0.as_mut().unwrap().next[3] = 1.;
+    run(&mut app);
+    assert_eq!(app.world().resource::<Events>().fading, [2]);
+    let population = app.world().resource::<Population>().0.as_ref().unwrap();
+    assert_eq!(population.chunks[&[4, 0]].stored.len(), 1);
+}
+
+#[test]
 fn ecs_population_recreates_real_entities_and_reserves_legacy_ids_before_the_same_frame_fade() {
     let mut app = fixture();
     player(&mut app, 1, [0.5, 65., 0.5], true);

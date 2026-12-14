@@ -630,16 +630,14 @@ impl Engine<'_> {
                 .eating
                 .as_ref()
                 .is_some_and(|e| e.satiation > 0. || e.feed);
-            n.steed
-                .get_or_insert_with(|| Box::new(sc_world::riding::Steed::new(seed ^ 0x52494445)))
-                .behavior(
-                    mount,
-                    self.frame.game_time,
-                    dt,
-                    rider.is_some(),
-                    nearby,
-                    fed,
-                )
+            n.steed(seed).behavior(
+                mount,
+                self.frame.game_time,
+                dt,
+                rider.is_some(),
+                nearby,
+                fed,
+            )
         } else {
             sc_world::riding::Behavior::Free
         };

@@ -82,6 +82,11 @@ impl State {
             initialized: false,
         }
     }
+    pub fn steed(&mut self, seed: u32) -> &mut crate::riding::Steed {
+        self.steed
+            .get_or_insert_with(|| Box::new(crate::riding::Steed::new(seed ^ 0x52494445)))
+    }
+
     pub fn initialize(&mut self, p: &Profile) {
         if !self.initialized {
             self.motion = Motion {

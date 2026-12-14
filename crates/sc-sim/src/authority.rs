@@ -24,7 +24,7 @@ pub mod edit;
 #[path = "tick_server.rs"]
 mod tick_driver;
 
-pub const SAVE_VERSION: u32 = 17;
+pub const SAVE_VERSION: u32 = 18;
 
 pub fn validate_save_version(version: u32) -> Result<(), String> {
     if version == SAVE_VERSION {
@@ -52,6 +52,8 @@ pub struct WorldStorage {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Actor {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount: Option<u64>,
     #[serde(default)]
     pub statistics: sc_world::player_statistics::Lifetime,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -131,6 +133,13 @@ pub struct Creature {
     pub body: Option<Body>,
 }
 impl Actor {
+    pub(crate) fn take_mount(view: &mut PlayerView) -> Option<u64> {
+        view.can_mount = false;
+        view.riding
+            .take()
+            .and_then(sc_world::riding::RidingView::seated)
+    }
+
     pub fn sleep_view(&self, age: f64) -> Option<sc_world::sleep::View> {
         let fatigue = self.fatigue.as_ref()?;
         let state = self.sleep.as_ref();
@@ -176,6 +185,14 @@ impl Actor {
     }
 }
 #[derive(Serialize, Deserialize)]
+struct StoredCreature {
+    #[serde(flatten)]
+    creature: Creature,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stubborn_end_time: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Stored {
     version: u32,
     moving_blocks: sc_world::moving_blocks::State,
@@ -202,7 +219,7 @@ struct Stored {
     regions: Index,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     online: Option<sc_world::server_management::Identity>,
-    creatures: Vec<Creature>,
+    creatures: Vec<StoredCreature>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     next_creature: Option<u64>,
     #[serde(default)]
@@ -504,12 +521,11 @@ impl Core {
             if let Some(next) = saved.next_creature
                 && (next == 0
                     || next > u64::MAX / 2
-                    || saved.creatures.iter().any(|c| c.view.id >= next))
+                    || saved.creatures.iter().any(|c| c.creature.view.id >= next))
             {
                 return Err("Invalid creature identity counter".into());
             }
             core.simulation.set_next_creature(saved.next_creature);
-            let mut creatures = saved.creatures;
             core.simulation.restore_body_space(saved.body_space)?;
             *core.simulation.fluid_samples_mut() = saved.fluids;
             *core.simulation.spread_state_mut() = saved.spread;
@@ -523,7 +539,20 @@ impl Core {
                 return Err("Invalid saved fluid flow".into());
             }
             let mut creature_ids = BTreeSet::new();
-            for a in &mut creatures {
+            let mut creatures = Vec::with_capacity(saved.creatures.len());
+            for StoredCreature {
+                creature: mut a,
+                stubborn_end_time,
+            } in saved.creatures
+            {
+                if let Some(end) = stubborn_end_time {
+                    if !end.is_finite() || end <= 0. {
+                        return Err("Invalid stubborn end time".into());
+                    }
+                    let nav = a.navigation.as_mut().ok_or("Missing mount navigation")?;
+                    nav.steed(core.simulation.seed() ^ a.view.id as u32)
+                        .stubborn_end_time = end;
+                }
                 if let Some(n) = &a.navigation {
                     let p = sc_world::creature_escape::data()
                         .profiles
@@ -568,6 +597,7 @@ impl Core {
                 {
                     return Err("Invalid saved creature body".into());
                 }
+                creatures.push(a);
             }
             core.simulation.restore_creatures(creatures)?;
             for actor in players.values_mut() {
@@ -1579,8 +1609,6 @@ impl Core {
         })
     }
     fn stored(&self, regions: Index) -> Stored {
-        let players = self.simulation.saved_players();
-        let creatures = self.simulation.saved_creatures();
         Stored {
             version: SAVE_VERSION,
             moving_blocks: self.simulation.saved_moving(),
@@ -1641,13 +1669,22 @@ impl Core {
                 chunks.sort_unstable();
                 chunks
             },
-            players,
-            // Poses are wire projections; move the cold save records without a second clone.
-            creatures: creatures
-                .into_iter()
-                .map(|mut creature| {
+            players: self.simulation.saved_players(),
+            creatures: self
+                .creatures()
+                .map(|resident| {
+                    let mut creature = resident.saved();
                     creature.view.pose = None;
-                    creature
+                    let stubborn_end_time = creature
+                        .navigation
+                        .as_ref()
+                        .and_then(|n| n.steed.as_ref())
+                        .map(|s| s.stubborn_end_time)
+                        .filter(|&end| end > 0.);
+                    StoredCreature {
+                        creature,
+                        stubborn_end_time,
+                    }
                 })
                 .collect(),
         }

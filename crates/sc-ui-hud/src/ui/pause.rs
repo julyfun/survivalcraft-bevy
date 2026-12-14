@@ -328,7 +328,7 @@ fn statistics(
             ("ui-pause-stat-climbed", traveled(s.climbed)),
             ("ui-pause-stat-flown", traveled(s.flown)),
             ("ui-pause-stat-swum", traveled(s.swum)),
-            ("ui-pause-stat-ridden", traveled(0.)),
+            ("ui-pause-stat-ridden", traveled(s.ridden)),
             ("ui-pause-stat-lowest", altitude(0)),
             ("ui-pause-stat-highest", altitude(1)),
             ("ui-pause-stat-dive", format!("{:.1} m", s.deepest_dive)),

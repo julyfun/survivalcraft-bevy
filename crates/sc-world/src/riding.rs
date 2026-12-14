@@ -21,6 +21,12 @@ pub struct RidingView {
     pub phase: Phase,
 }
 
+impl RidingView {
+    pub fn seated(self) -> Option<u64> {
+        (self.phase == Phase::Riding).then_some(self.mount)
+    }
+}
+
 pub fn riding_look(yaw: f32, pitch: f32, previous: f32, mount: f32) -> (f32, f32) {
     let limit = 140_f32.to_radians();
     let relative = crate::creature_roaming::normalize_angle(yaw - previous);
@@ -66,6 +72,10 @@ pub struct Profiles {
 }
 
 impl Profiles {
+    pub fn seat(&self, mount: &Mount) -> Vec3 {
+        Vec3::from_array(mount.mount_offset) + Vec3::from_array(self.rider_offset)
+    }
+
     pub(crate) fn from_database(doc: &Document<'_>) -> Result<Self, String> {
         let by = guid_index(doc);
         let templates: HashMap<_, _> = doc

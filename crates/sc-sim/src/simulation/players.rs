@@ -166,10 +166,12 @@ impl Read<'_> {
     }
 
     pub fn saved(&self) -> Actor {
+        let mut view = self.view.owned();
         Actor {
+            mount: Actor::take_mount(&mut view),
             statistics: self.values.statistics.clone(),
             deaths: self.values.deaths.clone(),
-            view: self.view.owned(),
+            view,
             token: self.token.clone(),
             body: self.body.as_ref().cloned(),
             grounded: self.grounded,
@@ -256,7 +258,18 @@ impl serde::Serialize for Read<'_> {
 }
 pub(super) fn read(world: &World, id: PlayerId) -> Option<Read<'_>> {
     let entity = *world.resource::<Identities>().players.get(&id)?;
+    let mut player = read_entity(world, entity)?;
+    if world.get::<BodyPending>(entity).is_some() {
+        player.body.0 = None;
+    }
+    Some(player)
+}
+
+pub(super) fn read_entity(world: &World, entity: Entity) -> Option<Read<'_>> {
     let identity = world.get::<Identity>(entity)?;
+    let BodyId::Player(id) = identity.id else {
+        return None;
+    };
     let physical = world.get::<PhysicalBody>(entity)?;
     let life = world.get::<Life>(entity)?;
     let values = world.get::<CharacterValues>(entity)?;
@@ -291,12 +304,7 @@ pub(super) fn read(world: &World, id: PlayerId) -> Option<Read<'_>> {
             clothes: &equipment.clothes,
         },
         token: &identity.token,
-        body: residents::BodyRead(
-            world
-                .get::<BodyPending>(entity)
-                .is_none()
-                .then_some(&physical.body),
-        ),
+        body: residents::BodyRead(Some(&physical.body)),
         grounded: physical.grounded,
         weapon: &actions.weapon,
         ranged: &actions.ranged,
@@ -677,11 +685,18 @@ impl AuthorityWorld {
             .resource_mut::<ConnectedPlayers>()
             .0
             .retain(|id| players.contains_key(id));
+        let mut riders = Vec::new();
         for (id, actor) in players {
             let connected = self.connected().contains(&id);
-            spawn_player(&mut self.world, actor, connected)?;
+            let mount = actor.mount;
+            let player = spawn_player(&mut self.world, actor, connected)?;
+            if let Some(mount) = mount {
+                riders.push((player, mount));
+            }
         }
-        Ok(())
+        self.world
+            .run_system_cached_with(riding::restore, riders)
+            .map_err(|error| format!("Cannot restore riders: {error}"))
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn remove_player(&mut self, id: PlayerId) {

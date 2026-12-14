@@ -1,7 +1,7 @@
 //! Read-only authoritative creature pose; per-animal injury/fade materials.
 use crate::air_fog_view::FogMaterial;
-use sc_client::client::Client;
 use bevy::prelude::*;
+use sc_client::{camera_motion::Seat, client::Client};
 #[derive(Component)]
 pub struct Grazer {
     id: u64,
@@ -112,6 +112,13 @@ pub fn update(
         .enumerate()
         .map(|(i, v)| (v.id, i))
         .collect();
+    let seat = |v: &sc_world::protocol::CreatureView| {
+        let profiles = &catalog.database_profiles().ok()?.riding;
+        Some(Seat {
+            mount: v.id,
+            offset: profiles.seat(profiles.mounts.get(&v.model)?),
+        })
+    };
     let mut present_ids = std::collections::HashSet::with_capacity(by_id.len());
     for (e, mut t, mut animal) in &mut herd {
         if let Some(v) = by_id.get(&animal.id).map(|&i| &client.creatures[i]) {
@@ -120,6 +127,11 @@ pub fn update(
             t.translation = t.translation.lerp(Vec3::from_array(v.position), blend);
             t.rotation = t.rotation.slerp(Quat::from_rotation_y(v.yaw), blend);
             if animal.template != v.model {
+                if let Some(seat) = seat(v) {
+                    commands.entity(e).insert(seat);
+                } else {
+                    commands.entity(e).remove::<Seat>();
+                }
                 animal.template.clone_from(&v.model);
                 animal.texture = texture(&assets, &v.model);
             }
@@ -139,7 +151,7 @@ pub fn update(
         if present_ids.contains(&v.id) {
             continue;
         }
-        commands.spawn((
+        let mut root = commands.spawn((
             Name::new(v.model.clone()),
             WorldAssetRoot(assets.load(format!(
                 "imported/Models/{}.glb#Scene0",
@@ -160,6 +172,9 @@ pub fn update(
                 materials: Vec::new(),
             },
         ));
+        if let Some(seat) = seat(v) {
+            root.insert(seat);
+        }
     }
     for (e, mut t, bone) in &mut nodes {
         let Some((_, _, animal)) = parents.iter_ancestors(e).find_map(|id| herd.get(id).ok())

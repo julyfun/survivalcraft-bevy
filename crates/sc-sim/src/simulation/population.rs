@@ -81,7 +81,7 @@ struct HabitatWorld<'a, 'w, 's> {
     events: &'a mut Events,
     residents: &'a Query<'w, 's, CreatureData, With<Simulated>>,
     born: Vec<Resident>,
-    fading: BTreeSet<u64>,
+    excluded: BTreeSet<u64>,
     cameras: Vec<[f32; 3]>,
     players: Vec<[f32; 3]>,
     order: u64,
@@ -237,7 +237,7 @@ impl original::World for HabitatWorld<'_, '_, '_> {
                 };
                 let template = sc_world::chase_server::template(&kind.model);
                 (pending.is_none()
-                    && !self.fading.contains(&id)
+                    && !self.excluded.contains(&id)
                     && life.state.as_ref().is_none_or(|s| s.despawn_time.is_none())
                     && rules::data()
                         .defaults
@@ -261,7 +261,7 @@ impl original::World for HabitatWorld<'_, '_, '_> {
                 self.born
                     .iter()
                     .filter(|r| {
-                        !self.fading.contains(&r.id)
+                        !self.excluded.contains(&r.id)
                             && rules::data()
                                 .defaults
                                 .get(&r.template)
@@ -293,7 +293,7 @@ impl original::World for HabitatWorld<'_, '_, '_> {
             .map(|(entity, _, _, _, _, _, _)| entity)
             .or_else(|| self.born.iter().find(|r| r.id == id).map(|r| r.entity));
         if let Some(entity) = entity {
-            self.fading.insert(id);
+            self.excluded.insert(id);
             self.commands
                 .entity(entity)
                 .insert(DespawnAt(self.frame.age));
@@ -333,6 +333,7 @@ struct Environment<'w, 's> {
     events: ResMut<'w, Events>,
     creatures: Query<'w, 's, CreatureData, With<Simulated>>,
     players: Query<'w, 's, PlayerData, With<Simulated>>,
+    riders: Query<'w, 's, &'static riding::Rider>,
     commands: Commands<'w, 's>,
 }
 fn advance(environment: Environment) {
@@ -351,6 +352,7 @@ fn advance(environment: Environment) {
         mut events,
         creatures,
         players,
+        riders,
         mut commands,
     } = environment;
     *events = Events::default();
@@ -427,7 +429,7 @@ fn advance(environment: Environment) {
         events: &mut events,
         residents: &creatures,
         born: Vec::new(),
-        fading: BTreeSet::new(),
+        excluded: riders.iter().map(|r| r.mount).collect(),
         cameras,
         players: positions,
         order,

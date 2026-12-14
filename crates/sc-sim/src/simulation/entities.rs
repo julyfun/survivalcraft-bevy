@@ -489,7 +489,7 @@ impl PlayerBundle {
             BodyId::Player(id) => id,
             BodyId::Creature(_) => return Err("Creature used as player".into()),
         };
-        let view = self.projection.0.into_view(
+        let mut view = self.projection.0.into_view(
             id,
             self.identity.name,
             &self.life,
@@ -502,6 +502,7 @@ impl PlayerBundle {
             },
         );
         let actor = Actor {
+            mount: Actor::take_mount(&mut view),
             statistics: self.values.statistics,
             deaths: self.values.deaths,
             view,
@@ -557,87 +558,15 @@ pub fn take_player(
 }
 
 pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
-    let identity = world
-        .get::<Identity>(entity)
-        .ok_or("Player identity is missing")?;
-    let body = world
-        .get::<PhysicalBody>(entity)
-        .ok_or("Player body is missing")?;
-    let life = world.get::<Life>(entity).ok_or("Player life is missing")?;
-    let values = world
-        .get::<CharacterValues>(entity)
-        .ok_or("Player vitals are missing")?;
-    let equipment = world
-        .get::<Equipment>(entity)
-        .ok_or("Player equipment is missing")?;
-    let conditions = world
-        .get::<Conditions>(entity)
-        .ok_or("Player conditions are missing")?;
-    let metabolism = world
-        .get::<Metabolism>(entity)
-        .ok_or("Player metabolism is missing")?;
-    let actions = world
-        .get::<Actions>(entity)
-        .ok_or("Player actions are missing")?;
-    let controller = world
-        .get::<Controller>(entity)
-        .ok_or("Player controller is missing")?;
-    let projection = world
-        .get::<PlayerProjection>(entity)
-        .ok_or("Player projection is missing")?
-        .0
-        .clone();
-    let id = match identity.id {
-        BodyId::Player(id) => id,
-        BodyId::Creature(_) => return Err("Creature used as player".into()),
-    };
-    let mut view = projection.into_view(
-        id,
-        identity.name.clone(),
-        life,
-        values,
-        controller.acknowledged,
-        ViewEquipment {
-            inventory: equipment.inventory.clone(),
-            personal_crafting: equipment.personal_crafting.clone(),
-            clothes: equipment.clothes.clone(),
-        },
-    );
-    view.position = body.body.eye_with_yaw(values.yaw).to_array();
-    view.crouch = body.body.crouch;
-    Ok(Actor {
-        statistics: values.statistics.clone(),
-        deaths: values.deaths.clone(),
-        view,
-        token: identity.token.clone(),
-        body: Some(body.body.clone()),
-        grounded: body.grounded,
-        inactive_inventory: equipment.inactive_inventory.clone(),
-        clothing: equipment.clothing.clone(),
-        clothing_motion: equipment.clothing_motion,
-        sleep: conditions.sleep.clone(),
-        fatigue: conditions.fatigue.clone(),
-        sleep_statistics: conditions.sleep_statistics.clone(),
-        personal_spawn: conditions.personal_spawn,
-        sleep_overlay: conditions.sleep_overlay.clone(),
-        life: life.state.clone(),
-        vitals: conditions.vitals.clone(),
-        vital_sounds: conditions.vital_sounds.clone(),
-        metabolism: metabolism.0.clone(),
-        sickness: conditions.sickness.clone(),
-        food_statistics: conditions.food_statistics.clone(),
-        weapon: actions.weapon.clone(),
-        ranged: actions.ranged.clone(),
-        inspecting_stats: actions.inspecting_stats,
-        combat: actions.combat.clone(),
-        miner: actions.miner.clone(),
-        footsteps: actions.footsteps.clone(),
-        open_bench: actions.open_bench,
-        crossbow_drag: actions.crossbow_drag,
-        input: controller.input.clone(),
-        last_input: controller.last_input,
-    })
+    let mut actor = super::players::read_entity(world, entity)
+        .ok_or("Player components are incomplete")?
+        .saved();
+    let body = actor.body.as_ref().ok_or("Missing player body")?;
+    actor.view.position = body.eye_with_yaw(actor.view.yaw).to_array();
+    actor.view.crouch = body.crouch;
+    Ok(actor)
 }
+
 #[derive(Component, Clone)]
 pub struct CreatureIdentity {
     pub model: String,
@@ -903,49 +832,22 @@ pub fn take_creature(
 }
 
 pub fn creature_snapshot(world: &World, entity: Entity) -> Result<Creature, String> {
-    let stable = world
-        .get::<Identity>(entity)
-        .ok_or("Creature stable identity is missing")?;
-    let identity = world
-        .get::<CreatureIdentity>(entity)
-        .ok_or("Creature identity is missing")?;
-    let body = world
-        .get::<PhysicalBody>(entity)
-        .ok_or("Creature body is missing")?;
-    let behavior = world
-        .get::<CreatureBehavior>(entity)
-        .ok_or("Creature behavior is missing")?;
-    let life = world
-        .get::<Life>(entity)
-        .ok_or("Creature life is missing")?;
-    let model = world
-        .get::<CreatureModel>(entity)
-        .ok_or("Creature model is missing")?;
-    let facing = world
-        .get::<CreatureFacing>(entity)
-        .ok_or("Creature facing is missing")?;
-    let projection = world
-        .get::<CreatureProjection>(entity)
-        .ok_or("Creature projection is missing")?
-        .0
-        .clone();
-    let id = match stable.id {
-        BodyId::Creature(id) => id,
-        BodyId::Player(_) => return Err("Player used as creature".into()),
+    let Some(Identity {
+        id: BodyId::Creature(id),
+        ..
+    }) = world.get::<Identity>(entity)
+    else {
+        return Err("Missing creature identity".into());
     };
-    let mut view = projection.into_view(id, identity.model.clone(), facing.0, life.health);
-    view.position = body.body.position;
-    Ok(Creature {
-        constant_spawn: identity.constant_spawn,
-        home: identity.home,
-        udder: behavior.udder.clone(),
-        navigation: behavior.navigation.clone(),
-        model_state: model.0.clone(),
-        loot: behavior.loot.clone(),
-        life: life.state.clone(),
-        view,
-        body: Some(body.body.clone()),
-    })
+    let mut creature = super::residents::read_entity(world, entity, *id)
+        .ok_or("Creature components are incomplete")?
+        .saved();
+    creature.view.position = creature
+        .body
+        .as_ref()
+        .ok_or("Missing creature body")?
+        .position;
+    Ok(creature)
 }
 
 pub fn spawn_player(world: &mut World, actor: Actor, simulated: bool) -> Result<Entity, String> {

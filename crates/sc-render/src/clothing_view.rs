@@ -181,13 +181,17 @@ impl Bone {
     fn rotation(self, angles: &AvatarAngles) -> Quat {
         // Column vectors apply spread, then swing, then the aiming yaw.
         let hand = |v: Vec3| Quat::from_euler(EulerRot::YXZ, v.y, v.x, v.z);
+        let leg = |side: f32| {
+            Quat::from_rotation_x(side * angles.leg + 0.75 * angles.seated)
+                * Quat::from_rotation_z(side * 0.5 * angles.seated)
+        };
         match self {
             Self::Body => Quat::IDENTITY,
             Self::Head => Quat::from_rotation_y(angles.head.x) * Quat::from_rotation_x(angles.head.y),
             Self::Hand1 => hand(angles.hand1),
             Self::Hand2 => hand(angles.hand2),
-            Self::Leg1 => Quat::from_rotation_x(-angles.leg),
-            Self::Leg2 => Quat::from_rotation_x(angles.leg),
+            Self::Leg1 => leg(-1.),
+            Self::Leg2 => leg(1.),
         }
     }
 }

@@ -90,6 +90,14 @@ impl CreatureRead<'_> {
 }
 fn read(world: &World, id: u64) -> Option<CreatureRead<'_>> {
     let entity = *world.resource::<Identities>().creatures.get(&id)?;
+    let mut creature = read_entity(world, entity, id)?;
+    if world.get::<BodyPending>(entity).is_some() {
+        creature.body.0 = None;
+    }
+    Some(creature)
+}
+
+pub(super) fn read_entity(world: &World, entity: Entity, id: u64) -> Option<CreatureRead<'_>> {
     let identity = world.get::<CreatureIdentity>(entity)?;
     let physical = world.get::<PhysicalBody>(entity)?;
     let life = world.get::<Life>(entity)?;
@@ -109,12 +117,7 @@ fn read(world: &World, id: u64) -> Option<CreatureRead<'_>> {
             health: life.health,
             pose: &view.pose,
         },
-        body: BodyRead(
-            world
-                .get::<BodyPending>(entity)
-                .is_none()
-                .then_some(&physical.body),
-        ),
+        body: BodyRead(Some(&physical.body)),
         constant_spawn: identity.constant_spawn,
         home: identity.home,
         udder: &behavior.udder,

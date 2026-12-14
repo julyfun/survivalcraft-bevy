@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 61;
+pub const VERSION: u32 = 62;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -308,6 +308,8 @@ impl From<&PlayerView> for PlayerMotion {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemotePlayerView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub riding: Option<u64>,
     pub id: PlayerId,
     pub name: String,
     #[serde(default)]
@@ -352,6 +354,7 @@ impl From<&PlayerView> for RemotePlayerView {
             health: v.health,
             poking: v.poking,
             held,
+            riding: v.riding.and_then(crate::riding::RidingView::seated),
             aim: v.aim.clone(),
             clothes_layers: v.clothes.layers.clone(),
         }
@@ -618,8 +621,8 @@ mod remote_player_tests {
     use super::*;
 
     #[test]
-    fn remote_player_view_round_trips_held_item_and_aim_on_v61() {
-        assert_eq!(VERSION, 61);
+    fn remote_player_view_round_trips_riding_held_item_and_aim_on_v62() {
+        assert_eq!(VERSION, 62);
         let aim = crate::weapon_aim::View {
             slot: 0,
             direction: [0., 0., -1.],
@@ -630,6 +633,7 @@ mod remote_player_tests {
             hand_rotation: [0.1, -0.2, 0.3],
         };
         let remote = RemotePlayerView {
+            riding: Some(42),
             id: 2,
             name: "Archer".into(),
             female: false,
@@ -642,12 +646,11 @@ mod remote_player_tests {
             health: 1.,
             poking: 0.4,
             held: 191 | (15 << 14),
-            aim: Some(aim.clone()),
+            aim: Some(aim),
             clothes_layers: Default::default(),
         };
         let encoded = serde_json::to_string(&remote).unwrap();
         let decoded: RemotePlayerView = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded.held, remote.held);
-        assert_eq!(decoded.aim, Some(aim));
+        assert_eq!(decoded, remote);
     }
 }

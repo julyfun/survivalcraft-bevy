@@ -1,6 +1,28 @@
 //! Bounded presentation interpolation of authoritative eye positions. No physics,
 //! prediction, extrapolation, input permissions or saved state live here.
-use bevy::{math::Vec3, platform::time::Instant};
+use bevy::{platform::time::Instant, prelude::*};
+
+#[derive(Component)]
+pub struct Seat {
+    pub mount: u64,
+    pub offset: Vec3,
+}
+
+type MountFilter = (Without<crate::Player>, Without<crate::client::PlayerAvatar>);
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Seats<'w, 's> {
+    mounts: Query<'w, 's, (&'static Seat, &'static Transform), MountFilter>,
+}
+
+impl Seats<'_, '_> {
+    pub fn feet(&self, id: u64) -> Option<Vec3> {
+        self.mounts
+            .iter()
+            .find(|(seat, _)| seat.mount == id)
+            .map(|(seat, transform)| transform.transform_point(seat.offset))
+    }
+}
 
 #[derive(Default)]
 pub struct Motion {

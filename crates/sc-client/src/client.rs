@@ -1960,6 +1960,7 @@ pub fn checkpoint(
 #[derive(Clone, Copy)]
 pub struct AvatarTarget {
     pub eye: Vec3,
+    mount: Option<u64>,
     yaw: f32,
     pitch: f32,
     crouch: f32,
@@ -1984,19 +1985,9 @@ impl From<&PlayerView> for AvatarTarget {
             .get(usize::from(view.selected))
             .filter(|s| s.count > 0)
             .map_or(0, |s| s.value);
-        let (aim_hand, hand_offset, hand_rotation) = aim_pose(view.aim.as_ref());
         Self {
-            eye: Vec3::from_array(view.position),
-            yaw: view.yaw,
-            pitch: view.pitch,
-            crouch: view.crouch,
-            dead: view.health <= 0.,
-            flying: view.flying,
-            poking: view.poking,
             held,
-            aim_hand,
-            hand_offset,
-            hand_rotation,
+            ..Self::from(&PlayerMotion::from(view))
         }
     }
 }
@@ -2005,6 +1996,7 @@ impl From<&PlayerMotion> for AvatarTarget {
         let (aim_hand, hand_offset, hand_rotation) = aim_pose(view.aim.as_ref());
         Self {
             eye: Vec3::from_array(view.position),
+            mount: view.riding.and_then(sc_world::riding::RidingView::seated),
             yaw: view.yaw,
             pitch: view.pitch,
             crouch: view.crouch,
@@ -2023,6 +2015,7 @@ impl From<&RemotePlayerView> for AvatarTarget {
         let (aim_hand, hand_offset, hand_rotation) = aim_pose(view.aim.as_ref());
         Self {
             eye: Vec3::from_array(view.position),
+            mount: view.riding,
             yaw: view.yaw,
             pitch: view.pitch,
             crouch: view.crouch,
@@ -2043,6 +2036,10 @@ impl AvatarTarget {
 
     fn visible_held(self) -> u32 {
         if self.dead { 0 } else { self.held }
+    }
+
+    pub(crate) fn seated_eye(self, seats: &crate::camera_motion::Seats) -> Option<Vec3> {
+        Some(seats.feet(self.mount?)? + sc_world::locomotion::eye_offset(self.crouch, self.yaw))
     }
 
     fn feet(self) -> Vec3 {
@@ -2111,6 +2108,7 @@ pub struct AvatarAngles {
     pub hand1: Vec3,
     pub hand2: Vec3,
     pub leg: f32,
+    pub seated: f32,
 }
 
 fn range(a: f32, b: f32, x: f32) -> f32 {
@@ -2133,6 +2131,7 @@ impl AvatarAngles {
             hand1: hand(0.2, 100.),
             hand2: hand(-0.2, 300.),
             leg: 0.,
+            seated: 0.,
         }
     }
 
@@ -2165,6 +2164,7 @@ impl AvatarAngles {
                 range(0., spread, 1.05 * t + 300.),
             ),
             leg: 0.9 * swing,
+            seated: f32::from(target.mount.is_some()),
         }
     }
 
@@ -2174,6 +2174,7 @@ impl AvatarAngles {
         self.hand1 = self.hand1.lerp(target.hand1, blend);
         self.hand2 = self.hand2.lerp(target.hand2, blend);
         self.leg = self.leg.lerp(target.leg, blend);
+        self.seated = self.seated.lerp(target.seated, blend);
     }
 }
 
@@ -2225,13 +2226,13 @@ impl AvatarPose {
         let previous = self.feet;
         let next = target.feet();
         let teleported = previous.distance_squared(next) > 16.;
-        self.feet = if teleported {
+        self.feet = if teleported || target.mount.is_some() {
             next
         } else {
             previous.lerp(next, blend)
         };
         self.yaw = self.yaw.slerp(Quat::from_rotation_y(target.yaw), blend);
-        let distance = if teleported || target.dead || target.flying {
+        let distance = if teleported || target.dead || target.flying || target.mount.is_some() {
             0.
         } else {
             (self.feet - previous).xz().length()
@@ -2278,6 +2279,7 @@ pub fn avatars(
     game: Res<Session>,
     client: Res<Client>,
     time: Res<Time>,
+    seats: crate::camera_motion::Seats,
     mut avatars: Query<(Entity, &PlayerAvatar, &mut AvatarPose, &mut Transform)>,
 ) {
     let dt = if game.world_view_animating() {
@@ -2292,6 +2294,11 @@ pub fn avatars(
         .collect();
     if let Some(own) = client.visible_own_avatar(&game) {
         targets.insert(client.id, own);
+    }
+    for target in targets.values_mut() {
+        if let Some(eye) = target.seated_eye(&seats) {
+            target.eye = eye;
+        }
     }
     for (entity, id, mut pose, mut transform) in &mut avatars {
         if let Some(target) = targets.remove(&id.0) {
@@ -2425,6 +2432,7 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
 #[test]
 fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
     let mut remote = RemotePlayerView {
+        riding: None,
         id: 2,
         name: "Peer".into(),
         female: false,
