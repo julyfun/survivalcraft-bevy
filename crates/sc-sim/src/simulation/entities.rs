@@ -662,6 +662,7 @@ pub struct CreatureBundle {
     pub result: super::IntegrationResult,
 }
 pub struct CreatureBirth<'a> {
+    pub models: &'a sc_world::models::Profiles,
     pub id: u64,
     pub template: &'a str,
     pub position: Vec3,
@@ -674,6 +675,7 @@ pub struct CreatureBirth<'a> {
 impl CreatureBundle {
     pub fn born(birth: CreatureBirth<'_>) -> Self {
         let CreatureBirth {
+            models,
             id,
             template,
             position,
@@ -684,10 +686,21 @@ impl CreatureBundle {
             profile,
         } = birth;
         let seed = seed ^ id as u32;
-        let navigation =
-            sc_world::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw);
-        let mut model = sc_world::quadruped::State::new(seed ^ 0x51475044, age);
-        model.spawn_duration = duration;
+        let navigation = sc_world::navigation::data()
+            .profiles
+            .contains_key(template)
+            .then(|| {
+                sc_world::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
+            });
+        let model = (models.quadrupeds.profiles.contains_key(template)
+            || models.flightless.profiles.contains_key(template)
+            || models.birds.contains_key(template)
+            || models.fish.contains_key(template))
+        .then(|| {
+            let mut state = sc_world::creature_model::State::new(seed ^ 0x51475044, age);
+            state.spawn_duration = duration;
+            state
+        });
         Self {
             identity: Identity {
                 id: BodyId::Creature(id),
@@ -704,16 +717,16 @@ impl CreatureBundle {
             },
             behavior: CreatureBehavior {
                 udder: None,
-                navigation: Some(navigation),
+                navigation,
                 loot: None,
             },
             projection: CreatureProjection(CreaturePresentation {
                 position: position.to_array(),
                 phase: 0.,
                 speed: 0.,
-                pose: Some(model.view.clone()),
+                pose: model.as_ref().map(|state| state.view.clone()),
             }),
-            model: CreatureModel(Some(model)),
+            model: CreatureModel(model),
             facing: CreatureFacing(yaw),
             order: CreatureOrder(id),
             body: PhysicalBody {

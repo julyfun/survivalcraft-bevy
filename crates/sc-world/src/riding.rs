@@ -37,7 +37,6 @@ pub fn riding_look(yaw: f32, pitch: f32, previous: f32, mount: f32) -> (f32, f32
 }
 
 pub fn score_mount(
-    rider: Vec3,
     eye: Vec3,
     forward: Vec3,
     position: Vec3,
@@ -45,14 +44,12 @@ pub fn score_mount(
     yaw: f32,
     offset: Vec3,
 ) -> Option<f32> {
-    let distance = rider.distance(position);
-    if distance < 2.5 && velocity.length_squared() < 1. {
-        let seat = position + Quat::from_rotation_y(yaw) * offset;
-        if forward.dot((seat - eye).try_normalize()?) > 0.33 {
-            return Some(2.5 - distance);
-        }
-    }
-    None
+    let seat = position + Quat::from_rotation_y(yaw) * offset;
+    let distance = eye.distance(seat);
+    (distance < 2.5
+        && velocity.length_squared() < 1.
+        && forward.dot((seat - eye).try_normalize()?) > 0.33)
+        .then_some(2.5 - distance)
 }
 
 #[derive(Clone)]
@@ -439,15 +436,7 @@ fn riding_templates_inherit_offsets_and_behavior_overrides() {
 #[test]
 fn score_mount_strict_limits_and_preference() {
     let score = |position, velocity, forward| {
-        score_mount(
-            Vec3::ZERO,
-            Vec3::ZERO,
-            forward,
-            position,
-            velocity,
-            0.,
-            Vec3::ZERO,
-        )
+        score_mount(Vec3::ZERO, forward, position, velocity, 0., Vec3::ZERO)
     };
     let ahead = |p| score(p, Vec3::ZERO, Vec3::Z);
     assert_eq!(ahead(Vec3::Z * 2.5), None);
@@ -466,10 +455,9 @@ fn score_mount_strict_limits_and_preference() {
 
 #[test]
 fn score_mount_looks_at_rotated_seat_from_eye() {
-    let score = |yaw| {
+    let score = |eye, yaw| {
         score_mount(
-            Vec3::ZERO,
-            Vec3::Y,
+            eye,
             Vec3::X,
             Vec3::NEG_Z,
             Vec3::ZERO,
@@ -477,7 +465,9 @@ fn score_mount_looks_at_rotated_seat_from_eye() {
             Vec3::new(-1., 1., 0.5),
         )
     };
-    assert_eq!(score(std::f32::consts::FRAC_PI_2), Some(1.5));
-    assert_eq!(score(0.), None);
-    assert_eq!(score(-std::f32::consts::FRAC_PI_2), None);
+    let turn = std::f32::consts::FRAC_PI_2;
+    assert_eq!(score(Vec3::Y, turn), Some(2.));
+    assert_eq!(score(Vec3::Y - 2. * Vec3::X, turn), None);
+    assert_eq!(score(Vec3::Y, 0.), None);
+    assert_eq!(score(Vec3::Y, -turn), None);
 }

@@ -20,6 +20,7 @@ fn fixture() -> (App, crate::authority::Actor) {
 fn creature(app: &mut App, id: u64, name: &str, position: Vec3) -> Entity {
     let profile = app.world().resource::<Catalog>().bodies[name];
     let (mut c, _) = CreatureBundle::born(CreatureBirth {
+        models: app.world().resource(),
         id,
         template: name,
         position,

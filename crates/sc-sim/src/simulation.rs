@@ -822,7 +822,7 @@ fn record_body_contacts(
 }
 
 type CreatureFacingData = (
-    &'static mut entities::CreatureBehavior,
+    Option<&'static mut entities::CreatureBehavior>,
     &'static mut entities::CreatureFacing,
 );
 type RiderFollowData = (
@@ -900,7 +900,7 @@ fn integrate_bodies(
             &mut fluids.0,
             frame.age,
         );
-        if let Ok((mut behavior, mut facing)) = creatures.get_mut(entity)
+        if let Ok((Some(mut behavior), mut facing)) = creatures.get_mut(entity)
             && let Some(state) = behavior.navigation.as_mut()
         {
             state.rotation = state.rotation.water(

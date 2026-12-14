@@ -70,6 +70,7 @@ struct HabitatWorld<'a, 'w, 's> {
     terrain: &'a Terrain,
     light: &'a sc_world::lighting::State,
     catalog: &'a Catalog,
+    models: &'a models::Profiles,
     frame: &'a Frame,
     rules: &'a Rules,
     policy: &'a Policy,
@@ -164,6 +165,7 @@ impl natural_groups::World for HabitatWorld<'_, '_, '_> {
         }
         self.allocation.next = Some(id + 1);
         let mut bundle = CreatureBundle::born(CreatureBirth {
+            models: self.models,
             id,
             template,
             position: Vec3::from_array(position),
@@ -322,6 +324,7 @@ struct Environment<'w, 's> {
     terrain: Res<'w, Terrain>,
     light: Res<'w, LogicalLight>,
     catalog: Res<'w, Catalog>,
+    models: Res<'w, models::Profiles>,
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
     policy: Res<'w, Policy>,
@@ -341,6 +344,7 @@ fn advance(environment: Environment) {
         terrain,
         light,
         catalog,
+        models,
         frame,
         rules,
         policy,
@@ -418,6 +422,7 @@ fn advance(environment: Environment) {
         terrain: &terrain,
         light: &light.0,
         catalog: &catalog,
+        models: &models,
         frame: &frame,
         rules: &rules,
         policy: &policy,

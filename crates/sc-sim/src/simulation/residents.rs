@@ -385,6 +385,7 @@ fn spawn_moving(
         return Err("Creature identity space exhausted".into());
     }
     let mut bundle = CreatureBundle::born(CreatureBirth {
+        models: world.resource(),
         id,
         template,
         position,

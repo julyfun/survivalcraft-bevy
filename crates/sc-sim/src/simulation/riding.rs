@@ -42,6 +42,9 @@ impl Transition {
 }
 
 fn exit_offset(terrain: &Terrain, body: &PhysicalBody, facing: f32, mut offset: Vec3) -> Vec3 {
+    if offset.x == 0. {
+        return offset;
+    }
     let (min, max) = body.body.bounds();
     let center = (min + max) * 0.5;
     let ray = Quat::from_rotation_y(facing) * Vec3::X * (offset.x + 0.5);
@@ -81,7 +84,11 @@ impl Rider {
             }
             State::Thrown | State::Riding { .. } => (seat, values.yaw, self.mount_yaw),
             State::Dismounting { motion, target } => {
-                let yaw = -target.x.signum() * std::f32::consts::FRAC_PI_3;
+                let yaw = if target.x == 0. {
+                    0.
+                } else {
+                    -target.x.signum() * std::f32::consts::FRAC_PI_3
+                };
                 if motion.step(*target, yaw, dt) {
                     motion.offset = *target;
                     motion.yaw = yaw;
@@ -175,7 +182,6 @@ impl Mounts<'_, '_> {
                 let (physical, yaw, offset) = self.get(id)?;
                 let body = &physical.body;
                 let score = score_mount(
-                    position,
                     eye,
                     forward,
                     Vec3::from_array(body.position),
@@ -554,7 +560,7 @@ mod tests {
 
     #[test]
     fn mount_and_dismount() {
-        let (mut app, _) = scene(1);
+        let (mut app, horse) = scene(1);
         let world = app.world_mut();
         step(world, false);
         assert!(view(world, 1).can_mount);
@@ -584,22 +590,61 @@ mod tests {
         );
         assert!(!world.get::<Controller>(player).unwrap().input.toggle_mount);
         settle(world);
+        dismount(
+            world,
+            horse,
+            Vec3::new(-1.5, 0.3, 0.),
+            std::f32::consts::FRAC_PI_3,
+        );
+    }
+
+    #[test]
+    fn rider_follows_and_leaves_boat_without_animal_behavior() {
+        let (mut app, boat) = scene_with(1, "Boat");
+        let world = app.world_mut();
+        let player = world.resource::<Identities>().players[&1];
+        step(world, false);
+        let record = creature_snapshot(world, boat).unwrap();
+        assert!(record.navigation.is_none());
+        assert!(record.model_state.is_none());
+        assert!(record.view.pose.is_none());
+        assert!(view(world, 1).can_mount);
+        world.entity_mut(boat).remove::<CreatureBehavior>();
+        step(world, true);
+        settle(world);
+        let profiles = world.resource::<sc_world::riding::Profiles>();
+        let seat = profiles.seat(&profiles.mounts["Boat"]);
+        let before = world.get::<PhysicalBody>(boat).unwrap().body.position[0];
+        world.get_mut::<PhysicalBody>(boat).unwrap().body.velocity[0] = 2.;
+        step(world, false);
+        assert_eq!(view(world, 1).riding.unwrap().phase, RidePhase::Riding);
+        assert!(world.get::<PhysicalBody>(boat).unwrap().body.position[0] > before);
+        assert!(relative_position(world, player, boat).abs_diff_eq(seat, 0.001));
+        dismount(world, boat, Vec3::new(0., 0.5, 0.4), 0.);
+    }
+
+    fn relative_position(world: &World, player: Entity, mount: Entity) -> Vec3 {
+        let position = |e| Vec3::from_array(world.get::<PhysicalBody>(e).unwrap().body.position);
+        position(player) - position(mount)
+    }
+
+    fn dismount(world: &mut World, mount: Entity, offset: Vec3, yaw: f32) {
+        let player = world.resource::<Identities>().players[&1];
         step(world, true);
         assert_eq!(view(world, 1).riding.unwrap().phase, RidePhase::Dismounting);
-        let horse = world.resource::<Identities>().creatures[&1];
         for _ in 0..22 {
-            world.get_mut::<PhysicalBody>(horse).unwrap().body.velocity[0] = 2.;
+            world.get_mut::<PhysicalBody>(mount).unwrap().body.velocity[0] = 2.;
             step(world, false);
             if world.get::<Rider>(player).is_none() {
                 break;
             }
         }
         let body = &world.get::<PhysicalBody>(player).unwrap().body;
-        let parent = &world.get::<PhysicalBody>(horse).unwrap().body;
+        let parent = &world.get::<PhysicalBody>(mount).unwrap().body;
         assert!(parent.velocity[0] > 0.);
         assert_eq!(body.velocity, parent.velocity);
-        assert!((body.position[0] - parent.position[0] + 1.5).abs() < 0.001);
-        assert!((view(world, 1).yaw - std::f32::consts::FRAC_PI_3).abs() < 0.001);
+        assert!(relative_position(world, player, mount).abs_diff_eq(offset, 0.001));
+        assert!((view(world, 1).yaw - yaw).abs() < 0.001);
         assert!(world.get::<Rider>(player).is_none());
         assert!(view(world, 1).riding.is_none());
     }

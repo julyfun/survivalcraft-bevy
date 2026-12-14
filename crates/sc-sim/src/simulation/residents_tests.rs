@@ -22,6 +22,7 @@ fn removed(
 fn course_edit_preserves_creature_order_components_and_pending_body() {
     let mut authority = AuthorityWorld::new().unwrap();
     let mut creature = CreatureBundle::born(CreatureBirth {
+        models: authority.model_profiles(),
         id: 5,
         template: "Cow_Brown",
         position: Vec3::splat(3.),
