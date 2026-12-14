@@ -275,7 +275,7 @@ fn original_torch_and_lantern_emitters_animate_and_remove_immediately() {
         let kind = if value & 1023 == 31 {
             Kind::Torch(value >> 14)
         } else {
-            Kind::Lantern
+            Kind::JackOLantern
         };
         let cells = std::collections::BTreeMap::from([([0, 65, 0], kind)]);
         let mut emitters = Emitters::default();

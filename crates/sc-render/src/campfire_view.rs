@@ -16,7 +16,7 @@ fn flame_kind(id: u16, data: u32) -> Option<Kind> {
         17 => Some(Kind::WickerLamp),
         31 => Some(Kind::Torch(data)),
         65 => Some(Kind::Furnace),
-        132 => Some(Kind::Lantern),
+        132 => Some(Kind::JackOLantern),
         209 if data != 0 => Some(Kind::Campfire(data)),
         _ => None,
     }
