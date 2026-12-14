@@ -38,6 +38,11 @@ pub fn configure(app: &mut App) {
     use SubstepPhase as Phase;
 
     app.init_resource::<TickState>()
+        // Full ticks publish after actions and deaths. Standalone actor steps publish here.
+        .add_systems(
+            actors::ActorsStep,
+            riding::project.after(super::Phase::Contacts).run_if(not(active)),
+        )
         .init_schedule(TickStep)
         .edit_schedule(TickStep, |schedule| {
             schedule.set_executor(SingleThreadedExecutor::new());
@@ -53,6 +58,7 @@ pub fn configure(app: &mut App) {
                 stage(timeflow::activity.pipe(record_activity)),
                 stage(run_substeps).run_if(active),
                 stage(finish_lightning).run_if(active),
+                riding::project.into_configs(),
                 stage(discard_chunks),
                 stage(terrain_lighting::update_logical_lighting),
             )

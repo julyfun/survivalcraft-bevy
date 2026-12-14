@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 60;
+pub const VERSION: u32 = 61;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -37,6 +37,8 @@ pub struct Input {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub view_directed_flight: bool,
     pub toggle_crouch: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub toggle_mount: bool,
     pub dig: bool,
     pub use_item: bool,
     #[serde(default)]
@@ -212,6 +214,10 @@ pub struct PlayerView {
     pub yaw: f32,
     pub pitch: f32,
     pub flying: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_mount: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub riding: Option<crate::riding::RidingView>,
     #[serde(default)]
     pub crouch: f32,
     pub health: f32,
@@ -252,6 +258,10 @@ pub struct PlayerMotion {
     pub yaw: f32,
     pub pitch: f32,
     pub flying: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_mount: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub riding: Option<crate::riding::RidingView>,
     #[serde(default)]
     pub crouch: f32,
     pub health: f32,
@@ -279,6 +289,8 @@ impl From<&PlayerView> for PlayerMotion {
             yaw: v.yaw,
             pitch: v.pitch,
             flying: v.flying,
+            can_mount: v.can_mount,
+            riding: v.riding,
             crouch: v.crouch,
             health: v.health,
             food: v.food,
@@ -606,8 +618,8 @@ mod remote_player_tests {
     use super::*;
 
     #[test]
-    fn remote_player_view_round_trips_held_item_and_aim_on_v59() {
-        assert_eq!(VERSION, 60);
+    fn remote_player_view_round_trips_held_item_and_aim_on_v61() {
+        assert_eq!(VERSION, 61);
         let aim = crate::weapon_aim::View {
             slot: 0,
             direction: [0., 0., -1.],

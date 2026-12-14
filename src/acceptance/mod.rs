@@ -394,6 +394,8 @@ impl Peer {
                         current.pitch = you.pitch;
                         current.flying = you.flying;
                         current.crouch = you.crouch;
+                        current.can_mount = you.can_mount;
+                        current.riding = you.riding;
                         current.health = you.health;
                         current.food = you.food;
                         current.air = you.air;

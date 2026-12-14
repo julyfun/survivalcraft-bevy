@@ -20,14 +20,39 @@ pub struct ActionButton;
 #[derive(Component)]
 pub enum ControlLabel {
     Fixed(&'static str, &'static str),
-    Action,
+    Action(Panel),
 }
+
+#[derive(Clone, Copy)]
+enum Stance {
+    Crouch,
+    Mount { mounted: bool },
+}
+
+fn stance_slot(game: &Session, client: Option<&Client>) -> (Panel, Stance) {
+    let panel = if sc_world::weapon_editor::supported(game.inventory.slot(game.selected).value) {
+        Panel::Crouch
+    } else {
+        Panel::Action
+    };
+    let mode = match client {
+        Some(c) if c.riding.is_some() || c.can_mount => Stance::Mount {
+            mounted: c.riding.is_some(),
+        },
+        _ => Stance::Crouch,
+    };
+    (panel, mode)
+}
+
 impl ControlLabel {
-    fn key(&self, touch: bool, weapon: bool) -> &'static str {
+    fn key(&self, touch: bool, (slot, mode): (Panel, Stance)) -> &'static str {
         let (mouse_key, touch_key) = match *self {
             Self::Fixed(mouse, touch) => (mouse, touch),
-            Self::Action if weapon => ("ui-action-load", "ui-touch-action-load"),
-            Self::Action => ("ui-action-sneak", "ui-touch-action-sneak"),
+            Self::Action(panel) if panel != slot => ("ui-action-load", "ui-touch-action-load"),
+            Self::Action(_) => match mode {
+                Stance::Mount { .. } => ("ui-action-mount", "ui-touch-action-mount"),
+                Stance::Crouch => ("ui-action-sneak", "ui-touch-action-sneak"),
+            },
         };
         if touch { touch_key } else { mouse_key }
     }
@@ -85,7 +110,7 @@ pub fn pointer_requested(game: &Session, keys: &ButtonInput<KeyCode>) -> bool {
 pub(crate) fn control_label(label: ControlLabel, justify: Justify, node: Node) -> impl Bundle {
     (
         Text::default(),
-        sc_i18n::i18n::Localized(label.key(false, false)),
+        sc_i18n::i18n::Localized(label.key(false, (Panel::Action, Stance::Crouch))),
         label,
         TextFont {
             font_size: FontSize::Px(13.),
@@ -161,7 +186,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                     InventoryIcon(panel),
                     ImageNode {
                         image: atlas.clone(),
-                        rect: Some(icon_rect(panel, false)),
+                        rect: Some(icon_rect(panel, false, (Panel::Action, Stance::Crouch))),
                         ..default()
                     },
                     Node {
@@ -182,10 +207,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                     Panel::Flight => {
                         ControlLabel::Fixed("ui-action-flight", "ui-touch-action-flight")
                     }
-                    Panel::Action => ControlLabel::Action,
-                    Panel::Crouch => {
-                        ControlLabel::Fixed("ui-action-sneak", "ui-touch-action-sneak")
-                    }
+                    Panel::Action | Panel::Crouch => ControlLabel::Action(panel),
                     Panel::More => return,
                 };
                 p.spawn(control_label(
@@ -355,12 +377,13 @@ pub fn activate(
                 game.pause_world();
             }
         }
-        Panel::Action
-            if sc_world::weapon_editor::supported(game.inventory.slot(game.selected).value) =>
-        {
-            crate::weapon_ui::open(&mut game, &mut client);
-        }
-        Panel::Action | Panel::Crouch => client.input.toggle_crouch |= game.playing,
+        Panel::Action | Panel::Crouch => match stance_slot(&game, Some(&client)) {
+            (slot, _) if panel != slot => {
+                crate::weapon_ui::open(&mut game, &mut client);
+            }
+            (_, Stance::Mount { .. }) => client.input.toggle_mount |= game.playing,
+            (_, Stance::Crouch) => client.input.toggle_crouch |= game.playing,
+        },
         Panel::Inventory | Panel::SelfView => {
             game.inventory_panel(&mut client, panel == Panel::SelfView);
         }
@@ -413,24 +436,18 @@ pub fn update(
         let value = locale.format("ui-hud-level", Some(&args));
         sc_i18n::native_fonts::set_text(&mut label, &value);
     }
-    let weapon = sc_world::weapon_editor::supported(game.inventory.slot(game.selected).value);
+    let (slot, mode) = stance_slot(&game, client.as_deref());
     let touch =
         options.is_some_and(|options| options.controls == sc_client::options::Controls::Touch);
     for (kind, mut label) in &mut labels {
-        let key = kind.key(touch, weapon);
+        let key = kind.key(touch, (slot, mode));
         if label.0 != key {
             label.0 = key;
         }
     }
     for (panel, mut node, pressed) in &mut buttons {
         if matches!(panel, Panel::Action | Panel::Crouch) {
-            let top = 78.
-                + if creative { 70. } else { 0. }
-                + if weapon && *panel == Panel::Action {
-                    70.
-                } else {
-                    0.
-                };
+            let top = 78. + if creative { 70. } else { 0. } + if *panel != slot { 70. } else { 0. };
             node.reborrow()
                 .map_unchanged(|node| &mut node.top)
                 .set_if_neq(Val::Px(top));
@@ -438,7 +455,7 @@ pub fn update(
         let show = match panel {
             Panel::More => crate::time_controls::more_visible(&game),
             Panel::Flight => show_hud && creative,
-            Panel::Crouch => show_hud && weapon,
+            Panel::Crouch => show_hud && slot == Panel::Crouch,
             _ => show_hud,
         };
         node.reborrow()
@@ -446,23 +463,18 @@ pub fn update(
             .set_if_neq(if show { Display::Flex } else { Display::None });
         for (icon, mut image) in &mut images {
             if icon.0 == *panel {
-                let rect = if *panel == Panel::Action && weapon {
-                    if pressed {
-                        Rect::new(133., 557., 197., 621.)
-                    } else {
-                        Rect::new(199., 557., 263., 621.)
-                    }
-                } else {
-                    let checked = match panel {
-                        Panel::SelfView => ui_page == Page::Craft && game.clothing_open,
-                        Panel::Inventory => ui_page == Page::Craft && !game.clothing_open,
-                        Panel::More => more.as_deref().is_some_and(|more| more.0),
-                        Panel::Flight => flying,
-                        Panel::Crouch | Panel::Action => crouching,
-                        Panel::Back => false,
-                    };
-                    icon_rect(*panel, pressed || checked)
+                let checked = match panel {
+                    Panel::SelfView => ui_page == Page::Craft && game.clothing_open,
+                    Panel::Inventory => ui_page == Page::Craft && !game.clothing_open,
+                    Panel::More => more.as_deref().is_some_and(|more| more.0),
+                    Panel::Flight => flying,
+                    Panel::Crouch | Panel::Action if *panel == slot => match mode {
+                        Stance::Mount { mounted } => mounted,
+                        Stance::Crouch => crouching,
+                    },
+                    _ => false,
                 };
+                let rect = icon_rect(*panel, pressed || checked, (slot, mode));
                 image
                     .reborrow()
                     .map_unchanged(|image| &mut image.rect)
@@ -484,7 +496,7 @@ pub fn update(
             }));
     }
 }
-fn icon_rect(panel: Panel, pressed: bool) -> Rect {
+fn icon_rect(panel: Panel, pressed: bool, (slot, mode): (Panel, Stance)) -> Rect {
     match (panel, pressed) {
         (Panel::Back, false) => Rect::new(199., 491., 263., 555.),
         (Panel::Back, true) => Rect::new(265., 491., 329., 555.),
@@ -496,6 +508,10 @@ fn icon_rect(panel: Panel, pressed: bool) -> Rect {
         (Panel::More, true) => Rect::new(67., 455., 131., 519.),
         (Panel::Flight, false) => Rect::new(397., 529., 461., 593.),
         (Panel::Flight, true) => Rect::new(463., 529., 527., 593.),
+        (Panel::Action, false) if slot == Panel::Crouch => Rect::new(199., 557., 263., 621.),
+        (Panel::Action, true) if slot == Panel::Crouch => Rect::new(133., 557., 197., 621.),
+        (p, false) if p == slot && matches!(mode, Stance::Mount { .. }) => Rect::new(1., 455., 65., 519.),
+        (p, true) if p == slot && matches!(mode, Stance::Mount { .. }) => Rect::new(207., 425., 271., 489.),
         (Panel::Action | Panel::Crouch, false) => Rect::new(273., 425., 337., 489.),
         (Panel::Action | Panel::Crouch, true) => Rect::new(529., 529., 593., 593.),
     }

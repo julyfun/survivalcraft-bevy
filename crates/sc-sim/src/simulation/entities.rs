@@ -53,6 +53,8 @@ pub struct PlayerProjection(pub PlayerPresentation);
 
 #[derive(Clone, Debug)]
 pub struct PlayerPresentation {
+    pub can_mount: bool,
+    pub riding: Option<sc_world::riding::RidingView>,
     pub position: [f32; 3],
     pub crouch: f32,
     pub aim: Option<sc_world::weapon_aim::View>,
@@ -70,6 +72,8 @@ pub struct PlayerPresentation {
 impl From<PlayerView> for PlayerPresentation {
     fn from(view: PlayerView) -> Self {
         Self {
+            can_mount: false,
+            riding: None,
             position: view.position,
             crouch: view.crouch,
             aim: view.aim,
@@ -103,6 +107,8 @@ impl PlayerPresentation {
         gear: ViewEquipment,
     ) -> PlayerView {
         PlayerView {
+            can_mount: self.can_mount,
+            riding: self.riding,
             aim: self.aim,
             ranged: self.ranged,
             id,
@@ -262,6 +268,12 @@ pub struct Controller {
     pub consumed_input_frame: u64,
 }
 
+impl Controller {
+    pub(super) fn active(&self, tick: u64) -> bool {
+        self.input.active && tick.saturating_sub(self.last_input) <= INPUT_HOLD_TICKS
+    }
+}
+
 #[derive(Bundle)]
 pub struct PlayerBundle {
     pub identity: Identity,
@@ -363,6 +375,8 @@ impl PlayerBundle {
                 consumed_input_frame: 0,
             },
             projection: PlayerProjection(PlayerPresentation {
+                can_mount: false,
+                riding: None,
                 position: spawn.position,
                 crouch: 0.,
                 aim: None,

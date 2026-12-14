@@ -23,6 +23,7 @@ const KEYBOARD_ROWS: &[(&str, &str)] = &[
     ("ui-help-key-look", "ui-help-desc-look"),
     ("ui-help-key-jump", "ui-help-desc-jump"),
     ("ui-help-key-sneak", "ui-help-desc-sneak"),
+    ("ui-help-key-mount", "ui-help-desc-mount"),
     ("ui-help-key-dig", "ui-help-desc-dig"),
     ("ui-help-key-place", "ui-help-desc-place"),
     ("ui-help-key-slot", "ui-help-desc-slot"),

@@ -63,6 +63,7 @@ pub(super) fn fixture() -> (App, Actor) {
         .insert_resource(sc_world::loot::Profiles::load().unwrap())
         .insert_resource(rest::Beds::load().unwrap())
         .insert_resource(models::Profiles::load().unwrap())
+        .insert_resource(catalog.database_profiles().unwrap().riding.clone())
         .insert_resource(contacts::Profiles::load().unwrap())
         .insert_resource(terrain)
         .insert_resource(catalog);

@@ -325,7 +325,7 @@ pub(super) fn saddle(world: &mut World, id: u64) -> Result<bool, String> {
     let Some(creature) = read(world, id).filter(|c| c.view.health > 0.) else {
         return Ok(false);
     };
-    let riding = &world.resource::<Catalog>().database_profiles()?.riding;
+    let riding = world.resource::<sc_world::riding::Profiles>();
     let Some(template) = riding.saddled.get(creature.view.model).cloned() else {
         return Ok(false);
     };

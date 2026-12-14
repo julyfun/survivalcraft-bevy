@@ -36,6 +36,7 @@ pub mod ranged;
 pub mod reactions;
 pub mod residents;
 pub mod rest;
+pub mod riding;
 pub mod spatial;
 mod spawn;
 pub mod stores;
@@ -377,6 +378,7 @@ fn configure_fixture_schedule(app: &mut App) {
         .add_systems(
             AuthorityStep,
             (
+                riding::advance,
                 drive_players,
                 collect_navigation_bodies,
                 drive_creatures,
@@ -400,7 +402,10 @@ fn configure_fixture_schedule(app: &mut App) {
             AuthorityStep,
             (project_players, project_creatures).in_set(FixturePhase::Project),
         )
-        .add_systems(AuthorityStep, consume_edges.in_set(FixturePhase::Finish));
+        .add_systems(
+            AuthorityStep,
+            (riding::project, consume_edges).in_set(FixturePhase::Finish),
+        );
 }
 
 /// The transport and the ECS input adapter use the same admission rules.
@@ -441,6 +446,7 @@ pub fn merge_edges(next: &mut Input, previous: &Input) {
     next.use_item |= previous.use_item;
     next.toggle_flight ^= previous.toggle_flight;
     next.toggle_crouch ^= previous.toggle_crouch;
+    next.toggle_mount ^= previous.toggle_mount;
 }
 
 type PlayerDriveData = (
@@ -451,6 +457,7 @@ type PlayerDriveData = (
     &'static mut Conditions,
     &'static mut Metabolism,
     &'static mut Controller,
+    Has<riding::Rider>,
     &'static mut entities::Equipment,
     &'static mut MotorControl,
     &'static mut entities::PlayerProjection,
@@ -483,15 +490,13 @@ fn drive_players(
         conditions,
         mut metabolism,
         mut controller,
+        riding,
         mut equipment,
         mut motor,
         mut projection,
     ) in &mut players
     {
-        if frame.tick.saturating_sub(controller.last_input) > sc_world::protocol::INPUT_HOLD_TICKS
-            || !controller.input.active
-            || conditions.sleep_blocked()
-        {
+        if !controller.active(frame.tick) || conditions.sleep_blocked() {
             controller.input = Input {
                 prediction_frame: controller.input.prediction_frame,
                 active: controller.input.active,
@@ -511,7 +516,7 @@ fn drive_players(
             input.pitch
         };
         values.selected = input.selected;
-        if rules.survival {
+        if rules.survival || riding {
             values.flying = false;
         } else if input.toggle_flight {
             values.flying = !values.flying;
@@ -534,7 +539,7 @@ fn drive_players(
             };
         }
         let takeoff = input.toggle_flight && values.flying;
-        if takeoff {
+        if takeoff || riding {
             body.target_crouch = 0.;
         }
         let factors = conditions.level_factors(&values, &equipment, &metabolism, rules.mode);
@@ -546,7 +551,7 @@ fn drive_players(
             jump: takeoff || input.jump || metabolism.0.as_ref().is_some_and(|s| s.auto_jump),
             flying: values.flying,
             flight_upward_bias: input.view_directed_flight,
-            toggle_crouch: input.toggle_crouch && !input.toggle_flight,
+            toggle_crouch: input.toggle_crouch && !input.toggle_flight && !riding,
             fluid_phase: match identity.id {
                 BodyId::Player(id) | BodyId::Creature(id) => (id % 1000) as f64,
             },
@@ -927,6 +932,7 @@ fn clear_input_edges(input: &mut Input) {
     input.use_item = false;
     input.toggle_flight = false;
     input.toggle_crouch = false;
+    input.toggle_mount = false;
 }
 
 /// Headless authority with resident game state and the shared server tick schedules.
@@ -1032,6 +1038,7 @@ impl AuthorityWorld {
             .insert_resource(sc_world::loot::Profiles::load()?)
             .insert_resource(rest::Beds::load()?)
             .insert_resource(database.models.clone())
+            .insert_resource(database.riding.clone())
             .insert_resource(contacts::Profiles::load()?)
             .insert_resource(Terrain::new(0, true))
             .insert_resource(catalog);

@@ -2,9 +2,43 @@ use crate::{
     body_profile::{component, guid_index},
     catalog::parse_vec3,
 };
+use bevy::math::{Quat, Vec3};
 use roxmltree::Document;
 use std::collections::HashMap;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Phase {
+    Mounting,
+    Riding,
+    Dismounting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RidingView {
+    pub mount: u64,
+    pub phase: Phase,
+}
+
+pub fn score_mount(
+    rider: Vec3,
+    eye: Vec3,
+    forward: Vec3,
+    position: Vec3,
+    velocity: Vec3,
+    yaw: f32,
+    offset: Vec3,
+) -> Option<f32> {
+    let distance = rider.distance(position);
+    if distance < 2.5 && velocity.length_squared() < 1. {
+        let seat = position + Quat::from_rotation_y(yaw) * offset;
+        if forward.dot((seat - eye).try_normalize()?) > 0.33 {
+            return Some(2.5 - distance);
+        }
+    }
+    None
+}
+
+#[derive(Clone)]
 pub struct Mount {
     pub mount_offset: [f32; 3],
     pub dismount_offset: [f32; 3],
@@ -13,6 +47,7 @@ pub struct Mount {
     pub stubborn_probability: Option<f32>,
 }
 
+#[derive(bevy::prelude::Resource, Clone)]
 pub struct Profiles {
     pub rider_offset: [f32; 3],
     pub mounts: HashMap<String, Mount>,
@@ -119,4 +154,50 @@ fn riding_templates_inherit_offsets_and_behavior_overrides() {
     assert_eq!(p.mounts["Donkey"].stubborn_probability, Some(0.5));
     let boat = &p.mounts["Boat"];
     assert!(!boat.steed && !boat.dump_rider && boat.stubborn_probability.is_none());
+}
+
+#[test]
+fn score_mount_strict_limits_and_preference() {
+    let score = |position, velocity, forward| {
+        score_mount(
+            Vec3::ZERO,
+            Vec3::ZERO,
+            forward,
+            position,
+            velocity,
+            0.,
+            Vec3::ZERO,
+        )
+    };
+    let ahead = |p| score(p, Vec3::ZERO, Vec3::Z);
+    assert_eq!(ahead(Vec3::Z * 2.5), None);
+    assert_eq!(ahead(Vec3::new(0., 1.5, 2.)), None);
+    assert_eq!(score(Vec3::Z, Vec3::X, Vec3::Z), None);
+    assert_eq!(score(Vec3::Z, Vec3::X * 0.999, Vec3::Z), Some(1.5));
+    let look = |z: f32| Vec3::new((1. - z * z).sqrt(), 0., z);
+    assert_eq!(score(Vec3::Z, Vec3::ZERO, look(0.33)), None);
+    assert_eq!(score(Vec3::Z, Vec3::ZERO, look(0.331)), Some(1.5));
+    let best = [2., 1., 1.5]
+        .into_iter()
+        .filter_map(|d| ahead(Vec3::Z * d))
+        .max_by(f32::total_cmp);
+    assert_eq!(best, Some(1.5));
+}
+
+#[test]
+fn score_mount_looks_at_rotated_seat_from_eye() {
+    let score = |yaw| {
+        score_mount(
+            Vec3::ZERO,
+            Vec3::Y,
+            Vec3::X,
+            Vec3::NEG_Z,
+            Vec3::ZERO,
+            yaw,
+            Vec3::new(-1., 1., 0.5),
+        )
+    };
+    assert_eq!(score(std::f32::consts::FRAC_PI_2), Some(1.5));
+    assert_eq!(score(0.), None);
+    assert_eq!(score(-std::f32::consts::FRAC_PI_2), None);
 }

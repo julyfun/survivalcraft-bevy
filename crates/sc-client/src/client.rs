@@ -75,6 +75,8 @@ pub struct Client {
     pub input: Input,
     pub view_directed_flight: bool,
     pub dig_pressed: bool,
+    pub can_mount: bool,
+    pub riding: Option<sc_world::riding::RidingView>,
     pub aim: Option<sc_world::weapon_aim::View>,
     pub ranged: Option<sc_world::weapon_aim::Statistics>,
     pub pause_statistics: Option<Box<sc_world::player_statistics::Summary>>,
@@ -139,6 +141,8 @@ impl Welcome {
             survival: true,
             elapsed: 0.,
             you: PlayerView {
+                can_mount: false,
+                riding: None,
                 aim: None,
                 ranged: None,
                 id: 0,
@@ -213,6 +217,8 @@ impl Client {
             input: Input::default(),
             view_directed_flight: false,
             dig_pressed: false,
+            can_mount: false,
+            riding: None,
             aim: None,
             ranged: None,
             pause_statistics: None,
@@ -705,6 +711,8 @@ impl Client {
         client.snapshot_acknowledged = you.acknowledged;
         client.tick = tick;
         client.id = player;
+        client.can_mount = you.can_mount;
+        client.riding = you.riding;
         client.aim = you.aim.clone();
         client.ranged = you.ranged.clone();
         client.avatar = Some(AvatarTarget::from(&you));
@@ -1535,7 +1543,7 @@ pub fn receive(
                         snap_camera,
                         you.yaw,
                     );
-                } else if snap_camera || you.health <= 0. {
+                } else if snap_camera || you.health <= 0. || you.riding.is_some() {
                     client.prediction = Default::default();
                 }
                 if client.reset_view {
@@ -1554,6 +1562,8 @@ pub fn receive(
                     client.sync_avatar_look(&camera.1);
                 }
                 client.snapshot_acknowledged = you.acknowledged;
+                client.can_mount = you.can_mount;
+                client.riding = you.riding;
                 client.aim = you.aim;
                 client.ranged = you.ranged;
                 if game.sleep.as_ref().is_some_and(sc_world::sleep::View::blocked) {
@@ -1920,6 +1930,7 @@ pub fn send_input(
     client.input.jump = false;
     client.input.toggle_flight = false;
     client.input.toggle_crouch = false;
+    client.input.toggle_mount = false;
     client.input.use_item = false;
     // Let receive report a transport failure and release the cursor on the next frame.
     if let Err(error) = result {

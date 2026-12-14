@@ -49,6 +49,7 @@ pub fn configure(app: &mut App) {
             MotionStep,
             (
                 clear_body_events,
+                riding::advance,
                 drive_players,
                 collect_navigation_bodies,
                 drive_creatures,
@@ -63,6 +64,7 @@ pub fn configure(app: &mut App) {
                 ),
                 apply_terrain_injury,
                 contacts::react,
+                riding::project,
             )
                 .chain(),
         )
@@ -70,6 +72,7 @@ pub fn configure(app: &mut App) {
             actors::ActorsStep,
             (
                 clear_body_events,
+                riding::advance,
                 drive_players,
                 collect_navigation_bodies,
                 drive_creatures,

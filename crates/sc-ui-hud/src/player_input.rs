@@ -204,6 +204,7 @@ pub fn move_player(
     client.input.view_directed_flight =
         client.view_directed_flight && keyboard_z == 0. && touch.movement.y != 0.;
     client.input.toggle_flight |= control && !game.survival && keys.just_pressed(KeyCode::KeyF);
+    client.input.toggle_mount |= control && keys.just_pressed(KeyCode::KeyR);
     client.input.toggle_crouch |= control && keys.any_just_pressed(shift);
     let weapon = game
         .held()

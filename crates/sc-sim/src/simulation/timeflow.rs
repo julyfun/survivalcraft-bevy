@@ -122,10 +122,7 @@ fn increment_tick(frame: &mut Frame, players: &Players) -> Result<Vec<PlayerId>,
 }
 
 fn is_active(frame: &Frame, players: &Players) -> bool {
-    players.iter().any(|(_, controller, ..)| {
-        controller.input.active
-            && frame.tick.saturating_sub(controller.last_input) <= sc_world::protocol::INPUT_HOLD_TICKS
-    })
+    players.iter().any(|(_, controller, ..)| controller.active(frame.tick))
 }
 
 fn advance_environment(state: &mut WorldTime, dt: f32) -> sc_world::calendar::View {

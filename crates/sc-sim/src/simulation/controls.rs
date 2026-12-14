@@ -171,6 +171,7 @@ fn admit(
                         || input.use_item
                         || input.toggle_flight
                         || input.toggle_crouch
+                        || input.toggle_mount
                     {
                         actions.crossbow_drag = None;
                     }
@@ -234,7 +235,9 @@ fn connections(
                     actions.inspecting_stats = false;
                     actions.open_bench = None;
                     projection.0.mining = None;
-                    commands.entity(*entity).remove::<Simulated>();
+                    projection.0.riding = None;
+                    projection.0.can_mount = false;
+                    commands.entity(*entity).remove::<(Simulated, riding::Rider)>();
                 }
             }
             Ok(())

@@ -1390,7 +1390,7 @@ impl Core {
             movement: owner
                 .body
                 .as_ref()
-                .filter(|_| owner.simulated_frame > 0)
+                .filter(|_| owner.simulated_frame > 0 && you.riding.is_none())
                 .map(|body| MovementFrame {
                     body: body.clone(),
                     motion: body.motion.clone(),
