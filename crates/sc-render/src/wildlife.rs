@@ -74,6 +74,8 @@ pub fn bind_legs(mut commands: Commands, nodes: NewBoneNodes) {
 pub struct View<'w> {
     time: Res<'w, Time>,
     client: Res<'w, Client>,
+    terrain: Res<'w, sc_world::terrain::Terrain>,
+    game: Res<'w, sc_client::Session>,
     assets: Res<'w, AssetServer>,
     catalog: Res<'w, sc_world::catalog::Catalog>,
     diagnostics: ResMut<'w, Diagnostics>,
@@ -101,6 +103,8 @@ pub fn update(
     let View {
         time,
         client,
+        terrain,
+        game,
         assets,
         catalog,
         mut diagnostics,
@@ -118,6 +122,21 @@ pub fn update(
             ..default()
         })
     };
+    let rotation = |v: &sc_world::protocol::CreatureView| {
+        let yaw = Quat::from_rotation_y(v.yaw);
+        if v.model == "Boat"
+            && let Some(body) = catalog.bodies.get(&v.model)
+            && let Some((surface, fluid)) =
+                sc_world::fluids::surface(&terrain, Vec3::from_array(v.position).floor().as_ivec3())
+            && sc_world::fluids::is_water(fluid)
+            && (0. ..body.size[1]).contains(&(surface - v.position[1]))
+        {
+            let sway = sc_world::locomotion::water_sway(body.mass, game.elapsed);
+            yaw * Quat::from_rotation_x(0.04 * sway)
+        } else {
+            yaw
+        }
+    };
     let seat = |v: &sc_world::protocol::CreatureView| {
         let profiles = &catalog.database_profiles().ok()?.riding;
         Some(Seat {
@@ -131,7 +150,7 @@ pub fn update(
             present_ids.insert(animal.id);
             let blend = (time.delta_secs() * 15.).min(1.);
             t.translation = t.translation.lerp(Vec3::from_array(v.position), blend);
-            t.rotation = t.rotation.slerp(Quat::from_rotation_y(v.yaw), blend);
+            t.rotation = t.rotation.slerp(rotation(v), blend);
             if animal.template != v.model {
                 if let Some(seat) = seat(v) {
                     commands.entity(e).insert(seat);
@@ -161,7 +180,7 @@ pub fn update(
                 crate::creature_visual::model(&v.model)
             ))),
             Transform::from_translation(Vec3::from_array(v.position))
-                .with_rotation(Quat::from_rotation_y(v.yaw)),
+                .with_rotation(rotation(v)),
             Grazer {
                 id: v.id,
                 template: v.model.clone(),

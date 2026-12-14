@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 62;
+pub const VERSION: u32 = 63;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -308,6 +308,8 @@ impl From<&PlayerView> for PlayerMotion {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemotePlayerView {
+    #[serde(default, skip_serializing_if = "crate::riding::idle")]
+    pub rowing: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub riding: Option<u64>,
     pub id: PlayerId,
@@ -354,6 +356,7 @@ impl From<&PlayerView> for RemotePlayerView {
             health: v.health,
             poking: v.poking,
             held,
+            rowing: v.riding.map_or(0, |r| r.rowing),
             riding: v.riding.and_then(crate::riding::RidingView::seated),
             aim: v.aim.clone(),
             clothes_layers: v.clothes.layers.clone(),
@@ -621,8 +624,8 @@ mod remote_player_tests {
     use super::*;
 
     #[test]
-    fn remote_player_view_round_trips_riding_held_item_and_aim_on_v62() {
-        assert_eq!(VERSION, 62);
+    fn remote_player_view_round_trips_riding_held_item_and_aim_on_v63() {
+        assert_eq!(VERSION, 63);
         let aim = crate::weapon_aim::View {
             slot: 0,
             direction: [0., 0., -1.],
@@ -634,6 +637,7 @@ mod remote_player_tests {
         };
         let remote = RemotePlayerView {
             riding: Some(42),
+            rowing: crate::riding::LEFT,
             id: 2,
             name: "Archer".into(),
             female: false,

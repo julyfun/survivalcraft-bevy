@@ -17,8 +17,22 @@ pub enum Phase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RidingView {
+    #[serde(default, skip_serializing_if = "idle")]
+    pub rowing: u8,
     pub mount: u64,
     pub phase: Phase,
+}
+
+pub const ROWING_HZ: f64 = 1.1;
+pub const LEFT: u8 = 1;
+pub const RIGHT: u8 = 2;
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde skip_serializing_if requires a reference to the field"
+)]
+pub(crate) fn idle(rowing: &u8) -> bool {
+    *rowing == 0
 }
 
 impl RidingView {

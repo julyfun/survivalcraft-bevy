@@ -127,6 +127,10 @@ struct Box3 {
     value: u32,
     velocity: Vec3,
 }
+pub fn water_sway(mass: f32, time: f64) -> f32 {
+    (f64::from(200. / mass) * time).sin() as f32
+}
+
 impl Body {
     pub fn embedded_in_ice(&self) -> bool {
         self.ice_counter >= 2
@@ -479,7 +483,7 @@ impl Body {
                 }
                 if input.water_rotation[1] > 0. {
                     water_angles[1] = input.water_rotation[1]
-                        * (f64::from(200. / self.profile.mass) * game_time).sin() as f32;
+                        * water_sway(self.profile.mass, game_time);
                 }
             }
         }

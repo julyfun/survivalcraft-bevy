@@ -235,7 +235,6 @@ fn connections(
                     actions.inspecting_stats = false;
                     actions.open_bench = None;
                     projection.0.mining = None;
-                    projection.0.riding = None;
                     projection.0.can_mount = false;
                     commands.entity(*entity).remove::<(Simulated, riding::Rider)>();
                 }

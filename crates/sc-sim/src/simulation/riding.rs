@@ -2,11 +2,22 @@ use super::{entities::*, *};
 use sc_world::riding::{Phase as RidePhase, RidingView, score_mount};
 
 #[derive(Component)]
+#[component(on_remove = clear_seat)]
 pub struct Rider {
+    pub(super) rowing: u8,
     pub(super) mount: u64,
     mount_yaw: f32,
     seat: Vec3,
     state: State,
+}
+
+fn clear_seat(
+    mut world: bevy::ecs::world::DeferredWorld,
+    context: bevy::ecs::lifecycle::HookContext,
+) {
+    if let Some(mut projection) = world.get_mut::<PlayerProjection>(context.entity) {
+        projection.0.riding = None;
+    }
 }
 
 enum State {
@@ -67,6 +78,11 @@ impl Rider {
         };
         RidingView {
             mount: self.mount,
+            rowing: if phase == RidePhase::Riding {
+                self.rowing
+            } else {
+                0
+            },
             phase,
         }
     }
@@ -152,6 +168,7 @@ impl Mounts<'_, '_> {
         state: State,
     ) -> Rider {
         Rider {
+            rowing: 0,
             mount,
             mount_yaw,
             seat: self.profiles.seat(profile),
@@ -374,6 +391,9 @@ pub(super) fn project(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::authority::{Config, Core};
+    use sc_world::riding::{LEFT, RIGHT};
+    use sc_world::protocol::{Input, Intent, ServerMessage};
 
     fn scene(count: u64) -> (App, Entity) {
         scene_with(count, "Horse_Bay_Saddled")
@@ -578,7 +598,8 @@ mod tests {
             owner.riding,
             Some(RidingView {
                 mount: 1,
-                phase: RidePhase::Mounting
+                phase: RidePhase::Mounting,
+                rowing: 0,
             })
         );
         assert!(!owner.flying && !owner.can_mount);
@@ -823,33 +844,27 @@ mod tests {
         }
     }
 
-    #[test]
-    fn riding_save_restores_seat_and_remote_snapshot_or_releases_invalid_mount() {
-        use crate::authority::{Config, Core};
-        use sc_world::protocol::{Input, Intent, ServerMessage};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("world.json");
+    fn saved_world(path: &std::path::Path) -> impl Fn() -> Core + '_ {
         let catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
-        let open = || {
+        move || {
             Core::open(
                 Config {
                     seed: 42,
                     flat: true,
                     survival: false,
                     natural_spawning: false,
-                    save: path.clone(),
+                    save: path.to_owned(),
                     source: None,
                 },
                 catalog.clone(),
             )
             .unwrap()
-        };
-        let mut core = open();
-        let (id, token) = core.join("Rider".into(), None).unwrap();
-        let (peer, _) = core.join("Peer".into(), None).unwrap();
+        }
+    }
+
+    fn board(core: &mut Core, id: PlayerId, model: &str) -> u64 {
         let pos = Vec3::from_array(core.player(id).unwrap().view.position)
             - Vec3::Y * sc_world::locomotion::EYE;
-        let model = "Horse_Bay_Saddled";
         let mount = core
             .spawn_creature(model, pos - Vec3::Z * 1.4, 0., 0.)
             .unwrap();
@@ -872,6 +887,88 @@ mod tests {
                 core.simulation_error
             );
         }
+        mount
+    }
+
+    #[test]
+    fn boat_save_restores_damage_and_seat_and_clears_remote_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("world.json");
+        let open = saved_world(&path);
+        let mut core = open();
+        let (id, token) = core.join("Rider".into(), None).unwrap();
+        let (peer, peer_token) = core.join("Peer".into(), None).unwrap();
+        let mount = board(&mut core, id, "Boat");
+        let mut boats = Vec::new();
+        for (i, (damage, density)) in [(0., 0.2), (0.5, 0.7), (0.75, 1.15)]
+            .into_iter()
+            .enumerate()
+        {
+            let pos = Vec3::new(8. + 4. * i as f32, 65., 0.);
+            let boat = core.spawn_creature("Boat", pos, 0.7, 0.).unwrap();
+            core.injure_body(BodyId::Creature(boat), damage, false, "");
+            boats.push((boat, pos, 1. - damage, density));
+        }
+        core.save().unwrap();
+        let loaded = open();
+        for (boat, pos, health, density) in boats {
+            let c = loaded.simulation.creature(boat).unwrap();
+            assert_eq!(c.view.model, "Boat");
+            assert_eq!(c.view.position, pos.to_array());
+            assert_eq!(c.view.yaw, 0.7);
+            assert_eq!(c.view.health, health);
+            assert_eq!(c.body.as_ref().unwrap().profile.density, density);
+        }
+        let remote = |core: &Core| {
+            let ServerMessage::Snapshot { others, .. } = core.snapshot(peer) else {
+                panic!()
+            };
+            others
+                .into_iter()
+                .find(|p| p.id == id)
+                .map(|p| (p.riding, p.rowing))
+        };
+        for destroy in [false, true] {
+            let mut world = open();
+            world.join("Peer".into(), Some(&peer_token)).unwrap();
+            world.join("Rider".into(), Some(&token)).unwrap();
+            assert_eq!(remote(&world), Some((Some(mount), 0)));
+            world
+                .command(
+                    id,
+                    25,
+                    world.tick(),
+                    Intent::Input(Input {
+                        active: true,
+                        axes: [0., 0., -1.],
+                        ..default()
+                    }),
+                )
+                .unwrap();
+            world.step();
+            assert_eq!(remote(&world), Some((Some(mount), LEFT | RIGHT)));
+            if destroy {
+                world.injure_body(BodyId::Creature(mount), 1., false, "");
+                assert!(world.simulation.creature(mount).is_none());
+            } else {
+                world.disconnect(id);
+                assert_eq!(remote(&world), None);
+                world.join("Rider".into(), Some(&token)).unwrap();
+            }
+            assert_eq!(remote(&world), Some((None, 0)));
+        }
+    }
+
+    #[test]
+    fn riding_save_restores_seat_and_remote_snapshot_or_releases_invalid_mount() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("world.json");
+        let open = saved_world(&path);
+        let mut core = open();
+        let (id, token) = core.join("Rider".into(), None).unwrap();
+        let (peer, _) = core.join("Peer".into(), None).unwrap();
+        let model = "Horse_Bay_Saddled";
+        let mount = board(&mut core, id, model);
         let ServerMessage::Snapshot { others, .. } = core.snapshot(peer) else {
             panic!()
         };

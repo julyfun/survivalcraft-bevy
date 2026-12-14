@@ -1,6 +1,7 @@
 use super::{entities::*, *};
 use bevy::ecs::{lifecycle::HookContext, world::DeferredWorld};
 use sc_world::locomotion::Body;
+use sc_world::riding::{LEFT, RIGHT, ROWING_HZ};
 
 #[derive(Component, Default)]
 pub(super) struct Boat {
@@ -9,11 +10,18 @@ pub(super) struct Boat {
 
 pub(super) fn sync_template(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
     let profiles = world.resource::<sc_world::riding::Profiles>();
-    let is_boat = world
-        .get::<CreatureIdentity>(entity)
-        .and_then(|kind| profiles.mounts.get(&kind.model))
-        .is_some_and(|profile| profile.boat);
-    if is_boat {
+    let Some(kind) = world.get::<CreatureIdentity>(entity) else {
+        return;
+    };
+    if profiles.mounts.get(&kind.model).is_some_and(|p| p.boat) {
+        if let Some(profile) = world.resource::<Catalog>().bodies.get(&kind.model)
+            && let Some(life) = world.get::<Life>(entity)
+        {
+            let density = density(life.health, profile.density);
+            if let Some(mut physical) = world.get_mut::<PhysicalBody>(entity) {
+                physical.body.profile.density = density;
+            }
+        }
         world
             .commands()
             .entity(entity)
@@ -42,26 +50,28 @@ pub(super) fn submerged(body: &Body) -> bool {
 }
 
 impl Boat {
-    fn update(&mut self, body: &mut Body, yaw: &mut f32, axes: [f32; 3], dt: f32) {
+    fn update(&mut self, body: &mut Body, yaw: &mut f32, axes: [f32; 3], dt: f32) -> bool {
         self.turn_speed += 2.5 * dt * (axes[0] - self.turn_speed);
         if body.immersion_factor <= 0.01
             || submerged(body)
             || body.standing.is_some()
             || body.standing_body.is_some()
         {
-            return;
+            return false;
         }
         *yaw -= self.turn_speed * dt;
         let forward = Quat::from_rotation_y(*yaw) * Vec3::NEG_Z;
         body.velocity =
             (Vec3::from_array(body.velocity) + forward * (3. * -axes[2] * dt)).to_array();
+        true
     }
 }
 
 pub(super) fn drive(
     frame: Res<Frame>,
     catalog: Res<Catalog>,
-    riders: Query<(&riding::Rider, &Controller, &Conditions), With<Simulated>>,
+    mut commands: Commands,
+    mut riders: Query<(&mut riding::Rider, &Controller, &Conditions), With<Simulated>>,
     mut boats: Query<
         (
             &Identity,
@@ -77,16 +87,48 @@ pub(super) fn drive(
         if let Some(profile) = catalog.bodies.get(&identity.name) {
             physical.body.profile.density = density(life.health, profile.density);
         }
-        let axes = riders
-            .iter()
-            .find_map(|(rider, controller, conditions)| {
-                (rider.view().seated().map(BodyId::Creature) == Some(identity.id)
-                    && controller.active(frame.tick)
-                    && !conditions.sleep_blocked())
-                .then_some(controller.input.axes)
-            })
-            .unwrap_or([0.; 3]);
-        boat.update(&mut physical.body, &mut facing.0, axes, frame.dt);
+        let mut axes = [0.; 3];
+        let mut rowing = 0;
+        if let Some((mut rider, controller, conditions)) = riders
+            .iter_mut()
+            .find(|(r, ..)| r.view().seated().map(BodyId::Creature) == Some(identity.id))
+        {
+            if controller.active(frame.tick) && !conditions.sleep_blocked() {
+                axes = controller.input.axes;
+                if axes[0] < -0.2 || -axes[2] > 0.2 {
+                    rowing |= LEFT;
+                }
+                if axes[0] > 0.2 || -axes[2] > 0.2 {
+                    rowing |= RIGHT;
+                }
+            }
+            rider.rowing = rowing;
+        }
+        if boat.update(&mut physical.body, &mut facing.0, axes, frame.dt)
+            && rowing != 0
+            && sc_world::spread::periodic(frame.game_time, frame.dt, 1. / ROWING_HZ)
+        {
+            let position = Vec3::from_array(physical.body.position);
+            let clock = frame.game_time;
+            commands.queue(move |world: &mut World| {
+                let seed = world.resource::<Rules>().seed;
+                let audio = effects::material_state(world, seed);
+                let volume = 0.4 + 0.2 * audio.pitch.unit();
+                let pitch = -0.3 + 0.5 * audio.pitch.unit();
+                let clip = audio.clips.range(1, 2);
+                let sound = audio.fixed(
+                    format!("Audio/Rowing/Rowing{clip}"),
+                    volume,
+                    pitch,
+                    position,
+                    4.,
+                    clock,
+                );
+                if let Err(error) = effects::publish_material(world, sound, true) {
+                    world.resource_mut::<life::Events>().error = Some(error);
+                }
+            });
+        }
     }
 }
 

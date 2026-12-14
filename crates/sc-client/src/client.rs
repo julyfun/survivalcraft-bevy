@@ -1563,7 +1563,8 @@ pub fn receive(
                 }
                 client.snapshot_acknowledged = you.acknowledged;
                 client.can_mount = you.can_mount;
-                let sync_ride = client.riding != you.riding
+                let sync_ride = client.riding.map(|r| (r.mount, r.phase))
+                    != you.riding.map(|r| (r.mount, r.phase))
                     || you
                         .riding
                         .is_some_and(|r| r.phase != sc_world::riding::Phase::Riding);
@@ -1961,6 +1962,7 @@ pub fn checkpoint(
 pub struct AvatarTarget {
     pub eye: Vec3,
     mount: Option<u64>,
+    rowing: u8,
     yaw: f32,
     pitch: f32,
     crouch: f32,
@@ -1996,6 +1998,7 @@ impl From<&PlayerMotion> for AvatarTarget {
         let (aim_hand, hand_offset, hand_rotation) = aim_pose(view.aim.as_ref());
         Self {
             eye: Vec3::from_array(view.position),
+            rowing: view.riding.map_or(0, |r| r.rowing),
             mount: view.riding.and_then(sc_world::riding::RidingView::seated),
             yaw: view.yaw,
             pitch: view.pitch,
@@ -2016,6 +2019,7 @@ impl From<&RemotePlayerView> for AvatarTarget {
         Self {
             eye: Vec3::from_array(view.position),
             mount: view.riding,
+            rowing: view.rowing,
             yaw: view.yaw,
             pitch: view.pitch,
             crouch: view.crouch,
@@ -2168,6 +2172,19 @@ impl AvatarAngles {
         }
     }
 
+    fn row(&mut self, arms: u8, time: f64) {
+        use sc_world::riding::{LEFT, RIGHT, ROWING_HZ};
+        let angle = std::f64::consts::TAU * ROWING_HZ;
+        let swing = 0.6 * (angle * time).sin() as f32;
+        let spread = 0.2 + 0.2 * (angle * (time + 0.5)).cos() as f32;
+        if arms & LEFT != 0 {
+            self.hand1 = Vec3::new(swing, 0., -spread);
+        }
+        if arms & RIGHT != 0 {
+            self.hand2 = Vec3::new(swing, 0., spread);
+        }
+    }
+
     fn approach(&mut self, target: Self, dt: f32) {
         let blend = (12. * dt).min(1.);
         self.head = self.head.lerp(target.head, blend);
@@ -2303,6 +2320,9 @@ pub fn avatars(
     for (entity, id, mut pose, mut transform) in &mut avatars {
         if let Some(target) = targets.remove(&id.0) {
             let next = pose.advance(target, dt, avatar_time(game.game_time, id.0));
+            if target.rowing != 0 && !target.dead {
+                pose.angles.row(target.rowing, game.game_time);
+            }
             transform.translation = next.translation;
             transform.rotation = next.rotation;
         } else {
@@ -2432,6 +2452,7 @@ fn tcp_partition_defers_terrain_without_blocking_snapshots_and_clears_on_world_r
 #[test]
 fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
     let mut remote = RemotePlayerView {
+        rowing: 0,
         riding: None,
         id: 2,
         name: "Peer".into(),
