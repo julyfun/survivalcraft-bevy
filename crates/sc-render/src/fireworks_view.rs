@@ -32,7 +32,7 @@ pub struct Presentation {
     pub pending: Vec<([f32; 3], u32, u32, u64)>,
     particles: Vec<Particle>,
     seen: BTreeSet<u64>,
-    mesh: Option<Handle<Mesh>>,
+    batch: Option<(Entity, Handle<Mesh>)>,
     material: Option<Handle<SplashMaterial>>,
 }
 
@@ -129,28 +129,16 @@ pub fn update(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SplashMaterial>>,
 ) {
-    if display.mesh.is_none() {
-        let mesh = meshes.add(Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
-        ));
-        let material = materials.add(particle_material(StandardMaterial {
+    let display = &mut *display;
+    let material = display.material.get_or_insert_with(|| {
+        materials.add(particle_material(StandardMaterial {
             base_color_texture: Some(assets.load("imported/Textures/FireworksParticle.png")),
             unlit: true,
             alpha_mode: AlphaMode::Add,
             cull_mode: None,
             ..default()
-        }));
-        commands.spawn((
-            Batch,
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform::IDENTITY,
-        ));
-        display.mesh = Some(mesh);
-        display.material = Some(material);
-    }
-
+        }))
+    });
     for (position, data, seed, serial) in std::mem::take(&mut display.pending) {
         if !display.seen.insert(serial) {
             continue;
@@ -210,15 +198,15 @@ pub fn update(
         display.particles.extend(spawned);
     }
 
-    let Some(handle) = display.mesh.as_ref() else {
+    let n = display.particles.len();
+    if n == 0 {
+        if let Some((entity, _)) = display.batch.take() {
+            commands.entity(entity).despawn();
+        }
         return;
-    };
-    let Some(mut mesh) = meshes.get_mut(handle) else {
-        return;
-    };
+    }
     let right = camera.rotation * Vec3::X;
     let up = camera.rotation * Vec3::Y;
-    let n = display.particles.len();
     let mut pos = Vec::with_capacity(n * 4);
     let mut normals = Vec::with_capacity(n * 4);
     let mut uv = Vec::with_capacity(n * 4);
@@ -246,9 +234,29 @@ pub fn update(
         colors.extend_from_slice(&[p.color; 4]);
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    mesh.insert_indices(Indices::U32(indices));
+    let geometry = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices));
+    if let Some((_, handle)) = &display.batch {
+        if let Some(mut mesh) = meshes.get_mut(handle) {
+            *mesh = geometry;
+        }
+        return;
+    }
+    let mesh = meshes.add(geometry);
+    let entity = commands
+        .spawn((
+            Batch,
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::IDENTITY,
+        ))
+        .id();
+    display.batch = Some((entity, mesh));
 }
