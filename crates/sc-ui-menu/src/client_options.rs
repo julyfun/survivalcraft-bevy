@@ -215,13 +215,9 @@ impl Label {
 
 fn setting_button(parent: &mut ChildSpawnerCommands, option: Toggle) {
     let label = Label::Button(option);
-    let size = match option {
-        Toggle::Controls | Toggle::Fullscreen => option_rows::LONG_VALUE_SIZE,
-        _ => option_rows::VALUE_SIZE,
-    };
     option_rows::row(parent, label.name(), Color::WHITE, |p| {
         p.spawn((option_rows::button(), option, TabIndex(0)))
-            .with_child((option_rows::value(size), label));
+            .with_child((option_rows::value(), label));
     });
 }
 

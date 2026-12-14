@@ -8,7 +8,7 @@ import shutil
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-PERICLES = Path("fonts/Pericles/Pericles-W03-Regular-v2.ttf")
+PERICLES = Path("fonts/Pericles/Pericles-W03-Regular-v3.ttf")
 XIAOLAI = Path("fonts/Xiaolai")
 FONT = "Xiaolai-Regular.ttf"
 LFS_POINTER = b"version https://git-lfs.github.com/spec/v1"

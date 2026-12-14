@@ -9,8 +9,7 @@ pub const HEIGHT: f32 = 60.;
 pub const GAP: f32 = 6.;
 pub const BUTTON_WIDTH: f32 = 310.;
 pub const LABEL_SIZE: f32 = 18.;
-pub const VALUE_SIZE: f32 = 33.;
-pub const LONG_VALUE_SIZE: f32 = 28.;
+pub const VALUE_SIZE: f32 = 24.;
 
 pub fn row(
     parent: &mut ChildSpawnerCommands,
@@ -54,6 +53,6 @@ pub fn button() -> impl Bundle {
     )
 }
 
-pub fn value(size: f32) -> impl Bundle {
-    (ui::label("", size), TextLayout::no_wrap())
+pub fn value() -> impl Bundle {
+    (ui::label("", VALUE_SIZE), TextLayout::no_wrap())
 }

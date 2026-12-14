@@ -267,12 +267,20 @@ pub fn scroll_area(
     parent: &mut ChildSpawnerCommands,
     items: impl FnOnce(&mut ChildSpawnerCommands),
 ) -> Entity {
+    scroll_area_with_padding(parent, UiRect::axes(Val::Px(12.), Val::Px(6.)), items)
+}
+
+pub fn scroll_area_with_padding(
+    parent: &mut ChildSpawnerCommands,
+    padding: UiRect,
+    items: impl FnOnce(&mut ChildSpawnerCommands),
+) -> Entity {
     let scroll = parent
         .spawn((
             Node {
                 width: Val::Percent(100.),
                 height: Val::Percent(100.),
-                padding: UiRect::axes(Val::Px(12.), Val::Px(6.)),
+                padding,
                 flex_direction: FlexDirection::Column,
                 overflow: Overflow::scroll_y(),
                 ..default()

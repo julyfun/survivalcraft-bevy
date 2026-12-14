@@ -37,13 +37,8 @@ pub(super) fn description_key(option: PlayerOption) -> &'static str {
 }
 
 fn option_button(p: &mut ChildSpawnerCommands, key: &'static str, action: Action) {
-    let size = if key == "ui-option-join-password-required" {
-        option_rows::LONG_VALUE_SIZE
-    } else {
-        option_rows::VALUE_SIZE
-    };
     p.spawn((option_rows::button(), action))
-        .with_child((option_rows::value(size), Localized(key)))
+        .with_child((option_rows::value(), Localized(key)))
         .observe(activate);
 }
 

@@ -22,31 +22,36 @@ struct PauseScroll;
 #[derive(Component)]
 struct ConnectionStatus;
 
+const LABEL_COLOR: Color = Color::srgb_u8(128, 128, 128);
+
 fn heading(p: &mut ChildSpawnerCommands, name: &str) {
     p.spawn((
         label(name, 23.),
         TextLayout::justify(Justify::Center),
         Node {
-            margin: UiRect::top(Val::Px(8.)),
+            margin: UiRect::vertical(Val::Px(10.)),
             flex_shrink: 0.,
             ..default()
         },
     ));
 }
 
-fn row(p: &mut ChildSpawnerCommands, name: &str, value: &str) {
+fn row(p: &mut ChildSpawnerCommands, locale: &I18n, name: &str, value: &str) {
     p.spawn(Node {
-        column_gap: Val::Px(14.),
+        display: Display::Grid,
+        grid_template_columns: vec![RepeatedGridTrack::flex(2, 1.)],
+        column_gap: Val::Px(10.),
+        margin: UiRect::vertical(Val::Px(1.)),
         flex_shrink: 0.,
         ..default()
     })
     .with_children(|p| {
         p.spawn((
-            label(name, 17.),
+            label(&message(locale, "ui-pause-stat-label", name.to_owned()), 17.),
             TextLayout::justify(Justify::Right),
-            TextColor(Color::srgb_u8(191, 189, 179)),
+            TextColor(LABEL_COLOR),
             Node {
-                width: Val::Percent(49.),
+                min_width: Val::Px(0.),
                 ..default()
             },
         ));
@@ -54,8 +59,6 @@ fn row(p: &mut ChildSpawnerCommands, name: &str, value: &str) {
             label(value, 17.),
             Node {
                 min_width: Val::Px(0.),
-                flex_grow: 1.,
-                flex_basis: Val::Px(0.),
                 ..default()
             },
         ));
@@ -70,7 +73,7 @@ fn section(
 ) {
     heading(p, &locale.text(title));
     for (key, value) in rows {
-        row(p, &locale.text(key), &value);
+        row(p, locale, &locale.text(key), &value);
     }
 }
 
@@ -254,9 +257,10 @@ fn statistics(
         p.spawn((
             label(&locale.text("ui-pause-old-world"), 17.),
             TextLayout::justify(Justify::Center),
+            TextColor(LABEL_COLOR),
             Node {
                 flex_shrink: 0.,
-                margin: UiRect::top(Val::Px(8.)),
+                margin: UiRect::axes(Val::Px(20.), Val::Px(10.)),
                 ..default()
             },
         ));
@@ -371,6 +375,7 @@ fn statistics(
         for death in deaths {
             row(
                 p,
+                locale,
                 &message(
                     locale,
                     "ui-pause-death-day",
@@ -394,11 +399,11 @@ pub(super) fn setup(commands: &mut Commands) {
         ))
         .with_children(|p| {
             p.spawn(Node {
-                width: Val::Percent(84.),
+                width: Val::Percent(100.),
                 height: Val::Percent(100.),
-                padding: UiRect::vertical(Val::Px(10.)),
+                padding: UiRect::axes(Val::Px(50.), Val::Px(10.)),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(9.),
+                row_gap: Val::Px(10.),
                 ..default()
             })
             .with_children(|p| {
@@ -409,7 +414,11 @@ pub(super) fn setup(commands: &mut Commands) {
                     ..default()
                 }))
                 .with_children(|p| {
-                    let scroll = frontend::scroll_area(p, |_| {});
+                    let scroll = frontend::scroll_area_with_padding(
+                        p,
+                        UiRect::axes(Val::Px(9.), Val::Px(5.)),
+                        |_| {},
+                    );
                     p.commands()
                         .entity(scroll)
                         .insert((PauseScroll, ScrollArea));
@@ -425,7 +434,9 @@ pub(super) fn setup(commands: &mut Commands) {
                 ));
                 p.spawn(Node {
                     justify_content: JustifyContent::Center,
+                    flex_wrap: FlexWrap::Wrap,
                     column_gap: Val::Px(16.),
+                    row_gap: Val::Px(8.),
                     ..default()
                 })
                 .with_children(|p| {
@@ -437,7 +448,7 @@ pub(super) fn setup(commands: &mut Commands) {
                         p.spawn((
                             Button,
                             action,
-                            frontend::button(160., 54., frontend::ButtonStyle::Neutral),
+                            frontend::button(160., 60., frontend::ButtonStyle::Neutral),
                         ))
                         .with_children(|p| frontend::label(p, key, 24.))
                         .observe(activate);

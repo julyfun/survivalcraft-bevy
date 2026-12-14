@@ -1,6 +1,6 @@
 use bevy::{prelude::*, text::FontSource};
 
-pub const PERICLES: &str = "fonts/Pericles/Pericles-W03-Regular-v2.ttf";
+pub const PERICLES: &str = "fonts/Pericles/Pericles-W03-Regular-v3.ttf";
 
 #[derive(Resource)]
 pub struct Fonts(pub FontSource);

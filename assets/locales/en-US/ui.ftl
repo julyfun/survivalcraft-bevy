@@ -307,6 +307,7 @@ ui-pause-body-statistics = BODY STATISTICS
 ui-pause-other-statistics = OTHER STATISTICS
 ui-pause-deaths = DEATH RECORD
 ui-pause-death-day = Day { $value }
+ui-pause-stat-label = { $value }:
 ui-pause-stat-mode = Game Mode
 ui-pause-stat-terrain = Terrain Type
 ui-pause-stat-seed = World Seed

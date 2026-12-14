@@ -300,6 +300,7 @@ ui-pause-body-statistics = 身体统计
 ui-pause-other-statistics = 其他统计
 ui-pause-deaths = 死亡记录
 ui-pause-death-day = 第 { $value } 天
+ui-pause-stat-label = { $value }：
 ui-pause-stat-mode = 游戏模式
 ui-pause-stat-terrain = 地形类型
 ui-pause-stat-seed = 世界种子
