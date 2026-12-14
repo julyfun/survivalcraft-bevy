@@ -1540,14 +1540,19 @@ pub fn receive(
                 }
                 if client.reset_view {
                     game.selected = you.selected as usize;
-                    camera.1.yaw = you.yaw;
-                    camera.1.pitch = you.pitch;
-                    camera.0.rotation = Quat::from_euler(EulerRot::YXZ, you.yaw, you.pitch, 0.);
+                    if game.intro.is_none() {
+                        camera.1.yaw = you.yaw;
+                        camera.1.pitch = you.pitch;
+                        camera.0.rotation = Quat::from_euler(EulerRot::YXZ, you.yaw, you.pitch, 0.);
+                    }
                     client.reset_view = false;
                 }
                 game.elapsed = elapsed;
                 game.game_time = game_time;
                 client.avatar = Some(AvatarTarget::from(&you));
+                if game.intro.is_some() {
+                    client.sync_avatar_look(&camera.1);
+                }
                 client.snapshot_acknowledged = you.acknowledged;
                 client.aim = you.aim;
                 client.ranged = you.ranged;
@@ -2027,13 +2032,24 @@ impl Client {
             .map(|target| sc_world::terrain::key(target.eye.floor().as_ivec3()))
     }
 
+    pub fn sync_avatar_look(&mut self, body: &Player) {
+        if let Some(target) = &mut self.avatar {
+            target.yaw = body.yaw;
+            target.pitch = body.pitch;
+        }
+    }
+
+    fn visible_own_avatar(&self, game: &Session) -> Option<AvatarTarget> {
+        self.avatar.filter(|v| v.dead || game.intro.is_some())
+    }
+
     pub fn avatar_layers<'a>(
         &'a self,
         game: &'a Session,
         id: PlayerId,
     ) -> Option<&'a [Vec<u32>; 4]> {
         if id == self.id {
-            self.avatar.filter(|v| v.dead).map(|_| &game.clothes.layers)
+            self.visible_own_avatar(game).map(|_| &game.clothes.layers)
         } else {
             self.others
                 .iter()
@@ -2044,7 +2060,7 @@ impl Client {
 
     pub fn avatar_profile(&self, game: &Session, id: PlayerId) -> Option<(bool, String)> {
         if id == self.id {
-            self.avatar.filter(|v| v.dead).map(|_| {
+            self.visible_own_avatar(game).map(|_| {
                 (
                     game.player_female,
                     sc_core::player_profile::texture_path(&game.player_skin, game.player_female),
@@ -2140,8 +2156,8 @@ impl AvatarPose {
             .with_rotation(self.yaw * tilt)
     }
 
-    pub fn light_probe(&self, transform: &Transform) -> IVec3 {
-        transform.transform_point(Vec3::Y * 0.8).floor().as_ivec3()
+    pub fn light_probe(&self, transform: &Transform) -> Vec3 {
+        transform.translation + transform.up() * (0.95 * sc_world::locomotion::HEIGHT)
     }
 
     pub fn swing(&self) -> f32 {
@@ -2202,12 +2218,14 @@ pub fn avatars(
         .iter()
         .map(|view| (view.id, AvatarTarget::from(view)))
         .collect();
-    if let Some(own) = client.avatar.filter(|target| target.dead) {
+    if let Some(own) = client.visible_own_avatar(&game) {
         targets.insert(client.id, own);
     }
     for (entity, id, mut pose, mut transform) in &mut avatars {
         if let Some(target) = targets.remove(&id.0) {
-            *transform = pose.advance(target, dt);
+            let next = pose.advance(target, dt);
+            transform.translation = next.translation;
+            transform.rotation = next.rotation;
         } else {
             commands.entity(entity).despawn();
         }
@@ -2238,6 +2256,12 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
     client.others.push(RemotePlayerView::from(&remote));
     let mut session = Session::from_welcome(&Welcome::menu());
     session.playing = true;
+    session.intro = Some(crate::IntroCameraMove {
+        home: Vec3::from_array(owner.position),
+        start: Vec3::Y * 10.,
+        look_at: Vec3::X,
+        started: true,
+    });
     let mut app = App::new();
     app.add_plugins(bevy::time::TimePlugin)
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
@@ -2250,6 +2274,13 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
     let mut query = app
         .world_mut()
         .query::<(&PlayerAvatar, &AvatarPose, &Transform)>();
+    let (_, pose, _) = query
+        .iter(app.world())
+        .find(|(id, _, _)| id.0 == owner.id)
+        .unwrap();
+    assert_eq!(pose.feet, AvatarTarget::from(&owner).feet());
+    app.world_mut().resource_mut::<Session>().intro = None;
+    app.update();
     assert_eq!(query.single(app.world()).unwrap().0.0, remote.id);
 
     remote.position[0] += 0.3;
@@ -2272,7 +2303,7 @@ fn avatar_walks_falls_and_hides_its_body_on_respawn() {
         .iter(app.world())
         .find(|(id, _, _)| id.0 == 1)
         .unwrap();
-    assert_eq!(pose.light_probe(corpse).y, pose.feet.floor().as_ivec3().y);
+    assert_eq!(pose.light_probe(corpse).y.floor(), pose.feet.y.floor());
     assert!(corpse.up().y.abs() < 0.01);
     owner.health = 1.;
     app.world_mut().resource_mut::<Client>().avatar = Some(AvatarTarget::from(&owner));

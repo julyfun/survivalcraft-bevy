@@ -1,4 +1,5 @@
 use sc_client::{
+    client::Client,
     InitialView,
     Player,
     Session,
@@ -12,14 +13,14 @@ pub struct Ship {
     heading: f32,
 }
 #[derive(Component)]
-pub struct ShorePlayer;
-#[derive(Component)]
 pub struct Message;
 pub use sc_client::IntroCameraMove as CameraMove;
 
 pub fn setup(
     mut commands: Commands,
     view: Res<InitialView>,
+    mut body: Single<&mut Player>,
+    mut client: ResMut<Client>,
     world: Res<Terrain>,
     mut game: ResMut<Session>,
     assets: Res<AssetServer>,
@@ -69,12 +70,9 @@ pub fn setup(
         Transform::from_translation(ship).with_rotation(Quat::from_rotation_y(heading)),
         Ship { heading },
     ));
-    commands.spawn((
-        ShorePlayer,
-        WorldAssetRoot(assets.load(sc_core::player_profile::model_asset(game.player_female))),
-        Transform::from_translation(view.0 - sc_world::locomotion::EYE * Vec3::Y)
-            .with_rotation(Quat::from_rotation_y(heading)),
-    ));
+    body.yaw = heading;
+    body.pitch = -0.06;
+    client.sync_avatar_look(&body);
     commands.spawn((
         Message,
         Text::new(""),
@@ -98,15 +96,13 @@ pub fn setup(
         started: false,
     });
 }
-#[allow(clippy::too_many_arguments)] // Bevy system parameters.
 pub fn update(
     mut commands: Commands,
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut game: ResMut<Session>,
-    mut player: Single<(&mut Transform, &mut Player)>,
+    mut player: Single<(&mut Transform, &Player)>,
     mut ships: Query<(Entity, &mut Transform, &Ship), Without<Player>>,
-    avatar: Query<Entity, With<ShorePlayer>>,
     mut message: Query<&mut Text, With<Message>>,
 ) {
     let t = game.elapsed as f32;
@@ -140,13 +136,8 @@ pub fn update(
         camera.look_at(intro.look_at, Vec3::Y);
         if camera.translation.distance(intro.home) < 0.3 || keys.just_pressed(KeyCode::Space) {
             camera.translation = intro.home;
-            let dir = (intro.look_at - intro.home).normalize();
-            body.yaw = (-dir.x).atan2(-dir.z);
-            body.pitch = -0.06;
+            camera.rotation = Quat::from_euler(EulerRot::YXZ, body.yaw, body.pitch, 0.);
             game.intro = None;
-            for entity in &avatar {
-                commands.entity(entity).despawn();
-            }
         }
     }
     for (entity, mut transform, ship) in &mut ships {

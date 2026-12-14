@@ -295,7 +295,7 @@ pub struct Presentation {
     textures: BTreeMap<String, Handle<Image>>,
     portraits: Option<Visual>,
     skin_previews: Vec<SkinPreview>,
-    avatars: BTreeMap<u64, Visual>,
+    avatars: BTreeMap<u64, WorldVisual>,
 }
 struct SkinPreview {
     target: Handle<Image>,
@@ -312,8 +312,13 @@ struct HeldVisual {
     texture: String,
     material: Option<Handle<crate::air_fog_view::FogMaterial>>,
 }
+struct WorldVisual {
+    root: Entity,
+    visual: Visual,
+    level: f32,
+    next_sample: f64,
+}
 struct Visual {
-    root: Option<Entity>,
     layers: Layers,
     skin: String,
     female: bool,
@@ -403,19 +408,18 @@ fn visual(
     layers: &Layers,
     skin_path: &str,
     female: bool,
-    display: &Presentation,
+    textures: &BTreeMap<String, Handle<Image>>,
     images: &mut Assets<Image>,
     materials: &mut Assets<ClothingMaterial>,
     terrain_tint: Option<Color>,
 ) -> Option<Visual> {
-    let inner = compose(layers, skin_path, false, &display.textures, images)?;
-    let outer = compose(layers, skin_path, true, &display.textures, images)?;
+    let inner = compose(layers, skin_path, false, textures, images)?;
+    let outer = compose(layers, skin_path, true, textures, images)?;
     let textures = [images.add(inner), images.add(outer)];
     let materials = textures
         .each_ref()
         .map(|texture| materials.add(clothing_material(texture.clone(), terrain_tint)));
     Some(Visual {
-        root: None,
         layers: layers.clone(),
         skin: skin_path.into(),
         female,
@@ -606,9 +610,40 @@ fn spawn_portrait_camera(
         .id()
 }
 
+fn model_scale(female: bool) -> Vec3 {
+    if female {
+        Vec3::new(0.92, 0.96, 0.92)
+    } else {
+        Vec3::ONE
+    }
+}
+
+fn model_light(terrain: &sc_world::terrain::Terrain, point: Vec3) -> Option<f32> {
+    let p = point - Vec3::splat(0.5);
+    let base = p.floor().as_ivec3();
+    let mut corners = [[[0.; 2]; 2]; 2];
+    for (x, plane) in corners.iter_mut().enumerate() {
+        for (y, row) in plane.iter_mut().enumerate() {
+            for (z, level) in row.iter_mut().enumerate() {
+                let cell = base + IVec3::new(x as i32, y as i32, z as i32);
+                *level = f32::from(terrain.try_light_at(cell)?);
+            }
+        }
+    }
+    Some(crate::vertex_light::trilinear(corners, p - p.floor()).clamp(0., 15.))
+}
+
+fn model_tint(level: f32) -> Color {
+    let low = crate::render::light_intensity(level.floor() as u8);
+    let high = crate::render::light_intensity(level.ceil() as u8);
+    let value = low.lerp(high, level.fract());
+    Color::srgb(value, value, value)
+}
+
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct View<'w> {
     game: Res<'w, Session>,
+    time: Res<'w, Time>,
     portrait: Option<Res<'w, sc_client::bridge::PortraitPreview>>,
     client: Res<'w, Client>,
     catalog: Res<'w, sc_world::catalog::Catalog>,
@@ -627,11 +662,12 @@ pub fn update(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ClothingMaterial>>,
     mut fog_materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
-    roots: Query<(Entity, &PlayerAvatar, &AvatarPose, &Transform)>,
+    mut roots: Query<(Entity, &PlayerAvatar, &AvatarPose, &mut Transform)>,
     mut cameras: Query<&mut Camera>,
 ) {
     let View {
         game,
+        time,
         portrait,
         client,
         catalog,
@@ -715,11 +751,7 @@ pub fn update(
     let portrait_skin =
         sc_core::player_profile::texture_path(&game.player_skin, game.player_female);
     let portrait_female = game.player_female;
-    let portrait_scale = if portrait_female {
-        Vec3::new(0.92, 0.96, 0.92)
-    } else {
-        Vec3::ONE
-    };
+    let portrait_scale = model_scale(portrait_female);
     if active
         && display.portraits.as_ref().is_none_or(|v| {
             v.layers != portrait_layers
@@ -746,7 +778,7 @@ pub fn update(
             &portrait_layers,
             &portrait_skin,
             portrait_female,
-            &display,
+            &display.textures,
             &mut images,
             &mut materials,
             None,
@@ -848,114 +880,104 @@ pub fn update(
     let removed: Vec<_> = display
         .avatars
         .iter()
-        .filter(|(_, visual)| visual.root.is_none_or(|root| roots.get(root).is_err()))
+        .filter(|(_, visual)| !roots.contains(visual.root))
         .map(|(&id, _)| id)
         .collect();
     for id in removed {
         if let Some(v) = display.avatars.remove(&id) {
-            release(v, &mut commands, &mut images, &mut materials, &mut fog_materials);
+            release(v.visual, &mut commands, &mut images, &mut materials, &mut fog_materials);
         }
     }
     if !roots.is_empty() && display.rig.is_empty() {
         display.rig = avatar_rig(geometry, &mut meshes);
     }
-    for (root, avatar, pose, transform) in &roots {
+    let now = time.elapsed_secs_f64();
+    let display = &mut *display;
+    for (root, avatar, pose, mut transform) in &mut roots {
         let Some(layers) = client.avatar_layers(&game, avatar.0) else {
             continue;
         };
-        let (avatar_female, avatar_skin) = client
-            .avatar_profile(&game, avatar.0)
-            .unwrap_or_else(|| (false, sc_core::player_profile::texture_path("", false)));
-        let light = terrain.light_at(pose.light_probe(transform));
-        let brightness = crate::render::light_intensity(light);
-        // World lighting values scale sRGB texture bytes.
-        let tint = Color::srgb(brightness, brightness, brightness);
-        if let Some(v) = display.avatars.get_mut(&avatar.0) {
+        let Some((avatar_female, avatar_skin)) = client.avatar_profile(&game, avatar.0) else {
+            continue;
+        };
+        transform.scale = model_scale(avatar_female);
+        let sample = || model_light(&terrain, pose.light_probe(&transform));
+        let next_sample = now + 0.1;
+        let world = match display.avatars.entry(avatar.0) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let level = sample().unwrap_or_else(|| {
+                    f32::from(sc_world::lighting::sky(game.environment.sky, game.environment.moon))
+                });
+                let Some(mut v) = visual(
+                    layers,
+                    &avatar_skin,
+                    avatar_female,
+                    &display.textures,
+                    &mut images,
+                    &mut materials,
+                    Some(model_tint(level)),
+                ) else {
+                    continue;
+                };
+                for part in &display.rig {
+                    let limb = AvatarLimb {
+                        swing: part.swing,
+                        arm: part.arm,
+                    };
+                    let child = commands
+                        .spawn((
+                            Mesh3d(part.mesh.clone()),
+                            MeshMaterial3d(v.materials[part.layer].clone()),
+                            Transform::from_translation(part.pivot)
+                                .with_rotation(limb.rotation(pose)),
+                            limb,
+                            ChildOf(root),
+                        ))
+                        .id();
+                    if part.arm == ArmRole::Right {
+                        let held = commands
+                            .spawn((AvatarHeldItem, Visibility::Hidden, ChildOf(child)))
+                            .id();
+                        v.held.entity = Some(held);
+                        v.entities.push(held);
+                    }
+                    v.entities.push(child);
+                }
+                entry.insert(WorldVisual {
+                    root,
+                    visual: v,
+                    level,
+                    next_sample,
+                })
+            }
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+        };
+        let v = &mut world.visual;
+        if now >= world.next_sample {
+            world.next_sample = next_sample;
+            world.level = sample().unwrap_or(world.level);
+            let tint = model_tint(world.level);
             for handle in &v.materials {
-                if materials
-                    .get(handle)
-                    .is_some_and(|m| m.base.base_color != tint)
+                if materials.get(handle).is_some_and(|m| m.base.base_color != tint)
                     && let Some(mut material) = materials.get_mut(handle)
                 {
                     material.base.base_color = tint;
                 }
             }
-            sync_held_item(
-                &mut commands,
-                &mut v.held,
-                pose,
-                light,
-                &catalog,
-                &assets,
-                &mut meshes,
-                &mut fog_materials,
-            );
-            if &v.layers == layers && v.skin == avatar_skin && v.female == avatar_female {
-                continue;
-            }
         }
-        if let Some(mut v) = display.avatars.remove(&avatar.0) {
-            refresh(
-                &mut v,
-                layers,
-                &avatar_skin,
-                avatar_female,
-                &display.textures,
-                &mut images,
-            );
-            display.avatars.insert(avatar.0, v);
-            continue;
+        if &v.layers != layers || v.skin != avatar_skin || v.female != avatar_female {
+            refresh(v, layers, &avatar_skin, avatar_female, &display.textures, &mut images);
         }
-        let Some(mut v) = visual(
-            layers,
-            &avatar_skin,
-            avatar_female,
-            &display,
-            &mut images,
-            &mut materials,
-            Some(tint),
-        ) else {
-            continue;
-        };
-        v.root = Some(root);
-        let mut hand2 = None;
-        for part in &display.rig {
-            let limb = AvatarLimb {
-                swing: part.swing,
-                arm: part.arm,
-            };
-            let child = commands
-                .spawn((
-                    Mesh3d(part.mesh.clone()),
-                    MeshMaterial3d(v.materials[part.layer].clone()),
-                    Transform::from_translation(part.pivot).with_rotation(limb.rotation(pose)),
-                    limb,
-                    ChildOf(root),
-                ))
-                .id();
-            if part.arm == ArmRole::Right {
-                hand2 = Some(child);
-            }
-            v.entities.push(child);
-        }
-        if let Some(hand) = hand2 {
-            let held_entity = commands
-                .spawn((AvatarHeldItem, Visibility::Hidden, ChildOf(hand)))
-                .id();
-            v.held.entity = Some(held_entity);
-            v.entities.push(held_entity);
-            sync_held_item(
-                &mut commands,
-                &mut v.held,
-                pose,
-                light,
-                &catalog,
-                &assets,
-                &mut meshes,
-                &mut fog_materials,
-            );
-        }
-        display.avatars.insert(avatar.0, v);
+        sync_held_item(
+            &mut commands,
+            &mut v.held,
+            pose,
+            world.level.round() as u8,
+            &catalog,
+            &assets,
+            &mut meshes,
+            &mut fog_materials,
+        );
     }
 }
 pub fn animate(
@@ -1011,9 +1033,22 @@ fn capture(
 }
 
 #[cfg(test)]
-mod held_transform_tests {
+mod tests {
     use super::*;
     use sc_world::catalog::InHand;
+
+    #[test]
+    fn model_light_interpolates_cell_centers_and_requires_all_neighbors() {
+        let mut terrain = sc_world::terrain::Terrain::new(42, true);
+        let mut chunk = sc_world::terrain::Chunk::empty();
+        let mut light = sc_world::sections::LightSections::uniform(0);
+        light.set_index(0, 12);
+        chunk.light = Some(light);
+        terrain.chunks.insert(IVec2::ZERO, chunk);
+        assert_eq!(model_light(&terrain, Vec3::splat(0.5)), Some(12.));
+        assert_eq!(model_light(&terrain, Vec3::ONE), Some(1.5));
+        assert_eq!(model_light(&terrain, Vec3::new(0., 1., 1.)), None);
+    }
 
     #[test]
     fn third_person_held_transform_matches_block_spear_and_three_axis_order() {

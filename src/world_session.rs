@@ -76,7 +76,6 @@ pub fn clear(world: &mut World) {
     despawn::<sc_render::lightning_view::ThunderSound>(world);
     despawn::<sc_render::hit_value_view::Glyphs>(world);
     despawn::<sc_render::intro::Ship>(world);
-    despawn::<sc_render::intro::ShorePlayer>(world);
     despawn::<sc_render::intro::Message>(world);
     let world_audio: Vec<_> = world
         .query_filtered::<Entity, (

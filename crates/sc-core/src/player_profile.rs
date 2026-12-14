@@ -76,14 +76,6 @@ pub fn texture_path(skin: &str, female: bool) -> String {
     format!("Textures/Creatures/{}.png", normalize_skin(skin, female))
 }
 
-pub fn model_asset(female: bool) -> &'static str {
-    if female {
-        "imported/Models/HumanFemale.glb#Scene0"
-    } else {
-        "imported/Models/HumanMale.glb#Scene0"
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Voice {
     pub pain: &'static str,

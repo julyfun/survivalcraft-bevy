@@ -422,13 +422,16 @@ impl Terrain {
         tint_color(id, t, h, p.y, top)
     }
     pub fn light_at(&self, p: IVec3) -> u8 {
+        self.try_light_at(p).unwrap_or(0)
+    }
+    pub fn try_light_at(&self, p: IVec3) -> Option<u8> {
         if !(0..256).contains(&p.y) {
-            return 0;
+            return None;
         }
         self.chunks
             .get(&key(p))
             .and_then(|c| c.light.as_ref())
-            .map_or(0, |v| v.get((p.x & 15) as usize, p.y, (p.z & 15) as usize))
+            .map(|v| v.get((p.x & 15) as usize, p.y, (p.z & 15) as usize))
     }
     pub fn display_light_at(&self, p: IVec3) -> u8 {
         self.display_sample(p).1
