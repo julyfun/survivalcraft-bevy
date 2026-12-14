@@ -375,7 +375,6 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                             sky::setup,
                             sky_ui::setup,
                             stars_ui::setup,
-                            intro::setup,
                             item_icons::setup,
                             weapon_view::setup,
                             voltage_ui::setup,
@@ -389,6 +388,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                 )
                     .chain()
                     .run_if(needs_world_setup),
+                intro::setup.run_if(resource_changed::<InitialView>.and_then(world_active)),
                 ApplyDeferred,
                 first_person::attach_camera.run_if(world_active),
                 (
