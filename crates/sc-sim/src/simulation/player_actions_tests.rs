@@ -489,3 +489,71 @@ fn saddle_taps_stop_at_the_first_body_or_terrain_without_attacking() {
         assert!(world.outbox().is_empty());
     }
 }
+
+#[test]
+fn boat_placement_uses_the_surface_hit_and_respects_inventory_and_limit() {
+    for (value, survival, nearby) in [(3, true, 0), (18, false, 0), (18, true, 5), (3, true, 6)] {
+        let (mut world, mut actor) = fixture(178);
+        if !survival {
+            actor.view.inventory.enable_creative();
+        }
+        let eye = Vec3::from_array(actor.view.position);
+        let cell = eye.floor().as_ivec3() - IVec3::Y;
+        world.terrain_mut().edit(cell, value);
+        let hit = sc_world::raycast::action(
+            world.terrain(),
+            eye,
+            Vec3::NEG_Y,
+            Some(178),
+            false,
+            survival,
+        )
+        .unwrap();
+        assert_eq!(hit.cell, cell);
+        actor.input.use_item = true;
+        actor.input.action_direction = Some(Vec3::NEG_Y.to_array());
+        actor.input.target = Some(sc_world::protocol::Target {
+            cell: cell.to_array(),
+            value,
+            revision: 0,
+        });
+        add_resident(&mut world, actor);
+        for i in 0..nearby {
+            world
+                .spawn_creature_from_template(
+                    42,
+                    "Boat",
+                    hit.point + Vec3::X * (2. + i as f32),
+                    0.,
+                    0.,
+                )
+                .unwrap();
+        }
+        world
+            .run_player_action(
+                Rules {
+                    survival,
+                    ..default()
+                },
+                1,
+                true,
+                true,
+            )
+            .unwrap();
+        let full = nearby == 6;
+        assert_eq!(world.creature_count(), (nearby + 1).min(6));
+        assert_eq!(
+            world.player(1).unwrap().view.inventory.item(0),
+            (full || !survival).then_some(178)
+        );
+        assert_eq!(world.save_requested(), !full);
+        if full {
+            assert!(world.outbox().iter().any(|(_, msg)| matches!(msg, sc_world::protocol::ServerMessage::Notification(text) if text == "Too many boats")));
+        } else {
+            let boat = world.creatures().next_back().unwrap();
+            assert_eq!(boat.view.model, "Boat");
+            assert_eq!(boat.view.position, hit.point.to_array());
+            assert!((0. ..std::f32::consts::TAU).contains(&boat.view.yaw));
+        }
+    }
+}

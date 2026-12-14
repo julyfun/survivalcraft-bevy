@@ -112,6 +112,12 @@ pub fn update(
         .enumerate()
         .map(|(i, v)| (v.id, i))
         .collect();
+    let pose = |v: &sc_world::protocol::CreatureView| {
+        v.pose.clone().unwrap_or_else(|| sc_world::creature_model::View {
+            opacity: 1.,
+            ..default()
+        })
+    };
     let seat = |v: &sc_world::protocol::CreatureView| {
         let profiles = &catalog.database_profiles().ok()?.riding;
         Some(Seat {
@@ -136,10 +142,7 @@ pub fn update(
                 animal.texture = texture(&assets, &v.model);
             }
             animal.alive = v.health > 0.;
-            animal.pose = v.pose.clone().unwrap_or(sc_world::quadruped::View {
-                opacity: 1.,
-                ..default()
-            });
+            animal.pose = pose(v);
         } else {
             for owned in &animal.materials {
                 materials.assets.remove(owned.handle.id());
@@ -165,10 +168,7 @@ pub fn update(
                 texture: texture(&assets, &v.model),
                 height: catalog.bodies.get(&v.model).map_or(1., |p| p.size[1]),
                 alive: v.health > 0.,
-                pose: v.pose.clone().unwrap_or(sc_world::quadruped::View {
-                    opacity: 1.,
-                    ..default()
-                }),
+                pose: pose(v),
                 materials: Vec::new(),
             },
         ));

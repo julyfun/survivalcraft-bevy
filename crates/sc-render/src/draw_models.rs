@@ -254,6 +254,8 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
+const BOAT_TEXTURE: &str = "Textures/Boat.png";
+
 fn decode_geometry_body(input: &mut impl Read, meta: &GeometryMeta) -> io::Result<Geometry> {
     let mut vertices = Vec::with_capacity(meta.vertex_count as usize);
     for _ in 0..meta.vertex_count {
@@ -271,6 +273,12 @@ fn decode_geometry_body(input: &mut impl Read, meta: &GeometryMeta) -> io::Resul
             return Err(invalid(format!("Invalid vertex for {}", meta.texture)));
         }
         vertices.push(vertex);
+    }
+    if meta.texture == BOAT_TEXTURE {
+        // Expand BoatItem's atlas tile (4, 0) to the standalone texture.
+        for vertex in &mut vertices {
+            vertex.uv = [vertex.uv[0] * 16. - 4., vertex.uv[1] * 16.];
+        }
     }
     let mut indices = Vec::with_capacity(meta.index_count as usize);
     for _ in 0..meta.index_count {
@@ -393,12 +401,6 @@ fn scan_stream(input: &mut impl Read, source: &'static [u8], gzipped: bool) -> i
             index_count,
         });
     }
-    let store = Arc::new(GeometryStore {
-        source,
-        gzipped,
-        meta,
-        cache: Mutex::new(GeometryCache::default()),
-    });
     let mut models = Vec::with_capacity(model_count as usize);
     let mut lookup = BTreeMap::new();
     for _ in 0..model_count {
@@ -406,23 +408,35 @@ fn scan_stream(input: &mut impl Read, source: &'static [u8], gzipped: bool) -> i
         let mut geometry = [0; 6];
         for index in &mut geometry {
             let slot = word(input)? as usize;
-            if slot >= store.meta.len() {
+            if slot >= meta.len() {
                 return Err(invalid(format!("Invalid geometry index for item {value}")));
             }
             *index = slot;
         }
         let billboard = word(input)? != 0;
-        let model = Model {
+        if value == 178 {
+            // BoatItem already includes the -0.4 Y offset in every draw pose.
+            for slot in geometry {
+                meta[slot].texture = BOAT_TEXTURE.into();
+            }
+        }
+        let icon_view = vector(input)?;
+        let icon_offset = vector(input)?;
+        let icon_scale = float(input)?;
+        let first_person_scale = float(input)?;
+        let first_person_rotation = vector(input)?;
+        let first_person_offset = vector(input)?;
+        let model = move |store| Model {
             value,
-            store: Arc::clone(&store),
+            store,
             geometry,
             billboard,
-            icon_view: vector(input)?,
-            icon_offset: vector(input)?,
-            icon_scale: float(input)?,
-            first_person_scale: float(input)?,
-            first_person_rotation: vector(input)?,
-            first_person_offset: vector(input)?,
+            icon_view,
+            icon_offset,
+            icon_scale,
+            first_person_scale,
+            first_person_rotation,
+            first_person_offset,
         };
         if lookup.insert(value, models.len()).is_some() {
             return Err(invalid(format!(
@@ -435,6 +449,16 @@ fn scan_stream(input: &mut impl Read, source: &'static [u8], gzipped: bool) -> i
     if input.read(&mut trailing)? != 0 {
         return Err(invalid("Invalid block draw model table length"));
     }
+    let store = Arc::new(GeometryStore {
+        source,
+        gzipped,
+        meta,
+        cache: Mutex::new(GeometryCache::default()),
+    });
+    let models = models
+        .into_iter()
+        .map(|build| build(Arc::clone(&store)))
+        .collect();
     Ok(Data {
         store,
         models,

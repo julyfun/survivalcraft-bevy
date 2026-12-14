@@ -59,7 +59,7 @@ fn exit_offset(terrain: &Terrain, body: &PhysicalBody, facing: f32, mut offset: 
 }
 
 impl Rider {
-    fn view(&self) -> RidingView {
+    pub(super) fn view(&self) -> RidingView {
         let phase = match self.state {
             State::Mounting(_) => RidePhase::Mounting,
             State::Riding { .. } => RidePhase::Riding,
@@ -596,6 +596,30 @@ mod tests {
             Vec3::new(-1.5, 0.3, 0.),
             std::f32::consts::FRAC_PI_3,
         );
+    }
+
+    #[test]
+    fn boat_receives_only_active_seated_input() {
+        let (mut app, boat) = scene_with(1, "Boat");
+        let world = app.world_mut();
+        let player = world.resource::<Identities>().players[&1];
+        step(world, false);
+        step(world, true);
+        let drive = |world: &mut World, active| {
+            let input = &mut world.get_mut::<Controller>(player).unwrap().input;
+            input.active = active;
+            input.axes = [1., 0., -1.];
+            let body = &mut world.get_mut::<PhysicalBody>(boat).unwrap().body;
+            body.standing = None;
+            body.immersion_factor = 0.2;
+            world.run_system_cached(boat::drive).unwrap();
+            world.get::<CreatureFacing>(boat).unwrap().0
+        };
+        assert_eq!(drive(world, true), 0.);
+        settle(world);
+        assert_eq!(drive(world, false), 0.);
+        assert!(drive(world, true) < 0.);
+        assert!(world.get::<PhysicalBody>(boat).unwrap().body.velocity[2] < 0.);
     }
 
     #[test]

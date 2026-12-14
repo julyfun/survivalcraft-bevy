@@ -3,6 +3,7 @@
 pub mod actors;
 pub mod blast_runtime;
 mod blast_step;
+mod boat;
 pub mod brains;
 pub mod campfires;
 pub mod circuits;
@@ -381,6 +382,7 @@ fn configure_fixture_schedule(app: &mut App) {
                 drive_players,
                 collect_navigation_bodies,
                 drive_creatures,
+                boat::drive,
                 motion::capture_footfalls,
             )
                 .chain()

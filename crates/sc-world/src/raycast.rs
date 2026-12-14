@@ -7,13 +7,14 @@ use bevy::math::{IVec3, Vec3};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Digging,
+    DiggingWithWater,
     Interaction,
     Gathering,
 }
 impl Mode {
     fn bit(self) -> u8 {
         match self {
-            Self::Digging => 1,
+            Self::Digging | Self::DiggingWithWater => 1,
             Self::Interaction => 2,
             Self::Gathering => 4,
         }
@@ -253,7 +254,10 @@ pub fn cast_from_eye(
     for _ in 0..64 {
         let value = world.value(cell);
         let id = (value & 1023) as u16;
-        if id != 0 && world.ray_flags[id as usize] & mode.bit() != 0 {
+        if id != 0
+            && (world.ray_flags[id as usize] & mode.bit() != 0
+                || mode == Mode::DiggingWithWater && fluids::is_water(id))
+        {
             let origin = cell.as_vec3();
             let hit = crate::shapes::boxes(value)
                 .iter()
@@ -306,6 +310,8 @@ pub fn is_match(item: Option<u32>) -> bool {
 pub fn block_mode(item: Option<u32>, dig: bool) -> Mode {
     if dig || is_match(item) {
         Mode::Digging
+    } else if item.is_some_and(|v| v & 1023 == 178) {
+        Mode::DiggingWithWater
     } else {
         Mode::Interaction
     }

@@ -568,6 +568,7 @@ pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
 }
 
 #[derive(Component, Clone)]
+#[component(on_insert = super::boat::sync_template)]
 pub struct CreatureIdentity {
     pub model: String,
     pub home: [f32; 2],

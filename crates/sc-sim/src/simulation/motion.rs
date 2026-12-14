@@ -53,6 +53,7 @@ pub fn configure(app: &mut App) {
                 drive_players,
                 collect_navigation_bodies,
                 drive_creatures,
+                boat::drive,
                 capture_footfalls,
                 register_bodies,
                 integrate_bodies,
@@ -75,6 +76,7 @@ pub fn configure(app: &mut App) {
                 drive_players,
                 collect_navigation_bodies,
                 drive_creatures,
+                boat::drive,
                 capture_footfalls,
             )
                 .chain()

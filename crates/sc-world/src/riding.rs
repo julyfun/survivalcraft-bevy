@@ -56,6 +56,7 @@ pub fn score_mount(
 pub struct Mount {
     pub mount_offset: [f32; 3],
     pub dismount_offset: [f32; 3],
+    pub boat: bool,
     pub steed: bool,
     pub dump_rider: bool,
     pub stubborn_probability: Option<f32>,
@@ -127,6 +128,7 @@ impl Profiles {
                 Mount {
                     mount_offset: offset("MountOffset")?,
                     dismount_offset: offset("DismountOffset")?,
+                    boat: !get("Boat")?.is_empty(),
                     steed: base.is_some() && !get("SteedBehavior")?.is_empty(),
                     dump_rider: !get("DumpRiderBehavior")?.is_empty(),
                     stubborn_probability,
@@ -430,7 +432,7 @@ fn riding_templates_inherit_offsets_and_behavior_overrides() {
     }
     assert_eq!(p.mounts["Donkey"].stubborn_probability, Some(0.5));
     let boat = &p.mounts["Boat"];
-    assert!(!boat.steed && !boat.dump_rider && boat.stubborn_probability.is_none());
+    assert!(boat.boat && !boat.steed && !boat.dump_rider && boat.stubborn_probability.is_none());
 }
 
 #[test]

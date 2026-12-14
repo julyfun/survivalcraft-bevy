@@ -29,6 +29,7 @@ pub fn profiles() -> Result<&'static BTreeMap<String, Profile>, String> {
                 "BirdModel",
                 "FlightlessBirdModel",
                 "HumanModel",
+                "SimpleModel",
             ] {
                 let values = sc_world::body_profile::component(entity, component, &by, 0)?;
                 let Some(model) = values.get("ModelName").filter(|name| !name.is_empty()) else {

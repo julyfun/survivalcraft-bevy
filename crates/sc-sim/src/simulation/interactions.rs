@@ -639,10 +639,10 @@ pub(super) fn run_action(
                 return Ok(false);
             }
             Resolution::Saddle(target) => {
-                if let BodyId::Creature(id) = target && residents::saddle(world, id)? {
-                    run_edit(world, player, Edit::RemoveSelected(1))?;
-                    publish_place(world, player);
-                    world.resource_mut::<SaveRequest>().record(true);
+                if let BodyId::Creature(id) = target
+                    && residents::saddle(world, id)?
+                {
+                    finish_placement(world, player)?;
                 }
                 return Ok(true);
             }
@@ -682,6 +682,13 @@ pub(super) fn run_action(
     }
 }
 
+fn finish_placement(world: &mut World, player: PlayerId) -> Result<(), String> {
+    run_edit(world, player, Edit::RemoveSelected(1))?;
+    publish_place(world, player);
+    world.resource_mut::<SaveRequest>().record(true);
+    Ok(())
+}
+
 fn use_block(
     world: &mut World,
     player: PlayerId,
@@ -689,6 +696,17 @@ fn use_block(
     loose_enabled: bool,
 ) -> Result<bool, String> {
     let cell = target.hit.cell;
+    if target.held.is_some_and(|value| value & 1023 == 178) {
+        if boat::place(world, player, target.hit.point)? {
+            finish_placement(world, player)?;
+        } else {
+            world
+                .resource_mut::<effects::Outbox>()
+                .0
+                .push((player, ServerMessage::Notification("Too many boats".into())));
+        }
+        return Ok(true);
+    }
     if target.hit.face == 4
         && target
             .held

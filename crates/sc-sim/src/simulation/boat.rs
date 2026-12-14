@@ -1,0 +1,153 @@
+use super::{entities::*, *};
+use bevy::ecs::{lifecycle::HookContext, world::DeferredWorld};
+use sc_world::locomotion::Body;
+
+#[derive(Component, Default)]
+pub(super) struct Boat {
+    turn_speed: f32,
+}
+
+pub(super) fn sync_template(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
+    let profiles = world.resource::<sc_world::riding::Profiles>();
+    let is_boat = world
+        .get::<CreatureIdentity>(entity)
+        .and_then(|kind| profiles.mounts.get(&kind.model))
+        .is_some_and(|profile| profile.boat);
+    if is_boat {
+        world
+            .commands()
+            .entity(entity)
+            .insert_if_new(Boat::default());
+    } else if world.get::<Boat>(entity).is_some() {
+        world.commands().entity(entity).remove::<Boat>();
+    }
+}
+
+impl Boat {
+    fn update(&mut self, body: &mut Body, yaw: &mut f32, axes: [f32; 3], dt: f32) {
+        self.turn_speed += 2.5 * dt * (axes[0] - self.turn_speed);
+        if body.immersion_factor <= 0.01
+            || body.immersion_factor > 0.95
+            || body.standing.is_some()
+            || body.standing_body.is_some()
+        {
+            return;
+        }
+        *yaw -= self.turn_speed * dt;
+        let forward = Quat::from_rotation_y(*yaw) * Vec3::NEG_Z;
+        body.velocity =
+            (Vec3::from_array(body.velocity) + forward * (3. * -axes[2] * dt)).to_array();
+    }
+}
+
+pub(super) fn drive(
+    frame: Res<Frame>,
+    riders: Query<(&riding::Rider, &Controller, &Conditions), With<Simulated>>,
+    mut boats: Query<
+        (&Identity, &mut Boat, &mut PhysicalBody, &mut CreatureFacing),
+        With<Simulated>,
+    >,
+) {
+    for (identity, mut boat, mut physical, mut facing) in &mut boats {
+        let axes = riders
+            .iter()
+            .find_map(|(rider, controller, conditions)| {
+                (rider.view().seated().map(BodyId::Creature) == Some(identity.id)
+                    && controller.active(frame.tick)
+                    && !conditions.sleep_blocked())
+                .then_some(controller.input.axes)
+            })
+            .unwrap_or([0.; 3]);
+        boat.update(&mut physical.body, &mut facing.0, axes, frame.dt);
+    }
+}
+
+pub(super) fn place(world: &mut World, player: PlayerId, point: Vec3) -> Result<bool, String> {
+    let ids = world.resource::<Identities>();
+    let mut boats = world
+        .resource::<SpatialIndex>()
+        .0
+        .around(point, 8.)
+        .into_iter()
+        .filter_map(|id| match id {
+            BodyId::Creature(id) => ids.creatures.get(&id),
+            BodyId::Player(_) => None,
+        })
+        .filter(|&&entity| world.get::<Boat>(entity).is_some());
+    if boats.nth(5).is_some() {
+        return Ok(false);
+    }
+    let seed = world.resource::<Rules>().seed;
+    let mut random =
+        sc_core::noise::Random::new(seed ^ world.resource::<Frame>().tick as u32 ^ player as u32);
+    let yaw = random.unit() * std::f32::consts::TAU;
+    residents::spawn_from_template(world, seed, "Boat", point, yaw, 0.)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boat_thrust_and_smoothed_steering_require_free_flotation() {
+        for sign in [-1., 1.] {
+            let mut boat = Boat::default();
+            let mut body = Body {
+                immersion_factor: 0.2,
+                ..default()
+            };
+            let mut yaw = 0.;
+            boat.update(&mut body, &mut yaw, [sign, 0., -sign], 0.1);
+            assert_eq!(boat.turn_speed, sign * 0.25);
+            assert_eq!(yaw, -sign * 0.025);
+            let forward = Quat::from_rotation_y(yaw) * Vec3::NEG_Z;
+            assert!(forward.x * sign > 0.);
+            assert!(Vec3::from_array(body.velocity).abs_diff_eq(forward * (0.3 * sign), 1e-6));
+            boat.update(&mut body, &mut yaw, [0.; 3], 0.1);
+            assert_eq!(boat.turn_speed, sign * 0.1875);
+        }
+        for (immersion_factor, standing, standing_body) in [
+            (0.01, None, None),
+            (0.96, None, None),
+            (0.2, Some(3), None),
+            (0.2, None, Some(BodyId::Creature(1))),
+        ] {
+            let mut body = Body {
+                immersion_factor,
+                standing,
+                standing_body,
+                ..default()
+            };
+            let mut yaw = 0.;
+            Boat::default().update(&mut body, &mut yaw, [1., 0., -1.], 0.1);
+            assert_eq!(yaw, 0.);
+            assert_eq!(body.velocity, [0.; 3]);
+        }
+    }
+
+    #[test]
+    fn boat_floats_in_still_water() {
+        let (mut app, _) = crate::simulation::tests::fixture();
+        let world = app.world_mut();
+        let catalog = Catalog::load(std::path::Path::new("assets")).unwrap();
+        let mut terrain = world.resource_mut::<Terrain>();
+        terrain.configure_blocks(&catalog);
+        for x in -2..=2 {
+            for z in -2..=2 {
+                terrain.edit(IVec3::new(x, 65, z), 18);
+            }
+        }
+        let mut body = Body {
+            profile: catalog.bodies["Boat"],
+            position: [0.5, 65.875, 0.5],
+            ..default()
+        };
+        for _ in 0..180 {
+            body.step(&terrain, &Control::default(), DT);
+        }
+        assert!(body.standing.is_none());
+        assert!((body.immersion_factor - 0.2).abs() < 0.02, "{body:?}");
+        assert!(body.velocity[1].abs() < 0.02);
+    }
+}
