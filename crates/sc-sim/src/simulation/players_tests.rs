@@ -1,6 +1,61 @@
 use super::*;
 use crate::authority::{Config, Core};
 
+#[test]
+fn pause_statistics_are_owner_scoped_paginated_and_persist_across_respawn() {
+    use sc_world::player_statistics::{DEATHS_PER_PAGE, Death};
+
+    let (_directory, mut core) = core();
+    let (owner, _) = core.join("Owner".into(), None).unwrap();
+    let (observer, _) = core.join("Observer".into(), None).unwrap();
+    let entity = core.player(owner).unwrap().entity;
+    let mut player = core
+        .simulation
+        .world
+        .get_mut::<CharacterValues>(entity)
+        .unwrap();
+    player.statistics.blocks_placed = 2;
+    player.deaths = (0..=DEATHS_PER_PAGE)
+        .map(|day| Death {
+            day: day as f64,
+            cause: "Test".into(),
+        })
+        .collect();
+    core.simulation
+        .respawn_player(owner, [0., 68., 0.], 42, true)
+        .unwrap();
+    core.save().unwrap();
+    let core = Core::open(core.launch_config(), core.simulation.catalog().clone()).unwrap();
+    let page = |id, offset| match core.pause_statistics(id, 7, offset).unwrap() {
+        ServerMessage::PauseStatistics {
+            request: 7,
+            offset: start,
+            summary,
+            deaths,
+            more,
+        } => {
+            assert_eq!(start, offset);
+            (summary, deaths, more)
+        }
+        other => panic!("Unexpected statistics response {other:?}"),
+    };
+    let (summary, deaths, more) = page(owner, 0);
+    let summary = summary.unwrap();
+    assert_eq!(summary.lifetime.blocks_placed, 2);
+    assert_eq!(summary.lifetime.respawns, 1);
+    assert_eq!(summary.lifetime.first_spawn, Some(0.));
+    assert_eq!(deaths.len(), DEATHS_PER_PAGE);
+    assert!(more);
+    let (summary, deaths, more) = page(owner, DEATHS_PER_PAGE);
+    assert!(summary.is_none());
+    assert_eq!(deaths[0].day, DEATHS_PER_PAGE as f64);
+    assert!(!more);
+    let (summary, deaths, more) = page(observer, 0);
+    assert_eq!(summary.unwrap().lifetime.blocks_placed, 0);
+    assert!(deaths.is_empty());
+    assert!(!more);
+}
+
 fn core() -> (tempfile::TempDir, Core) {
     let directory = tempfile::tempdir().unwrap();
     let core = Core::open(

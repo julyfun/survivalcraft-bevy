@@ -35,7 +35,9 @@ fn ecs_inventory_shared_chest_commands_reject_the_losing_stale_observation() {
     let first = spawn_player(app.world_mut(), actor, true).unwrap();
     let second = spawn_player(app.world_mut(), second, true).unwrap();
     let mut chest = sc_world::chest::Chest::new(19, 42);
-    chest.add(0, 9, 4);
+    let address = crafting_table::RESULT;
+    let chest_slot = chest.index(address).unwrap();
+    chest.add(chest_slot, 9, 4);
     let store = spawn_store(
         app.world_mut(),
         Store {
@@ -51,7 +53,7 @@ fn ecs_inventory_shared_chest_commands_reject_the_losing_stale_observation() {
             player,
             Operation::Transfer {
                 bench: Some(BenchTarget { cell, identity: 19 }),
-                slots: slots(26, 0, sample(9, 4), Slot::default()),
+                slots: slots(address, 0, sample(9, 4), Slot::default()),
             },
         );
     }
@@ -80,7 +82,8 @@ fn ecs_inventory_shared_chest_commands_reject_the_losing_stale_observation() {
     let Contents::Chest(chest) = &app.world().get::<Store>(store).unwrap().contents else {
         panic!()
     };
-    assert_eq!(chest.slot(0), Slot::default());
+    assert_eq!(chest.slot(chest_slot), Slot::default());
+    assert_eq!(app.world().get::<CharacterValues>(first).unwrap().statistics.items_crafted, 0);
     assert!(app.world().resource::<Requests>().0.is_empty());
 }
 
@@ -173,6 +176,7 @@ fn ecs_inventory_personal_recipe_consumption_and_remains_match_the_original_stor
     assert_eq!(equipment.inventory.slots, expected_bag.slots);
     assert_eq!(equipment.personal_crafting, expected_table);
     assert_eq!(equipment.inventory.slot(1), sample(21, 4));
+    assert_eq!(app.world().get::<CharacterValues>(entity).unwrap().statistics.items_crafted, 4);
     assert_eq!(
         equipment
             .personal_crafting

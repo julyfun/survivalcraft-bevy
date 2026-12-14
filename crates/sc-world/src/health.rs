@@ -12,6 +12,16 @@ pub struct Profile {
     pub fall: f32,
     pub fire: f32,
     pub corpse: f32,
+    #[serde(default)]
+    pub category: Category,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Category {
+    Land,
+    Water,
+    #[default]
+    Air,
 }
 #[derive(bevy::prelude::Resource, Clone)]
 pub struct Profiles(Arc<ProfileData>);
@@ -47,6 +57,12 @@ impl Profiles {
             let name = node
                 .attribute("Name")
                 .ok_or("Health template name is missing")?;
+            let creature = crate::body_profile::component(node, "Creature", &by, 0)?;
+            let category = match creature.get("Category").map(String::as_str) {
+                Some("LandPredator" | "LandOther") => Category::Land,
+                Some("WaterPredator" | "WaterOther") => Category::Water,
+                _ => Category::Air,
+            };
             let number = |key: &str| -> Result<f32, String> {
                 values
                     .get(key)
@@ -69,6 +85,7 @@ impl Profiles {
                     fall: number("FallResilience")?,
                     fire: number("FireResilience")?,
                     corpse: number("CorpseDuration")?,
+                    category,
                 },
             );
         }
@@ -118,6 +135,8 @@ pub struct State {
     /// Persisted authority clock: reconnecting cannot skip the respawn delay.
     pub death_tick: Option<u64>,
     #[serde(default)]
+    pub total_lost: f64,
+    #[serde(default)]
     pub despawn_time: Option<f64>,
     #[serde(default)]
     pub drop_random: Option<sc_core::noise::Random>,
@@ -139,6 +158,7 @@ impl Default for State {
             death_time: None,
             cause: String::new(),
             death_tick: None,
+            total_lost: 0.,
             despawn_time: None,
             drop_random: None,
             last: 0.,
@@ -195,6 +215,8 @@ impl State {
             && self.air.is_finite()
             && (0. ..=1.).contains(&self.air)
             && self.cause.len() <= 256
+            && self.total_lost.is_finite()
+            && self.total_lost >= 0.
     }
     pub fn view(&self, tick: u64) -> View {
         View {
@@ -221,6 +243,7 @@ impl State {
             return;
         }
         if *health > 0. {
+            self.total_lost += f64::from(amount.min(*health));
             *health = (*health - amount).clamp(0., 1.);
             if *health <= 0. {
                 self.cause = cause.into();

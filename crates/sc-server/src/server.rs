@@ -438,6 +438,7 @@ fn ordered_command(message: &ClientMessage) -> bool {
         ClientMessage::Command { .. }
             | ClientMessage::ViewRadius { .. }
             | ClientMessage::ResyncChunk { .. }
+            | ClientMessage::PauseStatistics { .. }
     )
 }
 
@@ -994,6 +995,15 @@ impl Runtime {
                         let k = IVec2::from_array(chunk_key);
                         peer.known.remove(&k);
                         peer.known_lights.remove(&k);
+                    }
+                    ClientMessage::PauseStatistics { request, offset } => {
+                        if let Some(message) = peer
+                            .id
+                            .and_then(|id| self.core.pause_statistics(id, request, offset))
+                            && peer.io.send(&message).is_err()
+                        {
+                            dead.push(i);
+                        }
                     }
                     ClientMessage::Command {
                         sequence,

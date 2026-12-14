@@ -234,7 +234,7 @@ impl Body {
         self.drive(world, input, dt);
         self.integrate(world, input, dt, &mut [], &mut Fluids::default(), 0.)
     }
-    pub fn drive(&mut self, world: &Terrain, input: &Control, dt: f32) {
+    pub fn drive(&mut self, world: &Terrain, input: &Control, dt: f32) -> bool {
         self.motion.slip = None;
         self.motion.footfalls.clear();
         self.stun_time = (self.stun_time - dt).max(0.);
@@ -242,8 +242,9 @@ impl Body {
             self.motion.gravity = true;
             self.motion.ground_drag = true;
             self.motion.water_drag = true;
-            return;
+            return false;
         }
+        let mut jumped = false;
         let mut velocity = Vec3::from_array(self.velocity);
         if !self.profile.can_crouch {
             self.crouch = 0.;
@@ -263,6 +264,7 @@ impl Body {
         let local = Vec3::new(axes.x, 0., axes.z) * if self.crouch > 0. { 0.66 } else { 1. };
         let basis = Quat::from_rotation_y(input.yaw);
         if self.drive_ladder(world, input, local, dt, flying) {
+            jumped = input.jump;
             velocity = Vec3::from_array(self.velocity);
         } else {
             self.motion.gravity = !flying;
@@ -314,6 +316,7 @@ impl Body {
                 }
             }
             if input.jump && (self.standing.is_some() || self.immersion_factor > 0.5) {
+                jumped = true;
                 self.target_crouch = 0.;
                 let speed = self.profile.jump * (0.25 * (input.speed_factor - 1.) + 1.);
                 velocity.y = (velocity.y + speed).min(speed);
@@ -328,6 +331,7 @@ impl Body {
             velocity = 25. * velocity.normalize();
         }
         self.velocity = velocity.to_array();
+        jumped
     }
     pub fn integrate(
         &mut self,

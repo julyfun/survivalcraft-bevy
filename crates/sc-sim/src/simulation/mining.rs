@@ -58,6 +58,7 @@ pub(super) fn run_action(
                     (cell, replacement, tool_level),
                 )
                 .map_err(|error| format!("Mining terrain mutation failed: {error}"))?;
+            players::statistics_mut(world, player)?.blocks_dug += 1;
             if world.resource::<Rules>().survival {
                 interactions::run_edit(world, player, interactions::Edit::DamageSelected)?;
             }

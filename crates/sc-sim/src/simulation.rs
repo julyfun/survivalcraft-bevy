@@ -554,7 +554,9 @@ fn drive_players(
             ..Default::default()
         };
         if life.health > 0. {
-            body.drive(&terrain, &control, frame.dt);
+            if body.drive(&terrain, &control, frame.dt) {
+                values.statistics.jumps += 1;
+            }
         } else {
             body.motion.gravity = true;
             body.motion.ground_drag = true;

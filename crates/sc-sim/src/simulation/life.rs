@@ -389,6 +389,7 @@ type PlayerData = (
 
 fn mark_dead(
     frame: &Frame,
+    day: f64,
     life: &mut Life,
     values: &mut CharacterValues,
     actions: &mut Actions,
@@ -398,6 +399,11 @@ fn mark_dead(
     let state = life.state.get_or_insert_with(Default::default);
     if state.death_tick.is_none() {
         state.death_tick = Some(frame.tick);
+        values.statistics.highest_level = values.statistics.highest_level.max(values.level);
+        values.deaths.push(sc_world::player_statistics::Death {
+            day,
+            cause: state.cause.clone(),
+        });
         values.level = (values.level / 2.).floor().max(1.);
         projection.0.mining = None;
         actions.open_bench = None;
@@ -454,6 +460,7 @@ fn drop_player(
 
 fn finalize_deaths(
     frame: Res<Frame>,
+    time: Res<timeflow::WorldTime>,
     rules: Res<Rules>,
     catalog: Res<Catalog>,
     mut players: Query<PlayerData>,
@@ -488,6 +495,7 @@ fn finalize_deaths(
         };
         mark_dead(
             &frame,
+            time.calendar.view(frame.age).day,
             &mut life,
             &mut values,
             &mut actions,
@@ -516,6 +524,7 @@ struct Environment<'w> {
 }
 fn update_players(
     environment: Environment,
+    time: Res<timeflow::WorldTime>,
     mut players: Query<PlayerData, (With<Simulated>, Without<BodyPending>)>,
     fires: Query<&ignition::BodyFire>,
     mut events: ResMut<Events>,
@@ -573,6 +582,7 @@ fn update_players(
         if life.health <= 0. {
             mark_dead(
                 &frame,
+                time.calendar.view(frame.age).day,
                 life,
                 &mut values,
                 &mut actions,

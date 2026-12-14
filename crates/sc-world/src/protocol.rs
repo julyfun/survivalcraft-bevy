@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 59;
+pub const VERSION: u32 = 60;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -189,6 +189,10 @@ pub enum ClientMessage {
     },
     ResyncChunk {
         key: [i32; 2],
+    },
+    PauseStatistics {
+        request: u64,
+        offset: usize,
     },
     Goodbye,
 }
@@ -483,6 +487,13 @@ pub enum ServerMessage {
         personal_crafting: crate::crafting_table::Table,
         clothes: crate::clothing::View,
     },
+    PauseStatistics {
+        request: u64,
+        offset: usize,
+        summary: Option<Box<crate::player_statistics::Summary>>,
+        deaths: Vec<crate::player_statistics::Death>,
+        more: bool,
+    },
     PlayerStatus {
         name: String,
         #[serde(default)]
@@ -596,7 +607,7 @@ mod remote_player_tests {
 
     #[test]
     fn remote_player_view_round_trips_held_item_and_aim_on_v59() {
-        assert_eq!(VERSION, 59);
+        assert_eq!(VERSION, 60);
         let aim = crate::weapon_aim::View {
             slot: 0,
             direction: [0., 0., -1.],

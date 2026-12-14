@@ -52,6 +52,10 @@ pub struct WorldStorage {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Actor {
+    #[serde(default)]
+    pub statistics: sc_world::player_statistics::Lifetime,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deaths: Vec<sc_world::player_statistics::Death>,
     #[serde(skip)]
     pub weapon: sc_world::weapon_aim::Session,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -591,6 +595,11 @@ impl Core {
                     return Err("Invalid saved health".into());
                 }
                 actor.view.life = actor.life.as_ref().map(|s| s.view(core.tick()));
+                if !actor.statistics.valid()
+                    || actor.deaths.iter().any(|death| !death.day.is_finite() || death.cause.len() > 256)
+                {
+                    return Err("Invalid saved player statistics".into());
+                }
                 if !actor.vitals.valid() {
                     return Err("Invalid saved body temperature/wetness".into());
                 }
@@ -1341,6 +1350,32 @@ impl Core {
         let chunk = self.simulation.terrain().chunks[&k].clone();
         (revision, chunk)
     }
+    pub fn pause_statistics(
+        &self,
+        id: PlayerId,
+        request: u64,
+        offset: usize,
+    ) -> Option<ServerMessage> {
+        let owner = self.player(id)?;
+        let settings = self.simulation.world_settings();
+        let calendar = &self.simulation.time().calendar;
+        let terrain = self.simulation.terrain();
+        Some(
+            owner.pause_statistics(request, offset, || sc_world::player_statistics::World {
+                terrain: settings.map_or(if terrain.flat { 2 } else { 0 }, |settings| {
+                    settings.terrain
+                }),
+                environment: settings.map_or(0, |settings| settings.environment),
+                sea_level: settings.map_or(0, |settings| settings.sea_level),
+                temperature: settings.map_or(0., |settings| settings.temperature),
+                humidity: settings.map_or(0., |settings| settings.humidity),
+                biome: settings.map_or(1., |settings| settings.biome),
+                changing_seasons: calendar.changing,
+                year_days: calendar.year_days,
+            }),
+        )
+    }
+
     pub fn snapshot(&self, id: PlayerId) -> ServerMessage {
         let Some(owner) = self.player(id) else {
             return ServerMessage::Error("Unknown snapshot player".into());

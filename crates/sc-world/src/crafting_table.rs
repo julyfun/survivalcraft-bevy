@@ -302,8 +302,18 @@ impl Stores<'_> {
         }
     }
     pub fn transfer(&mut self, from: usize, to: usize, single: bool, split: bool) -> bool {
+        self.transfer_count(from, to, single, split).is_some()
+    }
+
+    pub fn transfer_count(
+        &mut self,
+        from: usize,
+        to: usize,
+        single: bool,
+        split: bool,
+    ) -> Option<u32> {
         if !self.valid(from) || !self.valid(to) {
-            return false;
+            return None;
         }
         let (s, t) = (self.slot(from), self.slot(to));
         let count = s.count.min(if single { 1 } else { u32::MAX });
@@ -318,31 +328,32 @@ impl Stores<'_> {
                     .is_some_and(|i| self.table.accepts_processing(i, value))
             };
             if !accepts {
-                return false;
+                return None;
             }
-            if self.remove(from, count.min(1)) == 1 {
+            let removed = self.remove(from, count.min(1));
+            if removed == 1 {
                 self.remove(to, 1);
                 self.add(to, value, 1);
             }
-            return true;
+            return Some(removed);
         }
         let cap = self.capacity(to, s.value);
         if (t.count == 0 || s.value == t.value) && t.count < cap {
             let n = count.min(cap - t.count);
             if n == 0 {
-                return false;
+                return None;
             }
             let removed = self.remove(from, n);
             self.add(to, s.value, removed);
-            return true;
+            return Some(removed);
         }
         if !split && cap >= count && self.capacity(from, t.value) >= t.count && s.count == count {
             let target = self.remove(to, t.count);
             let source = self.remove(from, count);
             self.add(to, s.value, source);
             self.add(from, t.value, target);
-            return true;
+            return Some(source);
         }
-        false
+        None
     }
 }

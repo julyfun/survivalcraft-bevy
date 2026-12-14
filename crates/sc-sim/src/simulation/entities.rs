@@ -34,6 +34,8 @@ pub struct Life {
 }
 #[derive(Component, Clone, Debug)]
 pub struct CharacterValues {
+    pub statistics: sc_world::player_statistics::Lifetime,
+    pub deaths: Vec<sc_world::player_statistics::Death>,
     pub lightning_strikes: u64,
     pub food: f32,
     pub level: f32,
@@ -306,6 +308,8 @@ impl PlayerBundle {
                 state: None,
             },
             values: CharacterValues {
+                statistics: sc_world::player_statistics::Lifetime::default(),
+                deaths: Vec::new(),
                 lightning_strikes: 0,
                 food: 0.9,
                 level: 1.,
@@ -390,6 +394,8 @@ impl From<Actor> for PlayerBundle {
             token: actor.token,
         };
         let values = CharacterValues {
+            statistics: actor.statistics,
+            deaths: actor.deaths,
             lightning_strikes: view.lightning_strikes,
             food: view.food,
             level: view.level,
@@ -482,6 +488,8 @@ impl PlayerBundle {
             },
         );
         let actor = Actor {
+            statistics: self.values.statistics,
+            deaths: self.values.deaths,
             view,
             token: self.identity.token,
             body: Some(self.body.body),
@@ -584,6 +592,8 @@ pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
     view.position = body.body.eye_with_yaw(values.yaw).to_array();
     view.crouch = body.body.crouch;
     Ok(Actor {
+        statistics: values.statistics.clone(),
+        deaths: values.deaths.clone(),
         view,
         token: identity.token.clone(),
         body: Some(body.body.clone()),

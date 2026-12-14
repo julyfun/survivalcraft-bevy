@@ -94,7 +94,7 @@ type TargetData = (
     &'static mut PhysicalBody,
     &'static mut Life,
     Option<&'static CreatureIdentity>,
-    Option<&'static CharacterValues>,
+    Option<&'static mut CharacterValues>,
     Option<&'static mut Equipment>,
     Option<&'static mut Conditions>,
     Option<&'static Metabolism>,
@@ -147,7 +147,7 @@ fn process(
                 mut physical,
                 mut health,
                 creature,
-                values,
+                mut values,
                 mut equipment,
                 mut conditions,
                 metabolism,
@@ -173,7 +173,8 @@ fn process(
             } else {
                 &creature.ok_or("Strike creature identity is missing")?.model
             };
-            let resilience = metadata.get(template).attack;
+            let profile = metadata.get(template);
+            let resilience = profile.attack;
             if !resilience.is_finite() || resilience <= 0. {
                 return Err("Strike target resilience must be finite and positive".into());
             }
@@ -221,7 +222,9 @@ fn process(
                         .as_deref()
                         .ok_or("Strike conditions are missing")?
                         .level_factors(
-                            values.ok_or("Strike character values are missing")?,
+                            values
+                                .as_deref()
+                                .ok_or("Strike character values are missing")?,
                             equipment,
                             metabolism.ok_or("Strike metabolism is missing")?,
                             rules.mode,
@@ -260,6 +263,12 @@ fn process(
                 false,
                 target.cause.as_deref().unwrap_or(""),
             );
+            if health.health < report.health
+                && request.source.is_some()
+                && let Some(values) = values.as_deref_mut()
+            {
+                values.statistics.hits_received += 1;
+            }
             if outcome.attacked && player {
                 let conditions = conditions
                     .as_deref_mut()
@@ -292,6 +301,27 @@ fn process(
             }
             report.outcome = outcome;
             report.health = health.health;
+            if report.outcome.killed
+                && let Some(Source {
+                    id: BodyId::Player(id),
+                    ..
+                }) = &request.source
+                && let Some(entity) = identities.players.get(id)
+                && let Ok((_, _, _, Some(mut attacker), ..)) = targets.get_mut(*entity)
+            {
+                use sc_world::health::Category;
+                let stats = &mut attacker.statistics;
+                let kills = if player {
+                    &mut stats.player_kills
+                } else {
+                    match profile.category {
+                        Category::Land => &mut stats.land_kills,
+                        Category::Water => &mut stats.water_kills,
+                        Category::Air => &mut stats.air_kills,
+                    }
+                };
+                *kills += 1;
+            }
             Ok(Some(report))
         })();
         let failed = result.is_err();

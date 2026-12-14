@@ -1,7 +1,7 @@
 //! Canonical player components, borrowed readers, and trusted cold scene edits.
 use super::{entities::*, *};
 use crate::authority::Actor;
-use sc_world::protocol::PlayerView;
+use sc_world::protocol::{PlayerView, ServerMessage};
 
 pub enum Input {
     Residents,
@@ -125,8 +125,50 @@ pub struct Read<'w> {
     metabolism_component: &'w Metabolism,
 }
 impl Read<'_> {
+    pub(crate) fn pause_statistics(
+        &self,
+        request: u64,
+        offset: usize,
+        world: impl FnOnce() -> sc_world::player_statistics::World,
+    ) -> ServerMessage {
+        use sc_world::player_statistics::{DEATHS_PER_PAGE, Summary};
+        let summary = (offset == 0).then(|| {
+            let mut lifetime = self.values.statistics.clone();
+            lifetime.highest_level = lifetime.highest_level.max(self.view.level);
+            Box::new(Summary {
+                lifetime,
+                melee_attacks: self.combat.as_ref().map_or(0, |combat| combat.attempts),
+                melee_hits: self.combat.as_ref().map_or(0, |combat| combat.hits),
+                ranged: self.ranged.clone().unwrap_or_default(),
+                sleep: self.sleep_statistics.clone(),
+                food: self.food_statistics.clone(),
+                health_lost: self.life.as_ref().map_or(0., |life| life.total_lost),
+                lightning_strikes: self.values.lightning_strikes,
+                position: self.body.as_ref().map(|body| body.position),
+                world: world(),
+            })
+        });
+        let end = offset
+            .saturating_add(DEATHS_PER_PAGE)
+            .min(self.values.deaths.len());
+        ServerMessage::PauseStatistics {
+            request,
+            offset,
+            summary,
+            deaths: self
+                .values
+                .deaths
+                .get(offset..end)
+                .unwrap_or_default()
+                .to_vec(),
+            more: end < self.values.deaths.len(),
+        }
+    }
+
     pub fn saved(&self) -> Actor {
         Actor {
+            statistics: self.values.statistics.clone(),
+            deaths: self.values.deaths.clone(),
             view: self.view.owned(),
             token: self.token.clone(),
             body: self.body.as_ref().cloned(),
@@ -289,6 +331,21 @@ pub(super) fn read(world: &World, id: PlayerId) -> Option<Read<'_>> {
     })
 }
 
+pub(super) fn statistics_mut(
+    world: &mut World,
+    id: PlayerId,
+) -> Result<Mut<'_, sc_world::player_statistics::Lifetime>, String> {
+    let entity = *world
+        .resource::<Identities>()
+        .players
+        .get(&id)
+        .ok_or("Unknown player")?;
+    world
+        .get_mut::<CharacterValues>(entity)
+        .map(|values| values.map_unchanged(|values| &mut values.statistics))
+        .ok_or_else(|| "Player character values are missing".into())
+}
+
 fn write_record(world: &mut World, entity: Entity, actor: Actor) -> Result<(), String> {
     let pending = actor.body.is_none();
     let PlayerBundle {
@@ -370,7 +427,8 @@ impl AuthorityWorld {
         spawn_player(&mut self.world, actor, false).map(|_| ())
     }
     pub fn spawn_new_player(&mut self, spawn: PlayerSpawn, seed: u32) -> Result<(), String> {
-        let bundle = PlayerBundle::born(spawn, self.tick(), seed);
+        let mut bundle = PlayerBundle::born(spawn, self.tick(), seed);
+        bundle.values.statistics.spawn(self.time().elapsed, false);
         spawn_player_bundle(&mut self.world, bundle, true, false)?;
         Ok(())
     }
@@ -404,6 +462,23 @@ impl AuthorityWorld {
             clothing: sc_world::clothing::State::new(id as u32),
         };
         let mut fresh = PlayerBundle::born(spawn, self.tick(), seed);
+        fresh.values.statistics = previous.values.statistics.clone();
+        fresh.values.statistics.spawn(self.time().elapsed, true);
+        fresh.values.deaths = previous.values.deaths.clone();
+        if let Some(combat) = previous.combat {
+            let mut miner = melee::player_miner(seed, id);
+            miner.attempts = combat.attempts;
+            miner.hits = combat.hits;
+            miner.kills = combat.kills;
+            fresh.actions.combat = Some(miner);
+        }
+        fresh.actions.ranged = previous.ranged.clone();
+        if let Some(life) = previous.life {
+            fresh.life.state = Some(sc_world::health::State {
+                total_lost: life.total_lost,
+                ..Default::default()
+            });
+        }
         fresh.values.level = previous.view.level;
         fresh.values.lightning_strikes = previous.view.lightning_strikes;
         fresh.controller.acknowledged = previous.view.acknowledged;

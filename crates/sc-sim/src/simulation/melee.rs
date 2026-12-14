@@ -6,6 +6,10 @@ use sc_world::{
     protocol::ServerMessage,
 };
 
+pub(super) fn player_miner(seed: u32, player: PlayerId) -> combat::Miner {
+    combat::Miner::new(seed ^ player as u32 ^ 0x4d454c45)
+}
+
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MeleeStep;
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -137,9 +141,9 @@ fn prepare(
         }
         active.selected_body = true;
         actions.miner.cell = None;
-        let miner = actions.combat.get_or_insert_with(|| {
-            combat::Miner::new(context.rules.seed ^ request.player as u32 ^ 0x4d454c45)
-        });
+        let miner = actions
+            .combat
+            .get_or_insert_with(|| player_miner(context.rules.seed, request.player));
         miner.dig_blocked = true;
         if sc_world::material_audio::distance(request.point, body.body.eye_with_yaw(values.yaw)) > 2. {
             return Ok(());

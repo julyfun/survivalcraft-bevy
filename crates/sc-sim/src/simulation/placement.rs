@@ -64,6 +64,7 @@ pub(super) fn run_action(
             (effect.destination, effect.value, 0),
         )
         .map_err(|error| format!("Placement terrain mutation failed: {error}"))?;
+    players::statistics_mut(world, player)?.blocks_placed += 1;
     if sc_world::block_updates::door((effect.value & 1023) as u16) {
         terrain_changes::change_terrain(world, effect.destination + IVec3::Y, effect.value);
     }

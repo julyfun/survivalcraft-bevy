@@ -701,13 +701,14 @@ fn use_block(
         finish_match(world, player, target.eye, None)?;
         return Ok(true);
     }
-    if use_hinged_block(world, cell, loose_enabled)? {
-        return Ok(true);
-    }
-    if use_electric_block(world, cell, loose_enabled)? {
+    if use_hinged_block(world, cell, loose_enabled)?
+        || use_electric_block(world, cell, loose_enabled)?
+    {
+        players::statistics_mut(world, player)?.blocks_interacted += 1;
         return Ok(true);
     }
     if let Some(message) = open_world_container(world, player, cell)? {
+        players::statistics_mut(world, player)?.blocks_interacted += 1;
         world
             .resource_mut::<effects::Outbox>()
             .0

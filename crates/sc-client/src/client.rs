@@ -77,6 +77,9 @@ pub struct Client {
     pub dig_pressed: bool,
     pub aim: Option<sc_world::weapon_aim::View>,
     pub ranged: Option<sc_world::weapon_aim::Statistics>,
+    pub pause_statistics: Option<Box<sc_world::player_statistics::Summary>>,
+    pub pause_deaths: Vec<sc_world::player_statistics::Death>,
+    pause_statistics_request: u64,
     pub others: Vec<RemotePlayerView>,
     pub avatar: Option<AvatarTarget>,
     pub creatures: Vec<CreatureView>,
@@ -212,6 +215,9 @@ impl Client {
             dig_pressed: false,
             aim: None,
             ranged: None,
+            pause_statistics: None,
+            pause_deaths: Vec::new(),
+            pause_statistics_request: 0,
             others: Vec::new(),
             avatar: None,
             creatures: Vec::new(),
@@ -729,6 +735,7 @@ impl Client {
     fn connection_lost(&mut self, game: &mut Session, locale: &sc_i18n::i18n::I18n, error: String) {
         self.connected = false;
         self.io = None;
+        self.clear_pause_statistics();
         self.input = Input::default();
         self.dig_pressed = false;
         self.incoming.clear();
@@ -903,6 +910,28 @@ impl Client {
             let _ = self.send(Intent::Save);
         }
     }
+    pub fn load_pause_statistics(&mut self) {
+        self.clear_pause_statistics();
+        self.request_pause_statistics_page(0);
+    }
+
+    fn clear_pause_statistics(&mut self) {
+        self.pause_statistics_request = self.pause_statistics_request.wrapping_add(1);
+        self.pause_statistics = None;
+        self.pause_deaths.clear();
+    }
+
+    fn request_pause_statistics_page(&mut self, offset: usize) {
+        if let Some(io) = &mut self.io
+            && let Err(error) = io.send(&ClientMessage::PauseStatistics {
+                request: self.pause_statistics_request,
+                offset,
+            })
+        {
+            self.send_error = Some(error);
+        }
+    }
+
     fn send(&mut self, intent: Intent) -> Result<(), String> {
         self.sequence += 1;
         if matches!(
@@ -1283,7 +1312,30 @@ pub fn receive(
         };
         match m {
             ServerMessage::Pong { .. } => {}
+            ServerMessage::PauseStatistics {
+                request,
+                offset,
+                summary,
+                deaths,
+                more,
+            } => {
+                if game.page != Page::Pause
+                    || request != client.pause_statistics_request
+                    || offset != client.pause_deaths.len()
+                {
+                    continue;
+                }
+                if let Some(summary) = summary {
+                    client.pause_statistics = Some(summary);
+                }
+                client.pause_deaths.extend(deaths);
+                if more && !client.pause_deaths.is_empty() {
+                    let offset = client.pause_deaths.len();
+                    client.request_pause_statistics_page(offset);
+                }
+            }
             ServerMessage::WorldReset { tick } => {
+                client.clear_pause_statistics();
                 client.moving.clear();
                 client.settled.clear();
                 world.moving = Default::default();

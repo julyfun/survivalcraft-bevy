@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn measured_echo_uses_real_local_and_tcp_transports_without_gameplay_sequence() {
+fn read_only_requests_use_local_and_tcp_transports_without_a_gameplay_sequence() {
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -65,6 +65,22 @@ fn measured_echo_uses_real_local_and_tcp_transports_without_gameplay_sequence() 
             "Ping cannot become a gameplay command"
         );
         assert!(client.pending.is_empty());
+        client.load_pause_statistics();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let response = client.io.as_mut().unwrap().receive().unwrap();
+            if let Some(summary) = response.into_iter().find_map(|message| match message {
+                ServerMessage::PauseStatistics { request: 1, summary, .. } => summary,
+                _ => None,
+            }) {
+                assert_eq!(summary.lifetime.blocks_dug, 0);
+                assert_eq!(summary.ranged, sc_world::weapon_aim::Statistics::default());
+                break;
+            }
+            assert!(Instant::now() < deadline, "statistics on tcp={tcp}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(client.sequence, sequence);
         client.shutdown().unwrap();
         stop.store(true, Ordering::Release);
         if let Some(thread) = thread {

@@ -106,18 +106,54 @@ type PlayerMotionData = (
     &'static mut CharacterValues,
     &'static Life,
     &'static Conditions,
+    &'static IntegrationResult,
     &'static mut entities::Controller,
     &'static mut entities::PlayerProjection,
 );
 
-fn project_motion_players(frame: Res<Frame>, mut players: Query<PlayerMotionData, With<Simulated>>) {
+fn project_motion_players(
+    frame: Res<Frame>,
+    rules: Res<Rules>,
+    mut players: Query<PlayerMotionData, With<Simulated>>,
+) {
     let predictable_step = (frame.dt - sc_world::protocol::DT).abs() < 1e-4;
-    for (physical, mut values, life, conditions, mut controller, mut projection) in &mut players {
+    let mode = sc_world::world_rules::Mode::ALL[usize::from(rules.mode)];
+    for (physical, mut values, life, conditions, result, mut controller, mut projection) in
+        &mut players
+    {
         if physical.body.target_crouch > 0. {
             values.flying = false;
         }
         projection.0.position = physical.body.eye_with_yaw(values.yaw).to_array();
         projection.0.crouch = physical.body.crouch;
+        let flying = values.flying;
+        let level = values.level;
+        let stats = &mut values.statistics;
+        stats.highest_level = stats.highest_level.max(level);
+        let body = &physical.body;
+        if life.health > 0. && body.stun_time <= 0. {
+            let delta = Vec3::from_array(body.position) - Vec3::from_array(result.initial);
+            let distance = f64::from(delta.length().min(25. * frame.dt));
+            stats.distance += distance;
+            let traveled = if body.motion.ladder.is_some() {
+                &mut stats.climbed
+            } else if flying {
+                &mut stats.flown
+            } else if physical.grounded {
+                &mut stats.walked
+            } else if body.immersion_factor > 0. {
+                &mut stats.swum
+            } else {
+                &mut stats.fallen
+            };
+            *traveled += distance;
+            let altitude = body.position[1];
+            let [low, high] = stats.altitude.get_or_insert([altitude; 2]);
+            *low = low.min(altitude);
+            *high = high.max(altitude);
+            stats.deepest_dive = stats.deepest_dive.max(body.immersion_depth);
+            stats.easiest_mode = Some(stats.easiest_mode.map_or(mode, |previous| previous.min(mode)));
+        }
         if !controller.input.active || life.health <= 0. || conditions.sleep_blocked() {
             controller.simulated_frame = 0;
             controller.consumed_input_frame = 0;

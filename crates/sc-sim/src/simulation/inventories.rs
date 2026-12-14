@@ -380,7 +380,7 @@ fn process(
                     Ok(true)
                 }
                 Operation::Transfer { bench, slots } => {
-                    if let Some(bench) = bench {
+                    let (count, has_result) = if let Some(bench) = bench {
                         let entity = context
                             .stores
                             .0
@@ -396,7 +396,8 @@ fn process(
                             return Err("Container closed, removed or out of reach".into());
                         }
                         let level = store.level;
-                        transfer(
+                        let has_result = !matches!(store.contents, Contents::Chest(_));
+                        let count = transfer(
                             &mut crafting_table::Stores {
                                 bag: inventory,
                                 table: store.container(),
@@ -405,13 +406,14 @@ fn process(
                             },
                             &slots,
                         )?;
+                        (count, has_result)
                     } else {
                         let Equipment {
                             inventory,
                             personal_crafting,
                             ..
                         } = &mut *equipment;
-                        transfer(
+                        let count = transfer(
                             &mut crafting_table::Stores {
                                 bag: inventory,
                                 table: personal_crafting,
@@ -422,6 +424,10 @@ fn process(
                         )?;
                         actions.open_bench = None;
                         actions.crossbow_drag = None;
+                        (count, true)
+                    };
+                    if has_result && slots.from == crafting_table::RESULT {
+                        values.statistics.items_crafted += u64::from(count);
                     }
                     Ok(true)
                 }
@@ -441,7 +447,7 @@ type InventoryPlayer = (
     &'static mut Controller,
     Option<&'static BodyPending>,
 );
-fn transfer(stores: &mut crafting_table::Stores<'_>, t: &Transfer) -> Result<(), String> {
+fn transfer(stores: &mut crafting_table::Stores<'_>, t: &Transfer) -> Result<u32, String> {
     if t.from == t.to
         || !stores.valid(t.from)
         || !stores.valid(t.to)
@@ -450,10 +456,9 @@ fn transfer(stores: &mut crafting_table::Stores<'_>, t: &Transfer) -> Result<(),
     {
         return Err("Container slots changed; refresh the container".into());
     }
-    if !stores.transfer(t.from, t.to, t.single, t.split) {
-        return Err("Cannot move container items".into());
-    }
-    Ok(())
+    stores
+        .transfer_count(t.from, t.to, t.single, t.split)
+        .ok_or_else(|| "Cannot move container items".into())
 }
 
 impl AuthorityWorld {
