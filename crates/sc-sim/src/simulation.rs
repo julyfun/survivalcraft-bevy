@@ -545,10 +545,11 @@ fn drive_players(
         let factors = conditions.level_factors(&values, &equipment, &metabolism, rules.mode);
         let control = Control {
             speed_factor: factors.speed,
-            axes: input.axes,
+            axes: if riding { [0.; 3] } else { input.axes },
             yaw: input.yaw,
             pitch: values.pitch,
-            jump: takeoff || input.jump || metabolism.0.as_ref().is_some_and(|s| s.auto_jump),
+            jump: !riding
+                && (takeoff || input.jump || metabolism.0.as_ref().is_some_and(|s| s.auto_jump)),
             flying: values.flying,
             flight_upward_bias: input.view_directed_flight,
             toggle_crouch: input.toggle_crouch && !input.toggle_flight && !riding,
@@ -558,7 +559,11 @@ fn drive_players(
             game_time: frame.game_time,
             ..Default::default()
         };
-        if life.health > 0. {
+        if riding {
+            body.motion.ladder = None;
+            body.motion.footfalls.clear();
+            body.stun_time = (body.stun_time - frame.dt).max(0.);
+        } else if life.health > 0. {
             if body.drive(&terrain, &control, frame.dt) {
                 values.statistics.jumps += 1;
             }
@@ -568,7 +573,7 @@ fn drive_players(
             body.motion.water_drag = true;
         }
         if let Some(state) = metabolism.0.as_mut() {
-            let axes = Vec3::from_array(input.axes).clamp_length_max(1.);
+            let axes = Vec3::from_array(control.axes).clamp_length_max(1.);
             let crouch = if body.crouch > 0. { 0.66 } else { 1. };
             state.last_walk = [axes.x * crouch, -axes.z * crouch];
             state.last_jump = if control.jump { 1. } else { 0. };
@@ -577,7 +582,7 @@ fn drive_players(
                 projection.0.metabolism = Some(state.view(factors));
             }
         }
-        equipment.clothing_motion = input.axes[0] != 0. || input.axes[2] != 0. || control.jump;
+        equipment.clothing_motion = control.axes[0] != 0. || control.axes[2] != 0. || control.jump;
         events.footfalls.extend(
             std::mem::take(&mut body.motion.footfalls)
                 .into_iter()
@@ -776,29 +781,14 @@ fn collect_navigation_bodies(
 
 type CreatureProjectionData = (
     &'static PhysicalBody,
-    &'static MotorControl,
     &'static IntegrationResult,
-    &'static mut entities::CreatureBehavior,
-    &'static mut entities::CreatureFacing,
     &'static mut entities::CreatureProjection,
 );
 fn project_creatures(
     frame: Res<Frame>,
     mut creatures: Query<CreatureProjectionData, With<Simulated>>,
 ) {
-    for (physical, motor, result, mut behavior, mut facing, mut projection) in &mut creatures {
-        let outcome = &result.outcome;
-        if let Some(state) = behavior.navigation.as_mut() {
-            state.rotation = state.rotation.water(
-                outcome.water_angles,
-                [
-                    outcome.water_rotation && motor.0.water_rotation[0] > 0.,
-                    outcome.water_rotation && motor.0.water_rotation[1] > 0.,
-                ],
-            );
-            state.motion.rotation = state.rotation;
-            facing.0 = state.rotation.angle();
-        }
+    for (physical, result, mut projection) in &mut creatures {
         projection.0.position = physical.body.position;
         let delta = Vec3::from_array(physical.body.position) - Vec3::from_array(result.initial);
         projection.0.speed = Vec2::new(delta.x, delta.z).length() / frame.dt;
@@ -825,24 +815,42 @@ fn record_body_contacts(
     }
 }
 
+type CreatureFacingData = (
+    &'static mut entities::CreatureBehavior,
+    &'static mut entities::CreatureFacing,
+);
+type RiderFollowData = (
+    &'static mut riding::Rider,
+    &'static mut CharacterValues,
+    &'static mut Controller,
+);
+type BodyIntegrationData = (
+    Entity,
+    &'static Identity,
+    &'static mut PhysicalBody,
+    &'static mut MotorControl,
+    &'static mut IntegrationResult,
+);
+
 fn integrate_bodies(
+    mut commands: Commands,
     terrain: Res<Terrain>,
+    (mut creatures, mut riders): (Query<CreatureFacingData>, Query<RiderFollowData>),
     frame: Res<Frame>,
     mut fluids: ResMut<FluidState>,
     mut space: ResMut<SpatialIndex>,
-    mut bodies: Query<
-        (
-            Entity,
-            &Identity,
-            &mut PhysicalBody,
-            &MotorControl,
-            &mut IntegrationResult,
-        ),
-        With<Simulated>,
-    >,
+    mut bodies: Query<BodyIntegrationData, With<Simulated>>,
 ) {
-    let ordered: BTreeMap<_, _> = bodies.iter().map(|(e, id, _, _, _)| (id.id, e)).collect();
-    for (&id, &entity) in &ordered {
+    let ordered: BTreeMap<_, _> = bodies
+        .iter()
+        .map(|(e, id, _, _, _)| {
+            let parent = riders.get(e).ok().map(|(r, ..)| BodyId::Creature(r.mount));
+            (id.id, (e, parent))
+        })
+        .collect();
+    let roots = ordered.iter().filter(|(_, (_, parent))| parent.is_none());
+    let children = ordered.iter().filter(|(_, (_, parent))| parent.is_some());
+    for (&id, &(entity, parent)) in roots.chain(children) {
         let Ok((_, _, physical, _, _)) = bodies.get(entity) else {
             continue;
         };
@@ -851,16 +859,33 @@ fn integrate_bodies(
             .0
             .nearby(initial)
             .into_iter()
-            .filter(|other| *other != id)
+            .filter(|&other| other != id && Some(other) != parent)
             .filter_map(|other| {
-                let e = ordered.get(&other)?;
-                let (_, _, physical, _, _) = bodies.get(*e).ok()?;
-                Some(physical.body.neighbor(other))
+                let &(e, other_parent) = ordered.get(&other)?;
+                if other_parent == Some(id) {
+                    return None;
+                }
+                Some(bodies.get(e).ok()?.2.body.neighbor(other))
             })
             .collect();
-        let Ok((_, _, mut physical, motor, mut result)) = bodies.get_mut(entity) else {
+        let follow = parent.and_then(|id| {
+            let e = ordered.get(&id)?.0;
+            let (_, facing) = creatures.get(e).ok()?;
+            let body = &bodies.get(e).ok()?.2.body;
+            let (mut rider, mut values, mut controller) = riders.get_mut(entity).ok()?;
+            let offset = rider.target(&mut values, facing.0, frame.dt);
+            controller.input.yaw = values.yaw;
+            controller.input.pitch = values.pitch;
+            Some((
+                rider,
+                Vec3::from_array(body.position) + offset,
+                body.velocity,
+            ))
+        });
+        let Ok((_, _, mut physical, mut motor, mut result)) = bodies.get_mut(entity) else {
             continue;
         };
+        motor.0.parent_target = follow.as_ref().map(|(_, target, _)| *target);
         let outcome = physical.body.integrate(
             &terrain,
             &motor.0,
@@ -869,6 +894,26 @@ fn integrate_bodies(
             &mut fluids.0,
             frame.age,
         );
+        if let Ok((mut behavior, mut facing)) = creatures.get_mut(entity)
+            && let Some(state) = behavior.navigation.as_mut()
+        {
+            state.rotation = state.rotation.water(
+                outcome.water_angles,
+                [
+                    outcome.water_rotation && motor.0.water_rotation[0] > 0.,
+                    outcome.water_rotation && motor.0.water_rotation[1] > 0.,
+                ],
+            );
+            state.motion.rotation = state.rotation;
+            facing.0 = state.rotation.angle();
+        }
+        if let Some((mut rider, target, velocity)) = follow {
+            let error = Vec3::from_array(physical.body.position).distance(target);
+            if rider.finished(error, frame.dt) {
+                physical.body.velocity = velocity;
+                commands.entity(entity).remove::<riding::Rider>();
+            }
+        }
         physical.grounded = physical.body.standing.is_some();
         for position in &outcome.positions {
             space.0.update(id, Vec3::from_array(*position));
@@ -880,7 +925,7 @@ fn integrate_bodies(
         result.outcome = outcome;
         result.initial = initial.to_array();
         for neighbor in neighbors {
-            if let Some(&e) = ordered.get(&neighbor.id)
+            if let Some(&(e, _)) = ordered.get(&neighbor.id)
                 && let Ok((_, _, mut physical, _, _)) = bodies.get_mut(e)
             {
                 physical.body.velocity = neighbor.velocity.to_array();

@@ -118,6 +118,7 @@ type PlayerData = (
     &'static PhysicalBody,
     &'static CharacterValues,
     &'static Conditions,
+    &'static MotorControl,
     &'static mut Actions,
 );
 fn players(
@@ -139,10 +140,14 @@ fn players(
         .collect();
     ordered.sort_by_key(|(id, _)| *id);
     for (_, entity) in ordered {
-        let Ok((_, _, physical, values, conditions, mut actions)) = players.get_mut(entity) else {
+        let Ok((_, _, physical, values, conditions, motor, mut actions)) = players.get_mut(entity)
+        else {
             continue;
         };
         let body = &physical.body;
+        if motor.0.parent_target.is_some() {
+            continue;
+        }
         if !actions.footsteps.advance(sc_world::footsteps::Motion {
             velocity: Vec3::from_array(body.velocity),
             standing_velocity: Vec3::from_array(body.standing_velocity),

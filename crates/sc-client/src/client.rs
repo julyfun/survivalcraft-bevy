@@ -1563,10 +1563,19 @@ pub fn receive(
                 }
                 client.snapshot_acknowledged = you.acknowledged;
                 client.can_mount = you.can_mount;
+                let sync_ride = client.riding != you.riding
+                    || you
+                        .riding
+                        .is_some_and(|r| r.phase != sc_world::riding::Phase::Riding);
                 client.riding = you.riding;
                 client.aim = you.aim;
                 client.ranged = you.ranged;
-                if game.sleep.as_ref().is_some_and(sc_world::sleep::View::blocked) {
+                if sync_ride
+                    || game
+                        .sleep
+                        .as_ref()
+                        .is_some_and(sc_world::sleep::View::blocked)
+                {
                     camera.1.yaw = you.yaw;
                     camera.1.pitch = you.pitch;
                     camera.0.rotation = Quat::from_euler(EulerRot::YXZ, you.yaw, you.pitch, 0.);

@@ -2,7 +2,109 @@ use super::{entities::*, *};
 use sc_world::riding::{Phase as RidePhase, RidingView, score_mount};
 
 #[derive(Component)]
-pub struct Rider(pub RidingView);
+pub struct Rider {
+    pub(super) mount: u64,
+    mount_yaw: f32,
+    seat: Vec3,
+    state: State,
+}
+
+enum State {
+    Mounting(Transition),
+    Riding { displaced: f32 },
+    Dismounting { motion: Transition, target: Vec3 },
+}
+
+struct Transition {
+    offset: Vec3,
+    yaw: f32,
+    elapsed: f32,
+}
+
+impl Transition {
+    fn start(body: &PhysicalBody, yaw: f32, mount: &PhysicalBody, facing: f32) -> Self {
+        let delta = Vec3::from_array(body.body.position) - Vec3::from_array(mount.body.position);
+        Self {
+            offset: Quat::from_rotation_y(-facing) * delta,
+            yaw: sc_world::creature_roaming::normalize_angle(yaw - facing),
+            elapsed: 0.,
+        }
+    }
+
+    fn step(&mut self, target: Vec3, yaw: f32, dt: f32) -> bool {
+        let t = (8. * dt).min(1.);
+        self.elapsed += dt;
+        self.offset = self.offset.lerp(target, t);
+        self.yaw += (yaw - self.yaw) * t;
+        self.offset.distance(target) < 0.1 || self.elapsed > 0.75
+    }
+}
+
+fn exit_offset(terrain: &Terrain, body: &PhysicalBody, facing: f32, mut offset: Vec3) -> Vec3 {
+    let (min, max) = body.body.bounds();
+    let center = (min + max) * 0.5;
+    let ray = Quat::from_rotation_y(facing) * Vec3::X * (offset.x + 0.5);
+    let clearance = |end| {
+        sc_world::raycast::segment(terrain, center, end)
+            .map_or(offset.x, |hit| (hit.distance - 0.5).max(0.))
+    };
+    let left = clearance(center - ray);
+    let right = clearance(center + ray);
+    offset.x = if left >= right { -left } else { right };
+    offset
+}
+
+impl Rider {
+    fn view(&self) -> RidingView {
+        let phase = match self.state {
+            State::Mounting(_) => RidePhase::Mounting,
+            State::Riding { .. } => RidePhase::Riding,
+            State::Dismounting { .. } => RidePhase::Dismounting,
+        };
+        RidingView {
+            mount: self.mount,
+            phase,
+        }
+    }
+
+    pub(super) fn target(&mut self, values: &mut CharacterValues, facing: f32, dt: f32) -> Vec3 {
+        let seat = self.seat;
+        let (offset, yaw, previous) = match &mut self.state {
+            State::Mounting(motion) => {
+                if motion.step(seat, 0., dt) {
+                    self.state = State::Riding { displaced: 0. };
+                    (seat, facing, facing)
+                } else {
+                    (motion.offset, facing + motion.yaw, facing)
+                }
+            }
+            State::Riding { .. } => (seat, values.yaw, self.mount_yaw),
+            State::Dismounting { motion, target } => {
+                let yaw = -target.x.signum() * std::f32::consts::FRAC_PI_3;
+                if motion.step(*target, yaw, dt) {
+                    motion.offset = *target;
+                    motion.yaw = yaw;
+                }
+                (motion.offset, facing + motion.yaw, facing)
+            }
+        };
+        self.mount_yaw = facing;
+        (values.yaw, values.pitch) =
+            sc_world::riding::riding_look(yaw, values.pitch, previous, facing);
+        Quat::from_rotation_y(facing) * offset
+    }
+
+    pub(super) fn finished(&mut self, error: f32, dt: f32) -> bool {
+        match &mut self.state {
+            State::Mounting(_) => false,
+            State::Riding { displaced } => {
+                *displaced = if error > 0.4 { *displaced + dt } else { 0. };
+                *displaced > 0.1 + f32::EPSILON
+            }
+            State::Dismounting { motion, target } => motion.offset == *target,
+        }
+    }
+}
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct Mounts<'w, 's> {
@@ -23,11 +125,11 @@ pub(super) struct Mounts<'w, 's> {
 }
 
 impl Mounts<'_, '_> {
-    fn get(&self, id: u64) -> Option<(&PhysicalBody, f32, Vec3)> {
+    fn get(&self, id: u64) -> Option<(&PhysicalBody, f32, &sc_world::riding::Mount)> {
         let entity = *self.ids.creatures.get(&id)?;
         let (kind, facing, body, life) = self.creatures.get(entity).ok()?;
         let mount = self.profiles.mounts.get(&kind.model)?;
-        (life.health > 0.).then(|| (body, facing.0, Vec3::from_array(mount.mount_offset)))
+        (life.health > 0.).then_some((body, facing.0, mount))
     }
 
     fn best(
@@ -36,7 +138,7 @@ impl Mounts<'_, '_> {
         yaw: f32,
         pitch: f32,
         occupied: &BTreeSet<u64>,
-    ) -> Option<u64> {
+    ) -> Option<Rider> {
         let body = &physical.body;
         let position = Vec3::from_array(body.position);
         let eye = body.eye_with_yaw(yaw);
@@ -61,12 +163,18 @@ impl Mounts<'_, '_> {
                     Vec3::from_array(body.position),
                     Vec3::from_array(body.velocity),
                     yaw,
-                    offset,
+                    Vec3::from_array(offset.mount_offset),
                 )?;
-                Some((id, score))
+                Some((id, score, physical, yaw, offset))
             })
             .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
-            .map(|(id, _)| id)
+            .map(|(mount, _, parent, mount_yaw, profile)| Rider {
+                mount,
+                mount_yaw,
+                seat: Vec3::from_array(profile.mount_offset)
+                    + Vec3::from_array(self.profiles.rider_offset),
+                state: State::Mounting(Transition::start(physical, yaw, parent, mount_yaw)),
+            })
     }
 }
 
@@ -82,6 +190,7 @@ pub(super) fn advance(
     mut commands: Commands,
     frame: Res<Frame>,
     mounts: Mounts,
+    terrain: Res<Terrain>,
     mut players: Query<Player, With<Simulated>>,
 ) {
     let requested = |controller: &Controller, conditions: &Conditions| {
@@ -91,23 +200,22 @@ pub(super) fn advance(
     };
     let mut occupied = BTreeSet::new();
     for &entity in mounts.ids.players.values() {
-        let Ok((_, life, conditions, controller, Some(mut rider))) = players.get_mut(entity) else {
+        let Ok((body, life, conditions, controller, Some(mut rider))) = players.get_mut(entity)
+        else {
             continue;
         };
-        let ride = &mut rider.0;
-        if life.health <= 0.
-            || mounts.get(ride.mount).is_none()
-            || ride.phase == RidePhase::Dismounting
-        {
+        let Some((parent, yaw, profile)) = mounts.get(rider.mount).filter(|_| life.health > 0.)
+        else {
             commands.entity(entity).remove::<Rider>();
             continue;
-        }
-        occupied.insert(ride.mount);
-        ride.phase = if ride.phase == RidePhase::Riding && requested(controller, conditions) {
-            RidePhase::Dismounting
-        } else {
-            RidePhase::Riding
         };
+        occupied.insert(rider.mount);
+        if matches!(rider.state, State::Riding { .. }) && requested(controller, conditions) {
+            rider.state = State::Dismounting {
+                motion: Transition::start(body, controller.input.yaw, parent, yaw),
+                target: exit_offset(&terrain, body, yaw, profile.dismount_offset.into()),
+            };
+        }
     }
     // The identity map orders simultaneous claims by player ID.
     for &entity in mounts.ids.players.values() {
@@ -117,13 +225,10 @@ pub(super) fn advance(
         let input = &controller.input;
         if requested(controller, conditions)
             && life.health > 0.
-            && let Some(mount) = mounts.best(body, input.yaw, input.pitch, &occupied)
+            && let Some(rider) = mounts.best(body, input.yaw, input.pitch, &occupied)
         {
-            occupied.insert(mount);
-            commands.entity(entity).insert(Rider(RidingView {
-                mount,
-                phase: RidePhase::Mounting,
-            }));
+            occupied.insert(rider.mount);
+            commands.entity(entity).insert(rider);
         }
     }
 }
@@ -146,9 +251,9 @@ pub(super) fn project(
     let mut occupied = BTreeSet::new();
     for (entity, _, _, life, _, rider, mut projection) in &mut players {
         projection.0.riding = rider.and_then(|r| {
-            if life.health > 0. && mounts.get(r.0.mount).is_some() {
-                occupied.insert(r.0.mount);
-                Some(r.0)
+            if life.health > 0. && mounts.get(r.mount).is_some() {
+                occupied.insert(r.mount);
+                Some(r.view())
             } else {
                 commands.entity(entity).remove::<Rider>();
                 None
@@ -205,6 +310,90 @@ mod tests {
         players::read(world, id).unwrap().network_view(0, false)
     }
 
+    fn settle(world: &mut World) {
+        for _ in 1..22 {
+            step(world, false);
+            if view(world, 1).riding.unwrap().phase == RidePhase::Riding {
+                return;
+            }
+        }
+        panic!("mounting timed out");
+    }
+
+    #[test]
+    fn riding_follows_integrated_mount_without_walking_or_hitting_it() {
+        let (mut app, horse) = scene(1);
+        let world = app.world_mut();
+        let player = world.resource::<Identities>().players[&1];
+        let eye = Vec3::new(0.5, 66., 0.5);
+        let ray = |world: &World| interactions::nearest_body(world, 1, eye, Vec3::NEG_Z, 4.);
+        assert_eq!(ray(world).unwrap().0, BodyId::Creature(1));
+        step(world, true);
+        settle(world);
+        assert!(ray(world).is_none());
+        assert_eq!(world.get::<Actions>(player).unwrap().footsteps.movement, 0.);
+        let input = &mut world.get_mut::<Controller>(player).unwrap().input;
+        input.axes = [1., 0., -1.];
+        input.jump = true;
+        input.toggle_flight = true;
+        let before = world.get::<PhysicalBody>(player).unwrap().body.position;
+        world.get_mut::<PhysicalBody>(horse).unwrap().body.velocity = [3., 3., 0.];
+        let navigation = &mut world.get_mut::<CreatureBehavior>(horse).unwrap().navigation;
+        navigation.as_mut().unwrap().motion.rotation =
+            sc_world::creature_motion::Rotation::yaw(0.5);
+        world.run_schedule(motion::MotionStep);
+        let position = |e| Vec3::from_array(world.get::<PhysicalBody>(e).unwrap().body.position);
+        let delta = position(player) - Vec3::from_array(before);
+        assert!(delta.x > 0. && delta.y > 0.);
+        let seat = position(horse) + Quat::from_rotation_y(0.5) * Vec3::new(0., 0.64, 0.15);
+        assert!(position(player).distance(seat) < 1e-4);
+        let values = world.get::<CharacterValues>(player).unwrap();
+        assert!((values.yaw - 0.5).abs() < 1e-5);
+        assert!(!values.flying);
+        assert_eq!(values.statistics.walked, 0.);
+        assert_eq!(values.statistics.jumps, 0);
+        assert!((values.statistics.ridden - f64::from(delta.length())).abs() < 1e-5);
+        let events = world.resource::<motion::Events>();
+        assert!(events.contacts.is_empty());
+    }
+
+    #[test]
+    fn riding_low_ceiling_requires_sustained_displacement() {
+        let (mut app, horse) = scene(1);
+        let world = app.world_mut();
+        step(world, true);
+        settle(world);
+        for z in -2..=0 {
+            world
+                .resource_mut::<Terrain>()
+                .edit(IVec3::new(0, 67, z), 2);
+        }
+        for _ in 0..3 {
+            step(world, false);
+            assert!(view(world, 1).riding.is_some());
+        }
+        let player = world.resource::<Identities>().players[&1];
+        let height = |e| world.get::<PhysicalBody>(e).unwrap().body.position[1];
+        assert!(height(horse) + 0.64 - height(player) > 0.4);
+        step(world, false);
+        assert!(view(world, 1).riding.is_none());
+    }
+
+    #[test]
+    fn riding_exit_prefers_left_then_right_then_longer_clearance() {
+        let (mut app, _) = scene(1);
+        let world = app.world_mut();
+        let player = world.resource::<Identities>().players[&1];
+        let body = world.get::<PhysicalBody>(player).unwrap().clone();
+        let mut terrain = world.resource_mut::<Terrain>();
+        let exit = |t: &Terrain| exit_offset(t, &body, 0., Vec3::new(1.5, 0.3, 0.)).x;
+        assert_eq!(exit(&terrain), -1.5);
+        terrain.edit(IVec3::new(-1, 65, 0), 2);
+        assert_eq!(exit(&terrain), 1.5);
+        terrain.edit(IVec3::new(1, 65, 0), 2);
+        assert_eq!(exit(&terrain), 0.5);
+    }
+
     #[test]
     fn mount_and_dismount() {
         let (mut app, _) = scene(1);
@@ -236,11 +425,23 @@ mod tests {
             0.
         );
         assert!(!world.get::<Controller>(player).unwrap().input.toggle_mount);
-        for (toggle, phase) in [(false, RidePhase::Riding), (true, RidePhase::Dismounting)] {
-            step(world, toggle);
-            assert_eq!(view(world, 1).riding.unwrap().phase, phase);
+        settle(world);
+        step(world, true);
+        assert_eq!(view(world, 1).riding.unwrap().phase, RidePhase::Dismounting);
+        let horse = world.resource::<Identities>().creatures[&1];
+        for _ in 0..22 {
+            world.get_mut::<PhysicalBody>(horse).unwrap().body.velocity[0] = 2.;
+            step(world, false);
+            if world.get::<Rider>(player).is_none() {
+                break;
+            }
         }
-        step(world, false);
+        let body = &world.get::<PhysicalBody>(player).unwrap().body;
+        let parent = &world.get::<PhysicalBody>(horse).unwrap().body;
+        assert!(parent.velocity[0] > 0.);
+        assert_eq!(body.velocity, parent.velocity);
+        assert!((body.position[0] - parent.position[0] + 1.5).abs() < 0.001);
+        assert!((view(world, 1).yaw - std::f32::consts::FRAC_PI_3).abs() < 0.001);
         assert!(world.get::<Rider>(player).is_none());
         assert!(view(world, 1).riding.is_none());
     }
@@ -288,7 +489,7 @@ mod tests {
             authority.run_authority_tick().unwrap();
             assert_eq!(
                 view(&authority.world, 1).riding.unwrap().phase,
-                RidePhase::Riding
+                RidePhase::Mounting
             );
         }
     }

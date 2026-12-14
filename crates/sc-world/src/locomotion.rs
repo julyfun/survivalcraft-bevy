@@ -76,6 +76,7 @@ fn is_default_profile(profile: &BodyProfile) -> bool {
     *profile == BodyProfile::default()
 }
 pub struct Control {
+    pub parent_target: Option<Vec3>,
     pub speed_factor: f32,
     pub axes: [f32; 3],
     pub yaw: f32,
@@ -92,6 +93,7 @@ pub struct Control {
 impl Default for Control {
     fn default() -> Self {
         Self {
+            parent_target: None,
             speed_factor: 1.,
             axes: [0.; 3],
             yaw: 0.,
@@ -368,7 +370,8 @@ impl Body {
         if velocity.length_squared() > 625. {
             velocity = 25. * velocity.normalize();
         }
-        if velocity.length_squared() > 9.9999994E-11
+        if input.parent_target.is_some()
+            || velocity.length_squared() > 9.9999994E-11
             || self.target_crouch != self.crouch
             || self.crushed > 0.
         {
@@ -492,6 +495,9 @@ impl Body {
         if pos.to_array() != self.position {
             outcome.positions.push(pos.to_array());
         }
+        if let Some(target) = input.parent_target {
+            velocity = (target - pos) / dt;
+        }
         let before_collision = velocity;
         let speed = velocity.length();
         if speed > 0. && self.crushed == 0. {
@@ -500,7 +506,7 @@ impl Body {
             while remaining > 0. {
                 let sub_dt = remaining.min(max_dt);
                 let mut movement = velocity * sub_dt;
-                let rising = if self.motion.smooth_rise {
+                let rising = if input.parent_target.is_none() && self.motion.smooth_rise {
                     handle_smooth_rise(
                         world,
                         pos,

@@ -110,6 +110,7 @@ type PlayerMotionData = (
     &'static Life,
     &'static Conditions,
     &'static IntegrationResult,
+    &'static MotorControl,
     &'static mut entities::Controller,
     &'static mut entities::PlayerProjection,
 );
@@ -121,7 +122,7 @@ fn project_motion_players(
 ) {
     let predictable_step = (frame.dt - sc_world::protocol::DT).abs() < 1e-4;
     let mode = sc_world::world_rules::Mode::ALL[usize::from(rules.mode)];
-    for (physical, mut values, life, conditions, result, mut controller, mut projection) in
+    for (physical, mut values, life, conditions, result, motor, mut controller, mut projection) in
         &mut players
     {
         if physical.body.target_crouch > 0. {
@@ -138,7 +139,9 @@ fn project_motion_players(
             let delta = Vec3::from_array(body.position) - Vec3::from_array(result.initial);
             let distance = f64::from(delta.length().min(25. * frame.dt));
             stats.distance += distance;
-            let traveled = if body.motion.ladder.is_some() {
+            let traveled = if motor.0.parent_target.is_some() {
+                &mut stats.ridden
+            } else if body.motion.ladder.is_some() {
                 &mut stats.climbed
             } else if flying {
                 &mut stats.flown

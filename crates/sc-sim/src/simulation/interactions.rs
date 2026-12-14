@@ -213,7 +213,7 @@ pub enum Resolution {
     Block(BlockUse),
 }
 
-fn nearest_body(
+pub(super) fn nearest_body(
     world: &World,
     owner: PlayerId,
     eye: Vec3,
@@ -221,6 +221,11 @@ fn nearest_body(
     reach: f32,
 ) -> Option<(BodyId, f32)> {
     let identities = world.resource::<Identities>();
+    let mount = identities
+        .players
+        .get(&owner)
+        .and_then(|&e| world.get::<riding::Rider>(e))
+        .map(|r| r.mount);
     world
         .resource::<ConnectedPlayers>()
         .0
@@ -237,6 +242,7 @@ fn nearest_body(
                 .resource::<residents::Registry>()
                 .0
                 .iter()
+                .filter(|&&id| Some(id) != mount)
                 .filter_map(|&id| {
                     identities
                         .creatures

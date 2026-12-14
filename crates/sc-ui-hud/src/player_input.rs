@@ -51,6 +51,7 @@ pub fn move_player(
     controls: Controls,
     mut game: ResMut<Session>,
     mut client: ResMut<Client>,
+    mut last_mount: Local<Option<(u64, f32)>>,
     world: Res<sc_world::terrain::Terrain>,
     mut camera: Single<(&mut Transform, &mut Player, Option<&Camera>)>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
@@ -121,7 +122,6 @@ pub fn move_player(
         };
         p.yaw = (p.yaw - look.x).rem_euclid(std::f32::consts::TAU);
         p.pitch = (p.pitch - look.y).clamp(-1.553, 1.553);
-        pos.rotation = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.);
         for (i, k) in [
             KeyCode::Digit1,
             KeyCode::Digit2,
@@ -151,6 +151,20 @@ pub fn move_player(
                 game.inventory.visible,
             ) as usize;
         }
+    }
+    let mount = client
+        .riding
+        .filter(|ride| ride.phase == sc_world::riding::Phase::Riding)
+        .and_then(|ride| client.creatures.iter().find(|c| c.id == ride.mount));
+    if let Some(mount) = mount {
+        let previous = last_mount
+            .filter(|&(id, _)| id == mount.id)
+            .map_or(mount.yaw, |(_, yaw)| yaw);
+        (p.yaw, p.pitch) = sc_world::riding::riding_look(p.yaw, p.pitch, previous, mount.yaw);
+    }
+    *last_mount = mount.map(|c| (c.id, c.yaw));
+    if control || mount.is_some() {
+        pos.rotation = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.);
     }
     let shift = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
     let dir = |plus, minus| (keys.pressed(plus) as i8 - keys.pressed(minus) as i8) as f32;

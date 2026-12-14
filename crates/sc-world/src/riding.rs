@@ -19,6 +19,15 @@ pub struct RidingView {
     pub phase: Phase,
 }
 
+pub fn riding_look(yaw: f32, pitch: f32, previous: f32, mount: f32) -> (f32, f32) {
+    let limit = 140_f32.to_radians();
+    let relative = crate::creature_roaming::normalize_angle(yaw - previous);
+    (
+        (mount + relative.clamp(-limit, limit)).rem_euclid(std::f32::consts::TAU),
+        pitch.clamp(-82_f32.to_radians(), 82_f32.to_radians()),
+    )
+}
+
 pub fn score_mount(
     rider: Vec3,
     eye: Vec3,
@@ -120,6 +129,18 @@ impl Profiles {
             saddled,
         })
     }
+}
+
+#[test]
+fn riding_look_tracks_turns_across_wrap_and_limits_both_axes() {
+    for sign in [-1., 1.] {
+        let (yaw, pitch) = riding_look(sign * 3., sign * 1.55, 0., 0.2);
+        let relative = crate::creature_roaming::normalize_angle(yaw - 0.2);
+        assert!((relative.to_degrees() - sign * 140.).abs() < 0.001);
+        assert!((pitch.to_degrees() - sign * 82.).abs() < 0.001);
+    }
+    let (yaw, _) = riding_look(0.1, 0., std::f32::consts::TAU - 0.1, 0.2);
+    assert!((yaw - 0.4).abs() < 1e-5);
 }
 
 #[test]

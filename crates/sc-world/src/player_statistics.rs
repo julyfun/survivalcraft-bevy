@@ -20,6 +20,7 @@ pub struct Lifetime {
     pub items_crafted: u64,
     pub distance: f64,
     pub walked: f64,
+    pub ridden: f64,
     pub fallen: f64,
     pub climbed: f64,
     pub flown: f64,
@@ -45,6 +46,7 @@ impl Lifetime {
             .chain([
                 self.distance,
                 self.walked,
+                self.ridden,
                 self.fallen,
                 self.climbed,
                 self.flown,
