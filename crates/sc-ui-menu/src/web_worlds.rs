@@ -33,11 +33,15 @@ enum Operation<'a> {
     },
     Refresh,
     Load {
+        profile: &'a Option<(String, bool, String)>,
         path: &'a Path,
     },
     Create {
         settings: &'a sc_world::world_browser::Settings,
         elapsed: u64,
+    },
+    EditPlayer {
+        path: &'a Path,
     },
     Properties {
         path: &'a Path,
@@ -45,7 +49,7 @@ enum Operation<'a> {
     Apply {
         path: &'a Path,
         draft: &'a world_edit::Draft,
-        rules: &'a sc_world::world_rules::Rules,
+        edit: world_edit::Edit,
     },
     Delete {
         path: &'a Path,
@@ -85,6 +89,12 @@ enum Outcome {
     World {
         transport: u32,
     },
+    PlayerSaved {
+        draft: world_edit::Draft,
+    },
+    EditPlayer {
+        draft: world_edit::Draft,
+    },
     Properties {
         draft: world_edit::Draft,
     },
@@ -120,6 +130,8 @@ pub(super) fn poll(world: &mut World) -> Option<JobResult> {
             Ok(Job::Listed(Ok((entries, warning))))
         }
         Outcome::World { transport } => Ok(Job::WebWorld(transport)),
+        Outcome::PlayerSaved { draft } => Ok(Job::PlayerSaved(draft)),
+        Outcome::EditPlayer { draft } => Ok(Job::EditPlayer(draft)),
         Outcome::Properties { draft } => Ok(Job::Properties(draft)),
         Outcome::Closed => Ok(Job::Closed),
         Outcome::Error { .. } if left_menu => return None,
@@ -138,16 +150,22 @@ pub(super) fn run(world: &mut World, request: Request) {
     let label = request.busy_key();
     let operation = match &request {
         Request::Refresh => Operation::Refresh,
-        Request::Load(path, _) => Operation::Load { path },
+        Request::Load(path, profile) => Operation::Load { path, profile },
         Request::Create => Operation::Create {
             settings: &form,
             elapsed: browser.started.elapsed().as_millis() as u64,
         },
+        Request::EditPlayer(path) => Operation::EditPlayer { path },
         Request::Properties(path) => Operation::Properties { path },
         Request::Apply(draft, rules, _) => Operation::Apply {
             path: draft.path(),
             draft,
-            rules,
+            edit: world_edit::Edit::World(rules.clone()),
+        },
+        Request::ApplyPlayer(draft, edit) => Operation::Apply {
+            path: draft.path(),
+            draft,
+            edit: world_edit::Edit::Player(edit.clone()),
         },
         Request::Delete(entry) => Operation::Delete { path: &entry.path },
         _ => return,
@@ -186,14 +204,13 @@ pub fn properties(path: &str, data: String) -> Result<String, String> {
     })
 }
 
-pub fn prepare(draft: &str, rules: &str, before: String) -> Result<String, String> {
+pub fn prepare(draft: &str, edit: &str, before: String) -> Result<String, String> {
     let draft = serde_json::from_str(draft).map_err(|e| e.to_string())?;
-    let rules = serde_json::from_str(rules).map_err(|e| e.to_string())?;
+    let edit = serde_json::from_str(edit).map_err(|e| e.to_string())?;
     CATALOG.with_borrow(|catalog| {
         let edit = world_edit::prepare(
             &draft,
-            rules,
-            None,
+            edit,
             None,
             before,
             catalog.as_ref().ok_or("Missing catalog")?,

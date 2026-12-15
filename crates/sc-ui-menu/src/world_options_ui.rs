@@ -70,6 +70,11 @@ pub(super) fn draw(
         BorderColor::all(Color::srgb_u8(100, 104, 100)),
     ))
     .with_children(|p| {
+        if browser.options_parent == Some(Page::Properties) {
+            option_rows::row(p, "ui-saved-characters", LABEL_COLOR, |p| {
+                option_button(p, "ui-character-management", Action::ManageCharacters);
+            });
+        }
         for option in PlayerOption::ALL {
             if !option.available(&browser.form) {
                 continue;
@@ -115,6 +120,9 @@ pub(super) fn draw(
             );
         });
     });
+    if browser.server_world().is_some() {
+        error_label(p);
+    }
     let description = browser
         .options_description
         .or(web_local.then_some("ui-option-join-access-web-disabled"))

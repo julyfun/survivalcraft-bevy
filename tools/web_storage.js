@@ -66,6 +66,7 @@ export async function recoverEdit(directory, file) {
     if (current !== after) await writable(save, after);
     if (snapshot === "Delete") await optional(() => directory.removeEntry(baseline));
     await directory.removeEntry(journalName);
+    return after;
 }
 
 async function rememberedDirectory(handle) {
@@ -155,7 +156,7 @@ export async function installWorldStorage(game, openLocalGame, waitForSave) {
         return list(warning);
     }
 
-    async function run({kind, choose, path, settings, elapsed, draft, rules}) {
+    async function run({kind, choose, path, settings, elapsed, profile, draft, edit}) {
         if (kind === "directory") return chooseDirectory(choose);
         await waitForSave();
         ready = await storageReady();
@@ -163,7 +164,7 @@ export async function installWorldStorage(game, openLocalGame, waitForSave) {
         if (!ready) throw new Error("请重新授权存档目录。");
         if (kind === "create") path = `Worlds/World-${crypto.randomUUID()}/${WORLD_FILE}`;
         if (kind === "load" || kind === "create") {
-            return {kind: "world", transport: openLocalGame(root, path, settings, elapsed)};
+            return {kind: "world", transport: openLocalGame(root, path, settings, elapsed, profile)};
         }
         return worldLock(path, async () => {
             const {directory, file, parent, entry} = await locationOf(root, path);
@@ -178,12 +179,14 @@ export async function installWorldStorage(game, openLocalGame, waitForSave) {
             }
             await recoverEdit(directory, file);
             const before = await (await (await directory.getFileHandle(file)).getFile()).text();
-            if (kind === "properties") return {kind, draft: JSON.parse(game.web_world_properties(path, before))};
-            const edit = game.prepare_web_world_edit(JSON.stringify(draft), JSON.stringify(rules), before);
-            if (edit !== "null") {
+            const properties = (kind, data) => ({kind, draft: JSON.parse(game.web_world_properties(path, data))});
+            if (kind === "properties" || kind === "editPlayer") return properties(kind, before);
+            const transaction = game.prepare_web_world_edit(JSON.stringify(draft), JSON.stringify(edit), before);
+            if (transaction !== "null") {
                 const journal = await directory.getFileHandle(sidecar(file, "world-edit.json"), {create: true});
-                await writable(journal, edit);
-                await recoverEdit(directory, file);
+                await writable(journal, transaction);
+                const after = await recoverEdit(directory, file);
+                if (edit.Player) return properties("playerSaved", after);
             }
             return {kind: "closed"};
         });

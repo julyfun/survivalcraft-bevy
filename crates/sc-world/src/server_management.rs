@@ -1,6 +1,6 @@
 //! Dedicated world discovery and authenticated administration.
 use crate::{
-    protocol::VERSION,
+    protocol::{PlayerId, VERSION},
     world_browser::Settings,
     world_rules::Rules,
 };
@@ -106,14 +106,19 @@ pub struct WorldInfo {
     #[serde(default)]
     pub seed: String,
     pub players: usize,
-    pub joined: bool,
-    #[serde(default)]
-    pub character_name: Option<String>,
-    #[serde(default)]
-    pub character_female: bool,
-    #[serde(default)]
-    pub character_skin: String,
+    pub character: Option<CharacterSummary>,
     pub managed: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CharacterSummary {
+    pub id: PlayerId,
+    pub name: String,
+    pub female: bool,
+    pub skin: String,
+    pub level: f32,
+    pub respawns: u64,
+    pub online: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -140,6 +145,8 @@ pub enum ManagementReply {
     Updated,
     Deleted,
     CharacterUpdated,
+    Character(Option<CharacterSummary>),
+    Characters(Vec<CharacterSummary>),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -147,7 +154,15 @@ pub enum Action {
     Authenticate {
         world: Option<[u8; 16]>,
         password: String,
-        token: Option<String>,
+    },
+    ListCharacters {
+        world: [u8; 16],
+        password: String,
+    },
+    DeleteSavedCharacter {
+        world: [u8; 16],
+        password: String,
+        id: PlayerId,
     },
     Create {
         settings: Box<Settings>,
@@ -165,6 +180,10 @@ pub enum Action {
     DeleteWorld {
         world: [u8; 16],
         password: String,
+    },
+    InspectCharacter {
+        world: [u8; 16],
+        token: String,
     },
     DeleteCharacter {
         world: [u8; 16],
@@ -283,7 +302,6 @@ pub struct Identity {
     pub next_player: u64,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Identity {
     pub fn create(next_player: u64) -> Result<Self, String> {
         Ok(Self {

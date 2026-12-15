@@ -667,6 +667,7 @@ fn input(
             | Page::NewWorld
             | Page::Properties
             | Page::WorldOptions
+            | Page::CharacterManagement
             | Page::PlayerSetup
             | Page::Loading
     ) {

@@ -11,8 +11,10 @@ use sc_world::{
     extensions::{self, Capabilities, WorldOption},
     world_browser::{PlayerOption, Settings},
 };
-use sc_server::server_management::{Action as Remote, Status, WorldInfo};
-use sc_server::world_library::{Entry, Library};
+use sc_server::server_management::{Action as Remote, CharacterSummary, Status, WorldInfo};
+use sc_sim::authority::edit::PlayerEdit;
+use sc_world::protocol::PlayerId;
+use sc_server::world_library::{Draft, Entry, Library};
 use bevy::{
     input_focus::InputFocus,
     platform::time::Instant,
@@ -24,12 +26,14 @@ use bevy::{
 use std::{
     net::SocketAddr,
     path::PathBuf,
-    sync::{Mutex, mpsc::Receiver},
+    sync::{Arc, Mutex, mpsc::Receiver},
 };
 #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
 use std::sync::mpsc;
 #[path = "world_options_ui.rs"]
 mod options;
+#[path = "character_management.rs"]
+mod characters;
 #[path = "player_setup_ui.rs"]
 mod player_setup;
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -41,7 +45,7 @@ pub enum PlayerTarget {
     EnterLocal(PathBuf),
     EnterServer(ServerTarget),
     EditLocal,
-    EditServer(SocketAddr, [u8; 16]),
+    EditServer(ServerTarget, [u8; 16]),
 }
 #[derive(Clone)]
 pub struct PlayerForm {
@@ -66,6 +70,9 @@ impl PlayerForm {
             false,
             sc_core::player_profile::default_skin(false).into(),
         )
+    }
+    fn from_character(target: PlayerTarget, actor: &CharacterSummary) -> Self {
+        Self::with_profile(target, actor.name.clone(), actor.female, actor.skin.clone())
     }
     fn with_profile(target: PlayerTarget, name: String, female: bool, skin: String) -> Self {
         Self {
@@ -116,14 +123,15 @@ pub enum Request {
     Leave,
     QuitToHome,
     Properties(PathBuf),
+    EditPlayer(PathBuf),
     Apply(
-        Box<sc_server::world_library::Draft>,
+        Arc<Draft>,
         sc_world::world_rules::Rules,
         Option<String>,
     ),
     ApplyPlayer(
-        Box<sc_server::world_library::Draft>,
-        sc_sim::authority::edit::PlayerEdit,
+        Arc<Draft>,
+        PlayerEdit,
     ),
     Delete(Entry),
 }
@@ -131,11 +139,11 @@ impl Request {
     fn busy_key(&self) -> &'static str {
         match self {
             Self::Refresh => "ui-world-scanning",
-            Self::Properties(_) => "ui-busy-loading-properties",
+            Self::Properties(_) | Self::EditPlayer(_) => "ui-busy-loading-properties",
             Self::Apply(_, _, _) | Self::Leave | Self::QuitToHome => "ui-busy-saving-world",
             Self::ApplyPlayer(_, edit) => match edit {
-                sc_sim::authority::edit::PlayerEdit::Delete => "ui-busy-deleting-player",
-                sc_sim::authority::edit::PlayerEdit::Update { .. } => "ui-busy-saving-player",
+                PlayerEdit::Delete(_) => "ui-busy-deleting-player",
+                PlayerEdit::Update { .. } => "ui-busy-saving-player",
             },
             Self::Delete(_) => "ui-busy-deleting-world",
             Self::Create => "ui-busy-creating-world",
@@ -150,7 +158,9 @@ enum Job {
     World(Box<(Client, Welcome)>),
     CreatedLocal(PathBuf),
     Listed(Result<(Vec<Entry>, String), String>),
-    Properties(sc_server::world_library::Draft),
+    Properties(Draft),
+    EditPlayer(Draft),
+    PlayerSaved(Draft),
     Closed,
     ClosedToHome,
 }
@@ -207,6 +217,8 @@ pub struct Browser {
     join_password_prompt: Option<ServerTarget>,
     server_properties: Option<Box<ServerProperties>>,
     server_delete: bool,
+    remote_characters: Vec<CharacterSummary>,
+    delete_character: Option<PlayerId>,
     pub request: Option<Request>,
     pub library: Library,
     pub entries: Vec<Entry>,
@@ -215,7 +227,7 @@ pub struct Browser {
     capabilities: Capabilities,
     pub error: String,
     pub mode_open: bool,
-    pub properties: Option<sc_server::world_library::Draft>,
+    pub properties: Option<Arc<Draft>>,
     pub discard_open: bool,
     pub delete_confirmation: Option<Entry>,
     options_parent: Option<Page>,
@@ -243,6 +255,8 @@ impl Browser {
             join_password_prompt: None,
             server_properties: None,
             server_delete: false,
+            remote_characters: Vec::new(),
+            delete_character: None,
             request: None,
             library: Library { root },
             entries: Vec::new(),
@@ -445,7 +459,28 @@ impl Browser {
             .is_some_and(|rules| rules.mode != sc_world::world_rules::Mode::Cruel)
     }
 
+    fn characters(&self) -> &[CharacterSummary] {
+        self.properties
+            .as_ref()
+            .map_or(&self.remote_characters, |draft| &draft.characters)
+    }
+
+    pub(crate) fn show_characters(
+        &mut self,
+        game: &mut Session,
+        characters: Vec<CharacterSummary>,
+    ) {
+        self.remote_characters = characters;
+        self.error.clear();
+        self.dirty = true;
+        if game.page != Page::CharacterManagement {
+            frontend::navigate_quietly(game, Page::CharacterManagement);
+        }
+    }
+
     pub fn end_server_properties(&mut self) {
+        self.remote_characters.clear();
+        self.delete_character = None;
         self.server_properties = None;
         self.server_delete = false;
         self.player_setup = None;
@@ -516,6 +551,7 @@ pub enum MenuDialog {
     JoinPassword,
     ServerPassword,
     PlayerDelete,
+    SavedCharacterDelete(PlayerId),
     ServerDelete,
     WorldDelete,
     Discard,
@@ -536,6 +572,8 @@ pub enum Action {
     RemoveServer,
     RefreshServers,
     EditPlayer,
+    ManageCharacters,
+    DeleteSavedCharacter(PlayerId),
     PlayerSex,
     PlayerSkinOpen,
     PlayerSkinChoose(usize),
@@ -666,11 +704,35 @@ pub fn lifecycle(world: &mut World) {
                     browser.open_player_setup(&mut game, form);
                 });
             }
+            Ok(Job::EditPlayer(draft)) => {
+                let Some(owner) = draft.owner() else {
+                    world.resource_mut::<Browser>().request = Some(Request::Refresh);
+                    return;
+                };
+                let form = PlayerForm::from_character(PlayerTarget::EditLocal, owner);
+                world.resource_scope(|world, mut browser: Mut<Browser>| {
+                    browser.properties = Some(Arc::new(draft));
+                    browser.open_player_setup(&mut world.resource_mut::<Session>(), form);
+                });
+            }
+            Ok(Job::PlayerSaved(draft))
+                if world.resource::<Session>().page == Page::CharacterManagement =>
+            {
+                let mut browser = world.resource_mut::<Browser>();
+                if let Some(index) = browser.selected
+                    && let Some(entry) = browser.entries.get_mut(index)
+                {
+                    entry.has_owner = draft.owner().is_some();
+                }
+                browser.properties = Some(Arc::new(draft));
+                browser.dirty = true;
+                browser.error.clear();
+            }
             Ok(Job::Properties(draft)) => {
                 let mut browser = world.resource_mut::<Browser>();
                 browser.capabilities = extensions::capabilities();
                 browser.form = Settings::from_rules(&draft.rules, draft.seed.as_str().into());
-                browser.properties = Some(draft);
+                browser.properties = Some(Arc::new(draft));
                 browser.join_password.clear();
                 browser.mode_open = false;
                 browser.discard_open = false;
@@ -678,7 +740,7 @@ pub fn lifecycle(world: &mut World) {
                 browser.dirty = true;
                 frontend::navigate_quietly(&mut world.resource_mut::<Session>(), Page::Properties);
             }
-            Ok(Job::Closed) => {
+            Ok(Job::Closed | Job::PlayerSaved(_)) => {
                 frontend::fade_to(&mut world.resource_mut::<Session>(), Page::Worlds);
                 let mut browser = world.resource_mut::<Browser>();
                 browser.request = Some(Request::Refresh);
@@ -694,6 +756,14 @@ pub fn lifecycle(world: &mut World) {
                 browser.properties = None;
                 browser.player_setup = None;
                 browser.dirty = true;
+            }
+            Err(error)
+                if matches!(
+                    world.resource::<Session>().page,
+                    Page::CharacterManagement | Page::PlayerSetup
+                ) && world.resource::<Browser>().connecting.is_none() =>
+            {
+                world.resource_mut::<Browser>().error = error;
             }
             Err(error) => {
                 let target = world.resource_mut::<Browser>().connecting.take();
@@ -955,6 +1025,9 @@ fn run_desktop(world: &mut World, request: Request) {
                         library.delete(&entry)?;
                         return Ok(Job::Closed);
                     }
+                    Request::EditPlayer(path) => {
+                        return library.properties(&path, &catalog).map(Job::EditPlayer);
+                    }
                     Request::Properties(path) => {
                         return library.properties(&path, &catalog).map(Job::Properties);
                     }
@@ -963,13 +1036,9 @@ fn run_desktop(world: &mut World, request: Request) {
                         return Ok(Job::Closed);
                     }
                     Request::ApplyPlayer(draft, edit) => {
-                        let deleted = matches!(edit, sc_sim::authority::edit::PlayerEdit::Delete);
-                        library.apply_player(&draft, edit, &catalog)?;
-                        return if deleted {
-                            Ok(Job::Closed)
-                        } else {
-                            library.properties(draft.path(), &catalog).map(Job::Properties)
-                        };
+                        return library
+                            .apply_player(&draft, edit, &catalog)
+                            .map(Job::PlayerSaved);
                     }
                     Request::Create => {
                         let (core, _lease) = library.create(
@@ -1169,6 +1238,7 @@ fn sidebar_title(page: Page, browser: &Browser, locale: &I18n) -> String {
         Page::NewWorld => locale.text("ui-world-new-title"),
         Page::Properties => locale.text("ui-world-properties-title"),
         Page::WorldOptions => locale.text("ui-world-options-title"),
+        Page::CharacterManagement => locale.text("ui-character-management"),
         Page::PlayerSetup => locale.text(
             if browser
                 .player_setup
@@ -1264,6 +1334,73 @@ fn world_row(
     .observe(activate);
 }
 
+fn error_label(p: &mut ChildSpawnerCommands) {
+    p.spawn((
+        ErrorLabel,
+        text("", 20.),
+        TextColor(Color::srgb(1., 0.3, 0.3)),
+    ));
+}
+
+fn list_footer(p: &mut ChildSpawnerCommands, page: Page, browser: &Browser) {
+    error_label(p);
+    p.spawn(Node {
+        width: percent(100.),
+        column_gap: px(8.),
+        align_items: AlignItems::FlexStart,
+        ..default()
+    })
+    .with_children(|p| {
+        if page == Page::ManageServers {
+            button(p, "ui-server-add", 160., Action::AddServer);
+            button(p, "ui-server-remove", 160., Action::RemoveServer);
+            return;
+        }
+        p.spawn(Node {
+            flex_grow: 1.,
+            flex_basis: px(0.),
+            min_width: px(0.),
+            column_gap: px(8.),
+            row_gap: px(8.),
+            flex_wrap: FlexWrap::Wrap,
+            ..default()
+        })
+        .with_children(|p| {
+            if page == Page::Worlds {
+                button(p, "ui-world-play", 132., Action::Play);
+                button(p, "ui-world-new", 148., Action::New);
+                #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+                button(p, "ui-world-directory", 244., Action::Directory);
+                if browser
+                    .selected
+                    .and_then(|i| browser.entries.get(i))
+                    .is_some_and(|e| e.error.is_some())
+                {
+                    button(p, "ui-world-delete", 100., Action::Delete);
+                }
+            } else {
+                button(p, "ui-world-play", 132., Action::PlayServer);
+                button(p, "ui-server-manage", 190., Action::ManageServers);
+                button(p, "ui-server-list-refresh", 132., Action::RefreshServers);
+            }
+        });
+        p.spawn(Node {
+            column_gap: px(8.),
+            flex_shrink: 0.,
+            ..default()
+        })
+        .with_children(|p| {
+            let properties = if page == Page::Worlds {
+                Action::Properties
+            } else {
+                Action::ServerProperties
+            };
+            button(p, "ui-player", 132., Action::EditPlayer);
+            button(p, "ui-world-properties", 52., properties);
+        });
+    });
+}
+
 fn server_list(
     p: &mut ChildSpawnerCommands,
     directory: &crate::server_directory::Directory,
@@ -1272,7 +1409,8 @@ fn server_list(
     assets: &AssetServer,
     scroll: (MenuScroll, ScrollPosition),
 ) {
-    let managing = scroll.0 == MenuScroll(Page::ManageServers);
+    let MenuScroll(page) = scroll.0;
+    let managing = page == Page::ManageServers;
     if managing {
         field(
             p,
@@ -1331,7 +1469,7 @@ fn server_list(
                             "{} | {} | {}{} | {} | {} | {address}",
                             locale.mode_name(world.rules.mode),
                             online_players(world.players),
-                            locale.text(if world.joined {
+                            locale.text(if world.character.is_some() {
                                 "ui-server-world-joined"
                             } else {
                                 "ui-server-world-new-character"
@@ -1340,7 +1478,7 @@ fn server_list(
                             version_label(status.version),
                             endpoint
                         ),
-                        if world.joined {
+                        if world.character.is_some() {
                             Color::srgb_u8(124, 197, 114)
                         } else {
                             Color::srgb_u8(217, 181, 108)
@@ -1439,47 +1577,7 @@ fn server_list(
             }
         }
     });
-    p.spawn((
-        ErrorLabel,
-        text("", 20.),
-        TextColor(Color::srgb(1., 0.3, 0.3)),
-    ));
-    p.spawn(Node {
-        width: percent(100.),
-        column_gap: px(8.),
-        align_items: AlignItems::FlexStart,
-        ..default()
-    })
-    .with_children(|p| {
-        if managing {
-            button(p, "ui-server-add", 160., Action::AddServer);
-            button(p, "ui-server-remove", 160., Action::RemoveServer);
-        } else {
-            p.spawn(Node {
-                flex_grow: 1.,
-                column_gap: px(8.),
-                row_gap: px(8.),
-                flex_wrap: FlexWrap::Wrap,
-                ..default()
-            })
-            .with_children(|p| {
-                button(p, "ui-world-play", 132., Action::PlayServer);
-                button(p, "ui-server-manage", 190., Action::ManageServers);
-                button(
-                    p,
-                    "ui-server-list-refresh",
-                    132.,
-                    Action::RefreshServers,
-                );
-            });
-            button(
-                p,
-                "ui-world-properties",
-                52.,
-                Action::ServerProperties,
-            );
-        }
-    });
+    list_footer(p, page, browser);
 }
 
 fn active_busy_key(
@@ -1592,6 +1690,8 @@ fn active_menu_dialog(game: &Session, browser: &Browser) -> Option<MenuDialog> {
         .is_some_and(|form| form.delete_open)
     {
         Some(MenuDialog::PlayerDelete)
+    } else if let Some(id) = browser.delete_character {
+        Some(MenuDialog::SavedCharacterDelete(id))
     } else if browser.server_delete {
         Some(MenuDialog::ServerDelete)
     } else if browser.delete_confirmation.is_some() {
@@ -1726,6 +1826,18 @@ fn message_dialog(
             locale.text("ui-player-delete-confirm"),
             delete_actions,
         ),
+        MenuDialog::SavedCharacterDelete(id) => {
+            let mut args = fluent_bundle::FluentArgs::new();
+            let Some(actor) = browser.characters().iter().find(|a| a.id == id) else {
+                unreachable!("confirmation belongs to the displayed character list");
+            };
+            args.set("name", actor.name.as_str());
+            (
+                "ui-player-delete",
+                locale.format("ui-character-delete-confirm", Some(&args)),
+                delete_actions,
+            )
+        }
         MenuDialog::ServerDelete => (
             "ui-world-delete-title",
             locale.text("ui-server-delete-world-confirm"),
@@ -1892,6 +2004,7 @@ pub fn draw(
             | Page::NewWorld
             | Page::Properties
             | Page::WorldOptions
+            | Page::CharacterManagement
             | Page::PlayerSetup
             | Page::Loading
     ) {
@@ -1956,6 +2069,8 @@ pub fn draw(
             .with_children(|p| {
                 if game.page == Page::WorldOptions {
                     options::draw(p, &browser, &locale, scroll);
+                } else if game.page == Page::CharacterManagement {
+                    characters::draw(p, browser.characters(), &locale, &assets, scroll);
                 } else if game.page == Page::PlayerSetup {
                     player_setup::draw(
                         p,
@@ -1989,42 +2104,7 @@ pub fn draw(
                             );
                         }
                     });
-                    p.spawn((
-                        ErrorLabel,
-                        text("", 20.),
-                        TextColor(Color::srgb(1., 0.3, 0.3)),
-                    ));
-                    p.spawn(Node {
-                        width: Val::Percent(100.),
-                        column_gap: Val::Px(8.),
-                        align_items: AlignItems::FlexStart,
-                        ..default()
-                    })
-                    .with_children(|p| {
-                        p.spawn(Node {
-                            flex_grow: 1.,
-                            flex_basis: Val::Px(0.),
-                            min_width: Val::Px(0.),
-                            column_gap: Val::Px(8.),
-                            row_gap: Val::Px(8.),
-                            flex_wrap: FlexWrap::Wrap,
-                            ..default()
-                        })
-                        .with_children(|p| {
-                            button(p, "ui-world-play", 132., Action::Play);
-                            button(p, "ui-world-new", 148., Action::New);
-                            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-                            button(p, "ui-world-directory", 244., Action::Directory);
-                            if browser
-                                .selected
-                                .and_then(|i| browser.entries.get(i))
-                                .is_some_and(|e| e.error.is_some())
-                            {
-                                button(p, "ui-world-delete", 100., Action::Delete);
-                            }
-                        });
-                        button(p, "ui-world-properties", 52., Action::Properties);
-                    });
+                    list_footer(p, game.page, &browser);
                 } else if matches!(game.page, Page::NewWorld | Page::Properties) {
                     p.spawn(Node {
                         flex_grow: 1.,
@@ -2126,7 +2206,6 @@ pub fn draw(
                         })
                         .with_children(|p| {
                             button(p, "ui-world-apply", 190., Action::Apply);
-                            button(p, "ui-player-edit", 210., Action::EditPlayer);
                             button(p, "ui-world-delete", 180., Action::Delete);
                         });
                     }
@@ -2185,10 +2264,7 @@ fn activate(
         if *action == Action::Back {
             if browser.cancel_entry() {
                 click(&mut commands);
-            } else if game.page == Page::Worlds
-                || game.page == Page::PlayerSetup
-                || browser.connecting.is_some()
-            {
+            } else if game.page == Page::Worlds || browser.connecting.is_some() {
                 back(&mut browser, &mut game);
                 click(&mut commands);
             }
@@ -2213,6 +2289,7 @@ fn activate(
         || directory.as_ref().is_some_and(|directory| directory.busy())
         || ((browser.delete_confirmation.is_some()
             || browser.server_delete
+            || browser.delete_character.is_some()
             || player_delete_open)
             && !matches!(
                 action,
@@ -2301,10 +2378,9 @@ fn activate(
                     let action = Remote::Authenticate {
                         world: prompt.world,
                         password: prompt.password.clone(),
-                        token: directory.token(root, prompt.address),
                     };
                     browser.error = directory
-                        .manage(root, prompt.address, action)
+                        .manage(root, ServerTarget::Direct(prompt.address), action)
                         .err()
                         .unwrap_or_default();
                 } else {
@@ -2312,26 +2388,58 @@ fn activate(
                 }
             }
         }
-        Action::EditPlayer if game.page == Page::Properties => {
-            if let Some(server) = &browser.server_properties
-                && let Some(world) = &server.world
+        Action::EditPlayer if game.page == Page::Worlds => {
+            if let Some(entry) = browser
+                .selected
+                .and_then(|i| browser.entries.get(i))
+                .filter(|e| e.has_owner)
             {
-                if let Some(name) = &world.character_name {
-                    let form = PlayerForm::with_profile(
-                        PlayerTarget::EditServer(server.address, world.id),
-                        name.clone(),
-                        world.character_female,
-                        world.character_skin.clone(),
-                    );
-                    browser.open_player_setup(&mut game, form);
-                }
-            } else if let Some((name, female, skin)) =
-                browser.properties.as_ref().and_then(|d| d.player.clone())
+                browser.request = Some(Request::EditPlayer(entry.path.clone()));
+            }
+        }
+        Action::EditPlayer if game.page == Page::Multiplayer => {
+            if let Some((target, world, actor)) =
+                directory.as_ref().and_then(|dir| dir.selected_character())
             {
-                let form = PlayerForm::with_profile(PlayerTarget::EditLocal, name, female, skin);
+                let form =
+                    PlayerForm::from_character(PlayerTarget::EditServer(target, world), actor);
                 browser.open_player_setup(&mut game, form);
             }
         }
+        Action::ManageCharacters
+            if game.page == Page::WorldOptions
+                && browser.options_parent == Some(Page::Properties) =>
+        {
+            browser.error.clear();
+            if browser.properties.is_some() {
+                frontend::navigate_quietly(&mut game, Page::CharacterManagement);
+            } else if let Some(directory) = directory.as_deref_mut() {
+                browser.error = characters::request(&browser, directory, None)
+                    .err()
+                    .unwrap_or_default();
+            }
+        }
+        Action::DeleteSavedCharacter(id) if game.page == Page::CharacterManagement => {
+            if browser
+                .characters()
+                .iter()
+                .any(|actor| actor.id == id && !actor.online)
+            {
+                browser.delete_character = Some(id);
+            }
+        }
+        Action::ConfirmDelete if browser.delete_character.is_some() => {
+            if let Some(id) = browser.delete_character.take() {
+                if let Some(draft) = browser.properties.clone() {
+                    browser.request = Some(Request::ApplyPlayer(draft, PlayerEdit::Delete(id)));
+                } else if let Some(directory) = directory.as_deref_mut() {
+                    browser.error = characters::request(&browser, directory, Some(id))
+                        .err()
+                        .unwrap_or_default();
+                }
+            }
+        }
+        Action::CancelDelete if browser.delete_character.is_some() => browser.delete_character = None,
         Action::PlayerSex if game.page == Page::PlayerSetup => {
             if let Some(form) = browser.player_setup.as_mut() {
                 form.toggle_sex();
@@ -2380,47 +2488,9 @@ fn activate(
             }
         }
         Action::PlayerApply if game.page == Page::PlayerSetup => {
-            if let Some(form) = browser.player_setup.clone() {
-                let trimmed = form.name.trim();
-                if !sc_server::server_connection::valid_name(trimmed) {
-                    browser.error = "ui-server-invalid-player".into();
-                } else {
-                    browser.error.clear();
-                    let name = trimmed.to_string();
-                    match form.target {
-                        PlayerTarget::EditLocal => {
-                            if let Some(draft) = browser.properties.take() {
-                                browser.player_setup = None;
-                                browser.request = Some(Request::ApplyPlayer(
-                                    Box::new(draft),
-                                    sc_sim::authority::edit::PlayerEdit::Update {
-                                        name,
-                                        female: form.female,
-                                        skin: form.skin,
-                                    },
-                                ));
-                            }
-                        }
-                        PlayerTarget::EditServer(address, world) => {
-                            if let Some(directory) = directory.as_deref_mut() {
-                                browser.error = directory
-                                    .manage_character(&browser.library.root, address, |token| {
-                                        sc_server::server_management::Action::EditCharacter {
-                                            world,
-                                            token,
-                                            name,
-                                            female: form.female,
-                                            skin: form.skin,
-                                        }
-                                    })
-                                    .err()
-                                    .unwrap_or_default();
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            browser.error = edit_player(&mut browser, directory.as_deref_mut(), false)
+                .err()
+                .unwrap_or_default();
         }
         Action::PlayerDelete if game.page == Page::PlayerSetup => {
             if let Some(form) = browser.player_setup.as_mut()
@@ -2433,30 +2503,9 @@ fn activate(
             if let Some(form) = browser.player_setup.as_mut() {
                 form.delete_open = false;
             }
-            if let Some(target) = browser.player_setup.as_ref().map(|f| f.target.clone()) {
-                match target {
-                    PlayerTarget::EditLocal => {
-                        if let Some(draft) = browser.properties.take() {
-                            browser.player_setup = None;
-                            browser.request = Some(Request::ApplyPlayer(
-                                Box::new(draft),
-                                sc_sim::authority::edit::PlayerEdit::Delete,
-                            ));
-                        }
-                    }
-                    PlayerTarget::EditServer(address, world) => {
-                        if let Some(directory) = directory.as_deref_mut() {
-                            browser.error = directory
-                                .manage_character(&browser.library.root, address, |token| {
-                                    sc_server::server_management::Action::DeleteCharacter { world, token }
-                                })
-                                .err()
-                                .unwrap_or_default();
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            browser.error = edit_player(&mut browser, directory.as_deref_mut(), true)
+                .err()
+                .unwrap_or_default();
         }
         Action::CancelDelete if player_delete_open => {
             if let Some(form) = browser.player_setup.as_mut() {
@@ -2491,6 +2540,7 @@ fn activate(
                 && browser.entries.len() < sc_server::world_library::MAX_WORLDS =>
         {
             browser.selected = None;
+            browser.properties = None;
             browser.new_form(extensions::capabilities());
             browser.join_password.clear();
             browser.error.clear();
@@ -2514,8 +2564,7 @@ fn activate(
                     Ok(join_password) => {
                         if let Some(draft) = browser.properties.take() {
                             browser.error.clear();
-                            browser.request =
-                                Some(Request::Apply(Box::new(draft), rules, join_password));
+                            browser.request = Some(Request::Apply(draft, rules, join_password));
                         }
                     }
                     Err(error) => browser.error = error,
@@ -2525,6 +2574,7 @@ fn activate(
         Action::Discard => {
             browser.discard_open = false;
             browser.properties = None;
+            browser.request = Some(Request::Refresh);
             frontend::navigate_quietly(&mut game, Page::Worlds);
         }
         Action::KeepEditing => browser.discard_open = false,
@@ -2600,6 +2650,45 @@ fn activate(
     }
 }
 
+fn edit_player(
+    browser: &mut Browser,
+    directory: Option<&mut crate::server_directory::Directory>,
+    delete: bool,
+) -> Result<(), String> {
+    let form = browser.player_setup.as_ref().ok_or("Unknown player")?;
+    let name = form.name.trim();
+    if !delete && !sc_server::server_connection::valid_name(name) {
+        return Err("ui-server-invalid-player".into());
+    }
+    match form.target {
+        PlayerTarget::EditLocal => {
+            let draft = browser.properties.as_ref().ok_or("Missing world")?;
+            let id = draft.owner().ok_or("Unknown player")?.id;
+            let edit = if delete {
+                PlayerEdit::Delete(id)
+            } else {
+                PlayerEdit::Update {
+                    id,
+                    name: name.into(),
+                    female: form.female,
+                    skin: form.skin.clone(),
+                }
+            };
+            browser.request = Some(Request::ApplyPlayer(draft.clone(), edit));
+            Ok(())
+        }
+        PlayerTarget::EditServer(target, world) => {
+            directory.ok_or("ui-server-management-unavailable")?.manage_character(
+                &browser.library.root, target, |token| if delete {
+                    Remote::DeleteCharacter { world, token }
+                } else {
+                    Remote::EditCharacter { world, token, name: name.into(), female: form.female, skin: form.skin.clone() }
+                })
+        }
+        _ => Err("Unknown player".into()),
+    }
+}
+
 fn play_server(
     browser: &mut Browser,
     directory: &crate::server_directory::Directory,
@@ -2652,28 +2741,18 @@ fn play_server_with_password(
             browser.prompt_admin(address, None);
             return;
         };
-        if !world.joined {
+        if world.character.is_none() {
             browser.new_server_player(game, target);
             return;
         }
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let token = match sc_server::server_connection::read_token(
-        &target.credentials(&browser.library.root),
-    ) {
-        Ok(token) => token,
-        Err(error) => {
-            browser.error = error;
-            return;
+    match directory.token(&browser.library.root, target) {
+        Ok(Some(token)) => {
+            browser.error.clear();
+            browser.request = Some(Request::Connect(target, JoinProfile::Resume(token)));
         }
-    };
-    #[cfg(target_arch = "wasm32")]
-    let token = directory.token(&browser.library.root, address);
-    if let Some(token) = token {
-        browser.error.clear();
-        browser.request = Some(Request::Connect(target, JoinProfile::Resume(token)));
-    } else {
-        browser.new_server_player(game, target);
+        Ok(None) => browser.new_server_player(game, target),
+        Err(error) => browser.error = error,
     }
 }
 
@@ -2686,7 +2765,11 @@ fn apply_server_changes(
         .as_ref()
         .ok_or("ui-server-management-unavailable")?;
     let action = server.action(browser)?;
-    directory.manage(&browser.library.root, server.address, action)
+    directory.manage(
+        &browser.library.root,
+        ServerTarget::Direct(server.address),
+        action,
+    )
 }
 
 impl ServerProperties {
@@ -2731,7 +2814,7 @@ fn play_selected(browser: &mut Browser, game: &mut Session) {
     if let Some(entry) = browser.selected.and_then(|i| browser.entries.get(i)).cloned() {
         if let Some(error) = &entry.error {
             browser.error = error.clone();
-        } else if entry.players == 0 {
+        } else if !entry.has_owner {
             let form = PlayerForm::new(PlayerTarget::EnterLocal(entry.path));
             browser.open_player_setup(game, form);
         } else {
@@ -2760,16 +2843,23 @@ fn back(browser: &mut Browser, game: &mut Session) {
         let target = browser.player_setup.as_ref().map(|form| form.target.clone());
         browser.cancel_connection();
         match target {
-            Some(PlayerTarget::EditLocal | PlayerTarget::EditServer(..)) => {
-                frontend::navigate_quietly(game, Page::Properties);
+            Some(PlayerTarget::EditLocal) => {
+                browser.properties = None;
+                frontend::navigate_quietly(game, Page::Worlds);
             }
-            Some(PlayerTarget::EnterServer(_)) => {
+            Some(PlayerTarget::EditServer(..) | PlayerTarget::EnterServer(_)) => {
                 frontend::navigate_quietly(game, Page::Multiplayer);
             }
             _ => {
                 browser.request = Some(Request::Refresh);
                 frontend::navigate_quietly(game, Page::Worlds);
             }
+        }
+    } else if game.page == Page::CharacterManagement {
+        if browser.delete_character.take().is_none() {
+            browser.remote_characters.clear();
+            browser.error.clear();
+            frontend::navigate_quietly(game, Page::WorldOptions);
         }
     } else if browser.admin_prompt.take().is_some() || browser.server_delete {
         browser.server_delete = false;
@@ -2789,7 +2879,12 @@ fn back(browser: &mut Browser, game: &mut Session) {
         browser.discard_open = true;
     } else {
         let to = match game.page {
-            Page::NewWorld | Page::Properties => Page::Worlds,
+            Page::Properties => {
+                browser.properties = None;
+                browser.request = Some(Request::Refresh);
+                Page::Worlds
+            }
+            Page::NewWorld => Page::Worlds,
             Page::ManageServers => Page::Multiplayer,
             _ => Page::Home,
         };
@@ -2907,6 +3002,7 @@ pub fn refresh(
             | Page::NewWorld
             | Page::Properties
             | Page::WorldOptions
+            | Page::CharacterManagement
             | Page::PlayerSetup
             | Page::Loading
     ) {
@@ -2942,17 +3038,11 @@ pub fn refresh(
                 !browser.busy()
                     && directory.as_ref().is_none_or(|directory| !directory.busy())
             }
-            Action::EditPlayer => {
-                if let Some(world) = browser.server_world() {
-                    world.character_name.is_some()
-                        && directory.as_ref().is_none_or(|directory| !directory.busy())
-                } else {
-                    browser
-                        .properties
-                        .as_ref()
-                        .is_some_and(|draft| draft.player.is_some())
-                }
-            }
+            Action::EditPlayer => !browser.busy() && match game.page {
+                Page::Multiplayer => directory.as_ref().is_some_and(|dir| !dir.busy() && dir.selected_character().is_some()),
+                Page::Worlds => browser.selected.and_then(|i| browser.entries.get(i)).is_some_and(|e| e.has_owner),
+                _ => false,
+            },
             Action::PlayServer => directory.as_ref().is_some_and(|directory| {
                 directory.selected.is_some_and(|address| {
                     directory.is_compatible(address)
@@ -3005,7 +3095,12 @@ pub fn refresh(
         }
     }
     if keys.just_pressed(KeyCode::Escape) {
-        if frontend::transitioning(&game) || directory.as_ref().is_some_and(|d| d.busy()) {
+        if frontend::transitioning(&game)
+            || directory.as_ref().is_some_and(|d| d.busy())
+            || (browser.busy()
+                && matches!(game.page, Page::CharacterManagement | Page::PlayerSetup)
+                && browser.connecting.is_none())
+        {
             keys.clear_just_pressed(KeyCode::Escape);
             return;
         }
@@ -3098,7 +3193,7 @@ mod loading_tests {
             mode: sc_world::world_rules::Mode::Survival,
             saved: std::time::UNIX_EPOCH,
             bytes: 100,
-            players: 1,
+            has_owner: true,
             error: None,
         });
         let mut game = Session::from_welcome(&Welcome::menu());
@@ -3163,10 +3258,7 @@ mod loading_tests {
             rules: browser.form.rules().unwrap(),
             seed: "42".into(),
             players: 0,
-            joined: false,
-            character_name: None,
-            character_female: false,
-            character_skin: String::new(),
+            character: None,
             managed: false,
         };
         let mut game = Session::from_welcome(&Welcome::menu());
@@ -3353,7 +3445,7 @@ mod loading_tests {
                 mode: sc_world::world_rules::Mode::Survival,
                 saved: std::time::UNIX_EPOCH,
                 bytes: 1,
-                players: 1,
+                has_owner: true,
                 error: None,
             });
         }
@@ -3420,7 +3512,9 @@ mod loading_tests {
                 drop(core);
                 drop(lease);
                 original = Some((path.clone(), std::fs::read(&path).unwrap()));
-                browser.properties = Some(browser.library.properties(&path, &catalog).unwrap());
+                browser.properties = Some(Arc::new(
+                    browser.library.properties(&path, &catalog).unwrap(),
+                ));
             }
             let mut expected = browser.form.clone();
             expected.friendly_fire = false;

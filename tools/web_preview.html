@@ -467,7 +467,7 @@
             });
         });
     }
-    function openLocalGame(root, path, settings, elapsed) {
+    function openLocalGame(root, path, settings, elapsed, profile) {
         let state = WebSocket.CONNECTING;
         let worker, finished;
         const closed = new Promise(resolve => { finished = resolve; });
@@ -524,7 +524,7 @@
                 if (data.ready) {
                     booted = true;
                     try {
-                        current.postMessage({...content, root, path, settings, elapsed, queueLimit, hidden: document.hidden});
+                        current.postMessage({...content, root, path, settings, elapsed, profile, queueLimit, hidden: document.hidden});
                     } catch (error) {
                         failed(`无法初始化本地世界：${error.message}`);
                     }

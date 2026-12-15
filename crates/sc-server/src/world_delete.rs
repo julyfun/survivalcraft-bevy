@@ -352,7 +352,7 @@ mod tests {
             mode: Mode::Survival,
             saved: m.modified().unwrap(),
             bytes: m.len(),
-            players: 0,
+            has_owner: false,
             error: None,
         }
     }

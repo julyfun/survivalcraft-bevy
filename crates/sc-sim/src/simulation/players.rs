@@ -125,6 +125,18 @@ pub struct Read<'w> {
     metabolism_component: &'w Metabolism,
 }
 impl Read<'_> {
+    pub(crate) fn summary(&self, online: bool) -> sc_world::server_management::CharacterSummary {
+        sc_world::server_management::CharacterSummary {
+            id: self.view.id,
+            name: self.view.name.clone(),
+            female: self.view.female,
+            skin: sc_core::player_profile::normalize_skin(self.view.skin, self.view.female).into(),
+            level: self.view.level,
+            respawns: self.values.statistics.respawns,
+            online,
+        }
+    }
+
     pub(crate) fn pause_statistics(
         &self,
         request: u64,

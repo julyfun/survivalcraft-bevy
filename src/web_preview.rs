@@ -149,6 +149,7 @@ pub fn start_local(
     baseline: Option<String>,
     settings: Option<String>,
     elapsed: f64,
+    profile: Option<String>,
 ) -> Result<bool, String> {
     crate::plugins::register();
     let catalog = Catalog::from_text(blocks, database).map_err(|error| error.to_string())?;
@@ -161,7 +162,12 @@ pub fn start_local(
         sc_server::world_library::initialize(config, settings, catalog)?
     };
     let make_baseline = baseline.is_none() && core.mode() == sc_world::world_rules::Mode::Adventure;
-    let server = Runtime::browser(core)?;
+    let profile = profile
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let server = Runtime::browser(core, profile)?;
     SERVER.with_borrow_mut(|state| *state = Some(server));
     Ok(make_baseline)
 }

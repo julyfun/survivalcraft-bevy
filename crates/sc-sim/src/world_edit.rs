@@ -5,6 +5,8 @@ use super::Stored;
 use super::{Config, Core};
 use sc_world::{
     catalog::Catalog,
+    protocol::PlayerId,
+    server_management::{CharacterSummary, Identity},
     world_rules::{Mode, Rules},
 };
 use sc_core::save::WorldLock;
@@ -23,18 +25,31 @@ pub struct Draft {
     before: String,
     pub rules: Rules,
     pub seed: String,
-    pub player: Option<(String, bool, String)>,
+    pub local_owner: Option<PlayerId>,
+    pub characters: Vec<CharacterSummary>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize)]
+pub enum Edit {
+    World(Rules),
+    Player(PlayerEdit),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlayerEdit {
     Update {
+        id: PlayerId,
         name: String,
         female: bool,
         skin: String,
     },
-    Delete,
+    Delete(PlayerId),
 }
 impl Draft {
+    pub fn owner(&self) -> Option<&CharacterSummary> {
+        let id = self.local_owner?;
+        self.characters.iter().find(|actor| actor.id == id)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -62,15 +77,22 @@ struct DraftHeader {
     survival: bool,
     world_rules: Option<Rules>,
     world_settings: Option<sc_world::world_browser::Settings>,
-    players: std::collections::BTreeMap<sc_world::protocol::PlayerId, PlayerHeader>,
+    local_owner: Option<PlayerId>,
+    players: std::collections::BTreeMap<PlayerId, PlayerHeader>,
 }
 #[derive(Deserialize)]
 struct PlayerHeader {
     view: PlayerViewHeader,
+    statistics: StatisticsHeader,
+}
+#[derive(Deserialize)]
+struct StatisticsHeader {
+    respawns: u64,
 }
 #[derive(Deserialize)]
 struct PlayerViewHeader {
     name: String,
+    level: f32,
     #[serde(default)]
     female: bool,
     #[serde(default)]
@@ -209,40 +231,99 @@ pub fn draft(path: &Path, before: String, _: &Catalog) -> Result<Draft, String> 
         header.world_rules.as_ref(),
         header.world_settings.as_ref(),
     )?;
-    let player = header.players.into_values().next().map(|actor| {
-        let skin =
-            sc_core::player_profile::normalize_skin(&actor.view.skin, actor.view.female).into();
-        (actor.view.name, actor.view.female, skin)
-    });
+    let characters = header
+        .players
+        .into_iter()
+        .map(|(id, actor)| {
+            let view = actor.view;
+            CharacterSummary {
+                id,
+                name: view.name,
+                female: view.female,
+                skin: sc_core::player_profile::normalize_skin(&view.skin, view.female).into(),
+                level: view.level,
+                respawns: actor.statistics.respawns,
+                online: false,
+            }
+        })
+        .collect();
     Ok(Draft {
         path: path.into(),
         before,
         rules,
         seed,
-        player,
+        local_owner: header.local_owner,
+        characters,
     })
 }
 pub fn apply(
     draft: &Draft,
-    rules: Rules,
-    player: Option<PlayerEdit>,
+    edit: Edit,
     join_password: Option<&str>,
     lease: &WorldLock,
     catalog: &Catalog,
 ) -> Result<(), String> {
     recover(&draft.path, lease, catalog)?;
     let before = fs::read_to_string(&draft.path).map_err(|e| e.to_string())?;
-    if let Some(transaction) = prepare(draft, rules, player, join_password, before, catalog)? {
+    if let Some(transaction) = prepare(draft, edit, join_password, before, catalog)? {
         let journal = draft.path.with_extension("world-edit.json");
         sc_core::save::write_atomic(&journal, &transaction)?;
         commit_transaction(&draft.path, lease, &journal, &transaction, || Ok(()))?;
     }
     Ok(())
 }
+fn identity(saved: &mut Stored) -> Result<&mut Identity, String> {
+    let next = saved
+        .players
+        .keys()
+        .next_back()
+        .copied()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or("Player identity exhausted")?;
+    Ok(match &mut saved.online {
+        Some(online) => {
+            online.next_player = online.next_player.max(next);
+            online
+        }
+        slot @ None => slot.insert(Identity::create(next)?),
+    })
+}
+
+fn edit_player(saved: &mut Stored, edit: PlayerEdit) -> Result<(), String> {
+    match edit {
+        PlayerEdit::Update {
+            id,
+            name,
+            female,
+            skin,
+        } => {
+            let name = name.trim();
+            super::check_character_name(
+                name,
+                Some(id),
+                saved
+                    .players
+                    .iter()
+                    .map(|(&id, actor)| (id, actor.view.name.as_str())),
+            )?;
+            let actor = saved.players.get_mut(&id).ok_or("Unknown player")?;
+            name.clone_into(&mut actor.view.name);
+            actor.view.female = female;
+            actor.view.skin = sc_core::player_profile::normalize_skin(&skin, female).into();
+        }
+        PlayerEdit::Delete(id) => {
+            identity(saved)?;
+            saved.players.remove(&id).ok_or("Unknown player")?;
+            saved.local_owner = saved.local_owner.filter(|&owner| owner != id);
+        }
+    }
+    Ok(())
+}
+
 pub fn prepare(
     draft: &Draft,
-    mut rules: Rules,
-    player: Option<PlayerEdit>,
+    edit: Edit,
     join_password: Option<&str>,
     before: String,
     catalog: &Catalog,
@@ -251,7 +332,37 @@ pub fn prepare(
         return Err("World changed since these properties were opened".into());
     }
     let mut saved = parse(&before)?;
-    let (original, _) = validate(&draft.path, parse(&before)?, catalog)?;
+    let snapshot = match edit {
+        Edit::Player(edit) => {
+            edit_player(&mut saved, edit)?;
+            Snapshot::Keep
+        }
+        Edit::World(rules) => {
+            let Some(snapshot) = edit_rules(draft, &mut saved, rules, join_password, catalog)?
+            else {
+                return Ok(None);
+            };
+            snapshot
+        }
+    };
+    let after = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
+    validate(&draft.path, parse(&after)?, catalog)?;
+    Ok(Some(Transaction {
+        version: 1,
+        before,
+        after,
+        snapshot,
+    }))
+}
+
+fn edit_rules(
+    draft: &Draft,
+    saved: &mut Stored,
+    mut rules: Rules,
+    join_password: Option<&str>,
+    catalog: &Catalog,
+) -> Result<Option<Snapshot>, String> {
+    let (original, _) = validate(&draft.path, parse(&draft.before)?, catalog)?;
     if !sc_world::world_rules::valid_name(&rules.name)
         || rules.original_serialization_version != original.original_serialization_version
     {
@@ -262,7 +373,7 @@ pub fn prepare(
         return Err("Cruel mode cannot be changed".into());
     }
     let join_password = join_password.filter(|p| !p.is_empty());
-    if rules == original && player.is_none() && join_password.is_none() {
+    if rules == original && join_password.is_none() {
         return Ok(None);
     }
     let reset = !matches!(rules.mode, Mode::Creative | Mode::Adventure);
@@ -309,44 +420,13 @@ pub fn prepare(
     }
     #[cfg(not(target_arch = "wasm32"))]
     if rules.join_access != original.join_access || join_password.is_some() {
-        let next = saved
-            .players
-            .keys()
-            .next_back()
-            .copied()
-            .unwrap_or(0)
-            .saturating_add(1);
-        let online = match &mut saved.online {
-            Some(online) => online,
-            None => saved
-                .online
-                .insert(sc_world::server_management::Identity::create(next)?),
-        };
+        let online = identity(saved)?;
         online.join_policy = sc_world::server_management::JoinPolicy::from_update(
             &online.join_policy,
             rules.join_access,
             join_password,
         )?;
     }
-    match player {
-        Some(PlayerEdit::Update { name, female, skin }) => {
-            let actor = saved.players.values_mut().next().ok_or("Unknown player")?;
-            actor.view.name = name;
-            actor.view.female = female;
-            actor.view.skin = sc_core::player_profile::normalize_skin(&skin, female).to_string();
-        }
-        Some(PlayerEdit::Delete) => {
-            saved.players.clear();
-        }
-        None => {}
-    }
     saved.world_rules = Some(rules);
-    let after = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
-    validate(&draft.path, parse(&after)?, catalog)?;
-    Ok(Some(Transaction {
-        version: 1,
-        before,
-        after,
-        snapshot,
-    }))
+    Ok(Some(snapshot))
 }

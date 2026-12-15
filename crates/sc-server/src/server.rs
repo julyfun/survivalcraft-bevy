@@ -724,21 +724,26 @@ impl Runtime {
         }
     }
     #[cfg(target_arch = "wasm32")]
-    pub fn browser(core: Core) -> Result<(Self, ClientIo), String> {
+    pub fn browser(
+        core: Core,
+        profile: Option<(String, bool, String)>,
+    ) -> Result<(Self, ClientIo), String> {
         let resume = core
             .local_owner
             .and_then(|id| core.player(id))
             .map(|a| a.token.clone());
         let mut runtime = Self::new_runtime(core, None, Arc::default(), None, None);
         let mut io = runtime.attach_local();
+        let (name, female, skin) =
+            profile.unwrap_or_else(|| ("Player".into(), false, String::new()));
         io.send(&ClientMessage::Hello {
             capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
-            name: "Player".into(),
+            name,
             token: resume,
             update_name: false,
-            female: false,
-            skin: String::new(),
+            female,
+            skin,
             join_password: None,
         })?;
         runtime.poll_io();
@@ -1621,6 +1626,10 @@ impl Runtime {
             .as_ref()
             .ok_or("ui-server-management-unavailable")?;
         match action {
+            Action::InspectCharacter { world, token } => {
+                online.check(world)?;
+                Ok(ManagementReply::Character(self.core.character(&token)))
+            }
             Action::DeleteCharacter { world, token } => {
                 online.check(world)?;
                 self.core.delete_character(&token)?;
@@ -1640,14 +1649,29 @@ impl Runtime {
             Action::Authenticate {
                 world: Some(world),
                 password,
-                token,
             } => {
                 online.check(world)?;
                 self.authorize_management(&password)?;
-                let info = self.core.online_info(token.as_deref(), true);
+                let info = self.core.online_info(None, true);
                 Ok(ManagementReply::Authenticated(Box::new(
                     crate::server_management::Status::new(Some(info), None),
                 )))
+            }
+            Action::ListCharacters {
+                world,
+                ref password,
+            }
+            | Action::DeleteSavedCharacter {
+                world,
+                ref password,
+                ..
+            } => {
+                online.check(world)?;
+                self.authorize_management(password)?;
+                if let Action::DeleteSavedCharacter { id, .. } = action {
+                    self.core.delete_character_by_id(id)?;
+                }
+                Ok(ManagementReply::Characters(self.core.characters()))
             }
             Action::Create { .. } | Action::Authenticate { world: None, .. } => {
                 Err("ui-server-world-changed".into())
@@ -1667,8 +1691,7 @@ impl Runtime {
                 let draft = sc_sim::authority::edit::read(&path, lease, &catalog)?;
                 sc_sim::authority::edit::apply(
                     &draft,
-                    rules,
-                    None,
+                    sc_sim::authority::edit::Edit::World(rules),
                     join_password.as_deref(),
                     lease,
                     &catalog,

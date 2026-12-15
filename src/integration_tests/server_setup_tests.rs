@@ -108,7 +108,6 @@ fn authenticate(world: Option<[u8; 16]>, password: &str) -> Action {
     Action::Authenticate {
         world,
         password: password.into(),
-        token: None,
     }
 }
 
@@ -248,6 +247,53 @@ fn management_rechecks_each_request_and_uses_the_startup_password_after_restart(
 }
 
 #[test]
+fn admin_lists_only_summaries_and_deletes_offline_characters_without_disconnecting_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = service(&dir.path().join("world.server.json"));
+    let world = create(&mut server);
+    let mut first = connect(&server, "First");
+    let ServerMessage::Welcome { token, .. } = until(&mut server, &mut first, |m| {
+        matches!(m, ServerMessage::Welcome { .. })
+    }) else {
+        unreachable!()
+    };
+    let mut other = connect(&server, "Other");
+    until(&mut server, &mut other, |m| matches!(m, ServerMessage::Welcome { .. }));
+    let list = |password: &str| Action::ListCharacters { world, password: password.into() };
+    let ManagementReply::Characters(actors) = manage(&mut server, list(PASSWORD)).unwrap()
+        else { unreachable!() };
+    assert_eq!(actors.len(), 2);
+    assert!(actors.iter().all(|a| a.online));
+    let bytes = serde_json::to_string(&actors).unwrap();
+    assert!(!bytes.contains(&token) && !bytes.contains("token") && !bytes.contains("inventory"));
+    let id = actors.iter().find(|a| a.name == "First").unwrap().id;
+    let delete = |password: &str| Action::DeleteSavedCharacter {
+        world,
+        password: password.into(),
+        id,
+    };
+    assert_eq!(
+        manage(&mut server, delete(PASSWORD)).unwrap_err(),
+        "ui-server-character-connected"
+    );
+    first.send(&ClientMessage::Goodbye).unwrap();
+    drop(first);
+    let ManagementReply::Characters(remaining) = manage(&mut server, delete(PASSWORD)).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].name, "Other");
+    assert!(remaining[0].online);
+    other.send(&ClientMessage::Ping { nonce: 42 }).unwrap();
+    until(&mut server, &mut other, |m| matches!(m, ServerMessage::Pong { nonce: 42, .. }));
+    assert!(matches!(manage(&mut server, Action::InspectCharacter { world, token }),
+        Ok(ManagementReply::Character(None))));
+    assert_eq!(manage(&mut server, list("incorrect")).unwrap_err(), "ui-server-password-invalid");
+    assert_eq!(manage(&mut server, delete(PASSWORD)).unwrap_err(), "ui-server-management-retry");
+}
+
+#[test]
 fn character_actions_retain_their_own_authority() {
     let dir = tempfile::tempdir().unwrap();
     let mut server = service(&dir.path().join("world.server.json"));
@@ -283,7 +329,7 @@ fn character_actions_retain_their_own_authority() {
     let info = inspect(&mut server, &mut io, Some(token.clone()))
         .world
         .unwrap();
-    assert_eq!(info.character_name.as_deref(), Some("Renamed"));
+    assert_eq!(info.character.unwrap().name, "Renamed");
     assert!(matches!(
         manage(&mut server, delete()),
         Ok(ManagementReply::CharacterUpdated)

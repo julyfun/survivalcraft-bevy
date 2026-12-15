@@ -236,6 +236,109 @@ fn world_edit_lock_is_enforced_by_the_running_server() {
 }
 
 #[test]
+fn local_owner_is_not_the_first_player_and_deletion_keeps_the_world_and_counter() {
+    use sc_sim::authority::edit::PlayerEdit;
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library {
+        root: dir.path().into(),
+    };
+    let path = create(&library, 2);
+    let (mut core, lease) = library.load(&path, catalog()).unwrap();
+    let (id, _) = core.join("Second".into(), None).unwrap();
+    core.disconnect(id);
+    core.local_owner = Some(id);
+    core.save().unwrap();
+    drop((core, lease));
+
+    let draft = library.properties(&path, &catalog()).unwrap();
+    assert_eq!(draft.owner().unwrap().name, "Second");
+    let mut pending = draft.rules.clone();
+    pending.name = "Pending".into();
+    let updated = library
+        .apply_player(
+            &draft,
+            PlayerEdit::Update {
+                id,
+                name: "Changed".into(),
+                female: true,
+                skin: "HumanFemale2".into(),
+            },
+            &catalog(),
+        )
+        .unwrap();
+    let owner = updated.owner().unwrap();
+    assert_eq!(
+        (owner.name.as_str(), owner.female, owner.skin.as_str()),
+        ("Changed", true, "HumanFemale2")
+    );
+    assert!(
+        library
+            .apply_player(
+                &updated,
+                PlayerEdit::Update {
+                    id,
+                    name: "owner".into(),
+                    female: false,
+                    skin: String::new(),
+                },
+                &catalog()
+            )
+            .is_err()
+    );
+    assert_eq!(updated.characters[0].name, "Owner");
+    assert!(
+        library
+            .apply_player(&draft, PlayerEdit::Delete(id), &catalog())
+            .is_err()
+    );
+    let updated = library
+        .apply_player(&updated, PlayerEdit::Delete(id), &catalog())
+        .unwrap();
+    assert!(updated.owner().is_none());
+    assert!(!library.list().unwrap()[0].has_owner);
+    assert_eq!(updated.characters.len(), 1);
+    assert_eq!(updated.characters[0].id, 1);
+    assert_eq!(updated.rules.name, "Before");
+    library
+        .apply_properties(&updated, pending, None, &catalog())
+        .unwrap();
+    let updated = library.properties(&path, &catalog()).unwrap();
+    let empty = library
+        .apply_player(&updated, PlayerEdit::Delete(1), &catalog())
+        .unwrap();
+    assert!(empty.characters.is_empty());
+    let (mut core, _lease) = library.load(&path, catalog()).unwrap();
+    assert_eq!(core.rules().name, "Pending");
+    assert!(core.local_owner.is_none());
+    assert!(core.join("Next".into(), None).unwrap().0 > id);
+}
+
+#[test]
+fn deleting_a_character_rolls_back_on_save_failure_and_survives_adventure_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library {
+        root: dir.path().into(),
+    };
+    let path = create(&library, 2);
+    change(&library, &path, Mode::Adventure, "Baseline");
+    let (mut core, _lease) = library.load(&path, catalog()).unwrap();
+    let token = core.player(1).unwrap().token.clone();
+    let original = fs::read(&path).unwrap();
+    core.simulation_error = Some("Save blocked".into());
+    assert!(core.delete_character_by_id(1).is_err());
+    assert_eq!(core.local_owner, Some(1));
+    assert_eq!(core.resume_player(&token), Some(1));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    core.simulation_error = None;
+    core.delete_character_by_id(1).unwrap();
+    assert!(core.local_owner.is_none());
+    core.restart_adventure().unwrap();
+    assert!(core.characters().is_empty());
+    assert!(core.resume_player(&token).is_none());
+    assert!(core.join("New".into(), None).unwrap().0 > 1);
+}
+
+#[test]
 fn world_edit_adventure_baseline_survives_renaming_and_restarts_original_state() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library {

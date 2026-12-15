@@ -314,7 +314,7 @@ fn frontend_actual_world_row_contains_size_unit_and_date() {
         mode: sc_world::world_rules::Mode::Survival,
         saved: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_599_387_200),
         bytes: 1536,
-        players: 0,
+        has_owner: false,
         error: None,
     });
     app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))

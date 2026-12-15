@@ -129,7 +129,7 @@ function backgroundSave(force = false) {
 }
 
 async function run(data) {
-    const {root, path, settings, elapsed, blocks, database, module} = data;
+    const {root, path, settings, elapsed, profile, blocks, database, module} = data;
     background = data.hidden;
     queueLimit = data.queueLimit;
     credit = {...queueLimit};
@@ -172,7 +172,7 @@ async function run(data) {
         }));
         if (closing) return;
         const started = performance.now();
-        const makeBaseline = start_local(blocks, database, save, baseline, settings && JSON.stringify(settings), elapsed ?? 0);
+        const makeBaseline = start_local(blocks, database, save, baseline, settings && JSON.stringify(settings), elapsed ?? 0, profile && JSON.stringify(profile));
         snapshotBaseline = makeBaseline;
         const restored = performance.now() - started;
         if (settings) {

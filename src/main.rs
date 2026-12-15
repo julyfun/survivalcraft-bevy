@@ -56,8 +56,8 @@ pub fn web_world_properties(path: &str, data: String) -> Result<String, String> 
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 #[wasm_bindgen::prelude::wasm_bindgen]
-pub fn prepare_web_world_edit(draft: &str, rules: &str, before: String) -> Result<String, String> {
-    survivalcraft_bevy::prepare_web_world_edit(draft, rules, before)
+pub fn prepare_web_world_edit(draft: &str, edit: &str, before: String) -> Result<String, String> {
+    survivalcraft_bevy::prepare_web_world_edit(draft, edit, before)
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -69,8 +69,9 @@ pub fn start_local(
     baseline: Option<String>,
     settings: Option<String>,
     elapsed: f64,
+    profile: Option<String>,
 ) -> Result<bool, String> {
-    survivalcraft_bevy::start_local(blocks, database, save, baseline, settings, elapsed)
+    survivalcraft_bevy::start_local(blocks, database, save, baseline, settings, elapsed, profile)
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]

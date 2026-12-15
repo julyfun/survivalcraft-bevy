@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use sc_client::{Page, Session};
 use sc_server::{
     server_connection::Inspection,
-    server_management::{Action, ManagementReply},
+    server_management::{Action, CharacterSummary, ManagementReply},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -141,7 +141,7 @@ struct Book {
 }
 
 struct Management {
-    address: SocketAddr,
+    target: ServerTarget,
     task: transport::Task,
     deleted_token: Option<String>,
     label: &'static str,
@@ -207,6 +207,12 @@ impl ServerTarget {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+enum LanCharacter {
+    Pending(transport::Task),
+    Ready(Option<CharacterSummary>),
+}
+
 #[derive(Resource)]
 pub struct Directory {
     presets: Vec<Preset>,
@@ -216,6 +222,8 @@ pub struct Directory {
     pub lan: BTreeMap<SocketAddr, sc_server::lan::Beacon>,
     #[cfg(not(target_arch = "wasm32"))]
     lan_scanner: Option<sc_server::lan::Scanner>,
+    #[cfg(not(target_arch = "wasm32"))]
+    lan_character: Option<(ServerTarget, LanCharacter)>,
     pub selected: Option<SocketAddr>,
     refresh: bool,
     on_page: bool,
@@ -240,6 +248,8 @@ impl Plugin for ServerDirectory {
             lan: BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             lan_scanner: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            lan_character: None,
             selected: None,
             refresh: true,
             on_page: false,
@@ -270,9 +280,54 @@ impl Directory {
             .find_map(|preset| preset.web_route(address))
     }
 
-    pub(crate) fn token(&self, root: &Path, address: SocketAddr) -> Option<String> {
-        let route = transport::route_for(self, address);
-        transport::token(root, address, route.as_deref())
+    pub(crate) fn token(
+        &self,
+        root: &Path,
+        target: ServerTarget,
+    ) -> Result<Option<String>, String> {
+        let route = transport::route_for(self, target.address());
+        transport::token(root, target, route.as_deref())
+    }
+
+    pub(crate) fn selected_character(&self) -> Option<(ServerTarget, [u8; 16], &CharacterSummary)> {
+        let address = self.selected?;
+        let target = self.target(address);
+        match target {
+            ServerTarget::Direct(_) => {
+                let world = self.compatible_online(address)?.world.as_ref()?;
+                Some((target, world.id, world.character.as_ref()?))
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ServerTarget::Lan(_, world) => match &self.lan_character {
+                Some((checked, LanCharacter::Ready(Some(actor)))) if *checked == target => {
+                    Some((target, world, actor))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_lan_character(&mut self, root: &Path) {
+        let selected = self
+            .selected
+            .filter(|&a| self.is_lan(a) && self.is_compatible(a))
+            .map(|a| self.target(a));
+        if self.refresh || self.lan_character.as_ref().map(|(t, _)| *t) != selected {
+            self.lan_character = selected.and_then(|target| {
+                let task = transport::Task::start(root, target, None, None).ok()?;
+                Some((target, LanCharacter::Pending(task)))
+            });
+        }
+        if let Some((_, state)) = &mut self.lan_character
+            && let LanCharacter::Pending(task) = state
+            && let Some(result) = task.poll()
+        {
+            *state = LanCharacter::Ready(match result {
+                Ok(Response::Managed(ManagementReply::Character(actor))) => actor,
+                _ => None,
+            });
+        }
     }
 
     pub fn target(&self, address: SocketAddr) -> ServerTarget {
@@ -394,41 +449,46 @@ impl Directory {
     pub(crate) fn manage_character(
         &mut self,
         root: &Path,
-        address: SocketAddr,
+        target: ServerTarget,
         action: impl FnOnce(String) -> Action,
     ) -> Result<(), String> {
-        let token = self.token(root, address).ok_or("Invalid resume credential")?;
-        self.manage(root, address, action(token))
+        let token = self
+            .token(root, target)?
+            .ok_or("Invalid resume credential")?;
+        self.manage(root, target, action(token))
     }
 
     pub fn manage(
         &mut self,
         root: &Path,
-        address: SocketAddr,
+        target: ServerTarget,
         action: Action,
     ) -> Result<(), String> {
         if self.busy() {
             return Err("ui-server-management-retry".into());
         }
-        let route = transport::route_for(self, address);
+        let route = transport::route_for(self, target.address());
         let deleted_token = match &action {
             Action::DeleteCharacter { token, .. } => Some(token.clone()),
             Action::Create { .. } | Action::DeleteWorld { .. } => {
-                transport::token(root, address, route.as_deref())
+                transport::token(root, target, route.as_deref())
+                    .ok()
+                    .flatten()
             }
             _ => None,
         };
         let label = match &action {
             Action::Authenticate { .. } => "ui-server-authenticating",
             Action::Create { .. } => "ui-server-setup-creating",
-            Action::DeleteCharacter { .. } => "ui-busy-deleting-player",
+            Action::DeleteCharacter { .. } | Action::DeleteSavedCharacter { .. } => "ui-busy-deleting-player",
+            Action::ListCharacters { .. } | Action::InspectCharacter { .. } => "ui-busy-loading-characters",
             Action::EditCharacter { .. } => "ui-busy-saving-player",
             Action::Edit { .. } => "ui-busy-saving-world",
             Action::DeleteWorld { .. } => "ui-busy-deleting-world",
         };
         self.manage = Some(Management {
-            address,
-            task: transport::Task::start(root, address, route.as_deref(), Some(action))?,
+            target,
+            task: transport::Task::start(root, target, route.as_deref(), Some(action))?,
             deleted_token,
             label,
         });
@@ -501,7 +561,7 @@ impl Directory {
                 }
                 _ => {
                     self.online.remove(&address);
-                    if self.selected == Some(address) {
+                    if self.selected == Some(address) && !self.is_lan(address) {
                         self.selected = None;
                     }
                 }
@@ -514,7 +574,12 @@ impl Directory {
                 break;
             };
             let route = transport::route_for(self, address);
-            match transport::Task::start(root, address, route.as_deref(), None) {
+            match transport::Task::start(
+                root,
+                ServerTarget::Direct(address),
+                route.as_deref(),
+                None,
+            ) {
                 Ok(task) => round.active.push((address, task)),
                 Err(_) => {
                     if self.online.remove(&address).is_some() {
@@ -540,12 +605,16 @@ fn update(
 ) {
     if let Some(result) = directory.manage.as_mut().and_then(|job| job.task.poll())
         && let Some(Management {
-            address,
+            target,
             deleted_token,
             ..
         }) = directory.manage.take()
     {
+        let address = target.address();
         match result {
+            Ok(Response::Managed(ManagementReply::Characters(characters))) => {
+                browser.show_characters(&mut game, characters);
+            }
             Ok(Response::Managed(ManagementReply::Authenticated(status))) => {
                 browser.authenticated(&mut game, address, *status);
             }
@@ -559,12 +628,14 @@ fn update(
                     let route = transport::route_for(&directory, address);
                     transport::clear_token(
                         &browser.library.root,
-                        address,
+                        target,
                         route.as_deref(),
                         &token,
                     );
                 }
-                directory.online.remove(&address);
+                if !matches!(reply, ManagementReply::CharacterUpdated) {
+                    directory.online.remove(&address);
+                }
                 directory.refresh = true;
                 browser.error.clear();
                 if matches!(reply, ManagementReply::Created) {
@@ -586,7 +657,7 @@ fn update(
                 }
                 browser.error = error;
             }
-            Ok(Response::Inspected(_)) => browser.error = "ui-server-management-unavailable".into(),
+            Ok(Response::Inspected(_) | Response::Managed(ManagementReply::Character(_))) => browser.error = "ui-server-management-unavailable".into(),
         }
     }
     if matches!(game.page, Page::Multiplayer | Page::ManageServers) && directory.book.is_none() {
@@ -609,9 +680,13 @@ fn update(
             directory.scan = None;
             #[cfg(not(target_arch = "wasm32"))]
             {
-                directory.lan_scanner = None;
-                directory.lan.clear();
+                directory.lan_character = None;
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if game.page != Page::PlayerSetup && directory.lan_scanner.is_some() {
+            directory.lan_scanner = None;
+            directory.lan.clear();
         }
         return;
     }
@@ -641,6 +716,8 @@ fn update(
             dirty = true;
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    directory.poll_lan_character(&browser.library.root);
     if directory.refresh {
         directory.refresh = false;
         let round = ScanRound::new(directory.addresses(), &directory.presets);
@@ -855,12 +932,22 @@ mod transport {
     impl Task {
         pub(super) fn start(
             root: &Path,
-            address: SocketAddr,
+            target: ServerTarget,
             _: Option<&str>,
             action: Option<Action>,
         ) -> Result<Self, String> {
-            let path = server_connection::server_credentials(root, address);
+            let path = target.credentials(root);
+            let address = target.address();
             Ok(Self(IoTaskPool::get().spawn(async move {
+                let action = match (target, action) {
+                    (ServerTarget::Lan(_, world), None) => {
+                        let Some(token) = server_connection::read_token(&path)? else {
+                            return Ok(Response::Managed(ManagementReply::Character(None)));
+                        };
+                        Some(Action::InspectCharacter { world, token })
+                    }
+                    (_, action) => action,
+                };
                 match action {
                     Some(action) => {
                         server_connection::manage(address, &path, action).map(Response::Managed)
@@ -886,14 +973,16 @@ mod transport {
         sc_core::save::write_atomic(&root.join("multiplayer-servers.json"), book)
     }
 
-    pub(super) fn token(root: &Path, address: SocketAddr, _: Option<&str>) -> Option<String> {
-        server_connection::read_token(&server_connection::server_credentials(root, address))
-            .ok()
-            .flatten()
+    pub(super) fn token(
+        root: &Path,
+        target: ServerTarget,
+        _: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        server_connection::read_token(&target.credentials(root))
     }
 
-    pub(super) fn clear_token(root: &Path, address: SocketAddr, _: Option<&str>, rejected: &str) {
-        let path = server_connection::server_credentials(root, address);
+    pub(super) fn clear_token(root: &Path, target: ServerTarget, _: Option<&str>, rejected: &str) {
+        let path = target.credentials(root);
         server_connection::clear_token_if_matches(&path, rejected);
     }
 }
@@ -963,7 +1052,7 @@ mod transport {
     impl Task {
         pub(super) fn start(
             root: &Path,
-            address: SocketAddr,
+            target: ServerTarget,
             route: Option<&str>,
             action: Option<Action>,
         ) -> Result<Self, String> {
@@ -974,7 +1063,7 @@ mod transport {
                 started: Instant::now(),
                 sent: false,
                 token: if action.is_none() {
-                    token(root, address, Some(route))
+                    token(root, target, Some(route))?
                 } else {
                     None
                 },
@@ -1054,11 +1143,15 @@ mod transport {
             .ok_or_else(|| "ui-server-list-unavailable".into())
     }
 
-    pub(super) fn token(_: &Path, _: SocketAddr, route: Option<&str>) -> Option<String> {
-        crate::web_multiplayer::stored_token(route?)
+    pub(super) fn token(
+        _: &Path,
+        _: ServerTarget,
+        route: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        Ok(route.and_then(crate::web_multiplayer::stored_token))
     }
 
-    pub(super) fn clear_token(_: &Path, _: SocketAddr, route: Option<&str>, rejected: &str) {
+    pub(super) fn clear_token(_: &Path, _: ServerTarget, route: Option<&str>, rejected: &str) {
         if let Some(route) = route {
             crate::web_multiplayer::clear_token(route, rejected);
         }

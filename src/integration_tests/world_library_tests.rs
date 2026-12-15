@@ -119,7 +119,7 @@ fn world_library_authoritative_exit_reload_and_exclusive_handoff() {
     resumed.shutdown().unwrap();
     let entries = library.list().unwrap();
     assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].players, 1);
+    assert!(entries[0].has_owner);
     assert!(entries[0].error.is_none());
     let (beta, lease) = library
         .create(settings("Beta", 0, "0"), None, catalog(), 999)
@@ -316,7 +316,15 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         Action::Authenticate {
             world: Some(world_id),
             password: "secret1".into(),
-            token: None,
+        },
+        Action::ListCharacters {
+            world: world_id,
+            password: "secret1".into(),
+        },
+        Action::DeleteSavedCharacter {
+            world: world_id,
+            password: "secret1".into(),
+            id: 1,
         },
         Action::Edit {
             world: world_id,
@@ -381,6 +389,19 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
 
     // Rejoin without passing password -> uses cached join password and resumes character.
     let token = server_connection::read_token(&creds).unwrap();
+    let profile = server_connection::manage(
+        address,
+        &creds,
+        Action::InspectCharacter {
+            world: world_id,
+            token: token.clone().unwrap(),
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(profile, sc_world::server_management::ManagementReply::Character(Some(actor))
+        if actor.id == guest_id && actor.name == "Guest")
+    );
     let (mut guest2, welcome2) = Client::remote_with_join_password(
         address,
         ("Guest".into(), false, String::new()),

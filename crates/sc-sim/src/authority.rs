@@ -223,7 +223,7 @@ struct Stored {
     creatures: Vec<StoredCreature>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     next_creature: Option<u64>,
-    #[serde(default)]
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     local_owner: Option<PlayerId>,
     #[serde(default)]
     body_space: BodySpace,
@@ -262,6 +262,21 @@ fn token() -> Result<String, String> {
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
+fn check_character_name<'a>(
+    name: &str,
+    except: Option<PlayerId>,
+    mut players: impl Iterator<Item = (PlayerId, &'a str)>,
+) -> Result<(), String> {
+    if !sc_world::server_management::valid_name(name) {
+        return Err("ui-server-invalid-player".into());
+    }
+    let normalized = name.to_lowercase();
+    if players.any(|(id, other)| Some(id) != except && other.to_lowercase() == normalized) {
+        return Err("ui-server-name-taken".into());
+    }
+    Ok(())
+}
+
 impl Core {
     pub fn launch_config(&self) -> Config {
         Config {
@@ -512,7 +527,7 @@ impl Core {
             }
             core.simulation.set_revision(saved.revision);
             let mut players = saved.players;
-            core.local_owner = saved.local_owner;
+            core.local_owner = saved.local_owner.filter(|id| players.contains_key(id));
             if let Some(next) = saved.next_creature
                 && (next == 0
                     || next > u64::MAX / 2
@@ -932,13 +947,14 @@ impl Core {
                 .online
                 .as_ref()
                 .map_or(next, |online| online.next_player.max(next));
+            let next_id = id.checked_add(1).ok_or("Player identity exhausted")?;
             let mut spawn =
                 self.new_player_spawn(id, name.to_owned(), female, skin, token()?);
             spawn.position = self.simulation.free_spawn();
             self.simulation
                 .spawn_new_player(spawn, self.simulation.seed())?;
             if let Some(online) = &mut self.online {
-                online.next_player = id.saturating_add(1);
+                online.next_player = next_id;
             }
             id
         };
@@ -973,39 +989,37 @@ impl Core {
         token: Option<&str>,
         managed: bool,
     ) -> sc_world::server_management::WorldInfo {
-        let character = token
-            .and_then(|token| self.resume_player(token))
-            .and_then(|id| self.player(id));
-        let character_name = character.as_ref().map(|actor| actor.view.name.clone());
-        let character_female = character.as_ref().is_some_and(|actor| actor.view.female);
-        let character_skin = character.as_ref().map_or_else(String::new, |actor| {
-            sc_core::player_profile::normalize_skin(actor.view.skin, actor.view.female).into()
-        });
         sc_world::server_management::WorldInfo {
             id: self.online.as_ref().map_or([0; 16], |online| online.id),
             rules: self.rules(),
             seed: self.simulation.seed_text(),
             players: self.simulation.connected().len(),
-            joined: character_name.is_some(),
-            character_name,
-            character_female,
-            character_skin,
+            character: token.and_then(|token| self.character(token)),
             managed,
         }
     }
 
+    pub fn character(&self, token: &str) -> Option<sc_world::server_management::CharacterSummary> {
+        let id = self.resume_player(token)?;
+        Some(
+            self.player(id)?
+                .summary(self.simulation.connected().contains(&id)),
+        )
+    }
+
+    pub fn characters(&self) -> Vec<sc_world::server_management::CharacterSummary> {
+        self.player_entries()
+            .map(|(id, actor)| actor.summary(self.simulation.connected().contains(&id)))
+            .collect()
+    }
+
     fn check_character_name(&self, name: &str, except: Option<PlayerId>) -> Result<(), String> {
-        if !sc_world::server_management::valid_name(name) {
-            return Err("ui-server-invalid-player".into());
-        }
-        let normalized = name.to_lowercase();
-        if self
-            .player_entries()
-            .any(|(id, actor)| Some(id) != except && actor.view.name.to_lowercase() == normalized)
-        {
-            return Err("ui-server-name-taken".into());
-        }
-        Ok(())
+        check_character_name(
+            name,
+            except,
+            self.player_entries()
+                .map(|(id, actor)| (id, actor.view.name.as_str())),
+        )
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1098,16 +1112,25 @@ impl Core {
         let id = self
             .resume_player(token)
             .ok_or("Invalid resume credential")?;
+        self.delete_character_by_id(id)?;
+        Ok(id)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn delete_character_by_id(&mut self, id: PlayerId) -> Result<(), String> {
         if self.simulation.connected().contains(&id) {
             return Err("ui-server-character-connected".into());
         }
         let actor = self.player(id).ok_or("Unknown player")?.saved();
+        let owner = self.local_owner;
+        self.local_owner = owner.filter(|&owner| owner != id);
         self.simulation.remove_player(id);
         if let Err(error) = self.save() {
+            self.local_owner = owner;
             self.simulation.restore_removed_player(actor)?;
             return Err(error);
         }
-        Ok(id)
+        Ok(())
     }
     pub fn disconnect(&mut self, id: PlayerId) {
         self.cancel_weapon(id);
@@ -1725,7 +1748,8 @@ impl Core {
             .adventure_baseline
             .as_deref()
             .ok_or("Adventure snapshot is missing")?;
-        let saved: Stored = serde_json::from_slice(bytes.as_ref()).map_err(|e| e.to_string())?;
+        let mut saved: Stored =
+            serde_json::from_slice(bytes.as_ref()).map_err(|e| e.to_string())?;
         if self.mode() != sc_world::world_rules::Mode::Adventure
             || saved
                 .world_rules
@@ -1734,18 +1758,24 @@ impl Core {
         {
             return Err("Adventure snapshot rules mismatch".into());
         }
+        saved.players.retain(|&id, actor| {
+            let Some(current) = self
+                .player(id)
+                .filter(|player| player.token == &actor.token)
+            else {
+                return false;
+            };
+            actor.view.female = current.view.female;
+            current.view.skin.clone_into(&mut actor.view.skin);
+            true
+        });
+        saved.online = self.online.clone();
         let mut fresh = Self::restore(
             self.launch_config(),
             self.simulation.catalog().clone(),
             Some(saved),
             true,
         )?;
-        if self.online.is_some() {
-            let mut players = fresh.simulation.saved_players();
-            players.retain(|&id, _| self.player(id).is_some());
-            fresh.simulation.restore_players(players)?;
-            fresh.online = self.online.clone();
-        }
         fresh.local_owner = self.local_owner;
         fresh.simulation.set_tick(self.tick());
         let revision = self

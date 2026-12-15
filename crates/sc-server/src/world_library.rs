@@ -1,6 +1,6 @@
 //! Authority-side world storage service. No UI, device events or localization.
 //! A lease is acquired before reading and moves unchanged into the ServerApp.
-use sc_sim::authority::{Config, Core};
+use sc_sim::authority::{Config, Core, edit::{self, Edit, PlayerEdit}};
 use sc_world::{
     catalog::Catalog,
     world_browser::Settings,
@@ -30,7 +30,7 @@ pub struct Entry {
     pub mode: sc_world::world_rules::Mode,
     pub saved: SystemTime,
     pub bytes: u64,
-    pub players: usize,
+    pub has_owner: bool,
     pub error: Option<String>,
 }
 impl Entry {
@@ -45,7 +45,7 @@ impl Entry {
             mode: sc_world::world_rules::Mode::Survival,
             saved,
             bytes,
-            players: 0,
+            has_owner: false,
             error: None,
         };
         let header = (|| -> Result<Header, String> {
@@ -66,7 +66,9 @@ impl Entry {
                     entry.name = rules.name;
                 }
                 entry.mode = rules.mode;
-                entry.players = header.players.len();
+                entry.has_owner = header
+                    .local_owner
+                    .is_some_and(|id| header.players.contains_key(&id));
                 entry.bytes = entry.bytes.saturating_add(header.regions.bytes());
             }
             Err(error) => entry.error = Some(error),
@@ -96,7 +98,8 @@ struct Header {
     world_rules: Option<sc_world::world_rules::Rules>,
     #[serde(default)]
     world_settings: Option<Settings>,
-    players: serde_json::Map<String, serde_json::Value>,
+    local_owner: Option<sc_world::protocol::PlayerId>,
+    players: std::collections::BTreeMap<sc_world::protocol::PlayerId, serde::de::IgnoredAny>,
 }
 impl Library {
     fn save_paths(&self) -> Result<Vec<PathBuf>, String> {
@@ -207,7 +210,7 @@ impl Library {
     pub fn properties(&self, path: &Path, catalog: &Catalog) -> Result<Draft, String> {
         let expected = self.resolve(path)?;
         let lease = WorldLock::acquire(&expected)?;
-        sc_sim::authority::edit::read(&expected, &lease, catalog)
+        edit::read(&expected, &lease, catalog)
     }
     pub fn apply_properties(
         &self,
@@ -218,17 +221,18 @@ impl Library {
     ) -> Result<(), String> {
         let expected = self.resolve(draft.path())?;
         let lease = WorldLock::acquire(&expected)?;
-        sc_sim::authority::edit::apply(draft, rules, None, join_password, &lease, catalog)
+        edit::apply(draft, Edit::World(rules), join_password, &lease, catalog)
     }
     pub fn apply_player(
         &self,
         draft: &Draft,
-        edit: sc_sim::authority::edit::PlayerEdit,
+        edit: PlayerEdit,
         catalog: &Catalog,
-    ) -> Result<(), String> {
+    ) -> Result<Draft, String> {
         let expected = self.resolve(draft.path())?;
         let lease = WorldLock::acquire(&expected)?;
-        sc_sim::authority::edit::apply(draft, draft.rules.clone(), Some(edit), None, &lease, catalog)
+        edit::apply(draft, Edit::Player(edit), None, &lease, catalog)?;
+        edit::read(&expected, &lease, catalog)
     }
     pub fn delete(&self, entry: &Entry) -> Result<(), String> {
         self.resolve(&entry.path)?;

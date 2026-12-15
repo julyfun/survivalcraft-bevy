@@ -801,7 +801,7 @@ pub fn drive(
                 assert!(!client.connected);
                 assert!(world.chunks.is_empty());
             }
-            state.states.push(serde_json::json!({"name":name,"connected":client.connected,"started":game.started,"playing":game.playing,"game_time":game.game_time,"world_elapsed":game.elapsed,"survival_days":game.elapsed/1200.,"world_seed":world.seed,"chunks":world.chunks.len(),"meshes":landscape.as_ref().map_or(0,|l|l.meshes.len()),"owner":client.id,"tick":client.tick,"rules":game.rules,"inventory_creative":game.inventory.creative,"entries":browser.entries.iter().map(|e|serde_json::json!({"name":e.name,"mode":e.mode,"players":e.players,"error":e.error})).collect::<Vec<_>>(),"form":browser.form}));
+            state.states.push(serde_json::json!({"name":name,"connected":client.connected,"started":game.started,"playing":game.playing,"game_time":game.game_time,"world_elapsed":game.elapsed,"survival_days":game.elapsed/1200.,"world_seed":world.seed,"chunks":world.chunks.len(),"meshes":landscape.as_ref().map_or(0,|l|l.meshes.len()),"owner":client.id,"tick":client.tick,"rules":game.rules,"inventory_creative":game.inventory.creative,"entries":browser.entries.iter().map(|e|serde_json::json!({"name":e.name,"mode":e.mode,"has_owner":e.has_owner,"error":e.error})).collect::<Vec<_>>(),"form":browser.form}));
             let stamp = sc_client::capture_output::timestamp_nanos();
             let filename = format!(
                 "{}-{}-{name}-{stamp}.png",
