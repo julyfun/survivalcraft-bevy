@@ -47,39 +47,75 @@ type EchoSlot = Arc<Mutex<Option<Echo>>>;
 
 pub const LOCAL_TERRAIN_INFLIGHT_LIMIT: usize = 32;
 const DEFAULT_TCP_EGRESS_BPS: f64 = 380. * 1024.;
-const TCP_EGRESS_BURST: f64 = 24. * 1024.;
+const MIN_TCP_EGRESS_BPS: f64 = 64. * 1024.;
+const MAX_TCP_EGRESS_BPS: f64 = 2. * 1024. * 1024.;
+const FEEDBACK_TICKS: u64 = HZ as u64 / 2;
 
 struct EgressBudget {
     bytes_per_sec: f64,
+    ceiling: f64,
     tokens: f64,
-    max_burst: f64,
     last: Instant,
+    limited: bool,
+    streamed: bool,
+    terrain_cursor: usize,
 }
 
 impl EgressBudget {
     fn from_env() -> Self {
-        let bytes_per_sec = std::env::var("SURVIVALCRAFT_EGRESS_KBPS")
+        let ceiling = std::env::var("SURVIVALCRAFT_EGRESS_KBPS")
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v >= 64.)
-            .map_or(DEFAULT_TCP_EGRESS_BPS, |kbps| kbps * 1024.);
-        let max_burst = (bytes_per_sec / 16.).clamp(8. * 1024., TCP_EGRESS_BURST);
+            .filter(|v| v.is_finite() && *v > 0.)
+            .map_or(MAX_TCP_EGRESS_BPS, |kbps| kbps * 1024.);
+        Self::new(ceiling)
+    }
+
+    fn new(ceiling: f64) -> Self {
+        let bytes_per_sec = DEFAULT_TCP_EGRESS_BPS.min(ceiling);
         Self {
             bytes_per_sec,
-            tokens: max_burst,
-            max_burst,
+            ceiling,
+            tokens: bytes_per_sec / HZ,
             last: Instant::now(),
+            limited: false,
+            streamed: false,
+            terrain_cursor: 0,
         }
     }
 
-    fn refill(&mut self) {
-        let elapsed = self.last.elapsed().as_secs_f64().min(0.25);
-        self.last = Instant::now();
-        self.tokens = (self.tokens + elapsed * self.bytes_per_sec).min(self.max_burst);
+    fn adjust(&mut self, samples: impl Iterator<Item = bool>) {
+        let mut active = 0;
+        let mut slow = 0;
+        for delayed in samples {
+            active += 1;
+            slow += usize::from(delayed);
+        }
+        let limited = std::mem::take(&mut self.limited);
+        let streamed = std::mem::take(&mut self.streamed);
+        if streamed && slow >= 2 && slow * 2 > active {
+            self.bytes_per_sec =
+                (self.bytes_per_sec * 0.75).max(MIN_TCP_EGRESS_BPS.min(self.ceiling));
+        } else if limited && slow * 2 < active {
+            self.bytes_per_sec = (self.bytes_per_sec + 16. * 1024.).min(self.ceiling);
+        }
+    }
+
+    fn refill(&mut self, now: Instant) {
+        let earned = now.duration_since(self.last).as_secs_f64() * self.bytes_per_sec;
+        self.last = now;
+        self.tokens = (self.tokens + earned).min(self.bytes_per_sec / HZ);
     }
 
     fn charge(&mut self, bytes: usize) {
-        self.tokens = (self.tokens - bytes as f64).max(-self.max_burst);
+        self.tokens -= bytes as f64;
+    }
+
+    fn charge_terrain(&mut self, i: usize, sync: &mut StateSync, bytes: usize) {
+        self.charge(bytes);
+        sync.terrain_credit -= bytes as f64;
+        self.terrain_cursor = i + 1;
+        self.streamed = true;
     }
 
     fn has(&self, min_bytes: usize) -> bool {
@@ -87,11 +123,12 @@ impl EgressBudget {
     }
 
     fn entity_budget(&self) -> usize {
-        if self.tokens < 512. {
-            0
-        } else {
-            (self.tokens as usize).min(sc_world::entity_wire::MAX_PACKET_BYTES)
-        }
+        // Keep a small stream of gameplay deltas moving while bulk traffic repays debt.
+        (self.tokens as usize).clamp(512, sc_world::entity_wire::MAX_PACKET_BYTES)
+    }
+
+    fn terrain_order(&self, index: usize, count: usize) -> usize {
+        (index + count - self.terrain_cursor % count) % count
     }
 }
 
@@ -319,8 +356,57 @@ fn send_cosmetic_events<'a>(
     }
     Ok(())
 }
+
+// The best fresh input in each window filters out isolated scheduling delays.
+#[derive(Default)]
+struct SnapshotLag {
+    baseline: Option<u64>,
+    best: u64,
+    sampled_at: u64,
+    samples: u64,
+    pressure: u8,
+}
+
+impl SnapshotLag {
+    fn observe(&mut self, now: u64, client_tick: u64) {
+        let lag = now.saturating_sub(client_tick);
+        if self.samples == 0 || now != self.sampled_at {
+            self.samples += 1;
+            self.sampled_at = now;
+        }
+        self.best = if self.samples == 1 {
+            lag
+        } else {
+            self.best.min(lag)
+        };
+    }
+
+    fn finish_window(&mut self) -> Option<bool> {
+        if std::mem::take(&mut self.samples) < 3 {
+            self.pressure = self.pressure.saturating_sub(1);
+            return None;
+        }
+        let Some(base) = &mut self.baseline else {
+            self.baseline = Some(self.best);
+            return None;
+        };
+        let delayed = self.best >= *base + 3;
+        // Allow the baseline to follow a lasting route change while bulk traffic is paused.
+        *base = self.best.min(*base + u64::from(self.pressure > 0));
+        self.pressure = if delayed {
+            (self.pressure + 1).min(2)
+        } else {
+            0
+        };
+        Some(delayed)
+    }
+}
+
 #[derive(Default)]
 struct StateSync {
+    lag: SnapshotLag,
+    terrain_credit: f64,
+    streaming: bool,
     inventory: Option<Vec<u8>>,
     status: Option<Vec<u8>>,
     world: Option<Vec<u8>>,
@@ -338,6 +424,22 @@ struct StateSync {
 }
 
 impl StateSync {
+    fn admit_terrain(&mut self, egress: &mut EgressBudget) -> bool {
+        self.streaming = true;
+        let available = egress.has(1);
+        egress.limited |= !available;
+        self.terrain_credit > 0. && available
+    }
+
+    fn snapshot_due(&self, tick: u64, id: PlayerId) -> bool {
+        let age = tick.saturating_sub(self.snapshot_tick);
+        if self.asleep {
+            age >= 15
+        } else {
+            self.lag.pressure < 2 || tick % 2 == id % 2 || age >= 2
+        }
+    }
+
     fn sync_extensions(&mut self, io: &mut ServerIo, core: &Core) -> Result<usize, String> {
         let Some(effects) = core.simulation.effects() else {
             return Ok(0);
@@ -461,6 +563,10 @@ fn ordered_command(message: &ClientMessage) -> bool {
     )
 }
 
+fn in_entry(offset: IVec2) -> bool {
+    offset.abs().max_element() <= 3
+}
+
 impl Peer {
     fn new(io: ServerIo) -> Self {
         let view_radius_limit = if matches!(io, ServerIo::Tcp(_)) {
@@ -503,9 +609,11 @@ impl Peer {
     fn offsets(radius: i32) -> Vec<IVec2> {
         let mut offsets: Vec<_> = (-radius..=radius)
             .flat_map(|x| (-radius..=radius).map(move |z| IVec2::new(x, z)))
-            .filter(|&offset| sc_world::terrain::in_radial_stream_range(IVec2::ZERO, offset, radius))
+            .filter(|&offset| {
+                sc_world::terrain::in_radial_stream_range(IVec2::ZERO, offset, radius)
+            })
             .collect();
-        offsets.sort_unstable_by_key(|offset| (offset.length_squared(), offset.x, offset.y));
+        offsets.sort_unstable_by_key(|&p| (!in_entry(p), p.length_squared(), p.x, p.y));
         offsets
     }
 
@@ -523,7 +631,6 @@ impl Peer {
             self.view_radius = radius;
             self.view_offsets = Self::offsets(radius);
             self.retain_sent(center);
-            self.last_center = Some(center);
         }
     }
     fn welcome(
@@ -534,7 +641,7 @@ impl Peer {
         update_name: bool,
         female: bool,
         skin: String,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
         let (id, token) =
             core.join_with_profile(name, token.as_deref(), update_name, female, skin)?;
         if core.online.is_some()
@@ -551,7 +658,7 @@ impl Peer {
         self.last = Instant::now();
         self.io.compress_output();
         self.sync.seed(core, id, core.tick());
-        self.io.send(&ServerMessage::Welcome {
+        let bytes = self.io.send_counted(&ServerMessage::Welcome {
             view_directed_flight: true,
             view_radius_limit: Some(self.view_radius_limit),
             stats: core.stats_view(id),
@@ -578,8 +685,7 @@ impl Peer {
                 .ok_or("Connected player is missing")?
                 .network_view(core.tick(), true),
         })?;
-        self.sync.sync_extensions(&mut self.io, core)?;
-        Ok(())
+        Ok(bytes + self.sync.sync_extensions(&mut self.io, core)?)
     }
 
     fn send_snapshot(
@@ -603,13 +709,203 @@ impl Peer {
         Ok(Some((position, center, bytes)))
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TerrainPass {
+    Edits,
+    Entry,
+    Far,
+}
+
+// Share prepared payloads and the preparation time limit across all views in a tick.
+#[derive(Default)]
+struct TerrainBatch {
+    chunks: HashMap<(IVec2, u64, bool), ServerMessage>,
+    lights: HashMap<(IVec2, u64), ServerMessage>,
+    sky_ready: bool,
+    prep_elapsed: Duration,
+}
+
+impl TerrainBatch {
+    fn chunk(
+        &mut self,
+        core: &mut Core,
+        k: IVec2,
+        revision: u64,
+        local: bool,
+    ) -> Option<&ServerMessage> {
+        let missing = !core.simulation.terrain().chunks.contains_key(&k);
+        if missing && self.prep_elapsed >= Duration::from_millis(4) {
+            return None;
+        }
+        let started = missing.then(Instant::now);
+        let message = self.chunks.entry((k, revision, local)).or_insert_with(|| {
+            if local {
+                let (revision, chunk) = core.local_chunk(k);
+                ServerMessage::LocalChunk {
+                    key: k.to_array(),
+                    revision,
+                    chunk,
+                }
+            } else {
+                ServerMessage::Chunk(core.chunk(k))
+            }
+        });
+        if let Some(started) = started {
+            self.prep_elapsed = if cfg!(all(target_arch = "wasm32", feature = "web-preview")) {
+                Duration::MAX
+            } else {
+                self.prep_elapsed + started.elapsed()
+            };
+        }
+        if let Some(error) = &core.simulation.terrain().storage_error {
+            core.simulation_error = Some(error.clone());
+            return None;
+        }
+        Some(message)
+    }
+
+    fn light(&mut self, core: &Core, k: IVec2, revision: u64) -> Option<&ServerMessage> {
+        use std::collections::hash_map::Entry;
+        Some(match self.lights.entry((k, revision)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let data = core.simulation.lighting().packet(k.to_array(), revision)?;
+                entry.insert(ServerMessage::ChunkLight(data))
+            }
+        })
+    }
+
+    fn stream(
+        &mut self,
+        core: &mut Core,
+        peer: &mut Peer,
+        i: usize,
+        center: IVec2,
+        pass: TerrainPass,
+        egress: &mut EgressBudget,
+    ) -> Result<(), String> {
+        if core.simulation_error.is_some() {
+            return Ok(());
+        }
+        let local = peer.io.supports_local_share();
+        let tcp = matches!(peer.io, ServerIo::Tcp(_));
+        let offsets = &peer.view_offsets;
+        let near = offsets.partition_point(|&p| in_entry(p));
+        let offsets = match pass {
+            TerrainPass::Entry if !tcp => &offsets[..],
+            _ if !tcp => return Ok(()),
+            TerrainPass::Edits | TerrainPass::Entry => &offsets[..near],
+            TerrainPass::Far => &offsets[near..],
+        };
+        for light in [peer.prefer_light, !peer.prefer_light] {
+            if light && (!self.sky_ready || pass == TerrainPass::Edits) {
+                continue;
+            }
+            let mut remaining = if local { 8 } else { 1 };
+            for &offset in offsets {
+                let k = center + offset;
+                let revision = core
+                    .simulation
+                    .chunk_revisions()
+                    .get(&k)
+                    .copied()
+                    .unwrap_or(0);
+                let known = peer.known.get(&k).copied();
+                let bytes = if light {
+                    if known != Some(revision) {
+                        continue;
+                    }
+                    let Some(c) = core.simulation.lighting().chunks.get(&k.to_array()) else {
+                        continue;
+                    };
+                    let previous = peer.known_lights.get(&k).copied();
+                    if previous == Some((c.revision, revision))
+                        || !core.lighting_chunk_ready(k.to_array())
+                    {
+                        continue;
+                    }
+                    if tcp && !peer.sync.admit_terrain(egress) {
+                        return Ok(());
+                    }
+                    let bytes = if local {
+                        peer.io.send_counted(&ServerMessage::LocalLight {
+                            key: k.to_array(),
+                            revision: c.revision,
+                            terrain_revision: revision,
+                            light: c.light.clone(),
+                        })?
+                    } else if previous.is_some_and(|(rev, _)| rev == c.revision) {
+                        peer.io.send_counted(&ServerMessage::LightReuse {
+                            key: k.to_array(),
+                            revision: c.revision,
+                            terrain_revision: revision,
+                        })?
+                    } else {
+                        let Some(message) = self.light(core, k, revision) else {
+                            continue;
+                        };
+                        peer.io.send_counted(message)?
+                    };
+                    peer.known_lights.insert(k, (c.revision, revision));
+                    bytes
+                } else {
+                    if known == Some(revision) || (pass == TerrainPass::Edits && known.is_none()) {
+                        continue;
+                    }
+                    let delta = known.filter(|_| !local).and_then(|base_revision| {
+                        let edits = core.chunk_delta(k, base_revision, revision)?;
+                        Some(ServerMessage::ChunkDelta {
+                            key: k.to_array(),
+                            base_revision,
+                            revision,
+                            edits,
+                        })
+                    });
+                    if pass == TerrainPass::Edits && delta.is_none() {
+                        continue;
+                    }
+                    if tcp && !peer.sync.admit_terrain(egress) {
+                        return Ok(());
+                    }
+                    let Some(message) = delta
+                        .as_ref()
+                        .or_else(|| self.chunk(core, k, revision, local))
+                    else {
+                        if core.simulation_error.is_some() {
+                            return Ok(());
+                        }
+                        continue;
+                    };
+                    let bytes = peer.io.send_counted(message)?;
+                    peer.known.insert(k, revision);
+                    bytes
+                };
+                if tcp {
+                    egress.charge_terrain(i, &mut peer.sync, bytes);
+                }
+                if !local {
+                    peer.prefer_light = !light;
+                }
+                remaining -= 1;
+                if peer.io.terrain_backlogged() {
+                    return Ok(());
+                }
+                if remaining == 0 {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Resource)]
 pub struct Runtime {
     pub core: Core,
     listener: Option<TcpListener>,
     peers: Vec<Peer>,
     egress: EgressBudget,
-    terrain_cursor: usize,
     stop: Arc<AtomicBool>,
     ticks_left: Option<u64>,
     pub error: Option<String>,
@@ -706,7 +1002,6 @@ impl Runtime {
             listener,
             peers: Vec::new(),
             egress: EgressBudget::from_env(),
-            terrain_cursor: 0,
             stop,
             ticks_left: ticks,
             error: None,
@@ -988,12 +1283,13 @@ impl Runtime {
                             dead.push(old);
                         }
                         let peer = &mut self.peers[i];
-                        if let Err(reason) =
-                            peer.welcome(&mut self.core, name, token, update_name, female, skin)
-                        {
-                            let _ = peer.io.send(&ServerMessage::Error(reason));
-                            dead.push(i);
-                            break;
+                        match peer.welcome(&mut self.core, name, token, update_name, female, skin) {
+                            Ok(bytes) => self.egress.charge(bytes),
+                            Err(reason) => {
+                                let _ = peer.io.send(&ServerMessage::Error(reason));
+                                dead.push(i);
+                                break;
+                            }
                         }
                     }
                     ClientMessage::Ping { nonce } if peer.id.is_some() => {
@@ -1053,14 +1349,23 @@ impl Runtime {
             }
             let is_input = matches!(intent, Intent::Input(_));
             let result = self.core.command(id, sequence, tick, intent);
-            if result.is_err() || !is_input {
-                self.peers[i].force_state_sync = true;
+            let peer = &mut self.peers[i];
+            if is_input && result.is_ok() {
+                if matches!(peer.io, ServerIo::Tcp(_))
+                    && peer.last_center.is_some()
+                    && !peer.sync.asleep
+                    && tick <= peer.sync.snapshot_tick
+                {
+                    peer.sync.lag.observe(self.core.tick(), tick);
+                }
+            } else {
+                peer.force_state_sync = true;
                 let reply = ServerMessage::Result {
                     sequence,
                     accepted: result.is_ok(),
                     reason: result.err().unwrap_or_default(),
                 };
-                match self.peers[i].io.send_counted(&reply) {
+                match peer.io.send_counted(&reply) {
                     Ok(bytes) => self.egress.charge(bytes),
                     Err(_) => dead.push(i),
                 }
@@ -1094,6 +1399,15 @@ impl Runtime {
         })
     }
     pub fn cycle(&mut self) {
+        if self.core.tick().is_multiple_of(FEEDBACK_TICKS) {
+            self.egress.adjust(
+                self.peers
+                    .iter_mut()
+                    .filter_map(|p| p.sync.lag.finish_window()),
+            );
+        }
+        let previous_debt = self.egress.tokens.min(0.);
+        self.egress.refill(Instant::now());
         self.poll_io();
         #[cfg(not(target_arch = "wasm32"))]
         if self.world_deleted {
@@ -1154,35 +1468,22 @@ impl Runtime {
             }
             return;
         }
-        self.egress.refill();
+        let tick = self.core.tick();
         let events = self.core.simulation.drain_outbox();
         let world_state = self.core.world_state();
         let world_state_encoded = serde_json::to_vec(&world_state).ok();
         let lightning_shown = self.core.simulation.storm().shown.is_some();
-        let sky_ready = self.core.lighting_sky_ready();
-        // Peers with overlapping views share the payload built for a revision this tick.
-        let mut chunks = HashMap::new();
-        let mut lights = HashMap::new();
         let mut dead = Vec::new();
-        let mut prep_elapsed = Duration::ZERO;
-        let mut prepared_new = false;
-        const TERRAIN_PREP_BUDGET: Duration = Duration::from_millis(4);
-        let peer_count = self.peers.len();
-        let peer_offset = if peer_count > 0 {
-            self.terrain_cursor % peer_count
-        } else {
-            0
-        };
-        let mut streamed_tcp_terrain = false;
-        let mut ready_tcp_peers = 0usize;
-        for step in 0..peer_count {
-            let i = (peer_offset + step) % peer_count;
+        let count = self.peers.len();
+        let mut ready = Vec::with_capacity(count);
+
+        let start = tick as usize % count.max(1);
+        for i in (start..count).chain(0..start) {
             let peer = &mut self.peers[i];
             let Some(id) = peer.id else { continue };
             if !peer.ready {
                 continue;
             }
-            let tick = self.core.tick();
             let sent = (|| -> Result<(), String> {
                 let peer_events = events.iter().filter(|(target, _)| *target == id);
                 if peer_events.clone().any(|(_, m)| {
@@ -1198,7 +1499,6 @@ impl Runtime {
                 let critical_bytes = send_events(
                     &mut peer.io,
                     peer_events
-                        .clone()
                         .filter(|(_, m)| !is_cosmetic_event(m))
                         .map(|(_, m)| m),
                 )?;
@@ -1220,10 +1520,6 @@ impl Runtime {
                     .as_ref()
                     .is_some_and(|s| s.look_order.is_some())
                     || self.core.stats_view(id).is_some();
-                if peer.last_center != Some(center) {
-                    peer.retain_sent(center);
-                    peer.last_center = Some(center);
-                }
                 if let Some(inv) = self.core.player_inventory(id) {
                     let bytes =
                         StateSync::send_if_changed(&mut peer.io, &mut peer.sync.inventory, &inv)?;
@@ -1272,15 +1568,19 @@ impl Runtime {
                     peer.sync.world_tick = tick;
                     peer.sync.lightning_shown = lightning_shown;
                 }
-                self.egress.charge(peer.sync.sync_extensions(&mut peer.io, &self.core)?);
+                self.egress
+                    .charge(peer.sync.sync_extensions(&mut peer.io, &self.core)?);
+                if asleep {
+                    peer.sync.lag = SnapshotLag::default();
+                }
                 peer.sync.asleep = asleep;
                 peer.force_state_sync = false;
                 if peer.io.backlogged() {
                     return Ok(());
                 }
-                if !asleep
-                    || force_sync
-                    || tick.saturating_sub(peer.sync.snapshot_tick) >= 15
+                if force_sync
+                    || peer.last_center != Some(center)
+                    || peer.sync.snapshot_due(tick, id)
                 {
                     let Some((_, _, bytes)) = peer.send_snapshot(&self.core.snapshot(id))? else {
                         return Ok(());
@@ -1299,24 +1599,18 @@ impl Runtime {
                     let bytes = peer.io.send_counted(&self.core.local_entities(position))?;
                     self.egress.charge(bytes);
                 } else {
-                    let budget = self.egress.entity_budget();
-                    if budget > 0 {
-                        let pickables = self.core.nearby_pickables(position);
-                        let projectiles = self.core.nearby_projectiles(position);
-                        let delta_bytes = peer.sync.entity_wire.send(
-                            &pickables,
-                            &projectiles,
-                            tick,
-                            budget,
-                            |data| peer.io.send_counted(&ServerMessage::EntityDelta(data)),
-                        )?;
-                        self.egress.charge(delta_bytes);
-                    }
+                    let pickables = self.core.nearby_pickables(position);
+                    let projectiles = self.core.nearby_projectiles(position);
+                    let delta_bytes = peer.sync.entity_wire.send(
+                        &pickables,
+                        &projectiles,
+                        tick,
+                        self.egress.entity_budget(),
+                        |data| peer.io.send_counted(&ServerMessage::EntityDelta(data)),
+                    )?;
+                    self.egress.charge(delta_bytes);
                 }
-                if !local {
-                    ready_tcp_peers += 1;
-                }
-                if local || (!peer.io.backlogged() && self.egress.has(512)) {
+                if !peer.io.backlogged() {
                     let creature_bytes = peer.sync.sync_creatures(
                         &mut peer.io,
                         self.core.nearby_creatures(position),
@@ -1353,208 +1647,78 @@ impl Runtime {
                     self.egress.charge(bytes);
                     peer.known_moving = Some(self.core.simulation.moving_state().revision);
                 }
-                let can_stream = |io: &ServerIo, egress: &EgressBudget| {
-                    !io.terrain_backlogged()
-                        && (io.supports_local_share() || egress.has(512))
-                };
-                if can_stream(&peer.io, &self.egress) {
-                let terrain_limit = if local { 8 } else { 1 };
-                let phases = if !local && peer.prefer_light {
-                    [true, false]
-                } else {
-                    [false, true]
-                };
-                let mut sent_peer_tcp = false;
-                for send_lights in phases {
-                    if !can_stream(&peer.io, &self.egress) {
-                        break;
-                    }
-                    if !send_lights {
-                        let mut sent_chunks = 0usize;
-                        let mut offset_idx = 0usize;
-                        while sent_chunks < terrain_limit
-                            && offset_idx < peer.view_offsets.len()
-                            && can_stream(&peer.io, &self.egress)
-                        {
-                            let k = center + peer.view_offsets[offset_idx];
-                            offset_idx += 1;
-                            let revision = self
-                                .core
-                                .simulation
-                                .chunk_revisions()
-                                .get(&k)
-                                .copied()
-                                .unwrap_or(0);
-                            if peer.known.get(&k) == Some(&revision) {
-                                continue;
-                            }
-                            let needs_prepare =
-                                !self.core.simulation.terrain().chunks.contains_key(&k);
-                            if needs_prepare
-                                && prepared_new
-                                && (cfg!(all(target_arch = "wasm32", feature = "web-preview"))
-                                    || prep_elapsed >= TERRAIN_PREP_BUDGET)
-                            {
-                                continue;
-                            }
-                            let prepare_started = needs_prepare.then(Instant::now);
-                            if local {
-                                let (rev, chunk) = self.core.local_chunk(k);
-                                if let Some(started) = prepare_started {
-                                    prep_elapsed += started.elapsed();
-                                    prepared_new = true;
-                                }
-                                if let Some(error) = &self.core.simulation.terrain().storage_error {
-                                    self.core.simulation_error = Some(error.clone());
-                                    return Ok(());
-                                }
-                                peer.io.send(&ServerMessage::LocalChunk {
-                                    key: k.to_array(),
-                                    revision: rev,
-                                    chunk,
-                                })?;
-                            } else {
-                                let bytes = if let Some(&base_revision) = peer.known.get(&k)
-                                    && let Some(edits) =
-                                        self.core.chunk_delta(k, base_revision, revision)
-                                {
-                                    peer.io.send_counted(&ServerMessage::ChunkDelta {
-                                        key: k.to_array(),
-                                        base_revision,
-                                        revision,
-                                        edits,
-                                    })?
-                                } else {
-                                    let message = chunks.entry((k, revision)).or_insert_with(|| {
-                                        ServerMessage::Chunk(self.core.chunk(k))
-                                    });
-                                    if let Some(started) = prepare_started {
-                                        prep_elapsed += started.elapsed();
-                                        prepared_new = true;
-                                    }
-                                    if let Some(error) =
-                                        &self.core.simulation.terrain().storage_error
-                                    {
-                                        self.core.simulation_error = Some(error.clone());
-                                        return Ok(());
-                                    }
-                                    peer.io.send_counted(message)?
-                                };
-                                self.egress.charge(bytes);
-                                sent_peer_tcp = true;
-                            }
-                            peer.known.insert(k, revision);
-                            sent_chunks += 1;
-                        }
-                    } else if sky_ready {
-                        let mut light_updates: Vec<(i32, IVec2, u64)> =
-                            Vec::with_capacity(terrain_limit + 1);
-                        for (&k, &physical) in &peer.known {
-                            if physical
-                                != self
-                                    .core
-                                    .simulation
-                                    .chunk_revisions()
-                                    .get(&k)
-                                    .copied()
-                                    .unwrap_or(0)
-                            {
-                                continue;
-                            }
-                            if let Some(c) =
-                                self.core.simulation.lighting().chunks.get(&k.to_array())
-                                && peer.known_lights.get(&k) != Some(&(c.revision, physical))
-                                && self.core.lighting_chunk_ready(k.to_array())
-                            {
-                                let item = ((k - center).length_squared(), k, physical);
-                                let order = |(d, key, _): &(i32, IVec2, u64)| (*d, key.x, key.y);
-                                let pos = light_updates
-                                    .partition_point(|existing| order(existing) < order(&item));
-                                if pos < terrain_limit {
-                                    light_updates.insert(pos, item);
-                                    light_updates.truncate(terrain_limit);
-                                }
-                            }
-                        }
-                        for (_, k, physical) in light_updates {
-                            if !can_stream(&peer.io, &self.egress) {
-                                break;
-                            }
-                            if local {
-                                if let Some(c) =
-                                    self.core.simulation.lighting().chunks.get(&k.to_array())
-                                {
-                                    let rev = c.revision;
-                                    let light = c.light.clone();
-                                    peer.io.send(&ServerMessage::LocalLight {
-                                        key: k.to_array(),
-                                        revision: rev,
-                                        terrain_revision: physical,
-                                        light,
-                                    })?;
-                                    peer.known_lights.insert(k, (rev, physical));
-                                }
-                            } else if let Some(c) =
-                                self.core.simulation.lighting().chunks.get(&k.to_array())
-                                && peer
-                                    .known_lights
-                                    .get(&k)
-                                    .is_some_and(|&(prev_rev, _)| prev_rev == c.revision)
-                            {
-                                let rev = c.revision;
-                                let bytes = peer.io.send_counted(&ServerMessage::LightReuse {
-                                    key: k.to_array(),
-                                    revision: rev,
-                                    terrain_revision: physical,
-                                })?;
-                                self.egress.charge(bytes);
-                                peer.known_lights.insert(k, (rev, physical));
-                                sent_peer_tcp = true;
-                            } else {
-                                let message = lights.entry((k, physical)).or_insert_with(|| {
-                                    self.core
-                                        .simulation
-                                        .lighting()
-                                        .packet(k.to_array(), physical)
-                                        .map(ServerMessage::ChunkLight)
-                                });
-                                if let Some(message @ ServerMessage::ChunkLight(data)) =
-                                    message.as_ref()
-                                {
-                                    let bytes = peer.io.send_counted(message)?;
-                                    self.egress.charge(bytes);
-                                    peer.known_lights.insert(k, (data.revision, physical));
-                                    sent_peer_tcp = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                if sent_peer_tcp {
-                    peer.prefer_light = !peer.prefer_light;
-                    streamed_tcp_terrain = true;
-                }
-                }
-                let cosmetic = peer_events
-                    .filter(|(_, m)| is_cosmetic_event(m))
-                    .map(|(_, m)| m);
-                if local {
-                    let bytes = send_events(&mut peer.io, cosmetic)?;
-                    self.egress.charge(bytes);
-                } else {
-                    send_cosmetic_events(&mut peer.io, &mut self.egress, cosmetic)?;
-                }
+                ready.push((i, id, center));
                 Ok(())
             })();
             if let Err(reason) = sent {
-                if matches!(self.peers[i].io, ServerIo::Tcp(_)) {
+                if matches!(peer.io, ServerIo::Tcp(_)) {
                     eprintln!("TCP peer disconnected: {reason}");
                 }
                 dead.push(i);
             }
         }
-        if streamed_tcp_terrain || ready_tcp_peers > 1 {
-            self.terrain_cursor = self.terrain_cursor.wrapping_add(1);
+
+        // Share only the replenishment left after gameplay; a final frame can overdraw
+        // both balances. Its cost carries over even when no terrain fits this tick.
+        let streams = ready
+            .iter()
+            .filter(|&&(i, _, _)| {
+                let peer = &self.peers[i];
+                matches!(peer.io, ServerIo::Tcp(_))
+                    && peer.sync.lag.pressure == 0
+                    && (peer.sync.streaming || peer.known.is_empty())
+            })
+            .count()
+            .max(1) as f64;
+        let share = (self.egress.tokens - previous_debt).max(0.) / streams;
+        for &(i, _, _) in &ready {
+            let sync = &mut self.peers[i].sync;
+            sync.streaming = false;
+            sync.terrain_credit =
+                (sync.terrain_credit + share).min(self.egress.bytes_per_sec / HZ / streams);
+        }
+
+        let mut batch = TerrainBatch {
+            sky_ready: self.core.lighting_sky_ready(),
+            ..Default::default()
+        };
+        ready.sort_unstable_by_key(|&(i, _, _)| self.egress.terrain_order(i, count));
+        for pass in [TerrainPass::Edits, TerrainPass::Entry, TerrainPass::Far] {
+            for &(i, _, center) in &ready {
+                let peer = &mut self.peers[i];
+                if peer.sync.streaming
+                    || dead.contains(&i)
+                    || (pass != TerrainPass::Edits && peer.sync.lag.pressure > 0)
+                    || peer.io.terrain_backlogged()
+                {
+                    continue;
+                }
+                if let Err(reason) =
+                    batch.stream(&mut self.core, peer, i, center, pass, &mut self.egress)
+                {
+                    eprintln!("Terrain send failed: {reason}");
+                    dead.push(i);
+                }
+            }
+        }
+        for (i, id, _) in ready {
+            let peer = &mut self.peers[i];
+            if dead.contains(&i) || peer.sync.lag.pressure > 0 {
+                continue;
+            }
+            let cosmetic = events
+                .iter()
+                .filter(|(target, m)| *target == id && is_cosmetic_event(m))
+                .map(|(_, m)| m);
+            let sent = if peer.io.supports_local_share() {
+                send_events(&mut peer.io, cosmetic).map(|_| ())
+            } else {
+                send_cosmetic_events(&mut peer.io, &mut self.egress, cosmetic)
+            };
+            if let Err(reason) = sent {
+                eprintln!("Effect send failed: {reason}");
+                dead.push(i);
+            }
         }
         dead.sort_unstable();
         for i in dead.into_iter().rev() {
@@ -2168,6 +2332,91 @@ impl Drop for LocalHost {
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+
+    #[test]
+    fn egress_repays_large_frames_and_limits_idle_bursts() {
+        let mut budget = EgressBudget::new(90. * 1024.);
+        let burst = 3. * 1024.;
+        budget.charge(5 * burst as usize);
+        let now = budget.last;
+        budget.refill(now + Duration::from_millis(100));
+        assert_eq!(budget.tokens, -burst);
+        budget.refill(now + Duration::from_secs(1));
+        assert_eq!(budget.tokens, burst);
+    }
+
+    #[test]
+    fn terrain_turns_follow_sent_bytes_and_skip_empty_rounds() {
+        let mut budget = EgressBudget::new(90. * 1024.);
+        let mut peer = StateSync {
+            terrain_credit: 1024.,
+            ..Default::default()
+        };
+        let mut order = [0, 1, 2, 3];
+        assert!(peer.admit_terrain(&mut budget));
+        budget.charge_terrain(1, &mut peer, 4096);
+        assert_eq!(peer.terrain_credit, -3072.);
+        assert!(!peer.admit_terrain(&mut budget));
+        assert!(budget.limited);
+        budget.refill(budget.last + Duration::from_millis(50));
+        assert!(!peer.admit_terrain(&mut budget));
+        order.sort_by_key(|&i| budget.terrain_order(i, 4));
+        assert_eq!(order, [2, 3, 0, 1]);
+    }
+
+    #[test]
+    fn egress_reacts_to_a_majority_and_probes_only_when_limited() {
+        let mut budget = EgressBudget::new(DEFAULT_TCP_EGRESS_BPS);
+        budget.streamed = true;
+        budget.adjust([true, false, false].into_iter());
+        budget.streamed = true;
+        budget.adjust([true].into_iter());
+        assert_eq!(budget.bytes_per_sec, DEFAULT_TCP_EGRESS_BPS);
+        budget.streamed = true;
+        budget.adjust([true, false, true].into_iter());
+        let reduced = budget.bytes_per_sec;
+        assert!(reduced < DEFAULT_TCP_EGRESS_BPS);
+        budget.adjust([false, false].into_iter());
+        assert_eq!(budget.bytes_per_sec, reduced);
+        for _ in 0..10 {
+            budget.limited = true;
+            budget.adjust([false, false].into_iter());
+        }
+        assert_eq!(budget.bytes_per_sec, budget.ceiling);
+    }
+
+    #[test]
+    fn sustained_lag_pauses_bulk_before_staggering_snapshots() {
+        let mut sync = StateSync::default();
+        let window = |sync: &mut StateSync, lag| {
+            for tick in 100..115 {
+                sync.lag.observe(tick, tick - lag);
+            }
+            sync.lag.finish_window()
+        };
+        assert_eq!(window(&mut sync, 8), None);
+        assert_eq!(window(&mut sync, 8), Some(false));
+        assert_eq!(window(&mut sync, 15), Some(true));
+        sync.snapshot_tick = 119;
+        assert!(sync.snapshot_due(120, 1));
+        assert_eq!(window(&mut sync, 15), Some(true));
+        assert!(!sync.snapshot_due(120, 1));
+        assert!(sync.snapshot_due(120, 2));
+        assert!(sync.snapshot_due(121, 1));
+        assert_eq!(window(&mut sync, 8), Some(false));
+        assert!(sync.snapshot_due(120, 1));
+        for _ in 0..20 {
+            sync.lag.observe(121, 100);
+        }
+        assert_eq!(sync.lag.finish_window(), None);
+    }
+
+    #[test]
+    fn entry_corners_precede_the_next_ring() {
+        let offsets = Peer::offsets(5);
+        assert!(offsets[..49].iter().all(|&p| in_entry(p)));
+        assert_eq!(offsets[49].length_squared(), 16);
+    }
 
     fn tcp_pair() -> std::io::Result<(ServerIo, ClientIo)> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
