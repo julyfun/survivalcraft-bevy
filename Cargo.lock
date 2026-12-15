@@ -5030,10 +5030,12 @@ name = "sc-ui-menu"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "cc",
  "chrono",
  "directories",
  "flate2",
  "fluent-bundle",
+ "jni 0.22.4",
  "js-sys",
  "sc-audio",
  "sc-client",

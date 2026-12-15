@@ -8,4 +8,4 @@ if [ "${1:-}" = --profile-apk ]; then
     shift
     exec "${PYTHON:-python3}" tools/build_android_profile.py "$@"
 fi
-cargo apk build --lib --target aarch64-linux-android "$@"
+exec "${PYTHON:-python3}" tools/build_android.py "$@"

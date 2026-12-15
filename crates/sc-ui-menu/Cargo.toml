@@ -26,6 +26,12 @@ chrono = { workspace = true }
 directories = { workspace = true }
 fluent-bundle = { workspace = true }
 
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.4"
+
+[build-dependencies]
+cc = "1"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { workspace = true }
 js-sys = { workspace = true }

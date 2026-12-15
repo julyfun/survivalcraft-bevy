@@ -1354,7 +1354,7 @@ struct ChunkMesh {
 impl ChunkMesh {
     fn build(world: &Terrain, key: IVec2) -> Self {
         #[cfg(all(target_os = "android", feature = "android-profile"))]
-        let _profile = bevy_render::android_profile::Section::enter(c"SCB build chunk mesh");
+        let _profile = bevy::render::android_profile::Section::enter(c"SCB build chunk mesh");
         let (terrain, cutout, lamps) = chunk_mesh_with_layout(world, key, true, true);
         Self {
             terrain,

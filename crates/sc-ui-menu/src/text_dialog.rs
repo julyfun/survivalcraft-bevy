@@ -9,7 +9,7 @@ use sc_i18n::i18n::I18n;
 use sc_ui_hud::ui::{frontend, panel_motion::ActivePanel};
 
 #[derive(Resource)]
-pub(super) enum EditSession {
+pub enum EditSession {
     Idle,
     Editing { target: Entity, field: Field },
 }
@@ -116,17 +116,9 @@ mod platform {
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
-mod platform {
-    use super::EditResult;
-
-    pub fn open(_: &str, _: &str, _: bool, _: &str, _: &str) -> bool {
-        false
-    }
-
-    pub fn take() -> Option<EditResult> {
-        None
-    }
-
-    pub fn dismiss() {}
-}
+#[cfg(target_os = "android")]
+#[path = "text_dialog_android.rs"]
+mod platform;
+#[cfg(target_os = "ios")]
+#[path = "text_dialog_ios.rs"]
+mod platform;

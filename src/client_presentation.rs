@@ -731,6 +731,8 @@ type BackgroundAudio<'a> = (
 
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 fn mobile_background_pause(
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    editor: Option<Res<world_menu::text_dialog::EditSession>>,
     mut state: ResMut<MobileBackground>,
     mut lifecycle: MessageReader<bevy::window::AppLifecycle>,
     mut focus: MessageReader<bevy::window::WindowFocused>,
@@ -755,6 +757,10 @@ fn mobile_background_pause(
     }
     for event in focus.read() {
         state.window_unfocused = !event.focused;
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if matches!(editor.as_deref(), Some(world_menu::text_dialog::EditSession::Editing { .. })) {
+        state.window_unfocused = false;
     }
 
     let should_pause = state.lifecycle_suspended || state.window_unfocused;

@@ -3,6 +3,8 @@
 
 pub mod air_fog;
 pub mod air_fog_view;
+#[cfg(all(target_os = "android", feature = "android-profile"))]
+pub mod android_profile;
 pub mod animated_texture;
 pub mod blast_view;
 pub mod block_debris_view;

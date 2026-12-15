@@ -2,6 +2,7 @@ use sc_client::{
     Player,
     Session,
 };
+use sc_render::android_profile::{self as terrain, cache_corner_light, radial_terrain, unlit_terrain_shader};
 use sc_ui_hud::performance_ui;
 use bevy::{
     diagnostic::DiagnosticsStore,
@@ -13,22 +14,7 @@ use std::{
     error::Error,
     num::NonZeroU32,
     path::PathBuf,
-    sync::atomic::{AtomicBool, Ordering},
 };
-
-static SQUARE_TERRAIN: AtomicBool = AtomicBool::new(false);
-static PBR_TERRAIN_SHADER: AtomicBool = AtomicBool::new(false);
-static UNCACHED_CORNER_LIGHT: AtomicBool = AtomicBool::new(false);
-
-pub(crate) fn radial_terrain() -> bool {
-    !SQUARE_TERRAIN.load(Ordering::Relaxed)
-}
-pub(crate) fn unlit_terrain_shader() -> bool {
-    !PBR_TERRAIN_SHADER.load(Ordering::Relaxed)
-}
-pub(crate) fn cache_corner_light() -> bool {
-    !UNCACHED_CORNER_LIGHT.load(Ordering::Relaxed)
-}
 
 pub(crate) struct Settings {
     pub save: PathBuf,
@@ -82,13 +68,10 @@ impl Settings {
         for flag in fields {
             match flag {
                 "sampled-diagnostics" => sampled_diagnostics = true,
-                "square-terrain" => SQUARE_TERRAIN.store(true, Ordering::Relaxed),
-                "pbr-terrain-shader" => PBR_TERRAIN_SHADER.store(true, Ordering::Relaxed),
-                "uncached-corner-light" => UNCACHED_CORNER_LIGHT.store(true, Ordering::Relaxed),
                 "scene-80" => scene_scale = Some(80),
                 "scene-90" => scene_scale = Some(90),
                 "scene-auto" => scene_scale = None,
-                _ => (),
+                _ => terrain::apply(flag),
             }
         }
         Ok(Self {

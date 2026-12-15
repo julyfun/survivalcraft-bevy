@@ -70,6 +70,7 @@ target_sdk_version = 35
 name = "android.permission.INTERNET"
 
 [package.metadata.android.application]
+has_code = true
 theme = "@style/Theme.Survivalcraft.Fullscreen"
 
 [package.metadata.android.application.activity]
