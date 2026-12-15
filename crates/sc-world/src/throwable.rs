@@ -89,7 +89,6 @@ pub fn step(
     )
 }
 impl Profiles {
-    #[expect(clippy::unwrap_used, reason = "test helper for embedded validated data")]
 pub fn step(
         &self,
         state: &mut State,

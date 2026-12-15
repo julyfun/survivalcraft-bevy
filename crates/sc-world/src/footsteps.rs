@@ -159,7 +159,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         traces: Vec<Trace>,
     }
     let reference: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("footsteps24/reference.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("footsteps24/reference.json.gz"),
     ))
     .map_err(|e| e.to_string())?;
     let mut state = material_audio::State::new(0, 17);

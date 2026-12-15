@@ -246,8 +246,8 @@ fn wire_replacement(terrain: &Terrain, cell: IVec3, value: u32) -> Option<u32> {
     }
     let old = value >> 14 & 63;
     let mut mask = old;
-    for face in 0..6 {
-        let p = cell - NEIGHBORS[face];
+    for (face, &offset) in NEIGHBORS.iter().enumerate() {
+        let p = cell - offset;
         if mask & (1 << face) != 0
             && !supported_by(value, terrain.value(p), face, (0..256).contains(&p.y))
         {

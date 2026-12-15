@@ -59,9 +59,11 @@ pub use world_menu::web::{
 };
 
 // Keep test markers separate so Clippy recognizes the test-only lint exceptions.
-#[cfg(all(test, feature = "client"))]
+#[cfg(test)]
+#[cfg(feature = "client")]
 mod acceptance;
-#[cfg(all(test, feature = "client"))]
+#[cfg(test)]
+#[cfg(feature = "client")]
 mod integration_tests;
 #[cfg(all(feature = "client", feature = "validation"))]
 mod validation_runner;

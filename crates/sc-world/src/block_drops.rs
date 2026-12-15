@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn original_drop_overrides_and_rng_order() {
         let data: Data = serde_json::from_reader(flate2::read::GzDecoder::new(
-            &sc_core::test_fixtures::include_fixture_bytes!("explosion24/drops.json.gz")[..],
+            sc_core::test_fixtures::include_fixture_bytes!("explosion24/drops.json.gz"),
         ))
         .unwrap();
         for case in data.cases {

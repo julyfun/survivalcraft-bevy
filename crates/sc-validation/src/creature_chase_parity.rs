@@ -94,7 +94,7 @@ pub fn verify() -> Result<Value, String> {
     let combat_profiles = combat::Profiles::load()?;
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("chase24/reference.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("chase24/reference.json.gz"),
     )
     .read_to_end(&mut raw)
     .map_err(|e| e.to_string())?;

@@ -330,7 +330,7 @@ pub struct Report {
 pub fn verify() -> Result<Report, String> {
     let mut simulation = sc_sim::simulation::AuthorityWorld::new()?;
     let data: Data = serde_json::from_reader(flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("projectiles24/reference.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("projectiles24/reference.json.gz"),
     ))
     .map_err(|e| e.to_string())?;
     let catalog =
@@ -530,7 +530,7 @@ mod ecs_differential {
     #[test]
     fn ecs_flight_matches_scalar_source_runner_on_every_reference_frame_and_effect() {
         let data: Data = serde_json::from_reader(flate2::read::GzDecoder::new(
-            &sc_core::test_fixtures::include_fixture_bytes!("projectiles24/reference.json.gz")[..],
+            sc_core::test_fixtures::include_fixture_bytes!("projectiles24/reference.json.gz"),
         ))
         .unwrap();
         let catalog = sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap();

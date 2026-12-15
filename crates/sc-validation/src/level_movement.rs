@@ -50,7 +50,7 @@ struct Frame {
 }
 pub fn verify() -> Result<serde_json::Value, String> {
     let r: Source = serde_json::from_reader(flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("level24/movement.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("level24/movement.json.gz"),
     ))
     .map_err(|e| e.to_string())?;
     if r.format != "LEVEL-MOVEMENT24/1" {

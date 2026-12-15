@@ -20,7 +20,7 @@ struct Garment {
 pub fn verify() -> Result<serde_json::Value, String> {
     let mining = sc_world::miner::Profiles::load()?;
     let source: Source = serde_json::from_reader(flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("level24/reference.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("level24/reference.json.gz"),
     ))
     .map_err(|e| e.to_string())?;
     if source.format != "LEVEL24/1" {

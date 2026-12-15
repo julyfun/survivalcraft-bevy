@@ -42,7 +42,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
     let profiles = sc_world::health::Profiles::load()?;
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("health24/reference.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("health24/reference.json.gz"),
     )
     .read_to_end(&mut raw)
     .map_err(|e| e.to_string())?;

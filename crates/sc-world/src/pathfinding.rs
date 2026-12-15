@@ -439,6 +439,9 @@ impl Scheduler {
     pub fn len(&self) -> usize {
         self.requests.len()
     }
+    pub fn is_empty(&self) -> bool {
+        self.requests.is_empty()
+    }
     pub fn queue(&mut self, id: u64, request: Search, result: &mut Result) {
         if self.requests.len() < 10 {
             result.completed = false;

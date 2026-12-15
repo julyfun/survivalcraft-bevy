@@ -39,7 +39,7 @@ struct Placement {
 }
 pub fn verify() -> Result<serde_json::Value, String> {
     let reader = flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("shapes24/interactions.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("shapes24/interactions.json.gz"),
     );
     let reference: Reference = serde_json::from_reader(reader).map_err(|e| e.to_string())?;
     let mut world = Terrain::new(42, true);

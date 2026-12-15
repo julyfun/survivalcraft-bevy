@@ -71,8 +71,8 @@ fn ivy_never_culls_the_solid_support_face_in_any_mounting_direction() {
             .chunks_exact(3)
             .filter(|tri| {
                 tri.iter().all(|&i| {
-                    normals[i as usize] == (-n).as_vec3().to_array()
-                        && (positions[i as usize][axis] - plane).abs() < 0.00001
+                    normals[i] == (-n).as_vec3().to_array()
+                        && (positions[i][axis] - plane).abs() < 0.00001
                 })
             })
             .count();
@@ -104,7 +104,7 @@ fn ground_triangles(mesh: &Mesh, height: f32) -> usize {
         .chunks_exact(3)
         .filter(|tri| {
             tri.iter().all(|&i| {
-                normals[i as usize] == [0., 1., 0.] && (pos[i as usize][1] - height).abs() < 0.00001
+                normals[i] == [0., 1., 0.] && (pos[i][1] - height).abs() < 0.00001
             })
         })
         .count()
@@ -523,10 +523,10 @@ fn all_six_face_diagonals_match_original_generated_cube_triangles() {
             .collect();
         let mut actual: Vec<[[i32; 3]; 3]> = indices
             .chunks_exact(3)
-            .filter(|tri| normals[tri[0] as usize] == NORMALS[f].as_vec3().to_array())
+            .filter(|tri| normals[tri[0]] == NORMALS[f].as_vec3().to_array())
             .map(|tri| {
                 let mut p = std::array::from_fn(|i| {
-                    (Vec3::from_array(pos[tri[i] as usize]).as_ivec3() - origin).to_array()
+                    (Vec3::from_array(pos[tri[i]]).as_ivec3() - origin).to_array()
                 });
                 p.sort_unstable();
                 p
@@ -560,7 +560,7 @@ fn cactus_uses_original_alpha_mesh_and_preserves_each_neighbor_support_face() {
             .chunks_exact(3)
             .filter(|t| {
                 t.iter()
-                    .all(|i| normals[*i as usize] == (-n).as_vec3().to_array())
+                    .all(|i| normals[*i] == (-n).as_vec3().to_array())
             })
             .count();
         assert!(count >= 2, "support face {face}");

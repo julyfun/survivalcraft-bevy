@@ -172,7 +172,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         ice: Vec<IceCase>,
         blackout: Vec<BlackCase>,
     }
-    let data: Fixtures = serde_json::from_reader(flate2::read::GzDecoder::new(&raw[..]))
+    let data: Fixtures = serde_json::from_reader(flate2::read::GzDecoder::new(raw))
         .map_err(|e| e.to_string())?;
     let mut differences = Vec::new();
     let mut vertices = 0;

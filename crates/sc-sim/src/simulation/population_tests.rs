@@ -10,8 +10,10 @@ fn fixture() -> App {
         .keys()
         .copied()
         .collect();
-    let mut light = sc_world::lighting::State::default();
-    light.last_sky = Some(15);
+    let mut light = sc_world::lighting::State {
+        last_sky: Some(15),
+        ..Default::default()
+    };
     for key in keys {
         light.ensure(key.to_array());
         let chunk = light.chunks.get_mut(&key.to_array()).unwrap();
@@ -662,8 +664,10 @@ fn ecs_population_replays_original_shared_queue_shuffles_density_and_same_frame_
                 assert_eq!(rules::weight(kind, actual), rules::weight(kind, habitat));
             }
         }
-        let mut lighting = sc_world::lighting::State::default();
-        lighting.last_sky = Some(15);
+        let mut lighting = sc_world::lighting::State {
+            last_sky: Some(15),
+            ..Default::default()
+        };
         for x in -3..=3 {
             for z in -3..=3 {
                 let key = IVec2::new(x, z);

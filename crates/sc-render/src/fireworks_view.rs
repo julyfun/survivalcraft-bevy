@@ -119,6 +119,7 @@ fn spawn_burst(particles: &mut Vec<Particle>, origin: Vec3, data: u32, seed: u32
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "Bevy system parameters")]
 pub fn update(
     mut commands: Commands,
     game: Res<Session>,

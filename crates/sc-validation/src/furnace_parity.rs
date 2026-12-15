@@ -95,7 +95,7 @@ impl Report {
 pub fn verify() -> Result<Report, String> {
     let mut bytes = Vec::new();
     flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("furnace24/reference.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("furnace24/reference.json.gz"),
     )
     .read_to_end(&mut bytes)
     .map_err(|e| e.to_string())?;

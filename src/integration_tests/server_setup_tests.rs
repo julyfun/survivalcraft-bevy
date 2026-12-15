@@ -440,7 +440,7 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
         server_connection::server_credentials(dir.path(), "127.0.0.1:1".parse().unwrap());
     let stop = Arc::new(AtomicBool::new(false));
     let mut server = Service::open(
-        save.clone(),
+        save,
         "127.0.0.1:0".parse().unwrap(),
         Catalog::load(Path::new("assets")).unwrap(),
         false,

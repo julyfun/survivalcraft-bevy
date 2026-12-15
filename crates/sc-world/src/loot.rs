@@ -110,7 +110,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
     }
     let profiles = Profiles::load()?;
     let mut raw = Vec::new();
-    flate2::read::GzDecoder::new(&sc_core::test_fixtures::include_fixture_bytes!("death24/loot.json.gz")[..])
+    flate2::read::GzDecoder::new(sc_core::test_fixtures::include_fixture_bytes!("death24/loot.json.gz"))
         .read_to_end(&mut raw)
         .map_err(|e| e.to_string())?;
     let source: Source = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;

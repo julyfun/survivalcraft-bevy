@@ -26,7 +26,7 @@ fn optional(v: &Value) -> Result<Option<Vec3>, String> {
 }
 pub fn verify() -> Result<Value, String> {
     let mut raw = Vec::new();
-    flate2::read::GzDecoder::new(&sc_core::test_fixtures::include_fixture_bytes!("fear24/reference.json.gz")[..])
+    flate2::read::GzDecoder::new(sc_core::test_fixtures::include_fixture_bytes!("fear24/reference.json.gz"))
         .read_to_end(&mut raw)
         .map_err(|e| e.to_string())?;
     let source: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;

@@ -958,7 +958,7 @@ mod tests {
             }
             if frame % 4 == 0 {
                 server_ticks += 1;
-                if server_ticks % 24 == 0 {
+                if server_ticks.is_multiple_of(24) {
                     // Simulate a delayed server tick: hold inputs until next cycle.
                     skipped_tick = true;
                 } else {

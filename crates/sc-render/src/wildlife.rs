@@ -156,15 +156,16 @@ pub struct View<'w> {
 }
 type AnimatedNodes<'w, 's> =
     Query<'w, 's, (Entity, &'static mut Transform, &'static Bone), Without<Grazer>>;
+type FogMeshQuery<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static mut MeshMaterial3d<FogMaterial>),
+    (With<Mesh3d>, Added<MeshMaterial3d<FogMaterial>>),
+>;
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Materials<'w, 's> {
     assets: ResMut<'w, Assets<FogMaterial>>,
-    meshes: Query<
-        'w,
-        's,
-        (Entity, &'static mut MeshMaterial3d<FogMaterial>),
-        (With<Mesh3d>, Added<MeshMaterial3d<FogMaterial>>),
-    >,
+    meshes: FogMeshQuery<'w, 's>,
 }
 pub fn update(
     mut commands: Commands,

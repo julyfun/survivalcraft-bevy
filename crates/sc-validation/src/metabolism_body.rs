@@ -75,7 +75,7 @@ pub fn initial_walk_distance() -> Result<f32, String> {
 }
 fn load() -> Result<Source, String> {
     serde_json::from_reader(flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("metabolism24/body.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("metabolism24/body.json.gz"),
     ))
     .map_err(|e| e.to_string())
 }

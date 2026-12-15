@@ -46,7 +46,7 @@ mod tests {
     #[test]
     fn roaming_original_height_cache_retains_old_height_until_shaft_update() {
         let r: serde_json::Value = serde_json::from_reader(flate2::read::GzDecoder::new(
-            &sc_core::test_fixtures::include_fixture_bytes!("roaming24/reference.json.gz")[..],
+            sc_core::test_fixtures::include_fixture_bytes!("roaming24/reference.json.gz"),
         ))
         .unwrap();
         let mut terrain = Terrain::new(42, true);

@@ -32,7 +32,7 @@ mod tests {
     #[test]
     fn original_logic_gate_meshes_collision_and_rays() {
         let r: Value = serde_json::from_reader(flate2::read::GzDecoder::new(
-            &sc_core::test_fixtures::include_fixture_bytes!("logic-gates24/reference.json.gz")[..],
+            sc_core::test_fixtures::include_fixture_bytes!("logic-gates24/reference.json.gz"),
         ))
         .unwrap();
         let mut terrain = crate::terrain::Terrain::new(42, true);

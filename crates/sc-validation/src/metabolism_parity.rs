@@ -107,11 +107,11 @@ fn noise_range(before: f64, after: f64, scale: f64, offset: f64) -> (f32, f32) {
 }
 pub fn verify() -> Result<serde_json::Value, String> {
     let source: Source = serde_json::from_reader(flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("metabolism24/reference.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("metabolism24/reference.json.gz"),
     ))
     .map_err(|e| e.to_string())?;
     let clocks: Clocks = serde_json::from_reader(flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("metabolism24/clock-probe.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("metabolism24/clock-probe.json.gz"),
     ))
     .map_err(|e| e.to_string())?;
     if source.format != "METABOLISM24/1"

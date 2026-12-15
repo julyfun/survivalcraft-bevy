@@ -44,7 +44,7 @@ struct Frame {
 pub fn verify() -> std::result::Result<Value, String> {
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("pathfinding24/states.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("pathfinding24/states.json.gz"),
     )
     .read_to_end(&mut raw)
     .map_err(|e| e.to_string())?;

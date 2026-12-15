@@ -314,7 +314,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         cases: Vec<Case>,
     }
     let reference: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("blockdebris24/factories.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("blockdebris24/factories.json.gz"),
     ))
     .map_err(|e| e.to_string())?;
     let mut differences = Vec::new();

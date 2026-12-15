@@ -524,8 +524,7 @@ pub fn model(value: u32) -> Option<&'static Model> {
 }
 pub fn projected_batch(models: &[&Model]) -> Vec<Arc<Geometry>> {
     let mut results: Vec<Option<Arc<Geometry>>> = vec![None; models.len()];
-    let mut misses_by_store: HashMap<usize, (&Arc<GeometryStore>, Vec<(usize, usize)>)> =
-        HashMap::new();
+    let mut misses_by_store = HashMap::new();
     for (out_idx, model) in models.iter().enumerate() {
         let slot = model.geometry[5];
         let mut cache = model

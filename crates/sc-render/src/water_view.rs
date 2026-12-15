@@ -180,7 +180,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         queries: Vec<Query>,
     }
     let raw = sc_core::test_fixtures::include_fixture_bytes!("splash24/reference.json.gz");
-    let data: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(&raw[..]))
+    let data: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(raw))
         .map_err(|e| e.to_string())?;
     let mut differences = Vec::new();
     let mut frames = 0;

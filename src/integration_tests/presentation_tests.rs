@@ -93,8 +93,10 @@ fn gameplay_controls_follow_the_inventory_hud() {
     game.health = 1.;
     game.rules.mode = sc_world::world_rules::Mode::Creative;
     world.insert_resource(game);
-    let mut options = client_options::Options::default();
-    options.controls = client_options::Controls::Touch;
+    let options = client_options::Options {
+        controls: client_options::Controls::Touch,
+        ..Default::default()
+    };
     world.insert_resource(options);
     world.insert_resource(sc_ui_hud::ui_layout::Settings::new(1.));
     world.insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap());

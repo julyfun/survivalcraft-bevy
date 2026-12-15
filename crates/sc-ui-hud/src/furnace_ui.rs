@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn original_screen_space_fire_particles() {
         let data: Data = serde_json::from_reader(flate2::read::GzDecoder::new(
-            &sc_core::test_fixtures::include_fixture_bytes!("furnace24/fire.json.gz")[..],
+            sc_core::test_fixtures::include_fixture_bytes!("furnace24/fire.json.gz"),
         ))
         .unwrap();
         let mut fire = Fire::default();

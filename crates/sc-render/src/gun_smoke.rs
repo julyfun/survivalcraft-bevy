@@ -103,7 +103,7 @@ mod tests {
     fn reference_gun_smoke_fifty_particles_and_random_stream() {
         let mut raw = Vec::new();
         flate2::read::GzDecoder::new(
-            &sc_core::test_fixtures::include_fixture_bytes!("gun-smoke24/reference.json.gz")[..],
+            sc_core::test_fixtures::include_fixture_bytes!("gun-smoke24/reference.json.gz"),
         )
         .read_to_end(&mut raw)
         .unwrap();

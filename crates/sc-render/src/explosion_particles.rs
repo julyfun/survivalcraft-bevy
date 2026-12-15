@@ -108,7 +108,7 @@ pub struct Report {
 }
 pub fn verify() -> Result<Report, String> {
     let data: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("explosion24/particles.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("explosion24/particles.json.gz"),
     ))
     .map_err(|e| e.to_string())?;
     let mut pool = Pool::new(42);

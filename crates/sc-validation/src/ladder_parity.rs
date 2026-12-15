@@ -107,7 +107,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
         cases: Vec<Case>,
     }
     let r: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("ladders24/reference.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("ladders24/reference.json.gz"),
     ))
     .map_err(|e| e.to_string())?;
     let mut differences = Vec::new();
@@ -237,7 +237,7 @@ pub fn verify_body() -> Result<serde_json::Value, String> {
         traces: Vec<Trace>,
     }
     let r: Reference = serde_json::from_reader(flate2::read::GzDecoder::new(
-        &sc_core::test_fixtures::include_fixture_bytes!("ladders24/body.json.gz")[..],
+        sc_core::test_fixtures::include_fixture_bytes!("ladders24/body.json.gz"),
     ))
     .map_err(|e| e.to_string())?;
     let mut differences = Vec::new();
