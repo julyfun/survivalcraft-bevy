@@ -1,4 +1,4 @@
-//! Bounded presentation interpolation of authoritative eye positions. No physics,
+//! Bounded presentation interpolation of authoritative poses. No physics,
 //! prediction, extrapolation, input permissions or saved state live here.
 use bevy::{platform::time::Instant, prelude::*};
 
@@ -16,59 +16,96 @@ pub struct Seats<'w, 's> {
 }
 
 impl Seats<'_, '_> {
-    pub fn feet(&self, id: u64) -> Option<Vec3> {
+    pub fn pose(&self, id: u64) -> Option<(Vec3, f32)> {
         self.mounts
             .iter()
             .find(|(seat, _)| seat.mount == id)
-            .map(|(seat, transform)| transform.transform_point(seat.offset))
+            .map(|(seat, transform)| {
+                let yaw = transform.rotation.to_euler(EulerRot::YXZ).0;
+                (transform.transform_point(seat.offset), yaw)
+            })
+    }
+}
+
+pub trait Sample: Clone + PartialEq {
+    fn position(&self) -> Vec3;
+    fn blend(&self, target: &Self, alpha: f32) -> Self;
+}
+
+impl Sample for Vec3 {
+    fn position(&self) -> Vec3 {
+        *self
+    }
+    fn blend(&self, target: &Self, alpha: f32) -> Self {
+        self.lerp(*target, alpha)
+    }
+}
+
+pub struct Segment<T> {
+    from: T,
+    target: T,
+    tick: u64,
+    received: Instant,
+    duration: f32,
+}
+
+impl<T: Sample> Segment<T> {
+    pub fn new(target: T, tick: u64, now: Instant) -> Self {
+        Self {
+            from: target.clone(),
+            target,
+            tick,
+            received: now,
+            duration: 0.,
+        }
+    }
+
+    pub fn push(&mut self, target: T, tick: u64, now: Instant) {
+        if tick < self.tick {
+            return;
+        }
+        let ticks = tick - self.tick;
+        self.tick = tick;
+        if target == self.target {
+            return;
+        }
+        let from = self.sample(now);
+        self.duration = if from.position().distance_squared(target.position()) > 4. {
+            0.
+        } else {
+            (ticks as f32 * sc_world::protocol::DT).clamp(sc_world::protocol::DT, 0.1)
+        };
+        self.from = from;
+        self.target = target;
+        self.received = now;
+    }
+
+    pub fn sample(&self, now: Instant) -> T {
+        let elapsed = now.saturating_duration_since(self.received).as_secs_f32();
+        if elapsed >= self.duration {
+            self.target.clone()
+        } else {
+            self.from.blend(&self.target, elapsed / self.duration)
+        }
     }
 }
 
 #[derive(Default)]
 pub struct Motion {
-    segment: Option<Segment>,
-}
-struct Segment {
-    from: Vec3,
-    target: Vec3,
-    tick: u64,
-    received: Instant,
-    duration: f32,
+    segment: Option<Segment<Vec3>>,
 }
 impl Motion {
     pub fn push(&mut self, target: Vec3, tick: u64, now: Instant, reset: bool) {
-        let from = self.sample(now).unwrap_or(target);
-        let duration = self.segment.as_ref().map_or(0., |s| {
-            (tick.saturating_sub(s.tick) as f32 * sc_world::protocol::DT)
-                .clamp(sc_world::protocol::DT, 0.1)
-        });
-        if !reset && let Some(previous) = &mut self.segment {
-            if tick < previous.tick {
-                return;
-            }
-            if target == previous.target {
-                previous.tick = tick;
-                return;
-            }
+        if let Some(segment) = &mut self.segment
+            && !reset
+        {
+            segment.push(target, tick, now);
+        } else {
+            self.segment = Some(Segment::new(target, tick, now));
         }
-        let snap = reset || self.segment.is_none() || from.distance_squared(target) > 4.;
-        self.segment = Some(Segment {
-            from: if snap { target } else { from },
-            target,
-            tick,
-            received: now,
-            duration,
-        });
     }
     pub fn sample(&self, now: Instant) -> Option<Vec3> {
-        self.segment.as_ref().map(|s| {
-            let alpha = if s.duration > 0. {
-                (now.saturating_duration_since(s.received).as_secs_f32() / s.duration).min(1.)
-            } else {
-                1.
-            };
-            s.from.lerp(s.target, alpha)
-        })
+        self.segment.as_ref().map(|s| s.sample(now))
     }
 }
 

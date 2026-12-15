@@ -1510,6 +1510,9 @@ pub fn receive(
                 client.riding = you.riding;
                 client.aim = you.aim;
                 client.ranged = you.ranged;
+                if sync_ride || snap_camera {
+                    camera.1.last_mount = None;
+                }
                 if sync_ride
                     || game
                         .sleep
@@ -1981,8 +1984,12 @@ impl AvatarTarget {
         if self.dead { 0 } else { self.held }
     }
 
-    pub(crate) fn seated_eye(self, seats: &crate::camera_motion::Seats) -> Option<Vec3> {
-        Some(seats.feet(self.mount?)? + sc_world::locomotion::eye_offset(self.crouch, self.yaw))
+    pub(crate) fn seated_eye(self, seats: &crate::camera_motion::Seats) -> Option<(Vec3, f32)> {
+        let (feet, yaw) = seats.pose(self.mount?)?;
+        Some((
+            feet + sc_world::locomotion::eye_offset(self.crouch, self.yaw),
+            yaw,
+        ))
     }
 
     fn feet(self) -> Vec3 {
@@ -2252,7 +2259,7 @@ pub fn avatars(
         targets.insert(client.id, own);
     }
     for target in targets.values_mut() {
-        if let Some(eye) = target.seated_eye(&seats) {
+        if let Some((eye, _)) = target.seated_eye(&seats) {
             target.eye = eye;
         }
     }

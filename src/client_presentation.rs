@@ -498,7 +498,6 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                     (
                         walk_bob::restore,
                         client::receive,
-                        player::smooth_camera.after(wildlife::update),
                         item_icons::request,
                         item_icons::render,
                     )
@@ -528,9 +527,12 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                         .chain(),
                     input.in_set(bridge::InputSet),
                     intro::update.run_if(world_active),
-                    (player_input::move_player, course_interaction)
-                        .chain()
-                        .run_if(world_active),
+                    (
+                        player_input::move_player.after(wildlife::update),
+                        course_interaction,
+                    )
+                    .chain()
+                    .run_if(world_active),
                     inventory_ui::drag_feedback.run_if(world_active),
                     (client::send_input, walk_bob::apply)
                         .chain()

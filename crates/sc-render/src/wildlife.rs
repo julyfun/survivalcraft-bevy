@@ -1,7 +1,79 @@
 //! Read-only authoritative creature pose; per-animal injury/fade materials.
 use crate::air_fog_view::FogMaterial;
-use bevy::prelude::*;
-use sc_client::{camera_motion::Seat, client::Client};
+use bevy::{platform::time::Instant, prelude::*};
+use sc_client::{
+    camera_motion::{Sample, Seat, Segment},
+    client::Client,
+};
+use sc_world::{
+    creature_model::{Rig, View as Pose},
+    creature_roaming::normalize_angle,
+    protocol::CreatureView,
+};
+
+#[derive(Clone, PartialEq)]
+struct Frame {
+    position: Vec3,
+    yaw: f32,
+    pose: Pose,
+}
+
+impl From<&CreatureView> for Frame {
+    fn from(v: &CreatureView) -> Self {
+        Self {
+            position: v.position.into(),
+            yaw: v.yaw,
+            pose: v.pose.clone().unwrap_or_else(|| Pose {
+                opacity: 1.,
+                ..default()
+            }),
+        }
+    }
+}
+
+impl Sample for Frame {
+    fn position(&self) -> Vec3 {
+        self.position
+    }
+
+    fn blend(&self, target: &Self, alpha: f32) -> Self {
+        fn blend_array<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
+            std::array::from_fn(|i| a[i].lerp(b[i], t))
+        }
+        let a = &self.pose;
+        let mut pose = target.pose.clone();
+        pose.bob = a.bob.lerp(pose.bob, alpha);
+        pose.head = blend_array(a.head, pose.head, alpha);
+        pose.neck = blend_array(a.neck, pose.neck, alpha);
+        pose.legs = blend_array(a.legs, pose.legs, alpha);
+        pose.death = a.death.lerp(pose.death, alpha);
+        match (&a.rig, &mut pose.rig) {
+            (Some(Rig::Bird(a)), Some(Rig::Bird(b))) => {
+                b.offset = blend_array(a.offset, b.offset, alpha);
+                b.pitch = a.pitch.lerp(b.pitch, alpha);
+                b.head = blend_array(a.head, b.head, alpha);
+                b.neck = blend_array(a.neck, b.neck, alpha);
+                b.wing = a.wing.lerp(b.wing, alpha);
+                b.legs = blend_array(a.legs, b.legs, alpha);
+            }
+            (Some(Rig::Fish(a)), Some(Rig::Fish(b))) => {
+                b.offset = a.offset.lerp(b.offset, alpha);
+                b.roll = a.roll.lerp(b.roll, alpha);
+                b.jaw = a.jaw.lerp(b.jaw, alpha);
+                for (from, to) in a.tails.iter().zip(&mut b.tails) {
+                    *to = blend_array(*from, *to, alpha);
+                }
+            }
+            _ => {}
+        }
+        Self {
+            position: self.position.lerp(target.position, alpha),
+            yaw: self.yaw + normalize_angle(target.yaw - self.yaw) * alpha,
+            pose,
+        }
+    }
+}
+
 #[derive(Component)]
 pub struct Grazer {
     id: u64,
@@ -9,7 +81,8 @@ pub struct Grazer {
     template: String,
     texture: Option<Handle<Image>>,
     alive: bool,
-    pose: sc_world::creature_model::View,
+    motion: Segment<Frame>,
+    pose: Pose,
     materials: Vec<OwnedMaterial>,
 }
 struct OwnedMaterial {
@@ -26,7 +99,7 @@ pub struct Bone {
     pub name: String,
 }
 impl Grazer {
-    pub fn pose(&self) -> &sc_world::creature_model::View {
+    pub fn pose(&self) -> &Pose {
         &self.pose
     }
 }
@@ -72,7 +145,6 @@ pub fn bind_legs(mut commands: Commands, nodes: NewBoneNodes) {
 }
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct View<'w> {
-    time: Res<'w, Time>,
     client: Res<'w, Client>,
     terrain: Res<'w, sc_world::terrain::Terrain>,
     game: Res<'w, sc_client::Session>,
@@ -101,7 +173,6 @@ pub fn update(
     mut materials: Materials,
 ) {
     let View {
-        time,
         client,
         terrain,
         game,
@@ -116,14 +187,9 @@ pub fn update(
         .enumerate()
         .map(|(i, v)| (v.id, i))
         .collect();
-    let pose = |v: &sc_world::protocol::CreatureView| {
-        v.pose.clone().unwrap_or_else(|| sc_world::creature_model::View {
-            opacity: 1.,
-            ..default()
-        })
-    };
-    let rotation = |v: &sc_world::protocol::CreatureView| {
-        let yaw = Quat::from_rotation_y(v.yaw);
+    let now = Instant::now();
+    let rotation = |v: &CreatureView, yaw: f32| {
+        let yaw = Quat::from_rotation_y(yaw);
         if v.model == "Boat"
             && let Some(body) = catalog.bodies.get(&v.model)
             && let Some((surface, fluid)) =
@@ -137,7 +203,7 @@ pub fn update(
             yaw
         }
     };
-    let seat = |v: &sc_world::protocol::CreatureView| {
+    let seat = |v: &CreatureView| {
         let profiles = &catalog.database_profiles().ok()?.riding;
         Some(Seat {
             mount: v.id,
@@ -148,10 +214,11 @@ pub fn update(
     for (e, mut t, mut animal) in &mut herd {
         if let Some(v) = by_id.get(&animal.id).map(|&i| &client.creatures[i]) {
             present_ids.insert(animal.id);
-            let blend = (time.delta_secs() * 15.).min(1.);
-            t.translation = t.translation.lerp(Vec3::from_array(v.position), blend);
-            t.rotation = t.rotation.slerp(rotation(v), blend);
-            if animal.template != v.model {
+            let target = Frame::from(v);
+            if animal.template == v.model {
+                animal.motion.push(target, client.tick, now);
+            } else {
+                animal.motion = Segment::new(target, client.tick, now);
                 if let Some(seat) = seat(v) {
                     commands.entity(e).insert(seat);
                 } else {
@@ -160,8 +227,11 @@ pub fn update(
                 animal.template.clone_from(&v.model);
                 animal.texture = texture(&assets, &v.model);
             }
+            let frame = animal.motion.sample(now);
+            t.translation = frame.position;
+            t.rotation = rotation(v, frame.yaw);
             animal.alive = v.health > 0.;
-            animal.pose = pose(v);
+            animal.pose = frame.pose;
         } else {
             for owned in &animal.materials {
                 materials.assets.remove(owned.handle.id());
@@ -173,21 +243,22 @@ pub fn update(
         if present_ids.contains(&v.id) {
             continue;
         }
+        let frame = Frame::from(v);
         let mut root = commands.spawn((
             Name::new(v.model.clone()),
             WorldAssetRoot(assets.load(format!(
                 "imported/Models/{}.glb#Scene0",
                 crate::creature_visual::model(&v.model)
             ))),
-            Transform::from_translation(Vec3::from_array(v.position))
-                .with_rotation(rotation(v)),
+            Transform::from_translation(frame.position).with_rotation(rotation(v, frame.yaw)),
             Grazer {
                 id: v.id,
                 template: v.model.clone(),
                 texture: texture(&assets, &v.model),
                 height: catalog.bodies.get(&v.model).map_or(1., |p| p.size[1]),
                 alive: v.health > 0.,
-                pose: pose(v),
+                pose: frame.pose.clone(),
+                motion: Segment::new(frame, client.tick, now),
                 materials: Vec::new(),
             },
         ));
