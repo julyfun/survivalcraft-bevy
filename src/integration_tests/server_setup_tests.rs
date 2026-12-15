@@ -879,7 +879,7 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
     // 2. Player creates character and receives a resume token.
     let (client, welcome) = Client::remote_with_token(
         address,
-        ("FirstChar".into(), false, true, "Female2.png".into()),
+        ("FirstChar".into(), true, "Female2.png".into()),
         &credential,
         None,
         None,
@@ -927,7 +927,7 @@ fn standalone_create_after_delete_creates_world_before_character_without_stale_c
     .unwrap();
     let (client, welcome) = Client::remote_with_token(
         address,
-        ("SecondChar".into(), false, false, "Male1.png".into()),
+        ("SecondChar".into(), false, "Male1.png".into()),
         &credential,
         None,
         None,

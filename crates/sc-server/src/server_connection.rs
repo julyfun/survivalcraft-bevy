@@ -22,13 +22,6 @@ pub fn address(value: &str) -> Result<SocketAddr, &'static str> {
         .ok_or("ui-server-invalid-address")
 }
 pub use sc_world::server_management::valid_name;
-pub fn credentials(root: &Path, address: SocketAddr, name: &str) -> PathBuf {
-    // Preserve the established CLI identity so joining from the UI resumes it.
-    let identity = format!("{address}-{name}")
-        .bytes()
-        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
-    root.join(format!("client-{identity:08x}.json"))
-}
 
 pub fn server_credentials(root: &Path, address: SocketAddr) -> PathBuf {
     let key = address.ip().to_string().replace(':', "_");
@@ -98,6 +91,15 @@ pub fn read_token(path: &Path) -> Result<Option<String>, String> {
             .map_err(|error| error.to_string()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn clear_token_if_matches(path: &Path, expected: &str) {
+    if let Ok(Some(token)) = read_token(path)
+        && token == expected
+    {
+        let _ = std::fs::remove_file(path);
     }
 }
 

@@ -138,8 +138,6 @@ fn presets_overlap(a: Preset, b: Preset) -> bool {
 #[derive(Clone, Deserialize, Serialize)]
 struct Book {
     addresses: Vec<SocketAddr>,
-    #[serde(default)]
-    player_names: BTreeMap<SocketAddr, String>,
 }
 
 struct Management {
@@ -148,7 +146,6 @@ struct Management {
     deleted_token: Option<String>,
     created_world: bool,
     deleted_world: bool,
-    player_name: Option<String>,
     label: &'static str,
 }
 
@@ -183,6 +180,32 @@ impl ScanRound {
 
     fn is_done(&self) -> bool {
         self.discoveries.is_empty() && self.pending.is_empty() && self.active.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ServerTarget {
+    Direct(SocketAddr),
+    #[cfg(not(target_arch = "wasm32"))]
+    Lan(SocketAddr, [u8; 16]),
+}
+
+impl ServerTarget {
+    pub fn address(self) -> SocketAddr {
+        match self {
+            Self::Direct(address) => address,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Lan(address, _) => address,
+        }
+    }
+
+    pub fn credentials(self, root: &Path) -> std::path::PathBuf {
+        use sc_server::server_connection;
+        match self {
+            Self::Direct(address) => server_connection::server_credentials(root, address),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Lan(_, world) => server_connection::world_credentials(root, world),
+        }
     }
 }
 
@@ -249,36 +272,21 @@ impl Directory {
             .find_map(|preset| preset.web_route(address))
     }
 
-    pub fn token(&self, root: &Path, address: SocketAddr) -> Option<String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.is_lan(address) {
-            return sc_server::server_connection::read_token(&self.credentials_path(root, address))
-                .ok()
-                .flatten();
-        }
+    pub(crate) fn token(&self, root: &Path, address: SocketAddr) -> Option<String> {
         let route = transport::route_for(self, address);
         transport::token(root, address, route.as_deref())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn credentials_path(&self, root: &Path, address: SocketAddr) -> std::path::PathBuf {
+    pub fn target(&self, address: SocketAddr) -> ServerTarget {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(beacon) = self.lan.get(&address) {
-            sc_server::server_connection::world_credentials(root, beacon.world_id)
-        } else {
-            sc_server::server_connection::server_credentials(root, address)
+            return ServerTarget::Lan(address, beacon.world_id);
         }
+        ServerTarget::Direct(address)
     }
 
     pub fn is_lan(&self, address: SocketAddr) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.lan.contains_key(&address)
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = address;
-            false
-        }
+        !matches!(self.target(address), ServerTarget::Direct(_))
     }
 
     pub fn is_listed(&self, address: SocketAddr) -> bool {
@@ -329,30 +337,6 @@ impl Directory {
         }
     }
 
-    pub fn player_name(&self, address: SocketAddr) -> Option<&str> {
-        self.book
-            .as_ref()?
-            .player_names
-            .get(&address)
-            .map(String::as_str)
-    }
-
-    pub fn set_player_name(
-        &mut self,
-        root: &Path,
-        address: SocketAddr,
-        name: String,
-    ) -> Result<(), String> {
-        if !sc_server::server_connection::valid_name(&name) {
-            return Err("ui-server-invalid-player".into());
-        }
-        let mut book = self.book.clone().ok_or("ui-server-list-unavailable")?;
-        book.player_names.insert(address, name);
-        transport::save_book(root, &book)?;
-        self.book = Some(book);
-        Ok(())
-    }
-
     pub fn scanning(&self) -> bool {
         self.scan.is_some()
     }
@@ -394,7 +378,6 @@ impl Directory {
             return Ok(());
         }
         book.addresses.retain(|&entry| entry != address);
-        book.player_names.remove(&address);
         transport::save_book(root, &book)?;
         self.book = Some(book);
         self.selected = None;
@@ -404,12 +387,21 @@ impl Directory {
         Ok(())
     }
 
+    pub(crate) fn manage_character(
+        &mut self,
+        root: &Path,
+        address: SocketAddr,
+        action: impl FnOnce(String) -> Action,
+    ) -> Result<(), String> {
+        let token = self.token(root, address).ok_or("Invalid resume credential")?;
+        self.manage(root, address, action(token))
+    }
+
     pub fn manage(
         &mut self,
         root: &Path,
         address: SocketAddr,
         action: Action,
-        player_name: Option<String>,
     ) -> Result<(), String> {
         if self.busy() {
             return Err("ui-server-management-retry".into());
@@ -437,7 +429,6 @@ impl Directory {
             deleted_token,
             created_world,
             deleted_world,
-            player_name,
             label,
         });
         Ok(())
@@ -546,13 +537,12 @@ fn update(
     mut browser: ResMut<Browser>,
     mut game: ResMut<Session>,
 ) {
-    if let Some(mut result) = directory.manage.as_mut().and_then(|job| job.task.poll())
+    if let Some(result) = directory.manage.as_mut().and_then(|job| job.task.poll())
         && let Some(Management {
             address,
             deleted_token,
             created_world,
             deleted_world,
-            player_name,
             ..
         }) = directory.manage.take()
     {
@@ -561,22 +551,13 @@ fn update(
             if let Some(token) = deleted_token {
                 transport::clear_token(&browser.library.root, address, route.as_deref(), &token);
             }
-            if let Some(name) = player_name {
-                result = directory
-                    .set_player_name(&browser.library.root, address, name)
-                    .map(|()| None);
-            }
             if deleted_world || created_world {
                 directory.online.remove(&address);
             }
             directory.refresh = true;
             if created_world {
                 if browser.is_creating_server(address) && game.page == Page::NewWorld {
-                    let saved_name = directory
-                        .player_name(address)
-                        .filter(|name| *name != "Player")
-                        .map(str::to_owned);
-                    browser.finish_server_create(&mut game, address, saved_name.as_deref());
+                    browser.finish_server_create(&mut game, address);
                 }
             } else {
                 browser.end_server_properties();
@@ -600,7 +581,6 @@ fn update(
                         Preset::Directory { .. } => None,
                     })
                     .collect(),
-                player_names: BTreeMap::new(),
             })
         });
     }
@@ -671,26 +651,40 @@ mod tests {
     }
 
     #[test]
-    fn player_names_are_local_to_a_server_address_and_old_lists_still_load() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let first = "127.0.0.1:40101".parse().unwrap();
-        let second = "127.0.0.1:40102".parse().unwrap();
-        let old_book: Book =
-            serde_json::from_str(r#"{"addresses":["127.0.0.1:40101","127.0.0.1:40102"]}"#)
-                .unwrap();
+    fn server_book_retains_only_addresses() {
+        let book: Book = serde_json::from_str(
+            r#"{"addresses":["127.0.0.1:40101"],"player_names":{"127.0.0.1:40101":"Alice"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(book).unwrap(),
+            serde_json::json!({"addresses": ["127.0.0.1:40101"]})
+        );
+    }
+
+    #[test]
+    fn lan_target_keeps_world_credentials_after_discovery_ends() {
         let mut app = App::new();
         app.add_plugins(ServerDirectory);
-        let mut servers = app.world_mut().resource_mut::<Directory>();
-        servers.book = Some(old_book);
-        servers
-            .set_player_name(root, first, "Local Profile".into())
-            .unwrap();
-        assert_eq!(servers.player_name(first), Some("Local Profile"));
-        assert_eq!(servers.player_name(second), None);
-        let saved = transport::load_book(root).unwrap();
-        assert_eq!(saved.addresses, [first, second]);
-        assert_eq!(saved.player_names[&first], "Local Profile");
+        let mut directory = app.world_mut().resource_mut::<Directory>();
+        let address: SocketAddr = "127.0.0.1:40101".parse().unwrap();
+        let world_id = [7; 16];
+        directory.lan.insert(address, sc_server::lan::Beacon {
+            version: VERSION,
+            world_id,
+            tcp_port: address.port(),
+            name: "LAN".into(),
+            mode: sc_world::world_rules::Mode::Survival,
+            players: 1,
+            join_access: sc_world::server_management::JoinAccess::Allowed,
+        });
+        let target = directory.target(address);
+        directory.lan.clear();
+        let root = Path::new("local");
+        assert_eq!(
+            target.credentials(root),
+            sc_server::server_connection::world_credentials(root, world_id)
+        );
     }
 
     #[test]
@@ -768,7 +762,6 @@ mod tests {
         let mut dir = app.world_mut().resource_mut::<Directory>();
         dir.book = Some(Book {
             addresses: vec![booked],
-            player_names: BTreeMap::new(),
         });
         dir.online.insert(booked, dummy_status());
         dir.online.insert(discovered, dummy_status());
@@ -878,14 +871,7 @@ mod transport {
 
     pub(super) fn clear_token(root: &Path, address: SocketAddr, _: Option<&str>, rejected: &str) {
         let path = server_connection::server_credentials(root, address);
-        if server_connection::read_token(&path)
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some(rejected)
-        {
-            let _ = std::fs::remove_file(path);
-        }
+        server_connection::clear_token_if_matches(&path, rejected);
     }
 }
 

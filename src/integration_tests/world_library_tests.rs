@@ -311,7 +311,7 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
     // Without password -> required.
     let err = Client::remote_with_join_password(
         address,
-        ("Guest".into(), false, false, String::new()),
+        ("Guest".into(), false, String::new()),
         &creds,
         None,
         None,
@@ -325,7 +325,7 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
     // Wrong password -> invalid.
     let err = Client::remote_with_join_password(
         address,
-        ("Guest".into(), false, false, String::new()),
+        ("Guest".into(), false, String::new()),
         &creds,
         None,
         Some("wrong99".into()),
@@ -340,7 +340,7 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
     std::thread::sleep(Duration::from_millis(1050));
     let (mut guest, welcome) = Client::remote_with_join_password(
         address,
-        ("Guest".into(), false, false, String::new()),
+        ("Guest".into(), false, String::new()),
         &creds,
         None,
         Some("secret1".into()),
@@ -359,7 +359,7 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
     let token = server_connection::read_token(&creds).unwrap();
     let (mut guest2, welcome2) = Client::remote_with_join_password(
         address,
-        ("Guest".into(), false, false, String::new()),
+        ("Guest".into(), false, String::new()),
         &creds,
         token.clone(),
         None,
@@ -385,7 +385,7 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
     // Cached old password fails and gets cleared automatically.
     let err = Client::remote_with_join_password(
         address2,
-        ("Guest".into(), false, false, String::new()),
+        ("Guest".into(), false, String::new()),
         &creds,
         token.clone(),
         None,
@@ -401,7 +401,7 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
     std::thread::sleep(Duration::from_millis(1050));
     let (mut guest3, welcome3) = Client::remote_with_join_password(
         address2,
-        ("Guest".into(), false, false, String::new()),
+        ("Guest".into(), false, String::new()),
         &creds,
         token,
         Some("secret2".into()),

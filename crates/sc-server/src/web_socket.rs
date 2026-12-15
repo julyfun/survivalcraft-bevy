@@ -2,7 +2,6 @@
 use crate::server::Echo;
 use bevy::platform::time::Instant;
 use sc_world::protocol::{ClientMessage, ServerMessage};
-use serde::Deserialize;
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -20,12 +19,12 @@ extern "C" {
     fn gameSocketProbe(id: u32, nonce: u32) -> bool;
     #[wasm_bindgen(js_namespace = window)]
     fn closeGameSocket(id: u32);
-    #[wasm_bindgen(js_namespace = window)]
-    pub fn gameCredentials(server: &str) -> String;
-    #[wasm_bindgen(js_namespace = window)]
-    pub fn saveGameCredentials(server: &str, name: &str, token: &str);
-    #[wasm_bindgen(js_namespace = window)]
-    pub fn clearGameCredential(server: &str, rejected: &str);
+    #[wasm_bindgen(js_namespace = window, js_name = gameCredentials)]
+    pub fn stored_token(server: &str) -> Option<String>;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGameCredentials)]
+    pub fn save_token(server: &str, token: &str);
+    #[wasm_bindgen(js_namespace = window, js_name = clearGameCredential)]
+    pub fn clear_token(server: &str, rejected: &str);
     #[wasm_bindgen(js_namespace = window)]
     fn trustGameServerKey(server: &str, public_key: &str) -> bool;
     #[wasm_bindgen(js_namespace = window, js_name = requestGamePointerCapture)]
@@ -117,22 +116,6 @@ impl Drop for Socket {
         closeGameSocket(self.0);
         self.take_echo();
     }
-}
-
-#[derive(Clone, Deserialize)]
-pub struct Credentials {
-    pub name: String,
-    pub token: Option<String>,
-}
-
-pub fn stored_token(server: &str) -> Option<String> {
-    serde_json::from_str::<Credentials>(&gameCredentials(server))
-        .ok()?
-        .token
-}
-
-pub fn clear_token(server: &str, rejected: &str) {
-    clearGameCredential(server, rejected);
 }
 
 pub fn protect(

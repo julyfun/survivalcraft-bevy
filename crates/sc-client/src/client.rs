@@ -288,7 +288,7 @@ impl Client {
         profile: Option<(String, bool, String)>,
     ) -> Result<(Self, Welcome), String> {
         let (host, io, resume) = LocalHost::with_lock(core, bind, lease)?;
-        let (name, female, skin) = profile.unwrap_or_else(|| {
+        let profile = profile.unwrap_or_else(|| {
             (
                 sc_core::player_profile::default_name(false).into(),
                 false,
@@ -298,7 +298,7 @@ impl Client {
         Self::handshake(
             io,
             Some(host),
-            (name, false, female, skin),
+            profile,
             HandshakeOptions {
                 token: resume,
                 ..Default::default()
@@ -381,7 +381,7 @@ impl Client {
         Self::handshake(
             io,
             Some(host),
-            ("Player".into(), false, false, String::new()),
+            ("Player".into(), false, String::new()),
             HandshakeOptions {
                 token: resume,
                 ..Default::default()
@@ -413,7 +413,7 @@ impl Client {
         let token = sc_server::server_connection::read_token(credentials)?;
         Self::remote_with_token(
             address,
-            (name, false, false, String::new()),
+            (name, false, String::new()),
             credentials,
             token,
             cancel,
@@ -423,7 +423,7 @@ impl Client {
 
     pub fn remote_with_token(
         address: std::net::SocketAddr,
-        profile: (String, bool, bool, String),
+        profile: (String, bool, String),
         credentials: &Path,
         token: Option<String>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
@@ -434,7 +434,7 @@ impl Client {
 
     pub fn remote_with_join_password(
         address: std::net::SocketAddr,
-        profile: (String, bool, bool, String),
+        profile: (String, bool, String),
         credentials: &Path,
         token: Option<String>,
         join_password: Option<String>,
@@ -457,7 +457,7 @@ impl Client {
     fn handshake(
         mut io: ClientIo,
         host: Option<LocalHost>,
-        (name, update_name, female, skin): (String, bool, bool, String),
+        (name, female, skin): (String, bool, String),
         options: HandshakeOptions<'_>,
     ) -> Result<(Self, Welcome), String> {
         let HandshakeOptions {
@@ -479,15 +479,15 @@ impl Client {
             (None, None)
         };
         #[cfg(target_arch = "wasm32")]
-        let (sealed_join_password, used_join_password): (Option<Vec<u8>>, Option<String>) = {
+        let sealed_join_password = {
             let _ = join_password;
-            (None, None)
+            None
         };
         io.send(&ClientMessage::Hello {
             capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
             name,
-            update_name: update_name && token.is_some(),
+            update_name: false,
             female,
             skin,
             token,
@@ -872,7 +872,7 @@ impl Client {
                     Self::handshake(
                         io,
                         None,
-                        (remote.name, false, false, String::new()),
+                        (remote.name, false, String::new()),
                         HandshakeOptions {
                             token: Some(remote.token),
                             credentials: remote.credentials.as_deref(),

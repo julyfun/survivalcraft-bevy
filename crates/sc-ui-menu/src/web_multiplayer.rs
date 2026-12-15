@@ -6,12 +6,13 @@ use sc_client::{
     client::{self, Client},
 };
 use sc_render::world_ready::Bridge;
+use crate::{server_directory::ServerTarget, world_menu::JoinProfile};
 use sc_server::server::ClientIo;
 pub use sc_server::web_socket::{
-    Credentials, RECEIVE_BUDGET, Socket, canvas_focused, clear_token, protect, receive_pong,
+    RECEIVE_BUDGET, Socket, canvas_focused, clear_token, protect, receive_pong,
     request_pointer_capture, stored_token,
 };
-use sc_server::web_socket::{clearGameCredential, gameCredentials, saveGameCredentials};
+use sc_server::web_socket::save_token;
 use sc_ui_hud::web_error_ui as error_ui;
 use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
 use std::{net::SocketAddr, time::Duration};
@@ -36,11 +37,8 @@ const RESTORE_TIMEOUT: Duration = Duration::from_secs(60);
 const RECONNECT_WINDOW: Duration = Duration::from_secs(45);
 
 struct Join {
-    server: Option<(SocketAddr, String)>,
+    server: Option<(SocketAddr, String, JoinProfile)>,
     socket: Socket,
-    credentials: Option<Credentials>,
-    attempted_token: Option<String>,
-    update_name: bool,
     started: Instant,
     last_reply: Instant,
     visibility_revision: u32,
@@ -52,16 +50,15 @@ struct Join {
 }
 
 impl Join {
-    fn remote(address: SocketAddr, route: String, credentials: Credentials) -> Self {
-        let attempted_token = credentials.token.clone();
+    fn remote(address: SocketAddr, route: String, profile: JoinProfile) -> Self {
+        Self::new(Socket::open(&route), Some((address, route, profile)))
+    }
+
+    fn new(socket: Socket, server: Option<(SocketAddr, String, JoinProfile)>) -> Self {
         let now = Instant::now();
-        let socket = Socket::open(&route);
         Self {
-            server: Some((address, route)),
+            server,
             socket,
-            credentials: Some(credentials),
-            attempted_token,
-            update_name: false,
             started: now,
             last_reply: now,
             visibility_revision: visibility_revision(),
@@ -94,6 +91,19 @@ impl Join {
         if state == 1 && !self.opened {
             self.opened = true;
             self.last_reply = Instant::now();
+            if let Some((_, _, profile)) = &self.server {
+                let (name, female, skin, token) = profile.clone().into_parts();
+                self.socket.send(&ClientMessage::Hello {
+                    capabilities: sc_world::extensions::capabilities(),
+                    version: VERSION,
+                    name,
+                    token,
+                    update_name: false,
+                    female,
+                    skin,
+                    join_password: None,
+                })?;
+            }
         }
         if self.configuring {
             if self.last_ping.elapsed() >= Duration::from_secs(1) {
@@ -114,20 +124,6 @@ impl Join {
                     token: None,
                 })?;
             }
-        }
-        if state == 1
-            && let Some(credentials) = self.credentials.take()
-        {
-            self.socket.send(&ClientMessage::Hello {
-                capabilities: sc_world::extensions::capabilities(),
-                version: VERSION,
-                name: credentials.name,
-                token: credentials.token,
-                update_name: self.update_name,
-                female: false,
-                skin: String::new(),
-                join_password: None,
-            })?;
         }
         let mut messages = self.socket.receive()?.into_iter();
         while let Some(message) = messages.next() {
@@ -157,7 +153,7 @@ impl Join {
                 }
                 ServerMessage::ServerInfo(status) if self.proposal.is_some() => {
                     let challenge = status.challenge.ok_or("ui-server-management-unavailable")?;
-                    let (_, route) = self
+                    let (_, route, _) = self
                         .server
                         .as_ref()
                         .ok_or("ui-server-management-unavailable")?;
@@ -183,8 +179,7 @@ pub struct Online {
     loading_world: Option<LoadingWorld>,
     local: bool,
     leave: bool,
-    server: Option<(SocketAddr, String)>,
-    credentials: Option<Credentials>,
+    resume: Option<(SocketAddr, String, String)>,
     retry: Option<(Instant, Instant)>,
     resume_playing: bool,
 }
@@ -200,43 +195,18 @@ impl Online {
         &mut self,
         address: SocketAddr,
         route: String,
-        name: Option<String>,
-        browser: &mut crate::world_menu::Browser,
-        game: &mut Session,
-    ) {
-        if let Ok(mut credentials) = serde_json::from_str::<Credentials>(&gameCredentials(&route))
-            && credentials.token.is_some()
-        {
-            let update_name = name.is_some();
-            if let Some(name) = name {
-                credentials.name = name;
-            }
-            let mut join = Join::remote(address, route, credentials);
-            join.update_name = update_name;
-            join.setup = Some(std::sync::Mutex::new(browser.setup_bridge()));
-            self.start(join, game);
-        } else {
-            browser.prompt_web_name(game, address, name.as_deref());
-        }
-    }
-
-    pub fn join_new(
-        &mut self,
-        address: SocketAddr,
-        route: String,
-        name: String,
+        profile: JoinProfile,
         setup: sc_server::server_connection::SetupChannel,
         game: &mut Session,
     ) {
-        let mut join = Join::remote(address, route, Credentials { name, token: None });
+        let mut join = Join::remote(address, route, profile);
         join.setup = Some(std::sync::Mutex::new(setup));
         self.start(join, game);
     }
 
     fn start(&mut self, join: Join, game: &mut Session) {
         self.local = join.server.is_none();
-        self.server = join.server.clone();
-        self.credentials = None;
+        self.resume = None;
         self.retry = None;
         self.resume_playing = true;
         self.join = Some(join);
@@ -251,25 +221,7 @@ impl Online {
     pub fn start_local(&mut self, transport: u32, game: &mut Session) {
         let socket = Socket::from_local(transport);
         if !game.started && game.page == Page::Loading {
-            let now = Instant::now();
-            self.start(
-                Join {
-                    server: None,
-                    socket,
-                    credentials: None,
-                    attempted_token: None,
-                    update_name: false,
-                    started: now,
-                    last_reply: now,
-                    visibility_revision: visibility_revision(),
-                    opened: false,
-                    last_ping: now,
-                    configuring: false,
-                    setup: None,
-                    proposal: None,
-                },
-                game,
-            );
+            self.start(Join::new(socket, None), game);
         }
     }
 }
@@ -341,10 +293,9 @@ pub fn lifecycle(world: &mut World) {
                 return;
             }
             if now >= next
-                && let (Some((address, route)), Some(credentials)) =
-                    (online.server.clone(), online.credentials.clone())
+                && let Some((address, route, token)) = online.resume.clone()
             {
-                online.join = Some(Join::remote(address, route, credentials));
+                online.join = Some(Join::remote(address, route, JoinProfile::Resume(token)));
             }
             return;
         }
@@ -363,26 +314,19 @@ pub fn lifecycle(world: &mut World) {
             match result {
                 Ok(None) => return,
                 Err(error) => {
-                    let rejected = if error == "Invalid resume credential" {
-                        join.server.clone().zip(join.attempted_token.take())
-                    } else {
-                        None
-                    };
+                    let server = join.server.take();
                     online.join = None;
-                    if let Some(((address, route), token)) = rejected {
-                        clearGameCredential(&route, &token);
-                        online.credentials = None;
+                    if error == "Invalid resume credential"
+                        && let Some((address, route, JoinProfile::Resume(token))) = server
+                    {
+                        clear_token(&route, &token);
+                        online.resume = None;
                         online.retry = None;
                         back(world, menu, "");
-                        let name = world
-                            .resource::<crate::server_directory::Directory>()
-                            .player_name(address)
-                            .map(str::to_owned);
                         world.resource_scope(|world, mut browser: Mut<crate::world_menu::Browser>| {
-                            browser.prompt_web_name(
+                            browser.new_server_player(
                                 &mut world.resource_mut::<Session>(),
-                                address,
-                                name.as_deref(),
+                                ServerTarget::Direct(address),
                             );
                         });
                         return;
@@ -417,12 +361,9 @@ pub fn lifecycle(world: &mut World) {
                             if online.retry.take().is_some() {
                                 clear_world_session(world);
                             }
-                            if let Some((_, route)) = join.server {
-                                saveGameCredentials(&route, &welcome.you.name, &token);
-                                online.credentials = Some(Credentials {
-                                    name: welcome.you.name.clone(),
-                                    token: Some(token),
-                                });
+                            if let Some((address, route, _)) = join.server {
+                                save_token(&route, &token);
+                                online.resume = Some((address, route, token));
                             }
                             if let Some(hooks) = world.get_resource::<WorldSessionHooks>().copied() {
                                 (hooks.enter)(world, client, welcome);
@@ -449,7 +390,7 @@ pub fn lifecycle(world: &mut World) {
         if game.started
             && !client.connected
             && !leaving
-            && online.credentials.is_some()
+            && online.resume.is_some()
             && online.loading_world.is_none()
         {
             online.retry = Some((now + RECONNECT_WINDOW, now));

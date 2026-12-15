@@ -2266,15 +2266,9 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         game.clothing_open = true;
     }
     let mut browser = world_menu::Browser::new(save_root, host_address);
-    browser.configure_server(connect_address, &player_name);
     if let Some(address) = connect_address {
         game.page = Page::Worlds;
-        browser.request = Some(world_menu::Request::Connect(
-            address,
-            player_name.clone(),
-            false,
-            String::new(),
-        ));
+        browser.connect(address, player_name)?;
     }
     if connection.connected && !capture_pause_menu {
         browser.begin_entry(&mut game);

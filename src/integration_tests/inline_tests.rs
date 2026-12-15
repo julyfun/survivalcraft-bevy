@@ -95,7 +95,7 @@ mod tests {
         }
     }
     #[test]
-    fn connection_form_validates_ipv4_ipv6_names_and_preserves_cli_credentials() {
+    fn connection_form_validates_ipv4_ipv6_and_names() {
         assert_eq!(address(" 100.76.4.5:40100 ").unwrap().port(), 40100);
         assert_eq!(address("[::1]:40100").unwrap().port(), 40100);
         for invalid in [
@@ -114,18 +114,6 @@ mod tests {
         for invalid in ["".into(), " \t".into(), "x\ny".into(), "界".repeat(33)] {
             assert!(!valid_name(&invalid));
         }
-        let address = address("127.0.0.1:40100").unwrap();
-        let old = format!("{address}-WinPlayer")
-            .bytes()
-            .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
-        assert_eq!(
-            credentials(Path::new("local"), address, "WinPlayer"),
-            Path::new("local").join(format!("client-{old:08x}.json"))
-        );
-        assert_ne!(
-            credentials(Path::new("local"), address, "WinPlayer"),
-            credentials(Path::new("local"), address, "MacPlayer")
-        );
     }
     #[test]
     fn ordinary_tcp_join_resumes_the_same_server_world_and_keeps_client_library_empty() {
@@ -164,7 +152,7 @@ mod tests {
                 sc_server::server::run(runtime, false)
             })),
         };
-        let key = credentials(local.path(), address, "UI Player");
+        let key = server_credentials(local.path(), address);
         let (mut first, welcome) = Client::remote(address, "UI Player".into(), &key).unwrap();
         assert_eq!(welcome.rules.name, "Shared World");
         assert_eq!(welcome.seed, 42);
@@ -181,7 +169,7 @@ mod tests {
         first.shutdown().unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         let (mut second, welcome) = loop {
-            match Client::remote(address, "UI Player".into(), &key) {
+            match Client::remote(address, "Other Name".into(), &key) {
                 Ok(c) => break c,
                 Err(e) if e == "Player is already connected" && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(5))
@@ -190,6 +178,7 @@ mod tests {
             }
         };
         assert_eq!(second.id, id);
+        assert_eq!(welcome.you.name, "UI Player");
         assert_eq!(welcome.rules.name, "Shared World");
         assert_eq!(std::fs::read(&key).unwrap(), token);
         second.shutdown().unwrap();

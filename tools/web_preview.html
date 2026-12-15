@@ -608,26 +608,19 @@
         try {
             migrateLegacyServer(server);
             const saved = JSON.parse(localStorage.getItem(keyFor(server)));
-            if (typeof saved?.name === "string" && typeof saved.token === "string") {
-                return JSON.stringify(saved);
-            }
+            if (typeof saved?.token === "string") return saved.token;
         } catch { /* Private browsing can disable localStorage. */ }
-        return JSON.stringify({name: "", token: null});
+        return null;
     };
-    window.saveGameCredentials = (server, name, token) => {
+    window.saveGameCredentials = (server, token) => {
         try {
             migrateLegacyServer(server);
-            localStorage.setItem(keyFor(server), JSON.stringify({name, token}));
+            localStorage.setItem(keyFor(server), JSON.stringify({token}));
         } catch { /* The current connection does not require persistent storage. */ }
     };
     window.clearGameCredential = (server, rejected) => {
         try {
-            migrateLegacyServer(server);
-            const key = keyFor(server);
-            const saved = JSON.parse(localStorage.getItem(key));
-            if (saved?.token !== rejected) return;
-            delete saved.token;
-            localStorage.setItem(key, JSON.stringify(saved));
+            if (window.gameCredentials(server) === rejected) localStorage.removeItem(keyFor(server));
         } catch { /* Storage may be unavailable. */ }
     };
     window.trustGameServerKey = (server, publicKey) => {

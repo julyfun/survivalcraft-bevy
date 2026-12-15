@@ -1,4 +1,5 @@
 //! Shared presentation for the world library.
+use crate::server_directory::ServerTarget;
 use sc_client::{
     Page,
     Session,
@@ -38,9 +39,7 @@ pub mod web;
 #[derive(Clone)]
 pub enum PlayerTarget {
     EnterLocal(PathBuf),
-    EnterServer(SocketAddr),
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    EnterWeb(SocketAddr),
+    EnterServer(ServerTarget),
     EditLocal,
     EditServer(SocketAddr, [u8; 16]),
 }
@@ -60,12 +59,15 @@ impl PlayerForm {
             PlayerTarget::EditLocal | PlayerTarget::EditServer(..)
         )
     }
-    fn new(target: PlayerTarget, name: Option<&str>, female: bool, skin: Option<&str>) -> Self {
-        let name = name
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| sc_core::player_profile::default_name(female))
-            .to_string();
-        let skin = sc_core::player_profile::normalize_skin(skin.unwrap_or(""), female).to_string();
+    fn new(target: PlayerTarget) -> Self {
+        Self::with_profile(
+            target,
+            sc_core::player_profile::default_name(false).into(),
+            false,
+            sc_core::player_profile::default_skin(false).into(),
+        )
+    }
+    fn with_profile(target: PlayerTarget, name: String, female: bool, skin: String) -> Self {
         Self {
             target,
             name,
@@ -85,13 +87,29 @@ impl PlayerForm {
     }
 }
 
+#[derive(Clone)]
+pub enum JoinProfile {
+    New(String, bool, String),
+    Resume(String),
+}
+
+impl JoinProfile {
+    pub(crate) fn into_parts(self) -> (String, bool, String, Option<String>) {
+        match self {
+            Self::New(name, female, skin) => (name, female, skin, None),
+            // Hello requires a valid name even when the token identifies the character.
+            Self::Resume(token) => (
+                sc_core::player_profile::default_name(false).into(),
+                false,
+                String::new(),
+                Some(token),
+            ),
+        }
+    }
+}
+
 pub enum Request {
-    Connect(SocketAddr, String, bool, String),
-    ConnectNew(SocketAddr, String, bool, String),
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    ConnectWeb(SocketAddr, String),
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    ResumeWeb(SocketAddr, Option<String>),
+    Connect(ServerTarget, JoinProfile),
     Refresh,
     Create,
     CreateServer,
@@ -124,9 +142,7 @@ impl Request {
             Self::Delete(_) => "ui-busy-deleting-world",
             Self::Create => "ui-busy-creating-world",
             Self::Load(_, _) => "ui-busy-loading-world",
-            Self::Connect(..) | Self::ConnectNew(..) | Self::CreateServer => "ui-server-connecting",
-            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            Self::ConnectWeb(..) | Self::ResumeWeb(..) => "ui-server-connecting",
+            Self::Connect(..) | Self::CreateServer => "ui-server-connecting",
         }
     }
 }
@@ -170,6 +186,7 @@ impl Drop for Worker {
     }
 }
 struct RemoteSetup {
+    target: ServerTarget,
     status: Mutex<Receiver<sc_server::server_connection::SetupUpdate>>,
     requests: mpsc::SyncSender<(Settings, String, Option<String>)>,
     state: Option<sc_world::protocol::SetupState>,
@@ -183,13 +200,12 @@ pub struct Browser {
     server_create: Option<SocketAddr>,
     pub player_setup: Option<PlayerForm>,
     server_address: String,
-    server_player: String,
     server_password: String,
     server_password_open: bool,
     pub(crate) join_password: String,
-    join_password_prompt: Option<SocketAddr>,
+    join_password_prompt: Option<ServerTarget>,
     server_properties: Option<(SocketAddr, sc_server::server_management::WorldInfo)>,
-    server_delete: Option<ServerDelete>,
+    server_delete: bool,
     pub request: Option<Request>,
     pub library: Library,
     pub entries: Vec<Entry>,
@@ -221,19 +237,13 @@ impl Browser {
             setup: None,
             server_create: None,
             player_setup: None,
-            server_address: "127.0.0.1:40100".into(),
-            server_player: if cfg!(target_os = "macos") {
-                "MacPlayer"
-            } else {
-                "WinPlayer"
-            }
-            .into(),
+            server_address: String::new(),
             server_password: String::new(),
             server_password_open: false,
             join_password: String::new(),
             join_password_prompt: None,
             server_properties: None,
-            server_delete: None,
+            server_delete: false,
             request: None,
             library: Library { root },
             entries: Vec::new(),
@@ -284,13 +294,18 @@ impl Browser {
             selected.and_then(|path| self.entries.iter().position(|entry| entry.path == path));
         self.dirty = true;
     }
-    pub fn configure_server(&mut self, address: Option<SocketAddr>, name: &str) {
-        if let Some(address) = address {
-            self.server_address = address.to_string();
-        }
-        if name != "Player" {
-            self.server_player = name.into();
-        }
+    pub fn connect(&mut self, address: SocketAddr, name: String) -> Result<(), String> {
+        let target = ServerTarget::Direct(address);
+        let path = target.credentials(&self.library.root);
+        let profile = match sc_server::server_connection::read_token(&path)? {
+            Some(token) => JoinProfile::Resume(token),
+            None => JoinProfile::New(name, false, String::new()),
+        };
+        self.request = Some(Request::Connect(target, profile));
+        Ok(())
+    }
+    pub(crate) fn new_server_player(&mut self, game: &mut Session, target: ServerTarget) {
+        self.open_player_setup(game, PlayerForm::new(PlayerTarget::EnterServer(target)));
     }
     fn open_player_setup(&mut self, game: &mut Session, form: PlayerForm) {
         game.player_female = form.female;
@@ -308,7 +323,6 @@ impl Browser {
     fn open_server_create(&mut self, game: &mut Session, address: SocketAddr, capabilities: Capabilities) {
         self.new_form(capabilities);
         self.server_create = Some(address);
-        self.server_address = address.to_string();
         self.server_password.clear();
         self.join_password.clear();
         self.mode_open = false;
@@ -319,21 +333,12 @@ impl Browser {
     pub(crate) fn is_creating_server(&self, address: SocketAddr) -> bool {
         self.server_create == Some(address)
     }
-    pub(crate) fn finish_server_create(
-        &mut self,
-        game: &mut Session,
-        address: SocketAddr,
-        saved_name: Option<&str>,
-    ) {
+    pub(crate) fn finish_server_create(&mut self, game: &mut Session, address: SocketAddr) {
         self.server_create = None;
         self.server_password.clear();
         self.join_password.clear();
         self.mode_open = false;
-        #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-        let form = PlayerForm::new(PlayerTarget::EnterWeb(address), saved_name, false, None);
-        #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
-        let form = PlayerForm::new(PlayerTarget::EnterServer(address), saved_name, false, None);
-        self.open_player_setup(game, form);
+        self.new_server_player(game, ServerTarget::Direct(address));
     }
     fn is_server_new_world(&self) -> bool {
         self.setup.is_some() || self.server_create.is_some()
@@ -377,20 +382,13 @@ impl Browser {
         }
         Ok(Some(std::mem::take(&mut self.join_password)))
     }
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    pub fn prompt_web_name(&mut self, game: &mut Session, address: SocketAddr, name: Option<&str>) {
-        self.open_player_setup(
-            game,
-            PlayerForm::new(PlayerTarget::EnterWeb(address), name, false, None),
-        );
-    }
     pub fn field_value(&self, field: Field) -> String {
         match field {
             Field::Address => self.server_address.clone(),
             Field::PlayerName => self
                 .player_setup
                 .as_ref()
-                .map_or_else(|| self.server_player.clone(), |f| f.name.clone()),
+                .map_or_else(String::new, |f| f.name.clone()),
             Field::Password => self.server_password.clone(),
             Field::JoinPassword => self.join_password.clone(),
             Field::Name => String::from_utf16_lossy(&self.form.name.0),
@@ -401,10 +399,7 @@ impl Browser {
         if self.worker.as_ref().is_some_and(|w| w.cancel.is_some()) {
             self.worker = None;
         }
-        if matches!(self.request, Some(Request::Connect(..) | Request::ConnectNew(..))) {
-            self.request = None;
-        }
-        if self.setup.is_some() {
+        if matches!(self.request, Some(Request::Connect(..))) || self.setup.is_some() {
             self.request = None;
         }
         self.setup = None;
@@ -422,10 +417,11 @@ impl Browser {
     pub fn setup_state(&self) -> Option<sc_world::protocol::SetupState> {
         self.setup.as_ref().and_then(|s| s.state)
     }
-    pub fn setup_bridge(&mut self) -> sc_server::server_connection::SetupChannel {
+    fn setup_bridge(&mut self, target: ServerTarget) -> sc_server::server_connection::SetupChannel {
         let (status, receiver) = mpsc::sync_channel(16);
         let (requests, proposals) = mpsc::sync_channel(1);
         self.setup = Some(RemoteSetup {
+            target,
             status: Mutex::new(receiver),
             requests,
             state: None,
@@ -450,7 +446,7 @@ impl Browser {
 
     pub fn end_server_properties(&mut self) {
         self.server_properties = None;
-        self.server_delete = None;
+        self.server_delete = false;
         self.player_setup = None;
         self.server_password.clear();
         self.join_password.clear();
@@ -540,7 +536,7 @@ pub enum MenuDialog {
     JoinPassword,
     ServerPassword,
     PlayerDelete,
-    ServerDelete(ServerDelete),
+    ServerDelete,
     WorldDelete,
     Discard,
 }
@@ -609,12 +605,6 @@ pub struct ReadOnlySeed;
 pub struct CreateButton;
 #[derive(Component)]
 struct PasswordMask(Field);
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ServerDelete {
-    Character,
-    World,
-}
-
 /// The worker owns the Client and file lease. The UI only receives a fully
 /// handshaken transport; no mutable Core is exposed to presentation code.
 pub fn on_menu_action(
@@ -734,7 +724,7 @@ pub fn lifecycle(world: &mut World) {
             Ok(Job::CreatedLocal(path)) => {
                 world.resource_scope(|world, mut browser: Mut<Browser>| {
                     let mut game = world.resource_mut::<Session>();
-                    let form = PlayerForm::new(PlayerTarget::EnterLocal(path), None, false, None);
+                    let form = PlayerForm::new(PlayerTarget::EnterLocal(path));
                     browser.open_player_setup(&mut game, form);
                 });
             }
@@ -768,70 +758,47 @@ pub fn lifecycle(world: &mut World) {
                 browser.dirty = true;
             }
             Err(error) => {
-                let remote = world.resource::<Browser>().setup.is_some();
-                let retry_address = if remote && error == "Invalid resume credential" {
-                    sc_server::server_connection::address(&world.resource::<Browser>().server_address)
-                        .ok()
-                } else {
-                    None
-                };
-                if let Some(address) = retry_address {
+                let target = world.resource_mut::<Browser>().setup.take().map(|s| s.target);
+                if let Some(target) = target
+                    && error == "Invalid resume credential"
+                {
                     if let Some(mut directory) =
                         world.get_resource_mut::<crate::server_directory::Directory>()
                     {
-                        directory.online.remove(&address);
+                        directory.online.remove(&target.address());
                         directory.refresh();
-                        frontend::fade_to(&mut world.resource_mut::<Session>(), Page::Multiplayer);
-                        let mut browser = world.resource_mut::<Browser>();
-                        browser.setup = None;
-                        browser.player_setup = None;
-                        browser.server_password.clear();
-                        browser.error = error;
-                        browser.dirty = true;
                     } else {
                         world.resource_scope(|world, mut browser: Mut<Browser>| {
-                            browser.setup = None;
                             browser.server_password.clear();
-                            let name = (browser.server_player != "Player")
-                                .then_some(browser.server_player.as_str())
-                                .map(str::to_owned);
-                            let form = PlayerForm::new(
-                                PlayerTarget::EnterServer(address),
-                                name.as_deref(),
-                                false,
-                                None,
-                            );
-                            browser.open_player_setup(&mut world.resource_mut::<Session>(), form);
+                            browser.new_server_player(&mut world.resource_mut::<Session>(), target);
                             browser.error = error;
                         });
+                        return;
                     }
-                } else {
-                    frontend::fade_to(
-                        &mut world.resource_mut::<Session>(),
-                        if remote {
-                            Page::Multiplayer
-                        } else {
-                            Page::Worlds
-                        },
-                    );
-                    let mut browser = world.resource_mut::<Browser>();
-                    browser.setup = None;
-                    browser.player_setup = None;
-                    browser.server_password.clear();
-                    browser.join_password.clear();
-                    if remote
-                        && (error == "ui-server-join-password-required"
-                            || error == "ui-server-join-password-invalid")
-                        && let Ok(address) = browser.server_address.parse::<SocketAddr>()
-                    {
-                        browser.join_password_prompt = Some(address);
-                    }
-                    browser.error = error;
-                    if !cfg!(target_arch = "wasm32") && !remote {
-                        browser.request = Some(Request::Refresh);
-                    }
-                    browser.dirty = true;
                 }
+                frontend::fade_to(
+                    &mut world.resource_mut::<Session>(),
+                    if target.is_some() {
+                        Page::Multiplayer
+                    } else {
+                        Page::Worlds
+                    },
+                );
+                let mut browser = world.resource_mut::<Browser>();
+                browser.player_setup = None;
+                browser.server_password.clear();
+                browser.join_password.clear();
+                if matches!(
+                    error.as_str(),
+                    "ui-server-join-password-required" | "ui-server-join-password-invalid"
+                ) {
+                    browser.join_password_prompt = target;
+                }
+                browser.error = error;
+                if !cfg!(target_arch = "wasm32") && target.is_none() {
+                    browser.request = Some(Request::Refresh);
+                }
+                browser.dirty = true;
             }
         }
     }
@@ -878,11 +845,8 @@ pub fn lifecycle(world: &mut World) {
     let request = world.resource_mut::<Browser>().request.take();
     let Some(request) = request else { return };
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    if matches!(request, Request::ResumeWeb(..) | Request::ConnectWeb(..)) {
-        let address = match &request {
-            Request::ResumeWeb(address, _) | Request::ConnectWeb(address, _) => *address,
-            _ => unreachable!(),
-        };
+    if let Request::Connect(target, profile) = request {
+        let address = target.address();
         let Some(route) = world
             .resource::<crate::server_directory::Directory>()
             .web_route(address)
@@ -892,34 +856,18 @@ pub fn lifecycle(world: &mut World) {
             browser.mark_dirty();
             return;
         };
-        match request {
-            Request::ResumeWeb(address, name) => {
-                world.resource_scope(|world, mut online: Mut<crate::web_multiplayer::Online>| {
-                    world.resource_scope(|world, mut browser: Mut<Browser>| {
-                        online.join(
-                            address,
-                            route,
-                            name,
-                            &mut browser,
-                            &mut world.resource_mut::<Session>(),
-                        );
-                    });
-                });
-            }
-            Request::ConnectWeb(address, name) => {
-                let setup = world.resource_mut::<Browser>().setup_bridge();
-                world.resource_scope(|world, mut online: Mut<crate::web_multiplayer::Online>| {
-                    online.join_new(
-                        address,
-                        route,
-                        name,
-                        setup,
-                        &mut world.resource_mut::<Session>(),
-                    );
-                });
-            }
-            _ => unreachable!(),
-        }
+        let mut browser = world.resource_mut::<Browser>();
+        browser.player_setup = None;
+        let setup = browser.setup_bridge(target);
+        world.resource_scope(|world, mut online: Mut<crate::web_multiplayer::Online>| {
+            online.join(
+                address,
+                route,
+                profile,
+                setup,
+                &mut world.resource_mut::<Session>(),
+            );
+        });
         return;
     }
     if matches!(request, Request::CreateServer) {
@@ -984,71 +932,36 @@ pub fn lifecycle(world: &mut World) {
 
 #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
 fn run_desktop(world: &mut World, request: Request) {
-    if let Request::Connect(address, name, female, skin)
-    | Request::ConnectNew(address, name, female, skin) = &request
-    {
-        let (address, name, female, skin) = (*address, name.clone(), *female, skin.clone());
-        let use_token = matches!(request, Request::Connect(..));
-        let root = &world.resource::<Browser>().library.root;
-        let credential = world
-            .get_resource::<crate::server_directory::Directory>()
-            .map(|directory| directory.credentials_path(root, address))
-            .unwrap_or_else(|| sc_server::server_connection::server_credentials(root, address));
-        let legacy = sc_server::server_connection::credentials(root, address, &name);
+    if let Request::Connect(target, profile) = request {
+        let credential = target.credentials(&world.resource::<Browser>().library.root);
         let join_password = {
             let mut browser = world.resource_mut::<Browser>();
             let value = std::mem::take(&mut browser.join_password);
             (!value.is_empty()).then_some(value)
         };
-        let update_name = use_token
-            && world
-                .get_resource::<crate::server_directory::Directory>()
-                .and_then(|directory| directory.player_name(address))
-                .is_some_and(|saved| saved == name);
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let (tx, rx) = mpsc::sync_channel(1);
-        let bridge = world.resource_mut::<Browser>().setup_bridge();
+        let bridge = world.resource_mut::<Browser>().setup_bridge(target);
         let thread = std::thread::Builder::new()
             .name("Join server".into())
             .spawn(move || {
-                let token_file = if credential.exists() {
-                    &credential
-                } else {
-                    &legacy
-                };
-                let token = if use_token || !credential.exists() {
-                    sc_server::server_connection::read_token(token_file)
-                } else {
-                    Ok(None)
-                };
-                let result = token
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|token| {
-                        Client::remote_with_join_password(
-                            address,
-                            (name, update_name, female, skin),
-                            &credential,
-                            token.clone(),
-                            join_password,
-                            Some(&worker_cancel),
-                            Some(&bridge),
-                        )
-                    })
-                    .map(|c| Job::World(Box::new(c)));
-                if result
-                    .as_ref()
-                    .err()
-                    .is_some_and(|error| error == "Invalid resume credential")
-                    && let Ok(Some(rejected)) = token
-                    && sc_server::server_connection::read_token(token_file)
-                        .ok()
-                        .flatten()
-                        .as_ref()
-                        == Some(&rejected)
+                let (name, female, skin, token) = profile.into_parts();
+                let result = Client::remote_with_join_password(
+                    target.address(),
+                    (name, female, skin),
+                    &credential,
+                    token.clone(),
+                    join_password,
+                    Some(&worker_cancel),
+                    Some(&bridge),
+                )
+                .map(|c| Job::World(Box::new(c)));
+                if let Err(error) = &result
+                    && error == "Invalid resume credential"
+                    && let Some(rejected) = token
                 {
-                    let _ = std::fs::remove_file(token_file);
+                    sc_server::server_connection::clear_token_if_matches(&credential, &rejected);
                 }
                 let _ = tx.send(result);
             });
@@ -1777,8 +1690,8 @@ fn active_menu_dialog(game: &Session, browser: &Browser) -> Option<MenuDialog> {
         .is_some_and(|form| form.delete_open)
     {
         Some(MenuDialog::PlayerDelete)
-    } else if let Some(kind) = browser.server_delete {
-        Some(MenuDialog::ServerDelete(kind))
+    } else if browser.server_delete {
+        Some(MenuDialog::ServerDelete)
     } else if browser.delete_confirmation.is_some() {
         Some(MenuDialog::WorldDelete)
     } else if browser.discard_open {
@@ -1911,12 +1824,7 @@ fn message_dialog(
             locale.text("ui-player-delete-confirm"),
             delete_actions,
         ),
-        MenuDialog::ServerDelete(ServerDelete::Character) => (
-            "ui-server-delete-character",
-            locale.text("ui-server-delete-character-confirm"),
-            delete_actions,
-        ),
-        MenuDialog::ServerDelete(ServerDelete::World) => (
+        MenuDialog::ServerDelete => (
             "ui-world-delete-title",
             locale.text("ui-server-delete-world-confirm"),
             delete_actions,
@@ -1987,8 +1895,8 @@ fn message_dialog(
                         true,
                     );
                 }
-                MenuDialog::ServerPassword | MenuDialog::ServerDelete(ServerDelete::World) => {
-                    if kind == MenuDialog::ServerDelete(ServerDelete::World) {
+                MenuDialog::ServerPassword | MenuDialog::ServerDelete => {
+                    if kind == MenuDialog::ServerDelete {
                         p.spawn((localized("ui-server-password", 20.), description));
                     }
                     inline_password_input(
@@ -2004,7 +1912,7 @@ fn message_dialog(
             }
             if matches!(
                 kind,
-                MenuDialog::JoinPassword | MenuDialog::ServerPassword | MenuDialog::ServerDelete(_)
+                MenuDialog::JoinPassword | MenuDialog::ServerPassword | MenuDialog::ServerDelete
             ) {
                 p.spawn((
                     ErrorLabel,
@@ -2441,7 +2349,7 @@ fn activate(
         || (browser.server_properties.is_some()
             && directory.as_ref().is_some_and(|directory| directory.busy()))
         || ((browser.delete_confirmation.is_some()
-            || browser.server_delete.is_some()
+            || browser.server_delete
             || player_delete_open)
             && !matches!(
                 action,
@@ -2474,13 +2382,13 @@ fn activate(
             }
         }
         Action::ConfirmJoinPassword if game.page == Page::Multiplayer => {
-            if let Some(address) = browser.join_password_prompt {
+            if let Some(target) = browser.join_password_prompt {
                 if !sc_world::server_management::valid_password(&browser.join_password) {
                     browser.error = "ui-server-join-password-length".into();
                 } else if let Some(directory) = directory.as_deref() {
                     browser.join_password_prompt = None;
                     browser.error.clear();
-                    play_server_with_password(&mut browser, directory, &mut game, address);
+                    play_server_with_password(&mut browser, directory, &mut game, target);
                 }
             }
         }
@@ -2519,11 +2427,6 @@ fn activate(
             {
                 browser.capabilities = status.capabilities.clone();
                 browser.form = Settings::from_rules(&world.rules, world.seed.as_str().into());
-                browser.server_player = directory
-                    .player_name(address)
-                    .or(world.character_name.as_deref())
-                    .unwrap_or_default()
-                    .into();
                 browser.server_properties = Some((address, world));
                 browser.server_password.clear();
                 browser.join_password.clear();
@@ -2533,28 +2436,19 @@ fn activate(
         }
         Action::EditPlayer if game.page == Page::Properties => {
             if let Some((address, world)) = browser.server_properties.as_ref() {
-                if world.joined {
-                    let name = directory
-                        .as_deref()
-                        .and_then(|d| d.player_name(*address))
-                        .or(world.character_name.as_deref());
-                    let form = PlayerForm::new(
+                if let Some(name) = &world.character_name {
+                    let form = PlayerForm::with_profile(
                         PlayerTarget::EditServer(*address, world.id),
-                        name,
+                        name.clone(),
                         world.character_female,
-                        Some(world.character_skin.as_str()),
+                        world.character_skin.clone(),
                     );
                     browser.open_player_setup(&mut game, form);
                 }
             } else if let Some((name, female, skin)) =
                 browser.properties.as_ref().and_then(|d| d.player.clone())
             {
-                let form = PlayerForm::new(
-                    PlayerTarget::EditLocal,
-                    Some(name.as_str()),
-                    female,
-                    Some(skin.as_str()),
-                );
+                let form = PlayerForm::with_profile(PlayerTarget::EditLocal, name, female, skin);
                 browser.open_player_setup(&mut game, form);
             }
         }
@@ -2592,16 +2486,11 @@ fn activate(
                             browser.request =
                                 Some(Request::Load(path, Some((name, form.female, form.skin))));
                         }
-                        PlayerTarget::EnterServer(address) => {
-                            browser.server_address = address.to_string();
-                            browser.server_player = name.clone();
-                            browser.request =
-                                Some(Request::ConnectNew(address, name, form.female, form.skin));
-                        }
-                        #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-                        PlayerTarget::EnterWeb(server) => {
-                            browser.player_setup = None;
-                            browser.request = Some(Request::ConnectWeb(server, name));
+                        PlayerTarget::EnterServer(target) => {
+                            browser.request = Some(Request::Connect(
+                                target,
+                                JoinProfile::New(name, form.female, form.skin),
+                            ));
                         }
                         PlayerTarget::EditLocal | PlayerTarget::EditServer(..) => {}
                     }
@@ -2632,23 +2521,15 @@ fn activate(
                         }
                         PlayerTarget::EditServer(address, world) => {
                             if let Some(directory) = directory.as_deref_mut() {
-                                let token = directory
-                                    .token(&browser.library.root, address)
-                                    .ok_or_else(|| "Invalid resume credential".to_string());
-                                browser.error = token
-                                    .and_then(|token| {
-                                        directory.manage(
-                                            &browser.library.root,
-                                            address,
-                                            sc_server::server_management::Action::EditCharacter {
-                                                world,
-                                                token,
-                                                name: name.clone(),
-                                                female: form.female,
-                                                skin: form.skin,
-                                            },
-                                            Some(name),
-                                        )
+                                browser.error = directory
+                                    .manage_character(&browser.library.root, address, |token| {
+                                        sc_server::server_management::Action::EditCharacter {
+                                            world,
+                                            token,
+                                            name,
+                                            female: form.female,
+                                            skin: form.skin,
+                                        }
                                     })
                                     .err()
                                     .unwrap_or_default();
@@ -2683,20 +2564,9 @@ fn activate(
                     }
                     PlayerTarget::EditServer(address, world) => {
                         if let Some(directory) = directory.as_deref_mut() {
-                            let token = directory
-                                .token(&browser.library.root, address)
-                                .ok_or_else(|| "Invalid resume credential".to_string());
-                            browser.error = token
-                                .and_then(|token| {
-                                    directory.manage(
-                                        &browser.library.root,
-                                        address,
-                                        sc_server::server_management::Action::DeleteCharacter {
-                                            world,
-                                            token,
-                                        },
-                                        None,
-                                    )
+                            browser.error = directory
+                                .manage_character(&browser.library.root, address, |token| {
+                                    sc_server::server_management::Action::DeleteCharacter { world, token }
                                 })
                                 .err()
                                 .unwrap_or_default();
@@ -2711,21 +2581,17 @@ fn activate(
                 form.delete_open = false;
             }
         }
-        Action::Apply | Action::ConfirmServerEdit if browser.server_properties.is_some() => {
+        Action::Delete if browser.server_properties.is_some() => browser.server_delete = true,
+        Action::Apply | Action::ConfirmServerEdit | Action::ConfirmDelete
+            if browser.server_properties.is_some() =>
+        {
             if let Some(directory) = directory.as_deref_mut() {
-                manage_server(&mut browser, directory, &mut game, None);
+                browser.error = apply_server_changes(&mut browser, directory, &mut game)
+                    .err()
+                    .unwrap_or_default();
             }
         }
-        Action::Delete if browser.server_properties.is_some() => {
-            browser.server_delete = Some(ServerDelete::World);
-        }
-        Action::ConfirmDelete if browser.server_delete.is_some() => {
-            if let Some(directory) = directory.as_deref_mut() {
-                let kind = browser.server_delete;
-                manage_server(&mut browser, directory, &mut game, kind);
-            }
-        }
-        Action::CancelDelete if browser.server_delete.is_some() => back(&mut browser, &mut game),
+        Action::CancelDelete if browser.server_delete => back(&mut browser, &mut game),
         Action::CloseDialog => {
             if browser.mode_open {
                 browser.mode_open = false;
@@ -2846,7 +2712,6 @@ fn activate(
                                     password,
                                     join_password,
                                 },
-                                None,
                             )
                         });
                     browser.error = result.err().unwrap_or_default();
@@ -2884,108 +2749,76 @@ fn play_server(
     let Some(address) = directory.selected.filter(|address| directory.is_listed(*address)) else {
         return;
     };
-    if !directory.is_compatible(address) {
-        browser.error = "ui-server-incompatible".into();
-        return;
-    }
-    if let Some(access) = directory.join_access(address) {
-        if access == sc_world::server_management::JoinAccess::NotAllowed {
+    let target = directory.target(address);
+    use sc_world::server_management::JoinAccess;
+    match directory.join_access(address) {
+        Some(JoinAccess::NotAllowed) => {
             browser.error = "ui-server-join-not-allowed".into();
             return;
         }
-        #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
-        if access == sc_world::server_management::JoinAccess::PasswordRequired {
-            let creds = directory.credentials_path(&browser.library.root, address);
-            if sc_server::server_connection::read_join_password(&creds).is_none() {
-                browser.server_address = address.to_string();
-                browser.join_password.clear();
-                browser.error.clear();
-                browser.join_password_prompt = Some(address);
-                return;
-            }
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(JoinAccess::PasswordRequired)
+            if sc_server::server_connection::read_join_password(
+                &target.credentials(&browser.library.root),
+            ).is_none() =>
+        {
+            browser.join_password.clear();
+            browser.error.clear();
+            browser.join_password_prompt = Some(target);
+            return;
         }
+        _ => {}
     }
-    play_server_with_password(browser, directory, game, address);
+    play_server_with_password(browser, directory, game, target);
 }
 
 fn play_server_with_password(
     browser: &mut Browser,
     directory: &crate::server_directory::Directory,
     game: &mut Session,
-    address: SocketAddr,
+    target: ServerTarget,
 ) {
-    if !directory.is_compatible(address) {
+    let address = target.address();
+    if !directory.is_compatible(address) || directory.target(address) != target {
         browser.error = "ui-server-incompatible".into();
         return;
     }
-    let is_lan = directory.is_lan(address);
-    let status = directory.compatible_online(address);
-    let world = status.and_then(|status| status.world.as_ref());
-    browser.server_address = address.to_string();
-    if !is_lan
-        && let Some(status) = status
-        && world.is_none()
+    if matches!(target, ServerTarget::Direct(_))
+        && let Some(status) = directory.compatible_online(address)
     {
-        browser.open_server_create(game, address, status.capabilities.clone());
-        return;
-    }
-    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    {
-        let _ = world;
-        browser.request = Some(Request::ResumeWeb(
-            address,
-            directory.player_name(address).map(str::to_owned),
-        ));
-    }
-    #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
-    {
-        let has_token = directory.token(&browser.library.root, address).is_some();
-        let can_resume = if is_lan {
-            has_token
-        } else {
-            world.is_some_and(|w| w.joined) && has_token
+        let Some(world) = &status.world else {
+            browser.open_server_create(game, address, status.capabilities.clone());
+            return;
         };
-        if can_resume {
-            let name = directory
-                .player_name(address)
-                .or_else(|| world.and_then(|w| w.character_name.as_deref()))
-                .unwrap_or("Player")
-                .to_string();
-            browser.server_player = name.clone();
-            browser.error.clear();
-            browser.request = Some(Request::Connect(
-                address,
-                name,
-                world.is_some_and(|w| w.character_female),
-                world.map_or_else(String::new, |w| w.character_skin.clone()),
-            ));
-        } else {
-            let saved_name = directory
-                .player_name(address)
-                .filter(|name| *name != "Player");
-            let form =
-                PlayerForm::new(PlayerTarget::EnterServer(address), saved_name, false, None);
-            browser.open_player_setup(game, form);
+        if !world.joined {
+            browser.new_server_player(game, target);
+            return;
         }
     }
-}
-
-fn manage_server(
-    browser: &mut Browser,
-    directory: &mut crate::server_directory::Directory,
-    game: &mut Session,
-    delete: Option<ServerDelete>,
-) {
-    browser.error = apply_server_changes(browser, directory, game, delete)
-        .err()
-        .unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let token = match sc_server::server_connection::read_token(
+        &target.credentials(&browser.library.root),
+    ) {
+        Ok(token) => token,
+        Err(error) => {
+            browser.error = error;
+            return;
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let token = directory.token(&browser.library.root, address);
+    if let Some(token) = token {
+        browser.error.clear();
+        browser.request = Some(Request::Connect(target, JoinProfile::Resume(token)));
+    } else {
+        browser.new_server_player(game, target);
+    }
 }
 
 fn apply_server_changes(
     browser: &mut Browser,
     directory: &mut crate::server_directory::Directory,
     game: &mut Session,
-    delete: Option<ServerDelete>,
 ) -> Result<(), String> {
     use sc_server::server_management::Action as Remote;
     let Some((address, world)) = browser.server_properties.as_ref() else {
@@ -2993,55 +2826,34 @@ fn apply_server_changes(
     };
     let address = *address;
     let id = world.id;
-    let token = || {
-        directory
-            .token(&browser.library.root, address)
-            .ok_or_else(|| "Invalid resume credential".to_string())
-    };
-    let (action, player_name) = match delete {
-        Some(ServerDelete::World) => (
-            Remote::DeleteWorld {
-                world: id,
-                password: take_server_password(browser)?,
-            },
-            None,
-        ),
-        Some(ServerDelete::Character) => (
-            Remote::DeleteCharacter {
-                world: id,
-                token: token()?,
-            },
-            None,
-        ),
-        None => {
-            let Some(rules) = changes(browser, &world.rules)? else {
-                browser.end_server_properties();
-                frontend::navigate_quietly(game, Page::Multiplayer);
-                return Ok(());
-            };
-            if !browser.form.name.valid_name() {
-                return Err("ui-world-invalid-name".into());
-            }
-            if !browser.server_password_open {
-                browser.validate_join_password_for_save()?;
-                browser.server_password_open = true;
-                return Ok(());
-            }
-            let password = take_server_password(browser)?;
-            let join_password = browser.take_join_password_for_save()?;
-            (
-                Remote::Edit {
-                    world: id,
-                    rules: Some(rules),
-                    password: Some(password),
-                    join_password,
-                    character: None,
-                },
-                None,
-            )
+    let action = if browser.server_delete {
+        Remote::DeleteWorld {
+            world: id,
+            password: take_server_password(browser)?,
+        }
+    } else {
+        let Some(rules) = changes(browser, &world.rules)? else {
+            browser.end_server_properties();
+            frontend::navigate_quietly(game, Page::Multiplayer);
+            return Ok(());
+        };
+        if !browser.form.name.valid_name() {
+            return Err("ui-world-invalid-name".into());
+        }
+        if !browser.server_password_open {
+            browser.validate_join_password_for_save()?;
+            browser.server_password_open = true;
+            return Ok(());
+        }
+        Remote::Edit {
+            world: id,
+            rules: Some(rules),
+            password: Some(take_server_password(browser)?),
+            join_password: browser.take_join_password_for_save()?,
+            character: None,
         }
     };
-    directory.manage(&browser.library.root, address, action, player_name)
+    directory.manage(&browser.library.root, address, action)
 }
 
 fn take_server_password(browser: &mut Browser) -> Result<String, String> {
@@ -3063,7 +2875,7 @@ fn play_selected(browser: &mut Browser, game: &mut Session) {
         if let Some(error) = &entry.error {
             browser.error = error.clone();
         } else if entry.players == 0 {
-            let form = PlayerForm::new(PlayerTarget::EnterLocal(entry.path), None, false, None);
+            let form = PlayerForm::new(PlayerTarget::EnterLocal(entry.path));
             browser.open_player_setup(game, form);
         } else {
             browser.error.clear();
@@ -3106,10 +2918,6 @@ fn back(browser: &mut Browser, game: &mut Session) {
             Some(PlayerTarget::EnterServer(_)) => {
                 frontend::navigate_quietly(game, Page::Multiplayer);
             }
-            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            Some(PlayerTarget::EnterWeb(_)) => {
-                frontend::navigate_quietly(game, Page::Multiplayer);
-            }
             _ => {
                 browser.request = Some(Request::Refresh);
                 frontend::navigate_quietly(game, Page::Worlds);
@@ -3117,9 +2925,9 @@ fn back(browser: &mut Browser, game: &mut Session) {
         }
         browser.dirty = true;
         return;
-    } else if browser.server_password_open || browser.server_delete.is_some() {
+    } else if browser.server_password_open || browser.server_delete {
         browser.server_password_open = false;
-        browser.server_delete = None;
+        browser.server_delete = false;
         browser.server_password.clear();
         browser.error.clear();
     } else if browser.delete_confirmation.take().is_some() {
@@ -3197,8 +3005,6 @@ fn edited(
             browser.server_address = value.clone();
         } else if let Some(form) = browser.player_setup.as_mut() {
             form.name = value.clone();
-        } else {
-            browser.server_player = value.clone();
         }
         if editable.value() != value.as_str() {
             editable.editor_mut().set_text(&value);
@@ -3300,7 +3106,8 @@ pub fn refresh(
             }
             Action::EditPlayer => {
                 if let Some((_, world)) = browser.server_properties.as_ref() {
-                    world.joined && directory.as_ref().is_none_or(|directory| !directory.busy())
+                    world.character_name.is_some()
+                        && directory.as_ref().is_none_or(|directory| !directory.busy())
                 } else {
                     browser
                         .properties
@@ -3519,20 +3326,17 @@ mod loading_tests {
     fn frontend_remote_setup_reuses_form_preserves_rejected_draft_and_never_creates_locally() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("client-only");
-        let (status_tx, status_rx) = mpsc::sync_channel(16);
-        let (requests, proposals) = mpsc::sync_channel(1);
         let mut browser = Browser::new(root.clone(), None);
         browser.form = Settings {
             name: "Shared Realm".into(),
             seed: "42".into(),
             ..Default::default()
         };
-        browser.setup = Some(RemoteSetup {
-            status: Mutex::new(status_rx),
-            requests,
-            state: Some(sc_world::protocol::SetupState::Create),
-            submitting: false,
-        });
+        let sc_server::server_connection::SetupChannel {
+            status: status_tx,
+            requests: proposals,
+        } = browser.setup_bridge(ServerTarget::Direct("127.0.0.1:40101".parse().unwrap()));
+        browser.setup.as_mut().unwrap().state = Some(sc_world::protocol::SetupState::Create);
         browser.server_password = "capture password".into();
         let draft = browser.form.clone();
         let mut game = Session::from_welcome(&Welcome::menu());
@@ -3617,7 +3421,7 @@ mod loading_tests {
         app.insert_resource(browser).insert_resource(game);
         let address: SocketAddr = "127.0.0.1:40100".parse().unwrap();
         {
-            let form = PlayerForm::new(PlayerTarget::EnterServer(address), Some(""), false, None);
+            let form = PlayerForm::new(PlayerTarget::EnterServer(ServerTarget::Direct(address)));
             let mut b = app.world_mut().resource_mut::<Browser>();
             b.player_setup = Some(form);
             app.world_mut().resource_mut::<Session>().page = Page::PlayerSetup;
@@ -3651,7 +3455,7 @@ mod loading_tests {
         action(&mut app, Action::PlayerPlay);
         assert!(matches!(
             app.world().resource::<Browser>().request,
-            Some(Request::ConnectNew(_, ref name, true, ref skin))
+            Some(Request::Connect(_, JoinProfile::New(ref name, true, ref skin)))
                 if name == "UI Player" && skin == "HumanFemale1"
         ));
         action(&mut app, Action::Back);
@@ -3693,7 +3497,7 @@ mod loading_tests {
 
         app.world_mut().resource_scope(|world, mut browser: Mut<Browser>| {
             let mut game = world.resource_mut::<Session>();
-            browser.finish_server_create(&mut game, address, Some("Alice"));
+            browser.finish_server_create(&mut game, address);
         });
         assert_eq!(app.world().resource::<Session>().page, Page::PlayerSetup);
         assert!(!app.world().resource::<Browser>().is_creating_server(address));
@@ -3701,18 +3505,13 @@ mod loading_tests {
         action(&mut app, Action::PlayerPlay);
         assert!(matches!(
             app.world().resource::<Browser>().request,
-            Some(Request::ConnectNew(addr, ref name, false, _)) if addr == address && name == "Alice"
+            Some(Request::Connect(ServerTarget::Direct(addr), JoinProfile::New(..))) if addr == address
         ));
     }
     #[test]
     fn frontend_player_setup_and_skin_dialog_draw_without_duplicate_components() {
         let mut browser = Browser::new(std::path::PathBuf::from("."), None);
-        let mut form = PlayerForm::new(
-            PlayerTarget::EnterLocal(std::path::PathBuf::from("world.server.json")),
-            None,
-            false,
-            None,
-        );
+        let mut form = PlayerForm::new(PlayerTarget::EnterLocal("world.server.json".into()));
         form.skin_open = true;
         browser.player_setup = Some(form);
         let mut game = Session::from_welcome(&Welcome::menu());
