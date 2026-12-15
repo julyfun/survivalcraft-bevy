@@ -19,6 +19,24 @@ pub use sc_sim::authority::edit::Draft;
 pub struct Library {
     pub root: PathBuf,
 }
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub enum EntryError {
+    UnsupportedVersion(u32),
+    Unreadable(String),
+}
+
+fn fallback_name(path: &Path) -> String {
+    if path.ends_with("world.server.json")
+        && let Some(dir) = path.parent()
+        && dir.parent().is_some_and(|root| root.ends_with("Worlds"))
+        && let Some(name) = dir.file_name()
+    {
+        return name.to_string_lossy().into_owned();
+    }
+    let file = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    file.strip_suffix(".server.json").unwrap_or(&file).to_owned()
+}
+
 #[derive(Clone, Debug)]
 #[cfg_attr(
     all(target_arch = "wasm32", feature = "web-preview"),
@@ -31,16 +49,12 @@ pub struct Entry {
     pub saved: SystemTime,
     pub bytes: u64,
     pub has_owner: bool,
-    pub error: Option<String>,
+    pub error: Option<EntryError>,
 }
 impl Entry {
     pub fn from_save(path: PathBuf, saved: SystemTime, bytes: u64, data: &[u8]) -> Self {
         let mut entry = Self {
-            name: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            name: String::new(),
             path,
             mode: sc_world::world_rules::Mode::Survival,
             saved,
@@ -48,30 +62,26 @@ impl Entry {
             has_owner: false,
             error: None,
         };
-        let header = (|| -> Result<Header, String> {
-            let header: Header = serde_json::from_slice(data).map_err(|e| e.to_string())?;
-            sc_sim::authority::validate_save_version(header.version)?;
-            header.regions.validate()?;
-            if let Some(settings) = &header.world_settings {
-                settings.validate_saved(header.world_rules.as_ref().ok_or("Missing world rules")?)?;
-            }
-            Ok(header)
-        })();
-        match header {
+        match serde_json::from_slice::<Header>(data) {
             Ok(header) => {
-                let rules = header
-                    .world_rules
-                    .unwrap_or_else(|| sc_world::world_rules::Rules::legacy(header.survival));
-                if !rules.name.is_empty() {
+                entry.error = header.validate().err();
+                if let Some(rules) = header.world_rules {
                     entry.name = rules.name;
+                    entry.mode = rules.mode;
+                } else {
+                    entry.mode = sc_world::world_rules::Mode::legacy(header.survival);
                 }
-                entry.mode = rules.mode;
-                entry.has_owner = header
-                    .local_owner
-                    .is_some_and(|id| header.players.contains_key(&id));
-                entry.bytes = entry.bytes.saturating_add(header.regions.bytes());
+                if entry.error.is_none() {
+                    entry.has_owner = header
+                        .local_owner
+                        .is_some_and(|id| header.players.contains_key(&id));
+                    entry.bytes = entry.bytes.saturating_add(header.regions.bytes());
+                }
             }
-            Err(error) => entry.error = Some(error),
+            Err(error) => entry.error = Some(EntryError::Unreadable(error.to_string())),
+        }
+        if entry.name.trim().is_empty() {
+            entry.name = fallback_name(&entry.path);
         }
         entry
     }
@@ -100,6 +110,23 @@ struct Header {
     world_settings: Option<Settings>,
     local_owner: Option<sc_world::protocol::PlayerId>,
     players: std::collections::BTreeMap<sc_world::protocol::PlayerId, serde::de::IgnoredAny>,
+}
+impl Header {
+    fn validate(&self) -> Result<(), EntryError> {
+        sc_sim::authority::validate_save_version(self.version)
+            .map_err(|_| EntryError::UnsupportedVersion(self.version))?;
+        self.regions.validate().map_err(EntryError::Unreadable)?;
+        if let Some(settings) = &self.world_settings {
+            let rules = self
+                .world_rules
+                .as_ref()
+                .ok_or_else(|| EntryError::Unreadable("Missing world rules".into()))?;
+            settings
+                .validate_saved(rules)
+                .map_err(EntryError::Unreadable)?;
+        }
+        Ok(())
+    }
 }
 impl Library {
     fn save_paths(&self) -> Result<Vec<PathBuf>, String> {
@@ -149,7 +176,7 @@ impl Library {
             let mut entry =
                 Entry::from_save(path, saved, size, data.as_deref().unwrap_or_default());
             if let Err(error) = data {
-                entry.error = Some(error.to_string());
+                entry.error = Some(EntryError::Unreadable(error.to_string()));
             }
             entries.push(entry);
         }
@@ -287,4 +314,53 @@ pub fn initialize(
     core.apply_initial_rules(settings.rules()?)?;
     core.simulation.set_world_settings(Some(settings));
     Ok(core)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_sim::authority::SAVE_VERSION;
+
+    #[test]
+    fn list_keeps_names_and_distinguishes_unsupported_saves_without_rewriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library {
+            root: dir.path().into(),
+        };
+        let header = |version, name| {
+            serde_json::json!({
+                "version": version, "world_rules": {"name": name},
+                "survival": true, "players": {}
+            })
+            .to_string()
+        };
+        let old = SAVE_VERSION - 1;
+        let saves = [
+            ("Worlds/One/world.server.json", header(old, "Forest")),
+            ("Worlds/Two/world.server.json", header(SAVE_VERSION, "")),
+            ("Worlds/Three/world.server.json", "{".into()),
+            ("my.world.server.json", "{".into()),
+            ("world.server.json", header(SAVE_VERSION, "")),
+        ];
+        for (path, data) in &saves {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, data).unwrap();
+        }
+        let entries = library.list().unwrap();
+        assert_eq!(entries.len(), saves.len());
+        let entry = |name| entries.iter().find(|e| e.name == name).unwrap();
+        assert_eq!(
+            entry("Forest").error,
+            Some(EntryError::UnsupportedVersion(old))
+        );
+        assert!(entry("Two").error.is_none());
+        assert!(entry("world").error.is_none());
+        for name in ["Three", "my.world"] {
+            assert!(matches!(entry(name).error, Some(EntryError::Unreadable(_))));
+        }
+        for (path, data) in saves {
+            assert_eq!(fs::read_to_string(dir.path().join(path)).unwrap(), data);
+        }
+    }
 }

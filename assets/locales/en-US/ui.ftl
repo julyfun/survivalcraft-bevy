@@ -166,6 +166,7 @@ ui-world-empty = No worlds yet. Create a new world to begin.
 ui-world-directory = Choose Save Folder
 ui-world-directory-hint = In Documents, select or create the SurvivalcraftBevy folder.
 ui-world-damaged = Unable to read this save
+ui-world-unsupported-version = Unsupported save version (v{ $version })
 ui-world-details = { $size } | { $saved } | { $mode }
 ui-world-play = Play!
 ui-world-new = New World

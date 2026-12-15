@@ -14,7 +14,7 @@ use sc_world::{
 use sc_server::server_management::{Action as Remote, CharacterSummary, Status, WorldInfo};
 use sc_sim::authority::edit::PlayerEdit;
 use sc_world::protocol::PlayerId;
-use sc_server::world_library::{Draft, Entry, Library};
+use sc_server::world_library::{Draft, Entry, EntryError, Library};
 use bevy::{
     input_focus::InputFocus,
     platform::time::Instant,
@@ -1256,9 +1256,20 @@ fn sidebar_title(page: Page, browser: &Browser, locale: &I18n) -> String {
     }
 }
 
+fn version_text(locale: &I18n, key: &str, version: u32) -> String {
+    let mut args = fluent_bundle::FluentArgs::new();
+    args.set("version", version);
+    locale.format(key, Some(&args))
+}
+
 fn world_details(entry: &Entry, locale: &I18n) -> String {
-    if entry.error.is_some() {
-        return locale.text("ui-world-damaged");
+    if let Some(error) = &entry.error {
+        return match error {
+            EntryError::UnsupportedVersion(version) => {
+                version_text(locale, "ui-world-unsupported-version", *version)
+            }
+            EntryError::Unreadable(_) => locale.text("ui-world-damaged"),
+        };
     }
     let mut args = fluent_bundle::FluentArgs::new();
     args.set("mode", locale.mode_name(entry.mode));
@@ -1444,11 +1455,7 @@ fn server_list(
             args.set("players", players);
             locale.format("ui-server-online", Some(&args))
         };
-        let version_label = |version: u32| {
-            let mut args = fluent_bundle::FluentArgs::new();
-            args.set("version", version);
-            locale.format("ui-server-version", Some(&args))
-        };
+        let version_label = |version| version_text(locale, "ui-server-version", version);
         let incompatible_color = Color::srgb_u8(224, 108, 108);
         let spawn_server_row = |p: &mut ChildSpawnerCommands,
                                 address: SocketAddr,
@@ -2213,16 +2220,17 @@ pub fn draw(
             });
         });
 }
-fn connection_error(error: &str, locale: &I18n) -> String {
+fn error_message(error: &str, page: Page, locale: &I18n) -> String {
     let key = match error {
         "" => return String::new(),
+        "ui-world-invalid-name" => error,
+        e if e.starts_with("ui-server-") => e,
+        _ if page == Page::Worlds => return error.to_owned(),
         "Protocol version mismatch" => "ui-server-incompatible",
         "Invalid resume credential" => "ui-server-credential-error",
         "Player is already connected" => "ui-server-already-connected",
         "Server is full" => "ui-server-full",
         "Server handshake timed out" => "ui-server-timeout",
-        "ui-world-invalid-name" => error,
-        e if e.starts_with("ui-server-") => e,
         _ => return format!("{}: {error}", locale.text("ui-server-failed")),
     };
     locale.text(key)
@@ -2812,8 +2820,11 @@ fn changes(
 }
 fn play_selected(browser: &mut Browser, game: &mut Session) {
     if let Some(entry) = browser.selected.and_then(|i| browser.entries.get(i)).cloned() {
-        if let Some(error) = &entry.error {
-            browser.error = error.clone();
+        if let Some(error) = entry.error {
+            match error {
+                EntryError::Unreadable(reason) => browser.error = reason,
+                EntryError::UnsupportedVersion(_) => browser.error.clear(),
+            }
         } else if !entry.has_owner {
             let form = PlayerForm::new(PlayerTarget::EnterLocal(entry.path));
             browser.open_player_setup(game, form);
@@ -3118,12 +3129,10 @@ pub fn refresh(
     }
     let world_form = matches!(game.page, Page::NewWorld | Page::Properties);
     if !labels.is_empty() {
-        let status = if game.page == Page::Worlds {
-            browser.error.clone()
-        } else if world_form && browser.error.is_empty() && !browser.form.name.valid_name() {
+        let status = if world_form && browser.error.is_empty() && !browser.form.name.valid_name() {
             locale.text("ui-world-invalid-name")
         } else {
-            connection_error(&browser.error, &locale)
+            error_message(&browser.error, game.page, &locale)
         };
         for mut label in &mut labels {
             if label.0 != status {
@@ -3174,6 +3183,30 @@ pub fn refresh(
 #[cfg(test)]
 mod loading_tests {
     use super::*;
+
+    #[test]
+    fn world_errors_translate_keys_and_preserve_local_diagnostics() {
+        let mut entry = Entry::from_save("save.server.json".into(), std::time::UNIX_EPOCH, 0, b"");
+        for language in ["en-US", "zh-CN"] {
+            let locale = I18n::new(Some(language), None).unwrap();
+            entry.error = Some(EntryError::UnsupportedVersion(17));
+            assert!(world_details(&entry, &locale).contains("17"));
+            entry.error = Some(EntryError::Unreadable("Read failed".into()));
+            assert_eq!(world_details(&entry, &locale), locale.text("ui-world-damaged"));
+            let key = extensions::INCOMPATIBLE;
+            let message = locale.try_format(key, None).unwrap();
+            for page in [Page::Worlds, Page::PlayerSetup] {
+                assert_eq!(error_message(key, page, &locale), message);
+            }
+            let reason = "Read failed";
+            assert_eq!(error_message(reason, Page::Worlds, &locale), reason);
+            assert_eq!(
+                error_message(reason, Page::Multiplayer, &locale),
+                format!("{}: {reason}", locale.text("ui-server-failed"))
+            );
+        }
+    }
+
     fn action(app: &mut App, action: Action) {
         let entity = app
             .world_mut()
@@ -3482,7 +3515,8 @@ mod loading_tests {
             Some(Request::Properties(_))
         ));
         assert_eq!(click_count(app.world_mut()), 4);
-        app.world_mut().resource_mut::<Browser>().entries[1].error = Some("Damaged fixture".into());
+        app.world_mut().resource_mut::<Browser>().entries[1].error =
+            Some(EntryError::Unreadable("Damaged fixture".into()));
         action(&mut app, Action::Select(1));
         let browser = app.world().resource::<Browser>();
         assert!(browser.request.is_none());

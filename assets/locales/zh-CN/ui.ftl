@@ -163,6 +163,7 @@ ui-world-empty = 还没有世界，创建一个新世界开始吧。
 ui-world-directory = 选择存档目录
 ui-world-directory-hint = 请在「文档」中选择或新建 SurvivalcraftBevy 文件夹。
 ui-world-damaged = 无法读取此存档
+ui-world-unsupported-version = 不支持此存档版本（v{ $version }）
 ui-world-details = { $size } | { $saved } | { $mode }
 ui-world-play = 开始！
 ui-world-new = 新建世界
