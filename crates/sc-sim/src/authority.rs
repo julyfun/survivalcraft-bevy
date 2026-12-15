@@ -10,6 +10,7 @@ use sc_world::{
     protocol::*,
     region_store::{self, Index},
     regions::SourceWorld,
+    server_management::{JoinPolicy, MAX_ONLINE_PLAYERS, SaveSummary, WorldInfo},
     spread::Spread,
     terrain::{Terrain, key},
 };
@@ -920,7 +921,7 @@ impl Core {
         female: bool,
         skin: String,
     ) -> Result<(PlayerId, String), String> {
-        if self.simulation.connected().len() >= 16
+        if self.simulation.connected().len() >= MAX_ONLINE_PLAYERS
             || (resume.is_none() && self.simulation.player_count() >= 1024)
         {
             return Err("Server is full".into());
@@ -984,15 +985,24 @@ impl Core {
             .find_map(|(id, actor)| (actor.token == token).then_some(id))
     }
 
-    pub fn online_info(
-        &self,
-        token: Option<&str>,
-        managed: bool,
-    ) -> sc_world::server_management::WorldInfo {
-        sc_world::server_management::WorldInfo {
+    pub fn save_summary(&self) -> Option<SaveSummary> {
+        let file = fs::metadata(&self.storage.save).ok()?;
+        if !file.is_file() {
+            return None;
+        }
+        let saved = file.modified().ok()?;
+        let regions = self.simulation.terrain().storage().index.bytes();
+        Some(SaveSummary::new(file.len().saturating_add(regions), saved))
+    }
+
+    pub fn online_info(&self, token: Option<&str>, managed: bool) -> WorldInfo {
+        let mut rules = self.rules();
+        rules.join_access = self.join_policy().access();
+        WorldInfo {
             id: self.online.as_ref().map_or([0; 16], |online| online.id),
-            rules: self.rules(),
+            rules,
             seed: self.simulation.seed_text(),
+            save: self.save_summary(),
             players: self.simulation.connected().len(),
             character: token.and_then(|token| self.character(token)),
             managed,
@@ -1045,11 +1055,7 @@ impl Core {
         password: Option<&str>,
     ) -> Result<(), String> {
         let identity = self.ensure_identity()?;
-        let updated = sc_world::server_management::JoinPolicy::from_update(
-            &identity.join_policy,
-            access,
-            password,
-        )?;
+        let updated = JoinPolicy::from_update(&identity.join_policy, access, password)?;
         let effective_access = updated.access();
         identity.join_policy = updated;
         let mut rules = self.rules();
@@ -1062,21 +1068,16 @@ impl Core {
         Ok(())
     }
 
-    pub fn join_policy(&self) -> sc_world::server_management::JoinPolicy {
-        self.online
-            .as_ref()
-            .map(|o| o.join_policy.clone())
-            .unwrap_or(match self.rules().join_access {
-                sc_world::server_management::JoinAccess::NotAllowed => {
-                    sc_world::server_management::JoinPolicy::NotAllowed
-                }
-                sc_world::server_management::JoinAccess::Allowed => {
-                    sc_world::server_management::JoinPolicy::Allowed
-                }
-                sc_world::server_management::JoinAccess::PasswordRequired => {
-                    sc_world::server_management::JoinPolicy::NotAllowed
-                }
-            })
+    pub fn join_policy(&self) -> &JoinPolicy {
+        if let Some(online) = &self.online {
+            return &online.join_policy;
+        }
+        let rules = self.simulation.world_rules();
+        if rules.is_none_or(|r| r.join_access.is_allowed()) {
+            &JoinPolicy::Allowed
+        } else {
+            &JoinPolicy::NotAllowed
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

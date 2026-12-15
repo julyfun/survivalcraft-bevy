@@ -9,8 +9,11 @@ use sc_i18n::i18n::{I18n, Localized};
 use sc_ui_hud::ui::{frontend, label as text};
 use sc_world::{
     extensions::{self, Capabilities, WorldOption},
-    server_management::{MAX_PASSWORD_LEN, MAX_PLAYER_NAME_LEN},
-    world_browser::{PlayerOption, Settings, TEXT_LIMIT},
+    server_management::{
+        JoinAccess, MAX_ONLINE_PLAYERS, MAX_PASSWORD_LEN, MAX_PLAYER_NAME_LEN, SaveSummary,
+    },
+    world_browser::{PlayerOption, Settings, TEXT_LIMIT, format_size},
+    world_rules::Mode,
 };
 use sc_server::server_management::{Action as Remote, CharacterSummary, Status, WorldInfo};
 use sc_sim::authority::edit::PlayerEdit;
@@ -435,11 +438,10 @@ impl Browser {
         page == Page::NewWorld || (page == Page::Properties && self.original_rules().is_some())
     }
     fn has_join_password_edit(&self) -> bool {
-        !self.join_password.is_empty()
-            && self.form.join_access == sc_world::server_management::JoinAccess::PasswordRequired
+        !self.join_password.is_empty() && self.form.join_access == JoinAccess::PasswordRequired
     }
     fn join_password_for_save(&self) -> Result<Option<&str>, String> {
-        use sc_world::server_management::{JoinAccess, valid_password};
+        use sc_world::server_management::valid_password;
         if self.form.join_access != JoinAccess::PasswordRequired {
             return Ok(None);
         }
@@ -503,8 +505,7 @@ impl Browser {
     }
 
     fn can_edit_mode(&self) -> bool {
-        self.original_rules()
-            .is_some_and(|rules| rules.mode != sc_world::world_rules::Mode::Cruel)
+        self.original_rules().is_some_and(|rules| rules.mode != Mode::Cruel)
     }
 
     fn characters(&self) -> &[CharacterSummary] {
@@ -1150,8 +1151,7 @@ fn run_desktop(world: &mut World, request: Request) {
                 };
                 #[cfg(not(target_arch = "wasm32"))]
                 let bind = bind.or_else(|| {
-                    (core.join_policy().access()
-                        != sc_world::server_management::JoinAccess::NotAllowed)
+                    (core.join_policy().access() != JoinAccess::NotAllowed)
                         .then(|| std::net::SocketAddr::from(([0, 0, 0, 0], 0)))
                 });
                 Client::local_locked_with_profile(core, bind, lease, profile)
@@ -1209,7 +1209,7 @@ fn localized(key: &'static str, size: f32) -> impl Bundle {
 }
 
 fn mode_description(locale: &I18n, mode: u8) -> impl Bundle {
-    let description = locale.mode_description(sc_world::world_rules::Mode::ALL[mode as usize]);
+    let description = locale.mode_description(Mode::ALL[mode as usize]);
     (
         sc_ui_hud::ui::text(sc_ui_hud::ui::widen_word_spaces(description, locale), 20.),
         TextColor(Color::srgb_u8(185, 185, 185)),
@@ -1347,13 +1347,7 @@ fn sidebar_title(page: Page, browser: &Browser, locale: &I18n) -> String {
         Page::Worlds => {
             let mut args = fluent_bundle::FluentArgs::new();
             args.set("count", browser.entries.len());
-            args.set(
-                "size",
-                sc_world::world_browser::format_size(
-                    browser.entries.iter().map(|entry| entry.bytes).sum(),
-                    2,
-                ),
-            );
+            args.set("size", format_size(browser.entries.iter().map(|entry| entry.bytes).sum(), 2));
             locale.format("ui-world-summary", Some(&args))
         }
         Page::NewWorld if browser.server_properties.is_some() => locale.text("ui-server-setup-title"),
@@ -1393,25 +1387,75 @@ fn entry_error_text(error: &EntryError, locale: &I18n) -> String {
     }
 }
 
-fn world_details(entry: &Entry, locale: &I18n) -> String {
-    if let Some(error) = &entry.error {
-        return entry_error_text(error, locale);
+fn world_details(
+    locale: &I18n,
+    save: Option<SaveSummary>,
+    mode: Mode,
+    access: JoinAccess,
+    players: Option<usize>,
+) -> String {
+    let mut fields = Vec::with_capacity(4);
+    if let Some(save) = save {
+        fields.push(format_size(save.bytes, 3));
+        if let Some(saved) = chrono::DateTime::from_timestamp(save.saved_unix_seconds, 0) {
+            let format = match locale.code() {
+                "zh-CN" => "%Y-%m-%d %H:%M",
+                _ => "%d %b %Y %H:%M",
+            };
+            fields.push(saved.with_timezone(&chrono::Local).format(format).to_string());
+        }
     }
-    let mut args = fluent_bundle::FluentArgs::new();
-    args.set("mode", locale.mode_name(entry.mode));
-    args.set("size", sc_world::world_browser::format_size(entry.bytes, 3));
-    let saved: chrono::DateTime<chrono::Local> = entry.saved.into();
-    args.set(
-        "saved",
-        saved
-            .format(if locale.code() == "zh-CN" {
-                "%Y-%m-%d %H:%M"
-            } else {
-                "%d %b %Y %H:%M"
-            })
-            .to_string(),
-    );
-    locale.format("ui-world-details", Some(&args))
+    fields.push(locale.mode_name(mode));
+    if access != JoinAccess::NotAllowed && let Some(players) = players {
+        fields.push(format!("{players}/{MAX_ONLINE_PLAYERS}"));
+    }
+    fields.join(" | ")
+}
+
+fn server_details(
+    locale: &I18n,
+    name: &str,
+    mut details: String,
+    group: Option<&str>,
+    address: SocketAddr,
+    version: Option<u32>,
+) -> (String, String) {
+    let mut endpoint = Vec::with_capacity(3);
+    if let Some(group) = group {
+        endpoint.push(locale.text(group));
+    }
+    endpoint.push(address.to_string());
+    // Unnamed worlds and offline servers use the group or address as their title.
+    let title = if name.is_empty() { endpoint.remove(0) } else { name.to_owned() };
+    if let Some(version) = version {
+        endpoint.push(version_text(locale, "ui-server-version", version));
+    }
+    if !details.is_empty() && !endpoint.is_empty() {
+        details.push_str(" | ");
+    }
+    details.push_str(&endpoint.join(", "));
+    (title, details)
+}
+
+fn lock_icon(p: &mut ChildSpawnerCommands) {
+    let brass = Color::srgb_u8(242, 206, 119);
+    p.spawn((Node {
+        width: px(16.), height: px(20.), flex_shrink: 0.,
+        flex_direction: FlexDirection::Column, align_items: AlignItems::Center,
+        ..default()
+    }, Pickable::IGNORE)).with_children(|p| {
+        p.spawn((Node {
+            width: px(12.), height: px(9.),
+            border: UiRect::new(px(2.), px(2.), px(2.), px(0.)),
+            border_radius: BorderRadius::top(px(6.)),
+            ..default()
+        }, BorderColor::all(brass), Pickable::IGNORE));
+        p.spawn((Node {
+            width: px(16.), height: px(11.),
+            border_radius: BorderRadius::all(px(2.)),
+            ..default()
+        }, BackgroundColor(brass), Pickable::IGNORE));
+    });
 }
 
 fn world_row(
@@ -1419,7 +1463,7 @@ fn world_row(
     assets: &AssetServer,
     action: Action,
     selected: bool,
-    name: &str,
+    (name, locked): (&str, bool),
     details: &str,
     detail_color: Color,
 ) {
@@ -1428,7 +1472,7 @@ fn world_row(
         action,
         Node {
             width: percent(100.),
-            height: px(56.),
+            min_height: px(56.),
             flex_shrink: 0.,
             padding: UiRect::horizontal(px(15.)),
             align_items: AlignItems::Center,
@@ -1464,7 +1508,22 @@ fn world_row(
             ..default()
         })
         .with_children(|p| {
-            p.spawn(text(name, 24.));
+            p.spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: px(8.),
+                ..default()
+            })
+            .with_children(|p| {
+                p.spawn(Node {
+                    min_width: px(0.),
+                    overflow: Overflow::clip(),
+                    ..default()
+                })
+                .with_child((text(name, 24.), TextLayout::no_wrap()));
+                if locked {
+                    lock_icon(p);
+                }
+            });
             p.spawn((text(details, 18.), TextColor(detail_color)));
         });
     })
@@ -1557,144 +1616,63 @@ fn server_list(
                 24.,
             ));
         }
-        let join_password_suffix = |access| {
-            if access == sc_world::server_management::JoinAccess::PasswordRequired {
-                format!(" | {}", locale.text("ui-option-join-password-required"))
-            } else {
-                String::new()
-            }
-        };
-        let online_players = |players: usize| {
-            let mut args = fluent_bundle::FluentArgs::new();
-            args.set("players", players);
-            locale.format("ui-server-online", Some(&args))
-        };
-        let version_label = |version| version_text(locale, "ui-server-version", version);
-        let incompatible_color = Color::srgb_u8(224, 108, 108);
-        let spawn_server_row = |p: &mut ChildSpawnerCommands,
-                                address: SocketAddr,
-                                entry: Option<&sc_server::server_connection::Inspection>| {
-            use sc_server::server_connection::Inspection;
-            let endpoint = directory
-                .label(address)
-                .map_or_else(|| address.to_string(), |key| locale.text(key));
-            let (name, detail, color) = match entry {
-                Some(Inspection::Compatible(status)) => match status.world.as_ref() {
-                    Some(world) => (
-                        if world.rules.name.is_empty() {
-                            endpoint.clone()
-                        } else {
-                            world.rules.name.clone()
-                        },
-                        format!(
-                            "{} | {} | {}{} | {} | {} | {address}",
-                            locale.mode_name(world.rules.mode),
-                            online_players(world.players),
-                            locale.text(if world.character.is_some() {
-                                "ui-server-world-joined"
-                            } else {
-                                "ui-server-world-new-character"
-                            }),
-                            join_password_suffix(world.rules.join_access),
-                            version_label(status.version),
-                            endpoint
-                        ),
-                        if world.character.is_some() {
-                            Color::srgb_u8(124, 197, 114)
-                        } else {
-                            Color::srgb_u8(217, 181, 108)
-                        },
-                    ),
-                    None => (
-                        endpoint,
-                        format!(
-                            "{} | {} | {address}",
-                            locale.text("ui-server-world-uncreated"),
-                            version_label(status.version)
-                        ),
-                        Color::srgb_u8(153, 180, 221),
-                    ),
-                },
-                Some(Inspection::Incompatible(version)) => (
-                    endpoint,
-                    format!(
-                        "{} | {} | {address}",
-                        locale.text("ui-server-version-incompatible"),
-                        version_label(*version)
-                    ),
-                    incompatible_color,
-                ),
-                Some(Inspection::LegacyIncompatible) => (
-                    endpoint,
-                    format!(
-                        "{} | {address}",
-                        locale.text("ui-server-version-incompatible")
-                    ),
-                    incompatible_color,
-                ),
-                None => (endpoint, address.to_string(), Color::srgb_u8(160, 160, 160)),
-            };
+        use sc_server::server_connection::Inspection;
+        let green = Color::srgb_u8(124, 197, 114);
+        let red = Color::srgb_u8(224, 108, 108);
+        let incompatible = locale.text("ui-server-version-incompatible");
+        let mut row = |address, group, version, (name, locked): (&str, bool), details, color| {
+            let (title, details) = server_details(locale, name, details, group, address, version);
             world_row(
-                p,
-                assets,
-                Action::SelectServer(address),
-                directory.selected == Some(address),
-                &name,
-                &detail,
-                color,
+                p, assets, Action::SelectServer(address), directory.selected == Some(address),
+                (&title, locked), &details, color,
             );
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if !managing {
+            for (&address, beacon) in &directory.lan {
+                let access = beacon.join_access;
+                let (details, color) = if beacon.version == sc_world::protocol::VERSION {
+                    (world_details(locale, beacon.save, beacon.mode, access, Some(beacon.players)), green)
+                } else {
+                    (incompatible.clone(), red)
+                };
+                row(
+                    address, Some("ui-server-lan"), Some(beacon.version),
+                    (&beacon.name, access == JoinAccess::PasswordRequired), details, color,
+                );
+            }
+        }
+        let mut server = |address| {
+            let group = directory.label(address);
+            let (version, details, color) = match directory.online.get(&address) {
+                Some(Inspection::Compatible(status)) => {
+                    let version = Some(status.version);
+                    if let Some(world) = &status.world {
+                        let access = world.rules.join_access;
+                        let details = world_details(
+                            locale, world.save, world.rules.mode, access, Some(world.players),
+                        );
+                        return row(
+                            address, group, version,
+                            (&world.rules.name, access == JoinAccess::PasswordRequired), details,
+                            if world.character.is_some() { green } else { Color::srgb_u8(217, 181, 108) },
+                        );
+                    }
+                    (version, locale.text("ui-server-world-uncreated"), Color::srgb_u8(153, 180, 221))
+                }
+                Some(Inspection::Incompatible(v)) => (Some(*v), incompatible.clone(), red),
+                Some(Inspection::LegacyIncompatible) => (None, incompatible.clone(), red),
+                None => (None, String::new(), Color::srgb_u8(160, 160, 160)),
+            };
+            row(address, group, version, ("", false), details, color);
         };
         if managing {
             for &address in directory.addresses() {
-                spawn_server_row(p, address, directory.online.get(&address));
+                server(address);
             }
         } else {
-            #[cfg(not(target_arch = "wasm32"))]
-            for (&address, beacon) in &directory.lan {
-                let name = if beacon.name.is_empty() {
-                    address.to_string()
-                } else {
-                    beacon.name.clone()
-                };
-                let compatible = beacon.version == sc_world::protocol::VERSION;
-                let (detail, color) = if compatible {
-                    (
-                        format!(
-                            "{} | {} | {}{} | {} | {address}",
-                            locale.text("ui-server-lan"),
-                            locale.mode_name(beacon.mode),
-                            online_players(beacon.players),
-                            join_password_suffix(beacon.join_access),
-                            version_label(beacon.version),
-                        ),
-                        Color::srgb_u8(124, 197, 114),
-                    )
-                } else {
-                    (
-                        format!(
-                            "{} | {} | {} | {address}",
-                            locale.text("ui-server-lan"),
-                            locale.text("ui-server-version-incompatible"),
-                            version_label(beacon.version),
-                        ),
-                        incompatible_color,
-                    )
-                };
-                world_row(
-                    p,
-                    assets,
-                    Action::SelectServer(address),
-                    directory.selected == Some(address),
-                    &name,
-                    &detail,
-                    color,
-                );
-            }
-            for (&address, entry) in &directory.online {
-                if directory.is_lan(address) {
-                    continue;
-                }
-                spawn_server_row(p, address, Some(entry));
+            for &address in directory.online.keys().filter(|&&a| !directory.is_lan(a)) {
+                server(address);
             }
         }
     });
@@ -1884,7 +1862,7 @@ fn sync_menu_dialogs(
                             TextLayout::justify(Justify::Center),
                         ));
                         let description = locale.mode_description(
-                            sc_world::world_rules::Mode::ALL[mode as usize],
+                            Mode::ALL[mode as usize],
                         );
                         p.spawn((
                             sc_ui_hud::ui::text(
@@ -2220,13 +2198,20 @@ pub fn draw(
                             p.spawn(localized("ui-world-empty", 24.));
                         }
                         for (index, entry) in browser.entries.iter().enumerate() {
+                            let details = match &entry.error {
+                                Some(error) => entry_error_text(error, &locale),
+                                None => world_details(
+                                    &locale, Some(entry.summary()), entry.mode, entry.join_access,
+                                    (!browser.is_web_local_world()).then_some(0),
+                                ),
+                            };
                             world_row(
                                 p,
                                 &assets,
                                 Action::Select(index),
                                 browser.selected == Some(index),
-                                &entry.name,
-                                &world_details(entry, &locale),
+                                (&entry.name, entry.join_access == JoinAccess::PasswordRequired),
+                                &details,
                                 Color::srgb_u8(160, 160, 160),
                             );
                         }
@@ -2718,9 +2703,7 @@ fn activate(
         Action::CycleJoinAccess if game.page == Page::WorldOptions => {
             if !browser.is_web_local_world() {
                 browser.form.join_access = browser.form.join_access.next();
-                if browser.form.join_access
-                    != sc_world::server_management::JoinAccess::PasswordRequired
-                {
+                if browser.form.join_access != JoinAccess::PasswordRequired {
                     browser.join_password.clear();
                 }
                 browser.options_description = Some("ui-option-join-access-description");
@@ -2796,7 +2779,6 @@ fn play_server(
         return;
     };
     let target = directory.target(address);
-    use sc_world::server_management::JoinAccess;
     match directory.join_access(address) {
         Some(JoinAccess::NotAllowed) => {
             browser.show_error_dialog("ui-server-join-not-allowed".into());
@@ -3160,7 +3142,7 @@ pub fn refresh(
                 directory.selected.is_some_and(|address| {
                     directory.is_compatible(address)
                         && directory.join_access(address)
-                            != Some(sc_world::server_management::JoinAccess::NotAllowed)
+                            != Some(JoinAccess::NotAllowed)
                 })
             }),
             Action::ServerProperties => directory.as_ref().is_some_and(|directory| {
@@ -3307,14 +3289,36 @@ mod loading_tests {
     use super::*;
 
     #[test]
+    fn world_details_omit_unavailable_fields_and_do_not_repeat_addresses() {
+        let locale = I18n::new(Some("en-US"), None).unwrap();
+        let save = SaveSummary { bytes: 1536, saved_unix_seconds: i64::MAX };
+        let details = |access, players| {
+            world_details(&locale, Some(save), Mode::Survival, access, players)
+        };
+        assert_eq!(details(JoinAccess::NotAllowed, Some(0)), "2KB | Survival");
+        assert_eq!(details(JoinAccess::Allowed, None), "2KB | Survival");
+        assert_eq!(details(JoinAccess::Allowed, Some(0)), "2KB | Survival | 0/16");
+        let address = "127.0.0.1:40100".parse().unwrap();
+        let summary = world_details(&locale, None, Mode::Survival, JoinAccess::PasswordRequired, Some(3));
+        for (group, label) in [(None, ""), (Some("ui-server-lan"), "LAN, ")] {
+            let (_, text) = server_details(&locale, "World", summary.clone(), group, address, Some(68));
+            assert_eq!(
+                sc_i18n::i18n::without_isolation(&text),
+                format!("Survival | 3/16 | {label}{address}, Protocol v68")
+            );
+        }
+        let (title, text) = server_details(&locale, "", String::new(), None, address, None);
+        assert_eq!(title, address.to_string());
+        assert!(text.is_empty());
+    }
+
+    #[test]
     fn world_errors_translate_keys_and_hide_unknown_diagnostics() {
-        let mut entry = Entry::from_save("save.server.json".into(), std::time::UNIX_EPOCH, 0, b"");
         for language in ["en-US", "zh-CN"] {
             let locale = I18n::new(Some(language), None).unwrap();
-            entry.error = Some(EntryError::UnsupportedVersion(17));
-            assert!(world_details(&entry, &locale).contains("17"));
-            entry.error = Some(EntryError::Unreadable("Read failed".into()));
-            assert_eq!(world_details(&entry, &locale), locale.text("ui-world-damaged"));
+            assert!(entry_error_text(&EntryError::UnsupportedVersion(17), &locale).contains("17"));
+            let error = EntryError::Unreadable("Read failed".into());
+            assert_eq!(entry_error_text(&error, &locale), locale.text("ui-world-damaged"));
             let key = extensions::INCOMPATIBLE;
             let message = locale.try_format(key, None).unwrap();
             assert_eq!(error_message(key, &locale), message);
@@ -3348,20 +3352,25 @@ mod loading_tests {
         assert_eq!(browser.error_dialogs.front().unwrap(), "ui-server-world-changed");
     }
 
+    fn entry(name: &str) -> Entry {
+        Entry {
+            path: name.into(),
+            name: name.into(),
+            mode: Mode::Survival,
+            join_access: JoinAccess::Allowed,
+            saved: std::time::UNIX_EPOCH,
+            bytes: 100,
+            has_owner: true,
+            error: None,
+        }
+    }
+
     #[test]
     fn frontend_join_server_validates_then_cancel_preserves_the_local_selection() {
         let dir = tempfile::tempdir().unwrap();
         let mut browser = Browser::new(dir.path().join("untouched"), None);
         browser.selected = Some(0);
-        browser.entries.push(Entry {
-            path: "local-world".into(),
-            name: "Local".into(),
-            mode: sc_world::world_rules::Mode::Survival,
-            saved: std::time::UNIX_EPOCH,
-            bytes: 100,
-            has_owner: true,
-            error: None,
-        });
+        browser.entries.push(entry("Local"));
         let mut game = Session::from_welcome(&Welcome::menu());
         game.page = Page::Multiplayer;
         let mut app = App::new();
@@ -3423,6 +3432,7 @@ mod loading_tests {
             id: [7; 16],
             rules: browser.form.rules().unwrap(),
             seed: "42".into(),
+            save: None,
             players: 0,
             character: None,
             managed: false,
@@ -3604,17 +3614,7 @@ mod loading_tests {
     #[test]
     fn frontend_selected_row_activates_only_on_its_next_click_and_never_loads_damage() {
         let mut browser = Browser::new(PathBuf::new(), None);
-        for name in ["first", "second"] {
-            browser.entries.push(Entry {
-                path: PathBuf::from(name),
-                name: name.into(),
-                mode: sc_world::world_rules::Mode::Survival,
-                saved: std::time::UNIX_EPOCH,
-                bytes: 1,
-                has_owner: true,
-                error: None,
-            });
-        }
+        browser.entries = vec![entry("first"), entry("second")];
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<AudioSource>()
@@ -3802,7 +3802,7 @@ mod loading_tests {
         world.insert_resource(sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap());
         let mut browser = Browser::new(root, None);
         browser.form.name = "Test World".into();
-        browser.form.join_access = sc_world::server_management::JoinAccess::PasswordRequired;
+        browser.form.join_access = JoinAccess::PasswordRequired;
         browser.join_password = "secret".into();
         browser.request = Some(Request::Create);
         world.insert_resource(browser);
@@ -3854,7 +3854,7 @@ mod loading_tests {
         let draft = browser.library.properties(&path, &catalog).unwrap();
         browser.form = Settings::from_rules(&draft.rules, draft.seed.clone());
         browser.form.name = "Edited world".into();
-        browser.form.join_access = sc_world::server_management::JoinAccess::PasswordRequired;
+        browser.form.join_access = JoinAccess::PasswordRequired;
         browser.join_password = "password".into();
         browser.properties = Some(Arc::new(draft));
         let mut game = Session::from_welcome(&Welcome::menu());

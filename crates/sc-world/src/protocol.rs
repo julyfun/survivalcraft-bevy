@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 67;
+pub const VERSION: u32 = 68;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -626,7 +626,6 @@ mod tests {
 
     #[test]
     fn piston_edit_accepts_only_configuration_fields() {
-        assert_eq!(VERSION, 67);
         let mut message = serde_json::json!({"EditPiston":{
             "target":{"Block":{"cell":[1,2,3],"value":237,"revision":5}},
             "settings":{"max_extension":8,"pull_count":1,"speed":0}

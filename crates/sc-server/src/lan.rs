@@ -2,7 +2,7 @@
 use sc_sim::authority::Core;
 use sc_world::{
     protocol::VERSION,
-    server_management::JoinAccess,
+    server_management::{JoinAccess, SaveSummary},
     world_rules::Mode,
 };
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,8 @@ pub struct Beacon {
     pub mode: Mode,
     pub players: usize,
     pub join_access: JoinAccess,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save: Option<SaveSummary>,
 }
 
 pub struct Advertiser {
@@ -58,22 +60,23 @@ impl Advertiser {
         {
             return;
         }
-        let access = core.join_policy().access();
+        let Some(world) = &core.online else {
+            return;
+        };
+        let access = world.join_policy.access();
         if access == JoinAccess::NotAllowed {
             return;
         }
-        let Some(world_id) = core.online.as_ref().map(|o| o.id) else {
-            return;
-        };
         let rules = core.rules();
         let beacon = Beacon {
             version: VERSION,
-            world_id,
+            world_id: world.id,
             tcp_port: self.tcp_port,
             name: rules.name,
             mode: rules.mode,
             players: core.simulation.connected().len(),
             join_access: access,
+            save: core.save_summary(),
         };
         let Ok(bytes) = serde_json::to_vec(&beacon) else {
             return;
@@ -115,9 +118,11 @@ impl Scanner {
 
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        let mut buf = [0u8; MAX_BEACON_BYTES];
+        // A truncated datagram can still have a valid JSON prefix.
+        let mut buf = [0u8; MAX_BEACON_BYTES + 1];
         for _ in 0..32 {
             match self.socket.recv_from(&mut buf) {
+                Ok((len, _)) if len > MAX_BEACON_BYTES => continue,
                 Ok((len, sender)) => {
                     let Ok(beacon) = serde_json::from_slice::<Beacon>(&buf[..len]) else {
                         continue;
@@ -126,7 +131,7 @@ impl Scanner {
                         continue;
                     }
                     let address = SocketAddr::new(sender.ip(), beacon.tcp_port);
-                    let updated = match self.entries.get(&beacon.world_id) {
+                    changed |= match self.entries.get(&beacon.world_id) {
                         Some((prev_addr, prev_beacon, _)) => {
                             let keep_prev =
                                 !prev_addr.ip().is_loopback() && address.ip().is_loopback();
@@ -143,11 +148,7 @@ impl Scanner {
                         }
                         None => false,
                     };
-                    if updated {
-                        changed = true;
-                    }
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(_) => break,
             }
         }
@@ -175,14 +176,24 @@ mod tests {
         let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
         let beacon = Beacon {
             version: VERSION,
-            world_id: [7; 16],
+            world_id: [u8::MAX; 16],
             tcp_port: 41234,
-            name: "LanWorld".into(),
-            mode: Mode::Survival,
-            players: 1,
+            name: "🌍".repeat(sc_world::world_browser::TEXT_LIMIT),
+            mode: Mode::Challenging,
+            players: sc_world::server_management::MAX_ONLINE_PLAYERS,
             join_access: JoinAccess::PasswordRequired,
+            save: Some(SaveSummary {
+                bytes: u64::MAX,
+                saved_unix_seconds: i64::MIN,
+            }),
         };
         let bytes = serde_json::to_vec(&beacon).unwrap();
+        assert!(bytes.len() <= MAX_BEACON_BYTES);
+        let mut oversized = bytes.clone();
+        oversized.resize(MAX_BEACON_BYTES + 1, b' ');
+        sender.send_to(&oversized, ("127.0.0.1", port)).unwrap();
+        assert!(!scanner.poll());
+
         sender.send_to(&bytes, ("127.0.0.1", port)).unwrap();
         assert!(scanner.poll());
         let found: Vec<_> = scanner.entries().collect();
@@ -194,10 +205,8 @@ mod tests {
             version: VERSION.wrapping_sub(1),
             world_id: [8; 16],
             tcp_port: 41235,
-            name: "OldLanWorld".into(),
-            mode: Mode::Creative,
-            players: 2,
-            join_access: JoinAccess::Allowed,
+            save: None,
+            ..beacon
         };
         sender
             .send_to(&serde_json::to_vec(&incompatible).unwrap(), ("127.0.0.1", port))

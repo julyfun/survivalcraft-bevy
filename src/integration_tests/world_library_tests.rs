@@ -330,6 +330,12 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
     let status = server_connection::inspect(address, None).unwrap();
     let info = status.compatible().unwrap().world.as_ref().unwrap();
     assert!(!info.managed);
+    let entry = &library.list().unwrap()[0];
+    assert_eq!(entry.join_access, JoinAccess::PasswordRequired);
+    assert_eq!(info.rules.join_access, entry.join_access);
+    assert_eq!(info.save, Some(entry.summary()));
+    let modified = entry.saved.duration_since(std::time::UNIX_EPOCH).unwrap();
+    assert_eq!(entry.summary().saved_unix_seconds, modified.as_secs() as i64);
     use sc_world::server_management::Action;
     for request in [
         Action::Authenticate {

@@ -849,6 +849,7 @@ mod tests {
             mode: sc_world::world_rules::Mode::Survival,
             players: 1,
             join_access: sc_world::server_management::JoinAccess::Allowed,
+            save: None,
         });
         let target = directory.target(address);
         directory.lan.clear();

@@ -5,7 +5,9 @@ use crate::{
     world_rules::Rules,
 };
 use serde::{Deserialize, Serialize};
+use std::time::SystemTime;
 
+pub const MAX_ONLINE_PLAYERS: usize = 16;
 pub const MAX_PLAYER_NAME_LEN: usize = crate::world_browser::TEXT_LIMIT;
 pub const MIN_PASSWORD_LEN: usize = 6;
 pub const MAX_PASSWORD_LEN: usize = 128;
@@ -106,9 +108,30 @@ pub struct WorldInfo {
     pub rules: Rules,
     #[serde(default)]
     pub seed: String,
+    pub save: Option<SaveSummary>,
     pub players: usize,
     pub character: Option<CharacterSummary>,
     pub managed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveSummary {
+    pub bytes: u64,
+    pub saved_unix_seconds: i64,
+}
+
+impl SaveSummary {
+    pub fn new(bytes: u64, saved: SystemTime) -> Self {
+        let nanos = match saved.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(after) => after.as_nanos() as i128,
+            Err(before) => -(before.duration().as_nanos() as i128),
+        };
+        Self {
+            bytes,
+            saved_unix_seconds: nanos.div_euclid(1_000_000_000) as i64,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -390,6 +413,21 @@ pub fn valid_name(value: &str) -> bool {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_summary_preserves_bytes_and_floors_unix_seconds() {
+        use std::time::Duration;
+
+        assert_eq!(VERSION, 68);
+        for (time, seconds) in [
+            (SystemTime::UNIX_EPOCH - Duration::from_millis(1), -1),
+            (SystemTime::UNIX_EPOCH + Duration::from_millis(1999), 1),
+        ] {
+            let summary = SaveSummary::new(u64::MAX, time);
+            assert_eq!(summary.saved_unix_seconds, seconds);
+            assert_eq!(summary.bytes, u64::MAX);
+        }
+    }
 
     #[test]
     fn unicode_names_are_single_line() {

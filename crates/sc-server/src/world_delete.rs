@@ -343,18 +343,9 @@ pub fn recover(root: &Path) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::world_library::Library;
-    use sc_world::world_rules::Mode;
     fn entry(path: &Path) -> Entry {
         let m = fs::metadata(path).unwrap();
-        Entry {
-            path: path.into(),
-            name: "Private test".into(),
-            mode: Mode::Survival,
-            saved: m.modified().unwrap(),
-            bytes: m.len(),
-            has_owner: false,
-            error: None,
-        }
+        Entry::from_save(path.into(), m.modified().unwrap(), m.len(), &fs::read(path).unwrap())
     }
     fn save(root: &Path, relative: &str) -> PathBuf {
         let path = root.join(relative);

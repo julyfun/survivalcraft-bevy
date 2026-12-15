@@ -1144,12 +1144,15 @@ mod tests {
         let far_file = directory(&save).join(&index.location(&far_region).unwrap().file);
         let size = near_file.metadata().unwrap().len();
         let far_before = fs::read(&far_file).unwrap();
+        let summary = core.save_summary().unwrap();
+        assert_eq!(summary.bytes, size + (bytes.len() + far_before.len()) as u64);
 
         core.simulation.terrain_mut().edit(near, 23);
         let held = save.with_extension("held");
         fs::rename(&save, &held).unwrap();
         fs::create_dir(&save).unwrap();
         assert!(core.save().is_err());
+        assert_eq!(core.save_summary(), None);
         assert_eq!(
             near_file.metadata().unwrap().len() - size,
             (RECORD + HEADER - 4) as u64
@@ -1157,6 +1160,7 @@ mod tests {
         fs::remove_dir(&save).unwrap();
         fs::rename(&held, &save).unwrap();
         assert_eq!(fs::read(&save).unwrap(), bytes);
+        assert_eq!(core.save_summary(), Some(summary));
         let mut previous = Core::open(config.clone(), catalog.clone()).unwrap();
         previous.simulation.terrain_mut().ensure(key(near));
         assert_eq!(previous.simulation.terrain().value(near), 3);

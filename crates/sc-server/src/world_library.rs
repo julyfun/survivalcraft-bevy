@@ -3,7 +3,9 @@
 use sc_sim::authority::{Config, Core, edit::{self, Edit, PlayerEdit}};
 use sc_world::{
     catalog::Catalog,
+    server_management::{JoinAccess, SaveSummary},
     world_browser::Settings,
+    world_rules::{Mode, Rules},
 };
 use crate::server::WorldLock;
 use serde::Deserialize;
@@ -45,7 +47,8 @@ fn fallback_name(path: &Path) -> String {
 pub struct Entry {
     pub path: PathBuf,
     pub name: String,
-    pub mode: sc_world::world_rules::Mode,
+    pub mode: Mode,
+    pub join_access: JoinAccess,
     pub saved: SystemTime,
     pub bytes: u64,
     pub has_owner: bool,
@@ -56,7 +59,8 @@ impl Entry {
         let mut entry = Self {
             name: String::new(),
             path,
-            mode: sc_world::world_rules::Mode::Survival,
+            mode: Mode::Survival,
+            join_access: JoinAccess::NotAllowed,
             saved,
             bytes,
             has_owner: false,
@@ -65,13 +69,11 @@ impl Entry {
         match serde_json::from_slice::<Header>(data) {
             Ok(header) => {
                 entry.error = header.validate().err();
-                if let Some(rules) = header.world_rules {
-                    entry.name = rules.name;
-                    entry.mode = rules.mode;
-                } else {
-                    entry.mode = sc_world::world_rules::Mode::legacy(header.survival);
-                }
+                let rules = header.world_rules.unwrap_or_else(|| Rules::legacy(header.survival));
+                entry.name = rules.name;
+                entry.mode = rules.mode;
                 if entry.error.is_none() {
+                    entry.join_access = rules.join_access;
                     entry.has_owner = header
                         .local_owner
                         .is_some_and(|id| header.players.contains_key(&id));
@@ -84,6 +86,9 @@ impl Entry {
             entry.name = fallback_name(&entry.path);
         }
         entry
+    }
+    pub fn summary(&self) -> SaveSummary {
+        SaveSummary::new(self.bytes, self.saved)
     }
     pub fn sort(entries: &mut [Self]) {
         entries.sort_by(|a, b| b.saved.cmp(&a.saved).then_with(|| a.path.cmp(&b.path)));
@@ -105,7 +110,7 @@ struct Header {
     regions: sc_world::region_store::Index,
     survival: bool,
     #[serde(default)]
-    world_rules: Option<sc_world::world_rules::Rules>,
+    world_rules: Option<Rules>,
     #[serde(default)]
     world_settings: Option<Settings>,
     local_owner: Option<sc_world::protocol::PlayerId>,
@@ -242,7 +247,7 @@ impl Library {
     pub fn apply_properties(
         &self,
         draft: &Draft,
-        rules: sc_world::world_rules::Rules,
+        rules: Rules,
         join_password: Option<&str>,
         catalog: &Catalog,
     ) -> Result<(), String> {
@@ -354,7 +359,9 @@ mod tests {
             entry("Forest").error,
             Some(EntryError::UnsupportedVersion(old))
         );
+        assert_eq!(entry("Forest").join_access, JoinAccess::NotAllowed);
         assert!(entry("Two").error.is_none());
+        assert_eq!(entry("Two").join_access, JoinAccess::Allowed);
         assert!(entry("world").error.is_none());
         for name in ["Three", "my.world"] {
             assert!(matches!(entry(name).error, Some(EntryError::Unreadable(_))));
