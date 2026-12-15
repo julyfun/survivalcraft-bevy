@@ -271,3 +271,52 @@ fn authority_syncs_transitions_and_reconnects_without_persisting_effects()
     assert_eq!(player.view.vitals.target, player.vitals.target);
     Ok(())
 }
+
+#[cfg(feature = "client")]
+#[test]
+fn wind_shortcut_uses_saved_binding_and_world_gate() -> Result<(), Box<dyn std::error::Error>> {
+    use bevy::{ecs::system::RunSystemOnce, prelude::*};
+    use sc_client::{
+        Session,
+        client::{Client, Welcome},
+        options::Options,
+    };
+    use sc_ui_hud::time_controls::keyboard;
+
+    let options: Options = serde_json::from_str(r#"{"keybindings":{"wind.trigger":["KeyJ"]}}"#)?;
+    let mut game = Session::from_welcome(&Welcome::menu());
+    game.started = true;
+    game.playing = true;
+    game.rules.mode = Mode::Creative;
+    game.rules.extensions.clear();
+    let mut client = Client::dormant();
+    client.connected = true;
+    let mut app = App::new();
+    app.insert_resource(options)
+        .insert_resource(game)
+        .insert_resource(client)
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_plugins(sc_wind::client);
+
+    let world = app.world_mut();
+    let bindings = &world.resource::<Options>().keybindings;
+    let action = bindings
+        .actions()
+        .find(|a| a.id == "wind.trigger")
+        .ok_or("missing action")?;
+    assert!(action.default_keys.is_empty());
+    assert_eq!(bindings.keys(action), &[KeyCode::KeyJ]);
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyJ);
+    assert!(world.run_system_once(keyboard).is_ok());
+    assert!(world.resource::<Client>().pending_intents().is_empty());
+    sc_wind::ENABLED.toggle(&mut world.resource_mut::<Session>().rules.extensions);
+    assert!(world.run_system_once(keyboard).is_ok());
+    let intents = world.resource::<Client>().pending_intents();
+    assert_eq!(intents.len(), 1);
+    assert!(
+        matches!(intents.front(), Some(Intent::ExtensionCommand(id)) if id == sc_wind::ENABLED.id)
+    );
+    Ok(())
+}

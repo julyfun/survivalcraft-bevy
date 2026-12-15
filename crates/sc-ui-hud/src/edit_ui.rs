@@ -369,7 +369,10 @@ pub fn navigation(
     {
         state.pending = None;
     }
-    let edit = std::mem::take(&mut state.requested) || keys.just_pressed(KeyCode::KeyG);
+    let requested = std::mem::take(&mut state.requested);
+    let edit = |keys: &mut ButtonInput<KeyCode>| {
+        options.keybindings.consume(keybindings::EDIT, keys) || requested
+    };
     state.editable = state.open();
     if !client.connected || !crate::survival_hud::available(&game) {
         if state.open() {
@@ -383,8 +386,7 @@ pub fn navigation(
         {
             state.close();
             state.closed = false; // The inventory handler owns this key.
-        } else if edit {
-            keys.clear_just_pressed(KeyCode::KeyG);
+        } else if edit(&mut keys) {
             state.close();
         }
         return;
@@ -396,10 +398,9 @@ pub fn navigation(
         return;
     };
     state.editable = true;
-    if state.pending.is_some() || !edit {
+    if state.pending.is_some() || !edit(&mut keys) {
         return;
     }
-    keys.clear_just_pressed(KeyCode::KeyG);
     client.input.toggle_crouch = false;
     let Editor::Parameter(draft) = target else {
         crate::weapon_ui::open(&mut game, &mut client);

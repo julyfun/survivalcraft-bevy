@@ -45,12 +45,14 @@ pub const JUMP: &ActionSpec = &Gameplay.action("player.jump", "ui-key-jump", &[S
 pub const CROUCH: &ActionSpec =
     &Gameplay.action("player.crouch", "ui-key-crouch", &[ShiftLeft, ShiftRight]);
 pub const MOUNT: &ActionSpec = &Gameplay.action("player.mount", "ui-help-desc-mount", &[KeyR]);
+pub const EDIT: &ActionSpec = &Gameplay.action("player.edit", "ui-help-desc-edit", &[KeyG]);
 pub const DROP: &ActionSpec = &Gameplay.action("inventory.drop", "ui-key-drop", &[KeyQ]);
 pub const INVENTORY: &ActionSpec =
     &Gameplay.action("inventory.open", "ui-help-desc-inventory", &[KeyE]);
 pub const EQUIPMENT: &ActionSpec =
     &Gameplay.action("inventory.equipment", "ui-help-desc-body", &[KeyC]);
 pub const FLIGHT: &ActionSpec = &Creative.action("creative.flight", "ui-help-desc-fly", &[KeyF]);
+pub const FOG: &ActionSpec = &Creative.action("creative.fog", "ui-fog-button", &[]);
 pub const TIME: &ActionSpec = &Creative.action("creative.time", "ui-touch-time-button", &[KeyT]);
 pub const RESUME: &ActionSpec = &Context::Pause.action("pause.resume", "ui-menu-resume", &[Enter]);
 pub const HOTBAR: [&ActionSpec; 10] = [
@@ -87,8 +89,8 @@ impl Keybindings {
 
     pub fn actions(&self) -> impl Iterator<Item = &'static ActionSpec> + '_ {
         [
-            FORWARD, BACK, LEFT, RIGHT, JUMP, CROUCH, MOUNT, DROP, INVENTORY, EQUIPMENT, FLIGHT,
-            TIME, RESUME,
+            FORWARD, BACK, LEFT, RIGHT, JUMP, CROUCH, MOUNT, EDIT, DROP, INVENTORY, EQUIPMENT,
+            FLIGHT, FOG, TIME, RESUME,
         ]
         .into_iter()
         .chain(HOTBAR)

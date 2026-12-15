@@ -4,7 +4,12 @@ use bevy::{
     prelude::*,
     ui_widgets::{Activate, Button},
 };
-use sc_client::{Page, Session, client::Client, keybindings, options::Options};
+use sc_client::{
+    Page, Session,
+    client::Client,
+    keybindings::{self, ActionSpec, Context},
+    options::Options,
+};
 use sc_world::{protocol::Intent, world_rules::Mode};
 
 #[derive(Component)]
@@ -12,7 +17,7 @@ pub struct MoreContents;
 
 pub struct MoreActionSpec {
     pub option: &'static sc_world::extensions::WorldOption,
-    pub label: &'static str,
+    pub action: &'static ActionSpec,
     pub icon: fn() -> Image,
 }
 
@@ -31,8 +36,16 @@ pub struct MoreMenu {
 
 impl MoreMenu {
     pub fn register(app: &mut App, spec: &'static MoreActionSpec) {
-        let mut menu = app.world_mut().get_resource_or_init::<Self>();
-        menu.extensions.push(MoreAction::Extension(spec));
+        assert_eq!(spec.action.context, Context::Creative);
+        let world = app.world_mut();
+        world
+            .resource_mut::<Options>()
+            .keybindings
+            .register(spec.action);
+        world
+            .get_resource_or_init::<Self>()
+            .extensions
+            .push(MoreAction::Extension(spec));
     }
 }
 
@@ -48,6 +61,14 @@ pub fn more_visible(game: &Session, menu: Option<&MoreMenu>) -> bool {
 
 impl MoreAction {
     const ALL: [Self; 2] = [Self::Fog, Self::Time];
+
+    fn binding(self) -> &'static ActionSpec {
+        match self {
+            Self::Fog => keybindings::FOG,
+            Self::Time => keybindings::TIME,
+            Self::Extension(spec) => spec.action,
+        }
+    }
 
     fn intent(self) -> Intent {
         match self {
@@ -74,14 +95,6 @@ impl MoreAction {
             (Self::Time, true) => Rect::new(513., 397., 581., 461.),
             (Self::Extension(_), _) => return None,
         })
-    }
-
-    fn labels(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Fog => ("ui-fog-button", "ui-fog-button"),
-            Self::Time => ("ui-time-button", "ui-touch-time-button"),
-            Self::Extension(spec) => (spec.label, spec.label),
-        }
     }
 }
 
@@ -113,7 +126,12 @@ pub fn setup(
         ))
         .with_children(|row| {
             for action in actions(menu.as_deref()) {
-                let (desktop, touch) = action.labels();
+                let touch = action.binding().label_key;
+                let desktop = if matches!(action, MoreAction::Time) {
+                    "ui-time-button"
+                } else {
+                    touch
+                };
                 row.spawn((
                     action,
                     Button,
@@ -160,13 +178,21 @@ pub fn setup(
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct Dialogs<'w> {
+pub struct MoreInput<'w> {
+    game: Res<'w, Session>,
+    client: ResMut<'w, Client>,
     editor: Option<Res<'w, crate::edit_ui::State>>,
     stats: Option<Res<'w, crate::vital_stats_ui::DialogState>>,
     category: Option<Res<'w, crate::creative_ui::CategoryDialog>>,
 }
 
-impl Dialogs<'_> {
+impl MoreInput<'_> {
+    fn dispatch(&mut self, action: MoreAction) {
+        if self.game.page != Page::Pause && action.visible(&self.game) && !self.blocked() {
+            self.client.queue(action.intent());
+        }
+    }
+
     fn blocked(&self) -> bool {
         self.editor
             .as_deref()
@@ -183,33 +209,26 @@ pub fn activate(
     event: On<Activate>,
     buttons: Query<&MoreAction>,
     more: Res<MoreMenu>,
-    game: Res<Session>,
-    mut client: ResMut<Client>,
-    dialogs: Dialogs,
+    mut input: MoreInput,
 ) {
-    if more.open
-        && let Ok(&action) = buttons.get(event.entity)
-        && game.page != Page::Pause
-        && action.visible(&game)
-        && !dialogs.blocked()
-    {
-        client.queue(action.intent());
+    if more.open && let Ok(&action) = buttons.get(event.entity) {
+        input.dispatch(action);
     }
 }
 
 pub fn keyboard(
     keys: Res<ButtonInput<KeyCode>>,
     options: Res<Options>,
-    game: Res<Session>,
-    mut client: ResMut<Client>,
-    dialogs: Dialogs,
+    more: Res<MoreMenu>,
+    mut input: MoreInput,
 ) {
-    if options.keybindings.just_pressed(keybindings::TIME, &keys)
-        && game.playing
-        && MoreAction::Time.visible(&game)
-        && !dialogs.blocked()
-    {
-        client.queue(MoreAction::Time.intent());
+    if !input.game.playing || keys.get_just_pressed().next().is_none() {
+        return;
+    }
+    for action in actions(Some(&more)) {
+        if options.keybindings.just_pressed(action.binding(), &keys) {
+            input.dispatch(action);
+        }
     }
 }
 

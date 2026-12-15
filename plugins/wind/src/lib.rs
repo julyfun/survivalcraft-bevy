@@ -26,16 +26,16 @@ pub fn authority(app: &mut App) {
 
 #[cfg(feature = "client")]
 pub fn client(app: &mut App) {
+    use sc_client::keybindings::Context;
     use sc_ui_hud::time_controls::{MoreActionSpec, MoreMenu};
+
+    const TRIGGER: &MoreActionSpec = &MoreActionSpec {
+        option: &ENABLED,
+        action: &Context::Creative.action("wind.trigger", "ui-wind-button", &[]),
+        icon,
+    };
+    MoreMenu::register(app, TRIGGER);
     presentation::install(app);
-    MoreMenu::register(
-        app,
-        &MoreActionSpec {
-            option: &ENABLED,
-            label: "ui-wind-button",
-            icon,
-        },
-    );
 }
 
 #[cfg(feature = "client")]
