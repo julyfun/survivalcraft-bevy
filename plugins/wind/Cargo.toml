@@ -1,0 +1,15 @@
+[package]
+name = "sc-wind"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+client = []
+dev = ["bevy/dynamic_linking"]
+
+[dependencies]
+bevy.workspace = true
+
+[lints]
+workspace = true

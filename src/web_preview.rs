@@ -149,6 +149,7 @@ pub fn start_local(
     settings: Option<String>,
     elapsed: f64,
 ) -> Result<bool, String> {
+    crate::plugins::register_authority();
     let catalog = Catalog::from_text(blocks, database).map_err(|error| error.to_string())?;
     let core = if let Some(save) = save {
         sc_sim::authority::Core::open_browser_save(&save, baseline.as_deref(), catalog)?

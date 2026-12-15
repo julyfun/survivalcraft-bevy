@@ -212,6 +212,13 @@ pub struct BodyEvents {
     pub footfalls: Vec<(BodyId, sc_world::locomotion_state::Footfall)>,
 }
 
+// Only the installer is process-wide. Each world owns its plugin state.
+static AUTHORITY_PLUGINS: std::sync::OnceLock<fn(&mut App)> = std::sync::OnceLock::new();
+
+pub fn register_authority_plugins(install: fn(&mut App)) {
+    AUTHORITY_PLUGINS.get_or_init(|| install);
+}
+
 pub struct AuthorityPlugin;
 impl Plugin for AuthorityPlugin {
     fn build(&self, app: &mut App) {
@@ -1095,6 +1102,9 @@ impl AuthorityWorld {
             .insert_resource(contacts::Profiles::load()?)
             .insert_resource(Terrain::new(0, true))
             .insert_resource(catalog);
+        if let Some(install) = AUTHORITY_PLUGINS.get() {
+            install(&mut app);
+        }
         Ok(Self {
             world: std::mem::take(app.world_mut()),
         })

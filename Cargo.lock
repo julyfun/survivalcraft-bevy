@@ -5071,6 +5071,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sc-wind"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+]
+
+[[package]]
 name = "sc-world"
 version = "0.1.0"
 dependencies = [
@@ -5320,6 +5327,7 @@ dependencies = [
  "sc-ui-hud",
  "sc-ui-menu",
  "sc-validation",
+ "sc-wind",
  "sc-world",
  "serde",
  "serde_json",

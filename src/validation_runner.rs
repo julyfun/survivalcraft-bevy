@@ -1,10 +1,7 @@
 //! Full CLI runner including QA validation, courses, and capture harnesses.
 use crate::*;
 
-#[cfg(feature = "client")]
-pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
-    sc_world::validate_authority()?;
-    validate_presentation()?;
+pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let mut seed = 9217;
     let mut explicit_seed = false;
     let mut flat = false;

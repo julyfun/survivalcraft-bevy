@@ -36,10 +36,14 @@ use sc_validation::*;
 
 #[cfg(feature = "client")]
 mod client_presentation;
+mod plugins;
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 mod web_preview;
 #[cfg(feature = "server")]
-pub use dedicated::run_cli as run_server;
+pub fn run_server() -> Result<(), Box<dyn std::error::Error>> {
+    plugins::register_authority();
+    dedicated::run_cli()
+}
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub use render::web_mesh::build as build_terrain_mesh;
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -62,7 +66,7 @@ mod integration_tests;
 #[cfg(all(feature = "client", feature = "validation"))]
 mod validation_runner;
 #[cfg(all(feature = "client", feature = "validation"))]
-pub use validation_runner::run_client;
+use validation_runner::run_game;
 #[cfg(all(target_os = "android", feature = "android-profile"))]
 mod android_profile;
 #[cfg(all(target_os = "android", feature = "client"))]
@@ -122,10 +126,16 @@ fn validate_presentation() -> Result<(), &'static str> {
     vertex_light::validate_metadata()
 }
 
-#[cfg(all(feature = "client", not(feature = "validation")))]
+#[cfg(feature = "client")]
 pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
+    plugins::register_authority();
     sc_world::validate_authority()?;
     validate_presentation()?;
+    run_game()
+}
+
+#[cfg(all(feature = "client", not(feature = "validation")))]
+fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let mut seed = 9217u32;
     let mut explicit_seed = false;
     let mut flat = false;
