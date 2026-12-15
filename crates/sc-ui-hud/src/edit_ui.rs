@@ -89,6 +89,8 @@ impl State {
 }
 #[derive(Component)]
 pub struct Panel;
+#[derive(Component)]
+struct DialogSkin;
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Frame,
@@ -170,6 +172,7 @@ pub fn setup(mut c: Commands, assets: Res<AssetServer>) {
         ))
         .with_children(|p| {
             p.spawn((
+                DialogSkin,
                 crate::inventory_skin::Skin("vital-dialog"),
                 crate::inventory_skin::SkinSize(Vec2::new(500., 300.)),
                 Pickable::IGNORE,
@@ -550,7 +553,7 @@ fn update(
     mut panel: Single<&mut crate::ui::panel_motion::Motion, With<Panel>>,
     mut parts: Query<(&Part, Option<&Slider>, &mut Node, Option<PartText>)>,
     mut labels: Query<(&Field, &mut Node), Without<Part>>,
-    mut skin: Single<&mut crate::inventory_skin::SkinSize>,
+    mut skin: Single<&mut crate::inventory_skin::SkinSize, With<DialogSkin>>,
 ) {
     panel.open = state.open();
     let Some(draft) = &state.draft else { return };
@@ -642,6 +645,41 @@ fn update(
 mod tests {
     use super::*;
     use sc_world::inventory::Slot;
+
+    #[test]
+    fn piston_dialog_opens_with_clothing_loaded() {
+        use crate::{inventory_skin::SkinSize, ui::panel_motion::Motion};
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .insert_resource(I18n::new(Some("en-US"), None).unwrap())
+            .init_resource::<State>()
+            .add_systems(Startup, (setup, crate::clothing_ui::setup))
+            .add_systems(Update, update);
+        app.update();
+
+        let world = app.world_mut();
+        let mut dialog = world.query_filtered::<&SkinSize, With<DialogSkin>>();
+        let mut clothing = world.query_filtered::<&SkinSize, Without<DialogSkin>>();
+        let mut panel = world.query_filtered::<&Motion, With<Panel>>();
+        let dialog_size = dialog.single(world).unwrap().0;
+        let clothing_size = clothing.single(world).unwrap().0;
+        let piston = Slot {
+            value: 237,
+            count: 1,
+        };
+        let Some(Editor::Parameter(draft)) = held(0, piston) else {
+            panic!("expected a piston draft");
+        };
+        world.resource_mut::<State>().draft = Some(draft);
+        app.update();
+
+        let world = app.world_mut();
+        assert!(panel.single(world).unwrap().open);
+        assert_ne!(dialog.single(world).unwrap().0, dialog_size);
+        assert_eq!(clothing.single(world).unwrap().0, clothing_size);
+    }
 
     #[test]
     fn held_editor_requires_a_supported_nonempty_slot() {
