@@ -138,15 +138,12 @@ pub fn drive(
             };
             let mut icon_sizes = Vec::new();
             for value in [9, 29] {
-                let Some(handle) = view.icons.image(value) else {
+                let Some(icon) = view.icons.image(value) else {
                     return;
                 };
-                let Some(image) = view.images.get(handle.id()) else {
-                    return;
-                };
-                let size = image.texture_descriptor.size;
-                assert_eq!((size.width, size.height), (192, 192));
-                icon_sizes.push([value, size.width, size.height]);
+                let size = icon.rect.size().as_uvec2();
+                assert_eq!(size, UVec2::splat(192));
+                icon_sizes.push([value, size.x, size.y]);
             }
             let Some(source) = sc_client::capture_output::require_option(
                 &mut exit,

@@ -1,9 +1,12 @@
 //! Original registered creative values in stable DisplayOrder, including variant categories.
+use crate::inventory::{HOT_SLOTS, SLOTS};
 use sc_core::builtin::Json;
 use serde::Deserialize;
+use std::sync::LazyLock;
 
 pub const COUNT: u32 = 9999;
 pub const CAPACITY: u32 = 99980001;
+const PAGE_SIZE: usize = 32;
 #[derive(Deserialize)]
 pub struct Entry {
     pub value: u32,
@@ -35,28 +38,26 @@ pub fn catalog() -> &'static Catalog {
 pub fn non_duplicable(value: u32) -> bool {
     catalog().non_duplicable.contains(&(value & 1023))
 }
-pub fn indices(category: usize) -> Vec<usize> {
-    let data = catalog();
-    let Some(name) = data.categories.get(category) else {
-        return Vec::new();
-    };
-    if name == "User" {
-        return (10..26).collect();
-    }
-    data.entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| &e.category == name)
-        .map(|(i, _)| 26 + i)
-        .collect()
+pub fn indices(category: usize) -> &'static [usize] {
+    static BY_CATEGORY: LazyLock<Vec<Vec<usize>>> = LazyLock::new(|| {
+        let data = catalog();
+        let index = |name: &str| data.categories.iter().position(|c| c == name);
+        let mut groups = vec![Vec::new(); data.categories.len()];
+        for (i, entry) in data.entries.iter().enumerate() {
+            if let Some(c) = index(&entry.category) {
+                groups[c].push(SLOTS + i);
+            }
+        }
+        if let Some(c) = index("User") {
+            groups[c] = (HOT_SLOTS..SLOTS).collect();
+        }
+        groups
+    });
+    BY_CATEGORY.get(category).map_or(&[], Vec::as_slice)
 }
 pub fn pages(category: usize) -> usize {
-    indices(category).len().div_ceil(32)
+    indices(category).len().div_ceil(PAGE_SIZE)
 }
-pub fn page_slots(category: usize, page: usize) -> Vec<usize> {
-    indices(category)
-        .into_iter()
-        .skip(page.saturating_mul(32))
-        .take(32)
-        .collect()
+pub fn page_slots(category: usize, page: usize) -> &'static [usize] {
+    indices(category).chunks(PAGE_SIZE).nth(page).unwrap_or(&[])
 }

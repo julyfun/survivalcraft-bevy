@@ -616,28 +616,7 @@ impl Geometry {
         mesh
     }
     pub fn mesh(&self) -> Mesh {
-        self.build(false)
-    }
-    pub fn projected_mesh(&self) -> Mesh {
-        self.build(true)
-    }
-    fn build(&self, projected: bool) -> Mesh {
-        let positions: Vec<_> = self
-            .vertices
-            .iter()
-            .map(|v| {
-                if projected {
-                    // Original widget clip XY to the 1.8-world-unit icon viewport. Reverse depth only.
-                    [
-                        v.position[0] * 0.9,
-                        v.position[1] * 0.9,
-                        (0.5 - v.position[2]) * 20.,
-                    ]
-                } else {
-                    v.position
-                }
-            })
-            .collect();
+        let positions: Vec<_> = self.vertices.iter().map(|v| v.position).collect();
         let uv: Vec<_> = self.vertices.iter().map(|v| v.uv).collect();
         let colors: Vec<_> = self
             .vertices

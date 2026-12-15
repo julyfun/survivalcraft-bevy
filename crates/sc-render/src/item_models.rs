@@ -109,19 +109,24 @@ pub fn mesh(value: u32) -> Option<Mesh> {
     )
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct IconRegion {
+    pub image: Handle<Image>,
+    pub rect: Rect,
+}
+
 #[derive(Resource)]
 pub struct Icons {
     pub blocks: Handle<Image>,
-    pub layout: Handle<TextureAtlasLayout>,
-    pub items: std::collections::BTreeMap<u32, Handle<Image>>,
-    pub editors: std::collections::BTreeMap<u32, Handle<Image>>,
+    pub items: std::collections::BTreeMap<u32, IconRegion>,
+    pub editors: std::collections::BTreeMap<u32, IconRegion>,
 }
 
 impl Icons {
-    pub fn editor_image(&self, value: u32) -> Option<&Handle<Image>> {
+    pub fn editor_image(&self, value: u32) -> Option<&IconRegion> {
         crate::draw_models::editor_model(value).and_then(|m| self.editors.get(&m.value))
     }
-    pub fn image(&self, value: u32) -> Option<&Handle<Image>> {
+    pub fn image(&self, value: u32) -> Option<&IconRegion> {
         crate::draw_models::model(value).and_then(|m| self.items.get(&m.value))
     }
 }

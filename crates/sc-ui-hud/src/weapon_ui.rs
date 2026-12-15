@@ -31,6 +31,7 @@ impl Plugin for WeaponUiPlugin {
                 .chain()
                 .run_if(sc_client::bridge::world_active)
                 .after(sc_client::client::receive)
+                .after(sc_render::item_icons::request)
                 .before(crate::creative_ui::mount)
                 .before(crate::inventory_ui::input)
                 .before(sc_client::client::send_input),
@@ -382,7 +383,7 @@ pub fn update(
     mut target: Single<&mut Cell, With<ProcessingOnly>>,
     mut title: Single<&mut Text, (With<Title>, Without<Instruction>)>,
     mut instruction: Single<&mut Text, (With<Instruction>, Without<Title>)>,
-    mut preview: Single<&mut ImageNode, With<Preview>>,
+    preview: Single<&mut ImageNode, With<Preview>>,
     mut wear: Query<(&Wear, &mut ImageNode, &mut Node), Without<Preview>>,
 ) {
     panel.open = game.weapon_edit.is_some() && game.world_ui_page() == Page::Craft;
@@ -398,12 +399,7 @@ pub fn update(
         let next_instruction =
             locale.text(instruction_key(sc_world::weapon_editor::instruction(value)));
         sc_i18n::native_fonts::set_text(&mut instruction, &next_instruction);
-        if let Some(image) = icons.editor_image(value) {
-            preview.image = image.clone();
-            preview.color = Color::WHITE;
-        } else {
-            preview.color = Color::NONE;
-        }
+        crate::inventory_ui::set_icon(preview.into_inner(), icons.editor_image(value), Color::WHITE);
         let durability = sc_world::item_damage::properties(value).durability;
         for (row, mut image, mut node) in &mut wear {
             node.display = if game.survival && durability > 0 {

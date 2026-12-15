@@ -378,7 +378,12 @@ pub fn observe(mut state: ResMut<Capture>, o: Observations, mut exit: MessageWri
         entry["points"] = serde_json::Value::Object(points);
         entry["counts"]=serde_json::json!(o.counts.iter().filter(|(_,t,_,_,_)|!t.0.is_empty()).map(|(c,t,font,shadow,n)|serde_json::json!({"slot":c.0,"value":t.0,"pericles":sc_i18n::native_fonts::asset(&font.font,sc_i18n::native_fonts::PERICLES).is_some(),"shadow":shadow.is_some(),"right":format!("{:?}",n.right),"bottom":format!("{:?}",n.bottom)})).collect::<Vec<_>>());
         entry["chest"] = serde_json::json!(o.game.chest.slots);
-        entry["tool_icons"]=serde_json::json!(o.game.chest.slots.iter().filter(|s|s.count>0).filter_map(|s|o.icons.image(s.value).and_then(|h|o.images.get(h.id())).map(|image|serde_json::json!({"value":s.value,"width":image.texture_descriptor.size.width,"height":image.texture_descriptor.size.height}))).collect::<Vec<_>>());
+        entry["tool_icons"] = serde_json::json!(o.game.chest.slots.iter()
+            .filter(|s| s.count > 0)
+            .filter_map(|s| {
+                let size = o.icons.image(s.value)?.rect.size().as_uvec2();
+                Some(serde_json::json!({"value": s.value, "width": size.x, "height": size.y}))
+            }).collect::<Vec<_>>());
     }
 }
 fn captured(

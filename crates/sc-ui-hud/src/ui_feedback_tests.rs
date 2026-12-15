@@ -6,17 +6,11 @@ fn crafting_preview_waits_for_its_own_ready_icon_without_atlas_or_stale_flash() 
     game.inventory = sc_world::inventory::Inventory::default();
     game.open_bench(2);
     let result = game.crafting.address(4);
-    game.crafting.slots[4] = Slot {
-        value: 21,
-        count: 4,
-    };
     let mut images = Assets::<Image>::default();
     let old = images.add(Image::default());
-    let ready21 = images.add(Image::default());
-    let ready27 = images.add(Image::default());
-    let icons = sc_render::item_models::Icons {
+    let atlas = images.add(Image::default());
+    let icons = Icons {
         blocks: old.clone(),
-        layout: default(),
         items: default(),
         editors: default(),
     };
@@ -32,34 +26,19 @@ fn crafting_preview_waits_for_its_own_ready_icon_without_atlas_or_stale_flash() 
         .world_mut()
         .spawn((CellImage(result), ImageNode::new(old)))
         .id();
-    app.update();
-    assert_eq!(
-        app.world().get::<ImageNode>(entity).unwrap().color,
-        Color::NONE
-    );
-    app.world_mut()
-        .resource_mut::<sc_render::item_models::Icons>()
-        .items
-        .insert(21, ready21.clone());
-    app.update();
-    let image = app.world().get::<ImageNode>(entity).unwrap();
-    assert_eq!(image.image, ready21);
-    assert_eq!(image.color, Color::WHITE);
-    app.world_mut().resource_mut::<Session>().crafting.slots[4] = Slot {
-        value: 27,
-        count: 1,
-    };
-    app.update();
-    assert_eq!(
-        app.world().get::<ImageNode>(entity).unwrap().color,
-        Color::NONE
-    );
-    app.world_mut()
-        .resource_mut::<sc_render::item_models::Icons>()
-        .items
-        .insert(27, ready27.clone());
-    app.update();
-    let image = app.world().get::<ImageNode>(entity).unwrap();
-    assert_eq!(image.image, ready27);
-    assert!(image.texture_atlas.is_none());
+    for (value, count, x) in [(21, 4, 0.), (27, 1, 32.)] {
+        app.world_mut().resource_mut::<Session>().crafting.slots[4] = Slot { value, count };
+        app.update();
+        assert_eq!(app.world().get::<ImageNode>(entity).unwrap().color, Color::NONE);
+        let rect = Rect::new(x, 0., x + 32., 32.);
+        app.world_mut().resource_mut::<Icons>().items.insert(
+            value, IconRegion { image: atlas.clone(), rect },
+        );
+        app.update();
+        let image = app.world().get::<ImageNode>(entity).unwrap();
+        assert_eq!(image.image, atlas);
+        assert_eq!(image.rect, Some(rect));
+        assert_eq!(image.color, Color::WHITE);
+        assert!(image.texture_atlas.is_none());
+    }
 }

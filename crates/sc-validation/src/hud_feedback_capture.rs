@@ -334,10 +334,10 @@ pub fn observe(
     mut state: ResMut<Capture>,
     game: Res<Session>,
     icons: Res<sc_render::item_models::Icons>,
-    cells: Query<(&sc_ui_hud::inventory_ui::CellImage, &ImageNode)>,
+    panels: sc_ui_hud::ui::panel_motion::ActivePanel,
+    cells: Query<(Entity, &sc_ui_hud::inventory_ui::CellImage, &ImageNode)>,
     labels: Query<(&Text, &TextFont)>,
-    native: Res<sc_i18n::native_fonts::Fonts>,
-    fonts: Res<Assets<Font>>,
+    (native, fonts): (Res<sc_i18n::native_fonts::Fonts>, Res<Assets<Font>>),
 ) {
     if !state.enabled || (state.phase == 0 && !state.pending) {
         return;
@@ -357,16 +357,16 @@ pub fn observe(
     if game.survival && (23..=24).contains(&state.phase) {
         let slot = game.inventory_slot(sc_world::crafting_table::RESULT);
         if slot.count > 0 {
-            let Some((_, image)) = cells
+            let Some((_, _, image)) = cells
                 .iter()
-                .find(|(c, _)| c.0 == sc_world::crafting_table::RESULT)
+                .find(|(entity, c, _)| c.0 == sc_world::crafting_table::RESULT && panels.contains(*entity))
             else {
                 return;
             };
             if image.color != Color::NONE {
                 assert_eq!(
-                    Some(&image.image),
-                    icons.image(slot.value),
+                    Some((&image.image, image.rect)),
+                    icons.image(slot.value).map(|icon| (&icon.image, Some(icon.rect))),
                     "Craft result flashed an unrelated image"
                 );
                 assert!(image.texture_atlas.is_none());

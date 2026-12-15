@@ -431,7 +431,6 @@ fn hotbar_highlight_updates_same_frame_before_inventory_setup() {
         .insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap())
         .insert_resource(sc_render::item_models::Icons {
             blocks: Handle::default(),
-            layout: Handle::default(),
             items: default(),
             editors: default(),
         })

@@ -242,8 +242,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
     animated_texture::install(app);
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     performance_ui::web::install(app);
-    app.world_mut()
-        .get_resource_or_insert_with(|| item_icons::Precache(false));
+    item_icons::install(app);
     app.world_mut()
         .get_resource_or_insert_with(|| behavior_ui::CaptureInput(false));
     app.world_mut()
@@ -501,7 +500,6 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                         walk_bob::restore,
                         client::receive,
                         item_icons::request,
-                        item_icons::render,
                     )
                         .chain()
                         .run_if(world_active),

@@ -2361,7 +2361,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         || capture_server_entry
         || capture_server_setup.is_some()
         || capture_entry_readiness;
-    let show_window = cfg!(target_os = "macos") || !(capture_controls_window || capture_loose);
+    let show_window = cfg!(target_os = "macos") || !(capture_controls_window || capture_loose || precache_icons);
     let mut task_pools = bevy::app::TaskPoolPlugin::default();
     if cfg!(target_os = "android") {
         // Transform propagation can run inline with one compute worker.

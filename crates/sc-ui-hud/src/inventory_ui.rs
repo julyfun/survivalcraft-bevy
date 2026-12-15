@@ -7,6 +7,7 @@ use sc_client::{
     Session,
     client::Client,
 };
+use sc_render::item_models::{IconRegion, Icons};
 use sc_world::{
     inventory::Slot,
     protocol::Intent,
@@ -882,10 +883,41 @@ fn visible_slot(game: &Session, gesture: &Gesture, index: usize) -> Slot {
 #[derive(SystemParam)]
 pub struct View<'w> {
     game: Res<'w, Session>,
-    icons: Res<'w, sc_render::item_models::Icons>,
+    icons: Res<'w, Icons>,
     gesture: Res<'w, Gesture>,
     catalog: Res<'w, sc_world::catalog::Catalog>,
 }
+
+pub(crate) fn set_icon(mut node: Mut<ImageNode>, icon: Option<&IconRegion>, tint: Color) {
+    let transparent = bevy::image::TRANSPARENT_IMAGE_HANDLE;
+    let (image, rect, color) = match icon {
+        Some(icon) => (&icon.image, Some(icon.rect), tint),
+        None => (&transparent, None, Color::NONE),
+    };
+    if node.image != *image || node.rect != rect || node.color != color || node.texture_atlas.is_some()
+    {
+        *node = ImageNode { image: image.clone(), rect, color, ..default() };
+    }
+}
+
+fn slot_icon(node: Mut<ImageNode>, slot: Slot, icons: &Icons, catalog: &sc_world::catalog::Catalog) {
+    if slot.count == 0 {
+        return set_icon(node, None, Color::NONE);
+    }
+    let icon = icons.image(slot.value);
+    // Only values without a projected model use the flat block texture.
+    if icon.is_some() || sc_render::draw_models::model(slot.value).is_some() {
+        return set_icon(node, icon, Color::WHITE);
+    }
+    let index = catalog.icon_slot(slot.value);
+    let min = UVec2::new(index % 16, index / 16).as_vec2() * 32.;
+    let block = IconRegion {
+        image: icons.blocks.clone(),
+        rect: Rect::from_corners(min, min + Vec2::splat(32.)),
+    };
+    set_icon(node, Some(&block), catalog.icon_tint(slot.value));
+}
+
 pub fn display(
     view: View,
     panels: crate::ui::panel_motion::ActivePanel,
@@ -915,42 +947,8 @@ pub fn display(
             );
         border.set_if_neq(BorderColor::all(Color::NONE));
     }
-    for (_, cell, mut image) in images.iter_mut().filter(|row| panels.contains(row.0)) {
-        let slot = visible_slot(&game, &gesture, cell.0);
-        if slot.count == 0 {
-            if image.color != Color::NONE {
-                image.color = Color::NONE;
-            }
-            continue;
-        }
-        let (color, texture, atlas) = if let Some(icon) = icons.image(slot.value) {
-            (Color::WHITE, Some(icon), None)
-        } else if sc_render::draw_models::model(slot.value).is_some() {
-            // A canonical 3D icon is still being rendered. Never flash a
-            // different flat block texture into a newly populated slot.
-            (Color::NONE, None, None)
-        } else {
-            let atlas = TextureAtlas {
-                layout: icons.layout.clone(),
-                index: catalog.icon_slot(slot.value) as usize,
-            };
-            (
-                catalog.icon_tint(slot.value),
-                Some(&icons.blocks),
-                Some(atlas),
-            )
-        };
-        if let Some(handle) = texture
-            && image.image != *handle
-        {
-            image.image = handle.clone();
-        }
-        if image.color != color {
-            image.color = color;
-        }
-        if image.texture_atlas != atlas {
-            image.texture_atlas = atlas;
-        }
+    for (_, cell, image) in images.iter_mut().filter(|row| panels.contains(row.0)) {
+        slot_icon(image, visible_slot(&game, &gesture, cell.0), &icons, &catalog);
     }
     for (_, cell, mut text) in counts.iter_mut().filter(|row| panels.contains(row.0)) {
         let n = visible_slot(&game, &gesture, cell.0).count;
@@ -1201,19 +1199,7 @@ pub fn drag_feedback(
     if widgets.count.0 != number {
         widgets.count.0 = number;
     }
-    let image = &mut *widgets.image;
-    image.color = Color::WHITE;
-    if let Some(icon) = icons.image(press.source.value) {
-        image.image = icon.clone();
-        image.texture_atlas = None;
-    } else {
-        image.image = icons.blocks.clone();
-        image.color = catalog.icon_tint(press.source.value);
-        image.texture_atlas = Some(TextureAtlas {
-            layout: icons.layout.clone(),
-            index: catalog.icon_slot(press.source.value) as usize,
-        });
-    }
+    slot_icon(widgets.image.into_inner(), press.source, &icons, &catalog);
     let over = cells
         .iter()
         .find(|(entity, cell, node, transform, visible)| {
