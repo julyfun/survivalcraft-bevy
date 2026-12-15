@@ -262,7 +262,7 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    right: Val::Px(30.),
+                    right: Val::Px(frontend::SLIDER_THUMB_SIZE.x),
                     left: Val::Px(0.),
                     top: Val::Px(0.),
                     bottom: Val::Px(0.),
@@ -271,21 +271,7 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
                 },
                 Pickable::IGNORE,
             ))
-            .with_child((
-                SliderThumb,
-                Thumb(setting),
-                frontend::bevel(
-                    Node {
-                        position_type: PositionType::Absolute,
-                        width: Val::Px(30.),
-                        height: Val::Px(45.),
-                        ..default()
-                    },
-                    ButtonStyle::Neutral,
-                ),
-                // The track owns the pointer; Bevy still measures the thumb when dragging.
-                Pickable::IGNORE,
-            ));
+            .with_child((SliderThumb, Thumb(setting), frontend::slider_thumb()));
         })
         .observe(slide);
         p.spawn((

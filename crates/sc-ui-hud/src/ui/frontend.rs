@@ -175,7 +175,24 @@ pub fn button(width: f32, size: f32, style: ButtonStyle) -> impl Bundle {
     )
 }
 
-pub fn bevel(node: Node, style: ButtonStyle) -> impl Bundle {
+pub const SLIDER_THUMB_SIZE: Vec2 = Vec2::new(30., 45.);
+
+pub fn slider_thumb() -> impl Bundle {
+    (
+        bevel(
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Px(SLIDER_THUMB_SIZE.x),
+                height: Val::Px(SLIDER_THUMB_SIZE.y),
+                ..default()
+            },
+            ButtonStyle::Neutral,
+        ),
+        Pickable::IGNORE,
+    )
+}
+
+fn bevel(node: Node, style: ButtonStyle) -> impl Bundle {
     let (fill, edges) = style.finish(false, false, false);
     (
         Node {

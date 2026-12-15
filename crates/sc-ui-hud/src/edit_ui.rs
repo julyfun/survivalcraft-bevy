@@ -1,6 +1,7 @@
 //! Shared target selection, input and dialog lifecycle.
 use crate::{
     piston_ui::{self, Field},
+    ui::frontend::{self, SLIDER_THUMB_SIZE},
     voltage_ui,
 };
 use bevy::{
@@ -120,15 +121,15 @@ pub(crate) struct SliderLayout {
 }
 
 impl SliderLayout {
-    fn node(self, part: Part) -> Node {
+    fn node(self, part: Part, current: &Node) -> Node {
         match part {
             Part::Track => rect(self.x, self.y, self.width, self.height),
-            Part::Thumb => rect(
-                (self.width - 30.) * self.fraction,
-                ((self.height - 45.) / 2.).max(0.),
-                30.,
-                45.,
-            ),
+            Part::Thumb => Node {
+                left: Val::Px((self.width - SLIDER_THUMB_SIZE.x) * self.fraction),
+                top: Val::Px(((self.height - SLIDER_THUMB_SIZE.y) / 2.).max(0.)),
+                display: Display::Flex,
+                ..current.clone()
+            },
             Part::Rail => rect(10., (self.height - 6.) / 2., self.width - 20., 6.),
             Part::Value => self.value,
             _ => unreachable!(),
@@ -209,14 +210,7 @@ pub fn setup(mut c: Commands, assets: Res<AssetServer>) {
                         BackgroundColor(Color::srgb_u8(24, 112, 0)),
                         Pickable::IGNORE,
                     ));
-                    s.spawn((
-                        slider,
-                        Part::Thumb,
-                        Node::default(),
-                        BorderColor::all(Color::srgb_u8(180, 180, 180)),
-                        BackgroundColor(Color::srgb_u8(96, 96, 96)),
-                        Pickable::IGNORE,
-                    ));
+                    s.spawn((slider, Part::Thumb, frontend::slider_thumb()));
                 });
                 p.spawn((
                     slider,
@@ -489,7 +483,7 @@ pub fn controls(
                 cursor.x * window.scale_factor() - (transform.translation.x - node.size().x / 2.);
             let old = draft.parameter;
             let width = node.size().x;
-            let thumb = |logical_width| width * 30. / logical_width;
+            let thumb = |logical_width| width * SLIDER_THUMB_SIZE.x / logical_width;
             match (&mut draft.parameter, slider) {
                 (Parameter::Scalar(kind, level), Slider::Scalar) => {
                     *level = kind.dragged(x, width, thumb(voltage_ui::width(*kind)));
@@ -507,7 +501,7 @@ pub fn controls(
                 _ => continue,
             }
             if draft.parameter != old && game.sound {
-                crate::ui::frontend::click(&mut commands, &assets);
+                frontend::click(&mut commands, &assets);
             }
         }
     }
@@ -626,7 +620,7 @@ fn update(
                     node.display = Display::None;
                     continue;
                 };
-                layout.node(*part)
+                layout.node(*part, &node)
             }
         };
         node.set_if_neq(layout);
