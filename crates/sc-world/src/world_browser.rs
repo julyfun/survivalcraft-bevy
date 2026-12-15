@@ -188,7 +188,9 @@ pub struct Settings {
     pub supernatural: bool,
     #[serde(rename = "IsFriendlyFireEnabled")]
     pub friendly_fire: bool,
-    #[serde(rename = "JoinAccess", default)]
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extensions: crate::extensions::Capabilities,
+    #[serde(rename = "JoinAccess", default, skip_serializing_if = "crate::server_management::JoinAccess::is_allowed")]
     pub join_access: crate::server_management::JoinAccess,
     #[serde(rename = "StartingPositionMode")]
     pub starting_position: u8,
@@ -234,6 +236,7 @@ impl Default for Settings {
             mechanics: true,
             supernatural: true,
             friendly_fire: true,
+            extensions: crate::extensions::defaults(),
             join_access: crate::server_management::JoinAccess::Allowed,
             starting_position: 0,
             terrain: 0,
@@ -252,6 +255,21 @@ impl Default for Settings {
     }
 }
 impl Settings {
+    pub fn from_rules(rules: &crate::world_rules::Rules, seed: Text) -> Self {
+        Self {
+            name: rules.name.as_str().into(),
+            original_version: rules.original_serialization_version.clone(),
+            mode: rules.mode as u8,
+            respawn: rules.adventure_respawn,
+            mechanics: rules.survival_mechanics,
+            friendly_fire: rules.friendly_fire,
+            join_access: rules.join_access,
+            extensions: rules.extensions.clone(),
+            seed,
+            ..Self::default()
+        }
+    }
+
     pub fn rules(&self) -> Result<crate::world_rules::Rules, String> {
         let mode = *Mode::ALL
             .get(self.mode as usize)
@@ -263,29 +281,26 @@ impl Settings {
             adventure_respawn: self.respawn,
             survival_mechanics: self.mechanics,
             friendly_fire: self.friendly_fire,
+            extensions: self.extensions.clone(),
             join_access: self.join_access,
         })
     }
     /// Fail closed until the corresponding generation adapters are implemented.
-    pub fn validate_supported(&self) -> Result<(), String> {
+    pub fn validate_supported(&self) -> Result<crate::world_rules::Rules, String> {
         if !self.name.valid_name() || self.seed.0.len() > TEXT_LIMIT {
             return Err("Invalid world name or seed length".into());
         }
         String::from_utf16(&self.seed.0).map_err(|e| e.to_string())?;
-        self.rules()?;
-        let baseline = Self {
-            name: self.name.clone(),
-            seed: self.seed.clone(),
-            mode: self.mode,
-            original_version: self.original_version.clone(),
-            respawn: self.respawn,
-            mechanics: self.mechanics,
-            friendly_fire: self.friendly_fire,
-            join_access: self.join_access,
-            ..Default::default()
-        };
-        if self != &baseline {
+        let rules = self.rules()?;
+        if *self != Self::from_rules(&rules, self.seed.clone()) {
             return Err("These world options are not supported by the generator yet".into());
+        }
+        Ok(rules)
+    }
+
+    pub fn validate_saved(&self, rules: &crate::world_rules::Rules) -> Result<(), String> {
+        if self.validate_supported()? != *rules {
+            return Err("Saved world settings/rules mismatch".into());
         }
         Ok(())
     }
@@ -385,6 +400,7 @@ impl Settings {
             && self.mechanics == other.mechanics
             && self.supernatural == other.supernatural
             && self.friendly_fire == other.friendly_fire
+            && self.extensions == other.extensions
             && self.join_access == other.join_access
             && self.texture == other.texture
             && self.palette == other.palette

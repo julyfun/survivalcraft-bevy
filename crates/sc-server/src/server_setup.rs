@@ -2,7 +2,7 @@
 //! lease, validation, generation and durable commit. No renderer or UI dependency.
 #[cfg(not(target_arch = "wasm32"))]
 use crate::server_management::{Action, Challenge, ServerKey, Status};
-use sc_sim::authority::{Config, Core};
+use sc_sim::authority::Core;
 use sc_world::{
     catalog::Catalog,
     protocol::*,
@@ -22,7 +22,7 @@ use std::{
 
 pub struct Visitor {
     pub io: ServerIo,
-    pub hello: Option<(String, Option<String>)>,
+    pub hello: Option<(String, sc_world::extensions::Capabilities)>,
     pub last: Instant,
     pub shown: Option<SetupState>,
     order: Option<u64>,
@@ -194,8 +194,8 @@ impl Service {
                 // The original TCP sockets and player identities survive the
                 // handoff. Creation grants no local_owner/admin privileges.
                 for visitor in lobby.visitors.drain(..) {
-                    if let Some((name, token)) = visitor.hello {
-                        runtime.admit(visitor.io, name, token);
+                    if let Some((name, capabilities)) = visitor.hello {
+                        runtime.admit(visitor.io, name, capabilities);
                     } else {
                         runtime.admit_pending(visitor.io);
                     }
@@ -227,6 +227,15 @@ impl Service {
         Ok(())
     }
 }
+fn setup_message(state: SetupState, error: String) -> ServerMessage {
+    ServerMessage::WorldSetup {
+        version: VERSION,
+        capabilities: sc_world::extensions::capabilities(),
+        state,
+        error,
+    }
+}
+
 impl Lobby {
     fn poll(&mut self) -> Result<Option<Core>, String> {
         if self.lease.is_none() {
@@ -319,11 +328,7 @@ impl Lobby {
                                 Err(error) => error,
                                 _ => "ui-server-setup-not-owner".into(),
                             };
-                            let _ = visitor.io.send(&ServerMessage::WorldSetup {
-                                version: VERSION,
-                                state: visitor.shown.unwrap_or(SetupState::Waiting),
-                                error,
-                            });
+                            let _ = visitor.io.send(&setup_message(visitor.shown.unwrap_or(SetupState::Waiting), error));
                         } else {
                             let error = match action {
                                 Ok(Action::Create {
@@ -346,6 +351,7 @@ impl Lobby {
                     }
                     ClientMessage::Hello {
                         version,
+                        capabilities,
                         name,
                         token,
                         ..
@@ -365,7 +371,7 @@ impl Lobby {
                             break;
                         }
                         visitor.io.compress_output();
-                        visitor.hello = Some((name.trim().into(), None));
+                        visitor.hello = Some((name.trim().into(), capabilities));
                         visitor.order = Some(self.next_order);
                         self.next_order += 1;
                         if owner.is_none() {
@@ -383,17 +389,9 @@ impl Lobby {
                             && visitor.shown == Some(SetupState::Create)
                             && proposal.is_none()
                         {
-                            let _ = visitor.io.send(&ServerMessage::WorldSetup {
-                                version: VERSION,
-                                state: SetupState::Create,
-                                error: "ui-server-password-required".into(),
-                            });
+                            let _ = visitor.io.send(&setup_message(SetupState::Create, "ui-server-password-required".into()));
                         } else {
-                            let _ = visitor.io.send(&ServerMessage::WorldSetup {
-                                version: VERSION,
-                                state: SetupState::Waiting,
-                                error: "ui-server-setup-not-owner".into(),
-                            });
+                            let _ = visitor.io.send(&setup_message(SetupState::Waiting, "ui-server-setup-not-owner".into()));
                         }
                     }
                     ClientMessage::Goodbye => {
@@ -411,7 +409,12 @@ impl Lobby {
             proposal.filter(|(i, _, _, _)| !dead.contains(i))
         {
             let standalone = self.visitors[owner].hello.is_none();
-            let result = self.create(settings, password.as_deref(), join_password.as_deref());
+            let result = self.visitors[owner]
+                .hello
+                .as_ref()
+                .map_or(Ok(()), |(_, caps)| sc_world::extensions::require(&settings.extensions, caps))
+                .map_err(String::from)
+                .and_then(|()| self.create(settings, password.as_deref(), join_password.as_deref()));
             match result {
                 Ok(core) => {
                     if standalone {
@@ -450,11 +453,7 @@ impl Lobby {
                             visitor.shown = None;
                         }
                         self.visitors[owner].shown = Some(SetupState::Create);
-                        let _ = self.visitors[owner].io.send(&ServerMessage::WorldSetup {
-                            version: VERSION,
-                            state: SetupState::Create,
-                            error: ui_error,
-                        });
+                        let _ = self.visitors[owner].io.send(&setup_message(SetupState::Create, ui_error));
                     }
                 }
             }
@@ -485,11 +484,7 @@ impl Lobby {
             if visitor.shown != Some(state) {
                 visitor
                     .io
-                    .send(&ServerMessage::WorldSetup {
-                        version: VERSION,
-                        state,
-                        error: String::new(),
-                    })
+                    .send(&setup_message(state, String::new()))
                     .unwrap_or(());
                 visitor.shown = Some(state);
             }
@@ -498,43 +493,28 @@ impl Lobby {
     }
     pub fn create(
         &mut self,
-        mut settings: Settings,
+        settings: Settings,
         password: Option<&str>,
         join_password: Option<&str>,
     ) -> Result<Core, String> {
+        // Validate the proposal before mode normalization can hide unsupported fields.
         settings.validate_supported()?;
-        if !sc_world::world_browser::NEW_MODES.contains(&settings.mode)
-            || settings.original_version != "2.4"
-        {
+        if settings.original_version != "2.4" {
             return Err("Unsupported new-world settings".into());
         }
-        settings.setup_players();
-        settings.validate_supported()?;
+        let (settings, mut config) =
+            crate::world_library::new_config(settings, self.started.elapsed().as_millis() as u64)?;
+        config.save.clone_from(&self.save);
+        config.natural_spawning = self.natural_spawning;
         // The client never chooses a path, supplies a save, or overwrites one.
         if self.save.try_exists().map_err(|e| e.to_string())? {
             return Err("World already exists".into());
         }
         for v in &mut self.visitors {
-            let _ = v.io.send(&ServerMessage::WorldSetup {
-                version: VERSION,
-                state: SetupState::Creating,
-                error: String::new(),
-            });
+            let _ = v.io.send(&setup_message(SetupState::Creating, String::new()));
         }
-        let mut core = Core::open(
-            Config {
-                natural_spawning: self.natural_spawning,
-                seed: settings.generator_seed(self.started.elapsed().as_millis() as u64),
-                flat: false,
-                survival: settings.mode != 0,
-                save: self.save.clone(),
-                source: None,
-            },
-            self.catalog.clone(),
-        )?;
         let join_access = settings.join_access;
-        core.apply_initial_rules(settings.rules()?)?;
-        core.simulation.set_world_settings(Some(settings));
+        let mut core = crate::world_library::initialize(config, settings, self.catalog.clone())?;
         #[cfg(not(target_arch = "wasm32"))]
         {
             core.enable_management(password)?;

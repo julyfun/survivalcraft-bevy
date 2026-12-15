@@ -82,6 +82,16 @@ pub(super) fn draw(
                 );
             });
         }
+        for option in sc_world::extensions::options() {
+            let on = option.enabled(&browser.form.extensions);
+            if option.enabled(&browser.capabilities)
+                && (on || !browser.form.extensions.contains_key(option.id))
+            {
+                option_rows::row(p, option.label, LABEL_COLOR, |p| {
+                    option_button(p, crate::client_options::state_key(on), Action::Extension(option));
+                });
+            }
+        }
         option_rows::row(p, "ui-option-join-access", LABEL_COLOR, |p| {
             option_button(
                 p,

@@ -24,6 +24,10 @@ pub enum JoinAccess {
 impl JoinAccess {
     pub const ALL: [Self; 3] = [Self::Allowed, Self::PasswordRequired, Self::NotAllowed];
 
+    pub fn is_allowed(&self) -> bool {
+        *self == Self::Allowed
+    }
+
     pub fn next(self) -> Self {
         match self {
             Self::Allowed => Self::PasswordRequired,
@@ -88,6 +92,8 @@ impl JoinPolicy {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub capabilities: crate::extensions::Capabilities,
     pub version: u32,
     pub world: Option<WorldInfo>,
     pub challenge: Option<Challenge>,
@@ -120,6 +126,7 @@ impl Status {
     pub fn new(world: Option<WorldInfo>, challenge: Option<Challenge>) -> Self {
         Self {
             version: VERSION,
+            capabilities: crate::extensions::capabilities(),
             world,
             challenge,
         }

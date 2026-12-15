@@ -158,6 +158,7 @@ ui-server-connecting = 正在连接……
 ui-server-invalid-address = 请输入 IP 地址和端口，例如 127.0.0.1:40100。
 ui-server-invalid-player = 请输入 1～32 个字符的角色名。
 ui-server-failed = 连接失败
+ui-server-extension-required = 此世界需要的插件缺失或版本不匹配。请安装匹配版本后再加入。
 ui-server-incompatible = 客户端与服务器版本不同，请更新两端。
 ui-server-version = 协议 v{ $version }
 ui-server-version-incompatible = 不兼容

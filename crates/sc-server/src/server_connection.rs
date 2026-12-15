@@ -6,8 +6,10 @@ use std::{
 
 /// Bounded presentation bridge. Only settings proposals cross into the worker;
 /// no UI object, filesystem path, Core or player state is transported.
+pub type SetupUpdate = (sc_world::protocol::SetupState, String, sc_world::extensions::Capabilities);
+
 pub struct SetupChannel {
-    pub status: std::sync::mpsc::SyncSender<(sc_world::protocol::SetupState, String)>,
+    pub status: std::sync::mpsc::SyncSender<SetupUpdate>,
     pub requests: std::sync::mpsc::Receiver<(sc_world::world_browser::Settings, String, Option<String>)>,
 }
 
@@ -327,6 +329,7 @@ mod tests {
     fn inspect_classifies_incompatible_and_legacy_servers_and_manage_rejects_mismatch() {
         let other = VERSION.wrapping_sub(1);
         let status = crate::server_management::Status {
+            capabilities: Default::default(),
             version: other,
             world: None,
             challenge: None,

@@ -29,6 +29,7 @@ fn service(save: &Path) -> Service {
 fn connect(server: &Service, name: &str) -> ClientIo {
     let mut io = ClientIo::connect(server.address()).unwrap();
     io.send(&ClientMessage::Hello {
+        capabilities: sc_world::extensions::capabilities(),
         version: VERSION,
         name: name.into(),
         token: None,
@@ -355,6 +356,7 @@ fn managed_server_resumes_the_same_character_with_a_local_profile_name() {
     let mut resumed = ClientIo::connect(server.address()).unwrap();
     resumed
         .send(&ClientMessage::Hello {
+            capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
             name: "Local Profile".into(),
             token: Some(token.clone()),
@@ -430,6 +432,7 @@ fn setup_first_hello_wins_spectator_cannot_create_and_disconnect_transfers_lease
     state(&mut server, &mut first, SetupState::Create);
     delayed
         .send(&ClientMessage::Hello {
+            capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
             name: "Delayed".into(),
             token: None,
@@ -477,6 +480,10 @@ fn setup_rejects_unsupported_configuration_then_hands_every_connection_to_one_wo
     state(&mut server, &mut waiter, SetupState::Waiting);
     for invalid in [
         Settings {
+            extensions: [("unknown.enabled".into(), 1)].into(),
+            ..settings()
+        },
+        Settings {
             mode: 5,
             ..settings()
         },
@@ -512,6 +519,7 @@ fn setup_rejects_unsupported_configuration_then_hands_every_connection_to_one_wo
         matches!(m, ServerMessage::Welcome { .. })
     });
     late.send(&ClientMessage::Hello {
+        capabilities: sc_world::extensions::capabilities(),
         version: VERSION,
         name: "Late Hello".into(),
         token: None,
@@ -563,6 +571,7 @@ fn setup_rejects_unsupported_configuration_then_hands_every_connection_to_one_wo
     let mut resume = ClientIo::connect(reopened.address()).unwrap();
     resume
         .send(&ClientMessage::Hello {
+            capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
             name: "Owner".into(),
             token: Some(token),
@@ -606,7 +615,7 @@ fn setup_normal_client_bridge_keeps_heartbeat_and_commits_resume_credentials_onl
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         server.cycle().unwrap();
-        if let Ok((state, _)) = rx.try_recv() {
+        if let Ok((state, ..)) = rx.try_recv() {
             assert_eq!(state, SetupState::Create);
             break;
         }
@@ -678,7 +687,7 @@ fn setup_cancel_after_proposal_drains_welcome_and_retains_the_accepted_identity(
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             server.cycle().unwrap();
-            if let Ok((state, _)) = status_rx.try_recv() {
+            if let Ok((state, ..)) = status_rx.try_recv() {
                 assert_eq!(
                     state,
                     if waiting {
@@ -751,8 +760,8 @@ fn setup_cancel_after_proposal_drains_welcome_and_retains_the_accepted_identity(
         )
         .unwrap();
         let visitor = lobby.visitors.remove(index);
-        let (name, token) = visitor.hello.unwrap();
-        runtime.admit(visitor.io, name, token);
+        let (name, capabilities) = visitor.hello.unwrap();
+        runtime.admit(visitor.io, name, capabilities);
         assert!(matches!(worker.join().unwrap(), Err(error) if error == "Connection canceled"));
         let token: String = serde_json::from_slice(&std::fs::read(credential).unwrap()).unwrap();
         assert_eq!(runtime.core.simulation.player_count(), 1);
@@ -766,6 +775,7 @@ fn setup_invalid_protocol_and_expired_owner_do_not_block_the_next_visitor() {
     let mut server = service(&dir.path().join("dedicated.server.json"));
     let mut old = ClientIo::connect(server.address()).unwrap();
     old.send(&ClientMessage::Hello {
+        capabilities: sc_world::extensions::capabilities(),
         version: VERSION - 1,
         name: "Old".into(),
         token: None,

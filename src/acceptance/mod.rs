@@ -198,6 +198,7 @@ struct Peer {
 impl Peer {
     fn new(mut io: ClientIo, name: &str, token: Option<String>) -> Result<Self, String> {
         io.send(&ClientMessage::Hello {
+            capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
             name: name.into(),
             token,

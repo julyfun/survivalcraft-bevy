@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 64;
+pub const VERSION: u32 = 65;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -182,6 +182,8 @@ pub enum ClientMessage {
     },
     Hello {
         version: u32,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        capabilities: crate::extensions::Capabilities,
         name: String,
         token: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -444,6 +446,8 @@ pub enum ServerMessage {
     },
     WorldSetup {
         version: u32,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        capabilities: crate::extensions::Capabilities,
         state: SetupState,
         error: String,
     },
@@ -637,7 +641,7 @@ mod tests {
 
     #[test]
     fn piston_edit_accepts_only_configuration_fields() {
-        assert_eq!(VERSION, 64);
+        assert_eq!(VERSION, 65);
         let mut message = serde_json::json!({"EditPiston":{
             "target":{"Block":{"cell":[1,2,3],"value":237,"revision":5}},
             "settings":{"max_extension":8,"pull_count":1,"speed":0}

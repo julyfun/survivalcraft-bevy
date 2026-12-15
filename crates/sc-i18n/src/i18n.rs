@@ -135,6 +135,14 @@ impl I18n {
         ))
     }
     pub fn new(requested: Option<&str>, preference: Option<&Path>) -> Result<Self, String> {
+        Self::with_resources(requested, preference, &[])
+    }
+
+    pub fn with_resources(
+        requested: Option<&str>,
+        preference: Option<&Path>,
+        resources: &[(&str, &str)],
+    ) -> Result<Self, String> {
         let saved = preference
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice::<Preferences>(&b).ok())
@@ -143,9 +151,15 @@ impl I18n {
             .or_else(|| saved.as_ref().map(|p| p.locale.as_str()))
             .unwrap_or("en-US");
         let current = resolve(requested)?;
+        let mut en = vec![EN_UI, EN_ITEMS, EN_VITALS];
+        let mut zh = vec![ZH_UI, ZH_ITEMS, ZH_VITALS];
+        for &(english, chinese) in resources {
+            en.push(english);
+            zh.push(chinese);
+        }
         let catalogs = BTreeMap::from([
-            ("en-US", catalog("en-US", &[EN_UI, EN_ITEMS, EN_VITALS])?),
-            ("zh-CN", catalog("zh-CN", &[ZH_UI, ZH_ITEMS, ZH_VITALS])?),
+            ("en-US", catalog("en-US", &en)?),
+            ("zh-CN", catalog("zh-CN", &zh)?),
         ]);
         let manifest: serde_json::Value =
             serde_json::from_str(MANIFEST).map_err(|e| e.to_string())?;

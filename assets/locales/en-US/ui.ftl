@@ -165,6 +165,7 @@ ui-server-connecting = Connecting...
 ui-server-invalid-address = Enter an IP address and port, e.g. 127.0.0.1:40100.
 ui-server-invalid-player = Enter a player name of 1–32 characters.
 ui-server-failed = Connection failed
+ui-server-extension-required = This world requires a plugin that is missing or has a different version. Install the matching version to join.
 ui-server-incompatible = Client and server versions differ. Update both.
 ui-server-version = Protocol v{ $version }
 ui-server-version-incompatible = Incompatible

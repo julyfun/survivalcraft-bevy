@@ -114,6 +114,7 @@ pub mod weapon_aim;
 pub mod weapon_editor;
 pub mod weather;
 mod wire_codec;
+pub mod extensions;
 pub mod world_browser;
 pub mod world_rules;
 

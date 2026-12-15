@@ -489,10 +489,7 @@ impl Core {
             core.simulation.set_world_rules(saved.world_rules);
             core.simulation.set_world_settings(saved.world_settings);
             if let Some(settings) = core.simulation.world_settings() {
-                settings.validate_supported()?;
-                if settings.rules()? != core.rules() {
-                    return Err("Saved world settings/rules mismatch".into());
-                }
+                settings.validate_saved(&core.rules())?;
             }
             let mode = core.mode() as u8;
             *core.simulation.combat_state_mut() = saved.combat;
@@ -810,6 +807,12 @@ impl Core {
                 }
             }
         } else {
+            let extensions = sc_world::extensions::defaults();
+            if !extensions.is_empty() && core.storage.source.is_none() {
+                let mut rules = core.rules();
+                rules.extensions = extensions;
+                core.simulation.set_world_rules(Some(rules));
+            }
             let spawn = core.simulation.terrain_mut().spawn().to_array();
             core.simulation.set_spawn_point(spawn);
             if let Some(source) = &core.storage.source {

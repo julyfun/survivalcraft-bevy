@@ -41,7 +41,7 @@ mod plugins;
 mod web_preview;
 #[cfg(feature = "server")]
 pub fn run_server() -> Result<(), Box<dyn std::error::Error>> {
-    plugins::register_authority();
+    plugins::register();
     dedicated::run_cli()
 }
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -128,7 +128,7 @@ fn validate_presentation() -> Result<(), &'static str> {
 
 #[cfg(feature = "client")]
 pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
-    plugins::register_authority();
+    plugins::register();
     sc_world::validate_authority()?;
     validate_presentation()?;
     run_game()
@@ -392,7 +392,7 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         browser.begin_entry(&mut game);
     }
     let language_preference = config_root.join("client-settings.json");
-    let locale = i18n::I18n::new(locale.as_deref(), Some(&language_preference))?;
+    let locale = crate::plugins::locale(locale.as_deref(), Some(&language_preference))?;
     let resolution: bevy::window::WindowResolution = (1180, 720).into();
     let mut task_pools = bevy::app::TaskPoolPlugin::default();
     if cfg!(target_os = "android") {

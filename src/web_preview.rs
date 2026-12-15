@@ -44,6 +44,7 @@ pub fn start(
     world_names: &str,
     viewport: [u32; 2],
 ) -> Result<(), String> {
+    crate::plugins::register();
     let catalog = Catalog::from_text(blocks, database).map_err(|error| error.to_string())?;
     sc_world::world_browser::register_world_names(world_names);
     let welcome = Welcome::menu();
@@ -59,7 +60,7 @@ pub fn start(
             Vec3::from_array(welcome.you.position),
             Some(Player::default()),
         ))
-        .insert_resource(sc_i18n::i18n::I18n::new(Some("zh-CN"), None)?)
+        .insert_resource(crate::plugins::locale(Some("zh-CN"), None)?)
         .insert_resource(sc_ui_hud::ui_layout::Settings::new(options.ui_scale()))
         .insert_resource(options)
         .insert_resource(sc_render::world_ready::EntryRadius(1))
@@ -149,7 +150,7 @@ pub fn start_local(
     settings: Option<String>,
     elapsed: f64,
 ) -> Result<bool, String> {
-    crate::plugins::register_authority();
+    crate::plugins::register();
     let catalog = Catalog::from_text(blocks, database).map_err(|error| error.to_string())?;
     let core = if let Some(save) = save {
         sc_sim::authority::Core::open_browser_save(&save, baseline.as_deref(), catalog)?

@@ -6,7 +6,10 @@ use sc_client::{
 };
 use sc_i18n::i18n::{I18n, Localized};
 use sc_ui_hud::ui::{frontend, label as text};
-use sc_world::world_browser::{PlayerOption, Settings};
+use sc_world::{
+    extensions::{self, Capabilities, WorldOption},
+    world_browser::{PlayerOption, Settings},
+};
 use sc_server::world_library::{Entry, Library};
 use bevy::{
     input_focus::InputFocus,
@@ -167,7 +170,7 @@ impl Drop for Worker {
     }
 }
 struct RemoteSetup {
-    status: Mutex<Receiver<(sc_world::protocol::SetupState, String)>>,
+    status: Mutex<Receiver<sc_server::server_connection::SetupUpdate>>,
     requests: mpsc::SyncSender<(Settings, String, Option<String>)>,
     state: Option<sc_world::protocol::SetupState>,
     submitting: bool,
@@ -192,6 +195,7 @@ pub struct Browser {
     pub entries: Vec<Entry>,
     pub selected: Option<usize>,
     pub form: Settings,
+    capabilities: Capabilities,
     pub error: String,
     pub mode_open: bool,
     pub properties: Option<sc_server::world_library::Draft>,
@@ -235,6 +239,7 @@ impl Browser {
             entries: Vec::new(),
             selected: None,
             form: Default::default(),
+            capabilities: extensions::capabilities(),
             error: String::new(),
             mode_open: false,
             properties: None,
@@ -295,10 +300,13 @@ impl Browser {
         self.dirty = true;
         frontend::navigate_quietly(game, Page::PlayerSetup);
     }
-    fn open_server_create(&mut self, game: &mut Session, address: SocketAddr) {
-        let mut form = Settings::default();
-        form.enter_new(false, &mut self.random);
-        self.form = form;
+    fn new_form(&mut self, capabilities: Capabilities) {
+        self.capabilities = capabilities;
+        self.form.enter_new(false, &mut self.random);
+        self.form.extensions.retain(|id, v| self.capabilities.get(id) == Some(v));
+    }
+    fn open_server_create(&mut self, game: &mut Session, address: SocketAddr, capabilities: Capabilities) {
+        self.new_form(capabilities);
         self.server_create = Some(address);
         self.server_address = address.to_string();
         self.server_password.clear();
@@ -572,6 +580,7 @@ pub enum Action {
     CancelDelete,
     Options,
     PlayerOption(PlayerOption),
+    Extension(&'static WorldOption),
     CycleJoinAccess,
     ConfirmJoinPassword,
 }
@@ -638,7 +647,7 @@ pub fn lifecycle(world: &mut World) {
                 .collect()
         })
         .unwrap_or_default();
-    for (state, error) in updates {
+    for (state, error, capabilities) in updates {
         world.resource_scope(|world, mut browser: Mut<Browser>| {
             let Some(setup) = &mut browser.setup else {
                 return;
@@ -654,9 +663,7 @@ pub fn lifecycle(world: &mut World) {
             let mut game = world.resource_mut::<Session>();
             if state == sc_world::protocol::SetupState::Create {
                 if first || promoted {
-                    let mut form = Settings::default();
-                    form.enter_new(false, &mut browser.random);
-                    browser.form = form;
+                    browser.new_form(capabilities);
                 }
                 game.page = Page::NewWorld;
             } else {
@@ -732,19 +739,9 @@ pub fn lifecycle(world: &mut World) {
                 });
             }
             Ok(Job::Properties(draft)) => {
-                let rules = &draft.rules;
                 let mut browser = world.resource_mut::<Browser>();
-                browser.form = Settings {
-                    name: rules.name.as_str().into(),
-                    seed: draft.seed.as_str().into(),
-                    mode: rules.mode as u8,
-                    original_version: rules.original_serialization_version.clone(),
-                    respawn: rules.adventure_respawn,
-                    mechanics: rules.survival_mechanics,
-                    friendly_fire: rules.friendly_fire,
-                    join_access: rules.join_access,
-                    ..Default::default()
-                };
+                browser.capabilities = extensions::capabilities();
+                browser.form = Settings::from_rules(&draft.rules, draft.seed.as_str().into());
                 browser.properties = Some(draft);
                 browser.join_password.clear();
                 browser.mode_open = false;
@@ -2517,22 +2514,11 @@ fn activate(
             if let Some(directory) = directory.as_deref()
                 && let Some(address) = directory.selected
                 && !directory.is_lan(address)
-                && let Some(world) = directory
-                    .compatible_online(address)
-                    .and_then(|status| status.world.clone())
+                && let Some(status) = directory.compatible_online(address)
+                && let Some(world) = status.world.clone()
             {
-                let rules = &world.rules;
-                browser.form = Settings {
-                    name: rules.name.as_str().into(),
-                    seed: world.seed.as_str().into(),
-                    mode: rules.mode as u8,
-                    original_version: rules.original_serialization_version.clone(),
-                    respawn: rules.adventure_respawn,
-                    mechanics: rules.survival_mechanics,
-                    friendly_fire: rules.friendly_fire,
-                    join_access: rules.join_access,
-                    ..Default::default()
-                };
+                browser.capabilities = status.capabilities.clone();
+                browser.form = Settings::from_rules(&world.rules, world.seed.as_str().into());
                 browser.server_player = directory
                     .player_name(address)
                     .or(world.character_name.as_deref())
@@ -2757,9 +2743,7 @@ fn activate(
                 && browser.entries.len() < sc_server::world_library::MAX_WORLDS =>
         {
             browser.selected = None;
-            let mut form = Settings::default();
-            form.enter_new(false, &mut browser.random);
-            browser.form = form;
+            browser.new_form(extensions::capabilities());
             browser.join_password.clear();
             browser.error.clear();
             frontend::navigate_quietly(&mut game, Page::NewWorld);
@@ -2775,8 +2759,8 @@ fn activate(
         }
         Action::Apply => {
             if browser.form.name.valid_name()
-                && changed(&browser)
-                && let Ok(rules) = browser.form.rules()
+                && let Some(draft) = &browser.properties
+                && let Ok(Some(rules)) = changes(&browser, &draft.rules)
             {
                 match browser.take_join_password_for_save() {
                     Ok(join_password) => {
@@ -2827,6 +2811,10 @@ fn activate(
             if option.toggle(&mut browser.form) {
                 browser.options_description = Some(options::description_key(option));
             }
+        }
+        Action::Extension(option) if game.page == Page::WorldOptions => {
+            option.toggle(&mut browser.form.extensions);
+            browser.options_description = Some(option.description);
         }
         Action::CycleJoinAccess if game.page == Page::WorldOptions => {
             if !browser.is_web_local_world() {
@@ -2931,16 +2919,14 @@ fn play_server_with_password(
         return;
     }
     let is_lan = directory.is_lan(address);
-    let world = (!is_lan)
-        .then(|| {
-            directory
-                .compatible_online(address)
-                .and_then(|status| status.world.as_ref())
-        })
-        .flatten();
+    let status = directory.compatible_online(address);
+    let world = status.and_then(|status| status.world.as_ref());
     browser.server_address = address.to_string();
-    if !is_lan && world.is_none() {
-        browser.open_server_create(game, address);
+    if !is_lan
+        && let Some(status) = status
+        && world.is_none()
+    {
+        browser.open_server_create(game, address, status.capabilities.clone());
         return;
     }
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -3028,7 +3014,7 @@ fn apply_server_changes(
             None,
         ),
         None => {
-            let Some(rules) = server_changes(browser, world)? else {
+            let Some(rules) = changes(browser, &world.rules)? else {
                 browser.end_server_properties();
                 frontend::navigate_quietly(game, Page::Multiplayer);
                 return Ok(());
@@ -3065,12 +3051,12 @@ fn take_server_password(browser: &mut Browser) -> Result<String, String> {
     Ok(std::mem::take(&mut browser.server_password))
 }
 
-fn server_changes(
+fn changes(
     browser: &Browser,
-    world: &sc_server::server_management::WorldInfo,
+    original: &sc_world::world_rules::Rules,
 ) -> Result<Option<sc_world::world_rules::Rules>, String> {
     let rules = browser.form.rules()?;
-    Ok((rules != world.rules || browser.has_join_password_edit()).then_some(rules))
+    Ok((&rules != original || browser.has_join_password_edit()).then_some(rules))
 }
 fn play_selected(browser: &mut Browser, game: &mut Session) {
     if let Some(entry) = browser.selected.and_then(|i| browser.entries.get(i)).cloned() {
@@ -3087,8 +3073,7 @@ fn play_selected(browser: &mut Browser, game: &mut Session) {
 }
 fn changed(browser: &Browser) -> bool {
     browser.properties.as_ref().is_some_and(|draft| {
-        browser.has_join_password_edit()
-            || browser.form.rules().is_ok_and(|rules| rules != draft.rules)
+        changes(browser, &draft.rules).is_ok_and(|rules| rules.is_some())
     })
 }
 fn back(browser: &mut Browser, game: &mut Session) {
@@ -3363,7 +3348,7 @@ pub fn refresh(
                             .server_properties
                             .as_ref()
                             .is_some_and(|(_, world)| {
-                                server_changes(&browser, world)
+                                changes(&browser, &world.rules)
                                     .is_ok_and(|rules| rules.is_some())
                             })
                 })
@@ -3573,12 +3558,13 @@ mod loading_tests {
                 .submitting
         );
         status_tx
-            .send((sc_world::protocol::SetupState::Creating, String::new()))
+            .send((sc_world::protocol::SetupState::Creating, String::new(), Capabilities::new()))
             .unwrap();
         status_tx
             .send((
                 sc_world::protocol::SetupState::Create,
                 "ui-server-setup-failed".into(),
+                Capabilities::new(),
             ))
             .unwrap();
         lifecycle(app.world_mut());

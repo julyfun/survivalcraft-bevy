@@ -219,6 +219,7 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
     for name in ["LAN One", "LAN Two"] {
         let mut io = ClientIo::connect(address).unwrap();
         io.send(&ClientMessage::Hello {
+            capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
             name: name.into(),
             token: None,

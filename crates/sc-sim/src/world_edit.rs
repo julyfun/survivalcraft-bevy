@@ -104,10 +104,7 @@ fn validate_metadata(
         .cloned()
         .unwrap_or_else(|| Rules::legacy(survival));
     if let Some(settings) = world_settings {
-        settings.validate_supported()?;
-        if settings.rules()? != rules {
-            return Err("Saved world settings/rules mismatch".into());
-        }
+        settings.validate_saved(&rules)?;
     }
     let seed = world_settings.map_or_else(
         || seed.to_string(),
@@ -261,6 +258,7 @@ pub fn prepare(
     {
         return Err("Invalid world properties".into());
     }
+    sc_world::extensions::validate_edit(&original.extensions, &rules.extensions)?;
     if original.mode == Mode::Cruel && rules.mode != Mode::Cruel {
         return Err("Cruel mode cannot be changed".into());
     }
@@ -308,16 +306,7 @@ pub fn prepare(
     }
     saved.survival = !creative;
     if let Some(settings) = &mut saved.world_settings {
-        let original_settings = settings.clone();
-        settings.name = rules.name.as_str().into();
-        settings.mode = rules.mode as u8;
-        settings.respawn = rules.adventure_respawn;
-        settings.mechanics = rules.survival_mechanics;
-        settings.friendly_fire = rules.friendly_fire;
-        settings.join_access = rules.join_access;
-        if reset {
-            settings.reset_non_creative(Some(&original_settings));
-        }
+        *settings = sc_world::world_browser::Settings::from_rules(&rules, std::mem::take(&mut settings.seed));
     }
     #[cfg(not(target_arch = "wasm32"))]
     if rules.join_access != original.join_access || join_password.is_some() {

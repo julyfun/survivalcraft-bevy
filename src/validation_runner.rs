@@ -2280,7 +2280,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         browser.begin_entry(&mut game);
     }
     let language_preference = config_root.join("client-settings.json");
-    let locale = i18n::I18n::new(
+    let locale = crate::plugins::locale(
         if capture_i18n {
             Some("en-US")
         } else {

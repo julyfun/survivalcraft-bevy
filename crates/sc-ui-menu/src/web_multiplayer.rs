@@ -119,6 +119,7 @@ impl Join {
             && let Some(credentials) = self.credentials.take()
         {
             self.socket.send(&ClientMessage::Hello {
+                capabilities: sc_world::extensions::capabilities(),
                 version: VERSION,
                 name: credentials.name,
                 token: credentials.token,
@@ -136,6 +137,7 @@ impl Join {
                 ServerMessage::Error(error) => return Err(error),
                 ServerMessage::WorldSetup {
                     version,
+                    capabilities,
                     state,
                     error,
                 } => {
@@ -149,7 +151,7 @@ impl Join {
                         .ok_or("ui-server-setup-disconnected")?;
                     setup
                         .status
-                        .try_send((state, error))
+                        .try_send((state, error, capabilities))
                         .map_err(|_| "ui-server-setup-disconnected")?;
                     self.configuring = true;
                 }

@@ -481,6 +481,7 @@ impl Client {
             (None, None)
         };
         io.send(&ClientMessage::Hello {
+            capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
             name,
             update_name: update_name && token.is_some(),
@@ -547,6 +548,7 @@ impl Client {
                     }
                     ServerMessage::WorldSetup {
                         version,
+                        capabilities,
                         state,
                         error,
                     } => {
@@ -556,7 +558,7 @@ impl Client {
                         let setup = setup
                             .ok_or("This server needs world creation; use Play > Join Server")?;
                         configuring = true;
-                        if setup.status.try_send((state, error)).is_err()
+                        if setup.status.try_send((state, error, capabilities)).is_err()
                             && !cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire))
                         {
                             return Err("World setup UI disconnected".into());
@@ -709,6 +711,7 @@ impl Client {
         if version != VERSION {
             return Err("Protocol version mismatch".into());
         }
+        sc_world::extensions::require_installed(&rules.extensions)?;
         let mut client = Self::dormant();
         client.view_directed_flight = view_directed_flight;
         client.view_radius_limit = view_radius_limit.map(|radius| radius.clamp(3, MAX_VIEW_RADIUS));
@@ -843,6 +846,7 @@ impl Client {
                     if matches!(
                         reason.as_str(),
                         "Invalid resume credential"
+                            | sc_world::extensions::INCOMPATIBLE
                             | "Protocol version mismatch"
                             | "This server needs world creation; use Play > Join Server"
                     ) =>
@@ -1237,7 +1241,11 @@ pub fn receive(
                 }
                 Err(error) => {
                     client.reconnect = None;
-                    game.notice = error;
+                    game.notice = if error.starts_with("ui-server-") {
+                        locale.text(&error)
+                    } else {
+                        error
+                    };
                 }
             }
         }
@@ -1454,6 +1462,10 @@ pub fn receive(
                 environment,
                 lightning,
             } => {
+                if let Err(reason) = sc_world::extensions::require_installed(&rules.extensions) {
+                    client.connection_lost(&mut game, &locale, locale.text(reason));
+                    return;
+                }
                 game.rules = rules;
                 game.lightning = lightning;
                 game.environment = environment.clone();

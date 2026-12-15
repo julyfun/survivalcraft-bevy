@@ -5075,6 +5075,10 @@ name = "sc-wind"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "sc-server",
+ "sc-world",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -27,10 +27,26 @@ impl Core {
         self.simulation.survival_mechanics()
     }
 
+    pub fn check_client(
+        &self,
+        version: u32,
+        capabilities: &sc_world::extensions::Capabilities,
+    ) -> Result<(), &'static str> {
+        if version != sc_world::protocol::VERSION {
+            return Err("Protocol version mismatch");
+        }
+        if let Some(rules) = self.simulation.world_rules() {
+            sc_world::extensions::require(&rules.extensions, capabilities)?;
+            sc_world::extensions::require_installed(&rules.extensions)?;
+        }
+        Ok(())
+    }
+
     pub fn apply_initial_rules(&mut self, rules: Rules) -> Result<(), String> {
         if (rules.mode != Mode::Creative) != self.simulation.survival() {
             return Err("Mode and inventory family mismatch".into());
         }
+        sc_world::extensions::require_installed(&rules.extensions)?;
         if !rules.valid() {
             return Err("World name must contain 1..14 ASCII letters/digits/spaces, beginning and ending with a letter/digit".into());
         }

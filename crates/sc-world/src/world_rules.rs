@@ -53,6 +53,9 @@ pub struct Rules {
     pub adventure_respawn: bool,
     pub survival_mechanics: bool,
     pub friendly_fire: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extensions: crate::extensions::Capabilities,
+    #[serde(skip_serializing_if = "crate::server_management::JoinAccess::is_allowed")]
     pub join_access: crate::server_management::JoinAccess,
 }
 impl Default for Rules {
@@ -64,6 +67,7 @@ impl Default for Rules {
             adventure_respawn: true,
             survival_mechanics: true,
             friendly_fire: true,
+            extensions: Default::default(),
             join_access: crate::server_management::JoinAccess::Allowed,
         }
     }
@@ -126,7 +130,7 @@ pub fn import_rules(path: &std::path::Path) -> Result<Rules, String> {
         adventure_respawn: boolean("IsAdventureRespawnAllowed")?,
         survival_mechanics: boolean("AreAdventureSurvivalMechanicsEnabled")?,
         friendly_fire: boolean("IsFriendlyFireEnabled")?,
-        join_access: crate::server_management::JoinAccess::Allowed,
+        ..Rules::default()
     };
     if !r.valid() {
         return Err("Invalid original world name".into());

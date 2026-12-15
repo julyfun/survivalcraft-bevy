@@ -663,6 +663,7 @@ mod tests {
 
     fn dummy_status() -> Inspection {
         Inspection::Compatible(Box::new(sc_server::server_management::Status {
+            capabilities: Default::default(),
             version: VERSION,
             challenge: None,
             world: None,

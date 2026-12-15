@@ -294,6 +294,7 @@ mod tests {
                         {
                             inspect_count.fetch_add(1, Ordering::Relaxed);
                             let status = Status {
+                                capabilities: Default::default(),
                                 version: VERSION,
                                 challenge: None,
                                 world: None,

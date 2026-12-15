@@ -396,6 +396,7 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
     let mut remote = ClientIo::connect(runtime.address().unwrap()).unwrap();
     for (io, token) in [(&mut local, Some(token)), (&mut remote, None)] {
         io.send(&ClientMessage::Hello {
+            capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
             name: "Peer".into(),
             token,

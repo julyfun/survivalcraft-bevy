@@ -715,6 +715,7 @@ impl Runtime {
         let mut runtime = Self::new_runtime(core, None, Arc::default(), None, None);
         let mut io = runtime.attach_local();
         io.send(&ClientMessage::Hello {
+            capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
             name: "Player".into(),
             token: resume,
@@ -765,9 +766,13 @@ impl Runtime {
     pub fn admit_pending(&mut self, io: ServerIo) {
         self.peers.push(Peer::new(io));
     }
-    pub fn admit(&mut self, io: ServerIo, name: String, token: Option<String>) {
+    pub fn admit(&mut self, mut io: ServerIo, name: String, capabilities: sc_world::extensions::Capabilities) {
+        if let Err(reason) = self.core.check_client(VERSION, &capabilities) {
+            let _ = io.send(&ServerMessage::Error(reason.into()));
+            return;
+        }
         let mut peer = Peer::new(io);
-        match peer.welcome(&mut self.core, name, token, false, false, String::new()) {
+        match peer.welcome(&mut self.core, name, None, false, false, String::new()) {
             Ok(()) => self.peers.push(peer),
             Err(reason) => {
                 let _ = peer.io.send(&ServerMessage::Error(reason));
@@ -931,6 +936,7 @@ impl Runtime {
                     }
                     ClientMessage::Hello {
                         version,
+                        capabilities,
                         name,
                         token,
                         update_name,
@@ -938,10 +944,8 @@ impl Runtime {
                         skin,
                         join_password,
                     } if peer.id.is_none() => {
-                        if version != VERSION {
-                            let _ = peer
-                                .io
-                                .send(&ServerMessage::Error("Protocol version mismatch".into()));
+                        if let Err(reason) = self.core.check_client(version, &capabilities) {
+                            let _ = peer.io.send(&ServerMessage::Error(reason.into()));
                             dead.push(i);
                             break;
                         }
@@ -2404,6 +2408,7 @@ fn saved_broadcast_skips_unauthenticated_peers() {
     let mut pending = runtime.attach_local();
     joined
         .send(&ClientMessage::Hello {
+            capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
             name: "Joined".into(),
             token: None,
@@ -2447,6 +2452,7 @@ fn sleep_blackout_trims_nonessential_sync_and_resumes_on_wake() {
     let mut client = runtime.attach_local();
     client
         .send(&ClientMessage::Hello {
+            capabilities: sc_world::extensions::capabilities(),
             version: VERSION,
             name: "Sleeper".into(),
             token: None,

@@ -53,10 +53,7 @@ impl Entry {
             sc_sim::authority::validate_save_version(header.version)?;
             header.regions.validate()?;
             if let Some(settings) = &header.world_settings {
-                settings.validate_supported()?;
-                if Some(settings.rules()?) != header.world_rules {
-                    return Err("World settings/rules mismatch".into());
-                }
+                settings.validate_saved(header.world_rules.as_ref().ok_or("Missing world rules")?)?;
             }
             Ok(header)
         })();
@@ -261,7 +258,8 @@ pub fn new_config(
     elapsed_millis: u64,
 ) -> Result<(Settings, Config), String> {
     settings.setup_players();
-    settings.validate_supported()?;
+    let rules = settings.validate_supported()?;
+    sc_world::extensions::require_installed(&rules.extensions)?;
     if !sc_world::world_browser::NEW_MODES.contains(&settings.mode) {
         return Err("Mode unavailable for a new world".into());
     }

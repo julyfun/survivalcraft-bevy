@@ -775,7 +775,7 @@ fn draw(
     }
 }
 
-fn state_key(on: bool) -> &'static str {
+pub(crate) fn state_key(on: bool) -> &'static str {
     if on { "ui-sound-on" } else { "ui-sound-off" }
 }
 #[cfg(test)]
