@@ -69,6 +69,33 @@ fn count(app: &App, entity: Entity) -> u32 {
 }
 
 #[test]
+fn piston_uses_eye_angles_and_keeps_item_settings() {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    let (mut app, entity, hit) = fixture();
+    let configured = 237 | ((4 | (7 << 6) | (3 << 9) | (2 << 12)) << 14);
+    let item = configured | ((1 | (5 << 3)) << 14);
+    for (yaw, pitch, face) in [
+        (0., 0., 0),
+        (FRAC_PI_2, 0., 1),
+        (PI, 0., 2),
+        (-FRAC_PI_2, 0., 3),
+        (0., -FRAC_PI_2, 4),
+        (0., FRAC_PI_2, 5),
+        (1.1, 0.4, 1),
+        (1.1, -1.0, 4),
+    ] {
+        let mut values = app.world_mut().get_mut::<CharacterValues>(entity).unwrap();
+        values.yaw = yaw;
+        values.pitch = pitch;
+        slot(&mut app, entity, item);
+        let placed = run(&mut app, request(hit, item)).unwrap();
+        assert_eq!(placed.destination, hit.adjacent);
+        assert_eq!(placed.value, configured | (face << 17));
+    }
+}
+
+#[test]
 fn ecs_placement_replays_all_original_slab_and_stair_placements_without_replacing_inventory() {
     #[derive(Deserialize)]
     struct Sample {

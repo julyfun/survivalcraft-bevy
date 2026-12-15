@@ -9,6 +9,7 @@ pub mod fish_model;
 pub mod level;
 pub mod meters;
 pub mod noise;
+pub mod piston;
 pub mod player_profile;
 pub mod player_spawn;
 pub mod save;

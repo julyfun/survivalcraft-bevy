@@ -51,6 +51,10 @@ type PlayerData = (
     &'static Life,
     &'static mut PlayerProjection,
 );
+pub(super) fn eye_forward(yaw: f32, pitch: f32) -> Vec3 {
+    Quat::from_euler(bevy::math::EulerRot::YXZ, yaw, pitch, 0.) * Vec3::NEG_Z
+}
+
 fn prepare(
     In(id): In<PlayerId>,
     identities: Res<Identities>,
@@ -88,10 +92,7 @@ fn prepare(
         held: equipment.inventory.item(usize::from(values.selected)),
         eye: Vec3::from_array(projection.0.position),
         direction: controller.input.action_direction.map_or_else(
-            || {
-                Quat::from_euler(bevy::math::EulerRot::YXZ, values.yaw, values.pitch, 0.)
-                    * Vec3::NEG_Z
-            },
+            || eye_forward(values.yaw, values.pitch),
             Vec3::from_array,
         ),
         touch: controller.input.action_direction.is_some(),
@@ -501,12 +502,7 @@ impl AuthorityWorld {
         } = request;
         let actor = self.player(player).ok_or("Unknown player")?;
         let eye = Vec3::from_array(actor.view.position);
-        let direction = Quat::from_euler(
-            bevy::math::EulerRot::YXZ,
-            actor.view.yaw,
-            actor.view.pitch,
-            0.,
-        ) * Vec3::NEG_Z;
+        let direction = eye_forward(actor.view.yaw, actor.view.pitch);
         let reach = 15.;
         let nearest =
             nearest_body(&self.world, player, eye, direction, reach).map(|(_, distance)| distance);
@@ -547,12 +543,7 @@ impl AuthorityWorld {
         let p = IVec3::from_array(bench.cell);
 
         let eye = Vec3::from_array(actor.view.position);
-        let forward = Quat::from_euler(
-            bevy::math::EulerRot::YXZ,
-            actor.view.yaw,
-            actor.view.pitch,
-            0.,
-        ) * Vec3::NEG_Z;
+        let forward = eye_forward(actor.view.yaw, actor.view.pitch);
         let center = p.as_vec3() + Vec3::splat(0.5);
         let reach = raycast::reach(survival);
         let sees = |direction: Vec3| {

@@ -155,12 +155,17 @@ fn place(context: Context, mut players: Query<PlayerData>) {
                 }) {
             (value, false)
         } else {
+            let forward = if item & 1023 == sc_core::piston::BLOCK_ID {
+                interactions::eye_forward(values.yaw, values.pitch)
+            } else {
+                direction
+            };
             sc_world::shapes::placement(
                 item,
                 terrain.value(hit.cell),
                 hit.face,
                 hit.point.y - hit.cell.y as f32,
-                direction,
+                forward,
             )
         };
         if placed & 1023 == 0 {

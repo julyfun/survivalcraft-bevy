@@ -1,5 +1,6 @@
 //! Slab and stair CPU meshes and collision boxes.
 use bevy::math::{IVec3, Vec3};
+use sc_core::piston;
 use serde::Deserialize;
 use std::{collections::HashMap, sync::OnceLock};
 
@@ -402,7 +403,10 @@ pub fn placement(item: u32, target: u32, face: usize, hit_y: f32, forward: Vec3)
             );
         }
         "magnet" => return (id | ((placement_rotation(forward) & 1) << 14), false),
-        "piston" => return (id | (((data & 6) | ((face as u32) << 3)) << 14), false),
+        "piston" => {
+            let facing = piston::placement_face(forward.to_array());
+            return (piston::with_face(piston::with_extended(item, false), facing), false);
+        }
         "pumpkin" | "workbench" | "cactus" | "christmas_tree" | "grass_trap" | "keg"
         | "fence" | "gravestone" | "single" => return (item, false),
         _ => {}
