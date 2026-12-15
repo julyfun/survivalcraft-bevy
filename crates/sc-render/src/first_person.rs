@@ -1,8 +1,3 @@
-use sc_client::{
-    Player,
-    Session,
-};
-use sc_world::catalog::Catalog;
 use crate::render::{CORNERS, tile};
 #[cfg(not(target_arch = "wasm32"))]
 use bevy::camera::visibility::NoFrustumCulling;
@@ -14,6 +9,9 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
 };
+use sc_client::{Player, Session, client::Client};
+use sc_world::{catalog::Catalog, creature_roaming::normalize_angle, riding::RidingView};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 pub const LAYER: usize = 4;
 
@@ -30,7 +28,46 @@ pub struct AimPose {
     offset: Vec3,
     rotation: Vec3,
     poke: sc_client::bridge::PokePhase,
+    last_look: Option<Vec2>,
+    lag: Vec2,
 }
+
+impl AimPose {
+    fn look_lag(&mut self, rotation: Quat, ready: bool, dt: f32) -> Transform {
+        if !ready {
+            self.last_look = None;
+            self.lag = Vec2::ZERO;
+        } else if dt > 0. {
+            let (yaw, pitch, _) = rotation.to_euler(EulerRot::YXZ);
+            let look = Vec2::new(yaw, pitch);
+            self.lag *= 0.2_f32.powf(dt);
+            if let Some(last) = self.last_look.replace(look) {
+                let delta = (look - last).map(normalize_angle);
+                self.lag = (self.lag - 0.08 * delta).clamp(Vec2::splat(-0.1), Vec2::splat(0.1));
+            }
+        }
+        Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, self.lag.x, self.lag.y, 0.))
+    }
+}
+
+fn bobbing(player: &Player, client: &Client) -> Transform {
+    if let Some(id) = client.riding.and_then(RidingView::seated)
+        && let Some(pose) = client
+            .creatures
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.pose.as_ref())
+    {
+        let wave = (pose.phase * TAU + 0.5).sin();
+        return Transform::from_xyz(0., 0.02 * wave, 0.02 * wave)
+            .with_rotation(Quat::from_rotation_x(0.05 * wave));
+    }
+    let phase = player.bob.phase.movement * TAU;
+    let wave = phase.sin();
+    let bob = Vec3::new(0.03 * wave, 0.02 * (2. * phase).sin(), 0.02 * wave);
+    Transform::from_translation(bob).with_rotation(Quat::from_rotation_z(bob.x))
+}
+
 #[derive(Component)]
 pub struct FirstPersonCamera;
 #[derive(Component)]
@@ -347,7 +384,7 @@ fn baked_held_transform(
 pub fn update(
     mut commands: Commands,
     game: Res<Session>,
-    client: Res<sc_client::client::Client>,
+    client: Res<Client>,
     world: Res<sc_world::terrain::Terrain>,
     time: Res<Time>,
     mut aim_pose: ResMut<AimPose>,
@@ -357,7 +394,7 @@ pub fn update(
     mut fog_materials: ResMut<Assets<crate::air_fog_view::FogMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut previous: Local<Option<(u32, u8, u32)>>,
-    camera: Single<&Transform, (With<Player>, Without<Hand>, Without<Held>)>,
+    camera: Single<(&Transform, &Player), (Without<Hand>, Without<Held>)>,
     mut hand: Single<(&mut Transform, &mut Visibility), With<Hand>>,
     mut held: Single<
         (
@@ -381,7 +418,11 @@ pub fn update(
     // Prepare first-person meshes/materials behind the opaque loading screen so
     // their first visible frame does not wait for a new GPU pipeline.
     let loading = game.started && game.page == sc_client::Page::Loading;
-    let view_ready = (loading || game.world_view_visible()) && game.health > 0. && game.intro.is_none();
+    let (camera, player) = camera.into_inner();
+    let show_model = game.started
+        && (loading || game.world_view_visible())
+        && game.health > 0.
+        && game.intro.is_none();
     #[cfg(not(target_arch = "wasm32"))]
     if game.playing {
         if let Some(entities) = overlay.warmup.take() {
@@ -400,26 +441,26 @@ pub fn update(
         0.
     };
     let amount = sc_client::bridge::poke_amount(aim_pose.poke.advance(game.poking, dt));
-    if view_ready && value.is_none() {
+    let lag = aim_pose.look_lag(camera.rotation, show_model && !loading, dt);
+    let bob = bobbing(player, &client);
+    if show_model && value.is_none() {
         *hand.1 = Visibility::Visible;
-        *hand.0 = Transform::from_translation(
-            Vec3::new(0.25, -0.3, -0.05) + Vec3::new(-0.1, 0.2, -0.05) * amount,
-        )
-        .with_rotation(
-            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_4 * amount)
-                * Quat::from_rotation_y(0.4)
-                * Quat::from_rotation_x(0.8),
-        )
-        .with_scale(Vec3::splat(0.01));
+        let offset = bob.translation + Vec3::new(-0.1, 0.2, -0.05) * amount;
+        let rotation = bob.rotation * Quat::from_rotation_x(-FRAC_PI_4 * amount);
+        *hand.0 = lag
+            * Transform::from_translation(Vec3::new(0.25, -0.3, -0.05) + offset)
+                .with_rotation(rotation * Quat::from_rotation_y(0.4) * Quat::from_rotation_x(0.8))
+                .with_scale(Vec3::splat(0.01));
     } else {
         *hand.1 = Visibility::Hidden;
     }
-    if let Some(v) = value.filter(|_| view_ready) {
-        let key = crate::draw_models::model(v).map_or(v, |m| m.value);
+    if let Some(v) = value.filter(|_| show_model) {
+        let baked = crate::draw_models::model(v);
+        let key = baked.map_or(v, |m| m.value);
         let light = world.display_light_at(camera.translation.floor().as_ivec3());
         let brightness = crate::render::dark_area_brightness().to_bits();
         if previous.is_none_or(|(old_key, _, _)| old_key != key) {
-            let texture = crate::draw_models::model(v).map_or("Textures/Blocks.png", |m| {
+            let texture = baked.map_or("Textures/Blocks.png", |m| {
                 m.texture(crate::draw_models::Mode::First)
             });
             *held.3 = MeshMaterial3d(
@@ -442,9 +483,9 @@ pub fn update(
         let blend = (10. * dt).clamp(0., 1.);
         aim_pose.offset = aim_pose.offset.lerp(target_offset, blend);
         aim_pose.rotation = aim_pose.rotation.lerp(target_rotation, blend);
-        let rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2 * amount);
-        let offset = Vec3::new(-0.5, 0.1, 0.) * amount;
-        *held.0 = if let Some(model) = crate::draw_models::model(v) {
+        let rotation = bob.rotation * Quat::from_rotation_x(-FRAC_PI_2 * amount);
+        let offset = bob.translation + Vec3::new(-0.5, 0.1, 0.) * amount;
+        let local = if let Some(model) = baked {
             baked_held_transform(
                 Vec3::from_array(model.first_person_offset),
                 model.first_person_rotation,
@@ -466,6 +507,7 @@ pub fn update(
                 .with_rotation(rotation * Quat::from_euler(EulerRot::YXZ, -0.65, 0.14, 0.))
                 .with_scale(Vec3::splat(0.22))
         };
+        *held.0 = lag * local;
     } else {
         *held.1 = Visibility::Hidden;
     }
