@@ -168,6 +168,8 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
     #[cfg(any(target_os = "android", target_os = "ios"))]
     app.init_resource::<MobileBackground>()
         .add_systems(Last, mobile_background_pause);
+    #[cfg(any(target_os = "android", target_os = "ios", all(target_arch = "wasm32", feature = "web-preview")))]
+    world_menu::text_dialog::install(app);
     app.add_systems(
         Update,
         (world_menu::lifecycle, world_menu::draw, world_menu::refresh)

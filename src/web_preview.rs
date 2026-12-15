@@ -17,7 +17,6 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 pub(crate) use sc_core::web_bridge::clear_effects;
 pub(crate) use sc_ui_hud::web_error_ui as error_ui;
-pub(crate) use sc_ui_hud::web_touch as touch;
 
 #[wasm_bindgen]
 pub fn show_web_error(message: &str) {
@@ -92,7 +91,6 @@ pub fn start(
                 settings.gpu_clustering = None;
             },
         );
-    touch::install(&mut app);
     app.insert_resource(bevy::render::render_asset::RenderAssetBytesPerFrame::new(
         4 * 1024 * 1024,
     ));

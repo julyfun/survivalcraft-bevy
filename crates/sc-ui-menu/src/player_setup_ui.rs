@@ -1,16 +1,12 @@
 //! Setup Player and Edit Player screen plus the Character Skin selection dialog.
 use super::{
     Action, Browser, ErrorLabel, Field, PlayerTarget, PreviewImage, SkinPreviewImage,
-    activate, button, edited, localized,
+    activate, button, localized, text_field,
 };
 use sc_i18n::i18n::{I18n, Localized};
 use sc_core::player_profile;
 use sc_ui_hud::ui::{frontend, label as text};
-use bevy::{
-    prelude::*,
-    text::{EditableText, TextCursorStyle},
-    ui_widgets::{Button, TextInput},
-};
+use bevy::{prelude::*, ui_widgets::Button};
 
 pub(super) fn draw(
     p: &mut ChildSpawnerCommands,
@@ -64,33 +60,8 @@ pub(super) fn draw(
                 button(p, sex_key, 280., Action::PlayerSex);
             });
             // Name row
-            row(p, "ui-player-name", |p| {
-                let mut input = p.spawn((
-                    TextInput,
-                    bevy::input_focus::tab_navigation::TabIndex(0),
-                    Field::PlayerName,
-                    EditableText::new(&form.name),
-                    TextCursorStyle::default(),
-                    TextFont::from_font_size(26.),
-                    TextColor(Color::WHITE),
-                    Node {
-                        flex_grow: 1.,
-                        flex_basis: Val::Px(0.),
-                        min_width: Val::Px(200.),
-                        height: Val::Px(48.),
-                        padding: UiRect::horizontal(Val::Px(10.)),
-                        border: UiRect::all(Val::Px(2.)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb_u8(28, 29, 28)),
-                    BorderColor::all(Color::srgb_u8(100, 104, 100)),
-                ));
-                input.observe(edited);
-                #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-                input.observe(sc_ui_hud::web_touch::edit_text(
-                    "ui-player-name",
-                    false,
-                ));
+            row(p, Field::PlayerName.label_key(), |p| {
+                text_field(p, Field::PlayerName, &form.name, percent(100.), true);
             });
             // Character Skin row
             row(p, "ui-player-skin", |p| {

@@ -20,9 +20,13 @@ use bevy::{
     input_focus::InputFocus,
     platform::time::Instant,
     prelude::*,
-    text::{EditableText, TextCursorStyle},
     ui::InteractionDisabled,
-    ui_widgets::{Activate, Button, TextInput},
+    ui_widgets::{Activate, Button},
+};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use bevy::{
+    text::{EditableText, TextCursorStyle},
+    ui_widgets::TextInput,
 };
 use std::{
     net::SocketAddr,
@@ -31,6 +35,9 @@ use std::{
 };
 #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
 use std::sync::mpsc;
+#[cfg(any(target_os = "android", target_os = "ios", all(target_arch = "wasm32", feature = "web-preview")))]
+#[path = "text_dialog.rs"]
+pub mod text_dialog;
 #[path = "world_options_ui.rs"]
 mod options;
 #[path = "character_management.rs"]
@@ -415,22 +422,17 @@ impl Browser {
         }
         Ok(Some(std::mem::take(&mut self.join_password)))
     }
-    pub fn field_value(&self, field: Field) -> String {
+    pub fn field_value(&self, field: Field) -> &str {
         match field {
-            Field::Address => self.server_address.clone(),
-            Field::PlayerName => self
-                .player_setup
-                .as_ref()
-                .map_or_else(String::new, |f| f.name.clone()),
-            Field::Password => self
-                .admin_prompt
-                .as_ref()
-                .map_or_else(String::new, |p| p.password.clone()),
-            Field::JoinPassword => self.join_password.clone(),
-            Field::Name => self.form.name.clone(),
-            Field::Seed => self.form.seed.clone(),
+            Field::Address => &self.server_address,
+            Field::PlayerName => self.player_setup.as_ref().map_or("", |f| &f.name),
+            Field::Password => self.admin_prompt.as_ref().map_or("", |p| &p.password),
+            Field::JoinPassword => &self.join_password,
+            Field::Name => &self.form.name,
+            Field::Seed => &self.form.seed,
         }
     }
+
     fn cancel_connection(&mut self) {
         if self.worker.as_ref().is_some_and(|w| w.cancel.is_some()) {
             self.worker = None;
@@ -621,7 +623,54 @@ pub struct ReadOnlySeed;
 #[derive(Component)]
 pub struct CreateButton;
 #[derive(Component)]
-struct PasswordMask(Field);
+enum FieldDisplay {
+    Value(Entity),
+    JoinDescription,
+}
+
+impl Field {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Name => "ui-world-name",
+            Self::Seed => "ui-world-seed",
+            Self::Address => "ui-server-address",
+            Self::PlayerName => "ui-player-name",
+            Self::Password => "ui-server-password",
+            Self::JoinPassword => "ui-server-join-password",
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Name | Self::Seed => TEXT_LIMIT,
+            Self::Address => 64,
+            Self::PlayerName => MAX_PLAYER_NAME_LEN,
+            Self::Password | Self::JoinPassword => MAX_PASSWORD_LEN,
+        }
+    }
+
+    fn is_password(self) -> bool {
+        matches!(self, Self::Password | Self::JoinPassword)
+    }
+
+    fn display(self, value: &str) -> String {
+        match self {
+            Self::Password => "•".repeat(value.chars().count()),
+            Self::JoinPassword => "*".repeat(value.chars().count()),
+            _ => value.to_owned(),
+        }
+    }
+
+    fn normalize(self, value: &mut String) {
+        value.retain(sc_world::world_rules::valid_name_char);
+        if self.is_password() {
+            value.truncate(value.floor_char_boundary(self.limit()));
+        } else if let Some((end, _)) = value.char_indices().nth(self.limit()) {
+            value.truncate(end);
+        }
+    }
+}
+
 /// The worker owns the Client and file lease. The UI only receives a fully
 /// handshaken transport; no mutable Core is exposed to presentation code.
 pub fn on_menu_action(
@@ -1113,93 +1162,83 @@ fn button(p: &mut ChildSpawnerCommands, key: &'static str, width: f32, action: A
         .with_children(|p| frontend::label(p, key, 21.))
         .observe(activate);
 }
-fn field(p: &mut ChildSpawnerCommands, key: &'static str, field: Field, value: &str) {
+fn field(p: &mut ChildSpawnerCommands, field: Field, value: &str) {
     p.spawn(Node {
         align_items: AlignItems::Center,
-        column_gap: Val::Px(20.),
+        column_gap: px(20.),
         ..default()
     })
     .with_children(|p| {
         p.spawn((
-            localized(key, 24.),
-            Node {
-                width: Val::Px(280.),
-                ..default()
-            },
+            localized(field.label_key(), 24.),
+            Node { width: px(280.), ..default() },
         ));
-        inline_password_input(p, key, field, value, 400., true);
+        text_field(p, field, value, px(400.), true);
     });
 }
-fn inline_password_input(
-    p: &mut ChildSpawnerCommands,
-    key: &'static str,
-    field: Field,
-    value: &str,
-    width: f32,
-    enabled: bool,
-) {
-    let masked = matches!(field, Field::Password | Field::JoinPassword);
-    let mask_char = if field == Field::JoinPassword { "*" } else { "•" };
+
+fn text_field(p: &mut ChildSpawnerCommands, field: Field, value: &str, width: Val, enabled: bool) {
+    let player = field == Field::PlayerName;
+    let size = if player { 26. } else { 30. };
+    let height = if player { 48. } else { 50. };
     p.spawn(Node {
-        width: Val::Px(width),
-        height: Val::Px(if enabled { 60. } else { 50. }),
-        position_type: PositionType::Relative,
+        width,
+        height: px(if player || !enabled { height } else { 60. }),
         align_items: AlignItems::Center,
+        overflow: Overflow::clip(),
         ..default()
     })
     .with_children(|p| {
-        if !enabled {
-            p.spawn((
-                Node {
-                    width: Val::Px(width),
-                    height: Val::Px(50.),
-                    padding: UiRect::horizontal(Val::Px(10.)),
-                    border: UiRect::all(Val::Px(2.)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgb_u8(20, 21, 20)),
-                BorderColor::all(Color::srgb_u8(62, 64, 62)),
-            ));
-            return;
-        }
         let mut input = p.spawn((
-            TextInput,
-            bevy::input_focus::tab_navigation::TabIndex(
-                if matches!(field, Field::Name | Field::Address) {
-                    0
-                } else {
-                    1
-                },
-            ),
-            field,
-            EditableText::new(value),
-            TextCursorStyle::default(),
-            TextFont::from_font_size(30.),
-            TextColor(if masked { Color::NONE } else { Color::WHITE }),
             Node {
-                width: Val::Px(width),
-                height: Val::Px(50.),
-                padding: UiRect::horizontal(Val::Px(10.)),
-                border: UiRect::all(Val::Px(2.)),
+                width: percent(100.),
+                height: px(height),
+                padding: UiRect::horizontal(px(10.)),
+                border: UiRect::all(px(2.)),
                 ..default()
             },
-            BackgroundColor(Color::srgb_u8(28, 29, 28)),
-            BorderColor::all(Color::srgb_u8(100, 104, 100)),
+            BackgroundColor(if enabled {
+                Color::srgb_u8(28, 29, 28)
+            } else {
+                Color::srgb_u8(20, 21, 20)
+            }),
+            BorderColor::all(if enabled {
+                Color::srgb_u8(100, 104, 100)
+            } else {
+                Color::srgb_u8(62, 64, 62)
+            }),
         ));
-        input.observe(edited);
-        #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-        input.observe(sc_ui_hud::web_touch::edit_text(key, masked));
-        #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
-        let _ = key;
-        if masked {
+        if !enabled {
+            return;
+        }
+        input.insert(field);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        input
+            .insert((
+                TextInput,
+                bevy::input_focus::tab_navigation::TabIndex(i32::from(
+                    field == Field::Seed || field.is_password(),
+                )),
+                EditableText::new(value),
+                TextCursorStyle::default(),
+                TextFont::from_font_size(size),
+                TextColor(if field.is_password() { Color::NONE } else { Color::WHITE }),
+            ))
+            .observe(edited);
+        #[cfg(any(target_os = "android", target_os = "ios", all(target_arch = "wasm32", feature = "web-preview")))]
+        input.observe(text_dialog::open);
+        let target = input.id();
+        if cfg!(any(target_os = "android", target_os = "ios")) || field.is_password() {
+            let size = if field.is_password() { 24. } else { size };
             p.spawn((
-                PasswordMask(field),
-                text(&mask_char.repeat(value.chars().count()), 24.),
+                FieldDisplay::Value(target),
+                sc_ui_hud::ui::text(field.display(value), size),
+                Pickable::IGNORE,
+                TextLayout::no_wrap(),
                 Node {
                     position_type: PositionType::Absolute,
                     left: px(12.),
-                    top: px(10.),
-                    max_width: px(width - 20.),
+                    right: px(12.),
                     overflow: Overflow::clip(),
                     ..default()
                 },
@@ -1208,18 +1247,21 @@ fn inline_password_input(
         if field == Field::Seed {
             p.spawn((
                 SeedHint,
-                localized("ui-world-seed-hint", 18.),
+                sc_ui_hud::ui::text("", 18.),
+                Localized("ui-world-seed-hint"),
+                Pickable::IGNORE,
                 TextColor(Color::srgb_u8(96, 96, 96)),
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(10.),
-                    top: Val::Px(13.),
+                    left: px(10.),
+                    top: px(13.),
                     ..default()
                 },
             ));
         }
     });
 }
+
 fn sidebar_title(page: Page, browser: &Browser, locale: &I18n) -> String {
     match page {
         Page::Worlds if browser.entries.is_empty() => locale.text("ui-world-none"),
@@ -1424,12 +1466,7 @@ fn server_list(
     let MenuScroll(page) = scroll.0;
     let managing = page == Page::ManageServers;
     if managing {
-        field(
-            p,
-            "ui-server-address",
-            Field::Address,
-            &browser.server_address,
-        );
+        field(p, Field::Address, &browser.server_address);
     }
     p.spawn(frontend::list_panel())
         .insert(scroll)
@@ -1897,25 +1934,11 @@ fn message_dialog(
             p.spawn((text(&message, 21.), description));
             match kind {
                 MenuDialog::JoinPassword => {
-                    inline_password_input(
-                        p,
-                        "ui-server-join-password",
-                        Field::JoinPassword,
-                        &browser.join_password,
-                        320.,
-                        true,
-                    );
+                    text_field(p, Field::JoinPassword, &browser.join_password, px(320.), true);
                 }
                 MenuDialog::ServerPassword => {
                     if let Some(prompt) = &browser.admin_prompt {
-                        inline_password_input(
-                            p,
-                            "ui-server-password",
-                            Field::Password,
-                            &prompt.password,
-                            320.,
-                            true,
-                        );
+                        text_field(p, Field::Password, &prompt.password, px(320.), true);
                     }
                 }
                 _ => {}
@@ -2122,19 +2145,9 @@ pub fn draw(
                         ..default()
                     })
                     .with_children(|p| {
-                        field(
-                            p,
-                            "ui-world-name",
-                            Field::Name,
-                            &browser.form.name,
-                        );
+                        field(p, Field::Name, &browser.form.name);
                         if game.page == Page::NewWorld {
-                            field(
-                                p,
-                                "ui-world-seed",
-                                Field::Seed,
-                                &browser.form.seed,
-                            );
+                            field(p, Field::Seed, &browser.form.seed);
                         } else {
                             p.spawn(Node {
                                 column_gap: Val::Px(20.),
@@ -2904,62 +2917,82 @@ fn back(browser: &mut Browser, game: &mut Session) {
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct FieldEditor<'w, 's> {
+    browser: ResMut<'w, Browser>,
+    directory: Option<Res<'w, crate::server_directory::Directory>>,
+    locale: Res<'w, I18n>,
+    displays: Query<'w, 's, (&'static FieldDisplay, &'static mut Text)>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    inputs: Query<'w, 's, &'static mut EditableText>,
+}
+
+impl FieldEditor<'_, '_> {
+    fn commit(&mut self, target: Entity, field: Field, mut value: String) {
+        const JOIN_DESCRIPTION: &str = "ui-option-join-password-description";
+        field.normalize(&mut value);
+        let browser = &mut *self.browser;
+        let dest = match field {
+            Field::Name => &mut browser.form.name,
+            Field::Seed => &mut browser.form.seed,
+            Field::Address => &mut browser.server_address,
+            Field::PlayerName => {
+                let Some(form) = &mut browser.player_setup else {
+                    return;
+                };
+                &mut form.name
+            }
+            Field::JoinPassword => {
+                browser.options_description = Some(JOIN_DESCRIPTION);
+                &mut browser.join_password
+            }
+            Field::Password => {
+                let Some(prompt) = &mut browser.admin_prompt else {
+                    return;
+                };
+                if self.directory.as_ref().is_some_and(|d| d.busy()) {
+                    value.clone_from(&prompt.password);
+                }
+                &mut prompt.password
+            }
+        };
+        if *dest != value {
+            *dest = value;
+            for (display, mut text) in &mut self.displays {
+                match display {
+                    FieldDisplay::Value(owner) if *owner == target => text.0 = field.display(dest),
+                    FieldDisplay::JoinDescription if field == Field::JoinPassword => {
+                        text.0 = self.locale.text(JOIN_DESCRIPTION);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Ok(mut input) = self.inputs.get_mut(target)
+            && input.value() != dest.as_str()
+        {
+            input.editor_mut().set_text(dest);
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn edited(
     event: On<bevy::text::TextEditChange>,
-    mut inputs: Query<(&Field, &mut EditableText)>,
-    mut browser: ResMut<Browser>,
-    mut masks: Query<(&PasswordMask, &mut Text)>,
-    directory: Option<Res<crate::server_directory::Directory>>,
+    fields: Query<&Field>,
+    mut editor: FieldEditor,
 ) {
-    let Ok((field, mut editable)) = inputs.get_mut(event.event_target()) else {
-        return;
-    };
-    let (target, limit) = match field {
-        Field::Name => (&mut browser.form.name, TEXT_LIMIT),
-        Field::Seed => (&mut browser.form.seed, TEXT_LIMIT),
-        Field::Address => (&mut browser.server_address, 64),
-        Field::PlayerName => {
-            let Some(form) = &mut browser.player_setup else {
-                return;
-            };
-            (&mut form.name, MAX_PLAYER_NAME_LEN)
-        }
-        Field::JoinPassword => {
-            browser.options_description = Some("ui-option-join-password-description");
-            (&mut browser.join_password, MAX_PASSWORD_LEN)
-        }
-        Field::Password => {
-            let Some(prompt) = &mut browser.admin_prompt else {
-                return;
-            };
-            if directory.is_some_and(|d| d.busy()) {
-                editable.editor_mut().set_text(&prompt.password);
-                return;
-            }
-            (&mut prompt.password, MAX_PASSWORD_LEN)
-        }
-    };
-    if editable.value() == target.as_str() {
-        return;
+    let target = event.event_target();
+    if let Ok(&field) = fields.get(target)
+        && let Ok(input) = editor.inputs.get(target)
+        && !input.is_composing()
+        && input.value() != editor.browser.field_value(field)
+    {
+        editor.commit(target, field, input.value().to_string());
     }
-    let mut value = editable.value().to_string();
-    value.retain(sc_world::world_rules::valid_name_char);
-    if matches!(field, Field::Password | Field::JoinPassword) {
-        value.truncate(value.floor_char_boundary(limit));
-        let mask_char = if *field == Field::JoinPassword { "*" } else { "•" };
-        for (which, mut mask) in &mut masks {
-            if which.0 == *field {
-                **mask = mask_char.repeat(value.chars().count());
-            }
-        }
-    } else if let Some((end, _)) = value.char_indices().nth(limit) {
-        value.truncate(end);
-    }
-    if editable.value() != value.as_str() {
-        editable.editor_mut().set_text(&value);
-    }
-    *target = value;
 }
+
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct PlayerSetupSync<'w, 's> {
     portrait: Option<Res<'w, sc_render::clothing_view::Presentation>>,

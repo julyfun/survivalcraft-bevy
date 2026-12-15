@@ -110,12 +110,11 @@ pub(super) fn draw(
             Color::srgb_u8(100, 100, 100)
         };
         option_rows::row(p, "ui-option-join-password", password_color, |p| {
-            inline_password_input(
+            text_field(
                 p,
-                "ui-server-join-password",
                 Field::JoinPassword,
                 &browser.join_password,
-                option_rows::BUTTON_WIDTH,
+                px(option_rows::BUTTON_WIDTH),
                 password_enabled,
             );
         });
@@ -129,6 +128,7 @@ pub(super) fn draw(
         .map(|key| locale.text(key))
         .unwrap_or_default();
     p.spawn((
+        FieldDisplay::JoinDescription,
         text(&description, option_rows::LABEL_SIZE),
         TextColor(LABEL_COLOR),
         Node {

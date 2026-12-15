@@ -37,7 +37,7 @@
     <dialog id="text-dialog" aria-labelledby="text-dialog-label">
         <form method="dialog" autocomplete="off">
             <label id="text-dialog-label" for="text-dialog-input"></label>
-            <input id="text-dialog-input" autofocus>
+            <input id="text-dialog-input" enterkeyhint="done" autofocus>
             <footer>
                 <button type="button" id="text-dialog-cancel">取消</button>
                 <button type="submit" id="text-dialog-ok" value="ok">确定</button>
@@ -61,6 +61,21 @@
     const textCancel = document.querySelector("#text-dialog-cancel");
     const textOk = document.querySelector("#text-dialog-ok");
     let textResult;
+    let composing = false;
+    let compositionEnded = false;
+    textInput.addEventListener("compositionstart", () => { composing = true; });
+    textInput.addEventListener("compositionend", () => {
+        composing = false;
+        // Some IMEs finish composition just before the same Enter submits the form.
+        compositionEnded = true;
+        setTimeout(() => { compositionEnded = false; }, 0);
+    });
+    for (const type of ["keydown", "keypress", "keyup"]) {
+        textDialog.addEventListener(type, event => event.stopPropagation());
+    }
+    textDialog.addEventListener("submit", event => {
+        if (composing || compositionEnded) event.preventDefault();
+    });
     window.openGameTextDialog = (label, value, password, ok, cancel) => {
         if (textDialog.open || textResult !== undefined) return false;
         document.querySelector("#text-dialog-label").textContent = label;
@@ -68,6 +83,7 @@
         textCancel.textContent = cancel;
         textInput.type = password ? "password" : "text";
         textInput.value = value;
+        composing = compositionEnded = false;
         textDialog.returnValue = "";
         textDialog.showModal();
         textInput.focus();
@@ -75,10 +91,19 @@
     };
     textCancel.addEventListener("click", () => textDialog.close());
     textDialog.addEventListener("close", () => {
-        textResult = textDialog.returnValue === "ok" ? textInput.value : null;
+        if (textDialog.open) return;
+        if (textDialog.returnValue !== "discard") {
+            textResult = textDialog.returnValue === "ok" ? textInput.value : null;
+        }
         textInput.value = "";
         canvas.focus({preventScroll: true});
     });
+    window.dismissGameTextDialog = () => {
+        textResult = undefined;
+        textInput.value = "";
+        textDialog.returnValue = "discard";
+        textDialog.close();
+    };
     window.takeGameTextDialog = () => {
         const result = textResult;
         textResult = undefined;
