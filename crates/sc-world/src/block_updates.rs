@@ -2,7 +2,7 @@
 //! only by actual writes, so quiet terrain never needs a support/heat scan.
 use bevy::math::IVec3;
 
-const NORMALS: [IVec3; 6] = [
+pub const NORMALS: [IVec3; 6] = [
     IVec3::Z,
     IVec3::X,
     IVec3::NEG_Z,

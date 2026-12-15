@@ -107,6 +107,7 @@ pub fn configure(app: &mut App) {
                 stage(update_meters),
                 stage(update_moving_blocks),
                 stage(update_electricity),
+                stage(update_pistons),
                 stage(update_conditions),
             )
                 .chain()
@@ -308,6 +309,11 @@ fn update_moving_blocks(world: &mut World) -> Result<(), String> {
 fn update_electricity(world: &mut World) -> Result<(), String> {
     let enabled = world.resource::<Policy>().living_environment;
     circuits::run_frame(world, enabled)
+}
+
+fn update_pistons(world: &mut World) -> Result<(), String> {
+    let enabled = world.resource::<Policy>().living_environment;
+    moving::run_pistons(world, enabled)
 }
 
 fn update_conditions(world: &mut World) -> Result<(), String> {

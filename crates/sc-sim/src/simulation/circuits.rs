@@ -146,7 +146,10 @@ fn mark_modified(world: &mut World, cell: kernel::Point) {
 
 pub(super) fn notify_terrain_changed(world: &mut World, cell: kernel::Point, value: u32) {
     let circuit = world.resource::<Runtime>();
-    if circuit.detached
+    if !circuit.detached && sc_core::piston::valid(value) {
+        // An extension flag write must not cancel a pending length change.
+        world.resource_mut::<Runtime>().state.modified(cell);
+    } else if circuit.detached
         || kernel::supported(value)
         || circuit.state.observes(cell)
         || circuit.state.persistent.get(cell).is_some()

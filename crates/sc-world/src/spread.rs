@@ -42,6 +42,8 @@ pub struct Spread {
     writes: Vec<[i32; 3]>,
     #[serde(skip)]
     added_magma: Vec<[i32; 3]>,
+    #[serde(skip)]
+    pub removed_pistons: Vec<(IVec3, u32)>,
 }
 pub fn periodic(time: f64, dt: f32, period: f64) -> bool {
     let boundary = (time / period).floor() * period;
@@ -96,20 +98,30 @@ impl Spread {
             self.raw(world, p, next);
         }
     }
-    pub fn change(&mut self, world: &mut Terrain, p: IVec3, value: u32) {
-        let value = value & !0x3c00; // Original ChangeCell clears light before comparison.
-        if !(0..256).contains(&p.y) || world.value(p) == value {
-            return;
-        }
-        let removed_door = crate::block_updates::door(world.get(p))
-            && !crate::block_updates::door((value & 1023) as u16);
+    fn write(&mut self, world: &mut Terrain, p: IVec3, value: u32) {
         self.raw(world, p, value);
         unique(&mut self.modified, p.to_array());
+    }
+    /// Preserve terrain notifications without treating a transfer as a break.
+    pub fn take_moving(&mut self, world: &mut Terrain, p: IVec3) {
+        self.write(world, p, 0);
+    }
+    pub fn change(&mut self, world: &mut Terrain, p: IVec3, value: u32) {
+        let value = value & !0x3c00;
+        let old = world.value(p);
+        if !(0..256).contains(&p.y) || old == value {
+            return;
+        }
+        if matches!(old & 1023, 237 | 238) && old & 1023 != value & 1023 {
+            self.removed_pistons.push((p, old));
+        }
+        let removed_door = crate::block_updates::door((old & 1023) as u16)
+            && !crate::block_updates::door((value & 1023) as u16);
+        self.write(world, p, value);
         if removed_door {
             for cell in [p - IVec3::Y, p + IVec3::Y] {
                 if crate::block_updates::door(world.get(cell)) {
-                    self.raw(world, cell, 0);
-                    unique(&mut self.modified, cell.to_array());
+                    self.write(world, cell, 0);
                 }
             }
         }

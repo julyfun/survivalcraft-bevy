@@ -455,3 +455,13 @@ fn moving_restore_is_atomic_and_preserves_saved_and_retired_order_without_sortin
     );
     assert_eq!(authority.moving_state().revision, 42);
 }
+
+#[test]
+fn moving_legacy_column_round_trips_without_piston_fields() {
+    let json = r#"{"next":1,"sets":[{"id":1,"kind":"LooseColumn","position":[4.0,70.0,4.0],"start":[4.0,70.0,4.0],"target":[4.0,-2.0,4.0],"speed":0.0,"acceleration":10.0,"drag":0.7,"velocity":[0.0,0.0,0.0],"blocks":[{"offset":[0,0,0],"value":7}]}],"pending":[]}"#;
+    let mut state: moving_blocks::State = serde_json::from_str(json).unwrap();
+    assert!(state.valid());
+    assert_eq!(serde_json::to_string(&state).unwrap(), json);
+    state.sets[0].blocks[0].offset[0] = 1;
+    assert!(!state.valid());
+}

@@ -25,6 +25,7 @@ pub struct State {
 #[derive(Resource, Default)]
 struct Registry {
     active: BTreeMap<u64, Entity>,
+    stopped: BTreeSet<[i32; 3]>,
     retired: BTreeMap<u64, Entity>,
 }
 #[derive(Resource)]
@@ -45,6 +46,10 @@ pub struct Events {
 }
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct MovingStep;
+#[path = "pistons.rs"]
+mod pistons;
+pub(super) use pistons::{process_removals, run_pistons, stop_unloading};
+
 type Bounds = (Vec3, Vec3);
 #[derive(Resource, Default)]
 struct Index {
@@ -53,7 +58,7 @@ struct Index {
 }
 fn chunks(bounds: Bounds) -> Vec<IVec2> {
     let lo = sc_world::terrain::key(bounds.0.floor().as_ivec3());
-    let hi = sc_world::terrain::key((bounds.1 - Vec3::splat(0.0001)).floor().as_ivec3());
+    let hi = sc_world::terrain::key(bounds.1.ceil().as_ivec3() - IVec3::ONE);
     (lo.x..=hi.x)
         .flat_map(|x| (lo.y..=hi.y).map(move |z| IVec2::new(x, z)))
         .collect()
@@ -126,9 +131,11 @@ fn begin(
     mut state: ResMut<State>,
     mut events: ResMut<Events>,
     mut index: ResMut<Index>,
+    mut registry: ResMut<Registry>,
     sets: Query<(Entity, &MovingSet), Without<Retired>>,
 ) {
     *events = Events::default();
+    registry.stopped.clear();
     index.cells.clear();
     index.entries.clear();
     let mut identities = BTreeSet::new();
@@ -162,24 +169,52 @@ struct Environment<'w> {
     registry: ResMut<'w, Registry>,
 }
 impl Environment<'_> {
+    fn start(&mut self, mut set: Set, commands: &mut Commands) -> bool {
+        let bounds = set.bounds(true);
+        if self.index.collides(None, bounds) {
+            return false;
+        }
+        let Some(id) = self.state.next.checked_add(1).filter(|id| *id < u64::MAX) else {
+            self.events.error = Some("Moving block identities exhausted".into());
+            return false;
+        };
+        set.id = id;
+        let order = self.state.next_order;
+        self.state.next_order += 1;
+        let entity = commands.spawn((MovingSet(set), Order(order))).id();
+        self.index.insert(entity, bounds);
+        self.registry.active.insert(order, entity);
+        self.state.next = id;
+        self.state.revision += 1;
+        self.state.had_sets = true;
+        true
+    }
+    fn retire(&mut self, entity: Entity, source_order: u64, tick: u64, commands: &mut Commands) {
+        let order = self.state.retired_order;
+        self.state.retired_order += 1;
+        self.registry.active.remove(&source_order);
+        self.registry.retired.insert(order, entity);
+        commands.entity(entity).insert(Retired { tick, order });
+        self.events.save = true;
+    }
     fn change(&mut self, p: IVec3, value: u32) {
         let before = self.terrain.value(p);
         self.spread.0.change(&mut self.terrain, p, value);
-        self.events.publish = true;
-        if self.terrain.value(p) != before {
-            notify(
-                &self.terrain,
-                &mut self.state.pending,
-                p,
-                self.policy.enabled,
-            );
-        }
+        self.changed(p, before);
+    }
+    fn take_moving(&mut self, p: IVec3) {
+        let before = self.terrain.value(p);
+        self.spread.0.take_moving(&mut self.terrain, p);
+        self.changed(p, before);
     }
     fn destroy(&mut self, p: IVec3, value: u32) {
         let before = self.terrain.value(p);
         self.spread
             .0
             .destroy(&mut self.terrain, &self.catalog, p, value);
+        self.changed(p, before);
+    }
+    fn changed(&mut self, p: IVec3, before: u32) {
         self.events.publish = true;
         if self.terrain.value(p) != before {
             notify(
@@ -217,17 +252,9 @@ fn discover(mut environment: Environment, mut commands: Commands) {
                 value,
             });
         }
-        let Some(id) = environment
-            .state
-            .next
-            .checked_add(1)
-            .filter(|id| *id < u64::MAX)
-        else {
-            environment.events.error = Some("Moving block identities exhausted".into());
-            return;
-        };
+        let count = blocks.len() as i32;
         let set = Set {
-            id,
+            id: 0,
             kind: Kind::LooseColumn,
             position: p.as_vec3().to_array(),
             start: p.as_vec3().to_array(),
@@ -238,25 +265,10 @@ fn discover(mut environment: Environment, mut commands: Commands) {
             velocity: [0.; 3],
             blocks,
         };
-        if environment.index.collides(None, set.bounds(true)) {
-            continue;
-        }
-        let points: Vec<_> = set
-            .blocks
-            .iter()
-            .map(|b| p + IVec3::from_array(b.offset))
-            .collect();
-        let bounds = set.bounds(true);
-        let order = environment.state.next_order;
-        environment.state.next_order += 1;
-        let entity = commands.spawn((MovingSet(set), Order(order))).id();
-        environment.index.insert(entity, bounds);
-        environment.registry.active.insert(order, entity);
-        environment.state.next = id;
-        environment.state.revision += 1;
-        environment.state.had_sets = true;
-        for p in points {
-            environment.change(p, 0);
+        if environment.start(set, &mut commands) {
+            for y in p.y..p.y + count {
+                environment.change(p.with_y(y), 0);
+            }
         }
     }
 }
@@ -287,7 +299,11 @@ fn advance(
         {
             continue;
         }
+        let previous = set.position;
         let reached = set.advance(frame.dt);
+        if let Kind::Piston { base, .. } = set.kind {
+            pistons::update_shaft(set, IVec3::from(base));
+        }
         environment.index.insert(entity, set.bounds(true));
         let mut stop = environment.index.collides(Some(entity), set.bounds(true));
         let (lo, hi) = set.bounds(false);
@@ -300,38 +316,42 @@ fn advance(
                     if value & 1023 == 0 {
                         continue;
                     }
-                    if collapse::support(value) {
-                        stop = true;
-                    } else if collapse::destructible(value) {
-                        environment.destroy(p, 0);
+                    match set.kind {
+                        Kind::Piston { base, .. } if p.to_array() == base => continue,
+                        Kind::Piston { .. } if pistons::is_blocking(value) => stop = true,
+                        Kind::LooseColumn if collapse::support(value) => stop = true,
+                        Kind::LooseColumn if !collapse::destructible(value) => continue,
+                        _ => environment.destroy(p, 0),
                     }
                 }
             }
         }
         if stop {
+            if reached && matches!(set.kind, Kind::Piston { .. }) {
+                set.position = previous;
+            }
             set.snap_stop();
+            if let Kind::Piston { base, .. } = set.kind {
+                pistons::update_shaft(set, base.into());
+            }
             environment.index.insert(entity, set.bounds(true));
         }
         if stop || reached {
-            let p = Vec3::from_array(set.position).round().as_ivec3();
-            for block in &set.blocks {
-                environment.destroy(p + IVec3::from_array(block.offset), block.value);
+            if let Kind::Piston { base, .. } = set.kind {
+                pistons::stop_motion(&mut environment, set, IVec3::from(base));
+            } else {
+                let p = Vec3::from_array(set.position).round().as_ivec3();
+                for block in &set.blocks {
+                    environment.destroy(p + IVec3::from_array(block.offset), block.value);
+                }
+                if let Some(block) = set.blocks.first() {
+                    environment
+                        .events
+                        .impacts
+                        .push((block.value, Vec3::from_array(set.position)));
+                }
             }
-            if let Some(block) = set.blocks.first() {
-                environment
-                    .events
-                    .impacts
-                    .push((block.value, Vec3::from_array(set.position)));
-            }
-            let order = environment.state.retired_order;
-            environment.state.retired_order += 1;
-            environment.registry.active.remove(&source_order.0);
-            environment.registry.retired.insert(order, entity);
-            commands.entity(entity).insert(Retired {
-                tick: frame.tick,
-                order,
-            });
-            environment.events.save = true;
+            environment.retire(entity, source_order.0, frame.tick, &mut commands);
         }
     }
 }
@@ -350,7 +370,7 @@ fn finish(
     mut commands: Commands,
 ) {
     let Completion {
-        mut terrain,
+        terrain,
         frame,
         mut state,
         events,
@@ -368,6 +388,9 @@ fn finish(
             commands.entity(entity).despawn();
         }
     }
+    refresh(terrain, active);
+}
+fn refresh(mut terrain: ResMut<Terrain>, active: Query<(&MovingSet, &Order), Without<Retired>>) {
     let mut sets: Vec<_> = active
         .iter()
         .map(|(set, order)| (order.0, &set.0))
@@ -399,6 +422,9 @@ pub(super) fn run_action(world: &mut World, enabled: bool) -> Result<(), String>
         }
     }
     let events = run_schedule(world, enabled);
+    publish(world, enabled, events)
+}
+fn publish(world: &mut World, enabled: bool, events: Events) -> Result<(), String> {
     if let Some(error) = events.error {
         return Err(error);
     }

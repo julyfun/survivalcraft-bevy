@@ -1,10 +1,14 @@
 //! Kinematic block sets, independent of the policy that decides what starts moving.
-//! Only LooseColumn is enabled. Future structure support belongs in another policy.
 use bevy::math::{IVec3, Vec3};
+use sc_core::piston;
 use serde::{Deserialize, Serialize};
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     LooseColumn,
+    Piston {
+        base: [i32; 3],
+        smoothness: [f32; 2],
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Block {
@@ -36,7 +40,24 @@ impl Set {
         let delta = Vec3::from_array(self.target) - Vec3::from_array(self.position);
         let distance = length(delta);
         let maximum = if dt > 0. { 0.95 / dt } else { 0. };
-        let speed = self.speed.min(maximum);
+        let scale = match self.kind {
+            Kind::LooseColumn => 1.,
+            Kind::Piston {
+                smoothness: [start, stop],
+                ..
+            } => {
+                let ramp = |distance: f32, span: f32| {
+                    if span > 0. {
+                        ((distance + 0.05) / span).min(1.)
+                    } else {
+                        1.
+                    }
+                };
+                let traveled = length(Vec3::from(self.position) - Vec3::from(self.start));
+                ramp(traveled, start) * ramp(distance, stop)
+            }
+        };
+        let speed = (self.speed * scale).min(maximum);
         if speed * dt >= distance {
             self.position = self.target;
             self.velocity = [0.; 3];
@@ -96,9 +117,55 @@ impl Set {
                 .all(|v| v.is_finite() && v.abs() < 8_000_000.)
             && self.speed.is_finite()
             && self.speed >= 0.
-            && self.acceleration == 10.
-            && self.drag == 0.7
             && self.velocity.iter().all(|v| v.is_finite())
+            && match self.kind {
+                Kind::LooseColumn => self.valid_column(),
+                Kind::Piston { base, smoothness } => self.valid_piston(base, smoothness),
+            }
+    }
+    fn valid_piston(&self, base: [i32; 3], smoothness: [f32; 2]) -> bool {
+        let head = &self.blocks[0];
+        let face = piston::head_face(head.value);
+        let Some(&normal) = crate::block_updates::NORMALS.get(face as usize) else {
+            return false;
+        };
+        let Some(mode) = piston::head_mode(head.value) else {
+            return false;
+        };
+        let offset = IVec3::from(head.offset);
+        let shaft = piston::head_value(mode, face, true);
+        let count = self.blocks.partition_point(|b| b.value != shaft);
+        (0..256).contains(&base[1])
+            && base.iter().all(|v| v.unsigned_abs() < 8_000_000)
+            && self.acceleration == 0.
+            && self.drag == 0.
+            && smoothness.iter().all(|v| v.is_finite() && *v >= 0.)
+            && self.blocks.len() <= 16
+            && head.value == piston::head_value(mode, face, false)
+            && (0..=8).any(|i| normal * i == offset)
+            && (0..3).all(|i| {
+                let b = base[i] as f32;
+                let axis = normal[i].abs() as f32;
+                (self.start[i] - b).abs() <= axis
+                    && (self.target[i] - b).abs() <= 8. * axis
+                    && (self.position[i] - b).abs() <= 8. * axis
+            })
+            && (1..=9).contains(&count)
+            && self.blocks.iter().enumerate().all(|(i, block)| {
+                if i < count {
+                    block.value & 1023 != 0
+                        && block.value & 0x3c00 == 0
+                        && (i == 0 || block.value & 1023 != piston::HEAD_BLOCK_ID)
+                        && block.offset == (offset + normal * i as i32).to_array()
+                } else {
+                    block.value == shaft
+                        && block.offset == (offset - normal * (i - count + 1) as i32).to_array()
+                }
+            })
+    }
+    fn valid_column(&self) -> bool {
+        self.acceleration == 10.
+            && self.drag == 0.7
             && self.start[0] == self.position[0]
             && self.start[2] == self.position[2]
             && self.target[0] == self.start[0]
@@ -161,7 +228,7 @@ pub fn colliders_from<'a>(sets: impl IntoIterator<Item = &'a Set>) -> Space {
         })
     }) {
         let lo = crate::terrain::key(c.min.floor().as_ivec3());
-        let hi = crate::terrain::key((c.max - Vec3::splat(0.0001)).floor().as_ivec3());
+        let hi = crate::terrain::key(c.max.ceil().as_ivec3() - IVec3::ONE);
         for x in lo.x..=hi.x {
             for z in lo.y..=hi.y {
                 space
@@ -194,5 +261,113 @@ impl State {
                 .iter()
                 .all(|s| s.valid() && s.id <= self.next && seen.insert(s.id))
             && self.pending.iter().all(|p| (1..256).contains(&p[1]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn motion(speed: u8) -> Set {
+        let (speed, (start, stop)) = piston::speed_params(speed);
+        Set {
+            id: 1,
+            kind: Kind::Piston {
+                base: [0, 70, 0],
+                smoothness: [start, stop],
+            },
+            start: [0.01, 70., 0.],
+            position: [0.01, 70., 0.],
+            target: [8., 70., 0.],
+            speed,
+            acceleration: 0.,
+            drag: 0.,
+            velocity: [0.; 3],
+            blocks: vec![Block {
+                offset: [0; 3],
+                value: piston::head_value(piston::PistonMode::Pushing, 1, false),
+            }],
+        }
+    }
+
+    #[test]
+    fn moving_piston_speed_ramps_and_step_limit() {
+        let mut last = 0;
+        for speed in 0..4 {
+            let mut set = motion(speed);
+            assert!(set.valid());
+            let mut frames = 1;
+            set.advance(0.02);
+            let initial = set.velocity[0];
+            assert!(initial > 0.);
+            assert_eq!(initial < set.speed, speed != 0);
+            while !set.advance(0.02) {
+                frames += 1;
+                assert!(frames < 400);
+            }
+            assert!(frames > last);
+            last = frames;
+            assert_eq!(set.velocity, [0.; 3]);
+            set.position[0] = 7.9;
+            set.advance(0.01);
+            assert!(set.velocity[0] < set.speed);
+            set.position[0] = 3.;
+            set.advance(1.);
+            assert!((set.position[0] - 3.95).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn moving_piston_rejects_invalid_motion_and_oversized_payloads() {
+        let mut set = motion(2);
+        for (base, smoothness) in [
+            ([0, 256, 0], [0.; 2]),
+            ([0, 70, 0], [0., -1.]),
+            ([0, 70, 0], [f32::NAN, 0.]),
+        ] {
+            set.kind = Kind::Piston { base, smoothness };
+            assert!(!set.valid());
+        }
+        let mut set = motion(2);
+        assert!(
+            !Set {
+                speed: -1.,
+                ..motion(2)
+            }
+            .valid()
+        );
+        assert!(
+            !Set {
+                drag: 0.7,
+                ..motion(2)
+            }
+            .valid()
+        );
+        assert!(
+            !Set {
+                acceleration: 10.,
+                ..motion(2)
+            }
+            .valid()
+        );
+        set.blocks.resize(17, set.blocks[0].clone());
+        assert!(!set.valid());
+        set.blocks.clear();
+        assert!(!set.valid());
+    }
+
+    #[test]
+    fn moving_space_indexes_negative_and_cross_chunk_offsets() {
+        let mut set = motion(0);
+        set.position = [16.5, 70., -16.5];
+        set.blocks[0].offset = [-1, 2, 0];
+        let space = colliders(&[set]);
+        for x in [15., 16.] {
+            for z in [-17., -16.] {
+                let p = Vec3::new(x, 72., z);
+                let c = space.in_box(p, p + Vec3::splat(0.9)).next().unwrap();
+                assert_eq!(c.min, Vec3::new(15.5, 72., -16.5));
+            }
+        }
     }
 }

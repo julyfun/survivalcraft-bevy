@@ -184,6 +184,7 @@ fn drain_emissions(world: &mut World) -> Result<Emissions, String> {
     if !world.resource::<Frame>().age.is_finite() {
         return Err("Terrain emission time must be finite".into());
     }
+    moving::process_removals(world)?;
     world.run_schedule(EmissionStep);
     let mut emissions = std::mem::take(&mut *world.resource_mut::<Emissions>());
     if let Some(error) = emissions.error.take() {
@@ -418,6 +419,7 @@ pub(super) fn discard_distant_chunks(world: &mut World, loose_enabled: bool) -> 
         })
         .map(IVec2::to_array)
         .collect();
+    moving::stop_unloading(world, &retained, loose_enabled)?;
     let mut result = campfires::run_action(
         world,
         loose_enabled,
@@ -613,8 +615,7 @@ impl AuthorityWorld {
             return Err("Terrain emission time must be finite".into());
         }
         self.world.insert_resource(frame);
-        self.world.run_schedule(EmissionStep);
-        Ok(std::mem::take(&mut *self.world.resource_mut::<Emissions>()))
+        drain_emissions(&mut self.world)
     }
 }
 
