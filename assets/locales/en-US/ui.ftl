@@ -24,6 +24,7 @@ ui-server-not-registered = This address is not registered with the web gateway
 ui-server-world-uncreated = World not created
 ui-server-world-new-character = Created | Not joined
 ui-server-world-joined = Joined
+ui-server-online = { $players } online
 ui-server-create-character = Create character
 ui-server-name-taken = That character name is already in use
 ui-server-password = Admin password
@@ -164,11 +165,7 @@ ui-world-empty = No worlds yet. Create a new world to begin.
 ui-world-directory = Choose Save Folder
 ui-world-directory-hint = In Documents, select or create the SurvivalcraftBevy folder.
 ui-world-damaged = Unable to read this save
-ui-world-details =
-    { $size } | { $saved } | { $players ->
-        [one] { $players } player
-       *[other] { $players } players
-    } | { $mode }
+ui-world-details = { $size } | { $saved } | { $mode }
 ui-world-play = Play!
 ui-world-new = New World
 ui-server-join = Join Server

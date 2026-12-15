@@ -10,7 +10,7 @@ use bevy::{
     prelude::*,
     render::render_resource::AsBindGroup,
     shader::ShaderRef,
-    ui::{InteractionDisabled, Pressed},
+    ui::{InteractionDisabled, Pressed, UiSystems},
     ui_render::prelude::UiMaterialPlugin,
 };
 
@@ -19,7 +19,7 @@ pub fn install(app: &mut App) {
         .add_systems(Startup, (setup, setup_panorama))
         .add_systems(Update, switch_page)
         .add_systems(Update, gameplay_click.after(super::refresh))
-        .add_systems(Update, style_buttons)
+        .add_systems(PostUpdate, style_buttons.before(UiSystems::Layout))
         .add_systems(Update, animate.after(super::refresh))
         .add_systems(Update, scroll_panorama.after(switch_page))
         .add_systems(Update, update_scrollbars)

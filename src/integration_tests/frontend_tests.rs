@@ -302,7 +302,7 @@ fn frontend_save_quit_requests_home_while_loading_cancel_keeps_library_destinati
     ));
 }
 #[test]
-fn frontend_actual_world_row_contains_size_unit_date_and_original_player_floor() {
+fn frontend_actual_world_row_contains_size_unit_and_date() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = App::new();
     let mut game = Session::from_welcome(&sc_client::client::Welcome::menu());
@@ -332,10 +332,7 @@ fn frontend_actual_world_row_contains_size_unit_date_and_original_player_floor()
         .map(|text| sc_i18n::i18n::without_isolation(&text.0))
         .collect();
     assert!(
-        texts.iter().any(|text| text.contains("2KB")
-            && text.contains("1 player")
-            && text.contains("2020")
-            && text.matches(" | ").count() == 3),
+        texts.iter().any(|text| text.contains("2KB") && text.contains("2020")),
         "{texts:?}"
     );
 }

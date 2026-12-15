@@ -592,8 +592,6 @@ pub enum Field {
 #[derive(Component)]
 pub struct ErrorLabel;
 #[derive(Component)]
-pub struct PlayerErrorLabel;
-#[derive(Component)]
 pub struct PreviewImage;
 #[derive(Component)]
 pub struct SkinPreviewImage(pub usize);
@@ -1296,7 +1294,6 @@ fn world_details(entry: &Entry, locale: &I18n) -> String {
     }
     let mut args = fluent_bundle::FluentArgs::new();
     args.set("mode", locale.mode_name(entry.mode));
-    args.set("players", entry.players.max(1));
     args.set("size", sc_world::world_browser::format_size(entry.bytes, 3));
     let saved: chrono::DateTime<chrono::Local> = entry.saved.into();
     args.set(
@@ -1406,6 +1403,11 @@ fn server_list(
                 String::new()
             }
         };
+        let online_players = |players: usize| {
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("players", players);
+            locale.format("ui-server-online", Some(&args))
+        };
         let version_label = |version: u32| {
             let mut args = fluent_bundle::FluentArgs::new();
             args.set("version", version);
@@ -1428,8 +1430,9 @@ fn server_list(
                             world.rules.name.clone()
                         },
                         format!(
-                            "{} | {}{} | {} | {} | {address}",
+                            "{} | {} | {}{} | {} | {} | {address}",
                             locale.mode_name(world.rules.mode),
+                            online_players(world.players),
                             locale.text(if world.joined {
                                 "ui-server-world-joined"
                             } else {
@@ -1500,9 +1503,10 @@ fn server_list(
                 let (detail, color) = if compatible {
                     (
                         format!(
-                            "{} | {}{} | {} | {address}",
+                            "{} | {} | {}{} | {} | {address}",
                             locale.text("ui-server-lan"),
                             locale.mode_name(beacon.mode),
+                            online_players(beacon.players),
                             join_password_suffix(beacon.join_access),
                             version_label(beacon.version),
                         ),
@@ -1539,7 +1543,7 @@ fn server_list(
     });
     p.spawn((
         ErrorLabel,
-        text(&connection_error(&browser.error, locale), 20.),
+        text("", 20.),
         TextColor(Color::srgb(1., 0.3, 0.3)),
     ));
     p.spawn(Node {
@@ -2113,7 +2117,7 @@ pub fn draw(
                     });
                     p.spawn((
                         ErrorLabel,
-                        text(&browser.error, 20.),
+                        text("", 20.),
                         TextColor(Color::srgb(1., 0.3, 0.3)),
                     ));
                     p.spawn(Node {
@@ -2363,6 +2367,7 @@ fn activate(
         Action::Directory if game.page == Page::Worlds => {
             browser.error.clear();
             browser.selected = None;
+            browser.dirty = true;
             browser.storage.directory(true);
         }
         Action::SelectServer(address)
@@ -2373,6 +2378,7 @@ fn activate(
                     play_server(&mut browser, directory, &mut game);
                 } else {
                     directory.selected = Some(address);
+                    browser.dirty = true;
                 }
             }
         }
@@ -2415,6 +2421,7 @@ fn activate(
                 } else {
                     directory.remove(root)
                 };
+                browser.dirty |= result.is_ok();
                 browser.error = result.err().unwrap_or_default();
             }
         }
@@ -2457,6 +2464,7 @@ fn activate(
                 form.toggle_sex();
                 game.player_female = form.female;
                 game.player_skin.clone_from(&form.skin);
+                browser.dirty = true;
             }
         }
         Action::PlayerSkinOpen if game.page == Page::PlayerSetup => {
@@ -2471,6 +2479,7 @@ fn activate(
                 form.skin = skin.id.into();
                 form.skin_open = false;
                 game.player_skin.clone_from(&form.skin);
+                browser.dirty = true;
             }
         }
         Action::PlayerPlay if game.page == Page::PlayerSetup => {
@@ -2665,6 +2674,7 @@ fn activate(
             } else {
                 browser.selected = Some(index);
                 browser.error.clear();
+                browser.dirty = true;
             }
         }
         Action::Play => play_selected(&mut browser, &mut game),
@@ -2676,11 +2686,13 @@ fn activate(
         Action::PlayerOption(option) if game.page == Page::WorldOptions => {
             if option.toggle(&mut browser.form) {
                 browser.options_description = Some(options::description_key(option));
+                browser.dirty = true;
             }
         }
         Action::Extension(option) if game.page == Page::WorldOptions => {
             option.toggle(&mut browser.form.extensions);
             browser.options_description = Some(option.description);
+            browser.dirty = true;
         }
         Action::CycleJoinAccess if game.page == Page::WorldOptions => {
             if !browser.is_web_local_world() {
@@ -2691,12 +2703,14 @@ fn activate(
                     browser.join_password.clear();
                 }
                 browser.options_description = Some("ui-option-join-access-description");
+                browser.dirty = true;
             }
         }
         Action::Create if browser.form.name.valid_name() => {
             browser.error.clear();
             if let Some(address) = browser.server_create {
                 if let Some(directory) = directory.as_deref_mut() {
+                    browser.dirty = true;
                     let result = take_server_password(&mut browser)
                         .and_then(|password| {
                             browser
@@ -2730,6 +2744,7 @@ fn activate(
             }
         }
         Action::Choose(mode) if browser.mode_open => {
+            browser.dirty |= browser.form.mode != mode;
             browser.form.mode = mode;
             browser.mode_open = false;
         }
@@ -2738,7 +2753,6 @@ fn activate(
     if *action != Action::CloseDialog {
         click(&mut commands);
     }
-    browser.dirty = true;
 }
 
 fn play_server(
@@ -2889,25 +2903,16 @@ fn changed(browser: &Browser) -> bool {
     })
 }
 fn back(browser: &mut Browser, game: &mut Session) {
-    if browser.join_password_prompt.is_some() {
-        browser.join_password_prompt = None;
+    if browser.join_password_prompt.take().is_some() {
         browser.join_password.clear();
         browser.error.clear();
-        browser.dirty = true;
-        return;
-    }
-    if game.page == Page::PlayerSetup {
-        if let Some(form) = browser.player_setup.as_mut() {
-            if form.skin_open {
-                form.skin_open = false;
-                browser.dirty = true;
-                return;
-            }
-            if form.delete_open {
-                form.delete_open = false;
-                browser.dirty = true;
-                return;
-            }
+    } else if game.page == Page::PlayerSetup {
+        if let Some(form) = browser.player_setup.as_mut()
+            && (form.skin_open || form.delete_open)
+        {
+            form.skin_open = false;
+            form.delete_open = false;
+            return;
         }
         let target = browser.player_setup.as_ref().map(|form| form.target.clone());
         browser.cancel_connection();
@@ -2923,8 +2928,6 @@ fn back(browser: &mut Browser, game: &mut Session) {
                 frontend::navigate_quietly(game, Page::Worlds);
             }
         }
-        browser.dirty = true;
-        return;
     } else if browser.server_password_open || browser.server_delete {
         browser.server_password_open = false;
         browser.server_delete = false;
@@ -2954,7 +2957,6 @@ fn back(browser: &mut Browser, game: &mut Session) {
         };
         frontend::navigate_quietly(game, to);
     }
-    browser.dirty = true;
 }
 
 fn edited(
@@ -3031,7 +3033,6 @@ fn edited(
 }
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct PlayerSetupSync<'w, 's> {
-    player_errors: Query<'w, 's, &'static mut Text, With<PlayerErrorLabel>>,
     portrait: Option<Res<'w, sc_render::clothing_view::Presentation>>,
     previews: Query<'w, 's, Entity, (With<PreviewImage>, Without<ImageNode>)>,
     skin_previews: Query<'w, 's, (Entity, &'static SkinPreviewImage), Without<ImageNode>>,
@@ -3046,14 +3047,14 @@ pub fn refresh(
     focus: Res<InputFocus>,
     inputs: Query<(Entity, &Field)>,
     locale: Res<I18n>,
-    mut labels: Query<&mut Text, (With<ErrorLabel>, Without<PlayerErrorLabel>)>,
+    mut labels: Query<&mut Text, With<ErrorLabel>>,
     mut create: Query<&mut Node, With<CreateButton>>,
     mut hint: Query<&mut Visibility, With<SeedHint>>,
     mut scroll: Query<(&ComputedNode, &mut ScrollPosition), With<MenuScroll>>,
     wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
     buttons: Query<(Entity, &Action, Has<InteractionDisabled>), With<frontend::ButtonStyle>>,
     directory: Option<Res<crate::server_directory::Directory>>,
-    mut setup_sync: PlayerSetupSync,
+    setup_sync: PlayerSetupSync,
 ) {
     if !matches!(
         game.page,
@@ -3087,12 +3088,6 @@ pub fn refresh(
                 if let Some(target) = portrait.skin_target(slot.0) {
                     commands.entity(entity).insert(ImageNode::new(target.clone()));
                 }
-            }
-        }
-        let status = connection_error(&browser.error, &locale);
-        for mut label in &mut setup_sync.player_errors {
-            if label.0 != status {
-                label.0.clone_from(&status);
             }
         }
     }
@@ -3186,22 +3181,27 @@ pub fn refresh(
             }
         } else {
             back(&mut browser, &mut game);
-            browser.dirty = true;
         }
         // Returning Worlds -> Home must not also trigger Home's quit handler
         // later in this same frame. Each page consumes the navigation it owns.
         keys.clear_just_pressed(KeyCode::Escape);
     }
-    if matches!(game.page, Page::NewWorld | Page::Properties) {
+    let world_form = matches!(game.page, Page::NewWorld | Page::Properties);
+    if !labels.is_empty() {
+        let status = if game.page == Page::Worlds {
+            browser.error.clone()
+        } else if world_form && browser.error.is_empty() && !browser.form.name.valid_name() {
+            locale.text("ui-world-invalid-name")
+        } else {
+            connection_error(&browser.error, &locale)
+        };
         for mut label in &mut labels {
-            label.0 = if !browser.error.is_empty() {
-                connection_error(&browser.error, &locale)
-            } else if browser.form.name.valid_name() {
-                String::new()
-            } else {
-                locale.text("ui-world-invalid-name")
-            };
+            if label.0 != status {
+                label.0.clone_from(&status);
+            }
         }
+    }
+    if world_form {
         for mut node in &mut create {
             node.display = if browser.form.name.valid_name() {
                 Display::Flex

@@ -1,7 +1,7 @@
 //! Setup Player and Edit Player screen plus the Character Skin selection dialog.
 use super::{
-    Action, Browser, Field, PlayerErrorLabel, PlayerTarget, PreviewImage, SkinPreviewImage,
-    activate, button, connection_error, edited, localized,
+    Action, Browser, ErrorLabel, Field, PlayerTarget, PreviewImage, SkinPreviewImage,
+    activate, button, edited, localized,
 };
 use sc_i18n::i18n::{I18n, Localized};
 use sc_core::player_profile;
@@ -123,10 +123,9 @@ pub(super) fn draw(
                 },
                 Pickable::IGNORE,
             ));
-            let status = connection_error(&browser.error, locale);
             p.spawn((
-                PlayerErrorLabel,
-                text(&status, 18.),
+                ErrorLabel,
+                text("", 18.),
                 TextColor(Color::srgb(1., 0.3, 0.3)),
             ));
         });
