@@ -89,6 +89,7 @@ pub struct Client {
     creature_wire: sc_world::creature_wire::Receiver,
     entity_wire: sc_world::entity_wire::Receiver,
     pub burning: Vec<sc_world::on_fire::View>,
+    pub extensions: sc_world::protocol::ExtensionSnapshot,
     pub thermometers: Vec<sc_core::meters::View>,
     pub fuses: Vec<[i32; 3]>,
     pub trails: Vec<sc_world::protocol::TrailView>,
@@ -248,6 +249,7 @@ impl Client {
             creature_wire: Default::default(),
             entity_wire: Default::default(),
             burning: Vec::new(),
+            extensions: Default::default(),
             thermometers: Vec::new(),
             fuses: Vec::new(),
             trails: Vec::new(),
@@ -307,6 +309,7 @@ impl Client {
     /// Save result before Goodbye; the owned ServerApp then performs its final
     /// save and joins while still holding the world lease.
     pub fn shutdown(&mut self) -> Result<(), String> {
+        self.extensions.clear();
         #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
         if let Some(io @ ClientIo::Web(_)) = &mut self.io {
             let _ = io.send(&ClientMessage::Goodbye);
@@ -768,6 +771,7 @@ impl Client {
         self.input = Input::default();
         self.dig_pressed = false;
         self.incoming.clear();
+        self.extensions.clear();
         self.deferred_terrain.clear();
         self.pending.clear();
         self.tracked.clear();
@@ -885,10 +889,11 @@ impl Client {
         None
     }
     pub fn queue(&mut self, intent: Intent) {
-        if (matches!(intent, Intent::CycleTime)
-            && self.pending.iter().any(|i| matches!(i, Intent::CycleTime)))
-            || (matches!(intent, Intent::ToggleFog)
-                && self.pending.iter().any(|i| matches!(i, Intent::ToggleFog)))
+        if matches!(intent, Intent::CycleTime | Intent::ToggleFog | Intent::ExtensionCommand(_))
+            && self.pending.iter().any(|queued| match (&intent, queued) {
+                (Intent::ExtensionCommand(a), Intent::ExtensionCommand(b)) => a == b,
+                _ => std::mem::discriminant(&intent) == std::mem::discriminant(queued),
+            })
         {
             return;
         }
@@ -1368,7 +1373,9 @@ pub fn receive(
                     client.request_pause_statistics_page(offset);
                 }
             }
+            ServerMessage::ExtensionSnapshot(state) => client.extensions = state,
             ServerMessage::WorldReset { tick } => {
+                client.extensions.clear();
                 client.clear_pause_statistics();
                 client.moving.clear();
                 client.settled.clear();

@@ -34,6 +34,21 @@ enum SubstepPhase {
     Changes,
 }
 
+pub(crate) fn configure_effects(app: &mut App) {
+    use crate::extensions::{Effects, apply_thermal, expire};
+
+    app.add_systems(
+        Substep,
+        apply_thermal
+            .after(SubstepPhase::World)
+            .before(SubstepPhase::Characters)
+            .run_if(healthy)
+            .run_if(Effects::active),
+    )
+    // Network time advances even without players, and only once across sleep substeps.
+    .add_systems(TickStep, expire.after(riding::project).run_if(Effects::active));
+}
+
 pub fn configure(app: &mut App) {
     use SubstepPhase as Phase;
 

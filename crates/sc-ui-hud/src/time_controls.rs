@@ -1,4 +1,4 @@
-//! Desktop control adapter. Only the server changes calendar and weather state.
+//! Creative controls share one mouse/touch path and dispatch intents to the authority.
 use crate::survival_hud;
 use bevy::{
     prelude::*,
@@ -10,59 +10,77 @@ use sc_world::{protocol::Intent, world_rules::Mode};
 #[derive(Component)]
 pub struct MoreContents;
 
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub struct MoreActionSpec {
+    pub option: &'static sc_world::extensions::WorldOption,
+    pub label: &'static str,
+    pub icon: fn() -> Image,
+}
+
+#[derive(Component, Clone, Copy)]
 pub enum MoreAction {
     Fog,
     Time,
+    Extension(&'static MoreActionSpec),
 }
 
 #[derive(Resource, Default)]
-pub struct MoreMenu(pub bool);
+pub struct MoreMenu {
+    pub open: bool,
+    extensions: Vec<MoreAction>,
+}
+
+impl MoreMenu {
+    pub fn register(app: &mut App, spec: &'static MoreActionSpec) {
+        let mut menu = app.world_mut().get_resource_or_init::<Self>();
+        menu.extensions.push(MoreAction::Extension(spec));
+    }
+}
+
+fn actions(menu: Option<&MoreMenu>) -> impl Iterator<Item = MoreAction> + '_ {
+    MoreAction::ALL
+        .into_iter()
+        .chain(menu.into_iter().flat_map(|m| m.extensions.iter().copied()))
+}
+
+pub fn more_visible(game: &Session, menu: Option<&MoreMenu>) -> bool {
+    actions(menu).any(|action| action.visible(game))
+}
 
 impl MoreAction {
     const ALL: [Self; 2] = [Self::Fog, Self::Time];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Fog => "Creative fog toggle",
-            Self::Time => "Creative time of day",
-        }
-    }
 
     fn intent(self) -> Intent {
         match self {
             Self::Fog => Intent::ToggleFog,
             Self::Time => Intent::CycleTime,
+            Self::Extension(spec) => Intent::ExtensionCommand(spec.option.id.into()),
         }
     }
 
     fn visible(self, game: &Session) -> bool {
-        match self {
-            Self::Fog => fog_visible(game),
-            Self::Time => visible(game),
-        }
+        creative_visible(game)
+            && match self {
+                Self::Fog => game.weather.enabled,
+                Self::Time => game.environment.mode == 0,
+                Self::Extension(spec) => spec.option.enabled(&game.rules.extensions),
+            }
     }
 
-    fn active(self, game: &Session, pressed: bool) -> bool {
-        match self {
-            Self::Fog => pressed || game.weather.fog_started,
-            Self::Time => pressed,
-        }
-    }
-
-    fn rect(self, active: bool) -> Rect {
-        match (self, active) {
+    fn rect(self, active: bool) -> Option<Rect> {
+        Some(match (self, active) {
             (Self::Fog, false) => Rect::new(529., 595., 593., 655.),
             (Self::Fog, true) => Rect::new(133., 623., 197., 683.),
             (Self::Time, false) => Rect::new(71., 389., 139., 453.),
             (Self::Time, true) => Rect::new(513., 397., 581., 461.),
-        }
+            (Self::Extension(_), _) => return None,
+        })
     }
 
     fn labels(self) -> (&'static str, &'static str) {
         match self {
             Self::Fog => ("ui-fog-button", "ui-fog-button"),
             Self::Time => ("ui-time-button", "ui-touch-time-button"),
+            Self::Extension(spec) => (spec.label, spec.label),
         }
     }
 }
@@ -71,19 +89,12 @@ fn creative_visible(game: &Session) -> bool {
     survival_hud::visible(game) && game.rules.mode == Mode::Creative && !game.just_entered
 }
 
-pub fn visible(game: &Session) -> bool {
-    creative_visible(game) && game.environment.mode == 0
-}
-
-pub fn fog_visible(game: &Session) -> bool {
-    creative_visible(game) && game.weather.enabled
-}
-
-pub fn more_visible(game: &Session) -> bool {
-    visible(game) || fog_visible(game)
-}
-
-pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+pub fn setup(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+    menu: Option<Res<MoreMenu>>,
+) {
     let atlas = assets.load("imported/Atlases/AtlasTexture.png");
     commands
         .spawn((
@@ -101,12 +112,12 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             ZIndex(30),
         ))
         .with_children(|row| {
-            for action in MoreAction::ALL {
+            for action in actions(menu.as_deref()) {
                 let (desktop, touch) = action.labels();
                 row.spawn((
                     action,
                     Button,
-                    Name::new(action.name()),
+                    Name::new(desktop),
                     Node {
                         width: Val::Px(68.),
                         height: Val::Px(64.),
@@ -117,8 +128,11 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
                 .with_children(|p| {
                     p.spawn((
                         ImageNode {
-                            image: atlas.clone(),
-                            rect: Some(action.rect(false)),
+                            image: match action {
+                                MoreAction::Extension(spec) => images.add((spec.icon)()),
+                                _ => atlas.clone(),
+                            },
+                            rect: action.rect(false),
                             ..default()
                         },
                         Node {
@@ -173,7 +187,7 @@ pub fn activate(
     mut client: ResMut<Client>,
     dialogs: Dialogs,
 ) {
-    if more.0
+    if more.open
         && let Ok(&action) = buttons.get(event.entity)
         && game.page != Page::Pause
         && action.visible(&game)
@@ -191,7 +205,7 @@ pub fn keyboard(
 ) {
     if keys.just_pressed(KeyCode::KeyT)
         && game.playing
-        && visible(&game)
+        && MoreAction::Time.visible(&game)
         && !dialogs.blocked()
     {
         client.queue(Intent::CycleTime);
@@ -205,17 +219,21 @@ pub fn update(
     mut buttons: Query<(&MoreAction, &mut Node, Has<bevy::ui::Pressed>, &Children)>,
     mut icons: Query<&mut ImageNode>,
 ) {
-    if !more_visible(&game) {
-        more.0 = false;
+    if !more_visible(&game, Some(&more)) {
+        more.open = false;
     }
-    let row_display = if more.0 { Display::Flex } else { Display::None };
+    let row_display = if more.open {
+        Display::Flex
+    } else {
+        Display::None
+    };
     for mut node in &mut rows {
         node.reborrow()
             .map_unchanged(|node| &mut node.display)
             .set_if_neq(row_display);
     }
     for (&action, mut node, pressed, children) in &mut buttons {
-        let display = if more.0 && action.visible(&game) {
+        let display = if more.open && action.visible(&game) {
             Display::Flex
         } else {
             Display::None
@@ -223,9 +241,21 @@ pub fn update(
         node.reborrow()
             .map_unchanged(|node| &mut node.display)
             .set_if_neq(display);
-        let rect = Some(action.rect(action.active(&game, pressed)));
+        let active = pressed || matches!(action, MoreAction::Fog) && game.weather.fog_started;
+        let rect = action.rect(active);
         for child in children.iter() {
             if let Ok(mut image) = icons.get_mut(child) {
+                if rect.is_none() {
+                    let tint = if pressed {
+                        Color::srgb(0.6, 0.85, 1.)
+                    } else {
+                        Color::WHITE
+                    };
+                    image
+                        .reborrow()
+                        .map_unchanged(|i| &mut i.color)
+                        .set_if_neq(tint);
+                }
                 image
                     .reborrow()
                     .map_unchanged(|image| &mut image.rect)
@@ -307,7 +337,7 @@ mod tests {
 
         // Clicking Panel::More opens menu; same-frame fog clicks coalesce without swallowing CycleTime.
         app.world_mut().trigger(Activate { entity: more_button });
-        assert!(app.world().resource::<MoreMenu>().0);
+        assert!(app.world().resource::<MoreMenu>().open);
         app.world_mut().trigger(Activate { entity: fog });
         app.world_mut().trigger(Activate { entity: fog });
         app.world_mut().trigger(Activate { entity: time });
@@ -358,7 +388,7 @@ mod tests {
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::KeyT);
         app.update();
-        assert!(app.world().resource::<MoreMenu>().0);
+        assert!(app.world().resource::<MoreMenu>().open);
         assert!(app.world().resource::<Client>().pending_intents().is_empty());
         assert_eq!(
             app.world().entity(fog).get::<Node>().unwrap().display,
@@ -370,7 +400,7 @@ mod tests {
         );
         assert_eq!(
             app.world().entity(fog_icon).get::<ImageNode>().unwrap().rect,
-            Some(MoreAction::Fog.rect(true))
+            MoreAction::Fog.rect(true)
         );
         assert_eq!(
             app.world()
@@ -378,7 +408,7 @@ mod tests {
                 .get::<ImageNode>()
                 .unwrap()
                 .rect,
-            Some(MoreAction::Time.rect(false))
+            MoreAction::Time.rect(false)
         );
 
         // Weather disabled with changing time: Fog hidden, Time & MoreMenu remain visible.
@@ -388,7 +418,7 @@ mod tests {
             game.weather.enabled = false;
         }
         app.update();
-        assert!(app.world().resource::<MoreMenu>().0);
+        assert!(app.world().resource::<MoreMenu>().open);
         assert_eq!(
             app.world().entity(fog).get::<Node>().unwrap().display,
             Display::None
@@ -401,10 +431,13 @@ mod tests {
         // Neither available: MoreMenu collapses and Panel::More cannot reopen it.
         app.world_mut().resource_mut::<Session>().environment.mode = 1;
         app.update();
-        assert!(!app.world().resource::<MoreMenu>().0);
-        assert!(!more_visible(app.world().resource::<Session>()));
+        assert!(!app.world().resource::<MoreMenu>().open);
+        assert!(!more_visible(
+            app.world().resource::<Session>(),
+            app.world().get_resource()
+        ));
         app.world_mut().trigger(Activate { entity: more_button });
-        assert!(!app.world().resource::<MoreMenu>().0);
+        assert!(!app.world().resource::<MoreMenu>().open);
 
         for language in ["en-US", "zh-CN"] {
             let locale = sc_i18n::i18n::I18n::new(Some(language), None).unwrap();

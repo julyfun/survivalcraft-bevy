@@ -329,6 +329,7 @@ struct StateSync {
     creatures: sc_world::creature_wire::Sender,
     status_tick: u64,
     world_tick: u64,
+    extension_revision: u64,
     snapshot_tick: u64,
     urgent_status: bool,
     asleep: bool,
@@ -336,6 +337,23 @@ struct StateSync {
 }
 
 impl StateSync {
+    fn sync_extensions(&mut self, io: &mut ServerIo, core: &Core) -> Result<usize, String> {
+        let Some(effects) = core.simulation.effects() else {
+            return Ok(0);
+        };
+        let (revision, state) = effects.state();
+        if revision == self.extension_revision {
+            return Ok(0);
+        }
+        let bytes = if self.extension_revision == 0 && state.is_empty() {
+            0
+        } else {
+            io.send_counted(&ServerMessage::ExtensionSnapshot(state.clone()))?
+        };
+        self.extension_revision = revision;
+        Ok(bytes)
+    }
+
     fn seed(&mut self, core: &Core, id: PlayerId, tick: u64) {
         self.inventory = core
             .player_inventory(id)
@@ -558,7 +576,9 @@ impl Peer {
                 .player(id)
                 .ok_or("Connected player is missing")?
                 .network_view(core.tick(), true),
-        })
+        })?;
+        self.sync.sync_extensions(&mut self.io, core)?;
+        Ok(())
     }
 
     fn send_snapshot(
@@ -1260,6 +1280,7 @@ impl Runtime {
                     peer.sync.world_tick = tick;
                     peer.sync.lightning_shown = lightning_shown;
                 }
+                self.egress.charge(peer.sync.sync_extensions(&mut peer.io, &self.core)?);
                 peer.sync.asleep = asleep;
                 peer.force_state_sync = false;
                 if peer.io.backlogged() {

@@ -355,8 +355,10 @@ pub fn activate(
     }
     match panel {
         Panel::More => {
-            if let Some(mut more) = more.filter(|_| crate::time_controls::more_visible(&game)) {
-                more.0 = !more.0;
+            if let Some(mut more) = more
+                && crate::time_controls::more_visible(&game, Some(&more))
+            {
+                more.open = !more.open;
             }
         }
         Panel::Flight => {
@@ -449,7 +451,7 @@ pub fn update(
                 .set_if_neq(Val::Px(top));
         }
         let show = match panel {
-            Panel::More => crate::time_controls::more_visible(&game),
+            Panel::More => crate::time_controls::more_visible(&game, more.as_deref()),
             Panel::Flight => show_hud && creative,
             _ => show_hud,
         };
@@ -461,7 +463,7 @@ pub fn update(
                 let checked = match panel {
                     Panel::SelfView => ui_page == Page::Craft && game.clothing_open,
                     Panel::Inventory => ui_page == Page::Craft && !game.clothing_open,
-                    Panel::More => more.as_deref().is_some_and(|more| more.0),
+                    Panel::More => more.as_deref().is_some_and(|more| more.open),
                     Panel::Flight => flying,
                     Panel::Action => match mode {
                         Action::Edit => false,

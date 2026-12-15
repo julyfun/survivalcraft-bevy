@@ -167,6 +167,7 @@ impl Read<'_> {
 
     pub fn saved(&self) -> Actor {
         let mut view = self.view.owned();
+        view.vitals = self.vitals.into();
         Actor {
             mount: Actor::take_mount(&mut view),
             statistics: self.values.statistics.clone(),

@@ -206,7 +206,7 @@ fn connections(
     frame: Res<Frame>,
     mut commands: Commands,
     (mut spatial, mut roster): (ResMut<SpatialIndex>, ResMut<ConnectedPlayers>),
-    mut players: Query<(&mut Controller, &mut Actions, &mut PlayerProjection)>,
+    mut players: Query<(&mut Controller, &mut Actions, &mut PlayerProjection, &Conditions)>,
 ) {
     results.0.clear();
     for change in std::mem::take(&mut requests.0) {
@@ -215,7 +215,7 @@ fn connections(
                 .players
                 .get(&change.player)
                 .ok_or("Unknown player")?;
-            let (mut controller, mut actions, mut projection) = players
+            let (mut controller, mut actions, mut projection, conditions) = players
                 .get_mut(*entity)
                 .map_err(|_| "Connection player components are missing")?;
             controller.input = Input::default();
@@ -236,6 +236,7 @@ fn connections(
                     actions.open_bench = None;
                     projection.0.mining = None;
                     projection.0.can_mount = false;
+                    projection.0.vitals.target = conditions.vitals.target;
                     commands.entity(*entity).remove::<(Simulated, riding::Rider)>();
                 }
             }

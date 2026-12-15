@@ -10,6 +10,7 @@ pub mod control_server;
 pub mod creature_reactions;
 pub mod egg_server;
 pub mod electric_server;
+pub mod extensions;
 pub mod fire_server;
 pub mod health_server;
 pub mod inventory_server;

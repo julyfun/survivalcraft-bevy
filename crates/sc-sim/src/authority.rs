@@ -1170,23 +1170,13 @@ impl Core {
         let crate::simulation::controls::Action::Dispatch(intent) = accepted.action else {
             return Ok(());
         };
-        if matches!(intent, Intent::CycleTime) {
+        if matches!(intent, Intent::CycleTime | Intent::ToggleFog | Intent::ExtensionCommand(_)) {
             if self.mode() != sc_world::world_rules::Mode::Creative {
-                return Err("Time changes require Creative mode".into());
+                return Err("Action requires Creative mode".into());
             }
             if let Some(error) = &self.simulation_error {
                 return Err(error.clone());
             }
-            return self.simulation.cycle_period(id);
-        }
-        if matches!(intent, Intent::ToggleFog) {
-            if self.mode() != sc_world::world_rules::Mode::Creative {
-                return Err("Fog changes require Creative mode".into());
-            }
-            if let Some(error) = &self.simulation_error {
-                return Err(error.clone());
-            }
-            return self.simulation.toggle_fog();
         }
         if matches!(intent, Intent::Choke) {
             if self.simulation_error.is_none()
@@ -1240,9 +1230,9 @@ impl Core {
             | Intent::ClothingMove { .. }
             | Intent::CloseCrafting => unreachable!("inventory handled by ECS transaction"),
             Intent::Save => self.simulation.request_save(true),
-            Intent::CycleTime | Intent::ToggleFog => {
-                unreachable!("creative climate change handled before inventory dispatch")
-            }
+            Intent::CycleTime => return self.simulation.cycle_period(id),
+            Intent::ToggleFog => return self.simulation.toggle_fog(),
+            Intent::ExtensionCommand(action) => return self.simulation.trigger(&action, id),
             Intent::Respawn
             | Intent::Sleep
             | Intent::WakeUp

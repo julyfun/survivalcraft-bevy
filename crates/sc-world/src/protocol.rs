@@ -11,6 +11,9 @@ pub const MAX_VIEW_RADIUS: i32 = 29;
 pub const DEDICATED_VIEW_RADIUS: i32 = 17;
 pub type PlayerId = u64;
 
+/// Complete replacement of transient state, keyed by registered option id.
+pub type ExtensionSnapshot = std::collections::BTreeMap<String, serde_json::Value>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
@@ -130,6 +133,7 @@ pub enum Intent {
     Save,
     CycleTime,
     ToggleFog,
+    ExtensionCommand(String),
     Sleep,
     InspectStats,
     Choke,
@@ -459,6 +463,7 @@ pub enum ServerMessage {
     Pong {
         nonce: u64,
     },
+    ExtensionSnapshot(ExtensionSnapshot),
     WorldReset {
         tick: u64,
     },

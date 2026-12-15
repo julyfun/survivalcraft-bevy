@@ -1023,6 +1023,7 @@ impl AuthorityWorld {
     }
 
     pub fn set_world_rules(&mut self, rules: Option<sc_world::world_rules::Rules>) {
+        crate::extensions::configure(&mut self.world, rules.as_ref());
         self.world.resource_mut::<WorldConfiguration>().rules = rules;
     }
 

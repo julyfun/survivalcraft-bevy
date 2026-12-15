@@ -5,16 +5,20 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
-client = []
+client = ["dep:sc-ui-hud"]
 dev = ["bevy/dynamic_linking"]
 
 [dependencies]
 bevy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sc-core = { path = "../../crates/sc-core" }
+sc-sim = { path = "../../crates/sc-sim" }
+sc-ui-hud = { path = "../../crates/sc-ui-hud", optional = true }
 sc-world = { path = "../../crates/sc-world" }
 
 [dev-dependencies]
 sc-server = { path = "../../crates/sc-server" }
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -1,19 +1,24 @@
 use sc_server::{server::Runtime, world_library::Library};
+use sc_sim::authority::Core;
 use sc_world::{
     catalog::Catalog,
     extensions::{self, Capabilities, INCOMPATIBLE},
-    protocol::{ClientMessage, ServerMessage, VERSION},
+    protocol::{ClientMessage, ExtensionSnapshot, HZ, Input, Intent, ServerMessage, VERSION},
     server_management::JoinAccess,
     world_browser::Settings,
-    world_rules::Rules,
+    world_rules::{Mode, Rules},
 };
 
 fn hello(capabilities: Capabilities) -> ClientMessage {
+    handshake("Player", None, capabilities)
+}
+
+fn handshake(name: &str, token: Option<String>, capabilities: Capabilities) -> ClientMessage {
     ClientMessage::Hello {
         version: VERSION,
         capabilities,
-        name: "Player".into(),
-        token: None,
+        name: name.into(),
+        token,
         update_name: false,
         female: false,
         skin: String::new(),
@@ -21,10 +26,13 @@ fn hello(capabilities: Capabilities) -> ClientMessage {
     }
 }
 
-#[test]
-fn plugin_rules_survive_world_edits_and_control_admission() -> Result<(), Box<dyn std::error::Error>>
-{
+fn create(
+    mode: Mode,
+) -> Result<(tempfile::TempDir, Library, Catalog, Runtime), Box<dyn std::error::Error>> {
     extensions::register(&[sc_wind::ENABLED]);
+    sc_sim::simulation::register_authority_plugins(|app| {
+        app.add_plugins(sc_wind::authority);
+    });
     let dir = tempfile::tempdir()?;
     let library = Library {
         root: dir.path().into(),
@@ -33,13 +41,28 @@ fn plugin_rules_survive_world_edits_and_control_admission() -> Result<(), Box<dy
     let form = Settings {
         name: "World".into(),
         original_version: "2.4".into(),
+        mode: mode as u8,
         ..Settings::default()
     };
-    let required = Capabilities::from([("wind.enabled".into(), 1)]);
-    assert_eq!(form.extensions, required);
+    assert_eq!(
+        form.extensions,
+        Capabilities::from([("wind.enabled".into(), 1)])
+    );
     let (core, lease) = library.create(form, None, catalog.clone(), 0)?;
-    let path = core.storage.save.clone();
-    let mut server = Runtime::with_lock(core, None, Default::default(), None, lease)?;
+    let server = Runtime::with_lock(core, None, Default::default(), None, lease)?;
+    Ok((dir, library, catalog, server))
+}
+
+fn state(core: &Core) -> Result<(u64, &ExtensionSnapshot), &'static str> {
+    Ok(core.simulation.effects().ok_or("Missing plugin")?.state())
+}
+
+#[test]
+fn plugin_rules_survive_world_edits_and_control_admission() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (_dir, library, catalog, mut server) = create(Mode::Survival)?;
+    let path = server.core.storage.save.clone();
+    let required = Capabilities::from([("wind.enabled".into(), 1)]);
     for offered in [
         Capabilities::new(),
         Capabilities::from([("wind.enabled".into(), 2)]),
@@ -121,5 +144,133 @@ fn absent_fields_stay_absent_and_unknown_settings_round_trip()
     assert!(extensions::validate_edit(&rules.extensions, &edited.extensions).is_ok());
     assert!(extensions::validate_edit(&rules.extensions, &Capabilities::new()).is_err());
     assert!(extensions::validate_edit(&Capabilities::new(), &rules.extensions).is_err());
+    Ok(())
+}
+
+fn snapshots(messages: &[ServerMessage]) -> Vec<&ExtensionSnapshot> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            ServerMessage::ExtensionSnapshot(state) => Some(state),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn authority_syncs_transitions_and_reconnects_without_persisting_effects()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, library, catalog, mut server) = create(Mode::Creative)?;
+    let path = server.core.storage.save.clone();
+    let mut io = server.attach_local();
+    io.send(&hello(extensions::capabilities()))?;
+    server.poll_io();
+    let welcome = io.receive()?;
+    let [ServerMessage::Welcome { player, .. }] = welcome.as_slice() else {
+        return Err("Expected welcome without extension traffic".into());
+    };
+    let id = *player;
+    let trigger = || Intent::ExtensionCommand(sc_wind::ENABLED.id.into());
+    let tick = server.core.tick();
+    server.core.simulation.time_mut().weather.enabled = false;
+    let input = Intent::Input(Input {
+        active: true,
+        ..Default::default()
+    });
+    io.send(&ClientMessage::Command {
+        sequence: 1,
+        tick,
+        intent: input,
+    })?;
+    server.cycle();
+    assert!(snapshots(&io.receive()?).is_empty());
+    let tick = server.core.tick();
+    let mut rules = server.core.rules();
+    rules.mode = Mode::Survival;
+    server.core.simulation.set_world_rules(Some(rules.clone()));
+    assert!(server.core.command(id, 2, tick, trigger()).is_err());
+    rules.mode = Mode::Creative;
+    sc_wind::ENABLED.toggle(&mut rules.extensions);
+    server.core.simulation.set_world_rules(Some(rules.clone()));
+    assert!(server.core.command(id, 3, tick, trigger()).is_err());
+    sc_wind::ENABLED.toggle(&mut rules.extensions);
+    server.core.simulation.set_world_rules(Some(rules.clone()));
+    assert!(
+        server
+            .core
+            .command(id, 4, tick, Intent::ExtensionCommand("unknown".into()))
+            .is_err()
+    );
+    assert_eq!(state(&server.core)?.0, 0);
+
+    let owner = server.core.player(id).ok_or("Missing player")?;
+    let position = owner.body.as_ref().ok_or("No body")?.position;
+    io.send(&ClientMessage::Command {
+        sequence: 5,
+        tick,
+        intent: trigger(),
+    })?;
+    server.cycle();
+    let messages = io.receive()?;
+    let updates = snapshots(&messages);
+    assert_eq!(updates.len(), 1);
+    let snapshot = updates[0];
+    let regions: Vec<sc_wind::WindRegion> =
+        serde_json::from_value(snapshot[sc_wind::ENABLED.id].clone())?;
+    assert_eq!(regions.len(), 1);
+    let region = regions[0];
+    assert_eq!(region.center, position);
+    assert_eq!(region.start_tick, tick);
+    assert!((5 * HZ as u64..=30 * HZ as u64).contains(&(region.end_tick - tick)));
+    assert!(server.core.command(id, 6, tick, trigger()).is_err());
+    let owner = server.core.player(id).ok_or("Missing player")?;
+    assert!(owner.view.vitals.target < owner.vitals.target);
+    assert_eq!(owner.view.vitals.temperature, owner.vitals.temperature);
+    assert_eq!(owner.saved().view.vitals.target, owner.vitals.target);
+    server.core.save()?;
+    for _ in 0..16 {
+        server.cycle();
+        assert!(snapshots(&io.receive()?).is_empty());
+    }
+
+    let mut resume = None;
+    for _ in 0..2 {
+        let mut other = server.attach_local();
+        other.send(&handshake("Second", resume, extensions::capabilities()))?;
+        server.poll_io();
+        let replies = other.receive()?;
+        assert_eq!(snapshots(&replies), [snapshot]);
+        let Some(ServerMessage::Welcome { token, .. }) = replies.first() else {
+            return Err("Missing welcome".into());
+        };
+        resume = Some(token.clone());
+        other.send(&ClientMessage::Goodbye)?;
+        server.poll_io();
+    }
+    server.core.simulation.set_tick(region.end_tick - 1);
+    server.cycle();
+    assert_eq!(snapshots(&io.receive()?), [&ExtensionSnapshot::new()]);
+    server.cycle();
+    assert!(snapshots(&io.receive()?).is_empty());
+    let owner = server.core.player(id).ok_or("Missing player")?;
+    assert_eq!(owner.view.vitals.target, owner.vitals.target);
+    let tick = server.core.tick();
+    server
+        .core
+        .configure_player(id, |actor| actor.view.health = 0.);
+    assert!(server.core.command(id, 7, tick, trigger()).is_err());
+    server
+        .core
+        .configure_player(id, |actor| actor.view.health = 1.);
+    server.core.command(id, 8, tick, trigger())?;
+    sc_wind::ENABLED.toggle(&mut rules.extensions);
+    server.core.simulation.set_world_rules(Some(rules));
+    assert!(state(&server.core)?.1.is_empty());
+    assert!(server.core.simulation_error.is_none());
+    drop(server);
+    let (loaded, _) = library.load(&path, catalog)?;
+    assert!(state(&loaded)?.1.is_empty());
+    let player = loaded.player(id).ok_or("Missing saved player")?;
+    assert_eq!(player.view.vitals.target, player.vitals.target);
     Ok(())
 }
