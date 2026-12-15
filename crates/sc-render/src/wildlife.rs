@@ -328,10 +328,10 @@ pub fn update(
             let Some(mut material) = materials.assets.get_mut(&owned.handle) else {
                 continue;
             };
-            let texture_changed = animal
-                .texture
-                .as_ref()
-                .is_some_and(|texture| material.base.base_color_texture.as_ref() != Some(texture));
+            let texture_changed = animal.texture.as_ref().is_some_and(|texture| {
+                material.base.base_color_texture.as_ref() != Some(texture)
+                    && assets.is_loaded_with_dependencies(texture.id())
+            });
             // A tracked write prepares the full GPU material again, including its buffers.
             if texture_changed
                 || material.base.base_color != color

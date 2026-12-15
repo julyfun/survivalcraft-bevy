@@ -700,6 +700,7 @@ impl CreatureBundle {
         .then(|| {
             let mut state = sc_world::creature_model::State::new(seed ^ 0x51475044, age);
             state.spawn_duration = duration;
+            state.refresh_opacity(age, None);
             state
         });
         Self {

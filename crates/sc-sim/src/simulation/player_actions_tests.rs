@@ -441,9 +441,9 @@ fn saddle_replaces_the_body_before_consuming_the_item() {
             )
             .unwrap();
         assert!(world.world.get_entity(old).is_err());
-        assert!(world.creature(id).is_none());
         assert_eq!(world.creature_count(), 1);
-        let new = world.creatures().next().unwrap();
+        let new = world.creature(id).unwrap();
+        assert_ne!(new.entity, old);
         assert_eq!(new.view.model, "Horse_Bay_Saddled");
         assert_eq!(new.view.yaw, 1.2);
         let body = new.body.as_ref().unwrap();

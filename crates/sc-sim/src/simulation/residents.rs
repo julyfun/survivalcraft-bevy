@@ -329,20 +329,31 @@ pub(super) fn saddle(world: &mut World, id: u64) -> Result<bool, String> {
         return Ok(false);
     };
     let riding = world.resource::<sc_world::riding::Profiles>();
-    let Some(template) = riding.saddled.get(creature.view.model).cloned() else {
+    let Some(template) = riding.saddled.get(creature.view.model) else {
         return Ok(false);
     };
     let body = creature.body.as_ref().ok_or("Missing mount body")?;
-    spawn_moving(
+    let old = creature.entity;
+    let mut bundle = creature_bundle(
         world,
+        id,
         world.resource::<Rules>().seed,
-        &template,
+        template,
         Vec3::from_array(body.position),
         creature.view.yaw,
         0.,
-        body.velocity,
     )?;
-    remove_creature(world, id);
+    bundle.body.body.velocity = body.velocity;
+    bundle.order = world
+        .get::<CreatureOrder>(old)
+        .ok_or("Resident creature order is missing")?
+        .clone();
+    let entity = world.spawn((bundle, Simulated)).id();
+    world
+        .resource_mut::<Identities>()
+        .creatures
+        .insert(id, entity);
+    world.despawn(old);
     Ok(true)
 }
 
@@ -354,23 +365,6 @@ pub(super) fn spawn_from_template(
     yaw: f32,
     duration: f32,
 ) -> Result<u64, String> {
-    spawn_moving(world, seed, template, position, yaw, duration, [0.; 3])
-}
-
-fn spawn_moving(
-    world: &mut World,
-    seed: u32,
-    template: &str,
-    position: Vec3,
-    yaw: f32,
-    duration: f32,
-    velocity: [f32; 3],
-) -> Result<u64, String> {
-    let profile = *world
-        .resource::<Catalog>()
-        .bodies
-        .get(template)
-        .ok_or("Unknown creature body")?;
     let id = world
         .resource::<population::Allocation>()
         .next
@@ -384,7 +378,31 @@ fn spawn_moving(
     if id == 0 || id >= u64::MAX / 2 {
         return Err("Creature identity space exhausted".into());
     }
-    let mut bundle = CreatureBundle::born(CreatureBirth {
+    let bundle = creature_bundle(world, id, seed, template, position, yaw, duration)?;
+    spawn_creature_bundle(world, bundle, false)?;
+    world.resource_mut::<population::Allocation>().next = Some(id + 1);
+    world
+        .resource_mut::<SpatialIndex>()
+        .0
+        .update(BodyId::Creature(id), position);
+    Ok(id)
+}
+
+fn creature_bundle(
+    world: &World,
+    id: u64,
+    seed: u32,
+    template: &str,
+    position: Vec3,
+    yaw: f32,
+    duration: f32,
+) -> Result<CreatureBundle, String> {
+    let profile = *world
+        .resource::<Catalog>()
+        .bodies
+        .get(template)
+        .ok_or("Unknown creature body")?;
+    Ok(CreatureBundle::born(CreatureBirth {
         models: world.resource(),
         id,
         template,
@@ -394,15 +412,7 @@ fn spawn_moving(
         seed,
         age: world.resource::<timeflow::WorldTime>().elapsed,
         profile,
-    });
-    bundle.body.body.velocity = velocity;
-    spawn_creature_bundle(world, bundle, false)?;
-    world.resource_mut::<population::Allocation>().next = Some(id + 1);
-    world
-        .resource_mut::<SpatialIndex>()
-        .0
-        .update(BodyId::Creature(id), position);
-    Ok(id)
+    }))
 }
 
 pub(super) fn remove_creature(world: &mut World, id: u64) {
