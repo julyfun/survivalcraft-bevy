@@ -11,6 +11,41 @@ pub(super) const TEST_IN_HAND: sc_world::catalog::InHand = sc_world::catalog::In
     rotation: [0., 0., 45.],
 };
 
+pub(super) fn wood_recipe(catalog: &mut Catalog, level: f32) {
+    catalog.blocks.insert(
+        9,
+        sc_world::catalog::Block {
+            name: "Wood".into(),
+            drop_id: 9,
+            crafting: "wood".into(),
+            tile: 0,
+            collidable: true,
+            friction: 1.,
+            no_smooth_rise: false,
+            fluid_blocker: true,
+            drop_count: 1.,
+            experience_count: 0.,
+            required_tool: 0,
+            tool_level: 0,
+            ray_flags: 0,
+            placeable: true,
+            dig: 2,
+            resilience: 1.,
+            power: [1.; 3],
+            in_hand: TEST_IN_HAND,
+        },
+    );
+    catalog.recipes.push(sc_world::catalog::Recipe {
+        identity: Some(0),
+        pattern: vec![vec!["wood".into()]],
+        result: 21,
+        count: 4,
+        remains: Some((90, 1)),
+        level,
+        ..Default::default()
+    });
+}
+
 pub(super) fn fixture() -> (App, Actor) {
     let directory = tempfile::tempdir().unwrap();
     let catalog = Catalog {

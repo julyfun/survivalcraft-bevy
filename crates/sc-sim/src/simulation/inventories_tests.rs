@@ -90,42 +90,7 @@ fn ecs_inventory_shared_chest_commands_reject_the_losing_stale_observation() {
 #[test]
 fn ecs_inventory_personal_recipe_consumption_and_remains_match_the_original_stores() {
     let (mut app, mut actor) = fixture();
-    let block = sc_world::catalog::Block {
-        name: "Wood".into(),
-        drop_id: 9,
-        crafting: "wood".into(),
-        tile: 0,
-        collidable: true,
-        friction: 1.,
-        no_smooth_rise: false,
-        fluid_blocker: true,
-        drop_count: 1.,
-        experience_count: 0.,
-        required_tool: 0,
-        tool_level: 0,
-        ray_flags: 0,
-        placeable: true,
-        dig: 2,
-        resilience: 1.,
-        power: [1.; 3],
-        in_hand: crate::simulation::tests::TEST_IN_HAND,
-    };
-    app.world_mut()
-        .resource_mut::<Catalog>()
-        .blocks
-        .insert(9, block);
-    app.world_mut()
-        .resource_mut::<Catalog>()
-        .recipes
-        .push(sc_world::catalog::Recipe {
-            identity: Some(0),
-            pattern: vec![vec!["wood".into()]],
-            result: 21,
-            count: 4,
-            remains: Some((90, 1)),
-            level: 10.,
-            ..Default::default()
-        });
+    crate::simulation::tests::wood_recipe(&mut app.world_mut().resource_mut::<Catalog>(), 10.);
     actor.view.level = 20.;
     actor.view.inventory.add_slot(0, 9, 3);
     actor.open_bench = Some([99, 65, 99]);
@@ -586,4 +551,126 @@ fn ecs_inventory_adapter_moves_all_container_variants_and_restores_rejected_tran
             bag_storage
         );
     }
+}
+
+#[test]
+fn container_ports_preserve_batches_and_reject_stale_or_invalid_writes() {
+    use bevy::ecs::system::RunSystemOnce;
+    let (mut app, mut actor) = fixture();
+    let world = app.world_mut();
+    crate::simulation::tests::wood_recipe(&mut world.resource_mut::<Catalog>(), 1.);
+    let chest = [1, 65, 1];
+    let table = [2, 65, 1];
+    let furnace = [3, 65, 1];
+    for (cell, block, contents) in [
+        (
+            chest,
+            45,
+            Contents::Chest(sc_world::chest::Chest::new(1, 42)),
+        ),
+        (
+            table,
+            27,
+            Contents::Table(crafting_table::Table::new(3, 2, 42)),
+        ),
+        (
+            furnace,
+            64,
+            Contents::Furnace(sc_world::furnace::Furnace::new(2, 3, 42)),
+        ),
+    ] {
+        world.resource_mut::<Terrain>().edit(cell.into(), block);
+        spawn_store(
+            world,
+            Store {
+                cell,
+                level: 1.,
+                contents,
+            },
+        )
+        .unwrap();
+    }
+    actor.input.active = true;
+    spawn_player(world, actor, true).unwrap();
+    tick::add_substep_systems(&mut app, move |mut ports: ContainerPorts| {
+        let target = ports.target(chest).unwrap();
+        let mut port = ports.open(&target).unwrap();
+        assert!(port.insert(0, sample(9, 3)));
+        assert_eq!(port.extract(0, 2), Some(sample(9, 2)));
+        assert_eq!(port.slot(0), Some(sample(9, 1)));
+
+        let target = ports.target(table).unwrap();
+        let mut port = ports.open(&target).unwrap();
+        assert!(port.insert(0, sample(9, 2)));
+        assert_eq!(port.slot(9), Some(sample(21, 8)));
+        assert_eq!(port.extract(9, 3), None);
+        assert_eq!(port.extract(9, 7), Some(sample(21, 4)));
+        assert_eq!(port.slot(0), Some(sample(9, 1)));
+        assert_eq!(port.slot(10), Some(sample(90, 1)));
+
+        let target = ports.target(furnace).unwrap();
+        let mut port = ports.open(&target).unwrap();
+        assert!(port.insert(2, sample(22, 1)));
+        assert_eq!(port.extract(2, 10), Some(sample(22, 1)));
+    });
+    let mut authority = AuthorityWorld {
+        world: std::mem::take(app.world_mut()),
+    };
+    authority.set_natural_spawning(false);
+    authority.run_authority_tick().unwrap();
+    assert!(authority.save_requested());
+    assert_eq!(authority.chest(&chest).unwrap().slot(0), sample(9, 1));
+    authority.acknowledge_save();
+    authority.reidentify_stores(7);
+    authority
+        .world
+        .run_system_once(move |mut ports: ContainerPorts| {
+            assert!(
+                ports
+                    .open(&BenchTarget {
+                        cell: chest,
+                        identity: 1
+                    })
+                    .is_none()
+            );
+            let target = ports.target(chest).unwrap();
+            let mut port = ports.open(&target).unwrap();
+            assert!(!port.insert(0, sample(9, u32::MAX)));
+            assert!(!port.insert(0, sample(21, 1)));
+            assert!(!port.insert(1, sample(0, 1)));
+            assert!(!port.insert(usize::MAX, sample(9, 1)));
+            assert_eq!(port.extract(0, 0), None);
+            assert_eq!(port.slot(0), Some(sample(9, 1)));
+
+            for (cell, index) in [
+                (table, 9),
+                (table, 10),
+                (furnace, 2),
+                (furnace, 3),
+                (furnace, 4),
+            ] {
+                let target = ports.target(cell).unwrap();
+                assert!(!ports.open(&target).unwrap().insert(index, sample(2, 1)));
+            }
+        })
+        .unwrap();
+    authority
+        .world
+        .resource_mut::<Terrain>()
+        .edit(chest.into(), 0);
+    authority
+        .world
+        .run_system_once(move |mut ports: ContainerPorts| {
+            assert!(ports.target(chest).is_none());
+            assert!(
+                ports
+                    .open(&BenchTarget {
+                        cell: chest,
+                        identity: 7
+                    })
+                    .is_none()
+            );
+        })
+        .unwrap();
+    assert!(!authority.save_requested());
 }

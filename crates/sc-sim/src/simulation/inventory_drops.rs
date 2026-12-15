@@ -195,13 +195,9 @@ pub(super) fn world(
             table.remove(index, count, catalog, player.values.level)
         }
         WorldDropSource::Container(bench) => {
-            let store = store.ok_or("Container closed, removed or out of reach")?;
-            if player.actions.open_bench != Some(bench.cell)
-                || store.cell != bench.cell
-                || store.identity() != bench.identity
-            {
-                return Err("Container closed, removed or out of reach".into());
-            }
+            let store = store
+                .filter(|_| player.actions.open_bench == Some(bench.cell))
+                .ok_or(CLOSED)?;
             let length = store.len();
             let level = store.level;
             let table = store.container();

@@ -34,19 +34,27 @@ enum SubstepPhase {
     Changes,
 }
 
+/// Runs on each active simulation substep after world processing and before characters.
+/// A paused tick has no substeps. Use Frame.dt for elapsed simulation time.
+pub fn add_substep_systems<M>(app: &mut App, systems: impl IntoScheduleConfigs<ScheduleSystem, M>) {
+    app.add_systems(
+        Substep,
+        systems
+            .after(SubstepPhase::World)
+            .before(SubstepPhase::Characters)
+            .distributive_run_if(healthy),
+    );
+}
+
 pub(crate) fn configure_effects(app: &mut App) {
     use crate::extensions::{Effects, apply_thermal, expire};
 
-    app.add_systems(
-        Substep,
-        apply_thermal
-            .after(SubstepPhase::World)
-            .before(SubstepPhase::Characters)
-            .run_if(healthy)
-            .run_if(Effects::active),
-    )
+    add_substep_systems(app, apply_thermal.run_if(Effects::active));
     // Network time advances even without players, and only once across sleep substeps.
-    .add_systems(TickStep, expire.after(riding::project).run_if(Effects::active));
+    app.add_systems(
+        TickStep,
+        expire.after(riding::project).run_if(Effects::active),
+    );
 }
 
 pub fn configure(app: &mut App) {

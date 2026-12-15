@@ -82,7 +82,14 @@ impl Store {
             Contents::Furnace(c) => c.identity,
         }
     }
-    fn container(&mut self) -> &mut dyn crafting_table::Container {
+    fn occupies(&self, content: u16) -> bool {
+        matches!(
+            (&self.contents, content),
+            (Contents::Chest(_), 45) | (Contents::Table(_), 27) | (Contents::Furnace(_), 64 | 65)
+        )
+    }
+
+    fn container(&mut self) -> &mut (dyn crafting_table::Container + 'static) {
         match &mut self.contents {
             Contents::Chest(c) => c,
             Contents::Table(c) => c,
@@ -99,6 +106,119 @@ impl Store {
 }
 #[derive(Resource, Default)]
 pub(super) struct Stores(pub BTreeMap<[i32; 3], Entity>, pub BTreeSet<[i32; 3]>);
+
+impl Stores {
+    fn resolve<'a>(
+        &self,
+        stores: &'a mut Query<&mut Store>,
+        target: &BenchTarget,
+    ) -> Result<Mut<'a, Store>, &'static str> {
+        let entity = self.0.get(&target.cell).ok_or(CLOSED)?;
+        let store = stores
+            .get_mut(*entity)
+            .map_err(|_| "Container component is missing")?;
+        if store.cell != target.cell || store.identity() != target.identity {
+            return Err(CLOSED);
+        }
+        Ok(store)
+    }
+}
+
+const CLOSED: &str = "Container closed, removed or out of reach";
+
+/// Authority-only access to loaded, placed containers. Slot indices are local to the
+/// container, never inventory UI addresses. Reopen retained targets on each substep.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ContainerPorts<'w, 's> {
+    index: Res<'w, Stores>,
+    stores: Query<'w, 's, &'static mut Store>,
+    terrain: Res<'w, Terrain>,
+    catalog: Res<'w, Catalog>,
+    save: ResMut<'w, SaveRequest>,
+}
+
+impl ContainerPorts<'_, '_> {
+    pub fn target(&self, cell: [i32; 3]) -> Option<BenchTarget> {
+        let store = self.stores.get(*self.index.0.get(&cell)?).ok()?;
+        let identity = store.identity();
+        (store.cell == cell && store.occupies(self.terrain.get(cell.into())))
+            .then_some(BenchTarget { cell, identity })
+    }
+
+    pub fn open(&mut self, target: &BenchTarget) -> Option<ContainerPort<'_>> {
+        let store = self.index.resolve(&mut self.stores, target).ok()?;
+        if !store.occupies(self.terrain.get(target.cell.into())) {
+            return None;
+        }
+        let inputs = match &store.contents {
+            Contents::Chest(c) => c.slots.len(),
+            Contents::Table(c) => c.result_index(),
+            Contents::Furnace(c) => c.result_index(),
+        };
+        Some(ContainerPort {
+            inputs,
+            slots: store.len(),
+            level: store.level,
+            container: store.map_unchanged(Store::container),
+            catalog: &self.catalog,
+            save: self.save.reborrow(),
+        })
+    }
+}
+
+pub struct ContainerPort<'a> {
+    container: Mut<'a, dyn crafting_table::Container>,
+    catalog: &'a Catalog,
+    save: Mut<'a, SaveRequest>,
+    level: f32,
+    inputs: usize,
+    slots: usize,
+}
+
+impl ContainerPort<'_> {
+    pub fn slot(&self, index: usize) -> Option<Slot> {
+        (index < self.slots).then(|| self.container.slot(index))
+    }
+
+    /// All or nothing. Only ingredient, fuel and chest slots accept input.
+    pub fn insert(&mut self, index: usize, stack: Slot) -> bool {
+        if index >= self.inputs
+            || stack.count == 0
+            || sc_world::pickables::properties(stack.value).id == 0
+        {
+            return false;
+        }
+        let slot = self.container.slot(index);
+        if (slot.count > 0 && slot.value != stack.value)
+            || stack.count
+                > self
+                    .container
+                    .capacity(index, stack.value)
+                    .saturating_sub(slot.count)
+        {
+            return false;
+        }
+        let added = self
+            .container
+            .add(index, stack.value, stack.count, self.catalog, self.level);
+        self.save.record(added);
+        added
+    }
+
+    /// Crafting outputs may yield fewer items than requested to preserve whole recipes.
+    pub fn extract(&mut self, index: usize, limit: u32) -> Option<Slot> {
+        let slot = self.slot(index)?;
+        let count = limit.min(slot.count);
+        if count == 0 {
+            return None;
+        }
+        let count = self
+            .container
+            .remove(index, count, self.catalog, self.level);
+        self.save.record(count > 0);
+        (count > 0).then_some(Slot { count, ..slot })
+    }
+}
 
 pub struct Batch {
     pub requests: Vec<Request>,
@@ -243,20 +363,10 @@ fn process(
                 | Operation::AdoptHotbar) => {
                     let mut store = if let Operation::WorldDrop(ref request) = operation {
                         request.validate()?;
-                        if let Some(bench) = request.bench() {
-                            let entity = context
-                                .stores
-                                .0
-                                .get(&bench.cell)
-                                .ok_or("Container closed, removed or out of reach")?;
-                            Some(
-                                stores
-                                    .get_mut(*entity)
-                                    .map_err(|_| "Container component is missing")?,
-                            )
-                        } else {
-                            None
-                        }
+                        request
+                            .bench()
+                            .map(|bench| context.stores.resolve(&mut stores, bench))
+                            .transpose()?
                     } else {
                         None
                     };
@@ -376,19 +486,9 @@ fn process(
                 }
                 Operation::Transfer { bench, slots } => {
                     let (count, has_result) = if let Some(bench) = bench {
-                        let entity = context
-                            .stores
-                            .0
-                            .get(&bench.cell)
-                            .ok_or("Container closed, removed or out of reach")?;
-                        let mut store = stores
-                            .get_mut(*entity)
-                            .map_err(|_| "Container component is missing")?;
-                        if actions.open_bench != Some(bench.cell)
-                            || store.cell != bench.cell
-                            || store.identity() != bench.identity
-                        {
-                            return Err("Container closed, removed or out of reach".into());
+                        let mut store = context.stores.resolve(&mut stores, &bench)?;
+                        if actions.open_bench != Some(bench.cell) {
+                            return Err(CLOSED.into());
                         }
                         let level = store.level;
                         let has_result = !matches!(store.contents, Contents::Chest(_));

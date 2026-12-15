@@ -93,12 +93,7 @@ pub(super) fn reconcile(
                 if store.cell != change.cell {
                     return Err("Changed container identity has the wrong cell".into());
                 }
-                let keep = match &store.contents {
-                    Contents::Chest(_) => content == 45,
-                    Contents::Table(_) => content == 27,
-                    Contents::Furnace(_) => matches!(content, 64 | 65),
-                };
-                if keep {
+                if store.occupies(content) {
                     survivor = Some(entity);
                     continue;
                 }

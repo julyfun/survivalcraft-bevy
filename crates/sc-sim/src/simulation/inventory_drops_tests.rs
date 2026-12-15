@@ -212,37 +212,7 @@ fn ecs_hotbar_resize_orders_hidden_drops_and_join_adoption_is_allowed_after_deat
 fn ecs_world_drop_crafting_output_respects_complete_batches_and_remains_capacity() {
     let (mut app, mut actor) = fixture();
     let catalog = &mut *app.world_mut().resource_mut::<Catalog>();
-    catalog.blocks.insert(
-        9,
-        sc_world::catalog::Block {
-            name: "Wood".into(),
-            drop_id: 9,
-            crafting: "wood".into(),
-            tile: 0,
-            collidable: true,
-            friction: 1.,
-            no_smooth_rise: false,
-            fluid_blocker: true,
-            drop_count: 1.,
-            experience_count: 0.,
-            required_tool: 0,
-            tool_level: 0,
-            ray_flags: 0,
-            placeable: true,
-            dig: 2,
-            resilience: 1.,
-            power: [1.; 3],
-            in_hand: crate::simulation::tests::TEST_IN_HAND,
-        },
-    );
-    catalog.recipes.push(sc_world::catalog::Recipe {
-        identity: Some(0),
-        pattern: vec![vec!["wood".into()]],
-        result: 21,
-        count: 4,
-        remains: Some((90, 1)),
-        ..Default::default()
-    });
+    crate::simulation::tests::wood_recipe(catalog, 0.);
     actor.view.personal_crafting.add(0, 9, 3, catalog, 1.);
     let entity = spawn_player(app.world_mut(), actor, true).unwrap();
     let mut single = request(WorldDropSource::PersonalCrafting, 4, slot(21, 12));

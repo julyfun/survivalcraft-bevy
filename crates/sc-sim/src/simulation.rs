@@ -215,7 +215,11 @@ pub struct BodyEvents {
 // Only the installer is process-wide. Each world owns its plugin state.
 static AUTHORITY_PLUGINS: std::sync::OnceLock<fn(&mut App)> = std::sync::OnceLock::new();
 
-pub fn register_authority_plugins(install: fn(&mut App)) {
+pub fn register_authority_plugins(
+    options: &'static [sc_world::extensions::WorldOption],
+    install: fn(&mut App),
+) {
+    sc_world::extensions::register(options);
     AUTHORITY_PLUGINS.get_or_init(|| install);
 }
 

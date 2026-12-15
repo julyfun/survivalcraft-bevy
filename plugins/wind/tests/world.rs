@@ -29,10 +29,7 @@ fn handshake(name: &str, token: Option<String>, capabilities: Capabilities) -> C
 fn create(
     mode: Mode,
 ) -> Result<(tempfile::TempDir, Library, Catalog, Runtime), Box<dyn std::error::Error>> {
-    extensions::register(&[sc_wind::ENABLED]);
-    sc_sim::simulation::register_authority_plugins(|app| {
-        app.add_plugins(sc_wind::authority);
-    });
+    sc_sim::simulation::register_authority_plugins(&[sc_wind::ENABLED], sc_wind::authority);
     let dir = tempfile::tempdir()?;
     let library = Library {
         root: dir.path().into(),

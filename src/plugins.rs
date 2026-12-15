@@ -2,11 +2,7 @@
 
 pub(super) fn register() {
     #[cfg(feature = "wind")]
-    sc_world::extensions::register(&[sc_wind::ENABLED]);
-    #[cfg(feature = "wind")]
-    sc_sim::simulation::register_authority_plugins(|app| {
-        app.add_plugins(sc_wind::authority);
-    });
+    sc_sim::simulation::register_authority_plugins(&[sc_wind::ENABLED], sc_wind::authority);
 }
 
 #[cfg(feature = "client")]
@@ -28,4 +24,52 @@ pub(super) fn locale(
             sc_wind::LOCALES,
         ],
     )
+}
+
+#[test]
+fn upstream_crates_do_not_depend_on_plugins() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{path::Path, process::Command};
+
+    // Cargo resolves workspace inheritance and renames, including optional and target-specific deps.
+    let output = Command::new(env!("CARGO"))
+        .args([
+            "metadata",
+            "--format-version=1",
+            "--locked",
+            "--offline",
+            "--no-deps",
+        ])
+        .output()?;
+    assert!(output.status.success(), "cargo metadata failed");
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let root = Path::new(
+        metadata["workspace_root"]
+            .as_str()
+            .ok_or("missing workspace")?,
+    );
+    let packages = metadata["packages"].as_array().ok_or("missing packages")?;
+    let under = |package: &serde_json::Value, dir: &str| {
+        package["manifest_path"]
+            .as_str()
+            .is_some_and(|p| Path::new(p).starts_with(root.join(dir)))
+    };
+    for package in packages.iter().filter(|p| under(p, "crates")) {
+        for dep in package["dependencies"]
+            .as_array()
+            .ok_or("missing dependencies")?
+        {
+            assert!(
+                !dep["path"]
+                    .as_str()
+                    .is_some_and(|p| Path::new(p).starts_with(root.join("plugins")))
+                    && !packages
+                        .iter()
+                        .any(|p| p["name"] == dep["name"] && under(p, "plugins")),
+                "{} depends on downstream plugin {}",
+                package["name"],
+                dep["name"]
+            );
+        }
+    }
+    Ok(())
 }
