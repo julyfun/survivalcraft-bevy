@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 const SECOND: u64 = HZ as u64;
 const COOLDOWN: u64 = 2 * SECOND;
-const LIMIT: usize = 16;
+pub(crate) const LIMIT: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindRegion {
@@ -21,6 +21,17 @@ pub struct WindRegion {
 }
 
 impl WindRegion {
+    pub(crate) fn valid(&self) -> bool {
+        let duration = self.end_tick.saturating_sub(self.start_tick);
+        (5 * SECOND..=30 * SECOND).contains(&duration)
+            && Vec3::from_array(self.center).is_finite()
+            && Vec3::from_array(self.direction).is_normalized()
+            && [self.radius, self.half_height, self.strength]
+                .iter()
+                .all(|x| x.is_finite() && *x > 0.)
+            && self.strength <= 1.
+    }
+
     /// Full strength in the inner half, tapering to zero at the wall and caps.
     pub fn sample(&self, pos: Vec3, tick: u64) -> f32 {
         if !(self.start_tick..self.end_tick).contains(&tick) {
@@ -40,16 +51,7 @@ pub struct WindField {
 
 impl WindField {
     pub fn spawn_region(&mut self, player: PlayerId, region: WindRegion) -> Result<(), String> {
-        let duration = region.end_tick.saturating_sub(region.start_tick);
-        let direction = Vec3::from_array(region.direction);
-        if !(5 * SECOND..=30 * SECOND).contains(&duration)
-            || !Vec3::from_array(region.center).is_finite()
-            || !direction.is_normalized()
-            || ![region.radius, region.half_height, region.strength]
-                .iter()
-                .all(|x| x.is_finite() && *x > 0.)
-            || region.strength > 1.
-        {
+        if !region.valid() {
             return Err("Invalid region".into());
         }
         if self.regions.len() >= LIMIT {

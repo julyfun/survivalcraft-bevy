@@ -5075,7 +5075,11 @@ name = "sc-wind"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "hound",
+ "sc-audio",
+ "sc-client",
  "sc-core",
+ "sc-render",
  "sc-server",
  "sc-sim",
  "sc-ui-hud",

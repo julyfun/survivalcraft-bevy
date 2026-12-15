@@ -5,14 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
-client = ["dep:sc-ui-hud"]
+client = ["dep:hound", "dep:sc-audio", "dep:sc-client", "dep:sc-render", "dep:sc-ui-hud"]
 dev = ["bevy/dynamic_linking"]
 
 [dependencies]
 bevy.workspace = true
+hound = { version = "3.5", optional = true }
 serde.workspace = true
 serde_json.workspace = true
+sc-audio = { path = "../../crates/sc-audio", optional = true }
+sc-client = { path = "../../crates/sc-client", optional = true }
 sc-core = { path = "../../crates/sc-core" }
+sc-render = { path = "../../crates/sc-render", optional = true }
 sc-sim = { path = "../../crates/sc-sim" }
 sc-ui-hud = { path = "../../crates/sc-ui-hud", optional = true }
 sc-world = { path = "../../crates/sc-world" }

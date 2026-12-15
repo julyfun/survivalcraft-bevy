@@ -3,6 +3,9 @@ use bevy::app::App;
 mod region;
 pub use region::{WindField, WindRegion};
 
+#[cfg(feature = "client")]
+mod presentation;
+
 pub const ENABLED: sc_world::extensions::WorldOption = sc_world::extensions::WorldOption {
     id: "wind.enabled",
     version: 1,
@@ -24,6 +27,7 @@ pub fn authority(app: &mut App) {
 #[cfg(feature = "client")]
 pub fn client(app: &mut App) {
     use sc_ui_hud::time_controls::{MoreActionSpec, MoreMenu};
+    presentation::install(app);
     MoreMenu::register(
         app,
         &MoreActionSpec {
