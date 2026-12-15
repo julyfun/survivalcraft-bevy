@@ -1,21 +1,18 @@
 //! Client preferences. Simulation options are passed to the authority at creation.
 use crate::option_rows;
-use sc_client::{
-    Page,
-    Session,
-};
-use sc_i18n::i18n::{I18n, Localized};
-use sc_ui_hud::ui::frontend::{self, ButtonStyle};
 use bevy::{
     input_focus::tab_navigation::{TabGroup, TabIndex},
     picking::hover::PointerCaptureMap,
     prelude::*,
     ui_widgets::{
-        Activate, Button, ScrollArea, Slider, SliderDragState, SliderPrecision, SliderRange, SliderStep,
-        SliderThumb, SliderValue, TrackClick, ValueChange,
+        Activate, Button, ScrollArea, Slider, SliderDragState, SliderPrecision, SliderRange,
+        SliderStep, SliderThumb, SliderValue, TrackClick, ValueChange,
     },
     window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode},
 };
+use sc_client::{Page, Session};
+use sc_i18n::i18n::{I18n, Localized};
+use sc_ui_hud::ui::frontend::{self, ButtonStyle};
 
 pub use sc_client::options::{Controls, Options, ViewDistance};
 
@@ -52,11 +49,20 @@ extern "C" {
     fn browser_fullscreen_state() -> u8;
     #[wasm_bindgen(js_namespace = window, js_name = toggleGameFullscreen)]
     fn toggle_fullscreen();
+    #[wasm_bindgen(js_namespace = window, js_name = loadGameLanguage)]
+    pub fn load_web_language() -> Option<String>;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGameLanguage)]
+    fn save_language(language: &str) -> bool;
+    #[wasm_bindgen(js_namespace = window, js_name = loadGamePerformance)]
+    fn load_performance() -> Option<bool>;
+    #[wasm_bindgen(js_namespace = window, js_name = saveGamePerformance)]
+    fn save_performance(value: bool) -> bool;
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub fn load_web() -> Options {
     Options {
+        performance: load_performance().unwrap_or(Options::default().performance),
         view_distance: load_view_distance()
             .and_then(ViewDistance::from_meters)
             .unwrap_or_default(),
@@ -68,10 +74,14 @@ pub fn load_web() -> Options {
         ui_scale: load_ui_scale(),
         dark_area_brightness: load_dark_area_brightness()
             .map_or(sc_world::lighting::DEFAULT_BRIGHTNESS, |v| v.clamp(0., 1.)),
-        move_sensitivity: load_move_sensitivity()
-            .map_or(sc_client::sensitivity::DEFAULT, sc_client::sensitivity::sanitize),
-        look_sensitivity: load_look_sensitivity()
-            .map_or(sc_client::sensitivity::DEFAULT, sc_client::sensitivity::sanitize),
+        move_sensitivity: load_move_sensitivity().map_or(
+            sc_client::sensitivity::DEFAULT,
+            sc_client::sensitivity::sanitize,
+        ),
+        look_sensitivity: load_look_sensitivity().map_or(
+            sc_client::sensitivity::DEFAULT,
+            sc_client::sensitivity::sanitize,
+        ),
         ..Options::default()
     }
 }
@@ -138,6 +148,42 @@ struct Section(Category);
 
 #[derive(Component)]
 struct SettingsScroll;
+
+#[derive(Component)]
+struct SaveFailureLabel;
+
+#[derive(Resource, Default)]
+struct SaveFailures(u16);
+
+#[derive(Clone, Copy)]
+#[repr(u16)]
+enum SaveTarget {
+    Options = 1,
+    Distance = 2,
+    Language = 4,
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    Performance = 256,
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    Controls = 8,
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    Brightness = 16,
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    MoveSensitivity = 32,
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    LookSensitivity = 64,
+    #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+    UiScale = 128,
+}
+
+impl SaveFailures {
+    fn record(&mut self, target: SaveTarget, saved: bool) {
+        if saved {
+            self.0 &= !(target as u16);
+        } else {
+            self.0 |= target as u16;
+        }
+    }
+}
 
 #[derive(Component, Clone, Copy)]
 pub enum Toggle {
@@ -287,8 +333,9 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
 }
 
 pub fn install(app: &mut App) {
-    app.add_systems(Startup, setup)
-        .add_systems(Update, (update, draw).chain());
+    app.init_resource::<SaveFailures>()
+        .add_systems(Startup, setup)
+        .add_systems(Update, (update, draw, draw_save_failure).chain());
 }
 
 fn setup(
@@ -393,8 +440,20 @@ fn setup(
                             });
                         }
                     });
-                    p.commands().entity(scroll).insert((ScrollArea, SettingsScroll));
+                    p.commands()
+                        .entity(scroll)
+                        .insert((ScrollArea, SettingsScroll));
                 });
+                p.spawn((
+                    SaveFailureLabel,
+                    Localized("ui-settings-save-failed"),
+                    sc_ui_hud::ui::text("", 20.),
+                    TextColor(Color::srgb(1., 0.3, 0.3)),
+                    Node {
+                        display: Display::None,
+                        ..default()
+                    },
+                ));
             });
         });
     commands.add_observer(activate);
@@ -404,9 +463,19 @@ fn active(game: &Session) -> bool {
     !game.playing && game.page == Page::Settings && !frontend::transitioning(game)
 }
 
-fn toggle(option: Toggle, options: &mut Options, game: &mut Session, locale: &mut I18n) {
+fn toggle(
+    option: Toggle,
+    options: &mut Options,
+    game: &mut Session,
+    locale: &mut I18n,
+    failures: &mut SaveFailures,
+) {
     match option {
-        Toggle::Performance => options.performance = !options.performance,
+        Toggle::Performance => {
+            options.performance = !options.performance;
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            failures.record(SaveTarget::Performance, save_performance(options.performance));
+        }
         Toggle::Vsync => options.vsync = !options.vsync,
         #[cfg(target_os = "android")]
         Toggle::SceneResolution => {
@@ -422,14 +491,16 @@ fn toggle(option: Toggle, options: &mut Options, game: &mut Session, locale: &mu
                 Controls::Touch => Controls::Mouse,
             };
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            if !save_touch_controls(options.controls == Controls::Touch) {
-                game.notice = "Could not save the browser control mode".into();
-            }
+            failures.record(
+                SaveTarget::Controls,
+                save_touch_controls(options.controls == Controls::Touch),
+            );
         }
         Toggle::Language => {
-            if let Err(error) = locale.cycle() {
-                game.notice = error;
-            }
+            let saved = locale.cycle().is_ok();
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            let saved = saved && save_language(locale.code());
+            failures.record(SaveTarget::Language, saved);
             return;
         }
         Toggle::Sound => {
@@ -438,9 +509,7 @@ fn toggle(option: Toggle, options: &mut Options, game: &mut Session, locale: &mu
         }
         Toggle::Fullscreen | Toggle::Back | Toggle::Section(_) => return,
     }
-    if let Err(error) = options.save() {
-        game.notice = error;
-    }
+    failures.record(SaveTarget::Options, options.save().is_ok());
 }
 
 #[expect(
@@ -454,6 +523,7 @@ fn activate(
     mut game: ResMut<Session>,
     mut category: ResMut<Category>,
     mut locale: ResMut<I18n>,
+    mut failures: ResMut<SaveFailures>,
     mut commands: Commands,
     assets: Res<AssetServer>,
     window: Option<Single<&mut Window, With<PrimaryWindow>>>,
@@ -491,47 +561,59 @@ fn activate(
         Toggle::Vsync => {
             let next = !vsync_enabled(&options, window.as_deref().map(|w| &**w));
             options.vsync = next;
-            if let Err(error) = options.save() {
-                game.notice = error;
-            }
+            failures.record(SaveTarget::Options, options.save().is_ok());
             if DESKTOP_FULLSCREEN && let Some(mut window) = window {
                 window.present_mode = options.present_mode();
             }
         }
-        _ => toggle(option, &mut options, &mut game, &mut locale),
+        _ => toggle(option, &mut options, &mut game, &mut locale, &mut failures),
     }
     if sound || game.sound {
         frontend::click(&mut commands, &assets);
     }
 }
 
-fn save_sensitivity(setting: Setting, options: &mut Options, game: &mut Session, value: f32) {
+fn save_sensitivity(
+    setting: Setting,
+    options: &mut Options,
+    failures: &mut SaveFailures,
+    value: f32,
+) {
+    let current = match setting {
+        Setting::MoveSensitivity => options.move_sensitivity,
+        Setting::LookSensitivity => options.look_sensitivity,
+        _ => return,
+    };
+    if sc_client::sensitivity::sanitize(value) == current {
+        return;
+    }
     let result = match setting {
         Setting::MoveSensitivity => options.set_move_sensitivity(value),
         Setting::LookSensitivity => options.set_look_sensitivity(value),
-        _ => return,
+        _ => unreachable!(),
     };
-    if let Err(error) = result {
-        game.notice = error;
-    }
+    failures.record(SaveTarget::Options, result.is_ok());
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-    {
-        let saved = match setting {
-            Setting::MoveSensitivity => save_move_sensitivity(options.move_sensitivity),
-            Setting::LookSensitivity => save_look_sensitivity(options.look_sensitivity),
-            _ => true,
-        };
-        if !saved {
-            game.notice = "Could not save sensitivity".into();
-        }
+    match setting {
+        Setting::MoveSensitivity => failures.record(
+            SaveTarget::MoveSensitivity,
+            save_move_sensitivity(options.move_sensitivity),
+        ),
+        Setting::LookSensitivity => failures.record(
+            SaveTarget::LookSensitivity,
+            save_look_sensitivity(options.look_sensitivity),
+        ),
+        _ => unreachable!(),
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "settings, UI layout and feedback")]
 fn slide(
     event: On<ValueChange<f32>>,
     settings: Query<(&Setting, &SliderValue)>,
     mut options: ResMut<Options>,
-    mut game: ResMut<Session>,
+    game: Res<Session>,
+    mut failures: ResMut<SaveFailures>,
     mut layout: ResMut<sc_ui_hud::ui_layout::Settings>,
     mut commands: Commands,
     assets: Res<AssetServer>,
@@ -551,28 +633,41 @@ fn slide(
     match setting {
         Setting::UiScale if event.is_final && value / 100. != layout.scale => {
             layout.scale = value / 100.;
-            if let Err(error) = options.set_ui_scale(layout.scale) {
-                game.notice = error;
-            }
+            failures.record(
+                SaveTarget::Options,
+                options.set_ui_scale(layout.scale).is_ok(),
+            );
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            failures.record(SaveTarget::UiScale, save_ui_scale(layout.scale));
         }
         _ if !changed => return,
         Setting::Distance => {
-            if let Err(error) = options.set_view_distance(ViewDistance::at(event.value as usize)) {
-                game.notice = error;
-            }
+            failures.record(
+                SaveTarget::Distance,
+                options
+                    .set_view_distance(ViewDistance::at(event.value as usize))
+                    .is_ok(),
+            );
+            #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
+            failures.record(
+                SaveTarget::Distance,
+                save_view_distance(options.view_distance.0),
+            );
         }
         Setting::DarkAreaBrightness => {
             let brightness = event.value / 10.;
-            if let Err(error) = options.set_dark_area_brightness(brightness) {
-                game.notice = error;
-            }
+            failures.record(
+                SaveTarget::Options,
+                options.set_dark_area_brightness(brightness).is_ok(),
+            );
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-            {
-                let _ = save_dark_area_brightness(options.dark_area_brightness());
-            }
+            failures.record(
+                SaveTarget::Brightness,
+                save_dark_area_brightness(options.dark_area_brightness()),
+            );
         }
         Setting::MoveSensitivity | Setting::LookSensitivity => {
-            save_sensitivity(setting, &mut options, &mut game, event.value);
+            save_sensitivity(setting, &mut options, &mut failures, event.value);
         }
         Setting::UiScale => {}
     }
@@ -590,9 +685,11 @@ fn update(
     mut game: ResMut<Session>,
     mut options: ResMut<Options>,
     mut locale: ResMut<I18n>,
+    mut failures: ResMut<SaveFailures>,
 ) {
     if game.page != Page::Settings {
         category.set_if_neq(Category::default());
+        failures.0 = 0;
     }
     if !active(&game) {
         return;
@@ -605,7 +702,7 @@ fn update(
         save_sensitivity(
             Setting::LookSensitivity,
             &mut options,
-            &mut game,
+            &mut failures,
             (steps * step).clamp(min, max),
         );
     }
@@ -615,9 +712,18 @@ fn update(
         (KeyCode::KeyM, Toggle::Sound),
     ] {
         if keys.just_pressed(key) {
-            toggle(option, &mut options, &mut game, &mut locale);
+            toggle(option, &mut options, &mut game, &mut locale, &mut failures);
         }
     }
+}
+
+fn draw_save_failure(
+    failures: Res<SaveFailures>,
+    mut label: Single<&mut Node, With<SaveFailureLabel>>,
+) {
+    label.reborrow().map_unchanged(|node| &mut node.display).set_if_neq(
+        if failures.0 == 0 { Display::None } else { Display::Flex }
+    );
 }
 
 #[expect(
@@ -844,6 +950,7 @@ fn ui_scale_drag_updates_the_slider_before_applying_and_saving() {
     app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
         .insert_resource(game)
         .insert_resource(options)
+        .init_resource::<SaveFailures>()
         .insert_resource(sc_ui_hud::ui_layout::Settings::new(default));
     let slider = app
         .world_mut()

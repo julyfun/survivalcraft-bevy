@@ -144,6 +144,14 @@ pub enum Request {
     Delete(Entry),
 }
 impl Request {
+    fn failure_mode(&self) -> FailureMode {
+        match self {
+            Self::Connect(..) | Self::Refresh | Self::Load(..) | Self::Properties(_) | Self::EditPlayer(_) => FailureMode::Open,
+            Self::Leave => FailureMode::Leave,
+            Self::QuitToHome => FailureMode::Quit,
+            _ => FailureMode::Local,
+        }
+    }
     fn busy_key(&self) -> &'static str {
         match self {
             Self::Refresh => "ui-world-scanning",
@@ -159,6 +167,14 @@ impl Request {
             Self::Connect(..) => "ui-server-connecting",
         }
     }
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum FailureMode {
+    #[default]
+    Local,
+    Open,
+    Leave,
+    Quit,
 }
 enum Job {
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -234,6 +250,9 @@ pub struct Browser {
     pub form: Settings,
     capabilities: Capabilities,
     pub error: String,
+    error_dialogs: std::collections::VecDeque<String>,
+    error_generation: u64,
+    worker_failure_mode: FailureMode,
     pub mode_open: bool,
     pub properties: Option<Arc<Draft>>,
     pub discard_open: bool,
@@ -272,6 +291,9 @@ impl Browser {
             form: Default::default(),
             capabilities: extensions::capabilities(),
             error: String::new(),
+            error_dialogs: std::collections::VecDeque::new(),
+            error_generation: 0,
+            worker_failure_mode: FailureMode::Local,
             mode_open: false,
             properties: None,
             discard_open: false,
@@ -293,7 +315,10 @@ impl Browser {
         self.error.clear();
         frontend::navigate(game, Page::Worlds);
         #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
-        self.storage.directory(false);
+        {
+            self.worker_failure_mode = FailureMode::Open;
+            self.storage.directory(false);
+        }
         #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
         {
             self.request = Some(Request::Refresh);
@@ -355,7 +380,7 @@ impl Browser {
         if game.page != Page::Multiplayer || prompt.address != address
             || status.world.as_ref().map(|world| world.id) != prompt.world
         {
-            self.error = "ui-server-world-changed".into();
+            self.show_error_dialog("ui-server-world-changed".into());
             return;
         }
         self.properties = None;
@@ -379,7 +404,18 @@ impl Browser {
 
     pub(crate) fn finish_server_create(&mut self, game: &mut Session, address: SocketAddr) {
         self.server_properties = None;
+        self.join_password.clear();
         self.new_server_player(game, ServerTarget::Direct(address));
+    }
+
+    pub(crate) fn authentication_failed(&mut self, error: String) {
+        if matches!(error.as_str(), "ui-server-password-invalid" | "ui-server-password-length") {
+            self.error = error;
+        } else {
+            self.admin_prompt = None;
+            self.error.clear();
+            self.show_error_dialog(error);
+        }
     }
 
     fn server_world(&self) -> Option<&WorldInfo> {
@@ -415,13 +451,6 @@ impl Browser {
         }
         Ok(Some(&self.join_password))
     }
-    fn take_join_password_for_save(&mut self) -> Result<Option<String>, String> {
-        if self.join_password_for_save()?.is_none() {
-            self.join_password.clear();
-            return Ok(None);
-        }
-        Ok(Some(std::mem::take(&mut self.join_password)))
-    }
     pub fn field_value(&self, field: Field) -> &str {
         match field {
             Field::Address => &self.server_address,
@@ -453,6 +482,19 @@ impl Browser {
     }
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+    }
+
+    pub(crate) fn show_error_dialog(&mut self, error: String) {
+        self.error_dialogs.push_back(error);
+    }
+
+    fn dismiss_error_dialog(&mut self) -> bool {
+        if self.error_dialogs.pop_front().is_some() {
+            self.error_generation = self.error_generation.wrapping_add(1);
+            true
+        } else {
+            false
+        }
     }
 
     fn can_edit_mode(&self) -> bool {
@@ -549,6 +591,7 @@ pub struct BusyDialog;
 pub struct BusyLabel;
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub enum MenuDialog {
+    Error(u64),
     Mode(Page),
     Skin(bool),
     JoinPassword,
@@ -612,6 +655,8 @@ pub enum Field {
 }
 #[derive(Component)]
 pub struct ErrorLabel;
+#[derive(Component)]
+pub struct DialogErrorLabel;
 #[derive(Component)]
 pub struct PreviewImage;
 #[derive(Component)]
@@ -714,7 +759,11 @@ pub fn lifecycle(world: &mut World) {
         received
     };
     if let Some(result) = result {
-        world.resource_mut::<Browser>().worker_label = None;
+        let failure_mode = {
+            let mut browser = world.resource_mut::<Browser>();
+            browser.worker_label = None;
+            std::mem::take(&mut browser.worker_failure_mode)
+        };
         match result {
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             Ok(Job::WebWorld(transport)) => {
@@ -726,12 +775,13 @@ pub fn lifecycle(world: &mut World) {
                 let mut browser = world.resource_mut::<Browser>();
                 browser.install_entries(entries);
                 if !warning.is_empty() {
-                    browser.error = warning;
+                    warn!("World recovery failed: {warning}");
+                    browser.error = "ui-world-recovery-warning".into();
                 }
             }
             Ok(Job::Listed(Err(error))) => {
                 let mut browser = world.resource_mut::<Browser>();
-                browser.error = error;
+                browser.show_error_dialog(error);
                 browser.dirty = true;
             }
             Ok(Job::World(connection)) => {
@@ -749,6 +799,7 @@ pub fn lifecycle(world: &mut World) {
             }
             Ok(Job::CreatedLocal(path)) => {
                 world.resource_scope(|world, mut browser: Mut<Browser>| {
+                    browser.join_password.clear();
                     let mut game = world.resource_mut::<Session>();
                     let form = PlayerForm::new(PlayerTarget::EnterLocal(path));
                     browser.open_player_setup(&mut game, form);
@@ -807,13 +858,8 @@ pub fn lifecycle(world: &mut World) {
                 browser.player_setup = None;
                 browser.dirty = true;
             }
-            Err(error)
-                if matches!(
-                    world.resource::<Session>().page,
-                    Page::CharacterManagement | Page::PlayerSetup
-                ) && world.resource::<Browser>().connecting.is_none() =>
-            {
-                world.resource_mut::<Browser>().error = error;
+            Err(error) if failure_mode != FailureMode::Open => {
+                report_local_failure(world, failure_mode, error);
             }
             Err(error) => {
                 let target = world.resource_mut::<Browser>().connecting.take();
@@ -833,14 +879,12 @@ pub fn lifecycle(world: &mut World) {
                         return;
                     }
                 }
-                frontend::fade_to(
-                    &mut world.resource_mut::<Session>(),
-                    if target.is_some() {
-                        Page::Multiplayer
-                    } else {
-                        Page::Worlds
-                    },
-                );
+                if target.is_some() || world.resource::<Session>().page == Page::Loading {
+                    frontend::fade_to(
+                        &mut world.resource_mut::<Session>(),
+                        if target.is_some() { Page::Multiplayer } else { Page::Worlds },
+                    );
+                }
                 let mut browser = world.resource_mut::<Browser>();
                 browser.player_setup = None;
                 browser.join_password.clear();
@@ -855,10 +899,9 @@ pub fn lifecycle(world: &mut World) {
                     "ui-server-join-password-required" | "ui-server-join-password-invalid"
                 ) {
                     browser.join_password_prompt = target;
-                }
-                browser.error = error;
-                if !cfg!(target_arch = "wasm32") && target.is_none() {
-                    browser.request = Some(Request::Refresh);
+                    browser.error = error;
+                } else {
+                    browser.show_error_dialog(error);
                 }
                 browser.dirty = true;
             }
@@ -867,10 +910,12 @@ pub fn lifecycle(world: &mut World) {
     if world.resource::<Browser>().entering.is_some() {
         let client = world.resource::<Client>();
         if !client.connected && !client.reconnecting() {
+            let error = world.resource::<Session>().notice.clone();
             let mut browser = world.resource_mut::<Browser>();
             browser.entering = None;
             browser.destination = None;
             browser.request = Some(Request::Leave);
+            browser.show_error_dialog(error);
         } else if client.connected {
             let ready = world
                 .resource::<sc_render::world_ready::Bridge>()
@@ -880,7 +925,7 @@ pub fn lifecycle(world: &mut World) {
                 let mut browser = world.resource_mut::<Browser>();
                 let Some(destination) = browser.destination.take() else {
                     browser.entering = None;
-                    browser.error = "World entry destination is missing".into();
+                    browser.show_error_dialog("World entry destination is missing".into());
                     browser.request = Some(Request::Leave);
                     browser.dirty = true;
                     return;
@@ -914,7 +959,7 @@ pub fn lifecycle(world: &mut World) {
             .web_route(address)
         else {
             let mut browser = world.resource_mut::<Browser>();
-            browser.error = "ui-server-not-registered".into();
+            browser.show_error_dialog("ui-server-not-registered".into());
             browser.mark_dirty();
             return;
         };
@@ -956,6 +1001,7 @@ pub fn lifecycle(world: &mut World) {
 
 #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
 fn run_desktop(world: &mut World, request: Request) {
+    let failure_mode = request.failure_mode();
     if let Request::Connect(target, profile) = request {
         let credential = target.credentials(&world.resource::<Browser>().library.root);
         let join_password = {
@@ -993,6 +1039,7 @@ fn run_desktop(world: &mut World, request: Request) {
         match thread {
             Ok(thread) => {
                 browser.worker_label = Some(label);
+                browser.worker_failure_mode = failure_mode;
                 browser.worker = Some(Worker {
                     cancel: Some(cancel),
                     receiver: Mutex::new(rx),
@@ -1002,7 +1049,7 @@ fn run_desktop(world: &mut World, request: Request) {
             Err(e) => {
                 browser.connecting = None;
                 browser.worker_label = None;
-                browser.error = e.to_string();
+                browser.show_error_dialog(e.to_string());
             }
         }
         browser.dirty = true;
@@ -1013,10 +1060,7 @@ fn run_desktop(world: &mut World, request: Request) {
     let label = request.busy_key();
     let catalog = world.resource::<sc_world::catalog::Catalog>().clone();
     let create_join_password = if matches!(request, Request::Create) {
-        match world
-            .resource_mut::<Browser>()
-            .take_join_password_for_save()
-        {
+        match world.resource::<Browser>().join_password_for_save().map(|password| password.map(str::to_owned)) {
             Ok(password) => password,
             Err(error) => {
                 let mut browser = world.resource_mut::<Browser>();
@@ -1121,6 +1165,7 @@ fn run_desktop(world: &mut World, request: Request) {
             let mut browser = world.resource_mut::<Browser>();
             browser.dirty = true;
             browser.worker_label = Some(label);
+            browser.worker_failure_mode = failure_mode;
             browser.worker = Some(Worker {
                 cancel: None,
                 receiver: Mutex::new(rx),
@@ -1128,11 +1173,36 @@ fn run_desktop(world: &mut World, request: Request) {
             })
         }
         Err(error) => {
-            let mut browser = world.resource_mut::<Browser>();
-            browser.worker_label = None;
-            browser.error = error.to_string();
-            world.resource_mut::<Session>().page = Page::Worlds;
+            let loading = world.resource::<Session>().page == Page::Loading;
+            world.resource_mut::<Browser>().worker_label = None;
+            if failure_mode == FailureMode::Open {
+                world.resource_mut::<Browser>().show_error_dialog(error.to_string());
+                if loading {
+                    world.resource_mut::<Session>().page = Page::Worlds;
+                }
+            } else {
+                report_local_failure(world, failure_mode, error.to_string());
+            }
         }
+    }
+}
+fn report_local_failure(world: &mut World, mode: FailureMode, error: String) {
+    match mode {
+        FailureMode::Leave => {
+            warn!("World shutdown failed: {error}");
+            frontend::fade_to(&mut world.resource_mut::<Session>(), Page::Worlds);
+            let mut browser = world.resource_mut::<Browser>();
+            browser.error = "ui-world-save-failed".into();
+            browser.request = Some(Request::Refresh);
+        }
+        FailureMode::Quit => {
+            warn!("World shutdown failed: {error}");
+            let message = world.resource::<I18n>().text("ui-world-save-failed");
+            let mut game = world.resource_mut::<Session>();
+            game.notice = message;
+            frontend::fade_to(&mut game, Page::Home);
+        }
+        FailureMode::Local | FailureMode::Open => world.resource_mut::<Browser>().error = error,
     }
 }
 fn localized(key: &'static str, size: f32) -> impl Bundle {
@@ -1630,7 +1700,7 @@ fn active_busy_key(
     browser: &Browser,
     directory: Option<&crate::server_directory::Directory>,
 ) -> Option<&'static str> {
-    if game.page == Page::Loading {
+    if game.page == Page::Loading || !browser.error_dialogs.is_empty() {
         return None;
     }
     browser
@@ -1718,7 +1788,9 @@ fn sync_busy_dialog(
 }
 
 fn active_menu_dialog(game: &Session, browser: &Browser) -> Option<MenuDialog> {
-    if browser.mode_open && matches!(game.page, Page::NewWorld | Page::Properties) {
+    if !browser.error_dialogs.is_empty() {
+        Some(MenuDialog::Error(browser.error_generation))
+    } else if browser.mode_open && matches!(game.page, Page::NewWorld | Page::Properties) {
         Some(MenuDialog::Mode(game.page))
     } else if game.page == Page::PlayerSetup
         && let Some(form) = &browser.player_setup
@@ -1849,11 +1921,16 @@ fn message_dialog(
         ("ui-world-delete-yes", Action::ConfirmDelete),
         ("ui-world-delete-no", Action::CancelDelete),
     ];
-    let (title, message, actions) = match kind {
+    let (title, message, actions): (_, _, &[_]) = match kind {
+        MenuDialog::Error(_) => (
+            "ui-web-error-title",
+            dialog_error_message(browser.error_dialogs.front().map_or("", String::as_str), locale),
+            &[("ui-help-ok", Action::CloseDialog)],
+        ),
         MenuDialog::JoinPassword => (
             "ui-server-join-password",
             locale.text("ui-server-join-password-prompt"),
-            [
+            &[
                 ("ui-world-play", Action::ConfirmJoinPassword),
                 ("ui-server-cancel", Action::Back),
             ],
@@ -1861,7 +1938,7 @@ fn message_dialog(
         MenuDialog::ServerPassword => (
             "ui-server-password",
             locale.text("ui-server-password-prompt"),
-            [
+            &[
                 ("ui-server-authenticate", Action::Authenticate),
                 ("ui-server-cancel", Action::Back),
             ],
@@ -1869,7 +1946,7 @@ fn message_dialog(
         MenuDialog::PlayerDelete => (
             "ui-player-delete",
             locale.text("ui-player-delete-confirm"),
-            delete_actions,
+            &delete_actions,
         ),
         MenuDialog::SavedCharacterDelete(id) => {
             let mut args = fluent_bundle::FluentArgs::new();
@@ -1880,13 +1957,13 @@ fn message_dialog(
             (
                 "ui-player-delete",
                 locale.format("ui-character-delete-confirm", Some(&args)),
-                delete_actions,
+                &delete_actions,
             )
         }
         MenuDialog::ServerDelete => (
             "ui-world-delete-title",
             locale.text("ui-server-delete-world-confirm"),
-            delete_actions,
+            &delete_actions,
         ),
         MenuDialog::WorldDelete => {
             let Some(entry) = &browser.delete_confirmation else {
@@ -1897,13 +1974,13 @@ fn message_dialog(
             (
                 "ui-world-delete-title",
                 locale.format("ui-world-delete-message", Some(&args)),
-                delete_actions,
+                &delete_actions,
             )
         }
         MenuDialog::Discard => (
             "ui-world-discard-title",
             locale.text("ui-world-discard-message"),
-            [
+            &[
                 ("ui-world-discard", Action::Discard),
                 ("ui-world-keep", Action::KeepEditing),
             ],
@@ -1931,7 +2008,19 @@ fn message_dialog(
                 TextLayout::justify(Justify::Center),
                 TextColor(Color::srgb_u8(170, 170, 170)),
             );
-            p.spawn((text(&message, 21.), description));
+            if matches!(kind, MenuDialog::Error(_)) {
+                p.spawn((
+                    bevy::ui_widgets::ScrollArea,
+                    Node {
+                        width: Val::Percent(100.),
+                        max_height: Val::Vh(40.),
+                        overflow: Overflow::scroll_y(),
+                        ..default()
+                    },
+                )).with_child((text(&message, 21.), description));
+            } else {
+                p.spawn((text(&message, 21.), description));
+            }
             match kind {
                 MenuDialog::JoinPassword => {
                     text_field(p, Field::JoinPassword, &browser.join_password, px(320.), true);
@@ -1949,6 +2038,7 @@ fn message_dialog(
             ) {
                 p.spawn((
                     ErrorLabel,
+                    DialogErrorLabel,
                     text("", 19.),
                     TextLayout::justify(Justify::Center),
                     TextColor(Color::srgb(1., 0.45, 0.4)),
@@ -1961,7 +2051,7 @@ fn message_dialog(
                 ..default()
             })
             .with_children(|p| {
-                for (label, action) in actions {
+                for &(label, action) in actions {
                     button(p, label, 174., action);
                 }
             });
@@ -2212,12 +2302,18 @@ pub fn draw(
                                 ..default()
                             },
                         ));
+                        if game.page == Page::NewWorld {
+                            error_label(p);
+                        }
+                    });
+                    if game.page == Page::Properties {
                         p.spawn((
                             ErrorLabel,
                             text("", 20.),
                             TextColor(Color::srgb(1., 0.2, 0.2)),
+                            Node { min_height: Val::Px(24.), ..default() },
                         ));
-                    });
+                    }
                     if game.page == Page::NewWorld {
                         button(p, "ui-world-create", 310., Action::Create);
                     } else {
@@ -2234,20 +2330,24 @@ pub fn draw(
             });
         });
 }
-fn error_message(error: &str, page: Page, locale: &I18n) -> String {
+fn error_message(error: &str, locale: &I18n) -> String {
+    if error.is_empty() {
+        String::new()
+    } else {
+        dialog_error_message(error, locale)
+    }
+}
+fn dialog_error_message(error: &str, locale: &I18n) -> String {
     let key = match error {
-        "" => return String::new(),
-        "ui-world-invalid-name" => error,
-        e if e.starts_with("ui-server-") => e,
-        _ if page == Page::Worlds => return error.to_owned(),
+        e if e.starts_with("ui-server-") || matches!(e, "ui-world-damaged" | "ui-world-version-unsupported" | "ui-world-invalid-name" | "ui-world-save-failed" | "ui-world-recovery-warning") => e,
         "Protocol version mismatch" => "ui-server-incompatible",
         "Invalid resume credential" => "ui-server-credential-error",
         "Player is already connected" => "ui-server-already-connected",
         "Server is full" => "ui-server-full",
         "Server handshake timed out" => "ui-server-timeout",
-        _ => return format!("{}: {error}", locale.text("ui-server-failed")),
+        _ => "ui-operation-failed",
     };
-    locale.text(key)
+    locale.try_format(key, None).unwrap_or_else(|| locale.text("ui-operation-failed"))
 }
 fn mode_key(mode: u8) -> &'static str {
     [
@@ -2282,7 +2382,7 @@ fn activate(
             frontend::click(commands, assets);
         }
     };
-    if browser.busy() {
+    if browser.busy() && browser.error_dialogs.is_empty() {
         if *action == Action::Back {
             if browser.cancel_entry() {
                 click(&mut commands);
@@ -2301,7 +2401,10 @@ fn activate(
         .player_setup
         .as_ref()
         .is_some_and(|form| form.delete_open);
-    if (browser.mode_open && !matches!(action, Action::Choose(_) | Action::CloseDialog | Action::Back))
+    if if !browser.error_dialogs.is_empty() {
+        !matches!(action, Action::CloseDialog | Action::Back)
+    } else {
+        (browser.mode_open && !matches!(action, Action::Choose(_) | Action::CloseDialog | Action::Back))
         || (skin_open && !matches!(action, Action::PlayerSkinChoose(_) | Action::CloseDialog | Action::Back))
         || (browser.discard_open && !matches!(action, Action::Discard | Action::KeepEditing))
         || (browser.admin_prompt.is_some()
@@ -2317,6 +2420,7 @@ fn activate(
                 action,
                 Action::ConfirmDelete | Action::CancelDelete | Action::Back
             ))
+    }
     {
         return;
     }
@@ -2326,6 +2430,7 @@ fn activate(
             browser.error.clear();
             browser.selected = None;
             browser.dirty = true;
+            browser.worker_failure_mode = FailureMode::Open;
             browser.storage.directory(true);
         }
         Action::SelectServer(address)
@@ -2401,10 +2506,12 @@ fn activate(
                         world: prompt.world,
                         password: prompt.password.clone(),
                     };
-                    browser.error = directory
-                        .manage(root, ServerTarget::Direct(prompt.address), action)
-                        .err()
-                        .unwrap_or_default();
+                    let result = directory.manage(root, ServerTarget::Direct(prompt.address), action);
+                    if let Err(error) = result {
+                        browser.authentication_failed(error);
+                    } else {
+                        browser.error.clear();
+                    }
                 } else {
                     browser.error = "ui-server-password-length".into();
                 }
@@ -2435,10 +2542,10 @@ fn activate(
             browser.error.clear();
             if browser.properties.is_some() {
                 frontend::navigate_quietly(&mut game, Page::CharacterManagement);
-            } else if let Some(directory) = directory.as_deref_mut() {
-                browser.error = characters::request(&browser, directory, None)
-                    .err()
-                    .unwrap_or_default();
+            } else if let Some(directory) = directory.as_deref_mut()
+                && let Err(error) = characters::request(&browser, directory, None)
+            {
+                browser.show_error_dialog(error);
             }
         }
         Action::DeleteSavedCharacter(id) if game.page == Page::CharacterManagement => {
@@ -2546,14 +2653,16 @@ fn activate(
         }
         Action::CancelDelete if browser.server_delete => back(&mut browser, &mut game),
         Action::CloseDialog => {
-            if browser.mode_open {
-                browser.mode_open = false;
-            } else if let Some(form) = browser.player_setup.as_mut()
-                && form.skin_open
-            {
-                form.skin_open = false;
-            } else {
-                return;
+            if !browser.dismiss_error_dialog() {
+                if browser.mode_open {
+                    browser.mode_open = false;
+                } else if let Some(form) = browser.player_setup.as_mut()
+                    && form.skin_open
+                {
+                    form.skin_open = false;
+                } else {
+                    return;
+                }
             }
         }
         Action::Back => back(&mut browser, &mut game),
@@ -2582,9 +2691,9 @@ fn activate(
                 && let Some(draft) = &browser.properties
                 && let Ok(Some(rules)) = changes(&browser, &draft.rules)
             {
-                match browser.take_join_password_for_save() {
+                match browser.join_password_for_save().map(|password| password.map(str::to_owned)) {
                     Ok(join_password) => {
-                        if let Some(draft) = browser.properties.take() {
+                        if let Some(draft) = browser.properties.clone() {
                             browser.error.clear();
                             browser.request = Some(Request::Apply(draft, rules, join_password));
                         }
@@ -2723,7 +2832,7 @@ fn play_server(
     use sc_world::server_management::JoinAccess;
     match directory.join_access(address) {
         Some(JoinAccess::NotAllowed) => {
-            browser.error = "ui-server-join-not-allowed".into();
+            browser.show_error_dialog("ui-server-join-not-allowed".into());
             return;
         }
         Some(JoinAccess::PasswordRequired) => {
@@ -2753,7 +2862,7 @@ fn play_server_with_password(
 ) {
     let address = target.address();
     if !directory.is_compatible(address) || directory.target(address) != target {
-        browser.error = "ui-server-incompatible".into();
+        browser.show_error_dialog("ui-server-incompatible".into());
         return;
     }
     if matches!(target, ServerTarget::Direct(_))
@@ -2774,7 +2883,7 @@ fn play_server_with_password(
             browser.request = Some(Request::Connect(target, JoinProfile::Resume(token)));
         }
         Ok(None) => browser.new_server_player(game, target),
-        Err(error) => browser.error = error,
+        Err(error) => browser.show_error_dialog(error),
     }
 }
 
@@ -2836,8 +2945,8 @@ fn play_selected(browser: &mut Browser, game: &mut Session) {
     if let Some(entry) = browser.selected.and_then(|i| browser.entries.get(i)).cloned() {
         if let Some(error) = entry.error {
             match error {
-                EntryError::Unreadable(reason) => browser.error = reason,
-                EntryError::UnsupportedVersion(_) => browser.error.clear(),
+                EntryError::Unreadable(_) => browser.show_error_dialog("ui-world-damaged".into()),
+                EntryError::UnsupportedVersion(_) => browser.show_error_dialog("ui-world-version-unsupported".into()),
             }
         } else if !entry.has_owner {
             let form = PlayerForm::new(PlayerTarget::EnterLocal(entry.path));
@@ -2854,6 +2963,9 @@ fn changed(browser: &Browser) -> bool {
     })
 }
 fn back(browser: &mut Browser, game: &mut Session) {
+    if browser.dismiss_error_dialog() {
+        return;
+    }
     if browser.join_password_prompt.take().is_some() {
         browser.join_password.clear();
         browser.error.clear();
@@ -2956,7 +3068,8 @@ impl FieldEditor<'_, '_> {
                 &mut prompt.password
             }
         };
-        if *dest != value {
+        let changed = *dest != value;
+        if changed {
             *dest = value;
             for (display, mut text) in &mut self.displays {
                 match display {
@@ -2973,6 +3086,15 @@ impl FieldEditor<'_, '_> {
             && input.value() != dest.as_str()
         {
             input.editor_mut().set_text(dest);
+        }
+        if changed && matches!(
+            (field, browser.error.as_str()),
+            (Field::Password, "ui-server-password-length" | "ui-server-password-invalid")
+                | (Field::JoinPassword, "ui-server-join-password-length" | "ui-server-join-password-required" | "ui-server-join-password-invalid")
+                | (Field::PlayerName, "ui-server-invalid-player" | "ui-server-name-taken")
+                | (Field::Address, "ui-server-invalid-address")
+        ) {
+            browser.error.clear();
         }
     }
 }
@@ -3009,7 +3131,7 @@ pub fn refresh(
     focus: Res<InputFocus>,
     inputs: Query<(Entity, &Field)>,
     locale: Res<I18n>,
-    mut labels: Query<&mut Text, With<ErrorLabel>>,
+    mut labels: Query<(&mut Text, Has<DialogErrorLabel>), With<ErrorLabel>>,
     mut create: Query<&mut Node, With<CreateButton>>,
     mut hint: Query<&mut Visibility, With<SeedHint>>,
     mut scroll: Query<(&ComputedNode, &mut ScrollPosition), With<MenuScroll>>,
@@ -3088,7 +3210,7 @@ pub fn refresh(
                     && browser
                         .selected
                         .and_then(|index| browser.entries.get(index))
-                        .is_some_and(|entry| entry.error.is_none())
+                        .is_some_and(|entry| *action == Action::Play || entry.error.is_none())
             }
             Action::New => {
                 !browser.busy()
@@ -3118,6 +3240,17 @@ pub fn refresh(
             commands.entity(entity).insert(InteractionDisabled);
         }
     }
+    if !browser.error_dialogs.is_empty()
+        && (keys.just_pressed(KeyCode::Escape)
+            || keys.just_pressed(KeyCode::Enter)
+            || keys.just_pressed(KeyCode::NumpadEnter))
+    {
+        browser.dismiss_error_dialog();
+        keys.clear_just_pressed(KeyCode::Escape);
+        keys.clear_just_pressed(KeyCode::Enter);
+        keys.clear_just_pressed(KeyCode::NumpadEnter);
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) {
         if frontend::transitioning(&game)
             || directory.as_ref().is_some_and(|d| d.busy())
@@ -3144,12 +3277,19 @@ pub fn refresh(
     if !labels.is_empty() {
         let status = if world_form && browser.error.is_empty() && !browser.form.valid_text() {
             locale.text("ui-world-invalid-name")
+        } else if game.page == Page::Multiplayer && browser.error.is_empty()
+            && browser.join_password_prompt.is_none() && browser.admin_prompt.is_none()
+            && directory.as_ref().is_some_and(|directory| directory.discovery_partial)
+        {
+            locale.text("ui-server-discovery-partial")
         } else {
-            error_message(&browser.error, game.page, &locale)
+            error_message(&browser.error, &locale)
         };
-        for mut label in &mut labels {
-            if label.0 != status {
-                label.0.clone_from(&status);
+        let dialog_open = browser.join_password_prompt.is_some() || browser.admin_prompt.is_some();
+        for (mut label, in_dialog) in &mut labels {
+            let value = if !browser.error_dialogs.is_empty() || in_dialog != dialog_open { "" } else { &status };
+            if label.0 != value {
+                label.0 = value.to_owned();
             }
         }
     }
@@ -3198,7 +3338,7 @@ mod loading_tests {
     use super::*;
 
     #[test]
-    fn world_errors_translate_keys_and_preserve_local_diagnostics() {
+    fn world_errors_translate_keys_and_hide_unknown_diagnostics() {
         let mut entry = Entry::from_save("save.server.json".into(), std::time::UNIX_EPOCH, 0, b"");
         for language in ["en-US", "zh-CN"] {
             let locale = I18n::new(Some(language), None).unwrap();
@@ -3208,15 +3348,9 @@ mod loading_tests {
             assert_eq!(world_details(&entry, &locale), locale.text("ui-world-damaged"));
             let key = extensions::INCOMPATIBLE;
             let message = locale.try_format(key, None).unwrap();
-            for page in [Page::Worlds, Page::PlayerSetup] {
-                assert_eq!(error_message(key, page, &locale), message);
-            }
+            assert_eq!(error_message(key, &locale), message);
             let reason = "Read failed";
-            assert_eq!(error_message(reason, Page::Worlds, &locale), reason);
-            assert_eq!(
-                error_message(reason, Page::Multiplayer, &locale),
-                format!("{}: {reason}", locale.text("ui-server-failed"))
-            );
+            assert_eq!(error_message(reason, &locale), locale.text("ui-operation-failed"));
         }
     }
 
@@ -3228,6 +3362,23 @@ mod loading_tests {
             .id();
         app.world_mut().trigger(Activate { entity });
     }
+    #[test]
+    fn authentication_errors_keep_only_password_failures_in_the_prompt() {
+        let address = "127.0.0.1:40101".parse().unwrap();
+        let mut browser = Browser::new(PathBuf::new(), None);
+        browser.prompt_admin(address, None);
+        browser.admin_prompt.as_mut().unwrap().password = "secret".into();
+        browser.authentication_failed("ui-server-password-invalid".into());
+        assert_eq!(browser.error, "ui-server-password-invalid");
+        assert_eq!(browser.field_value(Field::Password), "secret");
+        assert!(browser.error_dialogs.is_empty());
+
+        browser.authentication_failed("ui-server-world-changed".into());
+        assert!(browser.admin_prompt.is_none());
+        assert!(browser.error.is_empty());
+        assert_eq!(browser.error_dialogs.front().unwrap(), "ui-server-world-changed");
+    }
+
     #[test]
     fn frontend_join_server_validates_then_cancel_preserves_the_local_selection() {
         let dir = tempfile::tempdir().unwrap();
@@ -3533,7 +3684,7 @@ mod loading_tests {
         action(&mut app, Action::Select(1));
         let browser = app.world().resource::<Browser>();
         assert!(browser.request.is_none());
-        assert_eq!(browser.error, "Damaged fixture");
+        assert_eq!(browser.error_dialogs.front().map(String::as_str), Some("ui-world-damaged"));
     }
     #[test]
     fn frontend_options_return_preserves_new_form_and_unsaved_properties_can_be_discarded() {
@@ -3680,9 +3831,94 @@ mod loading_tests {
             }
             let browser = world.resource::<Browser>();
             assert!(!browser.busy() && browser.request.is_none());
-            assert_eq!(!browser.error.is_empty(), invalid);
+            assert_eq!(!browser.error_dialogs.is_empty(), invalid);
             assert!(!root.is_dir());
             assert!(!world.resource::<Client>().connected);
+        }
+    }
+
+    #[test]
+    fn failed_world_creation_keeps_join_password_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::write(&root, b"not a directory").unwrap();
+        let mut world = World::new();
+        world.insert_resource(Session::from_welcome(&Welcome::menu()));
+        world.resource_mut::<Session>().page = Page::NewWorld;
+        world.insert_resource(Client::dormant());
+        world.insert_resource(sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap());
+        let mut browser = Browser::new(root, None);
+        browser.form.name = "Test World".into();
+        browser.form.join_access = sc_world::server_management::JoinAccess::PasswordRequired;
+        browser.join_password = "secret".into();
+        browser.request = Some(Request::Create);
+        world.insert_resource(browser);
+        lifecycle(&mut world);
+        for _ in 0..1000 {
+            lifecycle(&mut world);
+            if !world.resource::<Browser>().busy() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let browser = world.resource::<Browser>();
+        assert!(!browser.busy());
+        assert!(!browser.error.is_empty());
+        assert_eq!(browser.join_password, "secret");
+    }
+
+    #[test]
+    fn failed_shutdown_returns_to_the_requested_menu_with_a_notice() {
+        for mode in [FailureMode::Leave, FailureMode::Quit] {
+            let mut world = World::new();
+            world.insert_resource(I18n::new(Some("en-US"), None).unwrap());
+            world.insert_resource(Session::from_welcome(&Welcome::menu()));
+            world.resource_mut::<Session>().page = Page::Pause;
+            world.insert_resource(Browser::new(PathBuf::new(), None));
+            report_local_failure(&mut world, mode, "write failure".into());
+            let game = world.resource::<Session>();
+            let browser = world.resource::<Browser>();
+            if mode == FailureMode::Leave {
+                assert_eq!(game.page, Page::Worlds);
+                assert_eq!(browser.error, "ui-world-save-failed");
+                assert!(matches!(browser.request, Some(Request::Refresh)));
+            } else {
+                assert_eq!(game.page, Page::Home);
+                assert_eq!(game.notice, world.resource::<I18n>().text("ui-world-save-failed"));
+            }
+        }
+    }
+
+    #[test]
+    fn applying_properties_keeps_the_draft_and_password_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut browser = Browser::new(dir.path().join("library"), None);
+        browser.form.name = "Original world".into();
+        browser.form.seed = "42".into();
+        let catalog = sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap();
+        let (core, lease) = browser.library.create(browser.form.clone(), None, catalog.clone(), 1).unwrap();
+        let path = core.storage.save.clone();
+        drop(core);
+        drop(lease);
+        let draft = browser.library.properties(&path, &catalog).unwrap();
+        browser.form = Settings::from_rules(&draft.rules, draft.seed.clone());
+        browser.form.name = "Edited world".into();
+        browser.form.join_access = sc_world::server_management::JoinAccess::PasswordRequired;
+        browser.join_password = "password".into();
+        browser.properties = Some(Arc::new(draft));
+        let mut game = Session::from_welcome(&Welcome::menu());
+        game.page = Page::Properties;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<AudioSource>()
+            .init_asset_loader::<bevy::audio::AudioLoader>()
+            .insert_resource(browser)
+            .insert_resource(game);
+        for _ in 0..2 {
+            action(&mut app, Action::Apply);
+            let mut browser = app.world_mut().resource_mut::<Browser>();
+            assert!(matches!(browser.request.take(), Some(Request::Apply(..))));
+            assert!(browser.properties.is_some());
+            assert_eq!(browser.join_password, "password");
+            browser.error = "write failure".into();
         }
     }
 

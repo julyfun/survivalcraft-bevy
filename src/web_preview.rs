@@ -59,7 +59,10 @@ pub fn start(
             Vec3::from_array(welcome.you.position),
             Some(Player::default()),
         ))
-        .insert_resource(crate::plugins::locale(Some("zh-CN"), None)?)
+        .insert_resource(crate::plugins::locale(
+            Some(sc_ui_menu::client_options::load_web_language().as_deref().unwrap_or("zh-CN")),
+            None,
+        )?)
         .insert_resource(sc_ui_hud::ui_layout::Settings::new(options.ui_scale()))
         .insert_resource(options)
         .insert_resource(sc_render::world_ready::EntryRadius(1))

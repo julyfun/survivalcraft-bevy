@@ -666,10 +666,10 @@
         const timer = setTimeout(() => controller.abort(), 5000);
         const entry = {done: false, data: null, controller, timer};
         serverDiscoveries.set(id, entry);
-        fetch("/api/servers", {cache: "no-store", signal: controller.signal})
-            .then((result) => (result.ok ? result.text() : "[]"))
+        fetch("/api/servers?include_status=1", {cache: "no-store", signal: controller.signal})
+            .then((result) => (result.ok ? result.text() : "null"))
             .then((text) => { entry.data = text; entry.done = true; })
-            .catch(() => { entry.data = "[]"; entry.done = true; })
+            .catch(() => { entry.data = "null"; entry.done = true; })
             .finally(() => { clearTimeout(timer); });
         return id;
     };
@@ -692,6 +692,27 @@
     };
     window.saveGameServerBook = (book) => {
         try { localStorage.setItem("survivalcraft-server-book", book); return true; }
+        catch { return false; }
+    };
+    window.loadGameLanguage = () => {
+        try {
+            const language = localStorage.getItem("survivalcraft-language");
+            return language === "en-US" || language === "zh-CN" ? language : undefined;
+        }
+        catch { return undefined; }
+    };
+    window.saveGameLanguage = (language) => {
+        try { localStorage.setItem("survivalcraft-language", language); return true; }
+        catch { return false; }
+    };
+    window.loadGamePerformance = () => {
+        try {
+            const saved = localStorage.getItem("survivalcraft-performance");
+            return saved === "true" ? true : saved === "false" ? false : undefined;
+        } catch { return undefined; }
+    };
+    window.saveGamePerformance = (value) => {
+        try { localStorage.setItem("survivalcraft-performance", String(value)); return true; }
         catch { return false; }
     };
     window.loadGameViewDistance = () => {

@@ -103,6 +103,7 @@ pub struct Client {
     deferred_terrain: VecDeque<ServerMessage>,
     pending: VecDeque<Intent>,
     move_sounds: BTreeSet<u64>,
+    reported_actions: BTreeSet<u64>,
     tracked: std::collections::BTreeMap<u64, Option<bool>>,
     revisions: HashMap<IVec2, u64>,
     pub terrain_revision: u64,
@@ -263,6 +264,7 @@ impl Client {
             deferred_terrain: VecDeque::new(),
             pending: VecDeque::new(),
             move_sounds: BTreeSet::new(),
+            reported_actions: BTreeSet::new(),
             tracked: Default::default(),
             revisions: HashMap::new(),
             terrain_revision: 0,
@@ -683,6 +685,7 @@ impl Client {
         self.pending.clear();
         self.tracked.clear();
         self.move_sounds.clear();
+        self.reported_actions.clear();
         let resume_playing =
             game.playing || matches!(game.page, Page::Craft | Page::Stats | Page::Loading);
         game.playing = false;
@@ -695,7 +698,7 @@ impl Client {
             });
             game.notice = locale.text("ui-server-reconnecting");
         } else {
-            game.notice = error;
+            game.notice = connection_error(&error, locale);
         }
     }
 
@@ -876,6 +879,12 @@ impl Client {
 
     fn send(&mut self, intent: Intent) -> Result<(), String> {
         self.sequence += 1;
+        if !matches!(&intent, Intent::Input(_) | Intent::Save) {
+            if self.reported_actions.len() >= 256 {
+                self.reported_actions.pop_first();
+            }
+            self.reported_actions.insert(self.sequence);
+        }
         if matches!(
             &intent,
             Intent::InventoryMove { split: false, .. }
@@ -1126,6 +1135,19 @@ fn coalesce_snapshots(messages: &mut Vec<ServerMessage>, player: PlayerId) {
     messages.reverse();
 }
 
+fn connection_error(error: &str, locale: &sc_i18n::i18n::I18n) -> String {
+    let key = match error {
+        "Protocol version mismatch" => "ui-server-incompatible",
+        "Invalid resume credential" => "ui-server-credential-error",
+        "Player is already connected" => "ui-server-already-connected",
+        "Server is full" => "ui-server-full",
+        "Server handshake timed out" => "ui-server-timeout",
+        key if key.starts_with("ui-server-") => key,
+        _ => "ui-server-disconnected",
+    };
+    locale.try_format(key, None).unwrap_or_else(|| locale.text("ui-server-disconnected"))
+}
+
 #[allow(clippy::too_many_arguments)] // Bevy resources; headless UI tests omit the renderer.
 pub fn receive(
     mut client: ResMut<Client>,
@@ -1153,11 +1175,7 @@ pub fn receive(
                 }
                 Err(error) => {
                     client.reconnect = None;
-                    game.notice = if error.starts_with("ui-server-") {
-                        locale.text(&error)
-                    } else {
-                        error
-                    };
+                    game.notice = connection_error(&error, &locale);
                 }
             }
         }
@@ -1179,7 +1197,7 @@ pub fn receive(
     if matches!(io, ClientIo::Web(socket) if !socket.is_local() && socket.is_closed()) {
         // Re-entry will send a fresh terrain snapshot. An old chunk backlog
         // should not keep a closed browser connection looking active.
-        client.connection_lost(&mut game, &locale, locale.text("ui-server-reconnecting"));
+        client.connection_lost(&mut game, &locale, "ui-server-disconnected".into());
         return;
     }
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -1218,7 +1236,7 @@ pub fn receive(
         }
     }
     if !browser_local && !paused_tcp_read && client.received.elapsed() > SERVER_TIMEOUT {
-        client.connection_lost(&mut game, &locale, locale.text("ui-server-timeout"));
+        client.connection_lost(&mut game, &locale, "ui-server-timeout".into());
         return;
     }
     if tcp {
@@ -1327,7 +1345,7 @@ pub fn receive(
                 settled,
             } => {
                 if !client.apply_moving(&mut world, tick, active, settled) {
-                    game.notice = "Invalid moving-block snapshot".into();
+                    game.notice = locale.text("ui-server-disconnected");
                     client.connected = false;
                 }
             }
@@ -1377,7 +1395,7 @@ pub fn receive(
                 lightning,
             } => {
                 if let Err(reason) = sc_world::extensions::require_installed(&rules.extensions) {
-                    client.connection_lost(&mut game, &locale, locale.text(reason));
+                    client.connection_lost(&mut game, &locale, reason.into());
                     return;
                 }
                 game.rules = rules;
@@ -1563,7 +1581,8 @@ pub fn receive(
                     continue;
                 }
                 if let Err(e) = apply_chunk(&mut world, data) {
-                    game.notice = e;
+                    warn!("Failed to apply chunk: {e}");
+                    game.notice = locale.text("ui-server-disconnected");
                     client.connected = false;
                     game.playing = false;
                     break;
@@ -1584,7 +1603,8 @@ pub fn receive(
                     && client.revisions.get(&k) == Some(&base_revision)
                 {
                     if let Err(e) = apply_chunk_delta(&mut world, k, &edits) {
-                        game.notice = e;
+                        warn!("Failed to apply chunk delta: {e}");
+                        game.notice = locale.text("ui-server-disconnected");
                         client.connected = false;
                         game.playing = false;
                         break;
@@ -1616,7 +1636,8 @@ pub fn receive(
             ServerMessage::ChunkLight(data) => {
                 let k = IVec2::from_array(data.key);
                 if let Err(e) = apply_light(&mut world, client.revisions.get(&k).copied(), data) {
-                    game.notice = e;
+                    warn!("Failed to apply light: {e}");
+                    game.notice = locale.text("ui-server-disconnected");
                     client.connected = false;
                     game.playing = false;
                     break;
@@ -1668,9 +1689,11 @@ pub fn receive(
                 if client.move_sounds.remove(&sequence) && accepted && game.sound {
                     sound(&mut commands, &assets, "imported/Audio/UI/ItemMoved.wav");
                 }
-                if !accepted {
-                    game.notice = crate::bridge::edit_rejection(&reason, &locale)
-                        .unwrap_or_else(|| format!("Server rejected action: {reason}"));
+                if client.reported_actions.remove(&sequence) && !accepted {
+                    let text = crate::bridge::edit_rejection(&reason, &locale)
+                        .unwrap_or_else(|| locale.text("ui-operation-failed"));
+                    notices.queue.display(notices.time.elapsed_secs_f64(), text.clone(), true);
+                    game.notice = text;
                 }
             }
             ServerMessage::OpenChest(p) => {

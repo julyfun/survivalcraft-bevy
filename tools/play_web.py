@@ -72,14 +72,14 @@ async def query_directory(preset):
         reply = json.loads(payload)
         ports = reply.get('ports') if isinstance(reply, dict) else None
         if not isinstance(ports, list):
-            return []
+            return None
         valid = sorted({
             port for port in ports
             if isinstance(port, int) and not isinstance(port, bool) and start <= port <= end
         })
         return [format_endpoint(host, port) for port in valid]
     except (OSError, TimeoutError, ValueError, zlib.error, asyncio.IncompleteReadError):
-        return []
+        return None
     finally:
         if writer is not None:
             writer.close()
@@ -167,11 +167,17 @@ def create_app(presets, presentation_pack=None):
             return await query_directory(preset)
         return [preset['address']] if await asyncio.to_thread(probe, preset) else []
 
-    async def directory(_request):
+    async def directory(request):
         groups = await asyncio.gather(*(discover_preset(preset) for preset in presets))
-        addresses = [address for group in groups for address in group]
+        directories = [(preset, group) for preset, group in zip(presets, groups)
+                       if 'directory' in preset]
+        addresses = [address for group in groups if group is not None for address in group]
+        result = ({'addresses': addresses,
+                   'succeeded': any(group is not None for _, group in directories),
+                   'failed_sources': [preset['label'] for preset, group in directories if group is None]}
+                  if request.query.get('include_status') == '1' else addresses)
         return web.json_response(
-            addresses,
+            result,
             headers={'Cache-Control': 'no-store'},
         )
 

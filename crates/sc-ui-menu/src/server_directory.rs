@@ -145,14 +145,41 @@ struct Management {
     task: transport::Task,
     deleted_token: Option<String>,
     label: &'static str,
+    kind: ManagementKind,
+}
+
+#[derive(Clone, Copy)]
+enum ManagementKind {
+    Authenticate,
+    OpenCharacters,
+    Other,
+}
+
+impl ManagementKind {
+    fn report_error(self, browser: &mut Browser, error: String) {
+        match self {
+            Self::Authenticate => browser.authentication_failed(error),
+            Self::OpenCharacters => browser.show_error_dialog(error),
+            Self::Other => browser.error = error,
+        }
+    }
 }
 
 struct ScanRound {
     targets: BTreeSet<SocketAddr>,
     discoveries: Vec<transport::DiscoveryTask>,
+    discovery_succeeded: bool,
+    failed_directories: BTreeSet<String>,
+    inspected_server: bool,
     pending: VecDeque<SocketAddr>,
     active: Vec<(SocketAddr, transport::Task)>,
     pruned_after_discovery: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ScanFailure {
+    Partial,
+    All,
 }
 
 impl ScanRound {
@@ -160,6 +187,9 @@ impl ScanRound {
         let mut round = Self {
             targets: BTreeSet::new(),
             discoveries: transport::start_discoveries(presets),
+            discovery_succeeded: false,
+            failed_directories: BTreeSet::new(),
+            inspected_server: false,
             pending: VecDeque::new(),
             active: Vec::new(),
             pruned_after_discovery: false,
@@ -229,6 +259,7 @@ pub struct Directory {
     on_page: bool,
     scan: Option<ScanRound>,
     manage: Option<Management>,
+    pub(crate) discovery_partial: bool,
 }
 
 pub struct ServerDirectory;
@@ -255,6 +286,7 @@ impl Plugin for ServerDirectory {
             on_page: false,
             scan: None,
             manage: None,
+            discovery_partial: false,
         })
         .add_systems(Update, update.before(crate::world_menu::draw));
     }
@@ -488,6 +520,11 @@ impl Directory {
         };
         self.manage = Some(Management {
             target,
+            kind: match action {
+                Action::Authenticate { .. } => ManagementKind::Authenticate,
+                Action::ListCharacters { .. } => ManagementKind::OpenCharacters,
+                _ => ManagementKind::Other,
+            },
             task: transport::Task::start(root, target, route.as_deref(), Some(action))?,
             deleted_token,
             label,
@@ -509,9 +546,9 @@ impl Directory {
         changed
     }
 
-    fn poll_scan(&mut self, root: &Path) -> bool {
+    fn poll_scan(&mut self, root: &Path) -> (bool, Option<ScanFailure>) {
         let Some(mut round) = self.scan.take() else {
-            return false;
+            return (false, None);
         };
         let mut dirty = false;
 
@@ -525,14 +562,24 @@ impl Directory {
             }
         });
         for result in discovered {
-            if let Ok(addresses) = result {
-                for address in addresses {
-                    if self.presets.iter().any(|preset| {
-                        matches!(preset, Preset::Directory { .. }) && preset.matches(address)
-                    }) {
-                        round.enqueue(address);
+            match result {
+                Ok(discovery) => {
+                    round.discovery_succeeded |= discovery.succeeded;
+                    round.failed_directories.extend(discovery.failed_sources);
+                    for address in discovery.addresses {
+                        if self.presets.iter().any(|preset| {
+                            matches!(preset, Preset::Directory { .. }) && preset.matches(address)
+                        }) {
+                            round.enqueue(address);
+                        }
                     }
                 }
+                Err(_) => round.failed_directories.extend(self.presets.iter().filter_map(|preset| {
+                    match preset {
+                        Preset::Directory { label, .. } => Some((*label).to_owned()),
+                        Preset::Direct { .. } => None,
+                    }
+                })),
             }
             dirty = true;
         }
@@ -540,6 +587,12 @@ impl Directory {
         // Prune vanished servers as soon as all directory queries have reported.
         if round.discoveries.is_empty() && !round.pruned_after_discovery {
             round.pruned_after_discovery = true;
+            round.targets.extend(self.online.keys().copied().filter(|&address| {
+                self.presets.iter().any(|preset| {
+                    matches!(preset, Preset::Directory { label, .. } if round.failed_directories.contains(*label))
+                        && preset.matches(address)
+                })
+            }));
             if self.prune_outside(&round.targets) {
                 dirty = true;
             }
@@ -557,6 +610,7 @@ impl Directory {
         for (address, result) in completed {
             match result {
                 Ok(Response::Inspected(status)) => {
+                    round.inspected_server = true;
                     self.online.insert(address, status);
                 }
                 _ => {
@@ -589,12 +643,24 @@ impl Directory {
             }
         }
 
-        if round.is_done() {
+        let failed = if round.is_done() {
             dirty = true;
+            #[cfg(not(target_arch = "wasm32"))]
+            let has_lan = !self.lan.is_empty();
+            #[cfg(target_arch = "wasm32")]
+            let has_lan = false;
+            (!round.failed_directories.is_empty()).then_some({
+                if round.discovery_succeeded || round.inspected_server || has_lan {
+                    ScanFailure::Partial
+                } else {
+                    ScanFailure::All
+                }
+            })
         } else {
             self.scan = Some(round);
-        }
-        dirty
+            None
+        };
+        (dirty, failed)
     }
 }
 
@@ -607,6 +673,7 @@ fn update(
         && let Some(Management {
             target,
             deleted_token,
+            kind,
             ..
         }) = directory.manage.take()
     {
@@ -655,9 +722,11 @@ fn update(
                     browser.end_server_properties();
                     sc_ui_hud::ui::frontend::navigate_quietly(&mut game, Page::Multiplayer);
                 }
-                browser.error = error;
+                kind.report_error(&mut browser, error);
             }
-            Ok(Response::Inspected(_) | Response::Managed(ManagementReply::Character(_))) => browser.error = "ui-server-management-unavailable".into(),
+            Ok(Response::Inspected(_) | Response::Managed(ManagementReply::Character(_))) => {
+                kind.report_error(&mut browser, "ui-server-management-unavailable".into());
+            }
         }
     }
     if matches!(game.page, Page::Multiplayer | Page::ManageServers) && directory.book.is_none() {
@@ -720,12 +789,19 @@ fn update(
     directory.poll_lan_character(&browser.library.root);
     if directory.refresh {
         directory.refresh = false;
+        directory.discovery_partial = false;
         let round = ScanRound::new(directory.addresses(), &directory.presets);
         directory.scan = Some(round);
         dirty = true;
     }
-    if directory.poll_scan(&browser.library.root) {
+    let (scan_dirty, scan_failed) = directory.poll_scan(&browser.library.root);
+    if scan_dirty {
         dirty = true;
+    }
+    match scan_failed {
+        Some(ScanFailure::All) => browser.show_error_dialog("ui-server-discovery-error".into()),
+        Some(ScanFailure::Partial) => directory.discovery_partial = true,
+        _ => {}
     }
     if dirty {
         browser.mark_dirty();
@@ -848,6 +924,79 @@ mod tests {
     }
 
     #[test]
+    fn scan_reports_failure_only_when_discovery_fails_without_another_server() {
+        let mut app = App::new();
+        app.add_plugins(ServerDirectory);
+        let mut dir = app.world_mut().resource_mut::<Directory>();
+        let address: SocketAddr = "127.0.0.1:40100".parse().unwrap();
+
+        for (discovery_succeeded, discovery_failed, online, expected_failure) in [
+            (false, false, false, None),
+            (true, false, false, None),
+            (false, true, false, Some(ScanFailure::All)),
+            (false, true, true, Some(ScanFailure::Partial)),
+            (true, true, false, Some(ScanFailure::Partial)),
+        ] {
+            dir.online.clear();
+            if online {
+                dir.online.insert(address, dummy_status());
+            }
+            dir.scan = Some(ScanRound {
+                targets: [address].into_iter().collect(),
+                discoveries: Vec::new(),
+                discovery_succeeded,
+                failed_directories: discovery_failed.then(|| "test".to_string()).into_iter().collect(),
+                inspected_server: online,
+                pending: VecDeque::new(),
+                active: Vec::new(),
+                pruned_after_discovery: false,
+            });
+            assert_eq!(dir.poll_scan(Path::new("")).1, expected_failure);
+        }
+    }
+
+    #[test]
+    fn failed_discovery_preserves_only_its_previous_servers() {
+        let mut app = App::new();
+        app.add_plugins(ServerDirectory);
+        let mut dir = app.world_mut().resource_mut::<Directory>();
+        let failed: SocketAddr = "192.0.2.10:40101".parse().unwrap();
+        let succeeded: SocketAddr = "192.0.2.11:40101".parse().unwrap();
+        dir.presets = vec![
+            Preset::Directory { label: "failed", directory: "192.0.2.10:40100".parse().unwrap(), ports: [40101, 40199] },
+            Preset::Directory { label: "succeeded", directory: "192.0.2.11:40100".parse().unwrap(), ports: [40101, 40199] },
+        ];
+        dir.online.insert(failed, dummy_status());
+        dir.online.insert(succeeded, dummy_status());
+        dir.scan = Some(ScanRound {
+            targets: BTreeSet::new(),
+            discoveries: Vec::new(),
+            discovery_succeeded: true,
+            failed_directories: BTreeSet::from(["failed".into()]),
+            inspected_server: false,
+            pending: VecDeque::new(),
+            active: Vec::new(),
+            pruned_after_discovery: false,
+        });
+        assert_eq!(dir.poll_scan(Path::new("")).1, Some(ScanFailure::Partial));
+        assert!(dir.online.contains_key(&failed));
+        assert!(!dir.online.contains_key(&succeeded));
+
+        dir.scan = Some(ScanRound {
+            targets: BTreeSet::new(),
+            discoveries: Vec::new(),
+            discovery_succeeded: true,
+            failed_directories: BTreeSet::new(),
+            inspected_server: false,
+            pending: VecDeque::new(),
+            active: Vec::new(),
+            pruned_after_discovery: false,
+        });
+        assert_eq!(dir.poll_scan(Path::new("")).1, None);
+        assert!(dir.online.is_empty());
+    }
+
+    #[test]
     fn managing_cancels_active_scan_and_pruning_clears_vanished_servers() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -865,6 +1014,9 @@ mod tests {
         dir.scan = Some(ScanRound {
             targets: BTreeSet::from([booked]),
             discoveries: Vec::new(),
+            discovery_succeeded: false,
+            failed_directories: BTreeSet::new(),
+            inspected_server: false,
             pending: VecDeque::new(),
             active: Vec::new(),
             pruned_after_discovery: false,
@@ -895,7 +1047,14 @@ enum Response {
     Managed(ManagementReply),
 }
 type Reply = Result<Response, String>;
-type DiscoveryReply = Result<Vec<SocketAddr>, String>;
+
+#[derive(Deserialize)]
+struct Discovery {
+    addresses: Vec<SocketAddr>,
+    succeeded: bool,
+    failed_sources: Vec<String>,
+}
+type DiscoveryReply = Result<Discovery, String>;
 
 #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
 mod transport {
@@ -919,9 +1078,12 @@ mod transport {
             .iter()
             .filter_map(|preset| match *preset {
                 Preset::Directory {
-                    directory, ports, ..
+                    label, directory, ports
                 } => Some(DiscoveryTask(IoTaskPool::get().spawn(async move {
-                    server_connection::list_servers(directory, ports)
+                    Ok(match server_connection::list_servers(directory, ports) {
+                        Ok(addresses) => Discovery { addresses, succeeded: true, failed_sources: Vec::new() },
+                        Err(_) => Discovery { addresses: Vec::new(), succeeded: false, failed_sources: vec![label.into()] },
+                    })
                 }))),
                 Preset::Direct { .. } => None,
             })
@@ -1018,7 +1180,20 @@ mod transport {
     impl DiscoveryTask {
         pub(super) fn poll(&mut self) -> Option<DiscoveryReply> {
             let text = pollGameServerDiscovery(self.0)?;
-            Some(serde_json::from_str::<Vec<SocketAddr>>(&text).map_err(|error| error.to_string()))
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum DiscoveryResponse {
+                Legacy(Vec<SocketAddr>),
+                Current(Discovery),
+            }
+            Some(serde_json::from_str(&text).map(|response| match response {
+                DiscoveryResponse::Legacy(addresses) => Discovery {
+                    addresses,
+                    succeeded: true,
+                    failed_sources: Vec::new(),
+                },
+                DiscoveryResponse::Current(discovery) => discovery,
+            }).map_err(|error| error.to_string()))
         }
     }
     impl Drop for DiscoveryTask {

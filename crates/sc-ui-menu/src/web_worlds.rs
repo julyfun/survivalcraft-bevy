@@ -1,5 +1,5 @@
 //! Browser filesystem requests for the shared world menu.
-use super::{Browser, Entry, Job, JobResult, Request};
+use super::{Browser, Entry, FailureMode, Job, JobResult, Request};
 use sc_client::{
     Page,
     Session,
@@ -147,6 +147,7 @@ pub(super) fn run(world: &mut World, request: Request) {
         Request::Create => Some(Page::NewWorld),
         _ => None,
     };
+    let failure_mode = request.failure_mode();
     let label = request.busy_key();
     let operation = match &request {
         Request::Refresh => Operation::Refresh,
@@ -171,9 +172,16 @@ pub(super) fn run(world: &mut World, request: Request) {
         _ => return,
     };
     match browser.storage.send(operation) {
-        Ok(()) => browser.worker_label = Some(label),
+        Ok(()) => {
+            browser.worker_label = Some(label);
+            browser.worker_failure_mode = failure_mode;
+        }
         Err(error) => {
-            browser.error = error;
+            if failure_mode == FailureMode::Open {
+                browser.show_error_dialog(error);
+            } else {
+                browser.error = error;
+            }
             if let Some(page) = return_to {
                 super::frontend::fade_to(&mut world.resource_mut::<Session>(), page);
             }
