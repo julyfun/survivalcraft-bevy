@@ -57,7 +57,7 @@ pub fn move_player(
     window: Option<Single<&Window, With<PrimaryWindow>>>,
     dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
     stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
-    voltage: Option<Res<crate::voltage_ui::State>>,
+    editor: Option<Res<crate::edit_ui::State>>,
     gesture: Option<Res<crate::inventory_ui::Gesture>>,
 ) {
     let (keys, motion, scroll, mouse, throwables, options, touches, mut touch) = controls;
@@ -68,7 +68,7 @@ pub fn move_player(
         .selected
         .min(game.inventory.visible.saturating_sub(1) as usize);
     let stats_modal = stats_dialog.as_ref().is_some_and(|d| d.open())
-        || voltage.as_ref().is_some_and(|v| v.blocks());
+        || editor.as_ref().is_some_and(|v| v.blocks());
     let sleep_blocked = game
         .sleep
         .as_ref()

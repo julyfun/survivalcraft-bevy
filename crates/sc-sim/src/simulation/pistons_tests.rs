@@ -318,13 +318,25 @@ fn piston_circuit_drives_a_static_world_only_on_period_boundaries() {
     put(w, -1, electricity::set_voltage(138, 10));
     w.resource_mut::<Terrain>()
         .edit(BASE - IVec3::X - IVec3::Y, 2);
-    for i in 1..=48 {
+    for i in 1..=64 {
         let mut frame = w.resource_mut::<Frame>();
         frame.dt = 0.0625;
         frame.tick = i;
         frame.game_time = i as f64 * 0.0625;
         frame.age = frame.game_time;
         if i == 20 {
+            let value = at(w, 0);
+            let mut settings = piston::settings(value);
+            settings.max_extension = 1;
+            terrain_changes::edit(
+                w,
+                BASE,
+                piston::with_settings(value, settings),
+                false,
+                &mut None,
+            );
+        }
+        if i == 44 {
             terrain_changes::edit(w, BASE - IVec3::X, 0, false, &mut None);
         }
         run_action(w, false).unwrap();
@@ -334,7 +346,8 @@ fn piston_circuit_drives_a_static_world_only_on_period_boundaries() {
             1 => assert!(active(w).is_none()),
             2 => assert!(active(w).is_some()),
             19 => check(w, 3),
-            48 => check(w, 0),
+            43 => check(w, 1),
+            64 => check(w, 0),
             _ => {}
         }
     }

@@ -3,6 +3,7 @@ use sc_world::{
     body_space::BodySpace,
     catalog::Catalog,
     craft::Inventory,
+    electric_parameter::{Kind, Parameter},
     fluids::Fluids,
     locomotion::{Body, BodyId},
     pickables::Pickables,
@@ -1201,17 +1202,6 @@ impl Core {
         if matches!(intent, Intent::Respawn) {
             return self.respawn(id);
         }
-        if let Intent::EditDelay { target, delay } = intent {
-            return self.edit_parameter(id, target, delay, sc_world::electric_parameter::Kind::Delay);
-        }
-        if let Intent::EditVoltage { target, level } = intent {
-            return self.edit_parameter(
-                id,
-                target,
-                level,
-                sc_world::electric_parameter::Kind::Voltage,
-            );
-        }
         if let Intent::ClothingMove {
             from,
             to,
@@ -1229,7 +1219,15 @@ impl Core {
         match intent {
             Intent::Input(_) => unreachable!("input is applied by ECS admission"),
             Intent::ContainerMove { .. } => unreachable!(),
-            Intent::EditVoltage { .. } | Intent::EditDelay { .. } => unreachable!(),
+            Intent::EditVoltage { target, level } => {
+                return self.edit_parameter(id, target, Parameter::Scalar(Kind::Voltage, level));
+            }
+            Intent::EditDelay { target, delay } => {
+                return self.edit_parameter(id, target, Parameter::Scalar(Kind::Delay, delay));
+            }
+            Intent::EditPiston { target, settings } => {
+                return self.edit_parameter(id, target, Parameter::Piston(settings));
+            }
             Intent::Equip { .. }
             | Intent::Drop { .. }
             | Intent::InventoryMove { .. }
@@ -1254,40 +1252,29 @@ impl Core {
     fn edit_parameter(
         &mut self,
         id: PlayerId,
-        target: VoltageTarget,
-        level: u8,
-        kind: sc_world::electric_parameter::Kind,
+        target: EditTarget,
+        parameter: Parameter,
     ) -> Result<(), String> {
-        if level > kind.maximum() {
-            return Err(kind.invalid().into());
-        }
         match target {
-            VoltageTarget::Item { slot, expected } => {
-                self.inventory_command(
-                    id,
-                    crate::simulation::inventories::Operation::Parameter {
-                        slot: usize::from(slot),
-                        expected,
-                        level,
-                        kind,
-                    },
-                )?;
-            }
-            VoltageTarget::Block(target) => {
-                self.simulation.edit_block_parameter(
-                    self.tick_rules(),
-                    self.loose_enabled(),
-                    crate::simulation::interactions::ParameterEdit {
-                        player: id,
-                        target: &target,
-                        level,
-                        kind,
-                    },
-                    &mut self.simulation_error,
-                )?;
-            }
+            EditTarget::Item { slot, expected } => self.inventory_command(
+                id,
+                crate::simulation::inventories::Operation::Parameter {
+                    slot: usize::from(slot),
+                    expected,
+                    parameter,
+                },
+            ),
+            EditTarget::Block(target) => self.simulation.edit_block_parameter(
+                self.tick_rules(),
+                self.loose_enabled(),
+                crate::simulation::interactions::ParameterEdit {
+                    player: id,
+                    target: &target,
+                    parameter,
+                },
+                &mut self.simulation_error,
+            ),
         }
-        Ok(())
     }
     pub fn add_chest(
         &mut self,

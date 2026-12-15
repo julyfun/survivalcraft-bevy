@@ -4,7 +4,7 @@ use sc_client::{
     client::Client,
 };
 use sc_world::protocol::Intent;
-use sc_ui_hud::voltage_ui::{Part, State};
+use sc_ui_hud::edit_ui::{Part, State};
 use bevy::{
     input::{
         ButtonState,
@@ -98,7 +98,7 @@ pub fn drive(
     let point = |part: Part, offset: Option<Vec2>| {
         geometry
             .iter()
-            .find(|(p, _, _)| **p == part)
+            .find(|(p, n, _)| **p == part && n.size().x > 0.)
             .map(|(_, n, t)| {
                 if let Some(p) = offset {
                     t.transform_point2((p - Vec2::new(160., 28.785332)) * n.size().x / 320.)
@@ -269,7 +269,7 @@ pub fn observe(
         locale.code(),
         window.scale_factor()
     );
-    let ui_rects:serde_json::Map<String,serde_json::Value>=geometry.iter().map(|(part,n,t)| {
+    let ui_rects:serde_json::Map<String,serde_json::Value>=geometry.iter().filter(|(_,n,..)|n.size().x > 0.).map(|(part,n,t)| {
         let name=match part {Part::Frame=>"frame",Part::Track=>"track",Part::Thumb=>"thumb",Part::Ok=>"ok",Part::Cancel=>"cancel",Part::Title=>"title",Part::Value=>"value",Part::Rail=>"rail",Part::Minus=>"minus",Part::Plus=>"plus"};
         (name.into(),serde_json::json!({"min":(t.translation-n.size()/2.).to_array(),"max":(t.translation+n.size()/2.).to_array()}))
     }).collect();

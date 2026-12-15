@@ -171,14 +171,7 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             });
         });
 }
-pub fn navigation(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut game: ResMut<Session>,
-    mut client: ResMut<Client>,
-    dialog: Option<Res<crate::creative_ui::CategoryDialog>>,
-    stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
-    voltage: Option<Res<crate::voltage_ui::State>>,
-) {
+pub fn navigation(mut game: ResMut<Session>, mut client: ResMut<Client>) {
     if game.weapon_edit.is_some()
         && (!client.connected
             || game.page != Page::Craft
@@ -195,22 +188,6 @@ pub fn navigation(
             client.queue(Intent::CloseCrafting);
         }
     }
-    if voltage.as_ref().is_some_and(|v| v.blocks())
-        || dialog.as_ref().is_some_and(|d| d.open)
-        || stats_dialog.as_ref().is_some_and(|d| d.open())
-    {
-        return;
-    }
-    if !keys.just_pressed(KeyCode::KeyG)
-        || !client.connected
-        || !game.started
-        || game.health <= 0.
-        || game.intro.is_some()
-        || game.sleep.as_ref().is_some_and(sc_world::sleep::View::blocked)
-    {
-        return;
-    }
-    open(&mut game, &mut client);
 }
 /// Toggle the selected weapon's panel from gameplay or another inventory panel.
 pub fn open(game: &mut Session, client: &mut Client) -> bool {
@@ -248,9 +225,9 @@ pub fn controls(
     target: Single<(&ComputedNode, &UiGlobalTransform), With<ProcessingOnly>>,
     mut commands: Commands,
     assets: Res<AssetServer>,
-    voltage: Option<Res<crate::voltage_ui::State>>,
+    editor: Option<Res<crate::edit_ui::State>>,
 ) {
-    if voltage.as_ref().is_some_and(|v| v.blocks()) {
+    if editor.as_ref().is_some_and(|v| v.blocks()) {
         events.clear();
         state.pull = Pull::default();
         state.actions.clear();

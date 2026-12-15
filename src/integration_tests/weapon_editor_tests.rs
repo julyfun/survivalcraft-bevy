@@ -189,12 +189,18 @@ fn weapon_editor_g_respects_active_item_editability_and_modal_toggle() {
         world.insert_resource(game);
         world.insert_resource(client);
         world.insert_resource(keys);
+        world.init_resource::<sc_ui_hud::edit_ui::State>();
+        world.init_resource::<sc_ui_hud::creative_ui::CategoryDialog>();
+        world.init_resource::<sc_ui_hud::vital_stats_ui::DialogState>();
+        world.insert_resource(sc_world::terrain::Terrain::new(42, true));
+        world.insert_resource(sc_world::catalog::Catalog::load(std::path::Path::new("assets")).unwrap());
+        world.spawn((sc_client::Player::default(), Transform::default()));
         if blocked {
             let mut dialog = sc_ui_hud::vital_stats_ui::DialogState::default();
             dialog.topic = Some(sc_ui_hud::vital_stats_ui::Field::Health);
             world.insert_resource(dialog);
         }
-        world.run_system_once(sc_ui_hud::weapon_ui::navigation).unwrap();
+        world.run_system_once(sc_ui_hud::edit_ui::navigation).unwrap();
         if value == 191 && !blocked {
             assert_eq!(world.resource::<sc_client::Session>().page, sc_client::Page::Craft);
             assert_eq!(
@@ -204,7 +210,10 @@ fn weapon_editor_g_respects_active_item_editability_and_modal_toggle() {
                     contents: 191
                 })
             );
-            world.run_system_once(sc_ui_hud::weapon_ui::navigation).unwrap();
+            let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(KeyCode::KeyG);
+            keys.press(KeyCode::KeyG);
+            world.run_system_once(sc_ui_hud::edit_ui::navigation).unwrap();
             let game = world.resource::<sc_client::Session>();
             assert!(game.playing && game.weapon_edit.is_none());
         } else {

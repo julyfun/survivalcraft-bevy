@@ -1,0 +1,667 @@
+//! Shared target selection, input and dialog lifecycle.
+use crate::{
+    piston_ui::{self, Field},
+    voltage_ui,
+};
+use bevy::{
+    input::ButtonState,
+    prelude::*,
+    window::{PrimaryWindow, WindowEvent},
+};
+use sc_client::{Session, client::Client};
+use sc_core::piston;
+use sc_i18n::i18n::I18n;
+use sc_world::electric_parameter::Kind;
+use sc_world::electric_parameter::Parameter;
+use sc_world::protocol::{EditTarget, Intent};
+
+pub struct EditUiPlugin;
+impl Plugin for EditUiPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<State>()
+            .add_systems(
+                Startup,
+                setup.run_if(|stage: Option<Res<sc_client::bridge::PresentationStage>>| {
+                    stage.is_none()
+                }),
+            )
+            .add_systems(
+                Update,
+                (navigation, controls, update)
+                    .chain()
+                    .run_if(sc_client::bridge::world_active)
+                    .after(sc_client::client::receive)
+                    .before(crate::vital_stats_ui::navigation)
+                    .before(crate::creative_ui::input)
+                    .before(crate::weapon_ui::navigation)
+                    .before(crate::inventory_ui::input)
+                    .before(crate::player_input::move_player)
+                    .before(sc_client::bridge::InputSet)
+                    .before(sc_client::bridge::CursorSet)
+                    .before(sc_client::client::send_input),
+            );
+    }
+}
+struct Draft {
+    target: EditTarget,
+    parameter: Parameter,
+}
+#[derive(Resource, Default)]
+pub struct State {
+    draft: Option<Draft>,
+    pending: Option<u64>,
+    cursor: Vec2,
+    pub(crate) editable: bool,
+    requested: bool,
+    dragging: Option<Slider>,
+    pressed: Option<Part>,
+    closed: bool,
+}
+impl State {
+    pub(crate) fn request(&mut self) {
+        self.requested = true;
+    }
+
+    pub fn open(&self) -> bool {
+        self.draft.is_some()
+    }
+    pub fn blocks(&self) -> bool {
+        self.open() || self.closed
+    }
+    pub fn kind(&self) -> Option<Kind> {
+        match self.draft.as_ref()?.parameter {
+            Parameter::Scalar(kind, _) => Some(kind),
+            Parameter::Piston(_) => None,
+        }
+    }
+    pub fn level(&self) -> Option<u8> {
+        match self.draft.as_ref()?.parameter {
+            Parameter::Scalar(_, level) => Some(level),
+            Parameter::Piston(_) => None,
+        }
+    }
+    fn close(&mut self) {
+        self.draft = None;
+        self.dragging = None;
+        self.pressed = None;
+        self.closed = true;
+    }
+}
+#[derive(Component)]
+pub struct Panel;
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Frame,
+    Track,
+    Thumb,
+    Ok,
+    Cancel,
+    Title,
+    Value,
+    Rail,
+    Minus,
+    Plus,
+}
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum Slider {
+    Scalar,
+    Piston(Field),
+}
+
+pub(crate) struct SliderLayout {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub fraction: f32,
+    pub value: Node,
+}
+
+impl SliderLayout {
+    fn node(self, part: Part) -> Node {
+        match part {
+            Part::Track => rect(self.x, self.y, self.width, self.height),
+            Part::Thumb => rect(
+                (self.width - 30.) * self.fraction,
+                ((self.height - 45.) / 2.).max(0.),
+                30.,
+                45.,
+            ),
+            Part::Rail => rect(10., (self.height - 6.) / 2., self.width - 20., 6.),
+            Part::Value => self.value,
+            _ => unreachable!(),
+        }
+    }
+}
+
+pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(x),
+        top: Val::Px(y),
+        width: Val::Px(w),
+        height: Val::Px(h),
+        ..default()
+    }
+}
+pub fn setup(mut c: Commands, assets: Res<AssetServer>) {
+    c.spawn((
+        Panel,
+        crate::ui::panel_motion::Motion::dialog(),
+        Visibility::Hidden,
+        ZIndex(50),
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.),
+            height: Val::Percent(100.),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+    ))
+    .with_children(|r| {
+        r.spawn((
+            Part::Frame,
+            Node {
+                width: Val::Px(500.),
+                height: Val::Px(300.),
+                ..default()
+            },
+        ))
+        .with_children(|p| {
+            p.spawn((
+                crate::inventory_skin::Skin("vital-dialog"),
+                crate::inventory_skin::SkinSize(Vec2::new(500., 300.)),
+                Pickable::IGNORE,
+            ));
+            p.spawn((
+                Part::Title,
+                crate::ui::centered_text("", 32., 39.),
+                TextColor(Color::WHITE),
+                rect(0., 20., 500., 45.),
+                Pickable::IGNORE,
+            ));
+            for slider in [
+                Slider::Scalar,
+                Slider::Piston(Field::Extension),
+                Slider::Piston(Field::Pull),
+                Slider::Piston(Field::Speed),
+            ] {
+                if let Slider::Piston(field) = slider {
+                    p.spawn((
+                        field,
+                        sc_i18n::i18n::Localized(field.label()),
+                        crate::ui::centered_text("", 18., 22.),
+                        TextColor(Color::WHITE),
+                        Node::default(),
+                        Pickable::IGNORE,
+                    ));
+                }
+                let mut track = p.spawn((slider, Part::Track, Node::default(), Pickable::IGNORE));
+                track.with_children(|s| {
+                    s.spawn((
+                        slider,
+                        Part::Rail,
+                        Node::default(),
+                        BackgroundColor(Color::srgb_u8(24, 112, 0)),
+                        Pickable::IGNORE,
+                    ));
+                    s.spawn((
+                        slider,
+                        Part::Thumb,
+                        Node::default(),
+                        BorderColor::all(Color::srgb_u8(180, 180, 180)),
+                        BackgroundColor(Color::srgb_u8(96, 96, 96)),
+                        Pickable::IGNORE,
+                    ));
+                });
+                p.spawn((
+                    slider,
+                    Part::Value,
+                    crate::ui::centered_text("", 18., 22.),
+                    TextColor(Color::WHITE),
+                    Node::default(),
+                    Pickable::IGNORE,
+                ));
+            }
+            for (part, left) in [(Part::Minus, 375.), (Part::Plus, 341.)] {
+                p.spawn((
+                    part,
+                    Node {
+                        display: Display::None,
+                        ..rect(0., 0., 70., 60.)
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|b| {
+                    b.spawn((
+                        crate::inventory_skin::Skin("vital-button"),
+                        Pickable::IGNORE,
+                    ));
+                    b.spawn((
+                        ImageNode {
+                            image: assets.load("imported/Atlases/AtlasTexture.png"),
+                            rect: Some(Rect::new(left, 661., left + 32., 693.)),
+                            ..default()
+                        },
+                        rect(19., 14., 32., 32.),
+                        Pickable::IGNORE,
+                    ));
+                });
+            }
+            for (part, x) in [(Part::Ok, 70.), (Part::Cancel, 270.)] {
+                p.spawn((part, rect(x, 225., 160., 60.), Pickable::IGNORE))
+                    .with_children(|b| {
+                        b.spawn((crate::inventory_skin::Skin("vital-ok"), Pickable::IGNORE));
+                        b.spawn((
+                            sc_i18n::i18n::Localized(if part == Part::Ok {
+                                "ui-voltage-ok"
+                            } else {
+                                "ui-voltage-cancel"
+                            }),
+                            crate::ui::centered_text("", 24., 60.),
+                            TextColor(Color::WHITE),
+                            rect(0., 0., 160., 60.),
+                            Pickable::IGNORE,
+                        ));
+                    });
+            }
+        });
+    });
+}
+enum Editor {
+    Parameter(Draft),
+    Weapon,
+}
+
+fn held(slot: usize, expected: sc_world::inventory::Slot) -> Option<Editor> {
+    if expected.count == 0 {
+        return None;
+    }
+    if sc_world::weapon_editor::supported(expected.value) {
+        return Some(Editor::Weapon);
+    }
+    Some(Editor::Parameter(Draft {
+        parameter: Parameter::read(expected.value)?,
+        target: EditTarget::Item {
+            slot: slot as u8,
+            expected,
+        },
+    }))
+}
+
+fn resolve(
+    world: &sc_world::terrain::Terrain,
+    catalog: &sc_world::catalog::Catalog,
+    camera: &Transform,
+    client: &Client,
+    game: &Session,
+) -> Option<Editor> {
+    let fallback = || held(game.selected, game.inventory.slot(game.selected));
+    let Some(hit) = sc_world::raycast::cast(
+        world,
+        camera.translation,
+        *camera.forward(),
+        sc_world::raycast::Mode::Digging,
+        3.,
+    )
+    .filter(|h| h.distance < 3.) else {
+        return fallback();
+    };
+    let value = world.value(hit.cell);
+    let Some(parameter) = Parameter::read(value) else {
+        return fallback();
+    };
+    // Read-only reconstruction of snapshot body bounds. The server repeats the query.
+    let bodies = client
+        .others
+        .iter()
+        .map(|v| sc_world::locomotion::Body {
+            position: (Vec3::from_array(v.position)
+                - sc_world::locomotion::eye_offset(v.crouch, v.yaw))
+            .to_array(),
+            profile: catalog.bodies.get("Player").copied().unwrap_or_default(),
+            crouch: v.crouch,
+            ..default()
+        })
+        .chain(client.creatures.iter().map(|v| sc_world::locomotion::Body {
+            position: v.position,
+            profile: catalog.bodies.get(&v.model).copied().unwrap_or_default(),
+            ..default()
+        }));
+    let nearest = bodies
+        .filter_map(|b| {
+            let (min, max) = b.bounds();
+            sc_world::raycast::body_distance(camera.translation, *camera.forward(), min, max, 3.)
+        })
+        .min_by(f32::total_cmp);
+    if sc_world::raycast::select(Some(hit), nearest).0.is_none() {
+        return fallback();
+    }
+    Some(Editor::Parameter(Draft {
+        parameter,
+        target: EditTarget::Block(sc_world::protocol::Target {
+            cell: hit.cell.to_array(),
+            value,
+            revision: client.revision(sc_world::terrain::key(hit.cell)),
+        }),
+    }))
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "read-only replica, modal contexts and normal desktop input"
+)]
+pub fn navigation(
+    mut state: ResMut<State>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut game: ResMut<Session>,
+    mut client: ResMut<Client>,
+    world: Res<sc_world::terrain::Terrain>,
+    catalog: Res<sc_world::catalog::Catalog>,
+    camera: Single<&Transform, With<sc_client::Player>>,
+    dialog: Res<crate::creative_ui::CategoryDialog>,
+    stats: Res<crate::vital_stats_ui::DialogState>,
+) {
+    state.closed = false;
+    if let Some(seq) = state.pending
+        && client.tracked_result(seq).is_some()
+    {
+        state.pending = None;
+    }
+    let edit = std::mem::take(&mut state.requested) || keys.just_pressed(KeyCode::KeyG);
+    state.editable = state.open();
+    if !client.connected || !crate::survival_hud::available(&game) {
+        if state.open() {
+            state.close();
+        }
+        return;
+    }
+    if state.open() {
+        if keys.just_pressed(KeyCode::KeyC) || keys.just_pressed(KeyCode::KeyE) {
+            state.close();
+            state.closed = false; // The inventory handler owns this key.
+        } else if edit {
+            keys.clear_just_pressed(KeyCode::KeyG);
+            state.close();
+        }
+        return;
+    }
+    if dialog.open || stats.open() {
+        return;
+    }
+    let Some(target) = resolve(&world, &catalog, &camera, &client, &game) else {
+        return;
+    };
+    state.editable = true;
+    if state.pending.is_some() || !edit {
+        return;
+    }
+    keys.clear_just_pressed(KeyCode::KeyG);
+    client.input.toggle_crouch = false;
+    let Editor::Parameter(draft) = target else {
+        crate::weapon_ui::open(&mut game, &mut client);
+        return;
+    };
+    if game.page.inventory_open() {
+        game.close_crafting(&mut client);
+    }
+    state.draft = Some(draft);
+    client.input.axes = [0.; 3];
+    client.input.dig = false;
+    client.input.use_item = false;
+    client.input.jump = false;
+    client.input.aim = false;
+    client.input.aim_started = false;
+    client.input.cancel_aim = true;
+}
+#[expect(
+    clippy::too_many_arguments,
+    reason = "ordered native input with DPI-correct computed geometry and localized authority errors"
+)]
+pub fn controls(
+    mut state: ResMut<State>,
+    mut events: MessageReader<WindowEvent>,
+    keys: Res<ButtonInput<KeyCode>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    geometry: Query<(&Part, Option<&Slider>, &ComputedNode, &UiGlobalTransform)>,
+    mut client: ResMut<Client>,
+    world: Res<sc_world::terrain::Terrain>,
+    mut game: ResMut<Session>,
+    locale: Res<sc_i18n::i18n::I18n>,
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    capture: Res<sc_client::CaptureWindow>,
+) {
+    let mut accept = false;
+    let mut cancel = false;
+    let mut minus = false;
+    let mut plus = false;
+    for e in events.read() {
+        if let WindowEvent::CursorMoved(e) = e {
+            state.cursor = e.position;
+        }
+        if !state.open() {
+            continue;
+        }
+        let cursor = state.cursor;
+        let hit = |part: Part| {
+            geometry.iter().find(|(p, _, n, t)| {
+                **p == part
+                    && n.size().min_element() > 0.
+                    && n.contains_point(**t, cursor * window.scale_factor())
+            })
+        };
+        if let WindowEvent::MouseButtonInput(e) = e
+            && e.button == MouseButton::Left
+        {
+            if e.state == ButtonState::Pressed {
+                state.dragging = hit(Part::Thumb).and_then(|(_, s, _, _)| s.copied());
+                state.pressed = [Part::Ok, Part::Cancel, Part::Minus, Part::Plus]
+                    .into_iter()
+                    .find(|p| hit(*p).is_some());
+            } else {
+                if let Some(p) = state.pressed
+                    && hit(p).is_some()
+                {
+                    accept |= p == Part::Ok;
+                    cancel |= p == Part::Cancel;
+                    minus |= p == Part::Minus;
+                    plus |= p == Part::Plus;
+                }
+                state.pressed = None;
+                state.dragging = None;
+            }
+        }
+        if let Some(slider) = state.dragging
+            && let Some((_, _, node, transform)) = geometry
+                .iter()
+                .find(|(p, s, _, _)| **p == Part::Track && *s == Some(&slider))
+            && let Some(draft) = state.draft.as_mut()
+        {
+            let x =
+                cursor.x * window.scale_factor() - (transform.translation.x - node.size().x / 2.);
+            let old = draft.parameter;
+            let width = node.size().x;
+            let thumb = |logical_width| width * 30. / logical_width;
+            match (&mut draft.parameter, slider) {
+                (Parameter::Scalar(kind, level), Slider::Scalar) => {
+                    *level = kind.dragged(x, width, thumb(voltage_ui::width(*kind)));
+                }
+                (Parameter::Piston(settings), Slider::Piston(field)) => {
+                    field.drag(
+                        settings,
+                        sc_world::electric_parameter::drag_fraction(
+                            x,
+                            width,
+                            thumb(piston_ui::WIDTH),
+                        ),
+                    );
+                }
+                _ => continue,
+            }
+            if draft.parameter != old && game.sound {
+                crate::ui::frontend::click(&mut commands, &assets);
+            }
+        }
+    }
+    if let Some(Draft {
+        parameter: Parameter::Scalar(kind @ Kind::Delay, level),
+        ..
+    }) = state.draft.as_mut()
+    {
+        *level = kind.adjusted(*level, minus, plus);
+    }
+    if cancel || keys.just_pressed(KeyCode::Escape) || !window.focused && !capture.0 {
+        if state.open() {
+            state.close();
+        }
+    } else if accept && let Some(mut draft) = state.draft.take() {
+        state.close();
+        if let EditTarget::Block(t) = &mut draft.target {
+            let cell = IVec3::from_array(t.cell);
+            if world.value(cell) != t.value {
+                game.notice = locale.text("ui-voltage-changed");
+                return;
+            }
+            t.revision = client.revision(sc_world::terrain::key(cell));
+        }
+        let target = draft.target;
+        state.pending = client.queue_tracked(match draft.parameter {
+            Parameter::Scalar(Kind::Voltage, level) => Intent::EditVoltage { target, level },
+            Parameter::Scalar(Kind::Delay, delay) => Intent::EditDelay { target, delay },
+            Parameter::Piston(settings) => Intent::EditPiston { target, settings },
+        });
+    }
+}
+
+type PartText<'a> = (
+    &'a mut Text,
+    &'a mut TextFont,
+    &'a mut bevy::text::LineHeight,
+);
+
+fn update(
+    state: Res<State>,
+    locale: Res<I18n>,
+    mut panel: Single<&mut crate::ui::panel_motion::Motion, With<Panel>>,
+    mut parts: Query<(&Part, Option<&Slider>, &mut Node, Option<PartText>)>,
+    mut labels: Query<(&Field, &mut Node), Without<Part>>,
+    mut skin: Single<&mut crate::inventory_skin::SkinSize>,
+) {
+    panel.open = state.open();
+    let Some(draft) = &state.draft else { return };
+    let mode = match draft.parameter {
+        Parameter::Piston(_) => piston::mode(draft.target.value()),
+        Parameter::Scalar(..) => None,
+    };
+    let delay = state.kind() == Some(Kind::Delay);
+    let (w, h, title) = match (mode, delay) {
+        (None, false) => (500., 300., "ui-voltage-title"),
+        (None, true) => (600., 360., "ui-delay-title"),
+        (Some(mode), _) => (600., 420., piston_ui::title(mode)),
+    };
+    let size = Vec2::new(w, h);
+    if skin.0 != size {
+        skin.0 = size;
+    }
+    for (field, mut node) in &mut labels {
+        if let Some(y) = mode.and_then(|m| field.center(m)) {
+            node.set_if_neq(rect(15., y - 11., 180., 22.));
+        } else {
+            node.display = Display::None;
+        }
+    }
+    for (part, slider, mut node, text) in &mut parts {
+        let mut content = None;
+        let layout = match part {
+            Part::Frame => Node {
+                width: Val::Px(w),
+                height: Val::Px(h),
+                ..default()
+            },
+            Part::Title => {
+                content = Some(locale.text(title));
+                if delay {
+                    rect(0., 15., w, 37.92)
+                } else {
+                    rect(0., 20., w, 45.)
+                }
+            }
+            Part::Ok => rect(w / 2. - 180., h - 75., 160., 60.),
+            Part::Cancel => rect(w / 2. + 20., h - 75., 160., 60.),
+            Part::Minus | Part::Plus if delay => rect(
+                if *part == Part::Minus { 128. } else { 402. },
+                95.466,
+                70.,
+                60.,
+            ),
+            Part::Minus | Part::Plus => {
+                node.display = Display::None;
+                continue;
+            }
+            _ => {
+                let layout = match (slider, draft.parameter) {
+                    (Some(Slider::Scalar), Parameter::Scalar(kind, level)) => {
+                        if *part == Part::Value {
+                            content = Some(voltage_ui::value(&locale, kind, level));
+                        }
+                        Some(voltage_ui::layout(kind, level))
+                    }
+                    (Some(Slider::Piston(field)), Parameter::Piston(settings)) => {
+                        if *part == Part::Value {
+                            content = Some(field.value(&locale, settings));
+                        }
+                        mode.and_then(|m| field.layout(m, settings))
+                    }
+                    _ => None,
+                };
+                let Some(layout) = layout else {
+                    node.display = Display::None;
+                    continue;
+                };
+                layout.node(*part)
+            }
+        };
+        node.set_if_neq(layout);
+        if let (Some(value), Some((mut text, font, mut height))) = (content, text) {
+            if *part == Part::Value {
+                font.map_unchanged(|font| &mut font.font_size)
+                    .set_if_neq(FontSize::Px(if delay { 24. } else { 18. }));
+                height.set_if_neq(bevy::text::LineHeight::Px(if delay { 50. } else { 21.488 }));
+            }
+            sc_i18n::native_fonts::set_text(&mut text, &value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_world::inventory::Slot;
+
+    #[test]
+    fn held_editor_requires_a_supported_nonempty_slot() {
+        let editor = |value| held(2, Slot { value, count: 1 });
+        let ids: Vec<_> = (0..1024).filter(|&id| editor(id).is_some()).collect();
+        assert_eq!(ids, [138, 141, 142, 191, 200, 212, 224, 237]);
+        assert!(matches!(editor(191), Some(Editor::Weapon)));
+        assert!(matches!(
+            editor(237),
+            Some(Editor::Parameter(Draft {
+                target: EditTarget::Item { slot: 2, .. },
+                parameter: Parameter::Piston(_)
+            }))
+        ));
+        assert!(editor(237 | (3 << 15)).is_none());
+        assert!(
+            held(
+                2,
+                Slot {
+                    value: 237,
+                    count: 0
+                }
+            )
+            .is_none()
+        );
+    }
+}

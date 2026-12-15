@@ -448,7 +448,7 @@ fn app(directory: &std::path::Path) -> App {
         .insert_resource(Session::from_welcome(&sc_client::client::Welcome::menu()))
         .insert_resource(sc_client::client::Client::dormant())
         .insert_resource(sc_ui_menu::world_menu::Browser::new(directory.into(), None))
-        .insert_resource(sc_ui_hud::voltage_ui::State::default())
+        .insert_resource(sc_ui_hud::edit_ui::State::default())
         .insert_resource(sc_ui_hud::creative_ui::CategoryDialog::default())
         .insert_resource(sc_client::CaptureWindow(true))
         .insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap())

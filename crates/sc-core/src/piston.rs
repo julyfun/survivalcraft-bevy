@@ -28,7 +28,8 @@ impl PistonMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PistonSettings {
     pub max_extension: u8,
     pub pull_count: u8,

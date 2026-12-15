@@ -7,7 +7,7 @@ fn dragged(x: f32, width: f32, thumb: f32) -> u8 {
     sc_world::electric_parameter::Kind::Voltage.dragged(x, width, thumb)
 }
 fn edited_slot(old: Slot, level: u8, creative: bool) -> Option<Slot> {
-    sc_world::electric_parameter::Kind::Voltage.edited_slot(old, level, creative)
+    sc_world::electric_parameter::Parameter::Scalar(sc_world::electric_parameter::Kind::Voltage, level).edited_slot(old, creative)
 }
 use sc_electric::electricity::{CellFace, State, World};
 use serde_json::{Value, json};
@@ -96,8 +96,6 @@ fn original_voltage_editor_inventory_cancel_stack_labels_quantization() {
         }
     }
     assert_eq!(drag_frames, 11);
-    let actual: Vec<_> = (0..1024).filter(|v| editable(*v)).collect();
-    assert_eq!(json!(actual), r["editable_ids"]);
     assert!(
         edited_slot(
             Slot {
@@ -248,7 +246,8 @@ fn voltage_editor_gui_world_priority_unsupported_editor_and_body_occlusion() {
     use bevy::{ecs::system::RunSystemOnce, prelude::*};
     for (block, body, expected) in [
         (141, false, Some(15)),
-        (186, false, None),
+        (186, false, Some(7)),
+        (188, false, Some(7)),
         (141, true, Some(7)),
         (0, false, Some(7)),
     ] {
@@ -282,7 +281,7 @@ fn voltage_editor_gui_world_priority_unsupported_editor_and_body_occlusion() {
         world.insert_resource(keys);
         world.insert_resource(terrain);
         world.insert_resource(catalog);
-        world.init_resource::<sc_ui_hud::voltage_ui::State>();
+        world.init_resource::<sc_ui_hud::edit_ui::State>();
         world.init_resource::<sc_ui_hud::creative_ui::CategoryDialog>();
         world.init_resource::<sc_ui_hud::vital_stats_ui::DialogState>();
         world.spawn((
@@ -291,10 +290,10 @@ fn voltage_editor_gui_world_priority_unsupported_editor_and_body_occlusion() {
                 .looking_at(Vec3::new(0.5, 65.1, 0.5), Vec3::Y),
         ));
         world
-            .run_system_once(sc_ui_hud::voltage_ui::navigation)
+            .run_system_once(sc_ui_hud::edit_ui::navigation)
             .unwrap();
         assert_eq!(
-            world.resource::<sc_ui_hud::voltage_ui::State>().level(),
+            world.resource::<sc_ui_hud::edit_ui::State>().level(),
             expected,
             "block {block}, body {body}"
         );

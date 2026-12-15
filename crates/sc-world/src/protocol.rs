@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 63;
+pub const VERSION: u32 = 64;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -53,12 +53,16 @@ pub struct Input {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Intent {
+    EditPiston {
+        target: EditTarget,
+        settings: sc_core::piston::PistonSettings,
+    },
     EditDelay {
-        target: VoltageTarget,
+        target: EditTarget,
         delay: u8,
     },
     EditVoltage {
-        target: VoltageTarget,
+        target: EditTarget,
         level: u8,
     },
     CrossbowDraw {
@@ -135,12 +139,20 @@ pub enum Intent {
 /// Logical owned slot or observed world cell; no pixel or client-written block data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub enum VoltageTarget {
+pub enum EditTarget {
     Item {
         slot: u8,
         expected: crate::inventory::Slot,
     },
     Block(Target),
+}
+impl EditTarget {
+    pub fn value(&self) -> u32 {
+        match self {
+            Self::Block(target) => target.value,
+            Self::Item { expected, .. } => expected.value,
+        }
+    }
 }
 /// Logical inventory identity; no UI cell addresses, pixels or client-chosen spawn position.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -620,12 +632,24 @@ pub enum SetupState {
 }
 
 #[cfg(test)]
-mod remote_player_tests {
+mod tests {
     use super::*;
 
     #[test]
-    fn remote_player_view_round_trips_riding_held_item_and_aim_on_v63() {
-        assert_eq!(VERSION, 63);
+    fn piston_edit_accepts_only_configuration_fields() {
+        assert_eq!(VERSION, 64);
+        let mut message = serde_json::json!({"EditPiston":{
+            "target":{"Block":{"cell":[1,2,3],"value":237,"revision":5}},
+            "settings":{"max_extension":8,"pull_count":1,"speed":0}
+        }});
+        let intent: Intent = serde_json::from_value(message.clone()).unwrap();
+        assert_eq!(serde_json::to_value(intent).unwrap(), message);
+        message["EditPiston"]["settings"]["face"] = 3.into();
+        assert!(serde_json::from_value::<Intent>(message).is_err());
+    }
+
+    #[test]
+    fn remote_player_view_round_trips_riding_held_item_and_aim() {
         let aim = crate::weapon_aim::View {
             slot: 0,
             direction: [0., 0., -1.],

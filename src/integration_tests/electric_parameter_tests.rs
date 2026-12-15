@@ -29,9 +29,8 @@ fn original_adjustable_delay_editor_inventory_labels_buttons_and_rounding() {
         let next = if row["cancel"] == true {
             old
         } else {
-            kind.edited_slot(
+            Parameter::Scalar(kind, u(&row["delay"]) as u8).edited_slot(
                 old,
-                u(&row["delay"]) as u8,
                 row["creative"].as_bool().unwrap(),
             )
             .unwrap()
@@ -124,7 +123,7 @@ fn delay_editor_g_uses_world_priority_and_owned_item_inside_inventory() {
         world.insert_resource(keys);
         world.insert_resource(terrain);
         world.insert_resource(catalog);
-        world.init_resource::<sc_ui_hud::voltage_ui::State>();
+        world.init_resource::<sc_ui_hud::edit_ui::State>();
         world.init_resource::<sc_ui_hud::creative_ui::CategoryDialog>();
         world.init_resource::<sc_ui_hud::vital_stats_ui::DialogState>();
         world.spawn((
@@ -133,9 +132,9 @@ fn delay_editor_g_uses_world_priority_and_owned_item_inside_inventory() {
                 .looking_at(Vec3::new(2.5, 65.025, 0.5), Vec3::Y),
         ));
         world
-            .run_system_once(sc_ui_hud::voltage_ui::navigation)
+            .run_system_once(sc_ui_hud::edit_ui::navigation)
             .unwrap();
-        let ui = world.resource::<sc_ui_hud::voltage_ui::State>();
+        let ui = world.resource::<sc_ui_hud::edit_ui::State>();
         assert_eq!(ui.kind(), Some(Kind::Delay));
         assert_eq!(ui.level(), Some(if placed { 80 } else { 7 }));
         let game = world.resource::<sc_client::Session>();
@@ -150,8 +149,8 @@ fn delay_editor_g_uses_world_priority_and_owned_item_inside_inventory() {
         keys.release(KeyCode::KeyG);
         keys.press(KeyCode::KeyG);
         world
-            .run_system_once(sc_ui_hud::voltage_ui::navigation)
+            .run_system_once(sc_ui_hud::edit_ui::navigation)
             .unwrap();
-        assert!(!world.resource::<sc_ui_hud::voltage_ui::State>().open());
+        assert!(!world.resource::<sc_ui_hud::edit_ui::State>().open());
     }
 }

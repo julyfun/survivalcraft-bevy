@@ -8,7 +8,7 @@ use sc_world::{
     electric_parameter::Kind,
     protocol::Intent,
 };
-use sc_ui_hud::voltage_ui::{Part, State};
+use sc_ui_hud::edit_ui::{Part, State};
 use bevy::{
     input::{
         ButtonState,
@@ -106,7 +106,7 @@ pub fn drive(
     let point = |part: Part, fraction: Option<f32>| {
         geometry
             .iter()
-            .find(|(p, _, _)| **p == part)
+            .find(|(p, n, _)| **p == part && n.size().x > 0.)
             .map(|(_, n, t)| {
                 let local = fraction.map_or(Vec2::ZERO, |fraction| {
                     Vec2::new((fraction - 0.5) * n.size().x, 0.)
@@ -308,7 +308,7 @@ pub fn observe(
         s.snapshot = Some(client.tick);
         return;
     }
-    let rects:serde_json::Map<String,serde_json::Value>=geometry.iter().map(|(part,n,t,text)|{
+    let rects:serde_json::Map<String,serde_json::Value>=geometry.iter().filter(|(_,n,..)|n.size().x > 0.).map(|(part,n,t,text)|{
         let name=match part {Part::Frame=>"frame",Part::Track=>"track",Part::Thumb=>"thumb",Part::Ok=>"ok",Part::Cancel=>"cancel",Part::Title=>"title",Part::Value=>"value",Part::Rail=>"rail",Part::Minus=>"minus",Part::Plus=>"plus"};
         (name.into(),serde_json::json!({"min":(t.translation-n.size()/2.).to_array(),"max":(t.translation+n.size()/2.).to_array(),"text":text.map(|t|sc_i18n::i18n::without_isolation(&t.0))}))
     }).collect();

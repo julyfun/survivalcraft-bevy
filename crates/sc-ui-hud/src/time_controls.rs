@@ -147,16 +147,16 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Dialogs<'w> {
-    voltage: Option<Res<'w, crate::voltage_ui::State>>,
+    editor: Option<Res<'w, crate::edit_ui::State>>,
     stats: Option<Res<'w, crate::vital_stats_ui::DialogState>>,
     category: Option<Res<'w, crate::creative_ui::CategoryDialog>>,
 }
 
 impl Dialogs<'_> {
     fn blocked(&self) -> bool {
-        self.voltage
+        self.editor
             .as_deref()
-            .is_some_and(super::voltage_ui::State::blocks)
+            .is_some_and(super::edit_ui::State::blocks)
             || self
                 .stats
                 .as_deref()

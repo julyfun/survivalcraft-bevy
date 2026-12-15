@@ -276,3 +276,114 @@ fn client_match_raycast_ignites_plants_and_detonator_without_consuming_on_failur
         (false, 2, 0),
     );
 }
+
+#[test]
+fn piston_edits_validate_observations_and_preserve_state() {
+    use sc_core::piston::{self, PistonSettings};
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = Core::open(
+        Config {
+            seed: 42,
+            flat: true,
+            survival: true,
+            natural_spawning: false,
+            save: directory.path().join("interaction-feedback.json"),
+            source: None,
+        },
+        Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap();
+
+    let (id, _) = core.join("Owner".into(), None).unwrap();
+    let cell = IVec3::new(0, 80, -2);
+    let value = piston::with_extended(piston::with_face(237 | (2 << 15), 4), true);
+    core.edit(cell, value);
+    let settings = PistonSettings {
+        max_extension: 4,
+        pull_count: 7,
+        speed: 2,
+    };
+    let item = 237 | (1 << 15);
+    core.simulation
+        .configure_player(id, |actor| {
+            actor.view.position = [0.5, 80.5, 0.5];
+            actor.view.yaw = 0.;
+            actor.view.pitch = 0.;
+            actor.view.inventory = Inventory::default();
+            assert!(actor.view.inventory.add_slot(0, item, 3));
+        })
+        .unwrap();
+    let expected = core.player(id).unwrap().view.inventory.slot(0);
+    let observed = |core: &Core| {
+        EditTarget::Block(Target {
+            cell: cell.to_array(),
+            value: core.simulation.terrain().value(cell),
+            revision: core.simulation.chunk_revisions()[&key(cell)],
+        })
+    };
+    let mut sequence = 0;
+    let mut edit = |core: &mut Core, target, settings| {
+        sequence += 1;
+        core.command(
+            id,
+            sequence,
+            core.tick(),
+            Intent::EditPiston { target, settings },
+        )
+    };
+    let old = observed(&core);
+    let revision = core.revision();
+    for invalid in [
+        PistonSettings {
+            max_extension: 0,
+            ..settings
+        },
+        PistonSettings {
+            pull_count: 9,
+            ..settings
+        },
+        PistonSettings {
+            speed: 4,
+            ..settings
+        },
+    ] {
+        assert_eq!(
+            edit(&mut core, old.clone(), invalid).unwrap_err(),
+            "piston:invalid"
+        );
+    }
+    assert_eq!(core.revision(), revision);
+    core.edit(cell + IVec3::X, 2);
+    assert_eq!(
+        edit(&mut core, old, settings).unwrap_err(),
+        "piston:changed"
+    );
+    let current = observed(&core);
+    edit(&mut core, current, settings).unwrap();
+    assert_eq!(
+        core.simulation.terrain().value(cell),
+        piston::with_settings(value, settings)
+    );
+    let current = observed(&core);
+    let revision = core.revision();
+    edit(&mut core, current.clone(), settings).unwrap();
+    assert_eq!(core.revision(), revision);
+    core.simulation
+        .configure_player(id, |actor| actor.view.position[2] = 2.)
+        .unwrap();
+    assert_eq!(
+        edit(&mut core, current, settings).unwrap_err(),
+        "piston:reach"
+    );
+    let slot = EditTarget::Item { slot: 0, expected };
+    edit(&mut core, slot.clone(), settings).unwrap();
+    assert_eq!(
+        edit(&mut core, slot, settings).unwrap_err(),
+        "piston:changed"
+    );
+    let next = core.player(id).unwrap().view.inventory.slot(0);
+    assert_eq!(
+        (next.value, next.count),
+        (piston::with_settings(item, settings), 1)
+    );
+}

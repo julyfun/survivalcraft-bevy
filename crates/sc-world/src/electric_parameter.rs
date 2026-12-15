@@ -36,38 +36,6 @@ impl Kind {
             Self::Delay => sc_electric::delay_gates::set_parameter(value, u32::from(level)),
         })
     }
-    pub fn edited_slot(self, old: Slot, level: u8, creative: bool) -> Option<Slot> {
-        if old.count == 0 {
-            return None;
-        }
-        let value = self.apply(old.value, level)?;
-        Some(if value == old.value {
-            old
-        } else {
-            Slot {
-                value,
-                count: if creative { crate::creative::COUNT } else { 1 },
-            }
-        })
-    }
-    pub fn invalid(self) -> &'static str {
-        match self {
-            Self::Voltage => "voltage:invalid",
-            Self::Delay => "delay:invalid",
-        }
-    }
-    pub fn changed(self) -> &'static str {
-        match self {
-            Self::Voltage => "voltage:changed",
-            Self::Delay => "delay:changed",
-        }
-    }
-    pub fn reach(self) -> &'static str {
-        match self {
-            Self::Voltage => "voltage:reach",
-            Self::Delay => "delay:reach",
-        }
-    }
     pub fn snap(self, value: f32) -> u8 {
         value.clamp(0., f32::from(self.maximum())).round_ties_even() as u8
     }
@@ -82,9 +50,62 @@ impl Kind {
     }
     pub fn dragged(self, x: f32, width: f32, thumb: f32) -> u8 {
         let maximum = f32::from(self.maximum());
-        self.snap(maximum * ((x - thumb / 2.) / (width - thumb)))
+        self.snap(maximum * drag_fraction(x, width, thumb))
     }
+}
+pub fn drag_fraction(x: f32, width: f32, thumb: f32) -> f32 {
+    ((x - thumb / 2.) / (width - thumb)).clamp(0., 1.)
 }
 pub fn seconds(level: u8) -> f32 {
     (f32::from(level) + 1.) * 0.01
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parameter {
+    Scalar(Kind, u8),
+    Piston(sc_core::piston::PistonSettings),
+}
+
+impl Parameter {
+    pub fn read(value: u32) -> Option<Self> {
+        use sc_core::piston;
+        if piston::valid(value) {
+            Some(Self::Piston(piston::settings(value)))
+        } else {
+            Kind::for_value(value).map(|kind| Self::Scalar(kind, kind.read(value)))
+        }
+    }
+
+    pub fn apply(self, value: u32) -> Option<u32> {
+        use sc_core::piston;
+        match self {
+            Self::Scalar(kind, level) => kind.apply(value, level),
+            Self::Piston(settings) => (piston::valid(value) && settings.valid())
+                .then(|| piston::with_settings(value, settings)),
+        }
+    }
+
+    pub fn edited_slot(self, old: Slot, creative: bool) -> Option<Slot> {
+        if old.count == 0 {
+            return None;
+        }
+        let value = self.apply(old.value)?;
+        Some(if value == old.value {
+            old
+        } else {
+            Slot {
+                value,
+                count: if creative { crate::creative::COUNT } else { 1 },
+            }
+        })
+    }
+
+    pub fn error(self, reason: &str) -> String {
+        let name = match self {
+            Self::Scalar(Kind::Voltage, _) => "voltage",
+            Self::Scalar(Kind::Delay, _) => "delay",
+            Self::Piston(_) => "piston",
+        };
+        format!("{name}:{reason}")
+    }
 }

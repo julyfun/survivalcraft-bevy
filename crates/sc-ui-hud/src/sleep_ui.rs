@@ -54,11 +54,11 @@ fn activate(
     buttons: Query<(), With<SleepButton>>,
     game: Res<Session>,
     mut client: ResMut<sc_client::client::Client>,
-    voltage: Option<Res<crate::voltage_ui::State>>,
+    editor: Option<Res<crate::edit_ui::State>>,
     mut commands: Commands,
     assets: Option<Res<AssetServer>>,
 ) {
-    if voltage.as_ref().is_some_and(|v| v.blocks()) {
+    if editor.as_ref().is_some_and(|v| v.blocks()) {
         return;
     }
     if buttons.contains(event.entity)

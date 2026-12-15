@@ -2902,14 +2902,14 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
             Update,
             voltage_capture::drive
                 .after(client::receive)
-                .before(voltage_ui::navigation)
+                .before(edit_ui::navigation)
                 .before(player_input::move_player),
         )
         .add_systems(
             Update,
             voltage_capture::observe
                 .after(client::send_input)
-                .after(voltage_ui::controls)
+                .after(edit_ui::controls)
                 .after(native_fonts::apply)
                 .after(lamp_view::update),
         )
@@ -2917,14 +2917,14 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
             Update,
             delay_capture::drive
                 .after(client::receive)
-                .before(voltage_ui::navigation)
+                .before(edit_ui::navigation)
                 .before(player_input::move_player),
         )
         .add_systems(
             Update,
             delay_capture::observe
                 .after(client::send_input)
-                .after(voltage_ui::controls)
+                .after(edit_ui::controls)
                 .after(native_fonts::apply)
                 .after(lamp_view::update),
         )
@@ -3016,7 +3016,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
             Update,
             ranged_capture::drive
                 .after(client::receive)
-                .before(weapon_ui::navigation)
+                .before(edit_ui::navigation)
                 .before(input)
                 .before(player_input::move_player),
         )
@@ -3034,7 +3034,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
             weapon_editor_capture::drive
                 .after(client::receive)
                 .before(input)
-                .before(weapon_ui::navigation)
+                .before(edit_ui::navigation)
                 .before(inventory_ui::input),
         )
         .add_systems(

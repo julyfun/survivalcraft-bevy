@@ -1740,7 +1740,7 @@ pub fn receive(
                     sound(&mut commands, &assets, "imported/Audio/UI/ItemMoved.wav");
                 }
                 if !accepted {
-                    game.notice = crate::bridge::voltage_rejection(&reason, &locale)
+                    game.notice = crate::bridge::edit_rejection(&reason, &locale)
                         .unwrap_or_else(|| format!("Server rejected action: {reason}"));
                 }
             }

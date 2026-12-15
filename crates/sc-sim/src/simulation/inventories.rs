@@ -42,8 +42,7 @@ pub enum Operation {
     Parameter {
         slot: usize,
         expected: Slot,
-        level: u8,
-        kind: sc_world::electric_parameter::Kind,
+        parameter: sc_world::electric_parameter::Parameter,
     },
     ActiveDrop {
         slot: usize,
@@ -218,27 +217,23 @@ fn process(
                 Operation::Parameter {
                     slot,
                     expected,
-                    level,
-                    kind,
+                    parameter,
                 } => {
-                    if level > kind.maximum() {
-                        return Err(kind.invalid().into());
-                    }
                     if slot >= sc_world::inventory::SLOTS
                         || inventory.slot(slot) != expected
                         || expected.count == 0
                     {
-                        return Err(kind.changed().into());
+                        return Err(parameter.error("changed"));
                     }
-                    let next = kind
-                        .edited_slot(expected, level, inventory.creative)
-                        .ok_or(kind.invalid())?;
+                    let next = parameter
+                        .edited_slot(expected, inventory.creative)
+                        .ok_or_else(|| parameter.error("invalid"))?;
                     if next == expected {
                         return Ok(false);
                     }
                     inventory.remove_slot(slot, expected.count);
                     if !inventory.add_slot(slot, next.value, 1) {
-                        return Err(kind.invalid().into());
+                        return Err(parameter.error("invalid"));
                     }
                     Ok(true)
                 }

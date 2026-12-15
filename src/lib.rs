@@ -634,10 +634,10 @@ fn input(
     mut client: ResMut<client::Client>,
     mut game: ResMut<Session>,
     mut dialog: ResMut<creative_ui::CategoryDialog>,
-    voltage: Res<voltage_ui::State>,
+    editor: Res<edit_ui::State>,
 ) {
     let escape = keys.just_pressed(KeyCode::Escape);
-    if voltage.blocks() {
+    if editor.blocks() {
         return;
     }
     if game.page == Page::Stats {
@@ -676,8 +676,6 @@ fn input(
         && keys.just_pressed(KeyCode::Enter)
     {
         game.resume_pause();
-    } else {
-        return;
     }
 }
 #[cfg(all(
@@ -694,7 +692,7 @@ const GAMEPLAY_GRAB: CursorGrabMode = if cfg!(target_arch = "wasm32") {
 
 #[cfg(feature = "client")]
 fn cursor(
-    voltage: Res<voltage_ui::State>,
+    editor: Res<edit_ui::State>,
     mut game: ResMut<Session>,
     #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))] mut window: Single<
         (&mut Window, &mut CursorOptions),
@@ -712,7 +710,7 @@ fn cursor(
     let playing = game.playing
         && focused
         && !capture.0
-        && !voltage.open()
+        && !editor.open()
         && options.controls == client_options::Controls::Mouse
         && !survival_hud::pointer_requested(&game, &keys)
         && !gesture.mouse_active();

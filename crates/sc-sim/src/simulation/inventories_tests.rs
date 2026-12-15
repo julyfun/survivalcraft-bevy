@@ -407,9 +407,20 @@ fn ecs_inventory_creative_commands_respect_server_mode_and_open_container() {
 
 #[test]
 fn ecs_inventory_parameter_edits_use_owned_slots_and_preserve_creative_replacement_rules() {
-    use sc_world::electric_parameter::Kind;
+    use sc_world::electric_parameter::{Kind, Parameter};
     for creative in [false, true] {
-        for (kind, value, level) in [(Kind::Voltage, 138, 9), (Kind::Delay, 224, 31)] {
+        for (parameter, value) in [
+            (Parameter::Scalar(Kind::Voltage, 9), 138),
+            (Parameter::Scalar(Kind::Delay, 31), 224),
+            (
+                Parameter::Piston(sc_core::piston::PistonSettings {
+                    max_extension: 3,
+                    pull_count: 4,
+                    speed: 1,
+                }),
+                237,
+            ),
+        ] {
             let (mut app, mut actor) = fixture();
             if creative {
                 actor.view.inventory = sc_world::inventory::Inventory::creative();
@@ -424,24 +435,30 @@ fn ecs_inventory_parameter_edits_use_owned_slots_and_preserve_creative_replaceme
                     Operation::Parameter {
                         slot: 0,
                         expected,
-                        level,
-                        kind,
+                        parameter,
                     },
                 );
             }
             let results = execute(&mut app);
             assert_eq!(results[0], Ok(true));
-            assert_eq!(results[1].as_ref().unwrap_err(), kind.changed());
+            assert_eq!(
+                results[1].as_ref().unwrap_err(),
+                &parameter.error("changed")
+            );
             let current = app
                 .world()
                 .get::<Equipment>(entity)
                 .unwrap()
                 .inventory
                 .slot(0);
-            assert_eq!(kind.read(current.value), level);
+            assert_eq!(Parameter::read(current.value), Some(parameter));
             assert_eq!(
                 current.count,
-                if creative { sc_world::creative::COUNT } else { 1 }
+                if creative {
+                    sc_world::creative::COUNT
+                } else {
+                    1
+                }
             );
             enqueue(
                 &mut app,
@@ -449,8 +466,7 @@ fn ecs_inventory_parameter_edits_use_owned_slots_and_preserve_creative_replaceme
                 Operation::Parameter {
                     slot: 0,
                     expected: current,
-                    level,
-                    kind,
+                    parameter,
                 },
             );
             assert_eq!(execute(&mut app), [Ok(false)]);

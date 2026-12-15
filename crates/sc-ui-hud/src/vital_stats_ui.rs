@@ -557,11 +557,11 @@ fn activate(
     mut client: ResMut<sc_client::client::Client>,
     mut dialog: ResMut<DialogState>,
     mut gesture: ResMut<crate::inventory_ui::Gesture>,
-    voltage: Option<Res<crate::voltage_ui::State>>,
+    editor: Option<Res<crate::edit_ui::State>>,
     mut commands: Commands,
     assets: Option<Res<AssetServer>>,
 ) {
-    if voltage.as_ref().is_some_and(|v| v.blocks()) {
+    if editor.as_ref().is_some_and(|v| v.blocks()) {
         return;
     }
     let Ok(action) = actions.get(event.entity) else {
@@ -609,7 +609,7 @@ pub fn navigation(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     scroll: Res<AccumulatedMouseScroll>,
     mut viewport: Single<(&ComputedNode, &mut ScrollPosition), With<Scroll>>,
-    voltage: Option<Res<crate::voltage_ui::State>>,
+    editor: Option<Res<crate::edit_ui::State>>,
 ) {
     if game.page != Page::Stats {
         dialog.close();
@@ -621,7 +621,7 @@ pub fn navigation(
         client.queue(Intent::CloseCrafting);
         return;
     }
-    if voltage.as_ref().is_some_and(|v| v.blocks()) {
+    if editor.as_ref().is_some_and(|v| v.blocks()) {
         return;
     }
     if dialog.open() {

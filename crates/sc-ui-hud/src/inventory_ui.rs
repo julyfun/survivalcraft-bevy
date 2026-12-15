@@ -481,7 +481,7 @@ pub fn cell(p: &mut ChildSpawnerCommands, i: usize, size: f32) {
 type Dialogs<'w> = (
     Option<Res<'w, crate::creative_ui::CategoryDialog>>,
     Option<Res<'w, crate::vital_stats_ui::DialogState>>,
-    Option<Res<'w, crate::voltage_ui::State>>,
+    Option<Res<'w, crate::edit_ui::State>>,
 );
 // Read the ordered window event stream: the generic pointer backend folds all cursor moves
 // into one frame position, which otherwise turns a fast press/move/release into a click at its end.
@@ -505,7 +505,7 @@ pub fn input(
     mut game: ResMut<Session>,
     mut client: ResMut<Client>,
     mut gesture: ResMut<Gesture>,
-    (dialog, stats_dialog, voltage): Dialogs,
+    (dialog, stats_dialog, editor): Dialogs,
     ui_scale: Option<Res<UiScale>>,
     cameras: Query<&GlobalTransform, With<sc_client::Player>>,
     processing_cells: Query<
@@ -528,7 +528,7 @@ pub fn input(
         gesture.split = None;
         gesture.weapon_context = game.weapon_edit;
     }
-    if voltage.as_ref().is_some_and(|v| v.blocks())
+    if editor.as_ref().is_some_and(|v| v.blocks())
         || (game.page == Page::Stats && stats_dialog.as_ref().is_some_and(|d| d.open()))
     {
         for event in events.read() {
@@ -1124,7 +1124,7 @@ pub fn drag_feedback(
     mut widgets: DragWidgets,
     mut diagnostics: ResMut<DragDiagnostics>,
     stats_dialog: Option<Res<crate::vital_stats_ui::DialogState>>,
-    voltage: Option<Res<crate::voltage_ui::State>>,
+    editor: Option<Res<crate::edit_ui::State>>,
     panels: crate::ui::panel_motion::ActivePanel,
 ) {
     let View {
@@ -1156,7 +1156,7 @@ pub fn drag_feedback(
     }
     let press = gesture.pressed.as_ref().filter(|p| {
         p.dragging
-            && !voltage.as_ref().is_some_and(|v| v.blocks())
+            && !editor.as_ref().is_some_and(|v| v.blocks())
             && p.source.count > 0
             && (matches!(game.page, Page::Craft | Page::Stats)
                 || (game.playing && crate::survival_hud::available(&game)))

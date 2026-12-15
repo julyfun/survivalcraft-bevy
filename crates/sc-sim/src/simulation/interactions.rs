@@ -1,6 +1,7 @@
 //! Interaction admission and inventory changes on the canonical player components.
 use super::{entities::*, *};
 use sc_world::{
+    electric_parameter::{Kind, Parameter},
     protocol::ServerMessage,
     raycast::{self, Mode},
     terrain::{RayHit, key},
@@ -22,8 +23,7 @@ struct Context {
 pub struct ParameterEdit<'a> {
     pub player: PlayerId,
     pub target: &'a sc_world::protocol::Target,
-    pub level: u8,
-    pub kind: sc_world::electric_parameter::Kind,
+    pub parameter: Parameter,
 }
 
 pub enum Edit {
@@ -497,8 +497,7 @@ impl AuthorityWorld {
         let ParameterEdit {
             player,
             target,
-            level,
-            kind,
+            parameter,
         } = request;
         let actor = self.player(player).ok_or("Unknown player")?;
         let eye = Vec3::from_array(actor.view.position);
@@ -510,15 +509,19 @@ impl AuthorityWorld {
             raycast::cast(self.terrain(), eye, direction, Mode::Digging, reach),
             nearest,
         );
-        let hit = hit.filter(|hit| hit.distance < 3.).ok_or(kind.reach())?;
+        let hit = hit
+            .filter(|hit| hit.distance < 3.)
+            .ok_or_else(|| parameter.error("reach"))?;
         if !observes(&self.world, target, &hit) {
-            return Err(kind.changed().into());
+            return Err(parameter.error("changed"));
         }
-        let next = kind.apply(target.value, level).ok_or(kind.invalid())?;
+        let next = parameter
+            .apply(target.value)
+            .ok_or_else(|| parameter.error("invalid"))?;
         if terrain_changes::stage_edit(&mut self.world, hit.cell, next) {
             self.prepare_terrain_actions(rules);
             terrain_changes::publish_edit(&mut self.world, hit.cell, loose_enabled, fault);
-            if kind == sc_world::electric_parameter::Kind::Delay {
+            if matches!(parameter, Parameter::Scalar(Kind::Delay, _)) {
                 let face = sc_electric::electricity::CellFace::new(
                     hit.cell.to_array(),
                     sc_electric::electricity::mounted_face(target.value),

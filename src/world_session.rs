@@ -105,7 +105,7 @@ pub fn clear(world: &mut World) {
     reset::<sc_ui_hud::liquid_fog_ui::Presentation>(world);
     reset::<sc_ui_hud::inventory_ui::Gesture>(world);
     reset::<sc_ui_hud::creative_ui::CategoryDialog>(world);
-    reset::<sc_ui_hud::voltage_ui::State>(world);
+    reset::<sc_ui_hud::edit_ui::State>(world);
     if let Some(mut lightning) = world.get_resource_mut::<sc_render::lightning_view::Presentation>() {
         lightning.reset();
     }

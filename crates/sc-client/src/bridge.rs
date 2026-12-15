@@ -330,11 +330,12 @@ pub struct IncomingMessages<'w> {
     pub queue: ResMut<'w, MessageQueue>,
 }
 
-pub fn voltage_rejection(reason: &str, locale: &I18n) -> Option<String> {
+pub fn edit_rejection(reason: &str, locale: &I18n) -> Option<String> {
     Some(locale.text(match reason {
-        "voltage:changed" | "delay:changed" => "ui-voltage-changed",
-        "voltage:reach" | "delay:reach" => "ui-voltage-reach",
+        "voltage:changed" | "delay:changed" | "piston:changed" => "ui-voltage-changed",
+        "voltage:reach" | "delay:reach" | "piston:reach" => "ui-voltage-reach",
         "voltage:invalid" => "ui-voltage-invalid",
+        "piston:invalid" => "ui-piston-invalid",
         "delay:invalid" => "ui-delay-invalid",
         _ => return None,
     }))

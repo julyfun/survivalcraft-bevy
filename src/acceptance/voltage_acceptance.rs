@@ -1,6 +1,6 @@
 //! Production local/TCP commands only after declared initial scenes.
 use super::*;
-use sc_world::protocol::VoltageTarget;
+use sc_world::protocol::EditTarget;
 use serde_json::json;
 fn scene(survival: bool, tcp: bool, id: u32, z: f32) -> (Harness, usize, usize) {
     setup_with(survival, tcp, |core| {
@@ -24,7 +24,7 @@ fn scene(survival: bool, tcp: bool, id: u32, z: f32) -> (Harness, usize, usize) 
         core.put_player(a.view.id, a);
     })
 }
-fn submit(h: &mut Harness, who: usize, target: VoltageTarget, level: u8, accepted: bool) {
+fn submit(h: &mut Harness, who: usize, target: EditTarget, level: u8, accepted: bool) {
     inventory_command(h, who, Intent::EditVoltage { target, level }, accepted).unwrap();
 }
 #[test]
@@ -39,7 +39,7 @@ fn voltage_editor_authority_items_stale_owned_slots_local_tcp_modes() {
                 submit(
                     &mut h,
                     who,
-                    VoltageTarget::Item {
+                    EditTarget::Item {
                         slot: slot as u8,
                         expected: original,
                     },
@@ -55,7 +55,7 @@ fn voltage_editor_authority_items_stale_owned_slots_local_tcp_modes() {
                     submit(
                         &mut h,
                         who,
-                        VoltageTarget::Item {
+                        EditTarget::Item {
                             slot: slot as u8,
                             expected: old,
                         },
@@ -67,12 +67,12 @@ fn voltage_editor_authority_items_stale_owned_slots_local_tcp_modes() {
                     let now = h.peers[who].you.as_ref().unwrap().inventory.slot(slot);
                     assert_eq!(
                         now,
-                        sc_world::electric_parameter::Kind::Voltage.edited_slot(old, level, !survival).unwrap()
+                        sc_world::electric_parameter::Parameter::Scalar(sc_world::electric_parameter::Kind::Voltage, level).edited_slot(old, !survival).unwrap()
                     );
                     submit(
                         &mut h,
                         who,
-                        VoltageTarget::Item {
+                        EditTarget::Item {
                             slot: slot as u8,
                             expected: old,
                         },
@@ -82,7 +82,7 @@ fn voltage_editor_authority_items_stale_owned_slots_local_tcp_modes() {
                     submit(
                         &mut h,
                         who,
-                        VoltageTarget::Item {
+                        EditTarget::Item {
                             slot: slot as u8,
                             expected: now,
                         },
@@ -97,7 +97,7 @@ fn voltage_editor_authority_items_stale_owned_slots_local_tcp_modes() {
                 submit(
                     &mut h,
                     who,
-                    VoltageTarget::Item {
+                    EditTarget::Item {
                         slot: slot as u8,
                         expected,
                     },
@@ -142,7 +142,7 @@ fn voltage_editor_authority_world_circuits_restart_local_tcp_modes() {
                 let inventory = h.peers[who].you.as_ref().unwrap().inventory.clone();
                 for level in [7u8, 8, 15] {
                     let old = observed(&h, who, p).unwrap();
-                    submit(&mut h, who, VoltageTarget::Block(old.clone()), level, true);
+                    submit(&mut h, who, EditTarget::Block(old.clone()), level, true);
                     let wanted = sc_electric::electricity::set_voltage(old.value, u32::from(level));
                     drive(
                         &mut h,
@@ -186,7 +186,7 @@ fn voltage_editor_authority_world_circuits_restart_local_tcp_modes() {
                             |h| voltage(h, p) == 0.,
                         );
                     }
-                    submit(&mut h, who, VoltageTarget::Block(old), 8, false);
+                    submit(&mut h, who, EditTarget::Block(old), 8, false);
                 }
                 assert_eq!(h.peers[who].you.as_ref().unwrap().inventory, inventory);
                 let saved = value(&h, who, p);
@@ -212,7 +212,7 @@ fn voltage_editor_authority_world_circuits_restart_local_tcp_modes() {
                 assert_eq!(h.peers[who].you.as_ref().unwrap().inventory, inventory);
                 assert!(h.peers[who].material_sounds.is_empty());
                 let target = observed(&h, who, p).unwrap();
-                submit(&mut h, who, VoltageTarget::Block(target), 7, true);
+                submit(&mut h, who, EditTarget::Block(target), 7, true);
                 drive(
                     &mut h,
                     who,
@@ -273,7 +273,7 @@ fn voltage_editor_authority_strict_reach_and_occlusion_local_tcp_modes() {
                 );
                 let target = observed(&h, who, p).unwrap();
                 let before = target.value;
-                submit(&mut h, who, VoltageTarget::Block(target), 7, false);
+                submit(&mut h, who, EditTarget::Block(target), 7, false);
                 assert_eq!(value(&h, who, p), before);
                 reports.push(json!({"survival":survival,"tcp":tcp,"obstruction":obstruction,"rejected":true,"post_runtime_state_injection":false}));
             }
@@ -310,7 +310,7 @@ fn voltage_editor_authority_other_player_occludes_world_local_tcp_modes() {
             );
             let target = observed(&h, who, p).unwrap();
             let before = target.value;
-            submit(&mut h, who, VoltageTarget::Block(target), 7, false);
+            submit(&mut h, who, EditTarget::Block(target), 7, false);
             assert_eq!(value(&h, who, p), before);
             assert_eq!(h.peers[other].you.as_ref().unwrap().health, 1.);
             reports.push(json!({"survival":survival,"tcp":tcp,"other_player_occludes":true,"rejected_without_edit_or_attack":true,"post_runtime_state_injection":false}));

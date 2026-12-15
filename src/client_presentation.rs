@@ -377,7 +377,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                             stars_ui::setup,
                             item_icons::setup,
                             weapon_view::setup,
-                            voltage_ui::setup,
+                            edit_ui::setup,
                             weapon_ui::setup,
                             first_person::setup,
                         ),
@@ -460,7 +460,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
         .add_systems(
             Update,
             survival_hud::update
-                .after(client::receive)
+                .after(edit_ui::navigation)
                 .before(i18n::labels)
                 .run_if(world_active),
         )
@@ -488,7 +488,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                 .after(player_input::move_player)
                 .run_if(world_active),
         )
-        .add_plugins(voltage_ui::VoltageUiPlugin)
+        .add_plugins(edit_ui::EditUiPlugin)
         .add_plugins(weapon_ui::WeaponUiPlugin)
         .add_systems(
             Update,

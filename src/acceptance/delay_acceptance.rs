@@ -1,6 +1,6 @@
 //! Normal production commands after declared scenes. No live Core/clock writes.
 use super::*;
-use sc_world::protocol::VoltageTarget;
+use sc_world::protocol::EditTarget;
 use serde_json::json;
 fn scene(
     survival: bool,
@@ -91,7 +91,7 @@ fn signal(h: &mut Harness, who: usize, other: usize, lamp: IVec3, intensity: u8)
         })
     });
 }
-fn edit(h: &mut Harness, who: usize, target: VoltageTarget, delay: u8, accepted: bool) {
+fn edit(h: &mut Harness, who: usize, target: EditTarget, delay: u8, accepted: bool) {
     inventory_command(h, who, Intent::EditDelay { target, delay }, accepted).unwrap();
 }
 #[test]
@@ -155,7 +155,7 @@ fn delay_authority_chains_wire_gap_adjustable_and_actual_restart_local_tcp_modes
                 assert!(h.peers[who].material_sounds.is_empty());
                 if id == 224 {
                     let target = observed(&h, who, last).unwrap();
-                    edit(&mut h, who, VoltageTarget::Block(target), 80, true);
+                    edit(&mut h, who, EditTarget::Block(target), 80, true);
                     until(&mut h, who, last, |h| {
                         [who, other].into_iter().all(|peer| {
                             observed(h, peer, last)
@@ -187,7 +187,7 @@ fn delay_authority_item_and_world_edit_staleness_boundaries_local_tcp_modes() {
             edit(
                 &mut h,
                 who,
-                VoltageTarget::Item {
+                EditTarget::Item {
                     slot: 6,
                     expected: first,
                 },
@@ -200,7 +200,7 @@ fn delay_authority_item_and_world_edit_staleness_boundaries_local_tcp_modes() {
                 edit(
                     &mut h,
                     who,
-                    VoltageTarget::Item {
+                    EditTarget::Item {
                         slot: 6,
                         expected: old,
                     },
@@ -212,14 +212,13 @@ fn delay_authority_item_and_world_edit_staleness_boundaries_local_tcp_modes() {
                 let now = h.peers[who].you.as_ref().unwrap().inventory.slot(6);
                 assert_eq!(
                     now,
-                    sc_world::electric_parameter::Kind::Delay
-                        .edited_slot(old, delay, !survival)
+                    sc_world::electric_parameter::Parameter::Scalar(sc_world::electric_parameter::Kind::Delay, delay).edited_slot(old, !survival)
                         .unwrap()
                 );
                 edit(
                     &mut h,
                     who,
-                    VoltageTarget::Item {
+                    EditTarget::Item {
                         slot: 6,
                         expected: old,
                     },
@@ -230,7 +229,7 @@ fn delay_authority_item_and_world_edit_staleness_boundaries_local_tcp_modes() {
                     &mut h,
                     who,
                     Intent::EditVoltage {
-                        target: VoltageTarget::Item {
+                        target: EditTarget::Item {
                             slot: 6,
                             expected: now,
                         },
@@ -245,7 +244,7 @@ fn delay_authority_item_and_world_edit_staleness_boundaries_local_tcp_modes() {
                 edit(
                     &mut h,
                     who,
-                    VoltageTarget::Item {
+                    EditTarget::Item {
                         slot: slot as u8,
                         expected: inventory.slot(slot),
                     },
@@ -258,7 +257,7 @@ fn delay_authority_item_and_world_edit_staleness_boundaries_local_tcp_modes() {
                 edit(
                     &mut h,
                     who,
-                    VoltageTarget::Block(target.clone()),
+                    EditTarget::Block(target.clone()),
                     delay,
                     true,
                 );
@@ -268,7 +267,7 @@ fn delay_authority_item_and_world_edit_staleness_boundaries_local_tcp_modes() {
                             .is_some_and(|t| sc_electric::delay_gates::parameter(t.value) == delay)
                     })
                 });
-                edit(&mut h, who, VoltageTarget::Block(target), 20, false);
+                edit(&mut h, who, EditTarget::Block(target), 20, false);
             }
             use_at(&mut h, who, IVec3::new(0, 65, 0));
             signal(&mut h, who, other, lamp, 15);
@@ -397,7 +396,7 @@ fn delay_authority_world_reach_terrain_body_and_wrong_device_rejections() {
                 until(&mut h, who, gate, |h| observed(h, who, gate).is_some());
                 let target = observed(&h, who, gate).unwrap();
                 let old = target.value;
-                edit(&mut h, who, VoltageTarget::Block(target), 255, false);
+                edit(&mut h, who, EditTarget::Block(target), 255, false);
                 assert_eq!(value(&h, who, gate), old);
                 reports.push(json!({"survival":survival,"tcp_owner":tcp,"obstruction":obstruction,"rejected":true,"post_runtime_state_injection":false}));
             }
