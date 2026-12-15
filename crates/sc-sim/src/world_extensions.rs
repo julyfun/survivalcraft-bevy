@@ -48,7 +48,7 @@ impl Core {
         }
         sc_world::extensions::require_installed(&rules.extensions)?;
         if !rules.valid() {
-            return Err("World name must contain 1..14 ASCII letters/digits/spaces, beginning and ending with a letter/digit".into());
+            return Err(sc_world::world_rules::INVALID_NAME.into());
         }
         if self.storage.save.exists() && self.rules() != rules {
             return Err("Saved world rules differ from the requested rules".into());

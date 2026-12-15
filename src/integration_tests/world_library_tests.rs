@@ -1,7 +1,7 @@
 use sc_client::client::Client;
 use sc_world::{
     protocol::Intent,
-    world_browser::{Settings, Text},
+    world_browser::Settings,
     world_rules::Mode,
 };
 use sc_server::{
@@ -32,24 +32,43 @@ fn world_library_empty_menu_and_invalid_creation_do_not_write() {
     client.queue(Intent::Save);
     client.shutdown().unwrap();
     assert!(!root.exists());
-    for mut invalid in [
+    for invalid in [
         settings(" invalid", 2, "42"),
         settings("Valid", 5, "42"),
-        settings("Valid", 2, "this is too long"),
-        settings("Valid", 2, "42"),
+        settings("Valid", 2, &"🌊".repeat(33)),
+        Settings {
+            starting_position: 2,
+            ..settings("Valid", 2, "42")
+        },
     ] {
-        if invalid.name == Text::from("Valid")
-            && invalid.seed == Text::from("42")
-            && invalid.mode == 2
-        {
-            invalid.starting_position = 2;
-        }
         assert!(library.create(invalid, None, catalog(), 42).is_err());
     }
     assert!(!root.exists());
+}
+
+#[test]
+fn world_text_limits_and_seed_conversion() -> Result<(), Box<dyn std::error::Error>> {
+    let text = "中文🌍!".repeat(8);
+    let mut form = settings(&text, 2, &text);
+    let rules = form.validate_supported()?;
+    let saved = serde_json::to_value(&form)?;
+    assert_eq!(saved["WorldName"], text);
+    assert_eq!(saved["WorldSeedString"], text);
+    let loaded: Settings = serde_json::from_value(saved)?;
+    assert_eq!(loaded, form);
+    loaded.validate_saved(&rules)?;
+    let mut changed = form.clone();
+    changed.name.push('界');
+    assert!(changed.validate_supported().is_err());
+    assert!(!changed.modify_status(&form).apply_enabled);
+    form.seed.push('🌍');
+    assert!(!form.new_status(false).play_visible);
+    assert!(form.validate_supported().is_err());
+    assert_eq!(settings("Seed", 2, "中😀").generator_seed(999), 5_033_811);
     assert_eq!(settings("Seed", 2, "42").generator_seed(999), 1552);
     assert_eq!(settings("Seed", 2, "0").generator_seed(999), 0);
     assert_eq!(settings("Seed", 2, "").generator_seed(u64::MAX), u32::MAX);
+    Ok(())
 }
 
 #[test]

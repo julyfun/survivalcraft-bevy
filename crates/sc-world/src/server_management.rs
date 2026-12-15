@@ -6,6 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+pub const MAX_PLAYER_NAME_LEN: usize = crate::world_browser::TEXT_LIMIT;
 pub const MIN_PASSWORD_LEN: usize = 6;
 pub const MAX_PASSWORD_LEN: usize = 128;
 
@@ -381,12 +382,29 @@ impl AdminPassword {
 
 pub fn valid_name(value: &str) -> bool {
     let name = value.trim();
-    !name.is_empty() && name.chars().count() <= 32 && !name.chars().any(char::is_control)
+    !name.is_empty()
+        && name.chars().count() <= MAX_PLAYER_NAME_LEN
+        && value.chars().all(crate::world_rules::valid_name_char)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_names_are_single_line() {
+        use crate::world_rules::valid_name as world_name;
+        let name = "世界🌍!".repeat(8);
+        assert!(valid_name(&format!(" {name} ")));
+        assert!(world_name(&name));
+        assert!(!world_name("\u{3000}世界"));
+        assert!(!world_name("世界 "));
+        let long = format!("{name}!");
+        for invalid in ["", " ", "a\tb", "a\0b", "a\u{2028}b", "a\u{2029}b", &long] {
+            assert!(!valid_name(invalid));
+            assert!(!world_name(invalid));
+        }
+    }
 
     #[test]
     fn password_length_limit_is_six_to_128() {

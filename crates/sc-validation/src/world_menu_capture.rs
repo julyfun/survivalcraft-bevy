@@ -590,8 +590,8 @@ pub fn drive(
             }
             if name == "options-return" {
                 assert_eq!(game.page, Page::NewWorld);
-                assert_eq!(String::from_utf16_lossy(&browser.form.name.0), "Menu Alpha");
-                assert_eq!(String::from_utf16_lossy(&browser.form.seed.0), "42");
+                assert_eq!(browser.form.name, "Menu Alpha");
+                assert_eq!(browser.form.seed, "42");
                 assert!(!browser.form.friendly_fire);
             }
             if name == "selected-alpha" {
@@ -664,7 +664,7 @@ pub fn drive(
                 }
                 if name == "kept-draft" {
                     assert!(!browser.discard_open);
-                    assert_eq!(String::from_utf16_lossy(&browser.form.name.0), "Discarded");
+                    assert_eq!(browser.form.name, "Discarded");
                 }
                 if name == "cruel-locked" {
                     assert!(!browser.mode_open);
@@ -788,7 +788,7 @@ pub fn drive(
                 );
             }
             if name == "invalid-name" {
-                assert!(!browser.form.name.valid_name());
+                assert!(!browser.form.valid_text());
             }
             if name == "saved" {
                 assert_eq!(browser.entries.len(), 1);

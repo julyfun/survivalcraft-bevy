@@ -1620,7 +1620,7 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         .as_deref()
         .is_some_and(|name| !world_rules::valid_name(name))
     {
-        return Err("World name must contain 1..14 ASCII letters/digits/spaces, beginning and ending with a letter/digit".into());
+        return Err(sc_world::world_rules::INVALID_NAME.into());
     }
     if load_save.is_some() && (movement_course || source.is_some() || connect_address.is_some()) {
         return Err(

@@ -171,6 +171,10 @@ impl SaveRequest {
 #[derive(Resource, Default)]
 struct AdventureRestart(bool);
 
+pub(crate) fn seed_text(settings: Option<&sc_world::world_browser::Settings>, seed: u32) -> String {
+    settings.map_or_else(|| seed.to_string(), |settings| settings.seed.clone())
+}
+
 #[derive(Resource)]
 struct WorldConfiguration {
     settings: Option<sc_world::world_browser::Settings>,
@@ -1012,10 +1016,7 @@ impl AuthorityWorld {
     }
 
     pub fn seed_text(&self) -> String {
-        self.world_settings().map_or_else(
-            || self.seed().to_string(),
-            |settings| String::from_utf16_lossy(&settings.seed.0),
-        )
+        seed_text(self.world_settings(), self.seed())
     }
 
     pub fn set_world_settings(&mut self, settings: Option<sc_world::world_browser::Settings>) {

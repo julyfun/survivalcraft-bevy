@@ -94,8 +94,10 @@ fn world_edit_preserves_both_families_and_all_unrelated_persistent_state() {
     let path = create(&library, 2);
     assert_eq!(library.properties(&path, &catalog()).unwrap().seed, "42");
     let before = json(&path);
-    change(&library, &path, Mode::Survival, "Renamed");
+    change(&library, &path, Mode::Survival, "../世界🌍");
     let renamed = json(&path);
+    assert_eq!(renamed["world_rules"]["name"], "../世界🌍");
+    assert_eq!(renamed["world_settings"]["WorldName"], "../世界🌍");
     for key in [
         "players",
         "tick",

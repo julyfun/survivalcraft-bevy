@@ -2,12 +2,12 @@
 //! devices or renderer. Options not yet supported by generation stay unavailable.
 #![allow(dead_code)] // Source-verified options are retained ahead of their live adapters.
 use sc_core::noise::Random;
-use crate::world_rules::Mode;
+use crate::world_rules::{self, Mode};
 use serde::{Deserialize, Serialize};
 
 pub const NEW_MODES: [u8; 5] = [0, 2, 3, 1, 4];
 pub const EDIT_MODES: [u8; 6] = [0, 2, 3, 1, 4, 5];
-pub const TEXT_LIMIT: usize = 14;
+pub const TEXT_LIMIT: usize = 32;
 
 static WORLD_NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
@@ -106,40 +106,6 @@ pub const LIVE_FIELDS: [&str; 15] = [
     "Palette",
 ];
 
-/// Text input limits UTF-16 code units, including a possible split
-/// surrogate pair. Keep those units in form state; serialization rejects invalid
-/// Unicode instead of silently saving a different seed or name.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Text(pub Vec<u16>);
-impl From<&str> for Text {
-    fn from(value: &str) -> Self {
-        Self(value.encode_utf16().collect())
-    }
-}
-impl Text {
-    pub fn set(&mut self, units: &[u16]) {
-        self.0 = units.iter().take(TEXT_LIMIT).copied().collect();
-    }
-    pub fn valid_name(&self) -> bool {
-        let ascii = |v: u16| v <= 127 && (v as u8).is_ascii_alphanumeric();
-        !self.0.is_empty()
-            && self.0.len() <= TEXT_LIMIT
-            && self.0.first().is_some_and(|&v| ascii(v))
-            && self.0.last().is_some_and(|&v| ascii(v))
-            && self.0.iter().all(|&v| ascii(v) || v == 32)
-    }
-}
-impl Serialize for Text {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let text = String::from_utf16(&self.0).map_err(serde::ser::Error::custom)?;
-        serializer.serialize_str(&text)
-    }
-}
-impl<'de> Deserialize<'de> for Text {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self::from(String::deserialize(deserializer)?.as_str()))
-    }
-}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Palette {
@@ -161,11 +127,11 @@ impl Default for Palette {
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     #[serde(rename = "WorldName")]
-    pub name: Text,
+    pub name: String,
     #[serde(rename = "OriginalSerializationVersion")]
     pub original_version: String,
     #[serde(rename = "WorldSeedString")]
-    pub seed: Text,
+    pub seed: String,
     #[serde(rename = "GameMode")]
     pub mode: u8,
     #[serde(rename = "EnvironmentBehaviorMode")]
@@ -222,9 +188,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            name: Text::default(),
+            name: String::new(),
             original_version: String::new(),
-            seed: Text::default(),
+            seed: String::new(),
             mode: 2,
             environment: 0,
             time_mode: 0,
@@ -255,9 +221,9 @@ impl Default for Settings {
     }
 }
 impl Settings {
-    pub fn from_rules(rules: &crate::world_rules::Rules, seed: Text) -> Self {
+    pub fn from_rules(rules: &crate::world_rules::Rules, seed: String) -> Self {
         Self {
-            name: rules.name.as_str().into(),
+            name: rules.name.clone(),
             original_version: rules.original_serialization_version.clone(),
             mode: rules.mode as u8,
             respawn: rules.adventure_respawn,
@@ -275,7 +241,7 @@ impl Settings {
             .get(self.mode as usize)
             .ok_or("Invalid game mode")?;
         Ok(crate::world_rules::Rules {
-            name: String::from_utf16(&self.name.0).map_err(|e| e.to_string())?,
+            name: self.name.clone(),
             original_serialization_version: self.original_version.clone(),
             mode,
             adventure_respawn: self.respawn,
@@ -285,12 +251,16 @@ impl Settings {
             join_access: self.join_access,
         })
     }
-    /// Fail closed until the corresponding generation adapters are implemented.
+    pub fn valid_text(&self) -> bool {
+        world_rules::valid_name(&self.name)
+            && self.seed.chars().count() <= TEXT_LIMIT
+            && self.seed.chars().all(world_rules::valid_name_char)
+    }
+
     pub fn validate_supported(&self) -> Result<crate::world_rules::Rules, String> {
-        if !self.name.valid_name() || self.seed.0.len() > TEXT_LIMIT {
+        if !self.valid_text() {
             return Err("Invalid world name or seed length".into());
         }
-        String::from_utf16(&self.seed.0).map_err(|e| e.to_string())?;
         let rules = self.rules()?;
         if *self != Self::from_rules(&rules, self.seed.clone()) {
             return Err("These world options are not supported by the generator yet".into());
@@ -308,15 +278,15 @@ impl Settings {
     /// decimal numbers. The caller supplies the session's elapsed milliseconds
     /// for an empty seed (derived from wall-clock time).
     pub fn generator_seed(&self, elapsed_millis: u64) -> u32 {
-        if self.seed.0.is_empty() {
+        if self.seed.is_empty() {
             return elapsed_millis as u32;
         }
-        if self.seed.0 == [48] {
+        if self.seed == "0" {
             return 0;
         }
         let mut weight = 1u32;
-        self.seed.0.iter().fold(0u32, |sum, unit| {
-            let next = sum.wrapping_add(u32::from(*unit).wrapping_mul(weight));
+        self.seed.encode_utf16().fold(0u32, |sum, unit| {
+            let next = sum.wrapping_add(u32::from(unit).wrapping_mul(weight));
             weight = weight.wrapping_add(29);
             next
         })
@@ -344,7 +314,7 @@ impl Settings {
                 format!("World {}", random.range(1000, 9999))
             };
             *self = Self {
-                name: name.as_str().into(),
+                name,
                 original_version: "2.4".into(),
                 ..Default::default()
             };
@@ -406,15 +376,15 @@ impl Settings {
             && self.palette == other.palette
     }
     pub fn new_status(&self, seed_focused: bool) -> NewStatus {
-        let valid = self.name.valid_name();
+        let valid = self.valid_text();
         NewStatus {
             play_visible: valid,
             error_visible: !valid,
-            blank_seed_visible: self.seed.0.is_empty() && !seed_focused,
+            blank_seed_visible: self.seed.is_empty() && !seed_focused,
         }
     }
     pub fn modify_status(&self, original: &Self) -> ModifyStatus {
-        let valid = self.name.valid_name();
+        let valid = self.valid_text();
         let changed = !self.live_equal(original);
         ModifyStatus {
             mode_enabled: original.mode != 4,
@@ -438,4 +408,18 @@ pub struct ModifyStatus {
     pub upload_enabled: bool,
     pub error_visible: bool,
     pub description_visible: bool,
+}
+
+#[test]
+fn seed_accepts_spaces_but_rejects_controls_and_line_separators() {
+    let mut settings = Settings {
+        name: "世界".into(),
+        seed: " 🌍 ".into(),
+        ..Settings::default()
+    };
+    assert!(settings.valid_text());
+    for c in ['\0', '\n', '\t', '\u{2028}', '\u{2029}'] {
+        settings.seed = format!("a{c}b");
+        assert!(!settings.valid_text());
+    }
 }

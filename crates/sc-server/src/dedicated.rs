@@ -363,7 +363,7 @@ mod cli {
             .as_deref()
             .is_some_and(|name| !sc_world::world_rules::valid_name(name))
         {
-            return Err("World name must contain 1..14 ASCII letters/digits/spaces, beginning and ending with a letter/digit".into());
+            return Err(sc_world::world_rules::INVALID_NAME.into());
         }
         sc_world::validate_authority()?;
         let assets = options.assets.map_or_else(find_assets, Ok)?;

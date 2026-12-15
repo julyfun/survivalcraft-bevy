@@ -169,11 +169,11 @@ fn lobby_rejects_unauthorized_and_invalid_creation_without_reserving_the_world()
             ..settings()
         },
         Settings {
-            seed: "123456789012345".into(),
+            seed: "🌍".repeat(33),
             ..settings()
         },
         Settings {
-            name: "../outside".into(),
+            name: "invalid\u{2028}name".into(),
             ..settings()
         },
     ] {

@@ -127,11 +127,7 @@ fn validate_metadata(
     if let Some(settings) = world_settings {
         settings.validate_saved(&rules)?;
     }
-    let seed = world_settings.map_or_else(
-        || seed.to_string(),
-        |settings| String::from_utf16_lossy(&settings.seed.0),
-    );
-    Ok((rules, seed))
+    Ok((rules, crate::simulation::seed_text(world_settings, seed)))
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn validate(path: &Path, saved: Stored, catalog: &Catalog) -> Result<(Rules, String), String> {

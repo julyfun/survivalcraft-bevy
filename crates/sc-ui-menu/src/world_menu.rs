@@ -9,7 +9,8 @@ use sc_i18n::i18n::{I18n, Localized};
 use sc_ui_hud::ui::{frontend, label as text};
 use sc_world::{
     extensions::{self, Capabilities, WorldOption},
-    world_browser::{PlayerOption, Settings},
+    server_management::{MAX_PASSWORD_LEN, MAX_PLAYER_NAME_LEN},
+    world_browser::{PlayerOption, Settings, TEXT_LIMIT},
 };
 use sc_server::server_management::{Action as Remote, CharacterSummary, Status, WorldInfo};
 use sc_sim::authority::edit::PlayerEdit;
@@ -354,7 +355,7 @@ impl Browser {
         self.join_password.clear();
         self.error.clear();
         let page = if let Some(world) = &status.world {
-            self.form = Settings::from_rules(&world.rules, world.seed.as_str().into());
+            self.form = Settings::from_rules(&world.rules, world.seed.clone());
             self.capabilities = status.capabilities;
             Page::Properties
         } else {
@@ -426,8 +427,8 @@ impl Browser {
                 .as_ref()
                 .map_or_else(String::new, |p| p.password.clone()),
             Field::JoinPassword => self.join_password.clone(),
-            Field::Name => String::from_utf16_lossy(&self.form.name.0),
-            Field::Seed => String::from_utf16_lossy(&self.form.seed.0),
+            Field::Name => self.form.name.clone(),
+            Field::Seed => self.form.seed.clone(),
         }
     }
     fn cancel_connection(&mut self) {
@@ -731,7 +732,7 @@ pub fn lifecycle(world: &mut World) {
             Ok(Job::Properties(draft)) => {
                 let mut browser = world.resource_mut::<Browser>();
                 browser.capabilities = extensions::capabilities();
-                browser.form = Settings::from_rules(&draft.rules, draft.seed.as_str().into());
+                browser.form = Settings::from_rules(&draft.rules, draft.seed.clone());
                 browser.properties = Some(Arc::new(draft));
                 browser.join_password.clear();
                 browser.mode_open = false;
@@ -2125,14 +2126,14 @@ pub fn draw(
                             p,
                             "ui-world-name",
                             Field::Name,
-                            &String::from_utf16_lossy(&browser.form.name.0),
+                            &browser.form.name,
                         );
                         if game.page == Page::NewWorld {
                             field(
                                 p,
                                 "ui-world-seed",
                                 Field::Seed,
-                                &String::from_utf16_lossy(&browser.form.seed.0),
+                                &browser.form.seed,
                             );
                         } else {
                             p.spawn(Node {
@@ -2150,7 +2151,7 @@ pub fn draw(
                                 ));
                                 p.spawn((
                                     ReadOnlySeed,
-                                    text(&String::from_utf16_lossy(&browser.form.seed.0), 24.),
+                                    text(&browser.form.seed, 24.),
                                     Node {
                                         width: Val::Px(400.),
                                         ..default()
@@ -2564,7 +2565,7 @@ fn activate(
             }
         }
         Action::Apply => {
-            if browser.form.name.valid_name()
+            if browser.form.valid_text()
                 && let Some(draft) = &browser.properties
                 && let Ok(Some(rules)) = changes(&browser, &draft.rules)
             {
@@ -2637,7 +2638,7 @@ fn activate(
                 browser.dirty = true;
             }
         }
-        Action::Create if browser.form.name.valid_name() => {
+        Action::Create if browser.form.valid_text() => {
             browser.error.clear();
             browser.request = Some(Request::Create);
         }
@@ -2790,7 +2791,7 @@ impl ServerProperties {
                 password: self.password.clone(),
             });
         }
-        if !browser.form.name.valid_name() {
+        if !browser.form.valid_text() {
             return Err("ui-world-invalid-name".into());
         }
         let join_password = browser.join_password_for_save()?.map(str::to_owned);
@@ -2913,72 +2914,51 @@ fn edited(
     let Ok((field, mut editable)) = inputs.get_mut(event.event_target()) else {
         return;
     };
-    let value = editable.value().to_string();
-    if matches!(field, Field::Password | Field::JoinPassword) {
-        let filtered: String = value
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(128)
-            .collect();
-        let mask_char = if *field == Field::JoinPassword {
-            "*"
-        } else {
-            "•"
-        };
-        if *field == Field::JoinPassword {
-            browser.join_password = filtered.clone();
+    let (target, limit) = match field {
+        Field::Name => (&mut browser.form.name, TEXT_LIMIT),
+        Field::Seed => (&mut browser.form.seed, TEXT_LIMIT),
+        Field::Address => (&mut browser.server_address, 64),
+        Field::PlayerName => {
+            let Some(form) = &mut browser.player_setup else {
+                return;
+            };
+            (&mut form.name, MAX_PLAYER_NAME_LEN)
+        }
+        Field::JoinPassword => {
             browser.options_description = Some("ui-option-join-password-description");
-        } else if let Some(prompt) = browser.admin_prompt.as_mut() {
+            (&mut browser.join_password, MAX_PASSWORD_LEN)
+        }
+        Field::Password => {
+            let Some(prompt) = &mut browser.admin_prompt else {
+                return;
+            };
             if directory.is_some_and(|d| d.busy()) {
                 editable.editor_mut().set_text(&prompt.password);
                 return;
             }
-            prompt.password.clone_from(&filtered);
+            (&mut prompt.password, MAX_PASSWORD_LEN)
         }
+    };
+    if editable.value() == target.as_str() {
+        return;
+    }
+    let mut value = editable.value().to_string();
+    value.retain(sc_world::world_rules::valid_name_char);
+    if matches!(field, Field::Password | Field::JoinPassword) {
+        value.truncate(value.floor_char_boundary(limit));
+        let mask_char = if *field == Field::JoinPassword { "*" } else { "•" };
         for (which, mut mask) in &mut masks {
             if which.0 == *field {
-                **mask = mask_char.repeat(filtered.chars().count());
+                **mask = mask_char.repeat(value.chars().count());
             }
         }
-        if editable.value() != filtered.as_str() {
-            editable.editor_mut().set_text(&filtered);
-        }
-        return;
+    } else if let Some((end, _)) = value.char_indices().nth(limit) {
+        value.truncate(end);
     }
-    if matches!(field, Field::Address | Field::PlayerName) {
-        let limit = if *field == Field::Address { 64 } else { 14 };
-        let value: String = value
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(limit)
-            .collect();
-        if *field == Field::Address {
-            browser.server_address = value.clone();
-        } else if let Some(form) = browser.player_setup.as_mut() {
-            form.name = value.clone();
-        }
-        if editable.value() != value.as_str() {
-            editable.editor_mut().set_text(&value);
-        }
-        return;
+    if editable.value() != value.as_str() {
+        editable.editor_mut().set_text(&value);
     }
-    let units: Vec<_> = value.encode_utf16().collect();
-    let target = if *field == Field::Name {
-        &mut browser.form.name
-    } else {
-        &mut browser.form.seed
-    };
-    // A UTF-16 truncation can split a surrogate. The UTF-8 editor displays a
-    // replacement glyph, but that projection must not silently change the seed.
-    if value == String::from_utf16_lossy(&target.0) {
-        return;
-    }
-    target.set(&units);
-    if units.len() > sc_world::world_browser::TEXT_LIMIT {
-        editable
-            .editor_mut()
-            .set_text(&String::from_utf16_lossy(&target.0));
-    }
+    *target = value;
 }
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct PlayerSetupSync<'w, 's> {
@@ -3082,7 +3062,7 @@ pub fn refresh(
                     && browser.directory_ready()
                     && browser.entries.len() < sc_server::world_library::MAX_WORLDS
             }
-            Action::Create => !browser.busy() && browser.form.name.valid_name(),
+            Action::Create => !browser.busy() && browser.form.valid_text(),
             Action::Apply if browser.server_properties.is_some() => {
                 directory.as_ref().is_some_and(|directory| {
                     !directory.busy()
@@ -3094,7 +3074,7 @@ pub fn refresh(
             Action::Authenticate => {
                 directory.as_ref().is_none_or(|directory| !directory.busy())
             }
-            Action::Apply => browser.form.name.valid_name() && changed(&browser),
+            Action::Apply => browser.form.valid_text() && changed(&browser),
             Action::Mode if game.page == Page::Properties => browser.can_edit_mode(),
             _ => continue,
         };
@@ -3129,7 +3109,7 @@ pub fn refresh(
     }
     let world_form = matches!(game.page, Page::NewWorld | Page::Properties);
     if !labels.is_empty() {
-        let status = if world_form && browser.error.is_empty() && !browser.form.name.valid_name() {
+        let status = if world_form && browser.error.is_empty() && !browser.form.valid_text() {
             locale.text("ui-world-invalid-name")
         } else {
             error_message(&browser.error, game.page, &locale)
@@ -3142,7 +3122,7 @@ pub fn refresh(
     }
     if world_form {
         for mut node in &mut create {
-            node.display = if browser.form.name.valid_name() {
+            node.display = if browser.form.valid_text() {
                 Display::Flex
             } else {
                 Display::None

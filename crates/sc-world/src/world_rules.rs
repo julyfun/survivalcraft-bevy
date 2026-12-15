@@ -96,15 +96,20 @@ pub enum DeathAction {
     Menu,
     RestartAdventure,
 }
-/// Validates world names: 1..14 ASCII letters/digits/spaces, bounded by letters/digits.
-pub fn valid_name(name: &str) -> bool {
-    let b = name.as_bytes();
-    !b.is_empty()
-        && b.len() <= 14
-        && b[0].is_ascii_alphanumeric()
-        && b[b.len() - 1].is_ascii_alphanumeric()
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b' ')
+pub const INVALID_NAME: &str =
+    "World names must contain 1–32 characters with no surrounding whitespace, controls or line breaks";
+
+pub fn valid_name_char(c: char) -> bool {
+    !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')
 }
+
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name == name.trim()
+        && name.chars().count() <= crate::world_browser::TEXT_LIMIT
+        && name.chars().all(valid_name_char)
+}
+
 pub fn import_rules(path: &std::path::Path) -> Result<Rules, String> {
     let xml = std::fs::read_to_string(path.join("Project.xml")).map_err(|e| e.to_string())?;
     let doc = roxmltree::Document::parse(&xml).map_err(|e| e.to_string())?;

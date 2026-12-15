@@ -1,4 +1,4 @@
-use sc_world::world_browser::{self as browser, Settings, Text};
+use sc_world::world_browser::{self as browser, Settings};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -18,16 +18,9 @@ struct Return {
 }
 #[derive(Deserialize)]
 struct New {
-    name_input: Vec<u16>,
     seed_input: Vec<u16>,
     mode: u8,
     focused: bool,
-    name: Vec<u16>,
-    seed: Vec<u16>,
-    name_maximum: usize,
-    seed_maximum: usize,
-    play_visible: bool,
-    error_visible: bool,
     blank_seed_visible: bool,
     mode_label: String,
     starting_label: String,
@@ -37,14 +30,8 @@ struct New {
 struct Modify {
     original_mode: u8,
     requested_mode: u8,
-    name_input: Vec<u16>,
-    name: Vec<u16>,
     mode: u8,
     mode_enabled: bool,
-    apply_enabled: bool,
-    upload_enabled: bool,
-    error_visible: bool,
-    description_visible: bool,
     seed_label: String,
 }
 #[derive(Deserialize)]
@@ -108,11 +95,10 @@ fn equal_data(a: &Value, b: &Value) -> bool {
     }
 }
 #[test]
-fn original_world_forms_options_and_live_save_contract() {
+fn original_world_forms_options_and_live_save_contract() -> Result<(), Box<dyn std::error::Error>> {
     let source: Reference = serde_json::from_slice(sc_core::test_fixtures::include_json!(
         "worldbrowser24/reference.json"
-    ))
-    .unwrap();
+    ))?;
     assert_eq!(browser::NEW_MODES.as_slice(), source.new_modes);
     assert_eq!(browser::EDIT_MODES.as_slice(), source.edit_modes);
     assert_eq!(
@@ -121,9 +107,8 @@ fn original_world_forms_options_and_live_save_contract() {
     );
     assert_eq!(["Easy", "Medium", "Hard"], source.starting_modes.as_slice());
     assert_eq!(Settings::default(), source.default_settings);
-    let assets = sc_server::dedicated::find_assets().unwrap().join("imported");
-    let count = std::fs::read_to_string(assets.join("NewWorldNames.txt"))
-        .unwrap()
+    let assets = sc_server::dedicated::find_assets()?.join("imported");
+    let count = std::fs::read_to_string(assets.join("NewWorldNames.txt"))?
         .split(['\r', '\n'])
         .filter(|s| !s.is_empty())
         .count();
@@ -156,22 +141,15 @@ fn original_world_forms_options_and_live_save_contract() {
         assert_eq!(settings.starting_position, c.mode);
         assert_eq!(settings.start_label(), c.label);
     }
-    let text = std::fs::read_to_string(assets.join("Strings.xml")).unwrap();
-    let strings = roxmltree::Document::parse(&text).unwrap();
+    let text = std::fs::read_to_string(assets.join("Strings.xml"))?;
+    let strings = roxmltree::Document::parse(&text)?;
     for (i, c) in source.new_cases.iter().enumerate() {
-        let mut settings = Settings {
+        let settings = Settings {
             mode: c.mode,
+            seed: String::from_utf16(&c.seed_input)?,
             ..Default::default()
         };
-        settings.name.set(&c.name_input);
-        settings.seed.set(&c.seed_input);
-        assert_eq!(settings.name.0, c.name, "new {i} name");
-        assert_eq!(settings.seed.0, c.seed, "new {i} seed");
-        assert_eq!(browser::TEXT_LIMIT, c.name_maximum);
-        assert_eq!(browser::TEXT_LIMIT, c.seed_maximum);
         let status = settings.new_status(c.focused);
-        assert_eq!(status.play_visible, c.play_visible, "new {i} play");
-        assert_eq!(status.error_visible, c.error_visible, "new {i} error");
         assert_eq!(
             status.blank_seed_visible, c.blank_seed_visible,
             "new {i} hint"
@@ -182,9 +160,8 @@ fn original_world_forms_options_and_live_save_contract() {
         let description = strings
             .descendants()
             .find(|n| n.attribute("Name") == Some(key.as_str()))
-            .unwrap()
-            .text()
-            .unwrap();
+            .and_then(|node| node.text())
+            .ok_or("Missing mode description")?;
         assert_eq!(description, c.description);
     }
     for (i, c) in source.modify_cases.iter().enumerate() {
@@ -198,21 +175,12 @@ fn original_world_forms_options_and_live_save_contract() {
         if original.mode != 4 {
             edited.mode = c.requested_mode;
         }
-        edited.name.set(&c.name_input);
-        assert_eq!(edited.name.0, c.name, "modify {i} name");
         assert_eq!(edited.mode, c.mode, "modify {i} mode");
-        assert_eq!(String::from_utf16(&edited.seed.0).unwrap(), c.seed_label);
+        assert_eq!(edited.seed, c.seed_label);
         let status = edited.modify_status(&original);
         assert_eq!(
             status.mode_enabled, c.mode_enabled,
             "modify {i} mode enabled"
-        );
-        assert_eq!(status.apply_enabled, c.apply_enabled, "modify {i} apply");
-        assert_eq!(status.upload_enabled, c.upload_enabled, "modify {i} upload");
-        assert_eq!(status.error_visible, c.error_visible, "modify {i} error");
-        assert_eq!(
-            status.description_visible, c.description_visible,
-            "modify {i} description"
         );
     }
     for (i, c) in source.resets.iter().enumerate() {
@@ -231,10 +199,10 @@ fn original_world_forms_options_and_live_save_contract() {
             "field {}",
             c.field
         );
-        let mut actual = serde_json::to_value(&c.saved_full).unwrap();
+        let mut actual = serde_json::to_value(&c.saved_full)?;
         actual
             .as_object_mut()
-            .unwrap()
+            .ok_or("Expected settings object")?
             .retain(|k, _| browser::LIVE_FIELDS.contains(&k.as_str()));
         assert!(
             equal_data(&actual, &c.saved_live),
@@ -254,10 +222,10 @@ fn original_world_forms_options_and_live_save_contract() {
             "Source unexpectedly created a world; update scope evidence"
         );
     }
-    let all = serde_json::to_value(Settings::default()).unwrap();
+    let all = serde_json::to_value(Settings::default())?;
     let full: std::collections::BTreeSet<_> = all
         .as_object()
-        .unwrap()
+        .ok_or("Expected settings object")?
         .keys()
         .map(String::as_str)
         .collect();
@@ -270,19 +238,10 @@ fn original_world_forms_options_and_live_save_contract() {
         live,
         source.live_save_fields.iter().map(String::as_str).collect()
     );
-    // Invalid UTF-16 is kept through the original 14-unit form boundary. It is
-    // never silently converted into a different JSON seed/name on serialization.
-    for c in &source.new_cases {
-        for units in [&c.name, &c.seed] {
-            if String::from_utf16(units).is_err() {
-                assert!(serde_json::to_vec(&Text(units.clone())).is_err());
-            }
-        }
-    }
     let report = serde_json::json!({"new_world_frames":source.new_cases.len(),"modify_world_frames":source.modify_cases.len(),"factory_enters":source.generated_names.len(),"options_returns":source.options_returns.len(),"starting_clicks":source.starting_clicks.len(),"noncreative_resets":source.resets.len(),"settings_field_probes":source.field_cases.len(),"setup_players_prefix_clicks":source.play_clicks.len(),"full_save_fields":full.len(),"live_save_fields":live.len(),"differences":0,"live_launcher_integration":false,"successful_original_world_file_create_or_seed_conversion_execution":false,"physical_input_or_original_framebuffer_claimed":false});
     std::fs::write(
         "validation/world-browser-source-report.json",
-        serde_json::to_vec_pretty(&report).unwrap(),
-    )
-    .unwrap();
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    Ok(())
 }

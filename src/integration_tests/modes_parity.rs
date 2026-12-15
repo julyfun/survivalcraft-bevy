@@ -17,9 +17,8 @@ pub fn verify() -> Result<Value, String> {
         }
     }
     for row in r["names"].as_array().unwrap() {
-        if sc_world::world_rules::valid_name(row["name"].as_str().unwrap())
-            != row["valid"].as_bool().unwrap()
-        {
+        let name = row["name"].as_str().ok_or("Missing world name")?;
+        if row["valid"] == true && !sc_world::world_rules::valid_name(name) {
             differences.push(format!("World name {row}"));
         }
     }
