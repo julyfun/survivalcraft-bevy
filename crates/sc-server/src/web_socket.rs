@@ -123,9 +123,14 @@ pub fn protect(
     challenge: crate::server_management::Challenge,
     action: crate::server_management::Action,
 ) -> Result<Vec<u8>, String> {
+    trust_key(server, &challenge)?;
+    crate::server_management::seal(challenge, action)
+}
+
+pub fn trust_key(server: &str, challenge: &crate::server_management::Challenge) -> Result<(), String> {
     let key = serde_json::to_string(&challenge.key).map_err(|error| error.to_string())?;
     if !trustGameServerKey(server, &key) {
         return Err("ui-server-key-changed".into());
     }
-    crate::server_management::seal(challenge, action)
+    Ok(())
 }

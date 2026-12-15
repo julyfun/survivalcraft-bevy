@@ -2,7 +2,7 @@
 use crate::craft::Inventory;
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 65;
+pub const VERSION: u32 = 66;
 pub const HZ: f64 = 30.;
 pub const DT: f32 = 1. / HZ as f32;
 pub const INPUT_HOLD_TICKS: u64 = 2 * HZ as u64;
@@ -177,9 +177,6 @@ pub enum ClientMessage {
     },
     ManageServer {
         ciphertext: Vec<u8>,
-    },
-    CreateWorld {
-        settings: Box<crate::world_browser::Settings>,
     },
     Ping {
         nonce: u64,
@@ -445,16 +442,7 @@ pub struct TrailView {
 #[allow(clippy::large_enum_variant)] // Inline snapshots also serve the bounded in-process transport.
 pub enum ServerMessage {
     ServerInfo(crate::server_management::Status),
-    ManagementResult {
-        error: String,
-    },
-    WorldSetup {
-        version: u32,
-        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-        capabilities: crate::extensions::Capabilities,
-        state: SetupState,
-        error: String,
-    },
+    ManagementResult(Result<crate::server_management::ManagementReply, String>),
     MovingBlocks {
         tick: u64,
         active: Vec<crate::moving_blocks::Set>,
@@ -632,21 +620,13 @@ pub enum ServerMessage {
     Error(String),
 }
 
-/// A connection-scoped creation lease, never a gameplay/admin privilege.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SetupState {
-    Create,
-    Waiting,
-    Creating,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn piston_edit_accepts_only_configuration_fields() {
-        assert_eq!(VERSION, 65);
+        assert_eq!(VERSION, 66);
         let mut message = serde_json::json!({"EditPiston":{
             "target":{"Block":{"cell":[1,2,3],"value":237,"revision":5}},
             "settings":{"max_extension":8,"pull_count":1,"speed":0}

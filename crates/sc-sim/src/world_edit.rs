@@ -27,7 +27,6 @@ pub struct Draft {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlayerEdit {
-    Rename(sc_world::protocol::PlayerId, String),
     Update {
         name: String,
         female: bool,
@@ -321,7 +320,7 @@ pub fn prepare(
             Some(online) => online,
             None => saved
                 .online
-                .insert(sc_world::server_management::Identity::create(None, next)?),
+                .insert(sc_world::server_management::Identity::create(next)?),
         };
         online.join_policy = sc_world::server_management::JoinPolicy::from_update(
             &online.join_policy,
@@ -330,14 +329,6 @@ pub fn prepare(
         )?;
     }
     match player {
-        Some(PlayerEdit::Rename(id, name)) => {
-            saved
-                .players
-                .get_mut(&id)
-                .ok_or("Unknown player")?
-                .view
-                .name = name;
-        }
         Some(PlayerEdit::Update { name, female, skin }) => {
             let actor = saved.players.values_mut().next().ok_or("Unknown player")?;
             actor.view.name = name;

@@ -16,7 +16,8 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let mut load_save = None;
     let mut play = false;
     let mut source = None;
-    let mut server_address = None;
+    let mut server_address: Option<std::net::SocketAddr> = None;
+    let mut admin = dedicated::AdminSource::default();
     let mut host_address = None;
     let mut connect_address = None;
     let mut server_ticks = None;
@@ -765,6 +766,9 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                     &args.next().ok_or("Missing world directory")?,
                 ))?)
             }
+            "--admin-password" | "--admin-password-file" => {
+                admin.set(&arg, args.next().ok_or("Missing admin password or file")?)?;
+            }
             "--server" => {
                 server_address = Some(
                     args.next()
@@ -1072,8 +1076,8 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--capture-server-setup" => {
                 let kind = args.next().ok_or("Missing setup capture kind")?;
-                if !["create", "wait", "rejoin"].contains(&kind.as_str()) {
-                    return Err("Expected create, wait or rejoin".into());
+                if !["create", "rejoin"].contains(&kind.as_str()) {
+                    return Err("Expected create or rejoin".into());
                 }
                 capture_server_setup = Some(kind);
                 capture_world_menu = true;
@@ -1366,13 +1370,15 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                     "  --verify-overlays  Original frost geometry and blackout byte colors\n  --capture-overlays  Isolated render/resize pixel audit, then exit\n  --capture-cold-overlay  Isolated authoritative cold-body scene, then exit"
                 );
                 println!(
-                    "survivalcraft-bevy [--play] [--creative] [--no-natural-spawns (private diagnostic only)] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY] [--locale CODE]\n  --verify-i18n  Validate Fluent catalogs, variables and fallback\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --lightning-course  Isolated natural storm initial world\n  --capture-lightning | --capture-lightning-world  Separate render/production captures\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --thermal-course  Isolated cool/warm wall gauges\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --inventory-course  Reset and open the inventory and durability course\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --bucket-course  Reset and open the isolated bucket pools\n  --spread-course  Reset and open the water/magma waterfall course\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
+                    "survivalcraft-bevy [--play] [--creative] [--no-natural-spawns (private diagnostic only)] [--flat] [--seed UINT] [--world DIRECTORY] [--save-dir DIRECTORY] [--locale CODE]\n  --verify-i18n  Validate Fluent catalogs, variables and fallback\n  --verify-terrain [FIXTURE_DIRECTORY] [--through-pass 1..4]  Compare without graphics\n  --server ADDRESS [--admin-password PW | --admin-password-file PATH] | --host ADDRESS | --connect ADDRESS [--name NAME]\n  --server-ticks N  Stop headless server after N ticks\n  --lightning-course  Isolated natural storm initial world\n  --capture-lightning | --capture-lightning-world  Separate render/production captures\n  --movement-course  Reset and open the isolated 1m/2m/headroom course\n  --shape-course  Reset and open the isolated slab/stair gallery\n  --verify-item-models  Check original drawing geometry and billboard conversion\n  --precache-item-icons  Graphical acceptance of all canonical item icons\n  --crafting-course  Reset and open the isolated crafting/workbench course [--open-workbench]\n  --verify-projectiles  Original projectile flight/collision/save replay\n  --vitals-course  Isolated pool and warm drying platform [--vitals-in-water]\n  --capture-vitals  Isolated native water/drying GPU captures, then save and exit\n  --clothing-course  Isolated wardrobe course; C opens body/clothing\n  --thermal-course  Isolated cool/warm wall gauges\n  --world-fire-course  Isolated warm furnaces and nearly-burnt wood\n  --campfire-course  Isolated campfire gallery [--add-campfire-fuel] [--play]\n  --on-fire-course  Isolated body-burning course [--light-body] [--play]\n  --fire-course  Isolated match and fire-spread course\n  --blast-course  Isolated furnace blast course [--open-furnace]\n  --furnace-course  Isolated furnace course [--open-furnace]\n  --inventory-course  Reset and open the inventory and durability course\n  --pickable-course  Reset and open the isolated dropped-item arena\n  --bucket-course  Reset and open the isolated bucket pools\n  --spread-course  Reset and open the water/magma waterfall course\n  --fluid-course  Reset and open the isolated deep/shallow pool course\n  --body-course  Reset and open the isolated player/Cow/Horse contact arena\n  --stance-course  Reset and open the isolated crouch/tunnel/ledge course"
                 );
                 return Ok(());
             }
             _ => return Err(format!("Unknown argument {arg}").into()),
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let server_address = admin.for_server(server_address)?;
     if light_body && !on_fire_course {
         return Err("--light-body requires --on-fire-course".into());
     }
@@ -2197,7 +2203,8 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         }
         Ok::<_, String>((core, lease))
     };
-    if let Some(address) = server_address {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((address, admin)) = server_address {
         if !movement_course
             && source.is_none()
             && load_config.is_none()
@@ -2213,11 +2220,12 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                 catalog,
                 !disable_natural_spawning,
                 server_ticks,
+                admin,
             )?;
             return Ok(());
         }
         let (core, lease) = make_core()?;
-        dedicated::run_world(core, lease, address, server_ticks)?;
+        dedicated::run_world(core, lease, address, server_ticks, admin)?;
         return Ok(());
     }
     if server_ticks.is_some() {
@@ -2229,8 +2237,6 @@ pub(super) fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     vitals_ui::temperature_regions()?;
     let blast_sounds = blast_view::SoundChoices::load(&assets)?;
     let (connection, welcome) = if connect_address.is_some() {
-        // CLI connections use the same asynchronous Join Server path as the UI,
-        // including first-visitor world creation and cancellation.
         (client::Client::dormant(), client::Welcome::menu())
     } else if play
         || movement_course

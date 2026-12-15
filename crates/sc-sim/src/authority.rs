@@ -968,7 +968,11 @@ impl Core {
             .find_map(|(id, actor)| (actor.token == token).then_some(id))
     }
 
-    pub fn online_info(&self, token: Option<&str>) -> sc_world::server_management::WorldInfo {
+    pub fn online_info(
+        &self,
+        token: Option<&str>,
+        managed: bool,
+    ) -> sc_world::server_management::WorldInfo {
         let character = token
             .and_then(|token| self.resume_player(token))
             .and_then(|id| self.player(id));
@@ -986,10 +990,7 @@ impl Core {
             character_name,
             character_female,
             character_skin,
-            managed: self
-                .online
-                .as_ref()
-                .is_some_and(|online| online.admin_hash.is_some()),
+            managed,
         }
     }
 
@@ -1008,29 +1009,6 @@ impl Core {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn character_rename(
-        &self,
-        rename: sc_world::server_management::CharacterRename,
-    ) -> Result<(PlayerId, String), String> {
-        let id = self
-            .resume_player(&rename.token)
-            .ok_or("Invalid resume credential")?;
-        let name = rename.name.trim();
-        self.check_character_name(name, Some(id))?;
-        Ok((id, name.into()))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn rename_character(&mut self, id: PlayerId, name: String) -> Result<(), String> {
-        let previous = self.simulation.rename_player(id, name)?;
-        if let Err(error) = self.save() {
-            self.simulation.rename_player(id, previous)?;
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn ensure_identity(&mut self) -> Result<&mut sc_world::server_management::Identity, String> {
         if self.online.is_some() {
             return self.online.as_mut().ok_or_else(|| "Identity missing".into());
@@ -1043,7 +1021,7 @@ impl Core {
             .saturating_add(1);
         Ok(self
             .online
-            .insert(sc_world::server_management::Identity::create(None, next)?))
+            .insert(sc_world::server_management::Identity::create(next)?))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1085,17 +1063,6 @@ impl Core {
                     sc_world::server_management::JoinPolicy::NotAllowed
                 }
             })
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn enable_management(&mut self, password: Option<&str>) -> Result<(), String> {
-        let identity = self.ensure_identity()?;
-        if identity.admin_hash.is_none() {
-            identity.admin_hash = password
-                .map(sc_world::server_management::Identity::hash_password)
-                .transpose()?;
-        }
-        Ok(())
     }
 
     #[cfg(not(target_arch = "wasm32"))]

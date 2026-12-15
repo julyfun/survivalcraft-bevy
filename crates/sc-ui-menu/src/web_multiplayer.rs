@@ -43,10 +43,7 @@ struct Join {
     last_reply: Instant,
     visibility_revision: u32,
     opened: bool,
-    last_ping: Instant,
-    configuring: bool,
-    setup: Option<std::sync::Mutex<sc_server::server_connection::SetupChannel>>,
-    proposal: Option<sc_server::server_management::Action>,
+    join_password: String,
 }
 
 impl Join {
@@ -63,11 +60,23 @@ impl Join {
             last_reply: now,
             visibility_revision: visibility_revision(),
             opened: false,
-            last_ping: now,
-            configuring: false,
-            setup: None,
-            proposal: None,
+            join_password: String::new(),
         }
+    }
+
+    fn hello(&self, join_password: Option<Vec<u8>>) -> Result<(), String> {
+        let (_, _, profile) = self.server.as_ref().ok_or("ui-server-world-missing")?;
+        let (name, female, skin, token) = profile.clone().into_parts();
+        self.socket.send(&ClientMessage::Hello {
+            capabilities: sc_world::extensions::capabilities(),
+            version: VERSION,
+            name,
+            token,
+            update_name: false,
+            female,
+            skin,
+            join_password,
+        })
     }
 
     fn poll(&mut self) -> Result<Option<(ServerMessage, Vec<ServerMessage>)>, String> {
@@ -91,78 +100,37 @@ impl Join {
         if state == 1 && !self.opened {
             self.opened = true;
             self.last_reply = Instant::now();
-            if let Some((_, _, profile)) = &self.server {
-                let (name, female, skin, token) = profile.clone().into_parts();
-                self.socket.send(&ClientMessage::Hello {
-                    capabilities: sc_world::extensions::capabilities(),
-                    version: VERSION,
-                    name,
-                    token,
-                    update_name: false,
-                    female,
-                    skin,
-                    join_password: None,
-                })?;
-            }
-        }
-        if self.configuring {
-            if self.last_ping.elapsed() >= Duration::from_secs(1) {
-                self.socket.send(&ClientMessage::Ping { nonce: 0 })?;
-                self.last_ping = Instant::now();
-            }
-            if let Some(setup) = self.setup.as_mut()
-                && let Ok(setup) = setup.get_mut()
-                && let Ok((settings, password, join_password)) = setup.requests.try_recv()
-            {
-                self.proposal = Some(sc_server::server_management::Action::Create {
-                    settings: Box::new(settings),
-                    password,
-                    join_password,
-                });
-                self.socket.send(&ClientMessage::InspectServer {
-                    version: VERSION,
-                    token: None,
-                })?;
+            if self.server.is_some() {
+                if self.join_password.is_empty() {
+                    self.hello(None)?;
+                } else {
+                    self.socket.send(&ClientMessage::InspectServer {
+                        version: VERSION,
+                        token: None,
+                    })?;
+                }
             }
         }
         let mut messages = self.socket.receive()?.into_iter();
         while let Some(message) = messages.next() {
             self.last_reply = Instant::now();
             match message {
-                ServerMessage::Welcome { .. } => return Ok(Some((message, messages.collect()))),
-                ServerMessage::Error(error) => return Err(error),
-                ServerMessage::WorldSetup {
-                    version,
-                    capabilities,
-                    state,
-                    error,
-                } => {
-                    if version != VERSION {
+                ServerMessage::ServerInfo(status) if !self.join_password.is_empty() => {
+                    if status.version != VERSION {
                         return Err("Protocol version mismatch".into());
                     }
-                    let setup = self
-                        .setup
-                        .as_mut()
-                        .and_then(|setup| setup.get_mut().ok())
-                        .ok_or("ui-server-setup-disconnected")?;
-                    setup
-                        .status
-                        .try_send((state, error, capabilities))
-                        .map_err(|_| "ui-server-setup-disconnected")?;
-                    self.configuring = true;
-                }
-                ServerMessage::ServerInfo(status) if self.proposal.is_some() => {
                     let challenge = status.challenge.ok_or("ui-server-management-unavailable")?;
-                    let (_, route, _) = self
-                        .server
-                        .as_ref()
-                        .ok_or("ui-server-management-unavailable")?;
-                    if let Some(action) = self.proposal.take() {
-                        self.socket.send(&ClientMessage::ManageServer {
-                            ciphertext: protect(route, challenge, action)?,
-                        })?;
-                    }
+                    let (_, route, _) = self.server.as_ref().ok_or("ui-server-world-missing")?;
+                    sc_server::web_socket::trust_key(route, &challenge)?;
+                    let sealed = sc_server::server_management::seal_join_password(
+                        challenge,
+                        &self.join_password,
+                    )?;
+                    self.join_password.clear();
+                    self.hello(Some(sealed))?;
                 }
+                ServerMessage::Welcome { .. } => return Ok(Some((message, messages.collect()))),
+                ServerMessage::Error(error) => return Err(error),
                 _ => {}
             }
         }
@@ -196,11 +164,11 @@ impl Online {
         address: SocketAddr,
         route: String,
         profile: JoinProfile,
-        setup: sc_server::server_connection::SetupChannel,
+        password: String,
         game: &mut Session,
     ) {
         let mut join = Join::remote(address, route, profile);
-        join.setup = Some(std::sync::Mutex::new(setup));
+        join.join_password = password;
         self.start(join, game);
     }
 
@@ -253,9 +221,6 @@ fn clear_world_session(world: &mut World) {
 fn back(world: &mut World, page: Page, message: &str) {
     clear_world_session(world);
     world.insert_resource(Client::dormant());
-    world
-        .resource_mut::<crate::world_menu::Browser>()
-        .finish_web_setup();
     sc_ui_hud::ui::frontend::fade_to(&mut world.resource_mut::<Session>(), page);
     showOnlineGame(false);
     if !message.is_empty() {
@@ -301,12 +266,10 @@ pub fn lifecycle(world: &mut World) {
         }
         if let Some(join) = online.join.as_mut() {
             let page = world.resource::<Session>().page;
-            if page != Page::Loading && !join.configuring && !leaving && !escape {
+            if page != Page::Loading && !leaving && !escape {
                 return;
             }
-            let canceled_setup =
-                join.configuring && !world.resource::<crate::world_menu::Browser>().has_remote_setup();
-            let result = if (!join.configuring && escape) || leaving || canceled_setup {
+            let result = if escape || leaving {
                 Err(String::new())
             } else {
                 join.poll()
@@ -355,9 +318,6 @@ pub fn lifecycle(world: &mut World) {
                     let elapsed = join.started.elapsed().as_millis();
                     match Client::accept(ClientIo::Web(join.socket), None, message, incoming) {
                         Ok((client, welcome, token)) => {
-                            world
-                                .resource_mut::<crate::world_menu::Browser>()
-                                .finish_web_setup();
                             if online.retry.take().is_some() {
                                 clear_world_session(world);
                             }

@@ -19,7 +19,6 @@ use bevy::{
 };
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    Setup(sc_world::protocol::SetupState),
     Shot(&'static str),
     Menu(bool),
     Multiplayer,
@@ -176,23 +175,14 @@ fn server_steps() -> Vec<Step> {
     ]
 }
 fn setup_steps(kind: &str) -> Vec<Step> {
-    if kind == "wait" {
-        return vec![
-            Step::Setup(sc_world::protocol::SetupState::Waiting),
-            Step::Shot("waiting"),
-            Step::Escape,
-            Step::Page(Page::Multiplayer),
-            Step::Shot("local-return"),
-            Step::Done,
-        ];
-    }
     let mut steps = if kind == "create" {
         vec![
+            Step::Edit(Field::Password, "Capture password 42"),
+            Step::Click(Action::Authenticate),
             Step::Page(Page::NewWorld),
             Step::Shot("new-server-world"),
             Step::Edit(Field::Name, "Shared Realm"),
             Step::Edit(Field::Seed, "42"),
-            Step::Edit(Field::Password, "Capture password 42"),
             Step::Click(Action::Mode),
             Step::Click(Action::Choose(2)),
             Step::Click(Action::Options),
@@ -203,6 +193,8 @@ fn setup_steps(kind: &str) -> Vec<Step> {
             Step::Page(Page::NewWorld),
             Step::Shot("server-form"),
             Step::Click(Action::Create),
+            Step::Page(Page::PlayerSetup),
+            Step::Click(Action::PlayerPlay),
         ]
     } else {
         Vec::new()
@@ -901,9 +893,8 @@ pub fn drive(
                     );
                 }
                 if state.phase >= 34 {
-                    assert_eq!(
-                        browser.field_value(field),
-                        value,
+                    assert!(
+                        browser.field_value(field) == value,
                         "Normal TextInput did not update form"
                     );
                     done = true;
@@ -979,7 +970,6 @@ pub fn drive(
             }
             done = state.phase >= 20;
         }
-        Step::Setup(wanted) => done = browser.setup_state() == Some(wanted),
         Step::Done => {
             let report = serde_json::json!({"locale":locale.code(),"images":state.images,"loading_image":state.loading_image,"states":state.states,"ordinary_picking_and_keyboard_events":true,"physical_input_claimed":false,"core_session_or_camera_injection":false,"worlds":browser.entries.len(),"properties":state.properties,"render_samples":state.render_samples,"editable_font_labels":state.editable_font_labels,"server_setup":state.server_setup});
             if !sc_client::capture_output::json(

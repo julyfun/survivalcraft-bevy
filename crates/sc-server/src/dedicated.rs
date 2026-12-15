@@ -6,9 +6,12 @@ use sc_world::{
     world_rules::{Mode, Rules},
 };
 use crate::server;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::server_management::AdminPassword;
+use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     net::SocketAddr,
-    path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -35,12 +38,70 @@ pub fn find_assets() -> Result<PathBuf, Box<dyn std::error::Error>> {
         })
 }
 
+#[derive(Default, PartialEq)]
+pub enum AdminSource {
+    #[default]
+    Environment,
+    Password(String),
+    File(PathBuf),
+}
+
+impl AdminSource {
+    pub fn set(&mut self, flag: &str, value: String) -> Result<(), String> {
+        if *self != Self::Environment {
+            return Err("--admin-password and --admin-password-file are mutually exclusive; specify only one".into());
+        }
+        *self = match flag {
+            "--admin-password" => Self::Password(value),
+            "--admin-password-file" => Self::File(value.into()),
+            _ => return Err("Invalid admin password option".into()),
+        };
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn resolve(self, env_file: Option<PathBuf>) -> Result<AdminPassword, String> {
+        let read = |path| {
+            std::fs::read_to_string(path)
+                .map(|s| s.trim_end_matches(['\r', '\n']).to_owned())
+                .map_err(|e| format!("Cannot read admin password file: {e}"))
+        };
+        let password = match self {
+            Self::Password(value) => value,
+            Self::File(path) => read(path)?,
+            Self::Environment => read(env_file.ok_or(
+                "A dedicated server requires --admin-password, --admin-password-file or SURVIVALCRAFT_ADMIN_PASSWORD_FILE",
+            )?)?,
+        };
+        AdminPassword::new(&password)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load(self) -> Result<AdminPassword, String> {
+        self.resolve(std::env::var_os("SURVIVALCRAFT_ADMIN_PASSWORD_FILE").map(PathBuf::from))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn for_server(
+        self,
+        bind: Option<SocketAddr>,
+    ) -> Result<Option<(SocketAddr, AdminPassword)>, String> {
+        match bind {
+            Some(address) => Ok(Some((address, self.load()?))),
+            None if self == Self::Environment => Ok(None),
+            None => Err("Admin password options require --server".into()),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run_lobby(
     save: PathBuf,
     bind: SocketAddr,
     catalog: Catalog,
     natural_spawning: bool,
     ticks: Option<u64>,
+    admin: AdminPassword,
 ) -> Result<(), String> {
     let service = crate::server_setup::Service::open(
         save,
@@ -49,25 +110,29 @@ pub fn run_lobby(
         natural_spawning,
         Arc::new(AtomicBool::new(false)),
         ticks,
+        admin,
     )?;
     eprintln!("Dedicated server endpoint: {}", service.address());
     server::run_setup(service)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run_world(
     core: Core,
     lease: server::WorldLock,
     bind: SocketAddr,
     ticks: Option<u64>,
+    admin: AdminPassword,
 ) -> Result<(), String> {
-    let runtime = server::Runtime::with_lock(
+    let service = crate::server_setup::Service::from_world(
         core,
-        Some(bind),
+        lease,
+        bind,
         Arc::new(AtomicBool::new(false)),
         ticks,
-        lease,
+        admin,
     )?;
-    server::run(runtime, true)
+    server::run_setup(service)
 }
 
 pub fn open_world(
@@ -139,6 +204,47 @@ impl RuleOverrides {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admin_password_sources_are_exclusive_and_override_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("password");
+        let env = dir.path().join("environment");
+        std::fs::write(&file, "001234 \r\n").unwrap();
+        std::fs::write(&env, "abcdef\n").unwrap();
+        for (flag, value, expected) in [
+            ("--admin-password", "000123", "000123"),
+            ("--admin-password-file", file.to_str().unwrap(), "001234 "),
+        ] {
+            let mut source = AdminSource::Environment;
+            source.set(flag, value.into()).unwrap();
+            assert!(source.set("--admin-password-file", String::new()).is_err());
+            let mut admin = source.resolve(Some(env.clone())).unwrap();
+            admin.authorize_management(expected).unwrap();
+            admin.authorize_management(expected).unwrap();
+        }
+        let mut admin = AdminSource::Environment.resolve(Some(env)).unwrap();
+        admin.authorize_management("abcdef").unwrap();
+        assert!(AdminSource::Environment.resolve(None).is_err());
+        assert!(AdminSource::Environment.for_server(None).unwrap().is_none());
+        assert!(
+            AdminSource::Password("short".into())
+                .resolve(Some(file.clone()))
+                .is_err()
+        );
+        std::fs::write(&file, "\n").unwrap();
+        assert!(AdminSource::File(file).resolve(None).is_err());
+        assert!(
+            AdminSource::File(dir.path().join("missing"))
+                .resolve(None)
+                .is_err()
+        );
+    }
+}
+
 #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 mod cli {
     use super::*;
@@ -148,7 +254,7 @@ mod cli {
     const HELP: &str =
         "survivalcraft-server --server ADDRESS [--save-dir DIRECTORY] [--assets DIRECTORY]
   survivalcraft-server --directory ADDRESS --ports START-END
-  Fresh servers let the first player create the world unless world options are supplied.
+  --admin-password PW | --admin-password-file PATH (or SURVIVALCRAFT_ADMIN_PASSWORD_FILE)
   --directory ADDRESS       Run a lightweight server directory service on ADDRESS
   --ports START-END         Inclusive local port range to probe (required with --directory)
   --load-save FILE          Load a specific authority save
@@ -166,6 +272,7 @@ mod cli {
 
     #[derive(Default, PartialEq)]
     struct Options {
+        admin: AdminSource,
         bind: Option<SocketAddr>,
         assets: Option<PathBuf>,
         directory: Option<PathBuf>,
@@ -197,6 +304,7 @@ mod cli {
             };
             match flag.as_str() {
                 "--help" | "-h" => return Ok(Command::Help),
+                "--admin-password" | "--admin-password-file" => options.admin.set(&flag, value()?)?,
                 "--directory" => directory_bind = Some(value()?.parse()?),
                 "--ports" => {
                     directory_ports = Some(crate::directory_service::parse_ports(&value()?)?);
@@ -245,6 +353,7 @@ mod cli {
         let bind = options
             .bind
             .ok_or("Missing --server ADDRESS. Use --help.")?;
+        let admin = options.admin.load()?;
         if options.save.is_some() && options.import.is_some() {
             return Err("--load-save cannot be combined with --world".into());
         }
@@ -280,6 +389,7 @@ mod cli {
                 catalog,
                 natural_spawning,
                 options.ticks,
+                admin,
             )?);
         }
         let source = options
@@ -322,7 +432,7 @@ mod cli {
         };
         let (mut core, lease) = open_world(config, catalog, resume)?;
         options.rules.apply(&mut core, imported.as_ref(), true)?;
-        Ok(run_world(core, lease, bind, options.ticks)?)
+        Ok(run_world(core, lease, bind, options.ticks, admin)?)
     }
 
     #[cfg(test)]
@@ -331,6 +441,32 @@ mod cli {
 
         fn parse(args: &[&str]) -> Result<Command, Failure> {
             parse_args(args.iter().map(|s| (*s).to_owned()))
+        }
+
+        #[test]
+        fn game_password_options_are_exclusive_and_not_directory_options() {
+            assert!(
+                parse(&[
+                    "--server",
+                    "127.0.0.1:0",
+                    "--admin-password",
+                    "secret",
+                    "--admin-password-file",
+                    "file"
+                ])
+                .is_err()
+            );
+            assert!(
+                parse(&[
+                    "--directory",
+                    "127.0.0.1:0",
+                    "--ports",
+                    "40101-40102",
+                    "--admin-password",
+                    "secret"
+                ])
+                .is_err()
+            );
         }
 
         #[test]

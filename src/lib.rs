@@ -136,8 +136,7 @@ pub fn run_client() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(all(feature = "client", not(feature = "validation")))]
 fn run_game() -> Result<(), Box<dyn std::error::Error>> {
-    let mut seed = 9217u32;
-    let mut explicit_seed = false;
+    let mut explicit_seed = None;
     let mut flat = false;
     let mut survival = true;
     let mut ui_scale = None;
@@ -149,10 +148,11 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     let mut load_save = None;
     let mut play = false;
     let mut source = None;
-    let mut server_address = None;
+    let mut server_address: Option<std::net::SocketAddr> = None;
+    let mut admin = dedicated::AdminSource::default();
     let mut host_address = None;
     let mut connect_address = None;
-    let mut server_ticks = None;
+    let mut server_ticks: Option<u64> = None;
     let mut disable_natural_spawning = false;
     let mut player_name = String::from("Player");
     let mut locale = None;
@@ -165,8 +165,7 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--seed" => {
-                seed = args.next().ok_or("Missing value for --seed")?.parse()?;
-                explicit_seed = true;
+                explicit_seed = Some(args.next().ok_or("Missing value for --seed")?.parse()?);
             }
             "--flat" => flat = true,
             "--creative" => survival = false,
@@ -205,6 +204,9 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
                     args.next().ok_or("Missing world directory")?,
                 ))?)
             }
+            "--admin-password" | "--admin-password-file" => {
+                admin.set(&arg, args.next().ok_or("Missing admin password or file")?)?;
+            }
             "--server" => server_address = Some(args.next().ok_or("Missing value for --server")?.parse()?),
             "--host" => host_address = Some(args.next().ok_or("Missing value for --host")?.parse()?),
             "--connect" => connect_address = Some(args.next().ok_or("Missing value for --connect")?.parse()?),
@@ -220,13 +222,15 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--help" | "-h" => {
                 println!(
-                    "survivalcraft-bevy [--play] [--creative] [--flat] [--seed UINT] [--mode MODE] [--world DIRECTORY] [--load-save FILE] [--save-dir DIRECTORY] [--assets DIRECTORY] [--asset-pack DIRECTORY] [--locale CODE] [--ui-scale SCALE] [--present-mode {PRESENT_MODE_VALUES}]\n  --world-name NAME  --adventure-respawn true|false  --survival-mechanics true|false  --friendly-fire true|false\n  --server ADDRESS | --host ADDRESS | --connect ADDRESS [--name NAME] [--server-ticks N]\n  --no-natural-spawns  --precache-item-icons"
+                    "survivalcraft-bevy [--play] [--creative] [--flat] [--seed UINT] [--mode MODE] [--world DIRECTORY] [--load-save FILE] [--save-dir DIRECTORY] [--assets DIRECTORY] [--asset-pack DIRECTORY] [--locale CODE] [--ui-scale SCALE] [--present-mode {PRESENT_MODE_VALUES}]\n  --world-name NAME  --adventure-respawn true|false  --survival-mechanics true|false  --friendly-fire true|false\n  --server ADDRESS [--admin-password PW | --admin-password-file PATH] | --host ADDRESS | --connect ADDRESS [--name NAME] [--server-ticks N]\n  --no-natural-spawns  --precache-item-icons"
                 );
                 return Ok(());
             }
             other => return Err(format!("Unknown argument: {other}").into()),
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let server_address = admin.for_server(server_address)?;
     #[cfg(all(target_os = "android", feature = "android-profile"))]
     let profile = {
         let profile = android_profile::Settings::load()?;
@@ -243,6 +247,7 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         .as_deref()
         .map(sc_sim::world_extensions::saved_config)
         .transpose()?;
+    let mut seed = explicit_seed.unwrap_or(9217u32);
     if let Some(config) = &load_config {
         seed = config.seed;
         flat = config.flat;
@@ -328,20 +333,28 @@ fn run_game() -> Result<(), Box<dyn std::error::Error>> {
         rule_overrides.apply(&mut core, imported_rules.as_ref(), true)?;
         Ok::<_, String>((core, lease))
     };
-    if let Some(address) = server_address {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((address, admin)) = server_address {
         if source.is_none()
             && load_config.is_none()
             && rule_overrides.is_empty()
             && !flat
             && survival
-            && !explicit_seed
+            && explicit_seed.is_none()
         {
             let save = save_root.join("dedicated.server.json");
-            dedicated::run_lobby(save, address, catalog, !disable_natural_spawning, server_ticks)?;
+            dedicated::run_lobby(
+                save,
+                address,
+                catalog,
+                !disable_natural_spawning,
+                server_ticks,
+                admin,
+            )?;
             return Ok(());
         }
         let (core, lease) = make_core()?;
-        dedicated::run_world(core, lease, address, server_ticks)?;
+        dedicated::run_world(core, lease, address, server_ticks, admin)?;
         return Ok(());
     }
     if server_ticks.is_some() {

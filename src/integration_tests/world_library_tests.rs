@@ -308,12 +308,38 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
     let guest_dir = tempfile::tempdir().unwrap();
     let creds = server_connection::world_credentials(guest_dir.path(), world_id);
 
+    let status = server_connection::inspect(address, None).unwrap();
+    let info = status.compatible().unwrap().world.as_ref().unwrap();
+    assert!(!info.managed);
+    use sc_world::server_management::Action;
+    for request in [
+        Action::Authenticate {
+            world: Some(world_id),
+            password: "secret1".into(),
+            token: None,
+        },
+        Action::Edit {
+            world: world_id,
+            rules: info.rules.clone(),
+            password: "secret1".into(),
+            join_password: None,
+        },
+        Action::DeleteWorld {
+            world: world_id,
+            password: "secret1".into(),
+        },
+    ] {
+        assert_eq!(
+            server_connection::manage(address, &creds, request).unwrap_err(),
+            "ui-server-management-unavailable"
+        );
+    }
+
     // Without password -> required.
     let err = Client::remote_with_join_password(
         address,
         ("Guest".into(), false, String::new()),
         &creds,
-        None,
         None,
         None,
         None,
@@ -330,7 +356,6 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         None,
         Some("wrong99".into()),
         None,
-        None,
     )
     .err()
     .expect("wrong password");
@@ -344,7 +369,6 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         &creds,
         None,
         Some("secret1".into()),
-        None,
         None,
     )
     .unwrap();
@@ -362,7 +386,6 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         ("Guest".into(), false, String::new()),
         &creds,
         token.clone(),
-        None,
         None,
         None,
     )
@@ -390,7 +413,6 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         token.clone(),
         None,
         None,
-        None,
     )
     .err()
     .expect("stale cached password rejected");
@@ -405,7 +427,6 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
         &creds,
         token,
         Some("secret2".into()),
-        None,
         None,
     )
     .unwrap();

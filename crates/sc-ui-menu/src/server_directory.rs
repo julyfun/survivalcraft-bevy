@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use sc_client::{Page, Session};
 use sc_server::{
     server_connection::Inspection,
-    server_management::Action,
+    server_management::{Action, ManagementReply},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -144,8 +144,6 @@ struct Management {
     address: SocketAddr,
     task: transport::Task,
     deleted_token: Option<String>,
-    created_world: bool,
-    deleted_world: bool,
     label: &'static str,
 }
 
@@ -305,6 +303,12 @@ impl Directory {
         self.online.get(&address).and_then(Inspection::compatible)
     }
 
+    pub(crate) fn managed_world(&self) -> Option<(SocketAddr, [u8; 16])> {
+        let address = self.selected.filter(|address| !self.is_lan(*address))?;
+        let world = self.compatible_online(address)?.world.as_ref()?;
+        world.managed.then_some((address, world.id))
+    }
+
     pub fn has_any_world(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if !self.lan.is_empty() {
@@ -414,9 +418,8 @@ impl Directory {
             }
             _ => None,
         };
-        let created_world = matches!(&action, Action::Create { .. });
-        let deleted_world = matches!(&action, Action::DeleteWorld { .. });
         let label = match &action {
+            Action::Authenticate { .. } => "ui-server-authenticating",
             Action::Create { .. } => "ui-server-setup-creating",
             Action::DeleteCharacter { .. } => "ui-busy-deleting-player",
             Action::EditCharacter { .. } => "ui-busy-saving-player",
@@ -427,8 +430,6 @@ impl Directory {
             address,
             task: transport::Task::start(root, address, route.as_deref(), Some(action))?,
             deleted_token,
-            created_world,
-            deleted_world,
             label,
         });
         Ok(())
@@ -495,7 +496,7 @@ impl Directory {
         });
         for (address, result) in completed {
             match result {
-                Ok(Some(status)) => {
+                Ok(Response::Inspected(status)) => {
                     self.online.insert(address, status);
                 }
                 _ => {
@@ -541,34 +542,52 @@ fn update(
         && let Some(Management {
             address,
             deleted_token,
-            created_world,
-            deleted_world,
             ..
         }) = directory.manage.take()
     {
-        if result.is_ok() {
-            let route = transport::route_for(&directory, address);
-            if let Some(token) = deleted_token {
-                transport::clear_token(&browser.library.root, address, route.as_deref(), &token);
+        match result {
+            Ok(Response::Managed(ManagementReply::Authenticated(status))) => {
+                browser.authenticated(&mut game, address, *status);
             }
-            if deleted_world || created_world {
-                directory.online.remove(&address);
-            }
-            directory.refresh = true;
-            if created_world {
-                if browser.is_creating_server(address) && game.page == Page::NewWorld {
-                    browser.finish_server_create(&mut game, address);
+            Ok(Response::Managed(
+                reply @ (ManagementReply::Created
+                | ManagementReply::Updated
+                | ManagementReply::Deleted
+                | ManagementReply::CharacterUpdated),
+            )) => {
+                if let Some(token) = deleted_token {
+                    let route = transport::route_for(&directory, address);
+                    transport::clear_token(
+                        &browser.library.root,
+                        address,
+                        route.as_deref(),
+                        &token,
+                    );
                 }
-            } else {
-                browser.end_server_properties();
-                sc_ui_hud::ui::frontend::navigate_quietly(&mut game, Page::Multiplayer);
+                directory.online.remove(&address);
+                directory.refresh = true;
+                browser.error.clear();
+                if matches!(reply, ManagementReply::Created) {
+                    browser.finish_server_create(&mut game, address);
+                } else {
+                    browser.end_server_properties();
+                    sc_ui_hud::ui::frontend::navigate_quietly(&mut game, Page::Multiplayer);
+                }
             }
-        } else if created_world {
-            directory.online.remove(&address);
-            directory.refresh = true;
+            Err(error) => {
+                if matches!(
+                    error.as_str(),
+                    "ui-server-world-changed" | "ui-server-world-missing"
+                ) {
+                    directory.online.remove(&address);
+                    directory.refresh = true;
+                    browser.end_server_properties();
+                    sc_ui_hud::ui::frontend::navigate_quietly(&mut game, Page::Multiplayer);
+                }
+                browser.error = error;
+            }
+            Ok(Response::Inspected(_)) => browser.error = "ui-server-management-unavailable".into(),
         }
-        browser.error = result.err().unwrap_or_default();
-        browser.mark_dirty();
     }
     if matches!(game.page, Page::Multiplayer | Page::ManageServers) && directory.book.is_none() {
         directory.book = transport::load_book(&browser.library.root).or_else(|| {
@@ -794,7 +813,11 @@ mod tests {
     }
 }
 
-type Reply = Result<Option<Inspection>, String>;
+enum Response {
+    Inspected(Inspection),
+    Managed(ManagementReply),
+}
+type Reply = Result<Response, String>;
 type DiscoveryReply = Result<Vec<SocketAddr>, String>;
 
 #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
@@ -840,11 +863,11 @@ mod transport {
             Ok(Self(IoTaskPool::get().spawn(async move {
                 match action {
                     Some(action) => {
-                        server_connection::manage(address, &path, action).map(|()| None)
+                        server_connection::manage(address, &path, action).map(Response::Managed)
                     }
                     None => {
                         server_connection::inspect(address, server_connection::read_token(&path)?)
-                            .map(Some)
+                            .map(Response::Inspected)
                     }
                 }
             })))
@@ -932,6 +955,7 @@ mod transport {
         started: Instant,
         sent: bool,
         token: Option<String>,
+        timeout: Duration,
         managing: bool,
         action: Option<Action>,
     }
@@ -949,20 +973,29 @@ mod transport {
                 route: route.into(),
                 started: Instant::now(),
                 sent: false,
-                token: token(root, address, Some(route)),
+                token: if action.is_none() {
+                    token(root, address, Some(route))
+                } else {
+                    None
+                },
+                timeout: Duration::from_secs(match action {
+                    None => 5,
+                    Some(Action::Create { .. }) => 30,
+                    Some(_) => 10,
+                }),
                 managing: action.is_some(),
                 action,
             })
         }
 
         pub(super) fn poll(&mut self) -> Option<Reply> {
-            if self.started.elapsed() >= Duration::from_secs(5) {
+            if self.started.elapsed() >= self.timeout {
                 return Some(Err("Server handshake timed out".into()));
             }
             self.advance().transpose()
         }
 
-        fn advance(&mut self) -> Result<Option<Option<Inspection>>, String> {
+        fn advance(&mut self) -> Result<Option<Response>, String> {
             if self.socket.state() == 0 {
                 return Ok(None);
             }
@@ -987,18 +1020,20 @@ mod transport {
                             self.socket
                                 .send(&ClientMessage::ManageServer { ciphertext })?;
                         } else {
-                            return Ok(Some(Some(Inspection::from_status(status))));
+                            return Ok(Some(Response::Inspected(Inspection::from_status(status))));
                         }
                     }
-                    ServerMessage::ManagementResult { error } if error.is_empty() => {
-                        return Ok(Some(None));
+                    ServerMessage::ManagementResult(result)
+                        if self.managing && self.action.is_none() =>
+                    {
+                        return result.map(Response::Managed).map(Some);
                     }
                     ServerMessage::Error(error)
                         if !self.managing && error == "Protocol version mismatch" =>
                     {
-                        return Ok(Some(Some(Inspection::LegacyIncompatible)));
+                        return Ok(Some(Response::Inspected(Inspection::LegacyIncompatible)));
                     }
-                    ServerMessage::ManagementResult { error } | ServerMessage::Error(error) => {
+                    ServerMessage::Error(error) => {
                         return Err(error);
                     }
                     _ => (),

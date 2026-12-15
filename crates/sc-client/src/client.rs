@@ -34,7 +34,6 @@ struct HandshakeOptions<'a> {
     credentials: Option<&'a Path>,
     join_password: Option<String>,
     cancel: Option<&'a std::sync::atomic::AtomicBool>,
-    setup: Option<&'a sc_server::server_connection::SetupChannel>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -401,35 +400,14 @@ impl Client {
         credentials: &Path,
         cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<(Self, Welcome), String> {
-        Self::remote_with_setup(address, name, credentials, cancel, None)
-    }
-    pub fn remote_with_setup(
-        address: std::net::SocketAddr,
-        name: String,
-        credentials: &Path,
-        cancel: Option<&std::sync::atomic::AtomicBool>,
-        setup: Option<&sc_server::server_connection::SetupChannel>,
-    ) -> Result<(Self, Welcome), String> {
-        let token = sc_server::server_connection::read_token(credentials)?;
-        Self::remote_with_token(
+        Self::remote_with_join_password(
             address,
             (name, false, String::new()),
             credentials,
-            token,
+            sc_server::server_connection::read_token(credentials)?,
+            None,
             cancel,
-            setup,
         )
-    }
-
-    pub fn remote_with_token(
-        address: std::net::SocketAddr,
-        profile: (String, bool, String),
-        credentials: &Path,
-        token: Option<String>,
-        cancel: Option<&std::sync::atomic::AtomicBool>,
-        setup: Option<&sc_server::server_connection::SetupChannel>,
-    ) -> Result<(Self, Welcome), String> {
-        Self::remote_with_join_password(address, profile, credentials, token, None, cancel, setup)
     }
 
     pub fn remote_with_join_password(
@@ -439,7 +417,6 @@ impl Client {
         token: Option<String>,
         join_password: Option<String>,
         cancel: Option<&std::sync::atomic::AtomicBool>,
-        setup: Option<&sc_server::server_connection::SetupChannel>,
     ) -> Result<(Self, Welcome), String> {
         Self::handshake(
             ClientIo::connect(address)?,
@@ -450,7 +427,6 @@ impl Client {
                 credentials: Some(credentials),
                 join_password,
                 cancel,
-                setup,
             },
         )
     }
@@ -465,7 +441,6 @@ impl Client {
             credentials,
             join_password,
             cancel,
-            setup,
         } = options;
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire)) {
             return Err("Connection canceled".into());
@@ -494,80 +469,14 @@ impl Client {
             join_password: sealed_join_password,
         })?;
         let mut last_reply = Instant::now();
-        let mut last_ping = Instant::now();
-        let mut configuring = false;
-        let mut goodbye_sent = false;
         let mut incoming = Vec::new();
-        let mut proposal = None;
         while last_reply.elapsed() < Duration::from_secs(10) {
-            if configuring {
-                let canceling =
-                    cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire));
-                if canceling && !goodbye_sent {
-                    io.send(&ClientMessage::Goodbye)?;
-                    goodbye_sent = true;
-                }
-                // Goodbye may race the server's durable commit and Welcome,
-                // including for waiting visitors. Drain the bounded handshake
-                // so accepted credentials survive before the UI leaves.
-                if !canceling {
-                    if last_ping.elapsed() >= Duration::from_secs(1) {
-                        io.send(&ClientMessage::Ping { nonce: 0 })?;
-                        last_ping = Instant::now();
-                    }
-                    if let Some(setup) = setup
-                        && let Ok((settings, password, join_password)) = setup.requests.try_recv()
-                    {
-                        proposal = Some(sc_server::server_management::Action::Create {
-                            settings: Box::new(settings),
-                            password,
-                            join_password,
-                        });
-                        io.send(&ClientMessage::InspectServer {
-                            version: VERSION,
-                            token: None,
-                        })?;
-                    }
-                }
-            }
             // Once Hello was sent, drain the bounded handshake even after UI
             // cancellation, so an accepted character's resume token is retained.
             let mut messages = io.receive()?.into_iter();
             while let Some(m) = messages.next() {
                 last_reply = Instant::now();
                 match m {
-                    ServerMessage::ServerInfo(status) if proposal.is_some() => {
-                        let challenge =
-                            status.challenge.ok_or("ui-server-management-unavailable")?;
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if let Some(path) = credentials {
-                            sc_server::server_connection::trust_key(path, challenge.key)?;
-                        }
-                        if let Some(action) = proposal.take() {
-                            io.send(&ClientMessage::ManageServer {
-                                ciphertext: sc_server::server_management::seal(challenge, action)?,
-                            })?;
-                        }
-                    }
-                    ServerMessage::WorldSetup {
-                        version,
-                        capabilities,
-                        state,
-                        error,
-                    } => {
-                        if version != VERSION {
-                            return Err("Protocol version mismatch".into());
-                        }
-                        let setup = setup
-                            .ok_or("This server needs world creation; use Play > Join Server")?;
-                        configuring = true;
-                        if setup.status.try_send((state, error, capabilities)).is_err()
-                            && !cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire))
-                        {
-                            return Err("World setup UI disconnected".into());
-                        }
-                    }
-                    ServerMessage::Pong { .. } if configuring => {}
                     ServerMessage::Welcome {
                         version, ref token, ..
                     } => {
@@ -640,9 +549,7 @@ impl Client {
                         }
                         if let Some(challenge) = status.challenge {
                             sc_server::server_connection::trust_key(credentials, challenge.key)?;
-                            let Some(world) = status.world else {
-                                return Ok((None, None));
-                            };
+                            let world = status.world.ok_or("ui-server-world-missing")?;
                             if world.rules.join_access == JoinAccess::NotAllowed {
                                 return Err("ui-server-join-not-allowed".into());
                             }

@@ -4,15 +4,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Bounded presentation bridge. Only settings proposals cross into the worker;
-/// no UI object, filesystem path, Core or player state is transported.
-pub type SetupUpdate = (sc_world::protocol::SetupState, String, sc_world::extensions::Capabilities);
-
-pub struct SetupChannel {
-    pub status: std::sync::mpsc::SyncSender<SetupUpdate>,
-    pub requests: std::sync::mpsc::Receiver<(sc_world::world_browser::Settings, String, Option<String>)>,
-}
-
 pub fn address(value: &str) -> Result<SocketAddr, &'static str> {
     value
         .trim()
@@ -246,7 +237,7 @@ pub fn manage(
     address: SocketAddr,
     credentials: &Path,
     action: crate::server_management::Action,
-) -> Result<(), String> {
+) -> Result<crate::server_management::ManagementReply, String> {
     use sc_world::protocol::{ClientMessage, ServerMessage, VERSION};
     let mut io = crate::server::ClientIo::connect(address)?;
     io.send(&ClientMessage::InspectServer {
@@ -275,15 +266,14 @@ pub fn manage(
     io.send(&ClientMessage::ManageServer {
         ciphertext: crate::server_management::seal(challenge, action)?,
     })?;
-    let error = exchange_until(
+    exchange_until(
         &mut io,
         std::time::Instant::now() + timeout,
         |message| match message {
-            ServerMessage::ManagementResult { error } => Some(error),
+            ServerMessage::ManagementResult(result) => Some(result),
             _ => None,
         },
-    )?;
-    if error.is_empty() { Ok(()) } else { Err(error) }
+    )?
 }
 
 #[cfg(not(target_arch = "wasm32"))]

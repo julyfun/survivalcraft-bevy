@@ -65,7 +65,7 @@ impl JoinPolicy {
             JoinAccess::Allowed => Ok(Self::Allowed),
             JoinAccess::PasswordRequired => match password.filter(|p| !p.is_empty()) {
                 Some(password) => Ok(Self::PasswordRequired {
-                    hash: Identity::hash_password_with(password, "ui-server-join-password-length")?,
+                    hash: hash_password(password, "ui-server-join-password-length")?,
                 }),
                 None => match current {
                     Self::PasswordRequired { hash } => {
@@ -84,7 +84,7 @@ impl JoinPolicy {
             Self::Allowed => Ok(()),
             Self::PasswordRequired { hash } => {
                 let password = password.ok_or("ui-server-join-password-required")?;
-                Identity::verify_hash(hash, password, "ui-server-join-password-invalid")
+                verify_hash(hash, password, "ui-server-join-password-invalid")
             }
         }
     }
@@ -133,8 +133,22 @@ impl Status {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub enum ManagementReply {
+    Authenticated(Box<Status>),
+    Created,
+    Updated,
+    Deleted,
+    CharacterUpdated,
+}
+
 #[derive(Deserialize, Serialize)]
 pub enum Action {
+    Authenticate {
+        world: Option<[u8; 16]>,
+        password: String,
+        token: Option<String>,
+    },
     Create {
         settings: Box<Settings>,
         password: String,
@@ -143,12 +157,10 @@ pub enum Action {
     },
     Edit {
         world: [u8; 16],
-        rules: Option<Rules>,
-        password: Option<String>,
+        rules: Rules,
+        password: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         join_password: Option<String>,
-        #[serde(default)]
-        character: Option<CharacterRename>,
     },
     DeleteWorld {
         world: [u8; 16],
@@ -165,12 +177,6 @@ pub enum Action {
         female: bool,
         skin: String,
     },
-}
-
-#[derive(Deserialize, Serialize)]
-pub struct CharacterRename {
-    pub token: String,
-    pub name: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -272,7 +278,6 @@ impl ServerKey {
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Identity {
     pub id: [u8; 16],
-    pub admin_hash: Option<String>,
     #[serde(default)]
     pub join_policy: JoinPolicy,
     pub next_player: u64,
@@ -280,60 +285,12 @@ pub struct Identity {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Identity {
-    pub fn create(password: Option<&str>, next_player: u64) -> Result<Self, String> {
-        let admin_hash = password.map(Self::hash_password).transpose()?;
+    pub fn create(next_player: u64) -> Result<Self, String> {
         Ok(Self {
             id: random()?,
-            admin_hash,
             join_policy: JoinPolicy::Allowed,
             next_player,
         })
-    }
-
-    pub fn hash_password(password: &str) -> Result<String, String> {
-        Self::hash_password_with(password, "ui-server-password-length")
-    }
-
-    pub(crate) fn hash_password_with(
-        password: &str,
-        length_error: &'static str,
-    ) -> Result<String, String> {
-        use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
-        if !valid_password(password) {
-            return Err(length_error.into());
-        }
-        let salt = SaltString::encode_b64(&random::<16>()?).map_err(|error| error.to_string())?;
-        Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
-            .map(|hash| hash.to_string())
-            .map_err(|error| error.to_string())
-    }
-
-    pub(crate) fn verify_hash(
-        hash: &str,
-        password: &str,
-        invalid_error: &'static str,
-    ) -> Result<(), String> {
-        use argon2::{Argon2, PasswordHash, PasswordVerifier};
-        let hash = PasswordHash::new(hash).map_err(|_| "Invalid password hash")?;
-        if password.len() <= MAX_PASSWORD_LEN
-            && Argon2::default()
-                .verify_password(password.as_bytes(), &hash)
-                .is_ok()
-        {
-            Ok(())
-        } else {
-            Err(invalid_error.into())
-        }
-    }
-
-    pub fn authorize(&self, id: [u8; 16], password: &str) -> Result<(), String> {
-        self.check(id)?;
-        let hash = self
-            .admin_hash
-            .as_ref()
-            .ok_or("ui-server-password-unconfigured")?;
-        Self::verify_hash(hash, password, "ui-server-password-invalid")
     }
 
     pub fn check(&self, id: [u8; 16]) -> Result<(), String> {
@@ -342,6 +299,65 @@ impl Identity {
         } else {
             Err("ui-server-world-changed".into())
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn hash_password(password: &str, length_error: &'static str) -> Result<String, String> {
+    use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
+    if !valid_password(password) {
+        return Err(length_error.into());
+    }
+    let salt = SaltString::encode_b64(&random::<16>()?).map_err(|error| error.to_string())?;
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn verify_hash(hash: &str, password: &str, invalid_error: &'static str) -> Result<(), String> {
+    use argon2::{Argon2, PasswordHash, PasswordVerifier};
+    let hash = PasswordHash::new(hash).map_err(|_| "Invalid password hash")?;
+    if password.len() <= MAX_PASSWORD_LEN
+        && Argon2::default()
+            .verify_password(password.as_bytes(), &hash)
+            .is_ok()
+    {
+        Ok(())
+    } else {
+        Err(invalid_error.into())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub struct AdminPassword {
+    hash: String,
+    last_failure: Option<std::time::Instant>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AdminPassword {
+    pub fn new(password: &str) -> Result<Self, String> {
+        Ok(Self {
+            hash: hash_password(
+                password,
+                "Invalid admin password: expected at least 6 characters and at most 128 bytes",
+            )?,
+            last_failure: None,
+        })
+    }
+
+    pub fn authorize_management(&mut self, password: &str) -> Result<(), String> {
+        if self
+            .last_failure
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1))
+        {
+            return Err("ui-server-management-retry".into());
+        }
+        verify_hash(&self.hash, password, "ui-server-password-invalid")
+            .inspect_err(|_| self.last_failure = Some(std::time::Instant::now()))
     }
 }
 
@@ -362,11 +378,8 @@ mod tests {
         assert!(valid_password("123456"));
         assert!(valid_password(&"a".repeat(128)));
         assert!(!valid_password(&"a".repeat(129)));
-        assert_eq!(
-            Identity::hash_password("12345").unwrap_err(),
-            "ui-server-password-length"
-        );
-        assert!(Identity::hash_password("123456").is_ok());
+        assert!(AdminPassword::new("12345").is_err());
+        assert!(AdminPassword::new("123456").is_ok());
     }
 
     #[test]

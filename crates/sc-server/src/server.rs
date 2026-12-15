@@ -4,6 +4,7 @@ use sc_world::{
     protocol::*,
     terrain::key,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use crate::server_setup::Service;
 use crate::wire::{Traffic, Wire};
 use bevy::{
@@ -616,9 +617,7 @@ pub struct Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     management_key: Option<Arc<crate::server_management::ServerKey>>,
     #[cfg(not(target_arch = "wasm32"))]
-    management_enabled: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    last_management: Option<Instant>,
+    admin: Option<crate::server_management::AdminPassword>,
     #[cfg(not(target_arch = "wasm32"))]
     join_failures: HashMap<std::net::IpAddr, Instant>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -715,9 +714,7 @@ impl Runtime {
             #[cfg(not(target_arch = "wasm32"))]
             management_key: None,
             #[cfg(not(target_arch = "wasm32"))]
-            management_enabled: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            last_management: None,
+            admin: None,
             #[cfg(not(target_arch = "wasm32"))]
             join_failures: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -755,15 +752,17 @@ impl Runtime {
         self.core.save()?;
         self.core.browser_snapshot()
     }
-    /// Keep the listening socket and already authenticated setup connections at
-    /// handoff. No second bind, reconnect or client-side world generation.
     pub fn adopt_listener(&mut self, listener: TcpListener) {
         self.listener = Some(listener);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn enable_management(&mut self, key: Arc<crate::server_management::ServerKey>) {
-        self.management_key = Some(key);
-        self.management_enabled = true;
+    pub(crate) fn enable_management(
+        &mut self,
+        key: Arc<crate::server_management::ServerKey>,
+        admin: crate::server_management::AdminPassword,
+    ) {
+        self.enable_server_key(key);
+        self.admin = Some(admin);
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn enable_server_key(&mut self, key: Arc<crate::server_management::ServerKey>) {
@@ -781,25 +780,6 @@ impl Runtime {
             self.listener.take()
         } else {
             None
-        }
-    }
-    pub fn admit_pending(&mut self, io: ServerIo) {
-        self.peers.push(Peer::new(io));
-    }
-    pub fn admit(&mut self, mut io: ServerIo, name: String, capabilities: sc_world::extensions::Capabilities) {
-        if let Err(reason) = self.core.check_client(VERSION, &capabilities) {
-            let _ = io.send(&ServerMessage::Error(reason.into()));
-            return;
-        }
-        let mut peer = Peer::new(io);
-        match peer.welcome(&mut self.core, name, None, false, false, String::new()) {
-            Ok(()) => self.peers.push(peer),
-            Err(reason) => {
-                let _ = peer.io.send(&ServerMessage::Error(reason));
-                if let Some(id) = peer.id {
-                    self.core.disconnect(id);
-                }
-            }
         }
     }
     pub fn address(&self) -> Option<SocketAddr> {
@@ -931,7 +911,10 @@ impl Runtime {
                             .as_ref()
                             .and_then(|key| key.challenge().ok());
                         let status = crate::server_management::Status::new(
-                            Some(self.core.online_info(token.as_deref())),
+                            Some(
+                                self.core
+                                    .online_info(token.as_deref(), self.admin.is_some()),
+                            ),
                             peer.management_challenge.clone(),
                         );
                         if peer.io.send(&ServerMessage::ServerInfo(status)).is_err() {
@@ -943,10 +926,14 @@ impl Runtime {
                     ClientMessage::ManageServer { ciphertext } if peer.id.is_none() => {
                         let challenge = peer.management_challenge.take();
                         let result = self.manage(challenge, &ciphertext);
-                        let reset_peers = result.as_ref().is_ok_and(|reset| *reset);
-                        let _ = self.peers[i].io.send(&ServerMessage::ManagementResult {
-                            error: result.err().unwrap_or_default(),
-                        });
+                        use crate::server_management::ManagementReply;
+                        let reset_peers = matches!(
+                            result,
+                            Ok(ManagementReply::Updated | ManagementReply::Deleted)
+                        );
+                        let _ = self.peers[i]
+                            .io
+                            .send(&ServerMessage::ManagementResult(result));
                         dead.push(i);
                         if reset_peers {
                             self.peers.clear();
@@ -1621,32 +1608,23 @@ impl Runtime {
         &mut self,
         challenge: Option<crate::server_management::Challenge>,
         ciphertext: &[u8],
-    ) -> Result<bool, String> {
-        use crate::server_management::Action;
+    ) -> Result<crate::server_management::ManagementReply, String> {
+        use crate::server_management::{Action, ManagementReply};
         let key = self
             .management_key
             .as_ref()
             .ok_or("ui-server-management-unavailable")?;
         let action = key.open_request(challenge, ciphertext)?;
-        if !self.management_enabled
-            && matches!(
-                action,
-                Action::Create { .. } | Action::Edit { .. } | Action::DeleteWorld { .. }
-            )
-        {
-            return Err("ui-server-management-unavailable".into());
-        }
         let online = self
             .core
             .online
             .as_ref()
             .ok_or("ui-server-management-unavailable")?;
         match action {
-            Action::Create { .. } => Err("World already exists".into()),
             Action::DeleteCharacter { world, token } => {
                 online.check(world)?;
                 self.core.delete_character(&token)?;
-                Ok(false)
+                Ok(ManagementReply::CharacterUpdated)
             }
             Action::EditCharacter {
                 world,
@@ -1657,34 +1635,31 @@ impl Runtime {
             } => {
                 online.check(world)?;
                 self.core.edit_character(&token, name, female, skin)?;
-                Ok(false)
+                Ok(ManagementReply::CharacterUpdated)
+            }
+            Action::Authenticate {
+                world: Some(world),
+                password,
+                token,
+            } => {
+                online.check(world)?;
+                self.authorize_management(&password)?;
+                let info = self.core.online_info(token.as_deref(), true);
+                Ok(ManagementReply::Authenticated(Box::new(
+                    crate::server_management::Status::new(Some(info), None),
+                )))
+            }
+            Action::Create { .. } | Action::Authenticate { world: None, .. } => {
+                Err("ui-server-world-changed".into())
             }
             Action::Edit {
                 world,
                 rules,
                 password,
                 join_password,
-                character,
             } => {
                 online.check(world)?;
-                let character = character
-                    .map(|rename| self.core.character_rename(rename))
-                    .transpose()?;
-                let join_password = join_password.filter(|p| !p.is_empty());
-                let rules_changed = rules.as_ref().is_some_and(|r| *r != self.core.rules());
-                if !rules_changed && join_password.is_none() {
-                    if let Some((id, name)) = character {
-                        self.core.rename_character(id, name)?;
-                    }
-                    return Ok(false);
-                }
-                let rules = rules.unwrap_or_else(|| self.core.rules());
-                self.authorize_management(
-                    world,
-                    password
-                        .as_deref()
-                        .ok_or("ui-server-edit-password-required")?,
-                )?;
+                self.authorize_management(&password)?;
                 self.core.save()?;
                 let path = self.core.storage.save.clone();
                 let lease = self._world_lock.as_ref().ok_or("World lease missing")?;
@@ -1693,7 +1668,7 @@ impl Runtime {
                 sc_sim::authority::edit::apply(
                     &draft,
                     rules,
-                    character.map(|(id, name)| sc_sim::authority::edit::PlayerEdit::Rename(id, name)),
+                    None,
                     join_password.as_deref(),
                     lease,
                     &catalog,
@@ -1701,10 +1676,11 @@ impl Runtime {
                 let mut config = sc_sim::world_extensions::saved_config(&path)?;
                 config.natural_spawning = self.core.simulation.natural_spawning();
                 self.core = Core::open(config, catalog)?;
-                Ok(true)
+                Ok(ManagementReply::Updated)
             }
             Action::DeleteWorld { world, password } => {
-                self.authorize_management(world, &password)?;
+                online.check(world)?;
+                self.authorize_management(&password)?;
                 self.core.save()?;
                 let path = self.core.storage.save.clone();
                 let parent = path.parent().ok_or("World directory missing")?;
@@ -1724,24 +1700,16 @@ impl Runtime {
                     return Err(error);
                 }
                 self.world_deleted = true;
-                Ok(true)
+                Ok(ManagementReply::Deleted)
             }
         }
     }
 
-    fn authorize_management(&mut self, world: [u8; 16], password: &str) -> Result<(), String> {
-        if self
-            .last_management
-            .is_some_and(|last| last.elapsed() < Duration::from_secs(1))
-        {
-            return Err("ui-server-management-retry".into());
-        }
-        self.last_management = Some(Instant::now());
-        self.core
-            .online
-            .as_ref()
+    fn authorize_management(&mut self, password: &str) -> Result<(), String> {
+        self.admin
+            .as_mut()
             .ok_or("ui-server-management-unavailable")?
-            .authorize(world, password)
+            .authorize_management(password)
     }
 
     fn authorize_join(
@@ -1798,6 +1766,7 @@ impl Runtime {
 #[derive(Resource)]
 enum Driver {
     Runtime(Box<Runtime>),
+    #[cfg(not(target_arch = "wasm32"))]
     Setup(Box<Service>),
 }
 
@@ -1805,6 +1774,7 @@ impl Driver {
     fn stopped(&self) -> bool {
         match self {
             Self::Runtime(runtime) => runtime.stop.load(Ordering::Acquire),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Setup(service) => service.stopped(),
         }
     }
@@ -1815,6 +1785,7 @@ impl Driver {
                 runtime.cycle();
                 Ok(())
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Setup(service) => service.cycle(),
         }
     }
@@ -1822,6 +1793,7 @@ impl Driver {
     fn finish(&self) -> Result<(), String> {
         match self {
             Self::Runtime(runtime) => runtime.finish(),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Setup(service) => service.finish(),
         }
     }
@@ -1881,6 +1853,7 @@ fn poll_transport(mut driver: ResMut<Driver>) {
     }
     match &mut *driver {
         Driver::Runtime(runtime) => runtime.poll_transport(),
+        #[cfg(not(target_arch = "wasm32"))]
         Driver::Setup(service) => service.poll_transport(),
     }
 }
@@ -1889,6 +1862,7 @@ pub fn run(runtime: Runtime, dedicated: bool) -> Result<(), String> {
     drive(Driver::Runtime(Box::new(runtime)), dedicated)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run_setup(service: Service) -> Result<(), String> {
     drive(Driver::Setup(Box::new(service)), true)
 }
