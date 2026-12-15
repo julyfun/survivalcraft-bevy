@@ -190,3 +190,65 @@ fn remote_session_drains_a_burst_and_resumes_its_sequence_after_a_half_open_conn
     stop.store(true, Ordering::Release);
     host.join().unwrap().unwrap();
 }
+
+#[test]
+fn moving_piston_packets_replace_shaft_and_colliders() {
+    use moving_blocks::{Block, Kind};
+    use sc_core::piston::{PistonMode, head_value};
+    let mut client = Client::dormant();
+    let mut world = Terrain::new(42, true);
+    let mut set = Set {
+        id: 1,
+        kind: Kind::Piston {
+            base: [0, 70, 0],
+            smoothness: [0., 0.5],
+        },
+        start: [0.01, 70., 0.],
+        position: [1., 70., 0.],
+        target: [3., 70., 0.],
+        velocity: [5., 0., 0.],
+        speed: 5.,
+        acceleration: 0.,
+        drag: 0.,
+        blocks: vec![Block {
+            offset: [0; 3],
+            value: head_value(PistonMode::Pushing, 1, false),
+        }],
+    };
+    for tick in 1..=2 {
+        if tick == 2 {
+            set.position[0] += 0.1;
+            set.blocks.push(Block {
+                offset: [-1, 0, 0],
+                value: head_value(PistonMode::Pushing, 1, true),
+            });
+        }
+        let packet = ServerMessage::MovingBlocks {
+            tick,
+            active: vec![set.clone()],
+            settled: vec![],
+        };
+        let bytes = serde_json::to_vec(&packet).unwrap();
+        let ServerMessage::MovingBlocks {
+            tick,
+            active,
+            settled,
+        } = serde_json::from_slice(&bytes).unwrap()
+        else {
+            panic!()
+        };
+        assert!(client.apply_moving(&mut world, tick, active, settled));
+        assert_eq!(client.moving[0].blocks, set.blocks);
+        assert_eq!(client.moving[0].kind, set.kind);
+        assert_eq!(client.moving_tick, tick);
+        let p = Vec3::new(0., 70., 0.);
+        assert_eq!(
+            world.moving.in_box(p, p + Vec3::ONE).count(),
+            set.blocks.len()
+        );
+    }
+    set.blocks.pop();
+    assert!(!client.apply_moving(&mut world, 3, vec![set], vec![]));
+    assert_eq!(client.moving_tick, 2);
+    assert_eq!(client.moving[0].blocks.len(), 2);
+}

@@ -31,6 +31,18 @@ pub struct Set {
 fn length(v: Vec3) -> f32 {
     f64::from(v.x * v.x + v.y * v.y + v.z * v.z).sqrt() as f32
 }
+pub fn piston_path(base: IVec3, normal: IVec3, length: i32, target: i32) -> (Vec3, Vec3) {
+    let inset = normal.as_vec3() * 0.01;
+    let mut start = base.as_vec3();
+    let mut end = (base + normal * (target - length)).as_vec3();
+    if target > length {
+        start += inset;
+    }
+    if target == 0 {
+        end += inset;
+    }
+    (start, end)
+}
 impl Set {
     pub fn advance(&mut self, dt: f32) -> bool {
         self.speed += self.acceleration * dt;
@@ -123,6 +135,11 @@ impl Set {
                 Kind::Piston { base, smoothness } => self.valid_piston(base, smoothness),
             }
     }
+    pub fn shaft_count(&self, base: IVec3, normal: IVec3) -> usize {
+        let travel = (Vec3::from(self.position) - base.as_vec3()).dot(normal.as_vec3());
+        let length = IVec3::from(self.blocks[0].offset).dot(normal);
+        (travel.ceil() as i32 + length - 1).clamp(0, 7) as usize
+    }
     fn valid_piston(&self, base: [i32; 3], smoothness: [f32; 2]) -> bool {
         let head = &self.blocks[0];
         let face = piston::head_face(head.value);
@@ -135,21 +152,29 @@ impl Set {
         let offset = IVec3::from(head.offset);
         let shaft = piston::head_value(mode, face, true);
         let count = self.blocks.partition_point(|b| b.value != shaft);
+        let origin = IVec3::from(base).as_vec3();
+        let axis = normal.as_vec3();
+        let travel = |p: [f32; 3]| (Vec3::from(p) - origin).dot(axis);
+        if !(0..=8).any(|i| normal * i == offset) {
+            return false;
+        }
+        let length = offset.as_vec3().dot(axis);
+        let target = (length + travel(self.target)).round();
+        let current = length + travel(self.position);
         (0..256).contains(&base[1])
             && base.iter().all(|v| v.unsigned_abs() < 8_000_000)
             && self.acceleration == 0.
             && self.drag == 0.
-            && smoothness.iter().all(|v| v.is_finite() && *v >= 0.)
-            && self.blocks.len() <= 16
+            && (0..4)
+                .any(|i| piston::speed_params(i) == (self.speed, (smoothness[0], smoothness[1])))
+            && (0. ..=8.).contains(&target)
+            && target != length
+            && (length.min(target)..=length.max(target)).contains(&current)
+            && piston_path(base.into(), normal, length as i32, target as i32)
+                == (Vec3::from(self.start), Vec3::from(self.target))
             && head.value == piston::head_value(mode, face, false)
-            && (0..=8).any(|i| normal * i == offset)
-            && (0..3).all(|i| {
-                let b = base[i] as f32;
-                let axis = normal[i].abs() as f32;
-                (self.start[i] - b).abs() <= axis
-                    && (self.target[i] - b).abs() <= 8. * axis
-                    && (self.position[i] - b).abs() <= 8. * axis
-            })
+            && (Vec3::from(self.position) - origin).cross(axis) == Vec3::ZERO
+            && self.blocks.len() == count + self.shaft_count(base.into(), normal)
             && (1..=9).contains(&count)
             && self.blocks.iter().enumerate().all(|(i, block)| {
                 if i < count {
@@ -350,6 +375,14 @@ mod tests {
             }
             .valid()
         );
+        set.position[0] = 2.;
+        assert!(!set.valid());
+        set.position[0] = -1.;
+        assert!(!set.valid());
+        set.position = set.start;
+        set.target[0] = 1.5;
+        assert!(!set.valid());
+        set.target[0] = 8.;
         set.blocks.resize(17, set.blocks[0].clone());
         assert!(!set.valid());
         set.blocks.clear();

@@ -73,7 +73,7 @@ fn wire_color(value: u32) -> [u8; 3] {
         DEFAULT
     }
 }
-pub fn generate(world: &Terrain, p: IVec3, value: u32) -> Geometry {
+pub fn generate(world: &Terrain, p: IVec3, value: u32, read: impl Fn(IVec3) -> u32) -> Geometry {
     let id = value & 1023;
     let mut result = Geometry::default();
     let Some(box_size) = center_size(id) else {
@@ -92,11 +92,11 @@ pub fn generate(world: &Terrain, p: IVec3, value: u32) -> Geometry {
         }
         let n = NORMALS[mount].as_vec3();
         let center = p.as_vec3() + Vec3::splat(0.5) - n * 0.5;
-        let rough = matches!(world.get(p - NORMALS[mount]), 2 | 7 | 8 | 6 | 62 | 72);
+        let rough = matches!(read(p - NORMALS[mount]) & 1023, 2 | 7 | 8 | 6 | 62 | 72);
         let mut used = 0u32;
         for (path, _, _) in
             electricity::connection_paths(CellFace::new(p.to_array(), mount as u8), |q| {
-                world.value(IVec3::from_array(q))
+                read(IVec3::from_array(q))
             })
         {
             let face = path[4] as usize;
@@ -143,7 +143,7 @@ pub fn generate(world: &Terrain, p: IVec3, value: u32) -> Geometry {
             let rgb = if id == 133 {
                 rgb
             } else {
-                wire_color(world.value(neighbor))
+                wire_color(read(neighbor))
             };
             let average = 0.5 * (local_light + intensity(world.light_at(neighbor)));
             let shade = [
@@ -212,7 +212,7 @@ mod tests {
         let value = sc_core::piston::BLOCK_ID;
         assert!(sc_world::shapes::variant(value).is_some());
         assert!(!supported(value));
-        let mesh = generate(&Terrain::new(42, true), IVec3::ZERO, value);
+        let mesh = generate(&Terrain::new(42, true), IVec3::ZERO, value, |_| 0);
         assert!(mesh.vertices.is_empty() && mesh.indices.is_empty());
     }
 
@@ -253,7 +253,7 @@ mod tests {
                 );
             }
             let p = IVec3::new(8, 65, 8);
-            let actual = generate(&world, p, world.value(p));
+            let actual = generate(&world, p, world.value(p), |q| world.value(q));
             let expected = case["vertices"].as_array().unwrap();
             assert_eq!(actual.vertices.len(), expected.len(), "{case}");
             for (a, e) in actual.vertices.iter().zip(expected) {

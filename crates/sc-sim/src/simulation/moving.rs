@@ -299,6 +299,21 @@ fn advance(
         {
             continue;
         }
+        if let Kind::Piston { base, .. } = set.kind {
+            let base = IVec3::from(base);
+            if !environment
+                .terrain
+                .chunks
+                .contains_key(&sc_world::terrain::key(base))
+            {
+                continue;
+            }
+            if !pistons::present(&environment.terrain, set, base) {
+                pistons::stop_motion(&mut environment, set, base);
+                environment.retire(entity, source_order.0, frame.tick, &mut commands);
+                continue;
+            }
+        }
         let previous = set.position;
         let reached = set.advance(frame.dt);
         if let Kind::Piston { base, .. } = set.kind {
@@ -326,20 +341,14 @@ fn advance(
                 }
             }
         }
-        if stop {
-            if reached && matches!(set.kind, Kind::Piston { .. }) {
-                set.position = previous;
-            }
-            set.snap_stop();
-            if let Kind::Piston { base, .. } = set.kind {
-                pistons::update_shaft(set, base.into());
-            }
-            environment.index.insert(entity, set.bounds(true));
-        }
         if stop || reached {
             if let Kind::Piston { base, .. } = set.kind {
+                if stop && reached {
+                    set.position = previous;
+                }
                 pistons::stop_motion(&mut environment, set, IVec3::from(base));
             } else {
+                set.snap_stop();
                 let p = Vec3::from_array(set.position).round().as_ivec3();
                 for block in &set.blocks {
                     environment.destroy(p + IVec3::from_array(block.offset), block.value);
@@ -351,6 +360,7 @@ fn advance(
                         .push((block.value, Vec3::from_array(set.position)));
                 }
             }
+            environment.index.insert(entity, set.bounds(true));
             environment.retire(entity, source_order.0, frame.tick, &mut commands);
         }
     }
@@ -379,15 +389,15 @@ fn finish(
     if events.error.is_some() {
         return;
     }
-    if state.had_sets {
-        state.revision += 1;
-    }
+    let mut changed = state.had_sets;
     for (entity, retired) in &retired {
         if frame.tick.saturating_sub(retired.tick) >= 120 {
+            changed = true;
             registry.retired.remove(&retired.order);
             commands.entity(entity).despawn();
         }
     }
+    state.revision += u64::from(changed);
     refresh(terrain, active);
 }
 fn refresh(mut terrain: ResMut<Terrain>, active: Query<(&MovingSet, &Order), Without<Retired>>) {

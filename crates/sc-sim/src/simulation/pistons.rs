@@ -108,10 +108,7 @@ fn start_motion(
         return false;
     }
     let (speed, (start, stop)) = piston::speed_params(settings.speed);
-    let origin = base.as_vec3();
-    let inset = normal.as_vec3() * 0.01;
-    let position = if extending { origin + inset } else { origin };
-    let destination = (base + normal * (target - length)).as_vec3();
+    let (position, destination) = moving_blocks::piston_path(base, normal, length, target);
     let mut set = Set {
         id: 0,
         kind: Kind::Piston {
@@ -120,12 +117,7 @@ fn start_motion(
         },
         start: position.to_array(),
         position: position.to_array(),
-        target: if target == 0 {
-            destination + inset
-        } else {
-            destination
-        }
-        .to_array(),
+        target: destination.to_array(),
         speed,
         acceleration: 0.,
         drag: 0.,
@@ -150,14 +142,13 @@ pub(super) fn update_shaft(set: &mut Set, base: IVec3) {
     let face = piston::head_face(head.value);
     let normal = NORMALS[face as usize];
     let offset = IVec3::from(head.offset);
-    let travel = (Vec3::from(set.position) - base.as_vec3()).dot(normal.as_vec3());
-    let count = (travel.ceil() as i32 + offset.dot(normal)).clamp(1, 8);
+    let count = set.shaft_count(base, normal);
     let Some(mode) = piston::head_mode(head.value) else {
         return;
     };
     let shaft = piston::head_value(mode, face, true);
     let first = set.blocks.partition_point(|b| b.value != shaft);
-    let size = first + count as usize - 1;
+    let size = first + count;
     set.blocks.truncate(size);
     while set.blocks.len() < size {
         let i = (set.blocks.len() - first + 1) as i32;
@@ -168,11 +159,17 @@ pub(super) fn update_shaft(set: &mut Set, base: IVec3) {
     }
 }
 
-pub(super) fn stop_motion(env: &mut Environment, set: &Set, base: IVec3) {
+pub(super) fn present(terrain: &Terrain, set: &Set, base: IVec3) -> bool {
+    let value = terrain.value(base);
+    piston::valid(value) && piston::face(value) == piston::head_face(set.blocks[0].value)
+}
+
+pub(super) fn stop_motion(env: &mut Environment, set: &mut Set, base: IVec3) {
+    set.snap_stop();
+    update_shaft(set, base);
     let origin = Vec3::from(set.position).round().as_ivec3();
     let value = env.terrain.value(base);
-    let present =
-        piston::valid(value) && piston::face(value) == piston::head_face(set.blocks[0].value);
+    let present = present(&env.terrain, set, base);
     for block in &set.blocks {
         let p = origin + IVec3::from(block.offset);
         if p != base && (present || block.value & 1023 != HEAD_BLOCK_ID) {
@@ -277,8 +274,6 @@ fn force_stop(
         if let Kind::Piston { base, .. } = set.kind
             && bases.contains(&base)
         {
-            set.snap_stop();
-            update_shaft(set, base.into());
             stop_motion(&mut env, set, base.into());
             env.retire(entity, order.0, frame.tick, &mut commands);
             env.state.revision += 1;

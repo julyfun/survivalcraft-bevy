@@ -452,9 +452,6 @@ impl Core {
                 sc_electric::electric_memory::Store::restore(rows)?;
         }
         if let Some(saved) = saved {
-            if !saved.moving_blocks.valid() {
-                return Err("Invalid saved moving blocks".into());
-            }
             core.simulation.restore_moving(saved.moving_blocks)?;
             *core.simulation.population_state_mut() = saved
                 .natural
@@ -781,6 +778,7 @@ impl Core {
                 && (!cfg!(all(target_arch = "wasm32", feature = "web-preview"))
                     || time.weather.precipitation_started(time.elapsed));
             if restore_weather_chunks
+                || core.simulation.moving_active().next().is_some()
                 || core.simulation.spread_state().has_work()
                 || core.simulation.pickable_count() > 0
                 || core.simulation.has_body_fire()

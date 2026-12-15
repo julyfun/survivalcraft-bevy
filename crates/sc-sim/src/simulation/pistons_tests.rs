@@ -175,9 +175,14 @@ fn piston_shaft_tracks_travel_and_latest_target_waits_for_next_period() {
     w.resource_mut::<Terrain>().chunks.insert(IVec2::ONE, chunk);
     step(w);
     assert_eq!(active(w).unwrap().blocks.len(), 1);
-    for _ in 0..4 {
-        step(w);
-    }
+    let advance_four = |w: &mut World| {
+        for _ in 0..4 {
+            let revision = w.resource::<State>().revision;
+            step(w);
+            assert!(w.resource::<State>().revision > revision);
+        }
+    };
+    advance_four(w);
     let set = active(w).unwrap();
     assert_eq!(set.blocks.len(), 3);
     assert!(
@@ -191,9 +196,7 @@ fn piston_shaft_tracks_travel_and_latest_target_waits_for_next_period() {
     check(w, 8);
     step(w);
     assert_eq!(active(w).unwrap().blocks.len(), 8);
-    for _ in 0..4 {
-        step(w);
-    }
+    advance_four(w);
     assert_eq!(active(w).unwrap().blocks.len(), 6);
     request(w, 2);
     settle(w);
@@ -369,4 +372,68 @@ fn piston_full_payload_round_trips_at_configured_limit() {
     request(w, 8);
     settle(w);
     check(w, 1);
+}
+
+#[test]
+fn piston_reload_rebuilds_input_and_lands_payload() {
+    use crate::authority::{Config, Core};
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        Core::open(
+            Config {
+                natural_spawning: false,
+                seed: 42,
+                flat: true,
+                survival: true,
+                save: dir.path().join("world.server.json"),
+                source: None,
+            },
+            Catalog::load(std::path::Path::new("assets")).unwrap(),
+        )
+        .unwrap()
+    };
+    let mut core = open();
+    for x in -1..=1 {
+        for z in -1..=1 {
+            core.simulation.terrain_mut().ensure(IVec2::new(x, z));
+        }
+    }
+    let w = &mut core.simulation.world;
+    put(w, 0, config(Pushing, 1));
+    put(w, 1, 2);
+    put(w, -1, electricity::set_voltage(138, 10));
+    w.resource_mut::<Terrain>()
+        .edit(BASE - IVec3::X - IVec3::Y, 2);
+    request(w, 6);
+    for _ in 0..5 {
+        step(w);
+    }
+    let saved = active(w).unwrap().clone();
+    assert!(saved.blocks.len() > 2);
+    core.save().unwrap();
+    for (obstacle, length) in [(None, 6), (Some(5), 3), (Some(0), 2)] {
+        let mut restored = open();
+        let w = &mut restored.simulation.world;
+        let set = active(w).unwrap();
+        assert_eq!(set.blocks, saved.blocks);
+        assert_eq!(set.position, saved.position);
+        assert_eq!(set.kind, saved.kind);
+        if let Some(i) = obstacle {
+            put(w, i, if i == 0 { 0 } else { 27 });
+        }
+        step(w);
+        circuits::run_frame(w, false).unwrap();
+        if obstacle == Some(0) {
+            assert!(active(w).is_none());
+            assert!((0..=length).all(|i| at(w, i) == 0));
+        } else {
+            assert_eq!(
+                w.resource::<circuits::Runtime>().piston_requests[&BASE.to_array()],
+                3
+            );
+            settle(w);
+            check(w, length);
+        }
+        assert_eq!(at(w, length + 1), 2);
+    }
 }

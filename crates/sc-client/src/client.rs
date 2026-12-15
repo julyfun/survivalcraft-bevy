@@ -7,6 +7,7 @@ use crate::{
 };
 use sc_sim::authority::Core;
 use sc_world::{
+    moving_blocks::{self, Set},
     protocol::*,
     terrain::{Chunk, Terrain, dirty_mesh_columns},
 };
@@ -54,8 +55,8 @@ struct Reconnect {
 
 #[derive(Resource)]
 pub struct Client {
-    pub moving: Vec<sc_world::moving_blocks::Set>,
-    pub settled: Vec<sc_world::moving_blocks::Set>,
+    pub moving: Vec<Set>,
+    pub settled: Vec<Set>,
     pub moving_tick: u64,
     pub rtt: crate::network_timing::RoundTrip,
     pub prediction: sc_world::movement_prediction::Prediction,
@@ -189,6 +190,23 @@ impl Welcome {
     }
 }
 impl Client {
+    fn apply_moving(
+        &mut self,
+        world: &mut Terrain,
+        tick: u64,
+        active: Vec<Set>,
+        settled: Vec<Set>,
+    ) -> bool {
+        if active.iter().chain(&settled).any(|s| !s.valid()) {
+            return false;
+        }
+        world.moving = moving_blocks::colliders(&active);
+        self.moving = active;
+        self.settled = settled;
+        self.moving_tick = tick;
+        true
+    }
+
     pub fn traffic(&self) -> Option<sc_server::wire::Traffic> {
         self.io.as_ref().and_then(ClientIo::traffic)
     }
@@ -1386,15 +1404,10 @@ pub fn receive(
                 active,
                 settled,
             } => {
-                if active.iter().chain(settled.iter()).any(|s| !s.valid()) {
+                if !client.apply_moving(&mut world, tick, active, settled) {
                     game.notice = "Invalid moving-block snapshot".into();
                     client.connected = false;
-                    continue;
                 }
-                world.moving = sc_world::moving_blocks::colliders(&active);
-                client.moving = active;
-                client.settled = settled;
-                client.moving_tick = tick;
             }
             ServerMessage::PlayerInventory {
                 inventory,
