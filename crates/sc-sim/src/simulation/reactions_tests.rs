@@ -372,7 +372,7 @@ fn ecs_voice_selection_and_listener_records_match_original_shared_audio_rng_and_
             }],
         );
         let events = app.world().resource::<Events>();
-        assert_eq!(events.save, expected.is_some());
+        assert!(!events.save);
         let expected: Vec<_> = expected
             .into_iter()
             .flat_map(|sound| {

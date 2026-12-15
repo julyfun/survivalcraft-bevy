@@ -562,9 +562,7 @@ fn publish_disease_effect(world: &mut World, effect: disease::Effect) -> Result<
                 clock,
             );
             if let Some(sound) = sound {
-                let result = effects::publish_material(world, sound, false);
-                world.resource_mut::<SaveRequest>().record(true);
-                result?;
+                effects::publish_material(world, sound, false)?;
             }
         }
         disease::Effect::Notice(player, notice) => {

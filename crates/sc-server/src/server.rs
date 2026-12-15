@@ -644,14 +644,16 @@ impl Peer {
     ) -> Result<usize, String> {
         let (id, token) =
             core.join_with_profile(name, token.as_deref(), update_name, female, skin)?;
-        if core.online.is_some()
-            && let Err(error) = core.save()
-        {
-            core.disconnect(id);
-            return Err(error);
+        let owner = core.local_owner;
+        if matches!(self.io, ServerIo::Local { .. }) {
+            core.local_owner.get_or_insert(id);
         }
-        if matches!(self.io, ServerIo::Local { .. }) && core.local_owner.is_none() {
-            core.local_owner = Some(id);
+        if core.online.is_some() {
+            core.save().inspect_err(|_| {
+                core.local_owner = owner;
+                core.disconnect(id);
+            })?;
+            core.simulation.acknowledge_save();
         }
         self.id = Some(id);
         self.born = Instant::now();
@@ -2654,7 +2656,7 @@ fn local_terrain_backpressure_pauses_streaming_preserves_snapshots_and_detects_d
         .is_err());
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn saved_broadcast_skips_unauthenticated_peers() {
     let directory = tempfile::tempdir().unwrap();
@@ -2671,6 +2673,7 @@ fn saved_broadcast_skips_unauthenticated_peers() {
     )
     .unwrap();
     let mut runtime = Runtime::new(core, None, Arc::default(), None).unwrap();
+    runtime.core.ensure_identity().unwrap();
     let mut joined = runtime.attach_local();
     let mut pending = runtime.attach_local();
     joined
@@ -2686,16 +2689,29 @@ fn saved_broadcast_skips_unauthenticated_peers() {
         })
         .unwrap();
     runtime.poll_io();
-    let _ = joined.receive().unwrap();
-    runtime.core.simulation.request_save(true);
+    let core = &runtime.core;
+    assert!(!core.simulation.save_requested());
+    let saved = Core::open(core.launch_config(), core.simulation.catalog().clone()).unwrap();
+    assert!(matches!(
+        joined.receive().unwrap().first(),
+        Some(ServerMessage::Welcome { player, token, .. })
+            if saved.local_owner == Some(*player) && saved.resume_player(token) == Some(*player)
+    ));
+    joined
+        .send(&ClientMessage::Command {
+            sequence: 1,
+            tick: core.tick(),
+            intent: Intent::Save,
+        })
+        .unwrap();
     runtime.cycle();
-    assert!(
-        joined
-            .receive()
-            .unwrap()
-            .iter()
-            .any(|m| matches!(m, ServerMessage::Saved { .. }))
-    );
+    assert!(matches!(
+        joined.receive().unwrap().as_slice(),
+        [
+            ServerMessage::Result { accepted: true, .. },
+            ServerMessage::Saved { .. }
+        ]
+    ));
     assert!(pending.receive().unwrap().is_empty());
 }
 

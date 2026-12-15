@@ -385,7 +385,6 @@ impl SoundContext<'_> {
             minimum,
             self.frame.game_time,
         ) {
-            self.events.save = true;
             for (&id, &at) in self.audience {
                 self.events.sounds.push((
                     id,
