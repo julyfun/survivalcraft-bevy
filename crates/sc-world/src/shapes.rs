@@ -97,6 +97,10 @@ pub fn load_mounted_shapes(
         .map_err(|error| format!("Cannot load {name} geometry: {error}"))
 }
 
+fn uses_electric_shapes(id: u16) -> bool {
+    matches!(id, 133 | 138 | 139 | 141 | 142)
+}
+
 pub fn block(id: u16) -> Option<&'static BlockShape> {
     if sc_electric::signal_converter::supported(u32::from(id)) {
         return crate::converter_shapes::block(id);
@@ -110,7 +114,7 @@ pub fn block(id: u16) -> Option<&'static BlockShape> {
     if sc_electric::logic_gates::supported(u32::from(id)) {
         return crate::logic_shapes::block(id);
     }
-    if matches!(id, 133 | 138 | 139 | 141 | 142) {
+    if uses_electric_shapes(id) {
         return crate::electric_shapes::block(id);
     }
     if matches!(id, 59 | 213) {
@@ -136,10 +140,10 @@ pub fn variant(value: u32) -> Option<&'static Variant> {
     if sc_electric::logic_gates::supported(value) {
         return crate::logic_shapes::variant(value);
     }
-    if sc_electric::electricity::supported(value) {
+    let id = (value & 1023) as u16;
+    if uses_electric_shapes(id) {
         return crate::electric_shapes::variant(value);
     }
-    let id = (value & 1023) as u16;
     let b = block(id)?;
     let data = value >> 14;
     let index = if matches!(id, 226 | 229) {

@@ -40,6 +40,75 @@ fn notify(state: &mut State, world: &mut Terrain) {
         state.changed(p)
     }
 }
+fn effects(state: &mut State, world: &mut Terrain) -> Vec<Effect> {
+    notify(state, world);
+    state.begin_frame(0.05);
+    let mut due = VecDeque::new();
+    std::iter::from_fn(|| state.next_effect(world, &mut due)).collect()
+}
+
+#[test]
+fn piston_has_one_input_only_node_for_all_six_faces() {
+    let cell = [0, 0, 0];
+    let request = |length| Effect::AdjustPiston { cell, length };
+    let mut world = Terrain {
+        ready: true,
+        ..Default::default()
+    };
+    let mut state = State::default();
+    world.change(cell, PISTON);
+    assert_eq!(effects(&mut state, &mut world), [request(0)]);
+    assert_eq!(state.nodes.len(), 1);
+    let id = state.by_face[&CellFace::new(cell, 0)];
+    let sides = [
+        [0, 0, 1],
+        [1, 0, 0],
+        [0, 0, -1],
+        [-1, 0, 0],
+        [0, 1, 0],
+        [0, -1, 0],
+    ];
+    for (face, source) in sides.into_iter().enumerate() {
+        let face = face as u8;
+        assert_eq!(state.by_face[&CellFace::new(cell, face)], id);
+        for port in 0..6 {
+            assert_eq!(connector(PISTON, face, port), Some(0));
+        }
+        world.change(source, set_data(141, 2 * u32::from(face) + 1));
+        assert_eq!(effects(&mut state, &mut world), [request(8)]);
+        assert_eq!(state.nodes[&id].output(face), 0.);
+        world.change(source, 0);
+        assert_eq!(effects(&mut state, &mut world), [request(0)]);
+    }
+    assert_eq!(connector(PISTON, 6, 0), None);
+    assert_eq!(connector(PISTON, 0, 6), None);
+}
+
+#[test]
+fn piston_requests_only_changes_in_maximum_input_length() {
+    let cell = [0, 0, 0];
+    let request = |length| Effect::AdjustPiston { cell, length };
+    let mut world = Terrain {
+        ready: true,
+        ..Default::default()
+    };
+    let mut state = State::default();
+    world.change(cell, PISTON);
+    for level in 0..16u8 {
+        world.change([1, 0, 0], set_voltage(138, level.into()));
+        let events = effects(&mut state, &mut world);
+        if (1..8).contains(&level) {
+            assert!(events.is_empty());
+        } else {
+            assert_eq!(events, [request(level.saturating_sub(7))]);
+        }
+    }
+    world.change([-1, 0, 0], set_voltage(138, 11));
+    assert!(effects(&mut state, &mut world).is_empty());
+    world.change([1, 0, 0], set_voltage(138, 6));
+    assert_eq!(effects(&mut state, &mut world), [request(4)]);
+}
+
 #[test]
 fn powered_trapdoor_toggles_once_per_rising_edge_and_requires_a_low_input() {
     let mut world = Terrain {

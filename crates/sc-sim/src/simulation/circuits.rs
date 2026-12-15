@@ -8,10 +8,17 @@ use std::collections::VecDeque;
 #[derive(Resource, Default)]
 pub struct Runtime {
     pub state: kernel::State,
+    pub piston_requests: BTreeMap<kernel::Point, u8>,
     chunks: BTreeSet<[i32; 2]>,
     pub indexed_cells: u64,
     pub evaluated: u64,
     pub detached: bool,
+}
+impl Runtime {
+    fn notify(&mut self, cell: kernel::Point, reset: bool) {
+        self.piston_requests.remove(&cell);
+        self.state.notify(cell, reset);
+    }
 }
 #[derive(Resource, Default)]
 struct Cursor {
@@ -106,17 +113,22 @@ fn advance(
                 }
             }
         }
-        if let Some(write) = runtime
+        while let Some(effect) = runtime
             .state
-            .next_write(&TerrainView(&terrain), &mut cursor.due)
+            .next_effect(&TerrainView(&terrain), &mut cursor.due)
         {
-            return Ok(Signal::Write(write));
+            match effect {
+                kernel::Effect::Write(write) => return Ok(Signal::Write(write)),
+                kernel::Effect::AdjustPiston { cell, length } => {
+                    runtime.piston_requests.insert(cell, length);
+                }
+            }
         }
         runtime.evaluated += runtime.state.simulated as u64;
         // Original native updates detached the graph until the entire frame ended.
         // Preserve that boundary, including the last-reset-wins notification order.
         for (cell, reset) in inbox.0.drain() {
-            runtime.state.notify(cell, reset);
+            runtime.notify(cell, reset);
         }
         let save = runtime.state.persistent.take_dirty();
         runtime.detached = false;
@@ -124,10 +136,11 @@ fn advance(
     })());
 }
 fn mark_modified(world: &mut World, cell: kernel::Point) {
-    if world.resource::<Runtime>().detached {
+    let mut runtime = world.resource_mut::<Runtime>();
+    if runtime.detached {
         world.resource_mut::<Inbox>().0.notify(cell, true);
     } else {
-        world.resource_mut::<Runtime>().state.modified(cell);
+        runtime.notify(cell, true);
     }
 }
 
@@ -157,7 +170,7 @@ pub(super) fn discard_chunks(world: &mut World, retained: &BTreeSet<[i32; 2]>) {
         .map(|cf| cf.cell)
         .collect();
     for point in points {
-        runtime.state.changed(point);
+        runtime.notify(point, false);
     }
 }
 

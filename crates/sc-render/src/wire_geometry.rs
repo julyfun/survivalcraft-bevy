@@ -52,21 +52,18 @@ fn jitter(position: Vec3, normal: Vec3) -> Vec3 {
     })) * 0.25
 }
 pub fn supported(value: u32) -> bool {
-    electricity::supported(value)
-        && !sc_electric::wire_through::supported(value)
-        && !sc_electric::trapdoor::is_trapdoor((value & 1023) as u16)
+    center_size(value & 1023).is_some()
 }
-fn center_size(id: u32) -> f32 {
-    // Mounted rotatable electric element placement parameters.
-    match id {
+fn center_size(id: u32) -> Option<f32> {
+    Some(match id {
         133 => 0.,
         138 => 0.72,
         139 => 0.875,
         141 | 142 => 0.25,
         137 | 134 | 184 => 0.5,
         140 | 143 | 156 | 135 | 145 | 224 | 146 | 180 | 181 => 0.375,
-        _ => unreachable!("unsupported wire geometry"),
-    }
+        _ => return None,
+    })
 }
 fn wire_color(value: u32) -> [u8; 3] {
     const DEFAULT: [u8; 3] = [79, 36, 21];
@@ -79,18 +76,14 @@ fn wire_color(value: u32) -> [u8; 3] {
 pub fn generate(world: &Terrain, p: IVec3, value: u32) -> Geometry {
     let id = value & 1023;
     let mut result = Geometry::default();
-    let mounts: Vec<_> = if id == 133 {
-        (0..6).filter(|f| value >> 14 & (1 << f) != 0).collect()
-    } else if supported(value) {
-        vec![if id == 138 {
-            4
-        } else {
-            electricity::mounted_face(value) as usize
-        }]
-    } else {
+    let Some(box_size) = center_size(id) else {
         return result;
     };
-    let box_size = center_size(id);
+    let mounts: Vec<_> = if id == 133 {
+        (0..6).filter(|f| value >> 14 & (1 << f) != 0).collect()
+    } else {
+        vec![electricity::mounted_face(value) as usize]
+    };
     let rgb = wire_color(value);
     let local_light = intensity(world.light_at(p));
     for mount in mounts {
@@ -215,6 +208,15 @@ pub fn generate(world: &Terrain, p: IVec3, value: u32) -> Geometry {
 mod tests {
     use super::*;
     #[test]
+    fn piston_keeps_its_static_shape_without_mounted_wires() {
+        let value = sc_core::piston::BLOCK_ID;
+        assert!(sc_world::shapes::variant(value).is_some());
+        assert!(!supported(value));
+        let mesh = generate(&Terrain::new(42, true), IVec3::ZERO, value);
+        assert!(mesh.vertices.is_empty() && mesh.indices.is_empty());
+    }
+
+    #[test]
     fn original_wire_ridges_connections_caps_colors_and_ground_jitter() {
         let source: serde_json::Value = serde_json::from_slice(
             sc_core::test_fixtures::include_json!("wire-terrain24/reference.json"),
@@ -223,7 +225,7 @@ mod tests {
         for row in source["centers"].as_array().unwrap() {
             assert_eq!(
                 center_size(row["id"].as_u64().unwrap() as u32),
-                row["size"].as_f64().unwrap() as f32
+                Some(row["size"].as_f64().unwrap() as f32)
             );
         }
         let mut world = Terrain::new(42, true);

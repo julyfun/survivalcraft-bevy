@@ -119,6 +119,42 @@ fn compare(actual: &kernel::State, expected: &kernel::State) {
 }
 
 #[test]
+fn piston_requests_follow_index_edits_and_unload() {
+    use sc_core::piston;
+    let mut authority = authority(false);
+    let cell = [0, 65, 0];
+    let source = [1, 65, 0];
+    authority.set_terrain(terrain(&[piston::BLOCK_ID, 138]));
+    let edit = |authority: &mut AuthorityWorld, point, value| {
+        authority
+            .terrain_mut()
+            .edit(IVec3::from_array(point), value);
+        notify_terrain_changed(&mut authority.world, point, value);
+    };
+    assert_eq!(run(&mut authority, 0.05), (vec![], false));
+    assert_eq!(authority.circuit().piston_requests[&cell], 8);
+    edit(&mut authority, source, kernel::set_voltage(138, 10));
+    run(&mut authority, 0.05);
+    assert_eq!(
+        authority.circuit().piston_requests,
+        BTreeMap::from([(cell, 3)])
+    );
+    authority.circuit_mut().piston_requests.clear();
+    edit(&mut authority, cell, piston::with_face(piston::BLOCK_ID, 5));
+    run(&mut authority, 0.05);
+    assert_eq!(authority.circuit().piston_requests[&cell], 3);
+    edit(&mut authority, cell, 0);
+    run(&mut authority, 0.05);
+    assert!(!authority.circuit().state.observes(cell));
+    assert!(authority.circuit().piston_requests.is_empty());
+    edit(&mut authority, cell, piston::BLOCK_ID);
+    run(&mut authority, 0.05);
+    assert_eq!(authority.circuit().piston_requests[&cell], 3);
+    authority.discard_circuits(&BTreeSet::new());
+    assert!(authority.circuit().piston_requests.is_empty());
+}
+
+#[test]
 fn ecs_circuits_match_scalar_clock_topology_and_ordered_writes() {
     for trace in reference()["networks"].as_array().unwrap() {
         let initial: Vec<_> = trace["initial"]

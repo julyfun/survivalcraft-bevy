@@ -1,4 +1,5 @@
 //! Device-independent, event-driven electric simulation. Terrain is supplied by the authority.
+use sc_core::piston::BLOCK_ID as PISTON;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io::Read,
@@ -38,6 +39,11 @@ impl<T: World + ?Sized> ReadWorld for T {
 pub struct Write {
     pub cell: Point,
     pub value: u32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Write(Write),
+    AdjustPiston { cell: Point, length: u8 },
 }
 /// First-notification order with last-notification reset flags, as in the source.
 #[derive(Default)]
@@ -120,6 +126,9 @@ pub fn validate_metadata() -> Result<(), &'static str> {
 pub fn connector(value: u32, mount: u8, face: u8) -> Option<u8> {
     if mount > 5 || face > 5 {
         return None;
+    }
+    if value & 1023 == PISTON {
+        return Some(0);
     }
     if crate::trapdoor::is_trapdoor((value & 1023) as u16) {
         let rotation = ((value >> 14) & 3) as u8;
@@ -218,7 +227,7 @@ pub fn wire(value: u32) -> bool {
 }
 pub fn supported(value: u32) -> bool {
     crate::wire_through::supported(value)
-        || matches!(value & 1023, 133 | 138 | 139 | 141 | 142)
+        || matches!(value & 1023, 133 | 138 | 139 | 141 | 142 | PISTON)
         || crate::trapdoor::is_trapdoor((value & 1023) as u16)
         || crate::logic_gates::supported(value)
         || crate::delay_gates::supported(value)
@@ -329,6 +338,7 @@ pub enum Kind {
     Wire,
     Battery,
     Lamp,
+    Piston,
     Trapdoor,
     Switch,
     Button,
@@ -363,6 +373,7 @@ enum Internal {
     Delay(crate::delay_gates::Timing),
     Memory(crate::stateful_electric::Memory),
     Converter(crate::signal_converter::Converter),
+    Piston { last_length: Option<u8> },
     Trapdoor { high: bool, armed: bool },
 }
 impl Node {
@@ -467,6 +478,7 @@ impl State {
             _ => 0.,
         };
         let internal = match kind {
+            Kind::Piston => Some(Internal::Piston { last_length: None }),
             Kind::Trapdoor => Some(Internal::Trapdoor {
                 high: false,
                 armed: false,
@@ -484,9 +496,9 @@ impl State {
             }
             _ => None,
         };
-        let node = Node {
+        let mut node = Node {
             kind,
-            cells: cells.clone(),
+            cells,
             connections: Vec::new(),
             voltage,
             pressed_voltage: f32::from(voltage_level(value)) / 15.,
@@ -496,11 +508,10 @@ impl State {
             rotation: (value >> 14 & 3) as u8,
             internal: internal.map(Box::new),
         };
-        let mut node = node;
         if let Some(Internal::Memory(memory)) = node.internal.as_deref() {
             node.voltage = memory.output(Some(0));
         }
-        for cf in cells {
+        for &cf in &node.cells {
             self.by_face.insert(cf, id);
             for (p, port, other_port) in paths(world, cf) {
                 let other_cf = CellFace::new(offset(cf.cell, [p[0], p[1], p[2]]), p[3] as u8);
@@ -636,6 +647,11 @@ impl State {
         }
         for point in normals {
             let value = world.read(point);
+            if value & 1023 == PISTON {
+                let cells = (0..6).map(|face| CellFace::new(point, face)).collect();
+                self.add(world, Kind::Piston, cells);
+                continue;
+            }
             let face = mounted_face(value);
             if face > 5 {
                 continue;
@@ -676,7 +692,7 @@ impl State {
         self.schedule(id, self.step + 1);
         true
     }
-    fn simulate(&mut self, world: &impl ReadWorld, id: u64) -> Option<Write> {
+    fn simulate(&mut self, world: &impl ReadWorld, id: u64) -> Option<Effect> {
         let node = self.nodes.get(&id)?;
         let inputs: Vec<_> = node
             .connections
@@ -728,6 +744,20 @@ impl State {
                 } else {
                     node.voltage = 0.
                 }
+            }
+            Kind::Piston => {
+                let Some(Internal::Piston { last_length }) = node.internal.as_deref_mut() else {
+                    unreachable!()
+                };
+                let voltage = inputs.into_iter().fold(0f32, f32::max);
+                let length = ((voltage * 15.999) as i32 - 7).max(0) as u8;
+                if last_length.replace(length) == Some(length) {
+                    return None;
+                }
+                return Some(Effect::AdjustPiston {
+                    cell: node.cells[0].cell,
+                    length,
+                });
             }
             Kind::Lamp => {
                 let elapsed = self.step - node.last_change;
@@ -811,7 +841,7 @@ impl State {
         if changed {
             self.schedule_outputs(id, self.step + 1)
         }
-        write
+        write.map(Effect::Write)
     }
     fn delay_predecessors(&self, mut id: u64) -> usize {
         let mut count = 0;
@@ -838,7 +868,7 @@ impl State {
             self.simulated += due.len();
             for id in due {
                 self.queued.remove(&(self.step, id));
-                if let Some(write) = self.simulate(world, id) {
+                if let Some(Effect::Write(write)) = self.simulate(world, id) {
                     world.change(write.cell, write.value);
                 }
             }
@@ -849,16 +879,16 @@ impl State {
         self.simulated = 0;
         self.remaining = (self.remaining + dt).min(0.1);
     }
-    pub fn next_write(
+    pub fn next_effect(
         &mut self,
         world: &impl ReadWorld,
         due: &mut VecDeque<u64>,
-    ) -> Option<Write> {
+    ) -> Option<Effect> {
         loop {
             while let Some(id) = due.pop_front() {
                 self.queued.remove(&(self.step, id));
-                if let Some(write) = self.simulate(world, id) {
-                    return Some(write);
+                if let Some(effect) = self.simulate(world, id) {
+                    return Some(effect);
                 }
             }
             if self.remaining < 0.01 {
