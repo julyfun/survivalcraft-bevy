@@ -23,7 +23,9 @@ fn fragment(in:VertexOutput,@builtin(front_facing) is_front:bool)->FragmentOutpu
     var out:FragmentOutput;
     var vertex_alpha=1.0;
     @if(VERTEX_COLORS) {vertex_alpha=in.color.a;}
-    if unlit {
+    let air=world_fog::parameters(material.base_color.a);
+    let model=!unlit && air.layer.w>0.5;
+    if unlit || model {
         input.world_position=in.world_position;
         input.frag_coord=in.position;
         input.material.flags=material.flags;
@@ -42,8 +44,8 @@ fn fragment(in:VertexOutput,@builtin(front_facing) is_front:bool)->FragmentOutpu
         }
         let alpha=v_color.a*material.base_color.a*tex.a;
         var srgb=world_fog::multiply_srgb(v_color.rgb,material.base_color.rgb)*world_fog::linear_to_srgb(tex.rgb);
+        if model {srgb*=world_fog::model_shade(in.world_normal);}
         out.color=alpha_discard(input.material.flags,input.material.alpha_cutoff,vec4<f32>(srgb,alpha));
-        let air=world_fog::parameters(material.base_color.a);
         if air.haze.w>0.0 && (input.material.flags & STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT)!=0u {
             input.material.flags=input.material.flags & ~STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
             out.color=world_fog::apply_srgb(air,out.color,input.world_position.xyz,vertex_alpha);
@@ -54,7 +56,6 @@ fn fragment(in:VertexOutput,@builtin(front_facing) is_front:bool)->FragmentOutpu
             input=pbr_input_from_standard_material(sample,is_front);
             input.material.base_color=alpha_discard(input.material.flags,input.material.alpha_cutoff,input.material.base_color);
             out.color=apply_pbr_lighting(input);
-            let air=world_fog::parameters(material.base_color.a);
             if air.haze.w>0.0 && (input.material.flags & STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT)!=0u {
                 input.material.flags=input.material.flags & ~STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
                 out.color=world_fog::apply(air,out.color,input.world_position.xyz,vertex_alpha);

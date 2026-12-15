@@ -27,6 +27,13 @@ fn srgb_to_linear(rgb:vec3<f32>)->vec3<f32> {
     let c=max(rgb,vec3<f32>(0.0));
     return select(pow((c+vec3<f32>(0.055))/1.055,vec3<f32>(2.4)),c/12.92,c<=vec3<f32>(0.04045));
 }
+fn model_shade(world_normal:vec3<f32>)->f32 {
+    let n=normalize(world_normal);
+    // Direction lengths encode the brightness of each terrain face.
+    let l1=vec3<f32>(0.12,0.25,0.34);
+    let l2=vec3<f32>(-0.12,0.25,-0.34);
+    return min(0.5+max(dot(n,l1),0.0)+max(dot(n,l2),0.0),1.0);
+}
 fn multiply_srgb(a_lin:vec3<f32>,b_lin:vec3<f32>)->vec3<f32> {
     return linear_to_srgb(a_lin)*linear_to_srgb(b_lin);
 }

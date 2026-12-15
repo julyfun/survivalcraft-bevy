@@ -1,5 +1,5 @@
 //! Read-only authoritative creature pose; per-animal injury/fade materials.
-use crate::air_fog_view::FogMaterial;
+use crate::{air_fog_view::FogMaterial, item_lighting::ModelLight};
 use bevy::{platform::time::Instant, prelude::*};
 use sc_client::{
     camera_motion::{Sample, Seat, Segment},
@@ -78,6 +78,7 @@ impl Sample for Frame {
 pub struct Grazer {
     id: u64,
     height: f32,
+    light: ModelLight,
     template: String,
     texture: Option<Handle<Image>>,
     alive: bool,
@@ -145,6 +146,7 @@ pub fn bind_legs(mut commands: Commands, nodes: NewBoneNodes) {
 }
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct View<'w> {
+    time: Res<'w, Time>,
     client: Res<'w, Client>,
     terrain: Res<'w, sc_world::terrain::Terrain>,
     game: Res<'w, sc_client::Session>,
@@ -173,6 +175,7 @@ pub fn update(
     mut materials: Materials,
 ) {
     let View {
+        time,
         client,
         terrain,
         game,
@@ -188,6 +191,8 @@ pub fn update(
         .map(|(i, v)| (v.id, i))
         .collect();
     let now = Instant::now();
+    let elapsed = time.elapsed_secs_f64();
+    let probe = |position: Vec3, height: f32| position + Vec3::Y * (0.95 * height);
     let rotation = |v: &CreatureView, yaw: f32| {
         let yaw = Quat::from_rotation_y(yaw);
         if v.model == "Boat"
@@ -230,6 +235,8 @@ pub fn update(
             let frame = animal.motion.sample(now);
             t.translation = frame.position;
             t.rotation = rotation(v, frame.yaw);
+            let point = probe(t.translation, animal.height);
+            animal.light.update(&terrain, point, elapsed);
             animal.alive = v.health > 0.;
             animal.pose = frame.pose;
         } else {
@@ -244,6 +251,7 @@ pub fn update(
             continue;
         }
         let frame = Frame::from(v);
+        let height = catalog.bodies.get(&v.model).map_or(1., |p| p.size[1]);
         let mut root = commands.spawn((
             Name::new(v.model.clone()),
             WorldAssetRoot(assets.load(format!(
@@ -255,7 +263,8 @@ pub fn update(
                 id: v.id,
                 template: v.model.clone(),
                 texture: texture(&assets, &v.model),
-                height: catalog.bodies.get(&v.model).map_or(1., |p| p.size[1]),
+                height,
+                light: ModelLight::new(&terrain, probe(frame.position, height), elapsed),
                 alive: v.health > 0.,
                 pose: frame.pose.clone(),
                 motion: Segment::new(frame, client.tick, now),
@@ -310,14 +319,15 @@ pub fn update(
         }
     }
     for (_, _, animal) in &herd {
+        let light = animal.light.tint;
+        let injury = animal.pose.injury;
+        let opacity = animal.pose.opacity;
         for owned in &animal.materials {
             let tint = owned.color.to_linear();
-            let injury = animal.pose.injury;
-            let opacity = animal.pose.opacity;
             let color = Color::linear_rgba(
-                tint.red,
-                tint.green * (1. - injury),
-                tint.blue * (1. - injury),
+                tint.red * light.red,
+                tint.green * light.green * (1. - injury),
+                tint.blue * light.blue * (1. - injury),
                 tint.alpha * opacity,
             );
             let alpha_mode = if opacity < 1. {

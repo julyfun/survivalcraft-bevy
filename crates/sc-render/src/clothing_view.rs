@@ -3,7 +3,7 @@ use sc_client::{
     Session,
     client::{AvatarAngles, AvatarPose, Client, PlayerAvatar},
 };
-use crate::air_fog_view::Uniform;
+use crate::{air_fog_view::Uniform, item_lighting::ModelLight};
 use sc_world::clothing;
 use bevy::{
     asset::RenderAssetUsages,
@@ -329,8 +329,7 @@ struct WorldVisual {
     root: Entity,
     visual: Visual,
     held: HeldVisual,
-    level: f32,
-    next_sample: f64,
+    light: ModelLight,
 }
 struct Visual {
     layers: Layers,
@@ -621,28 +620,6 @@ fn model_scale(female: bool) -> Vec3 {
     }
 }
 
-fn model_light(terrain: &sc_world::terrain::Terrain, point: Vec3) -> Option<f32> {
-    let p = point - Vec3::splat(0.5);
-    let base = p.floor().as_ivec3();
-    let mut corners = [[[0.; 2]; 2]; 2];
-    for (x, plane) in corners.iter_mut().enumerate() {
-        for (y, row) in plane.iter_mut().enumerate() {
-            for (z, level) in row.iter_mut().enumerate() {
-                let cell = base + IVec3::new(x as i32, y as i32, z as i32);
-                *level = f32::from(terrain.try_light_at(cell)?);
-            }
-        }
-    }
-    Some(crate::vertex_light::trilinear(corners, p - p.floor()).clamp(0., 15.))
-}
-
-fn model_tint(level: f32) -> Color {
-    let low = crate::render::light_intensity(level.floor() as u8);
-    let high = crate::render::light_intensity(level.ceil() as u8);
-    let value = low.lerp(high, level.fract());
-    Color::srgb(value, value, value)
-}
-
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct View<'w> {
     game: Res<'w, Session>,
@@ -891,13 +868,10 @@ pub fn update(
             continue;
         };
         transform.scale = model_scale(avatar_female);
-        let sample = || model_light(&terrain, pose.light_probe(&transform));
-        let next_sample = now + 0.1;
+        let point = pose.light_probe(&transform);
         let world = match display.avatars.entry(avatar.0) {
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let level = sample().unwrap_or_else(|| {
-                    f32::from(sc_world::lighting::sky(game.environment.sky, game.environment.moon))
-                });
+                let light = ModelLight::new(&terrain, point, now);
                 let Some(v) = visual(
                     layers,
                     &avatar_skin,
@@ -905,7 +879,7 @@ pub fn update(
                     &display.textures,
                     &mut images,
                     &mut materials,
-                    Some(model_tint(level)),
+                    Some(light.tint.into()),
                 ) else {
                     continue;
                 };
@@ -926,17 +900,14 @@ pub fn update(
                         texture: String::new(),
                         material: None,
                     },
-                    level,
-                    next_sample,
+                    light,
                 })
             }
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
         };
         let v = &mut world.visual;
-        if now >= world.next_sample {
-            world.next_sample = next_sample;
-            world.level = sample().unwrap_or(world.level);
-            let tint = model_tint(world.level);
+        if world.light.update(&terrain, point, now) {
+            let tint = Color::from(world.light.tint);
             for handle in &v.materials {
                 if materials.get(handle).is_some_and(|m| m.base.base_color != tint)
                     && let Some(mut material) = materials.get_mut(handle)
@@ -952,7 +923,7 @@ pub fn update(
             &mut commands,
             &mut world.held,
             pose,
-            world.level.round() as u8,
+            world.light.level.round() as u8,
             &catalog,
             &assets,
             &mut meshes,
@@ -1040,19 +1011,6 @@ fn capture(
 mod tests {
     use super::*;
     use sc_world::catalog::InHand;
-
-    #[test]
-    fn model_light_interpolates_cell_centers_and_requires_all_neighbors() {
-        let mut terrain = sc_world::terrain::Terrain::new(42, true);
-        let mut chunk = sc_world::terrain::Chunk::empty();
-        let mut light = sc_world::sections::LightSections::uniform(0);
-        light.set_index(0, 12);
-        chunk.light = Some(light);
-        terrain.chunks.insert(IVec2::ZERO, chunk);
-        assert_eq!(model_light(&terrain, Vec3::splat(0.5)), Some(12.));
-        assert_eq!(model_light(&terrain, Vec3::ONE), Some(1.5));
-        assert_eq!(model_light(&terrain, Vec3::new(0., 1., 1.)), None);
-    }
 
     #[test]
     fn third_person_held_transform_matches_block_spear_and_three_axis_order() {

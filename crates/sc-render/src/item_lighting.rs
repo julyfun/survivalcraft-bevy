@@ -1,11 +1,70 @@
-//! Pickable.Draw samples its raised resting position, before the sine bob.
+//! Terrain lighting for world models and dropped items.
 //! Scene light is replicated; a missing light chunk retains the last sample.
 use bevy::{
-    math::Vec3,
+    math::{IVec3, Vec3, VectorSpace},
     mesh::VertexAttributeValues,
-    prelude::{Color, Mesh},
+    prelude::{Color, LinearRgba, Mesh},
 };
-pub fn sample(world: &sc_world::terrain::Terrain, position: Vec3, previous: u8) -> u8 {
+use sc_world::terrain::Terrain;
+
+pub(crate) struct ModelLight {
+    pub level: f32,
+    pub tint: LinearRgba,
+    next_sample: f64,
+}
+
+impl ModelLight {
+    pub fn new(terrain: &Terrain, point: Vec3, now: f64) -> Self {
+        let level = model_light(terrain, point).unwrap_or_else(|| {
+            let sky = &terrain.environment;
+            f32::from(sc_world::lighting::sky(sky.sky, sky.moon))
+        });
+        Self::at(level, now)
+    }
+
+    fn at(level: f32, now: f64) -> Self {
+        Self {
+            level,
+            tint: model_tint(level),
+            next_sample: now + 0.1,
+        }
+    }
+
+    pub fn update(&mut self, terrain: &Terrain, point: Vec3, now: f64) -> bool {
+        if now < self.next_sample {
+            return false;
+        }
+        let next = Self::at(model_light(terrain, point).unwrap_or(self.level), now);
+        let changed = next.tint != self.tint;
+        *self = next;
+        changed
+    }
+}
+
+fn model_light(terrain: &Terrain, point: Vec3) -> Option<f32> {
+    let p = point - Vec3::splat(0.5);
+    let base = p.floor().as_ivec3();
+    let mut corners = [[[0.; 2]; 2]; 2];
+    for (x, plane) in corners.iter_mut().enumerate() {
+        for (y, row) in plane.iter_mut().enumerate() {
+            for (z, level) in row.iter_mut().enumerate() {
+                let cell = base + IVec3::new(x as i32, y as i32, z as i32);
+                *level = f32::from(terrain.try_light_at(cell)?);
+            }
+        }
+    }
+    Some(crate::vertex_light::trilinear(corners, p - p.floor()).clamp(0., 15.))
+}
+
+fn model_tint(level: f32) -> LinearRgba {
+    let low = crate::render::light_intensity(level.floor() as u8);
+    let high = crate::render::light_intensity(level.ceil() as u8);
+    let value = low.lerp(high, level.fract());
+    Color::srgb(value, value, value).to_linear()
+}
+
+/// Sample the raised resting position before the sine bob.
+pub fn sample(world: &Terrain, position: Vec3, previous: u8) -> u8 {
     let p = position.floor().as_ivec3();
     if !(0..255).contains(&p.y)
         || world
@@ -17,25 +76,25 @@ pub fn sample(world: &sc_world::terrain::Terrain, position: Vec3, previous: u8) 
     }
     let f = (position.y - p.y as f32 - 0.75).max(0.) / 0.25;
     let low = f32::from(world.display_light_at(p));
-    let high = f32::from(world.display_light_at(p + bevy::math::IVec3::Y));
+    let high = f32::from(world.display_light_at(p + IVec3::Y));
     (low + (high - low) * f) as u8
 }
 /// A pickable snapshot can arrive before the cell-removal packet. Bootstrap
 /// only fresh, unstuck drops from adjacent known transparent light, exactly as
 /// the terrain's one-cell display preview; never propagate or write authority.
-pub fn fresh(world: &sc_world::terrain::Terrain, position: Vec3, previous: u8, fresh: bool) -> u8 {
+pub fn fresh(world: &Terrain, position: Vec3, previous: u8, fresh: bool) -> u8 {
     let sampled = sample(world, position, previous);
     let p = position.floor().as_ivec3();
     if !fresh || sc_world::lighting::block(world.value(p)).transparent {
         return sampled;
     }
     [
-        bevy::math::IVec3::X,
-        bevy::math::IVec3::NEG_X,
-        bevy::math::IVec3::Y,
-        bevy::math::IVec3::NEG_Y,
-        bevy::math::IVec3::Z,
-        bevy::math::IVec3::NEG_Z,
+        IVec3::X,
+        IVec3::NEG_X,
+        IVec3::Y,
+        IVec3::NEG_Y,
+        IVec3::Z,
+        IVec3::NEG_Z,
     ]
     .into_iter()
     .filter_map(|d| {
@@ -87,5 +146,24 @@ pub fn shade(mesh: &mut Mesh, value: u32, light: u8) {
             Mesh::ATTRIBUTE_COLOR,
             vec![color([1.; 4], light); mesh.count_vertices()],
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::math::IVec2;
+
+    #[test]
+    fn model_light_interpolates_cell_centers_and_requires_all_neighbors() {
+        let mut terrain = sc_world::terrain::Terrain::new(42, true);
+        let mut chunk = sc_world::terrain::Chunk::empty();
+        let mut light = sc_world::sections::LightSections::uniform(0);
+        light.set_index(0, 12);
+        chunk.light = Some(light);
+        terrain.chunks.insert(IVec2::ZERO, chunk);
+        assert_eq!(model_light(&terrain, Vec3::splat(0.5)), Some(12.));
+        assert_eq!(model_light(&terrain, Vec3::ONE), Some(1.5));
+        assert_eq!(model_light(&terrain, Vec3::new(0., 1., 1.)), None);
     }
 }

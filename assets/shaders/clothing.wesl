@@ -15,9 +15,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     @if(WORLD_AVATAR) {
         let tex = textureSampleBias(base_color_texture, base_color_sampler, in.uv, view.mip_bias);
         if tex.a * material.base_color.a <= 0.0 { discard; }
-        let n = normalize(in.world_normal);
-        let diffuse = 0.5 + max(dot(n, vec3<f32>(0.12, 0.25, 0.34)), 0.0)
-                          + max(dot(n, vec3<f32>(-0.12, 0.25, -0.34)), 0.0);
+        let diffuse = world_fog::model_shade(in.world_normal);
         let srgb = world_fog::multiply_srgb(material.base_color.rgb, tex.rgb) * diffuse;
         out.color = vec4<f32>(srgb, 1.0);
         let air = world_fog::parameters(1.0);
