@@ -44,6 +44,7 @@ pub mod moving_view;
 pub mod on_fire_particles;
 pub mod on_fire_view;
 pub mod perspective;
+pub mod player_names;
 pub mod precipitation;
 pub mod render;
 pub mod screen_overlays;

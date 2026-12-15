@@ -704,7 +704,13 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
     }
     app.add_systems(
         PostUpdate,
-        first_person::sync_overlay_camera.before(bevy::camera::CameraUpdateSystems),
+        (
+            first_person::sync_overlay_camera.before(bevy::camera::CameraUpdateSystems),
+            player_names::update
+                .run_if(world_active)
+                .after(bevy::text::load_font_assets_into_font_collection)
+                .before(TransformSystems::Propagate),
+        ),
     );
     crate::plugins::install_client(app);
     Ok(())
