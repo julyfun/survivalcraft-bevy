@@ -433,7 +433,6 @@ pub fn drive(
     targets: Targets,
     mut events: MessageWriter<WindowEvent>,
     mut keyboard: MessageWriter<KeyboardInput>,
-    mut wheel: MessageWriter<bevy::input::mouse::MouseWheel>,
     window: Single<(Entity, &Window, &CursorOptions), With<PrimaryWindow>>,
     scene: TerrainView,
     time: Res<Time>,
@@ -940,24 +939,20 @@ pub fn drive(
             }
         }
         Step::Scroll(y) => {
-            let pause = game.page == Page::Pause;
-            if pause && state.phase == 8 {
+            if state.phase == 8 {
                 events.write(WindowEvent::CursorMoved(CursorMoved {
                     window: window.0,
-                    position: Vec2::new(window.1.width(), window.1.height()) * 0.5,
+                    position: window.1.size() * 0.5,
                     delta: None,
                 }));
-            }
-            if state.phase == if pause { 9 } else { 8 } {
-                let event = bevy::input::mouse::MouseWheel {
+            } else if state.phase == 9 {
+                events.write(WindowEvent::MouseWheel(bevy::input::mouse::MouseWheel {
                     window: window.0,
                     unit: bevy::input::mouse::MouseScrollUnit::Line,
                     phase: bevy::input::touch::TouchPhase::Moved,
                     x: 0.,
                     y,
-                };
-                events.write(WindowEvent::MouseWheel(event));
-                wheel.write(event);
+                }));
             }
             done = state.phase >= 20;
         }

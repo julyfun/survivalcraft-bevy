@@ -396,7 +396,6 @@ fn frontend_escape_returns_through_world_pages_without_quitting_home() {
     let directory = tempfile::tempdir().unwrap();
     let mut app = app(directory.path());
     app.init_resource::<bevy::input_focus::InputFocus>()
-        .init_resource::<bevy::input::mouse::AccumulatedMouseScroll>()
         .add_systems(Update, sc_ui_menu::world_menu::refresh.before(navigation));
     app.world_mut().resource_mut::<Session>().page = Page::NewWorld;
     escape(&mut app);

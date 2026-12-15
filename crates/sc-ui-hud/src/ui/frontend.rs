@@ -470,7 +470,8 @@ pub fn modal_list_dialog(
             ..default()
         },
         |p| {
-            list_dialog_contents(p, title, width, height, items);
+            let scroll = list_dialog_contents(p, title, width, height, items);
+            p.commands().entity(scroll).insert(bevy::ui_widgets::ScrollArea);
         },
     )
 }

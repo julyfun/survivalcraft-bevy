@@ -588,6 +588,7 @@ impl Browser {
 #[derive(Component)]
 pub struct Root;
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
+#[require(bevy::ui_widgets::ScrollArea)]
 pub struct MenuScroll(Page);
 #[derive(Component)]
 pub struct BusyDialog;
@@ -3083,8 +3084,6 @@ pub fn refresh(
     mut labels: Query<(&mut Text, Has<DialogErrorLabel>), With<ErrorLabel>>,
     mut create: Query<&mut Node, With<CreateButton>>,
     mut hint: Query<&mut Visibility, With<SeedHint>>,
-    mut scroll: Query<(&ComputedNode, &mut ScrollPosition), With<MenuScroll>>,
-    wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
     buttons: Query<(Entity, &Action, Has<InteractionDisabled>), With<frontend::ButtonStyle>>,
     directory: Option<Res<crate::server_directory::Directory>>,
     setup_sync: PlayerSetupSync,
@@ -3262,19 +3261,6 @@ pub fn refresh(
                 Visibility::Hidden
             };
         }
-    }
-    for (computed, mut position) in &mut scroll {
-        let mut y = (position.y - wheel.delta.y * 40.).max(0.);
-        if computed.size().y > 0. {
-            let max_y = ((computed.content_size().y - computed.size().y)
-                * computed.inverse_scale_factor())
-            .max(0.);
-            y = y.min(max_y);
-        }
-        position
-            .reborrow()
-            .map_unchanged(|position| &mut position.y)
-            .set_if_neq(y);
     }
     // Drop focus before hidden/despawned text fields can keep consuming input.
     if matches!(game.page, Page::Worlds | Page::Loading)

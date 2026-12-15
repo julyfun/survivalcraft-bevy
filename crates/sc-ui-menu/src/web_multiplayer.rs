@@ -188,7 +188,7 @@ impl Online {
 
     pub fn start_local(&mut self, transport: u32, game: &mut Session) {
         let socket = Socket::from_local(transport);
-        if !game.started && game.page == Page::Loading {
+        if !game.started && matches!(game.page, Page::Loading | Page::NewWorld) {
             self.start(Join::new(socket, None), game);
         }
     }
