@@ -7,6 +7,7 @@ pub mod bridge;
 pub mod camera_motion;
 pub mod capture_output;
 pub mod client;
+pub mod keybindings;
 pub mod network_timing;
 pub mod options;
 pub mod player;

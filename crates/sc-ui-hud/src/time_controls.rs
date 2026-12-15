@@ -4,7 +4,7 @@ use bevy::{
     prelude::*,
     ui_widgets::{Activate, Button},
 };
-use sc_client::{Page, Session, client::Client};
+use sc_client::{Page, Session, client::Client, keybindings, options::Options};
 use sc_world::{protocol::Intent, world_rules::Mode};
 
 #[derive(Component)]
@@ -199,16 +199,17 @@ pub fn activate(
 
 pub fn keyboard(
     keys: Res<ButtonInput<KeyCode>>,
+    options: Res<Options>,
     game: Res<Session>,
     mut client: ResMut<Client>,
     dialogs: Dialogs,
 ) {
-    if keys.just_pressed(KeyCode::KeyT)
+    if options.keybindings.just_pressed(keybindings::TIME, &keys)
         && game.playing
         && MoreAction::Time.visible(&game)
         && !dialogs.blocked()
     {
-        client.queue(Intent::CycleTime);
+        client.queue(MoreAction::Time.intent());
     }
 }
 
@@ -296,6 +297,7 @@ mod tests {
             .insert_resource(game)
             .insert_resource(connected_client())
             .init_resource::<MoreMenu>()
+            .init_resource::<Options>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<crate::creative_ui::CategoryDialog>()
             .add_systems(Update, (keyboard, update));

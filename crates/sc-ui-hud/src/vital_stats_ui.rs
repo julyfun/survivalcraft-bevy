@@ -1,8 +1,5 @@
 //! Client presentation and logical requests for the original vital stats panel.
-use sc_client::{
-    Page,
-    Session,
-};
+use sc_client::{Page, Session, keybindings, options::Options};
 use sc_world::{
     level_details::Reason,
     protocol::Intent,
@@ -606,7 +603,7 @@ pub fn navigation(
     mut game: ResMut<Session>,
     mut client: ResMut<sc_client::client::Client>,
     mut dialog: ResMut<DialogState>,
-    mut keys: ResMut<ButtonInput<KeyCode>>,
+    (mut keys, options): (ResMut<ButtonInput<KeyCode>>, Res<Options>),
     scroll: Res<AccumulatedMouseScroll>,
     mut viewport: Single<(&ComputedNode, &mut ScrollPosition), With<Scroll>>,
     editor: Option<Res<crate::edit_ui::State>>,
@@ -644,13 +641,13 @@ pub fn navigation(
         scroll_description(node, position, scroll.delta.y * step);
         return;
     }
-    if keys.just_pressed(KeyCode::KeyC) {
-        keys.clear_just_pressed(KeyCode::KeyC);
+    if options.keybindings.consume(keybindings::EQUIPMENT, &mut keys) {
         game.open_bench(2);
         game.clothing_open = true;
         client.queue(Intent::CloseCrafting);
-    } else if keys.just_pressed(KeyCode::KeyE) || keys.just_pressed(KeyCode::Escape) {
-        keys.clear_just_pressed(KeyCode::KeyE);
+    } else if options.keybindings.consume(keybindings::INVENTORY, &mut keys)
+        || keys.just_pressed(KeyCode::Escape)
+    {
         keys.clear_just_pressed(KeyCode::Escape);
         game.resume();
         client.queue(Intent::CloseCrafting);

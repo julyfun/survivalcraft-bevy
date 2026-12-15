@@ -1,4 +1,5 @@
 //! Client preferences data and persistence (UI lives in `sc-ui-menu::client_options`).
+use crate::keybindings::Keybindings;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -60,6 +61,8 @@ pub struct Options {
     pub move_sensitivity: f32,
     pub look_sensitivity: f32,
     pub controls: Controls,
+    #[serde(skip_serializing_if = "Keybindings::has_no_overrides")]
+    pub keybindings: Keybindings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_scale: Option<f32>,
     #[cfg(target_os = "android")]
@@ -82,6 +85,7 @@ impl Default for Options {
             move_sensitivity: crate::sensitivity::DEFAULT,
             look_sensitivity: crate::sensitivity::DEFAULT,
             controls: Controls::default(),
+            keybindings: Keybindings::default(),
             ui_scale: None,
             #[cfg(target_os = "android")]
             scene_resolution: None,

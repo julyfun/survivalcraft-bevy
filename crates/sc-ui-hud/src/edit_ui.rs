@@ -8,7 +8,7 @@ use bevy::{
     prelude::*,
     window::{PrimaryWindow, WindowEvent},
 };
-use sc_client::{Session, client::Client};
+use sc_client::{Session, client::Client, keybindings, options::Options};
 use sc_core::piston;
 use sc_i18n::i18n::I18n;
 use sc_world::electric_parameter::Kind;
@@ -354,6 +354,7 @@ fn resolve(
 pub fn navigation(
     mut state: ResMut<State>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
+    options: Res<Options>,
     mut game: ResMut<Session>,
     mut client: ResMut<Client>,
     world: Res<sc_world::terrain::Terrain>,
@@ -377,7 +378,9 @@ pub fn navigation(
         return;
     }
     if state.open() {
-        if keys.just_pressed(KeyCode::KeyC) || keys.just_pressed(KeyCode::KeyE) {
+        if options.keybindings.just_pressed(keybindings::EQUIPMENT, &keys)
+            || options.keybindings.just_pressed(keybindings::INVENTORY, &keys)
+        {
             state.close();
             state.closed = false; // The inventory handler owns this key.
         } else if edit {

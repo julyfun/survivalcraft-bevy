@@ -279,6 +279,7 @@ fn voltage_editor_gui_world_priority_unsupported_editor_and_body_occlusion() {
         world.insert_resource(game);
         world.insert_resource(client);
         world.insert_resource(keys);
+        world.init_resource::<sc_client::options::Options>();
         world.insert_resource(terrain);
         world.insert_resource(catalog);
         world.init_resource::<sc_ui_hud::edit_ui::State>();

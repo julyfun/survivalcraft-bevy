@@ -121,6 +121,7 @@ fn delay_editor_g_uses_world_priority_and_owned_item_inside_inventory() {
         world.insert_resource(game);
         world.insert_resource(client);
         world.insert_resource(keys);
+        world.init_resource::<sc_client::options::Options>();
         world.insert_resource(terrain);
         world.insert_resource(catalog);
         world.init_resource::<sc_ui_hud::edit_ui::State>();

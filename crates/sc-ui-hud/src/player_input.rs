@@ -8,7 +8,7 @@ use bevy::{
     prelude::*,
     window::PrimaryWindow,
 };
-use sc_client::{Page, Player, Session, client::Client, options};
+use sc_client::{Page, Player, Session, client::Client, keybindings as action, options};
 
 type Controls<'w> = (
     Res<'w, ButtonInput<KeyCode>>,
@@ -61,6 +61,8 @@ pub fn move_player(
     gesture: Option<Res<crate::inventory_ui::Gesture>>,
 ) {
     let (keys, motion, scroll, mouse, throwables, options, touches, mut touch) = controls;
+    let pressed = |action| options.keybindings.pressed(action, &keys);
+    let tapped = |action| options.keybindings.just_pressed(action, &keys);
     let touch_mode = options.controls == options::Controls::Touch;
     let touch_unit = touch_controls::touch_unit(window.as_deref().copied());
     let (pos, p, view) = &mut *camera;
@@ -122,22 +124,8 @@ pub fn move_player(
         };
         p.yaw = (p.yaw - look.x).rem_euclid(std::f32::consts::TAU);
         p.pitch = (p.pitch - look.y).clamp(-1.553, 1.553);
-        for (i, k) in [
-            KeyCode::Digit1,
-            KeyCode::Digit2,
-            KeyCode::Digit3,
-            KeyCode::Digit4,
-            KeyCode::Digit5,
-            KeyCode::Digit6,
-            KeyCode::Digit7,
-            KeyCode::Digit8,
-            KeyCode::Digit9,
-            KeyCode::Digit0,
-        ]
-        .iter()
-        .enumerate()
-        {
-            if keys.just_pressed(*k) {
+        for (i, slot) in action::HOTBAR.into_iter().enumerate() {
+            if tapped(slot) {
                 game.selected = i.min(game.inventory.visible.saturating_sub(1) as usize);
             }
         }
@@ -166,14 +154,12 @@ pub fn move_player(
     if control || mount.is_some() {
         pos.rotation = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.);
     }
-    let shift = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
-    let dir = |plus, minus| (keys.pressed(plus) as i8 - keys.pressed(minus) as i8) as f32;
-    let keyboard_z = dir(KeyCode::KeyS, KeyCode::KeyW);
+    let dir = |plus, minus| (pressed(plus) as i8 - pressed(minus) as i8) as f32;
+    let keyboard_z = dir(action::BACK, action::FORWARD);
     client.input.axes = if control {
         [
-            (dir(KeyCode::KeyD, KeyCode::KeyA) + touch.movement.x).clamp(-1., 1.),
-            f32::from(u8::from(keys.pressed(KeyCode::Space)))
-                - f32::from(u8::from(keys.any_pressed(shift))),
+            (dir(action::RIGHT, action::LEFT) + touch.movement.x).clamp(-1., 1.),
+            dir(action::JUMP, action::CROUCH),
             (keyboard_z + touch.movement.y).clamp(-1., 1.),
         ]
     } else {
@@ -189,8 +175,7 @@ pub fn move_player(
         && !game.just_entered
         && dialog.is_none_or(|d| !d.open)
         && !stats_modal;
-    if can_drop && keys.just_pressed(KeyCode::KeyQ) && game.inventory.slot(game.selected).count > 0
-    {
+    if can_drop && tapped(action::DROP) && game.inventory.slot(game.selected).count > 0 {
         client.queue(sc_world::protocol::Intent::Drop {
             slot: game.selected as u8,
             expected: game.inventory.slot(game.selected),
@@ -214,12 +199,12 @@ pub fn move_player(
         && (client.dig_pressed
             || (touch_dig && touch.dig_pressed)
             || (mouse_control && mouse.just_pressed(MouseButton::Left)));
-    client.input.jump |= (control && keys.just_pressed(KeyCode::Space)) || touch.jump;
+    client.input.jump |= (control && tapped(action::JUMP)) || touch.jump;
     client.input.view_directed_flight =
         client.view_directed_flight && keyboard_z == 0. && touch.movement.y != 0.;
-    client.input.toggle_flight |= control && !game.survival && keys.just_pressed(KeyCode::KeyF);
-    client.input.toggle_mount |= control && keys.just_pressed(KeyCode::KeyR);
-    client.input.toggle_crouch |= control && keys.any_just_pressed(shift);
+    client.input.toggle_flight |= control && !game.survival && tapped(action::FLIGHT);
+    client.input.toggle_mount |= control && tapped(action::MOUNT);
+    client.input.toggle_crouch |= control && tapped(action::CROUCH);
     let weapon = game
         .held()
         .is_some_and(|v| sc_world::weapon_aim::supported(v, &throwables));

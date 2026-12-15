@@ -452,6 +452,7 @@ fn app(directory: &std::path::Path) -> App {
         .insert_resource(sc_ui_hud::creative_ui::CategoryDialog::default())
         .insert_resource(sc_client::CaptureWindow(true))
         .insert_resource(sc_i18n::i18n::I18n::new(Some("en-US"), None).unwrap())
+        .init_resource::<sc_client::options::Options>()
         .init_resource::<ButtonInput<KeyCode>>()
         .add_observer(sc_ui_menu::world_menu::on_menu_action)
         .add_systems(Update, (navigation, crate::input).chain());
@@ -561,7 +562,6 @@ fn frontend_focus_loss_releases_controls_and_keeps_world_active() {
     let directory = tempfile::tempdir().unwrap();
     let mut app = app(directory.path());
     app.insert_resource(CaptureWindow(false))
-        .init_resource::<sc_client::options::Options>()
         .init_resource::<sc_ui_hud::inventory_ui::Gesture>()
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<AccumulatedMouseMotion>()

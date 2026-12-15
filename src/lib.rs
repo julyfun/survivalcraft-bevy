@@ -641,6 +641,7 @@ fn release_unfocused_controls(
 #[cfg(feature = "client")]
 fn input(
     keys: Res<ButtonInput<KeyCode>>,
+    options: Res<client_options::Options>,
     mut client: ResMut<client::Client>,
     mut game: ResMut<Session>,
     mut dialog: ResMut<creative_ui::CategoryDialog>,
@@ -664,16 +665,17 @@ fn input(
     ) {
         return;
     }
-    if dialog.open && keys.just_pressed(KeyCode::Escape) {
+    if dialog.open && escape {
         dialog.open = false;
         return;
     }
-    let equipment = keys.just_pressed(KeyCode::KeyC);
+    let tapped = |action| options.keybindings.just_pressed(action, &keys);
+    let equipment = tapped(keybindings::EQUIPMENT);
     if (game.playing || game.page == Page::Craft)
         && game.health > 0.
         && !game.sleep.as_ref().is_some_and(sleep::View::blocked)
         && game.intro.is_none()
-        && (equipment || keys.just_pressed(KeyCode::KeyE))
+        && (equipment || tapped(keybindings::INVENTORY))
     {
         game.inventory_panel(&mut client, equipment);
     } else if game.page == Page::Craft && escape {
@@ -683,7 +685,7 @@ fn input(
     } else if !game.playing
         && game.page == Page::Pause
         && client.connected
-        && keys.just_pressed(KeyCode::Enter)
+        && tapped(keybindings::RESUME)
     {
         game.resume_pause();
     }
