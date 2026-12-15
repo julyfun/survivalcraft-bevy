@@ -553,7 +553,6 @@ fn activate(
     mut game: ResMut<Session>,
     mut client: ResMut<sc_client::client::Client>,
     mut dialog: ResMut<DialogState>,
-    mut gesture: ResMut<crate::inventory_ui::Gesture>,
     editor: Option<Res<crate::edit_ui::State>>,
     mut commands: Commands,
     assets: Option<Res<AssetServer>>,
@@ -570,7 +569,6 @@ fn activate(
             game.clothing_open = false;
             game.playing = false;
             game.stats = None;
-            *gesture = Default::default();
             dialog.close();
             client.queue(Intent::CloseCrafting);
             client.queue(Intent::InspectStats);

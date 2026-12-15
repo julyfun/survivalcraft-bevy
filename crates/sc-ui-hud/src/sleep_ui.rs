@@ -111,14 +111,12 @@ pub fn setup(mut commands: Commands) {
 }
 pub fn close_panels(
     mut game: ResMut<Session>,
-    mut gesture: ResMut<crate::inventory_ui::Gesture>,
     mut dialog: ResMut<crate::creative_ui::CategoryDialog>,
 ) {
     if game.sleep.as_ref().is_some_and(sc_world::sleep::View::blocked) {
         if matches!(game.page, Page::Craft | Page::Stats) {
             game.resume();
         }
-        *gesture = Default::default();
         dialog.open = false;
     }
 }

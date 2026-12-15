@@ -15,7 +15,7 @@ use bevy::{
     ecs::system::SystemParam,
     input::{ButtonState, touch::TouchPhase},
     prelude::*,
-    window::{PrimaryWindow, WindowEvent},
+    window::{AppLifecycle, PrimaryWindow, WindowEvent, WindowFocused},
 };
 
 #[derive(Component)]
@@ -46,13 +46,26 @@ impl SlotPointer {
 pub struct Press {
     from: usize,
     source: Slot,
-    bench: Option<sc_world::protocol::BenchTarget>,
     point: Vec2,
     since: f64,
     pointer: SlotPointer,
     pub dragging: bool,
     held: bool,
 }
+
+impl Press {
+    fn single(&self, split: Option<usize>) -> bool {
+        self.pointer.right() || split == Some(self.from)
+    }
+}
+
+struct PendingMove {
+    sequence: u64,
+    from: usize,
+    source: Slot,
+    single: bool,
+}
+
 #[derive(Resource, Default)]
 pub struct Gesture {
     clothing_context: bool,
@@ -60,6 +73,7 @@ pub struct Gesture {
     cursor: Vec2,
     mouse_cursor: Vec2,
     pub pressed: Option<Press>,
+    pending: Vec<PendingMove>,
     pub split: Option<usize>,
     context: Option<sc_world::protocol::BenchTarget>,
     shift: u8,
@@ -78,6 +92,33 @@ impl Gesture {
 
     pub fn mouse_active(&self) -> bool {
         self.mouse_consumed || self.mouse_pressed()
+    }
+
+    fn pending_move(&self, from: usize) -> Option<&PendingMove> {
+        self.pending.iter().find(|m| m.from == from)
+    }
+
+    fn sync_moves(&mut self, game: &Session, client: &mut Client) {
+        // A successful Result can precede inventory and workbench updates.
+        // The following snapshot also covers accepted moves that transferred nothing.
+        self.pending.retain(|m| {
+            if client.connected
+                && client.snapshot_acknowledged < m.sequence
+                && game.inventory_slot(m.from) == m.source
+                && client.tracked_result(m.sequence) != Some(false)
+            {
+                return true;
+            }
+            client.forget_tracked(m.sequence);
+            false
+        });
+    }
+
+    fn cancel_moves(&mut self, client: &mut Client) {
+        self.pressed = None;
+        for m in self.pending.drain(..) {
+            client.forget_tracked(m.sequence);
+        }
     }
 }
 fn label(text: &str, size: f32) -> impl Bundle {
@@ -257,68 +298,60 @@ pub fn mount(
             ));
         });
 }
-fn queue_move(game: &Session, client: &mut Client, intent: Intent) {
-    if let Intent::ContainerMove {
-        bench,
-        from,
-        to,
-        source,
-        target,
-        single,
-        split,
-    } = intent
-    {
-        if game.clothing_open
-            && (from as usize >= sc_world::clothing::FIRST || to as usize >= sc_world::clothing::FIRST)
-        {
-            client.queue(Intent::ClothingMove {
-                from,
-                to,
+impl Gesture {
+    fn queue_move(
+        &mut self,
+        game: &Session,
+        client: &mut Client,
+        (origin, source): (usize, Slot),
+        destination: usize,
+        single: bool,
+        split: bool,
+    ) {
+        if self.pending_move(origin).is_some() {
+            return;
+        }
+        let target = game.inventory_slot(destination);
+        let (from, to) = (origin as u8, destination as u8);
+        let intent = if game.clothing_open && origin.max(destination) >= sc_world::clothing::FIRST {
+            Intent::ClothingMove { from, to, source, target, single, split }
+        } else if game.creative_inventory() {
+            let (Some(from), Some(to)) = (game.creative_slot(origin), game.creative_slot(destination))
+            else {
+                return;
+            };
+            Intent::CreativeMove {
+                from: from as u16,
+                to: to as u16,
                 source,
                 target,
                 single,
                 split,
-            });
-            return;
-        }
-        if game.creative_inventory() {
-            if let (Some(from), Some(to)) = (
-                game.creative_slot(from as usize),
-                game.creative_slot(to as usize),
-            ) {
-                client.queue(Intent::CreativeMove {
-                    from: from as u16,
-                    to: to as u16,
-                    source,
-                    target,
-                    single,
-                    split,
-                });
             }
+        } else if from < 26 && to < 26 {
+            Intent::InventoryMove { from, to, source, target, single, split }
+        } else if game.bench.position.is_none() || game.bench.target.is_some() {
+            Intent::ContainerMove {
+                bench: game.bench.target.clone(),
+                from,
+                to,
+                source,
+                target,
+                single,
+                split,
+            }
+        } else {
             return;
-        }
-        if from < 26 && to < 26 {
-            client.queue(Intent::InventoryMove {
-                from,
-                to,
-                source,
-                target,
-                single,
-                split,
-            });
-        } else if game.bench.position.is_none() || bench.is_some() {
-            client.queue(Intent::ContainerMove {
-                bench,
-                from,
-                to,
-                source,
-                target,
-                single,
-                split,
-            });
+        };
+
+        if split || game.inventory.creative {
+            client.queue(intent);
+        } else if let Some(sequence) = client.queue_tracked(intent) {
+            self.pending.push(PendingMove { sequence, from: origin, source, single });
         }
     }
 }
+
 type TitleFilter = (
     With<CraftTitle>,
     Without<Info>,
@@ -514,19 +547,29 @@ pub fn input(
     >,
 ) {
     gesture.mouse_consumed = false;
-    // Inventory UI clears the split source when the modal panel changes;
-    // ordinary help dialogs clear input while retaining that source.
-    if gesture.page != Some(game.page) {
-        gesture.pressed = None;
-        gesture.split = None;
+    let creative_context = game
+        .creative_inventory()
+        .then_some((game.inventory.category, game.inventory.page));
+    let page_changed = gesture.page != Some(game.page);
+    if page_changed {
         gesture.shift = 0;
         gesture.alt = 0;
-        gesture.page = Some(game.page);
     }
-    if gesture.weapon_context != game.weapon_edit {
-        gesture.pressed = None;
+    if page_changed
+        || gesture.context != game.bench.target
+        || gesture.creative_context != creative_context
+        || gesture.clothing_context != game.clothing_open
+        || gesture.weapon_context != game.weapon_edit
+    {
+        gesture.cancel_moves(&mut client);
         gesture.split = None;
+        gesture.page = Some(game.page);
+        gesture.context = game.bench.target.clone();
+        gesture.creative_context = creative_context;
+        gesture.clothing_context = game.clothing_open;
         gesture.weapon_context = game.weapon_edit;
+    } else {
+        gesture.sync_moves(&game, &mut client);
     }
     if editor.as_ref().is_some_and(|v| v.blocks())
         || (game.page == Page::Stats && stats_dialog.as_ref().is_some_and(|d| d.open()))
@@ -553,19 +596,6 @@ pub fn input(
             crate::ui::frontend::click(&mut commands, assets);
         }
     };
-    let creative_context = game
-        .creative_inventory()
-        .then_some((game.inventory.category, game.inventory.page));
-    if gesture.context != game.bench.target
-        || gesture.creative_context != creative_context
-        || gesture.clothing_context != game.clothing_open
-    {
-        gesture.pressed = None;
-        gesture.split = None;
-        gesture.context = game.bench.target.clone();
-        gesture.creative_context = creative_context;
-        gesture.clothing_context = game.clothing_open;
-    }
     let inventory_open = matches!(game.page, Page::Craft | Page::Stats);
     let playing = game.playing && crate::survival_hud::available(&game);
     if !inventory_open && !playing {
@@ -609,8 +639,12 @@ pub fn input(
             }
             continue;
         }
-        if matches!(event, WindowEvent::WindowFocused(e) if !e.focused) {
-            gesture.pressed = None;
+        if matches!(
+            event,
+            WindowEvent::WindowFocused(WindowFocused { focused: false, .. })
+                | WindowEvent::AppLifecycle(AppLifecycle::WillSuspend | AppLifecycle::Suspended)
+        ) {
+            gesture.cancel_moves(&mut client);
             gesture.shift = 0;
             gesture.alt = 0;
         }
@@ -699,25 +733,25 @@ pub fn input(
                     gesture.pressed = None;
                     continue;
                 }
-                gesture.pressed = hit(gesture.cursor).map(|from| Press {
-                    from,
-                    source: game.inventory_slot(from),
-                    bench: game.bench.target.clone(),
-                    point: gesture.cursor,
-                    since: time.elapsed_secs_f64(),
-                    pointer,
-                    dragging: false,
-                    held: false,
-                });
+                gesture.pressed = hit(gesture.cursor)
+                    .filter(|&from| gesture.pending_move(from).is_none())
+                    .map(|from| Press {
+                        from,
+                        source: game.inventory_slot(from),
+                        point: gesture.cursor,
+                        since: time.elapsed_secs_f64(),
+                        pointer,
+                        dragging: false,
+                        held: false,
+                    });
             } else if gesture
                 .pressed
                 .as_ref()
                 .is_some_and(|press| pointer == press.pointer)
                 && let Some(press) = gesture.pressed.take()
             {
-                if press.bench != game.bench.target {
-                    continue;
-                }
+                let origin = (press.from, press.source);
+                let single = press.single(gesture.split);
                 let Some(to) = hit(gesture.cursor) else {
                     if press.dragging
                         && press.source.count > 0
@@ -744,7 +778,7 @@ pub fn input(
                             inventory,
                             slot,
                             expected: press.source,
-                            single: press.pointer.right() || gesture.split == Some(press.from),
+                            single,
                             direction,
                         });
                     }
@@ -761,19 +795,7 @@ pub fn input(
                         continue;
                     }
                     if press.from != to && press.source.count > 0 {
-                        queue_move(
-                            &game,
-                            &mut client,
-                            Intent::ContainerMove {
-                                bench: game.bench.target.clone(),
-                                from: press.from as u8,
-                                to: to as u8,
-                                source: press.source,
-                                target: game.inventory_slot(to),
-                                single: press.pointer.right() || gesture.split == Some(press.from),
-                                split: false,
-                            },
-                        );
+                        gesture.queue_move(&game, &mut client, origin, to, single, false);
                     }
                 } else if !press.held && press.from == to {
                     if inventory_open
@@ -782,19 +804,7 @@ pub fn input(
                         && press.source.count > 0
                     {
                         if let Some(target) = game.acquire_other_slot(press.from) {
-                            queue_move(
-                                &game,
-                                &mut client,
-                                Intent::ContainerMove {
-                                    bench: game.bench.target.clone(),
-                                    from: press.from as u8,
-                                    to: target as u8,
-                                    source: press.source,
-                                    target: game.inventory_slot(target),
-                                    single: false,
-                                    split: true,
-                                },
-                            );
+                            gesture.queue_move(&game, &mut client, origin, target, false, true);
                         }
                     } else if gesture.split == Some(to) {
                         gesture.split = None;
@@ -819,19 +829,7 @@ pub fn input(
                             // into a visible server-rejection notice.
                             continue;
                         }
-                        queue_move(
-                            &game,
-                            &mut client,
-                            Intent::ContainerMove {
-                                bench: game.bench.target.clone(),
-                                from: from as u8,
-                                to: to as u8,
-                                source: game.inventory_slot(from),
-                                target: game.inventory_slot(to),
-                                single: true,
-                                split: true,
-                            },
-                        );
+                        gesture.queue_move(&game, &mut client, (from, source), to, true, true);
                     } else if to < 10 && game.selected != to {
                         game.selected = to;
                         click();
@@ -868,17 +866,16 @@ pub fn input(
 }
 fn visible_slot(game: &Session, gesture: &Gesture, index: usize) -> Slot {
     let mut slot = game.inventory_slot(index);
-    if !game.inventory.creative
-        && let Some(press) = gesture
-            .pressed
-            .as_ref()
-            .filter(|p| p.dragging && p.from == index && p.source.count > 0)
+    let drag = gesture
+        .pressed
+        .as_ref()
+        .filter(|p| p.dragging && p.from == index)
+        .map(|p| (p.source, p.single(gesture.split)))
+        .or_else(|| gesture.pending_move(index).map(|m| (m.source, m.single)));
+    if !game.inventory.creative && let Some((source, single)) = drag
+        && slot == source
     {
-        slot.count = if press.pointer.right() || gesture.split == Some(index) {
-            slot.count.saturating_sub(1)
-        } else {
-            0
-        };
+        slot.count = if single { slot.count.saturating_sub(1) } else { 0 };
     }
     slot
 }
@@ -1189,7 +1186,7 @@ pub fn drag_feedback(
     node.reborrow()
         .map_unchanged(|node| &mut node.top)
         .set_if_neq(Val::Px(ui_cursor.y - 80.));
-    let count = if press.pointer.right() || gesture.split == Some(press.from) {
+    let count = if press.single(gesture.split) {
         1
     } else {
         press.source.count

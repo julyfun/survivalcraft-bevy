@@ -330,14 +330,14 @@ impl Browser {
         #[cfg(not(all(target_arch = "wasm32", feature = "web-preview")))]
         true
     }
+    fn selected_entry(&self) -> Option<&Entry> {
+        self.entries.get(self.selected?)
+    }
     fn install_entries(&mut self, entries: Vec<Entry>) {
-        let selected = self
-            .selected
-            .and_then(|index| self.entries.get(index))
-            .map(|entry| entry.path.clone());
+        self.selected = self
+            .selected_entry()
+            .and_then(|selected| entries.iter().position(|entry| entry.path == selected.path));
         self.entries = entries;
-        self.selected =
-            selected.and_then(|path| self.entries.iter().position(|entry| entry.path == path));
         self.dirty = true;
     }
     pub fn connect(&mut self, address: SocketAddr, name: String) -> Result<(), String> {
@@ -426,10 +426,13 @@ impl Browser {
         cfg!(all(target_arch = "wasm32", feature = "web-preview"))
             && self.server_properties.is_none()
     }
-    fn original_join_access(&self) -> Option<sc_world::server_management::JoinAccess> {
+    fn original_rules(&self) -> Option<&sc_world::world_rules::Rules> {
         self.server_world()
-            .map(|world| world.rules.join_access)
-            .or_else(|| self.properties.as_ref().map(|draft| draft.rules.join_access))
+            .map(|world| &world.rules)
+            .or_else(|| self.properties.as_ref().map(|draft| &draft.rules))
+    }
+    fn has_world_form(&self, page: Page) -> bool {
+        page == Page::NewWorld || (page == Page::Properties && self.original_rules().is_some())
     }
     fn has_join_password_edit(&self) -> bool {
         !self.join_password.is_empty()
@@ -441,7 +444,9 @@ impl Browser {
             return Ok(None);
         }
         if self.join_password.is_empty() {
-            if self.original_join_access() == Some(JoinAccess::PasswordRequired) {
+            if self.original_rules().is_some_and(|rules| {
+                rules.join_access == JoinAccess::PasswordRequired
+            }) {
                 return Ok(None);
             }
             return Err("ui-server-join-password-required".into());
@@ -498,9 +503,7 @@ impl Browser {
     }
 
     fn can_edit_mode(&self) -> bool {
-        self.server_world()
-            .map(|world| &world.rules)
-            .or_else(|| self.properties.as_ref().map(|draft| &draft.rules))
+        self.original_rules()
             .is_some_and(|rules| rules.mode != sc_world::world_rules::Mode::Cruel)
     }
 
@@ -834,10 +837,6 @@ pub fn lifecycle(world: &mut World) {
                 browser.capabilities = extensions::capabilities();
                 browser.form = Settings::from_rules(&draft.rules, draft.seed.clone());
                 browser.properties = Some(Arc::new(draft));
-                browser.join_password.clear();
-                browser.mode_open = false;
-                browser.discard_open = false;
-                browser.delete_confirmation = None;
                 browser.dirty = true;
                 frontend::navigate_quietly(&mut world.resource_mut::<Session>(), Page::Properties);
             }
@@ -1232,7 +1231,11 @@ fn button(p: &mut ChildSpawnerCommands, key: &'static str, width: f32, action: A
         .with_children(|p| frontend::label(p, key, 21.))
         .observe(activate);
 }
-fn field(p: &mut ChildSpawnerCommands, field: Field, value: &str) {
+fn form_row(
+    p: &mut ChildSpawnerCommands,
+    label: &'static str,
+    control: impl FnOnce(&mut ChildSpawnerCommands),
+) {
     p.spawn(Node {
         align_items: AlignItems::Center,
         column_gap: px(20.),
@@ -1240,9 +1243,15 @@ fn field(p: &mut ChildSpawnerCommands, field: Field, value: &str) {
     })
     .with_children(|p| {
         p.spawn((
-            localized(field.label_key(), 24.),
+            localized(label, 24.),
             Node { width: px(280.), ..default() },
         ));
+        control(p);
+    });
+}
+
+fn field(p: &mut ChildSpawnerCommands, field: Field, value: &str) {
+    form_row(p, field.label_key(), |p| {
         text_field(p, field, value, px(400.), true);
     });
 }
@@ -1375,14 +1384,18 @@ fn version_text(locale: &I18n, key: &str, version: u32) -> String {
     locale.format(key, Some(&args))
 }
 
+fn entry_error_text(error: &EntryError, locale: &I18n) -> String {
+    match error {
+        EntryError::UnsupportedVersion(version) => {
+            version_text(locale, "ui-world-unsupported-version", *version)
+        }
+        EntryError::Unreadable(_) => locale.text("ui-world-damaged"),
+    }
+}
+
 fn world_details(entry: &Entry, locale: &I18n) -> String {
     if let Some(error) = &entry.error {
-        return match error {
-            EntryError::UnsupportedVersion(version) => {
-                version_text(locale, "ui-world-unsupported-version", *version)
-            }
-            EntryError::Unreadable(_) => locale.text("ui-world-damaged"),
-        };
+        return entry_error_text(error, locale);
     }
     let mut args = fluent_bundle::FluentArgs::new();
     args.set("mode", locale.mode_name(entry.mode));
@@ -1466,7 +1479,7 @@ fn error_label(p: &mut ChildSpawnerCommands) {
     ));
 }
 
-fn list_footer(p: &mut ChildSpawnerCommands, page: Page, browser: &Browser) {
+fn list_footer(p: &mut ChildSpawnerCommands, page: Page) {
     error_label(p);
     p.spawn(Node {
         width: percent(100.),
@@ -1495,13 +1508,6 @@ fn list_footer(p: &mut ChildSpawnerCommands, page: Page, browser: &Browser) {
                 button(p, "ui-world-new", 148., Action::New);
                 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
                 button(p, "ui-world-directory", 244., Action::Directory);
-                if browser
-                    .selected
-                    .and_then(|i| browser.entries.get(i))
-                    .is_some_and(|e| e.error.is_some())
-                {
-                    button(p, "ui-world-delete", 100., Action::Delete);
-                }
             } else {
                 button(p, "ui-world-play", 132., Action::PlayServer);
                 button(p, "ui-server-manage", 190., Action::ManageServers);
@@ -1692,7 +1698,7 @@ fn server_list(
             }
         }
     });
-    list_footer(p, page, browser);
+    list_footer(p, page);
 }
 
 fn active_busy_key(
@@ -1924,7 +1930,7 @@ fn message_dialog(
     let (title, message, actions): (_, _, &[_]) = match kind {
         MenuDialog::Error(_) => (
             "ui-web-error-title",
-            dialog_error_message(browser.error_dialogs.front().map_or("", String::as_str), locale),
+            error_message(browser.error_dialogs.front().map_or("", String::as_str), locale),
             &[("ui-help-ok", Action::CloseDialog)],
         ),
         MenuDialog::JoinPassword => (
@@ -2225,8 +2231,9 @@ pub fn draw(
                             );
                         }
                     });
-                    list_footer(p, game.page, &browser);
+                    list_footer(p, game.page);
                 } else if matches!(game.page, Page::NewWorld | Page::Properties) {
+                    let editable = browser.has_world_form(game.page);
                     p.spawn(Node {
                         flex_grow: 1.,
                         justify_content: JustifyContent::Center,
@@ -2235,63 +2242,27 @@ pub fn draw(
                         ..default()
                     })
                     .with_children(|p| {
+                        if !editable {
+                            error_label(p);
+                            return;
+                        }
                         field(p, Field::Name, &browser.form.name);
                         if game.page == Page::NewWorld {
                             field(p, Field::Seed, &browser.form.seed);
                         } else {
-                            p.spawn(Node {
-                                column_gap: Val::Px(20.),
-                                align_items: AlignItems::Center,
-                                ..default()
-                            })
-                            .with_children(|p| {
-                                p.spawn((
-                                    localized("ui-world-seed", 24.),
-                                    Node {
-                                        width: Val::Px(280.),
-                                        ..default()
-                                    },
-                                ));
+                            form_row(p, Field::Seed.label_key(), |p| {
                                 p.spawn((
                                     ReadOnlySeed,
                                     text(&browser.form.seed, 24.),
-                                    Node {
-                                        width: Val::Px(400.),
-                                        ..default()
-                                    },
+                                    Node { width: px(400.), ..default() },
                                     TextColor(Color::srgb_u8(160, 160, 160)),
                                 ));
                             });
                         }
-                        p.spawn(Node {
-                            column_gap: Val::Px(20.),
-                            align_items: AlignItems::Center,
-                            ..default()
-                        })
-                        .with_children(|p| {
-                            p.spawn((
-                                localized("ui-world-mode", 24.),
-                                Node {
-                                    width: Val::Px(280.),
-                                    ..default()
-                                },
-                            ));
-                            let key = mode_key(browser.form.mode);
-                            button(p, key, 310., Action::Mode);
+                        form_row(p, "ui-world-mode", |p| {
+                            button(p, mode_key(browser.form.mode), 310., Action::Mode);
                         });
-                        p.spawn(Node {
-                            column_gap: Val::Px(20.),
-                            align_items: AlignItems::Center,
-                            ..default()
-                        })
-                        .with_children(|p| {
-                            p.spawn((
-                                localized("ui-world-options", 24.),
-                                Node {
-                                    width: Val::Px(280.),
-                                    ..default()
-                                },
-                            ));
+                        form_row(p, "ui-world-options", |p| {
                             button(p, "ui-world-options-open", 310., Action::Options);
                         });
                         p.spawn((
@@ -2306,7 +2277,7 @@ pub fn draw(
                             error_label(p);
                         }
                     });
-                    if game.page == Page::Properties {
+                    if game.page == Page::Properties && editable {
                         p.spawn((
                             ErrorLabel,
                             text("", 20.),
@@ -2322,8 +2293,13 @@ pub fn draw(
                             ..default()
                         })
                         .with_children(|p| {
-                            button(p, "ui-world-apply", 190., Action::Apply);
-                            button(p, "ui-world-delete", 180., Action::Delete);
+                            if editable {
+                                button(p, "ui-world-apply", 190., Action::Apply);
+                            }
+                            if browser.server_world().is_some() || browser.selected_entry().is_some()
+                            {
+                                button(p, "ui-world-delete", 180., Action::Delete);
+                            }
                         });
                     }
                 }
@@ -2331,13 +2307,6 @@ pub fn draw(
         });
 }
 fn error_message(error: &str, locale: &I18n) -> String {
-    if error.is_empty() {
-        String::new()
-    } else {
-        dialog_error_message(error, locale)
-    }
-}
-fn dialog_error_message(error: &str, locale: &I18n) -> String {
     let key = match error {
         e if e.starts_with("ui-server-") || matches!(e, "ui-world-damaged" | "ui-world-version-unsupported" | "ui-world-invalid-name" | "ui-world-save-failed" | "ui-world-recovery-warning") => e,
         "Protocol version mismatch" => "ui-server-incompatible",
@@ -2518,11 +2487,7 @@ fn activate(
             }
         }
         Action::EditPlayer if game.page == Page::Worlds => {
-            if let Some(entry) = browser
-                .selected
-                .and_then(|i| browser.entries.get(i))
-                .filter(|e| e.has_owner)
-            {
+            if let Some(entry) = browser.selected_entry().filter(|e| e.has_owner) {
                 browser.request = Some(Request::EditPlayer(entry.path.clone()));
             }
         }
@@ -2678,13 +2643,18 @@ fn activate(
             frontend::navigate_quietly(&mut game, Page::NewWorld);
         }
         Action::Properties => {
-            if let Some(entry) = browser
-                .selected
-                .and_then(|index| browser.entries.get(index))
-                .filter(|entry| entry.error.is_none())
-            {
+            let Some(entry) = browser.selected_entry() else { return };
+            if entry.error.is_some() {
+                frontend::navigate_quietly(&mut game, Page::Properties);
+            } else {
                 browser.request = Some(Request::Properties(entry.path.clone()));
             }
+            browser.properties = None;
+            browser.error.clear();
+            browser.join_password.clear();
+            browser.mode_open = false;
+            browser.discard_open = false;
+            browser.delete_confirmation = None;
         }
         Action::Apply => {
             if browser.form.valid_text()
@@ -2709,11 +2679,8 @@ fn activate(
             frontend::navigate_quietly(&mut game, Page::Worlds);
         }
         Action::KeepEditing => browser.discard_open = false,
-        Action::Delete => {
-            browser.delete_confirmation = browser
-                .selected
-                .and_then(|i| browser.entries.get(i))
-                .cloned();
+        Action::Delete if game.page == Page::Properties => {
+            browser.delete_confirmation = browser.selected_entry().cloned();
         }
         Action::CancelDelete => browser.delete_confirmation = None,
         Action::ConfirmDelete => {
@@ -2732,7 +2699,7 @@ fn activate(
             }
         }
         Action::Play => play_selected(&mut browser, &mut game),
-        Action::Options if matches!(game.page, Page::NewWorld | Page::Properties) => {
+        Action::Options if browser.has_world_form(game.page) => {
             browser.options_parent = Some(game.page);
             browser.options_description = None;
             frontend::navigate_quietly(&mut game, Page::WorldOptions);
@@ -2942,7 +2909,7 @@ fn changes(
     Ok((&rules != original || browser.has_join_password_edit()).then_some(rules))
 }
 fn play_selected(browser: &mut Browser, game: &mut Session) {
-    if let Some(entry) = browser.selected.and_then(|i| browser.entries.get(i)).cloned() {
+    if let Some(entry) = browser.selected_entry().cloned() {
         if let Some(error) = entry.error {
             match error {
                 EntryError::Unreadable(_) => browser.show_error_dialog("ui-world-damaged".into()),
@@ -3186,7 +3153,7 @@ pub fn refresh(
             }
             Action::EditPlayer => !browser.busy() && match game.page {
                 Page::Multiplayer => directory.as_ref().is_some_and(|dir| !dir.busy() && dir.selected_character().is_some()),
-                Page::Worlds => browser.selected.and_then(|i| browser.entries.get(i)).is_some_and(|e| e.has_owner),
+                Page::Worlds => browser.selected_entry().is_some_and(|e| e.has_owner),
                 _ => false,
             },
             Action::PlayServer => directory.as_ref().is_some_and(|directory| {
@@ -3206,11 +3173,7 @@ pub fn refresh(
                     .is_some_and(|address| directory.addresses().contains(&address))
             }),
             Action::Play | Action::Properties => {
-                !browser.busy()
-                    && browser
-                        .selected
-                        .and_then(|index| browser.entries.get(index))
-                        .is_some_and(|entry| *action == Action::Play || entry.error.is_none())
+                !browser.busy() && browser.selected_entry().is_some()
             }
             Action::New => {
                 !browser.busy()
@@ -3273,17 +3236,23 @@ pub fn refresh(
         // later in this same frame. Each page consumes the navigation it owns.
         keys.clear_just_pressed(KeyCode::Escape);
     }
-    let world_form = matches!(game.page, Page::NewWorld | Page::Properties);
+    let world_form = browser.has_world_form(game.page);
     if !labels.is_empty() {
-        let status = if world_form && browser.error.is_empty() && !browser.form.valid_text() {
+        let status = if !browser.error.is_empty() {
+            error_message(&browser.error, &locale)
+        } else if game.page == Page::Properties && !world_form
+            && let Some(error) = browser.selected_entry().and_then(|entry| entry.error.as_ref())
+        {
+            entry_error_text(error, &locale)
+        } else if world_form && !browser.form.valid_text() {
             locale.text("ui-world-invalid-name")
-        } else if game.page == Page::Multiplayer && browser.error.is_empty()
+        } else if game.page == Page::Multiplayer
             && browser.join_password_prompt.is_none() && browser.admin_prompt.is_none()
             && directory.as_ref().is_some_and(|directory| directory.discovery_partial)
         {
             locale.text("ui-server-discovery-partial")
         } else {
-            error_message(&browser.error, &locale)
+            String::new()
         };
         let dialog_open = browser.join_password_prompt.is_some() || browser.admin_prompt.is_some();
         for (mut label, in_dialog) in &mut labels {
@@ -3749,17 +3718,11 @@ mod loading_tests {
         browser.entries = browser.library.list().unwrap();
         browser.selected = Some(0);
         let mut app = App::new();
-        app.insert_resource(browser)
-            .insert_resource(Session::from_welcome(&Welcome::menu()));
-        let mut activate_button = |action| {
-            let entity = app
-                .world_mut()
-                .spawn((Button, action))
-                .observe(activate)
-                .id();
-            app.world_mut().trigger(Activate { entity });
-        };
-        activate_button(Action::Delete);
+        let mut game = Session::from_welcome(&Welcome::menu());
+        game.page = Page::Worlds;
+        app.insert_resource(browser).insert_resource(game);
+        action(&mut app, Action::Properties);
+        action(&mut app, Action::Delete);
         assert!(
             app.world()
                 .resource::<Browser>()
@@ -3767,22 +3730,12 @@ mod loading_tests {
                 .is_some()
         );
         // Ordinary underlying controls cannot activate through a confirmation.
-        let entity = app
-            .world_mut()
-            .spawn((Button, Action::Play))
-            .observe(activate)
-            .id();
-        app.world_mut().trigger(Activate { entity });
+        action(&mut app, Action::Play);
         assert!(app.world().resource::<Browser>().request.is_none());
-        for action in [Action::CancelDelete, Action::Delete, Action::ConfirmDelete] {
-            let entity = app
-                .world_mut()
-                .spawn((Button, action))
-                .observe(activate)
-                .id();
-            app.world_mut().trigger(Activate { entity });
+        for step in [Action::CancelDelete, Action::Delete, Action::ConfirmDelete] {
+            action(&mut app, step);
             assert!(path.is_file()); // The presentation never deletes files.
-            if action == Action::CancelDelete {
+            if step == Action::CancelDelete {
                 assert!(
                     app.world()
                         .resource::<Browser>()
