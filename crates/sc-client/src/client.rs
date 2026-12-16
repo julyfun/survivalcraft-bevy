@@ -7,6 +7,7 @@ use crate::{
 };
 use sc_sim::authority::Core;
 use sc_world::{
+    locomotion,
     moving_blocks::{self, Set},
     protocol::*,
     terrain::{Chunk, Terrain, dirty_mesh_columns},
@@ -2000,7 +2001,15 @@ impl From<&RemotePlayerView> for AvatarTarget {
 }
 impl AvatarTarget {
     pub fn eye_height(self) -> f32 {
-        sc_world::locomotion::eye_offset(self.crouch, self.yaw).y
+        locomotion::eye_offset(self.crouch, self.yaw).y
+    }
+
+    fn on_foot(self) -> bool {
+        !self.dead && !self.flying && self.mount.is_none()
+    }
+
+    fn ground_crouch(self) -> f32 {
+        if self.on_foot() { self.crouch } else { 0. }
     }
 
     fn visible_held(self) -> u32 {
@@ -2009,14 +2018,11 @@ impl AvatarTarget {
 
     pub(crate) fn seated_eye(self, seats: &crate::camera_motion::Seats) -> Option<(Vec3, f32)> {
         let (feet, yaw) = seats.pose(self.mount?)?;
-        Some((
-            feet + sc_world::locomotion::eye_offset(self.crouch, self.yaw),
-            yaw,
-        ))
+        Some((feet + locomotion::eye_offset(self.crouch, self.yaw), yaw))
     }
 
     fn feet(self) -> Vec3 {
-        self.eye - sc_world::locomotion::eye_offset(self.crouch, self.yaw)
+        self.eye - locomotion::eye_offset(self.crouch, self.yaw)
     }
 }
 
@@ -2082,6 +2088,9 @@ pub struct AvatarAngles {
     pub hand2: Vec3,
     pub leg: f32,
     pub seated: f32,
+    pub crouch: f32,
+    pub phase: f32,
+    pub stride: f32,
 }
 
 fn range(a: f32, b: f32, x: f32) -> f32 {
@@ -2103,41 +2112,54 @@ impl AvatarAngles {
             ),
             hand1: hand(0.2, 100.),
             hand2: hand(-0.2, 300.),
-            leg: 0.,
-            seated: 0.,
+            ..Self::default()
         }
     }
 
-    fn world(target: AvatarTarget, t: f32, swing: f32, poke: f32) -> Self {
+    fn world(target: AvatarTarget, t: f32, phase: f32, stride: f32, poke: f32) -> Self {
         use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
         if target.dead {
             return Self::default();
         }
-        let yaw_limit = 80f32.to_radians();
         let spread = 0.15 * if target.flying { 4. } else { 1. };
         let aim = target.aim_hand;
         let weight = (aim / 1.4).clamp(0., 1.);
         let pitch = target.pitch * weight;
         let raise = if target.held != 0 { 0.3 } else { 0. };
+        let crouch = target.ground_crouch();
+        let fold = locomotion::crouch_weight(crouch);
+        let swing = phase.sin() * stride;
+        let arm = |idle: f32, spread: f32, side: f32| {
+            Vec3::new(
+                (idle - side * 0.65 * swing).lerp(62f32.to_radians() * (1. - weight), fold),
+                0.,
+                side * spread.lerp(17f32.to_radians(), fold),
+            )
+        };
+        let mut hand1 = arm(range(-0.1, 0.1, t), range(0., spread, 1.1 * t + 100.), -1.);
+        let mut hand2 = arm(
+            range(-0.1, 0.1, 0.9 * t + 200.),
+            range(0., spread, 1.05 * t + 300.),
+            1.,
+        );
+        hand1.x += (0.85 * aim + 0.6 * pitch).clamp(-1.4, 2.2);
+        hand1.y = -0.35 * weight;
+        hand2.x += raise
+            + FRAC_PI_2 * crate::bridge::poke_amount(poke)
+            + (aim + 0.7 * pitch).clamp(-1.4, 2.2);
         Self {
             head: Vec2::new(
-                range(-0.3, 0.3, 1.02 * t - 100.).clamp(-yaw_limit, yaw_limit),
-                (range(-0.3, 0.3, 0.96 * t - 200.) + target.pitch).clamp(-FRAC_PI_4, FRAC_PI_4),
+                (1. - fold) * range(-0.3, 0.3, 1.02 * t - 100.),
+                (range(-0.3, 0.3, 0.96 * t - 200.).lerp(-3f32.to_radians(), fold) + target.pitch)
+                    .clamp(-FRAC_PI_4, FRAC_PI_4),
             ),
-            hand1: Vec3::new(
-                range(-0.1, 0.1, t) + 0.65 * swing + (0.85 * aim + 0.6 * pitch).clamp(-1.4, 2.2),
-                -0.35 * weight,
-                -range(0., spread, 1.1 * t + 100.),
-            ),
-            hand2: Vec3::new(
-                range(-0.1, 0.1, 0.9 * t + 200.) - 0.65 * swing + raise
-                    + FRAC_PI_2 * crate::bridge::poke_amount(poke)
-                    + (aim + 0.7 * pitch).clamp(-1.4, 2.2),
-                0.,
-                range(0., spread, 1.05 * t + 300.),
-            ),
+            hand1,
+            hand2,
             leg: 0.9 * swing,
             seated: f32::from(target.mount.is_some()),
+            crouch,
+            phase,
+            stride,
         }
     }
 
@@ -2156,11 +2178,14 @@ impl AvatarAngles {
 
     fn approach(&mut self, target: Self, dt: f32) {
         let blend = (12. * dt).min(1.);
-        self.head = self.head.lerp(target.head, blend);
-        self.hand1 = self.hand1.lerp(target.hand1, blend);
-        self.hand2 = self.hand2.lerp(target.hand2, blend);
-        self.leg = self.leg.lerp(target.leg, blend);
-        self.seated = self.seated.lerp(target.seated, blend);
+        *self = Self {
+            head: self.head.lerp(target.head, blend),
+            hand1: self.hand1.lerp(target.hand1, blend),
+            hand2: self.hand2.lerp(target.hand2, blend),
+            leg: self.leg.lerp(target.leg, blend),
+            seated: self.seated.lerp(target.seated, blend),
+            ..target
+        };
     }
 }
 
@@ -2173,8 +2198,6 @@ fn avatar_time(game_time: f64, id: PlayerId) -> f32 {
 pub struct AvatarPose {
     feet: Vec3,
     yaw: Quat,
-    phase: f32,
-    stride: f32,
     fall: f32,
     poking: crate::bridge::PokePhase,
     held: u32,
@@ -2188,18 +2211,18 @@ impl AvatarPose {
         Self {
             feet: target.feet(),
             yaw: Quat::from_rotation_y(target.yaw),
-            phase: 0.,
-            stride: 0.,
             fall: 0.,
             poking: crate::bridge::PokePhase::new(target.poking),
             held: target.visible_held(),
-            angles: AvatarAngles::world(target, t, 0., target.poking),
+            angles: AvatarAngles::world(target, t, 0., 0., target.poking),
             hand_offset: Vec3::from_array(target.hand_offset),
             hand_rotation: Vec3::from_array(target.hand_rotation),
         }
     }
 
     fn advance(&mut self, target: AvatarTarget, dt: f32, t: f32) -> Transform {
+        use std::f32::consts::TAU;
+
         self.poking.advance(target.poking, dt);
         self.held = target.visible_held();
         let blend = (dt * 15.).min(1.);
@@ -2218,33 +2241,39 @@ impl AvatarPose {
             previous.lerp(next, blend)
         };
         self.yaw = self.yaw.slerp(Quat::from_rotation_y(target.yaw), blend);
-        let distance = if teleported || target.dead || target.flying || target.mount.is_some() {
-            0.
-        } else {
+        let distance = if !teleported && target.on_foot() {
             (self.feet - previous).xz().length()
+        } else {
+            0.
         };
-        self.phase = (self.phase + distance * 4.).rem_euclid(std::f32::consts::TAU);
-        let stride = (distance / dt.max(0.001) * 0.2).min(1.);
-        self.stride += blend * (stride - self.stride);
+        let fold = locomotion::crouch_weight(target.ground_crouch());
+        let speed = distance / dt.max(0.001);
+        // Short steps follow distance up to the full crouch cadence.
+        let cycles = (distance / 0.42).min(1.54 * dt);
+        let phase = (self.angles.phase + (distance * 4.).lerp(cycles * TAU, fold)).rem_euclid(TAU);
+        let stride = self
+            .angles
+            .stride
+            .lerp((speed / 5f32.lerp(0.65, fold)).min(1.), blend);
         self.fall = if target.dead {
             (self.fall + dt * 3.).min(1.)
         } else {
             0.
         };
-        let swing = self.phase.sin() * self.stride;
         self.angles.approach(
-            AvatarAngles::world(target, t, swing, self.poking.value()),
+            AvatarAngles::world(target, t, phase, stride, self.poking.value()),
             dt,
         );
         let fall = self.fall * self.fall;
         let tilt = Quat::from_rotation_x(fall * std::f32::consts::FRAC_PI_2);
-        let pivot = self.yaw * Vec3::NEG_Z * (0.5 * sc_world::locomotion::HEIGHT * fall);
+        let pivot = self.yaw * Vec3::NEG_Z * (0.5 * locomotion::HEIGHT * fall);
         Transform::from_translation(self.feet + pivot + Vec3::Y * (0.22 * fall))
             .with_rotation(self.yaw * tilt)
     }
 
     pub fn light_probe(&self, transform: &Transform) -> Vec3 {
-        transform.translation + transform.up() * (0.95 * sc_world::locomotion::HEIGHT)
+        let height = locomotion::stance_height(locomotion::HEIGHT, self.angles.crouch);
+        transform.translation + transform.up() * (0.95 * height)
     }
 
     pub fn held(&self) -> u32 {
@@ -2449,7 +2478,7 @@ fn avatar_pose_raises_right_arm_forward_on_strike_and_both_arms_on_aim() {
     let target = AvatarTarget::from(&remote);
     let mut pose = AvatarPose::new(target, 0.);
     assert_eq!(pose.held(), remote.held);
-    let rest = AvatarAngles::world(target, 0., 0., 0.);
+    let rest = AvatarAngles::world(target, 0., 0., 0., 0.);
     assert!(pose.angles.hand2.x > rest.hand2.x, "forward strike rotates +X");
     assert!(rest.hand2.x > 1. && rest.hand1.x > 1. && rest.hand1.y < 0.);
 

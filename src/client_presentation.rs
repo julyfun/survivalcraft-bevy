@@ -549,6 +549,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                 (
                     client::avatars.run_if(world_active),
                     (clothing_view::update, clothing_view::animate)
+                        .chain()
                         .run_if(clothing_view_active),
                 )
                     .chain()

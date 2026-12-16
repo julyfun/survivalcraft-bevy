@@ -8,6 +8,22 @@ use serde::{Deserialize, Serialize};
 pub const WIDTH: f32 = 0.5;
 pub const HEIGHT: f32 = 1.77;
 pub const EYE: f32 = 0.875 * HEIGHT;
+const CROUCH_THRESHOLD: f32 = 0.8;
+
+pub fn stance_height(standing: f32, crouch: f32) -> f32 {
+    if crouch >= CROUCH_THRESHOLD {
+        standing * 0.5
+    } else {
+        standing
+    }
+}
+
+/// Finish folding the body when the short collision box takes effect.
+pub fn crouch_weight(crouch: f32) -> f32 {
+    let t = (crouch / CROUCH_THRESHOLD).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum BodyId {
     Player(u64),
@@ -171,11 +187,7 @@ impl Body {
         Vec3::from_array(self.position) + eye_offset(self.crouch, yaw)
     }
     pub fn height(&self) -> f32 {
-        if self.crouch >= 0.8 {
-            0.5 * self.profile.size[1]
-        } else {
-            self.profile.size[1]
-        }
+        stance_height(self.profile.size[1], self.crouch)
     }
     fn size(&self) -> Vec3 {
         Vec3::new(self.profile.size[0], self.height(), self.profile.size[2])

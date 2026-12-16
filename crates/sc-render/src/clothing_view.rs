@@ -109,9 +109,11 @@ impl MaterialExtension for ClothingExtension {
         Ok(())
     }
 }
-#[derive(Deserialize)]
+type Vertex = [f32; 8];
+
+#[derive(Deserialize, Default)]
 pub struct Model {
-    pub vertices: Vec<[f32; 8]>,
+    pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
 }
 #[derive(Deserialize)]
@@ -129,8 +131,20 @@ pub fn geometry() -> Result<&'static Geometry, String> {
             include_bytes!("../../../data/clothing-geometry24.json.gz").as_slice(),
         ))
         .map_err(|error| format!("Invalid clothing geometry: {error}"))?;
-        if geometry.models.len() != 2 {
-            return Err("Clothing geometry requires inner and outer models".into());
+        if geometry.models.len() != RIG_LAYERS.len()
+            || geometry
+                .models
+                .iter()
+                .zip(RIG_LAYERS)
+                .any(|(model, parts)| {
+                    model.indices.len() != parts.iter().map(|(_, count)| count).sum::<usize>()
+                        || model
+                            .indices
+                            .iter()
+                            .any(|&i| i as usize >= model.vertices.len())
+                })
+        {
+            return Err("Invalid clothing mesh layout".into());
         }
         Ok(geometry)
     })
@@ -167,131 +181,177 @@ pub fn model_mesh(m: &Model) -> Mesh {
             .collect(),
     ))
 }
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
+
+const PELVIS: Vec3 = Vec3::new(0., 0.714, -0.008);
+const KNEE: f32 = 0.36;
+const LEG_X: f32 = 0.09;
+const SHOULDER: Vec3 = Vec3::new(0.181, 1.242, -0.003);
+const WRIST: f32 = 0.56;
+
+impl Model {
+    fn triangle(&mut self, face: [Vertex; 3]) {
+        for v in face {
+            let i = self
+                .vertices
+                .iter()
+                .position(|&p| p == v)
+                .unwrap_or_else(|| {
+                    self.vertices.push(v);
+                    self.vertices.len() - 1
+                });
+            self.indices.push(i as u32);
+        }
+    }
+
+    // Close each cut on its own UV chart. The bevels overlap as the knee folds.
+    fn cap(&mut self, a: Vertex, b: Vertex, depth: f32) {
+        let x = LEG_X * a[0].signum();
+        let y = depth.signum();
+        let bevel = |mut v: Vertex| {
+            v[0] = x.lerp(v[0], 0.8);
+            v[1] += depth * 0.68;
+            v[2] = PELVIS.z.lerp(v[2], 0.8);
+            let n = (Vec3::new(v[3], v[4], v[5]) + y * Vec3::Y).normalize_or_zero();
+            v[3..6].copy_from_slice(&n.to_array());
+            v
+        };
+        let tip = [
+            x,
+            KNEE + depth,
+            PELVIS.z,
+            0.,
+            y,
+            0.,
+            (a[6] + b[6]) * 0.5,
+            (a[7] + b[7]) * 0.5,
+        ];
+        let (p, q) = (bevel(a), bevel(b));
+        self.triangle([a, p, q]);
+        self.triangle([a, q, b]);
+        self.triangle([p, tip, q]);
+    }
+
+    fn split_leg(faces: impl Iterator<Item = [Vertex; 3]>, depth: f32) -> [Self; 2] {
+        let mut halves = [Self::default(), Self::default()];
+        for mut v in faces {
+            let below = |i: usize| v[i][1] < KNEE;
+            // Rotate the lone vertex to the front without changing winding.
+            let Some(i) =
+                (0..3).find(|&i| below(i) != below((i + 1) % 3) && below(i) != below((i + 2) % 3))
+            else {
+                halves[usize::from(below(0))].triangle(v);
+                continue;
+            };
+            v.rotate_left(i);
+            let [a, b, c] = v;
+            let cut = |p: Vertex| {
+                let (lo, hi) = if a[1] < KNEE { (a, p) } else { (p, a) };
+                let t = (KNEE - lo[1]) / (hi[1] - lo[1]);
+                let mut hit = std::array::from_fn(|j| lo[j].lerp(hi[j], t));
+                hit[1] = KNEE;
+                hit
+            };
+            let (p, q) = (cut(b), cut(c));
+            let [top, bottom] = &mut halves;
+            let (single, pair, extension) = if a[1] < KNEE {
+                (bottom, top, depth)
+            } else {
+                (top, bottom, -depth)
+            };
+            single.triangle([a, p, q]);
+            single.cap(p, q, extension);
+            pair.triangle([p, b, c]);
+            pair.triangle([p, c, q]);
+            pair.cap(q, p, -extension);
+        }
+        halves
+    }
+}
+
+#[derive(Component, Clone, Copy)]
 pub enum Bone {
     Body,
     Head,
-    Hand1,
-    Hand2,
-    Leg1,
-    Leg2,
-}
-
-impl Bone {
-    fn rotation(self, angles: &AvatarAngles) -> Quat {
-        // Column vectors apply spread, then swing, then the aiming yaw.
-        let hand = |v: Vec3| Quat::from_euler(EulerRot::YXZ, v.y, v.x, v.z);
-        let leg = |side: f32| {
-            Quat::from_rotation_x(side * angles.leg + 0.75 * angles.seated)
-                * Quat::from_rotation_z(side * 0.5 * angles.seated)
-        };
-        match self {
-            Self::Body => Quat::IDENTITY,
-            Self::Head => Quat::from_rotation_y(angles.head.x) * Quat::from_rotation_x(angles.head.y),
-            Self::Hand1 => hand(angles.hand1),
-            Self::Hand2 => hand(angles.hand2),
-            Self::Leg1 => leg(-1.),
-            Self::Leg2 => leg(1.),
-        }
-    }
+    Arm(usize),
+    Thigh(usize),
+    Shin(usize),
+    Grip,
 }
 
 struct RigPart {
     mesh: Handle<Mesh>,
     layer: usize,
-    pivot: Vec3,
     bone: Bone,
 }
 
 #[derive(Component)]
 pub struct AvatarHeldItem;
 
-enum RigView {
-    Preview,
-    World(Entity),
-}
-
 fn spawn_rig(
     commands: &mut Commands,
     root: Entity,
     rig: &[RigPart],
     materials: &[Handle<ClothingMaterial>],
-    view: RigView,
+    layers: RenderLayers,
 ) {
-    let layers = match view {
-        RigView::Preview => RenderLayers::layer(2),
-        RigView::World(_) => RenderLayers::default(),
-    };
     for part in rig {
-        let Some(material) = materials.get(part.layer) else {
-            continue;
-        };
-        let child = commands
-            .spawn((
+        if let Some(material) = materials.get(part.layer) {
+            commands.spawn((
                 Mesh3d(part.mesh.clone()),
                 MeshMaterial3d(material.clone()),
-                Transform::from_translation(part.pivot),
                 part.bone,
                 layers.clone(),
                 ChildOf(root),
-            ))
-            .id();
-        if part.bone == Bone::Hand2 && let RigView::World(item) = view {
-            commands.entity(item).insert(ChildOf(child));
+            ));
         }
     }
 }
 
-fn avatar_rig(geometry: &Geometry, meshes: &mut Assets<Mesh>) -> Vec<RigPart> {
+const RIG_LAYERS: [&[(Bone, usize)]; 2] = {
     use Bone::*;
-    // Bind-pose indices follow the original mesh order, with layer-specific pivots.
-    let layers: [&[(Bone, usize, Vec3)]; 2] = [
+    [
         &[
-            (Hand2, 60, Vec3::new(0.181, 1.242, -0.003)),
-            (Head, 96, Vec3::new(0.000006, 1.380558, 0.023484)),
-            (Leg2, 72, Vec3::new(0.020, 0.712, -0.008)),
-            (Leg1, 72, Vec3::new(-0.020, 0.712, -0.008)),
-            (Hand1, 60, Vec3::new(-0.181, 1.242, -0.003)),
-            (Body, 192, Vec3::ZERO),
+            (Arm(1), 60),
+            (Head, 96),
+            (Thigh(1), 72),
+            (Thigh(0), 72),
+            (Arm(0), 60),
+            (Body, 192),
         ],
-        &[
-            (Leg2, 102, Vec3::new(0.021, 0.717, -0.009)),
-            (Head, 90, Vec3::new(0.000006, 1.38555, 0.023404)),
-            (Leg1, 102, Vec3::new(-0.021, 0.717, -0.009)),
-            (Body, 144, Vec3::ZERO),
-        ],
-    ];
+        &[(Thigh(1), 102), (Head, 90), (Thigh(0), 102), (Body, 144)],
+    ]
+};
+
+fn avatar_rig(geometry: &Geometry, meshes: &mut Assets<Mesh>) -> Vec<RigPart> {
     let mut parts = Vec::new();
-    for (layer, (model, ranges)) in geometry.models.iter().zip(layers).enumerate() {
-        let mut indices = model.indices.as_slice();
-        for &(bone, count, pivot) in ranges {
-            let Some((part, remaining)) = indices.split_at_checked(count) else {
-                return Vec::new();
-            };
-            indices = remaining;
-            let (Some(&first), Some(&last)) = (part.iter().min(), part.iter().max()) else {
-                continue;
-            };
-            let Some(range) = model.vertices.get(first as usize..=last as usize) else {
-                return Vec::new();
-            };
-            let vertices = range
-                .iter()
-                .map(|v| {
-                    let [x, y, z] = (Vec3::new(v[0], v[1], v[2]) - pivot).to_array();
-                    [x, y, z, v[3], v[4], v[5], v[6], v[7]]
-                })
-                .collect();
-            let indices = part.iter().map(|index| index - first).collect();
+    for (layer, (model, ranges)) in geometry.models.iter().zip(RIG_LAYERS).enumerate() {
+        let mut add = |bone, part: &Model| {
             parts.push(RigPart {
-                mesh: meshes.add(model_mesh(&Model { vertices, indices })),
+                mesh: meshes.add(model_mesh(part)),
                 layer,
-                pivot,
                 bone,
-            });
-        }
-        if !indices.is_empty() {
-            return Vec::new();
+            })
+        };
+        let mut indices = model.indices.as_slice();
+        for &(bone, count) in ranges {
+            let (part, remaining) = indices.split_at(count);
+            indices = remaining;
+            let faces = part
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| tri.map(|i| model.vertices[i as usize]));
+            if let Bone::Thigh(side) = bone {
+                let [thigh, shin] = Model::split_leg(faces, [0.072, 0.092][layer]);
+                add(bone, &thigh);
+                add(Bone::Shin(side), &shin);
+            } else {
+                let mut piece = Model::default();
+                for face in faces {
+                    piece.triangle(face);
+                }
+                add(bone, &piece);
+            }
         }
     }
     parts
@@ -481,7 +541,8 @@ fn third_person_held_transform(
     let bone_bind = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
     let rot = Vec3::from_array(in_hand.rotation.map(f32::to_radians)) + hand_rotation;
     let item_rot = Quat::from_euler(EulerRot::XZY, rot.x, rot.z, rot.y);
-    let bone_offset = Vec3::new(0.05, 0.05, -0.56) + Vec3::from_array(in_hand.offset) + hand_offset;
+    let bone_offset =
+        Vec3::new(0.05, 0.05, -WRIST) + Vec3::from_array(in_hand.offset) + hand_offset;
     Transform::from_translation(bone_bind * bone_offset)
         .with_rotation(bone_bind * item_rot)
         .with_scale(Vec3::splat(in_hand.scale))
@@ -666,9 +727,6 @@ pub fn update(
     }
     if display.rig.is_empty() {
         display.rig = avatar_rig(geometry, &mut meshes);
-        if display.rig.is_empty() {
-            return;
-        }
         for skin in sc_core::player_profile::SKINS {
             let path = sc_core::player_profile::texture_path(skin.id, skin.female);
             display
@@ -760,7 +818,13 @@ pub fn update(
             let root = commands
                 .spawn((Transform::from_scale(portrait_scale), Visibility::Inherited))
                 .id();
-            spawn_rig(&mut commands, root, &display.rig, &v.materials, RigView::Preview);
+            spawn_rig(
+                &mut commands,
+                root,
+                &display.rig,
+                &v.materials,
+                RenderLayers::layer(2),
+            );
             display.portraits = Some((root, v));
         }
         display.audit_frames = 0;
@@ -804,7 +868,7 @@ pub fn update(
                     entity,
                     &display.rig,
                     std::slice::from_ref(&material),
-                    RigView::Preview,
+                    RenderLayers::layer(2),
                 );
                 display.skin_previews.push(SkinPreview {
                     target,
@@ -883,13 +947,23 @@ pub fn update(
                 ) else {
                     continue;
                 };
-                let held = commands.spawn((AvatarHeldItem, Visibility::Hidden)).id();
+                let grip = commands
+                    .spawn((
+                        Bone::Grip,
+                        Transform::IDENTITY,
+                        Visibility::Inherited,
+                        ChildOf(root),
+                    ))
+                    .id();
+                let held = commands
+                    .spawn((AvatarHeldItem, Visibility::Hidden, ChildOf(grip)))
+                    .id();
                 spawn_rig(
                     &mut commands,
                     root,
                     &display.rig,
                     &v.materials,
-                    RigView::World(held),
+                    RenderLayers::default(),
                 );
                 entry.insert(WorldVisual {
                     root,
@@ -931,6 +1005,125 @@ pub fn update(
         );
     }
 }
+// Meshes stay in bind space. Both clothing layers use the same absolute joint transform.
+fn joint(pivot: Vec3, target: Vec3, rotation: Quat, scale: Vec3) -> Transform {
+    Transform {
+        translation: target - rotation * (pivot * scale),
+        rotation,
+        scale,
+    }
+}
+
+fn leg_pose(
+    a: &AvatarAngles,
+    hip: Vec3,
+    side: f32,
+    fold: f32,
+    reach: f32,
+    lift: f32,
+) -> [Transform; 2] {
+    let origin = PELVIS + Vec3::X * (side * LEG_X);
+    let standing = Quat::from_rotation_x(side * a.leg + 0.75 * a.seated)
+        * Quat::from_rotation_z(side * 0.5 * a.seated);
+    if fold == 0. {
+        return [joint(origin, origin, standing, Vec3::ONE); 2];
+    }
+
+    // Solve in the forward plane after projecting the splayed knee and boot onto it.
+    let open = side * 21f32.to_radians() * fold;
+    let spread = Quat::from_rotation_z(open);
+    let knee = origin.with_y(KNEE);
+    let thigh = spread * (knee - origin);
+    let toe = spread.inverse() * Vec3::new(side * 0.09247, -KNEE - 0.00042, -0.08983);
+    let drop = hip.y - 0.053 * lift;
+    let forward = fold * (0.18 + 0.135 * reach);
+    let d = drop.hypot(forward);
+    let pitch = forward.atan2(drop);
+    let angle = |x: f32, y: f32| {
+        ((x * x + d * d - y * y) / (2. * x * d))
+            .clamp(-1., 1.)
+            .acos()
+    };
+    let upper = -thigh.y;
+    let lower = toe.y.hypot(toe.z * fold);
+    let swing = standing.slerp(Quat::IDENTITY, fold);
+    let bend = Quat::from_rotation_x(pitch + angle(upper, lower));
+    let ankle = Quat::from_rotation_x(pitch - angle(lower, upper) - (-toe.z * fold).atan2(-toe.y));
+    let scale = Vec3::splat(drop / -(bend * thigh + ankle * toe).y);
+    let start = hip + Vec3::X * (side * (LEG_X + 0.014 * fold));
+    let top = joint(origin, start, swing * bend * spread, scale);
+    let bottom = joint(
+        knee,
+        top.transform_point(knee),
+        swing * ankle * spread.inverse(),
+        scale,
+    );
+    [top, bottom]
+}
+
+fn rig_pose(a: &AvatarAngles) -> impl Fn(Bone) -> Transform {
+    use std::f32::consts::{PI, TAU};
+    let fold = sc_world::locomotion::crouch_weight(a.crouch);
+    let motion = a.stride * fold;
+    let shift = a.phase.cos() * motion;
+    let bounce = shift * shift;
+    let hip = PELVIS.lerp(Vec3::new(0., 0.36, 0.206), fold)
+        + Vec3::new(0.028 * shift, 0.011 * bounce, 0.);
+    let twist = Quat::from_rotation_y(4f32.to_radians() * shift);
+    let body = joint(
+        PELVIS,
+        hip,
+        twist * Quat::from_rotation_x(-60f32.to_radians() * fold),
+        Vec3::new(1., 1. - 0.14 * fold, 1.),
+    );
+    let neck = Vec3::new(0., 1.381, 0.0235);
+    let nod = 1.5f32.to_radians();
+    let head = joint(
+        neck,
+        body.transform_point(neck),
+        Quat::from_rotation_y(a.head.x + nod * shift)
+            * Quat::from_rotation_x(a.head.y + nod * bounce),
+        Vec3::ONE,
+    );
+    let limbs = [(-1., a.hand1, 0.25), (1., a.hand2, 0.75)].map(|(side, hand, offset)| {
+        let step = 2. * (a.phase / TAU + offset).fract() - 1.;
+        let lift = (PI * step.max(0.)).sin().powi(2) * motion;
+        let reach = if step < 0. {
+            -1. - 2. * step
+        } else {
+            2. * step * step * (3. - 2. * step) - 1.
+        } * a.stride;
+        let shoulder = SHOULDER.with_x(side * SHOULDER.x);
+        let target = body.transform_point(shoulder) + Vec3::X * (side * fold * 0.024);
+        let pitch = hand.x - 13f32.to_radians() * reach * fold;
+        let rotation = twist * Quat::from_euler(EulerRot::YXZ, hand.y, pitch, hand.z);
+        let arm = joint(
+            shoulder,
+            target,
+            rotation,
+            Vec3::new(1., 1. - 0.11 * fold, 1.),
+        );
+        (arm, leg_pose(a, hip, side, fold, reach, lift))
+    });
+    // The grip follows the shortened arm without scaling its contents.
+    let arm = limbs[1].0;
+    let wrist = Vec3::NEG_Y * WRIST;
+    let grip = joint(
+        wrist,
+        arm.transform_point(SHOULDER + wrist),
+        arm.rotation,
+        Vec3::ONE,
+    );
+    move |bone| match bone {
+        Bone::Body => body,
+        Bone::Head => head,
+        Bone::Arm(i) => limbs[i].0,
+        Bone::Thigh(i) => limbs[i].1[0],
+        Bone::Shin(i) => limbs[i].1[1],
+        Bone::Grip => grip,
+    }
+}
+
 pub fn animate(
     time: Res<Time<Real>>,
     display: Res<Presentation>,
@@ -940,9 +1133,10 @@ pub fn animate(
     mut bones: Query<(&Bone, &mut Transform)>,
 ) {
     let mut apply = |parts: &Children, angles: &AvatarAngles| {
+        let pose = rig_pose(angles);
         for child in parts.iter() {
             if let Ok((bone, mut transform)) = bones.get_mut(child) {
-                transform.rotation = bone.rotation(angles);
+                *transform = pose(*bone);
             }
         }
     };
