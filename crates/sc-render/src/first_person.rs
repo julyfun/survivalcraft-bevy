@@ -422,7 +422,8 @@ pub fn update(
     let show_model = game.started
         && (loading || game.world_view_visible())
         && game.health > 0.
-        && game.intro.is_none();
+        && game.intro.is_none()
+        && !game.external_camera();
     #[cfg(not(target_arch = "wasm32"))]
     if game.playing {
         if let Some(entities) = overlay.warmup.take() {

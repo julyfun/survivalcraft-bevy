@@ -116,6 +116,9 @@ pub fn move_player(
         }
     }
     if control {
+        if tapped(action::CAMERA) {
+            game.external_view = !game.external_view;
+        }
         let look = if touch_mode {
             (touch.look / touch_unit)
                 * sc_client::sensitivity::touch_look_scale(options.look_sensitivity)

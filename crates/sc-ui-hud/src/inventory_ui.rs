@@ -541,7 +541,7 @@ pub fn input(
     mut gesture: ResMut<Gesture>,
     (dialog, stats_dialog, editor): Dialogs,
     ui_scale: Option<Res<UiScale>>,
-    cameras: Query<&GlobalTransform, With<sc_client::Player>>,
+    cameras: Query<&Transform, With<sc_client::Player>>,
     processing_cells: Query<
         (&ComputedNode, &UiGlobalTransform),
         With<crate::weapon_ui::ProcessingOnly>,
@@ -768,7 +768,7 @@ pub fn input(
                         let point = (gesture.cursor * window.scale_factor())
                             .clamp(Vec2::ZERO, viewport - Vec2::ONE);
                         let direction = sc_render::perspective::ray(
-                            camera.translation().to_array(),
+                            camera.translation.to_array(),
                             camera.forward().to_array(),
                             camera.up().to_array(),
                             viewport.to_array(),
@@ -1231,11 +1231,7 @@ pub fn drag_feedback(
 mod tests {
     use super::*;
     use sc_sim::authority::{Config, Core};
-    use sc_world::{
-        catalog::Catalog,
-        craft::Bench,
-        inventory::Inventory,
-    };
+    use sc_world::{catalog::Catalog, inventory::Inventory};
     use bevy::{
         input::{mouse::MouseButtonInput, touch::TouchInput},
         window::CursorMoved,
@@ -1269,50 +1265,10 @@ mod tests {
         core.put_player(fixture_player.view.id, fixture_player);
         let (client, welcome) = Client::local(core, None).unwrap();
         let game = Session {
-            stats: None,
-            rules: Default::default(),
-            seed_text: String::new(),
-            lightning: None,
-            game_time: 0.,
-            weather: Default::default(),
-            environment: Default::default(),
-            survival: true,
-            inventory: welcome.you.inventory,
-            bench: Bench::default(),
-            personal_crafting: Default::default(),
-            clothes: Default::default(),
-            vitals: Default::default(),
-            metabolism: None,
-            sickness: None,
-            sleep: None,
-            life: None,
-            clothing_open: false,
-            weapon_edit: None,
-            crafting: Default::default(),
-            furnace: Default::default(),
-            chest: Default::default(),
-            health: 1.,
-            food: 1.,
-            air: 1.,
-            intro: None,
             allow_intro: false,
-            mining: None,
-            poking: 0.,
-            dig_time: 0.,
-            playing: false,
-            started: true,
-            just_entered: false,
             page: Page::Craft,
-            pause_underlay: Page::Home,
-            player_name: String::new(),
-            player_female: false,
-            player_skin: String::new(),
-            menu_navigation: None,
-            selected: 0,
-            elapsed: 0.,
-            save_now: false,
             sound: false,
-            notice: String::new(),
+            ..Session::from_welcome(&welcome)
         };
         let mut app = App::new();
         app.insert_resource(game)

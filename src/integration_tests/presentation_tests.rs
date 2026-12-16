@@ -31,6 +31,7 @@ fn sleep_camera_lowers_then_rolls_and_restores_the_awake_pose() {
         ..default()
     });
     world.insert_resource(game);
+    world.insert_resource(Terrain::new(1, true));
     let mut client = sc_client::client::Client::dormant();
     client.connected = true;
     world.insert_resource(client);

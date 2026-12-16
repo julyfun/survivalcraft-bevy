@@ -21,6 +21,7 @@ const TOPICS: &[Topic] = &[Topic::KeyboardControls];
 const KEYBOARD_ROWS: &[(&str, &str)] = &[
     ("ui-help-key-move", "ui-help-desc-move"),
     ("ui-help-key-look", "ui-help-desc-look"),
+    ("ui-help-key-camera", "ui-help-desc-camera"),
     ("ui-help-key-jump", "ui-help-desc-jump"),
     ("ui-help-key-sneak", "ui-help-desc-sneak"),
     ("ui-help-key-mount", "ui-help-desc-mount"),

@@ -534,7 +534,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                     .chain()
                     .run_if(world_active),
                     inventory_ui::drag_feedback.run_if(world_active),
-                    (client::send_input, walk_bob::apply)
+                    (client::send_input, client::avatars, walk_bob::apply)
                         .chain()
                         .run_if(world_active),
                     ui::refresh,
@@ -546,16 +546,12 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                 )
                     .after(client::receive)
                     .run_if(world_active),
-                (
-                    client::avatars.run_if(world_active),
-                    (clothing_view::update, clothing_view::animate)
-                        .chain()
-                        .run_if(clothing_view_active),
-                )
+                (clothing_view::update, clothing_view::animate)
                     .chain()
-                    .after(walk_bob::apply),
+                    .after(walk_bob::apply)
+                    .run_if(clothing_view_active),
                 (
-                    health_view::update.after(client::avatars),
+                    health_view::update,
                     first_person::update,
                     miner_ui::observe_gate,
                     material_audio_view::update,

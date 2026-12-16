@@ -44,6 +44,7 @@ pub const RIGHT: &ActionSpec = &Gameplay.action("move.right", "ui-key-right", &[
 pub const JUMP: &ActionSpec = &Gameplay.action("player.jump", "ui-key-jump", &[Space]);
 pub const CROUCH: &ActionSpec =
     &Gameplay.action("player.crouch", "ui-key-crouch", &[ShiftLeft, ShiftRight]);
+pub const CAMERA: &ActionSpec = &Gameplay.action("player.camera", "ui-help-desc-camera", &[KeyV]);
 pub const MOUNT: &ActionSpec = &Gameplay.action("player.mount", "ui-help-desc-mount", &[KeyR]);
 pub const EDIT: &ActionSpec = &Gameplay.action("player.edit", "ui-help-desc-edit", &[KeyG]);
 pub const DROP: &ActionSpec = &Gameplay.action("inventory.drop", "ui-key-drop", &[KeyQ]);
@@ -89,8 +90,8 @@ impl Keybindings {
 
     pub fn actions(&self) -> impl Iterator<Item = &'static ActionSpec> + '_ {
         [
-            FORWARD, BACK, LEFT, RIGHT, JUMP, CROUCH, MOUNT, EDIT, DROP, INVENTORY, EQUIPMENT,
-            FLIGHT, FOG, TIME, RESUME,
+            FORWARD, BACK, LEFT, RIGHT, JUMP, CROUCH, CAMERA, MOUNT, EDIT, DROP, INVENTORY,
+            EQUIPMENT, FLIGHT, FOG, TIME, RESUME,
         ]
         .into_iter()
         .chain(HOTBAR)

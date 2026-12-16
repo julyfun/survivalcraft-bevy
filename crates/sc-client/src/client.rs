@@ -1338,6 +1338,7 @@ pub fn receive(
                 game.bench = Default::default();
                 game.clothing_open = false;
                 game.intro = None;
+                game.external_view = false;
                 game.resume();
             }
             ServerMessage::MovingBlocks {
@@ -1947,14 +1948,8 @@ fn aim_pose(aim: Option<&sc_world::weapon_aim::View>) -> (f32, [f32; 3], [f32; 3
 }
 impl From<&PlayerView> for AvatarTarget {
     fn from(view: &PlayerView) -> Self {
-        let held = view
-            .inventory
-            .slots
-            .get(usize::from(view.selected))
-            .filter(|s| s.count > 0)
-            .map_or(0, |s| s.value);
         Self {
-            held,
+            held: view.inventory.item(usize::from(view.selected)).unwrap_or(0),
             ..Self::from(&PlayerMotion::from(view))
         }
     }
@@ -2040,7 +2035,8 @@ impl Client {
     }
 
     fn visible_own_avatar(&self, game: &Session) -> Option<AvatarTarget> {
-        self.avatar.filter(|v| v.dead || game.intro.is_some())
+        self.avatar
+            .filter(|v| v.dead || game.intro.is_some() || game.external_camera())
     }
 
     pub fn avatar_layers<'a>(
@@ -2276,6 +2272,13 @@ impl AvatarPose {
         transform.translation + transform.up() * (0.95 * height)
     }
 
+    pub(crate) fn camera_target(&self) -> Vec3 {
+        let standing = locomotion::HEIGHT;
+        let weight = locomotion::crouch_weight(self.angles.crouch);
+        let height = standing.lerp(locomotion::stance_height(standing, 1.), weight);
+        self.feet + Vec3::Y * (0.9 * height)
+    }
+
     pub fn held(&self) -> u32 {
         self.held
     }
@@ -2295,6 +2298,7 @@ pub fn avatars(
     client: Res<Client>,
     time: Res<Time>,
     seats: crate::camera_motion::Seats,
+    eyes: Query<&Transform, (With<Player>, Without<PlayerAvatar>)>,
     mut avatars: Query<(Entity, &PlayerAvatar, &mut AvatarPose, &mut Transform)>,
 ) {
     let dt = if game.world_view_animating() {
@@ -2307,7 +2311,20 @@ pub fn avatars(
         .iter()
         .map(|view| (view.id, AvatarTarget::from(view)))
         .collect();
-    if let Some(own) = client.visible_own_avatar(&game) {
+    if let Some(mut own) = client.visible_own_avatar(&game) {
+        own.held = game.held().unwrap_or(0);
+        if game.external_camera()
+            && let Ok(eye) = eyes.single()
+        {
+            own.eye = eye.translation;
+            (own.yaw, own.pitch, _) = eye.rotation.to_euler(EulerRot::YXZ);
+            if client.prediction.driving()
+                && let Some(body) = &client.prediction.body
+            {
+                own.crouch = body.crouch;
+                own.flying = client.prediction.flying;
+            }
+        }
         targets.insert(client.id, own);
     }
     for target in targets.values_mut() {

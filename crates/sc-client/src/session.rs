@@ -81,6 +81,7 @@ pub struct Session {
     pub air: f32,
     pub intro: Option<IntroCameraMove>,
     pub allow_intro: bool,
+    pub external_view: bool,
     pub mining: Option<(IVec3, f32)>,
     pub poking: f32,
     pub dig_time: f32,
@@ -130,6 +131,7 @@ impl Session {
             air: welcome.you.air,
             intro: None,
             allow_intro: true,
+            external_view: false,
             mining: None,
             poking: welcome.you.poking,
             dig_time: welcome.you.dig_time,
@@ -157,6 +159,14 @@ impl Session {
 
     pub fn held(&self) -> Option<u32> {
         self.inventory.item(self.selected)
+    }
+
+    pub fn external_camera(&self) -> bool {
+        self.external_view
+            && self.started
+            && self.health > 0.
+            && self.intro.is_none()
+            && !self.sleep.as_ref().is_some_and(sleep::View::blocked)
     }
 
     pub fn world_ui_page(&self) -> Page {
