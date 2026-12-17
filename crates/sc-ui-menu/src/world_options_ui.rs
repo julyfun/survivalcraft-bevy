@@ -1,6 +1,6 @@
 //! Desktop layout only; switches and persistence belong to Settings and Library.
 use super::*;
-use crate::option_rows;
+use crate::{client_options::state_key, option_rows};
 use bevy::ui_widgets::{
     Slider, SliderPrecision, SliderRange, SliderStep, SliderThumb, SliderValue, TrackClick,
     ValueChange,
@@ -206,10 +206,27 @@ pub(super) fn description_key(option: PlayerOption) -> &'static str {
     }
 }
 
-fn option_button(p: &mut ChildSpawnerCommands, key: &'static str, action: Action) {
-    p.spawn((option_rows::button(), action))
-        .with_child((option_rows::value(), Localized(key)))
-        .observe(activate);
+fn label_color(enabled: bool) -> Color {
+    if enabled {
+        LABEL_COLOR
+    } else {
+        Color::srgb_u8(100, 100, 100)
+    }
+}
+
+fn button_row(
+    p: &mut ChildSpawnerCommands,
+    browser: &Browser,
+    label: &'static str,
+    action: Action,
+    value: impl Bundle,
+) {
+    let enabled = action.option_enabled(Page::WorldOptions, browser);
+    option_rows::row(p, label, label_color(enabled), |p| {
+        p.spawn((option_rows::button(), action))
+            .with_child(value)
+            .observe(activate);
+    });
 }
 
 #[derive(Component, Clone, Copy, PartialEq)]
@@ -294,7 +311,7 @@ impl WorldSlider {
             Self::Biome => indexed("ui-pause-stat-biome", &BIOME_SIZES, form.biome),
             Self::SeaLevel => ("ui-pause-stat-sea", form.sea_level as f32, 0., 16.),
         };
-        option_rows::row(p, key, LABEL_COLOR, |p| {
+        option_rows::row(p, key, label_color(enabled), |p| {
             let gradient = self == Self::Year;
             let range = SliderRange::new(min, max);
             let left = percent(100. * range.thumb_position(value));
@@ -311,7 +328,7 @@ impl WorldSlider {
             );
             let track_node = Node {
                 width: percent(100.),
-                height: px(if gradient { 18. } else { 6. }),
+                height: px(6.),
                 ..default()
             };
             let thumb = (self, frontend::slider_thumb_at(left));
@@ -371,12 +388,12 @@ fn slide(
     event: On<ValueChange<f32>>,
     mut browser: ResMut<Browser>,
     locale: Res<I18n>,
-    mut commands: Commands,
-    sliders: Query<(&WorldSlider, &SliderRange)>,
+    mut feedback: option_rows::SliderFeedback,
+    sliders: Query<(&WorldSlider, &SliderRange, &SliderValue)>,
     mut thumbs: Query<(&WorldSlider, &mut Node), With<SliderThumb>>,
     mut labels: Query<(&WorldSlider, &mut Text)>,
 ) {
-    let Ok((&setting, range)) = sliders.get(event.source) else {
+    let Ok((&setting, range, displayed)) = sliders.get(event.source) else {
         return;
     };
     if !setting.enabled(&browser) {
@@ -388,7 +405,9 @@ fn slide(
     } else {
         value.round()
     };
-    commands.entity(event.source).insert(SliderValue(value));
+    if !feedback.set(event.source, displayed.0, value) {
+        return;
+    }
     match setting {
         WorldSlider::Island(i) => browser.form.island[i] = ISLAND_SIZES[value as usize],
         WorldSlider::Level => browser.form.terrain_level = value as i32,
@@ -439,19 +458,30 @@ pub(super) fn draw(
         BorderColor::all(Color::srgb_u8(100, 104, 100)),
     ))
     .with_children(|p| {
+        let button = |p: &mut ChildSpawnerCommands, label, key, action| {
+            button_row(
+                p,
+                browser,
+                label,
+                action,
+                (option_rows::value(), Localized(key)),
+            );
+        };
         if browser.options_parent == Some(Page::Properties) {
-            option_rows::row(p, "ui-saved-characters", LABEL_COLOR, |p| {
-                option_button(p, "ui-character-management", Action::ManageCharacters);
-            });
+            button(
+                p,
+                "ui-saved-characters",
+                "ui-character-management",
+                Action::ManageCharacters,
+            );
         }
         let form = &browser.form;
-        option_rows::row(p, "ui-pause-stat-terrain", LABEL_COLOR, |p| {
-            option_button(
-                p,
-                pause::TERRAIN_KEYS[form.terrain as usize],
-                Action::OpenList(Selector::Terrain),
-            );
-        });
+        button(
+            p,
+            "ui-pause-stat-terrain",
+            pause::TERRAIN_KEYS[form.terrain as usize],
+            Action::OpenList(Selector::Terrain),
+        );
         for slider in [
             WorldSlider::Island(0),
             WorldSlider::Island(1),
@@ -468,14 +498,13 @@ pub(super) fn draw(
             ),
             ("ui-option-ocean", form.ocean_block, Action::Ocean),
         ] {
-            option_rows::row(p, key, LABEL_COLOR, |p| {
-                p.spawn((option_rows::button(), action))
-                    .with_child(frontend::button_text(
-                        &pause::block_name(locale, id),
-                        option_rows::VALUE_SIZE,
-                    ))
-                    .observe(activate);
-            });
+            button_row(
+                p,
+                browser,
+                key,
+                action,
+                frontend::button_text(&pause::block_name(locale, id), option_rows::VALUE_SIZE),
+            );
         }
         for slider in [
             WorldSlider::Temperature,
@@ -485,85 +514,80 @@ pub(super) fn draw(
         ] {
             slider.draw(p, browser, locale, assets);
         }
-        option_rows::row(p, "ui-option-seasons", LABEL_COLOR, |p| {
-            option_button(
-                p,
-                crate::client_options::state_key(browser.form.seasons),
-                Action::Seasons,
-            );
-        });
+        button(
+            p,
+            "ui-option-seasons",
+            state_key(form.seasons),
+            Action::Seasons,
+        );
         WorldSlider::Days.draw(p, browser, locale, assets);
         WorldSlider::Year.draw(p, browser, locale, assets);
-        for option in [PlayerOption::Respawn, PlayerOption::Mechanics] {
-            if !option.available(&browser.form) {
-                continue;
-            }
-            option_rows::row(p, label_key(option), LABEL_COLOR, |p| {
-                option_button(
+        let player_option = |p: &mut ChildSpawnerCommands, option: PlayerOption| {
+            if option.available(form) {
+                button(
                     p,
-                    value_key(option, &browser.form),
+                    label_key(option),
+                    value_key(option, form),
                     Action::PlayerOption(option),
                 );
-            });
-        }
-        option_rows::row(p, "ui-option-supernatural", LABEL_COLOR, |p| {
-            option_button(
-                p,
-                crate::client_options::state_key(browser.form.supernatural),
-                Action::Supernatural,
-            );
-        });
-        if PlayerOption::FriendlyFire.available(&browser.form) {
-            option_rows::row(p, label_key(PlayerOption::FriendlyFire), LABEL_COLOR, |p| {
-                option_button(
-                    p,
-                    value_key(PlayerOption::FriendlyFire, &browser.form),
-                    Action::PlayerOption(PlayerOption::FriendlyFire),
-                );
-            });
-        }
+            }
+        };
+        player_option(p, PlayerOption::Respawn);
+        player_option(p, PlayerOption::Mechanics);
+        button(
+            p,
+            "ui-option-supernatural",
+            state_key(form.supernatural),
+            Action::Supernatural,
+        );
+        player_option(p, PlayerOption::FriendlyFire);
         for option in sc_world::extensions::options() {
-            let on = option.enabled(&browser.form.extensions);
+            let on = option.enabled(&form.extensions);
             if option.enabled(&browser.capabilities)
-                && (on || !browser.form.extensions.contains_key(option.id))
+                && (on || !form.extensions.contains_key(option.id))
             {
-                option_rows::row(p, option.label, LABEL_COLOR, |p| {
-                    option_button(
-                        p,
-                        crate::client_options::state_key(on),
-                        Action::Extension(option),
-                    );
-                });
+                button(p, option.label, state_key(on), Action::Extension(option));
             }
         }
-        option_rows::row(p, "ui-option-balance", LABEL_COLOR, |p| {
-            let mode = BalanceMode::from(&browser.form.balance);
-            option_button(p, mode.key(), Action::OpenList(Selector::Balance));
-        });
-        if let Balance::Custom { base, .. } = browser.form.balance {
-            let base_key = BalanceMode::Preset(base).key();
-            option_rows::row(p, "ui-option-balance-base", LABEL_COLOR, |p| {
-                option_button(p, base_key, Action::CycleBalanceBase);
-            });
+        button(
+            p,
+            "ui-option-balance",
+            BalanceMode::from(&form.balance).key(),
+            Action::OpenList(Selector::Balance),
+        );
+        if let Balance::Custom { base, .. } = form.balance {
+            button(
+                p,
+                "ui-option-balance-base",
+                BalanceMode::Preset(base).key(),
+                Action::CycleBalanceBase,
+            );
             let detail_key = if browser.is_read_only() {
                 "ui-option-balance-view"
             } else {
                 "ui-option-balance-edit"
             };
-            option_rows::row(p, "ui-option-balance-weapons", LABEL_COLOR, |p| {
-                option_button(p, detail_key, Action::OpenBalanceWeapons);
-            });
-        }
-        option_rows::row(p, "ui-option-join-access", LABEL_COLOR, |p| {
-            option_button(
+            button(
                 p,
-                join_access_key(browser.form.join_access),
-                Action::OpenList(Selector::JoinAccess),
+                "ui-option-balance-weapons",
+                detail_key,
+                Action::OpenBalanceWeapons,
             );
-        });
+        }
+        button(
+            p,
+            "ui-option-join-access",
+            join_access_key(form.join_access),
+            Action::OpenList(Selector::JoinAccess),
+        );
         let editable = !web_local && !browser.is_read_only();
         for (key, field, value, enabled) in [
-            ("ui-option-max-players", Field::MaxPlayers, &browser.max_players, editable),
+            (
+                "ui-option-max-players",
+                Field::MaxPlayers,
+                &browser.max_players,
+                editable,
+            ),
             (
                 "ui-option-join-password",
                 Field::JoinPassword,
@@ -571,8 +595,7 @@ pub(super) fn draw(
                 editable && form.join_access == JoinAccess::PasswordRequired,
             ),
         ] {
-            let color = if enabled { LABEL_COLOR } else { Color::srgb_u8(100, 100, 100) };
-            option_rows::row(p, key, color, |p| {
+            option_rows::row(p, key, label_color(enabled), |p| {
                 text_field(p, field, value, px(option_rows::BUTTON_WIDTH), enabled);
             });
         }

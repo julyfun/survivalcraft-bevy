@@ -586,18 +586,15 @@ fn save_sensitivity(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "settings, UI layout and feedback")]
 fn slide(
     event: On<ValueChange<f32>>,
     settings: Query<(&Setting, &SliderValue)>,
     mut options: ResMut<Options>,
-    game: Res<Session>,
+    mut feedback: option_rows::SliderFeedback,
     mut failures: ResMut<SaveFailures>,
     mut layout: ResMut<sc_ui_hud::ui_layout::Settings>,
-    mut commands: Commands,
-    assets: Res<AssetServer>,
 ) {
-    if !active(&game) {
+    if !active(&feedback.game) {
         return;
     }
     let Ok((&setting, displayed)) = settings.get(event.source) else {
@@ -608,7 +605,7 @@ fn slide(
     } else {
         event.value
     };
-    let changed = displayed.0 != value;
+    let changed = feedback.set(event.source, displayed.0, value);
     match setting {
         Setting::UiScale if event.is_final && value / 100. != layout.scale => {
             layout.scale = value / 100.;
@@ -619,7 +616,7 @@ fn slide(
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
             failures.record(SaveTarget::UiScale, save_ui_scale(layout.scale));
         }
-        _ if !changed => return,
+        _ if !changed => (),
         Setting::Distance => {
             failures.record(
                 SaveTarget::Distance,
@@ -649,12 +646,6 @@ fn slide(
             save_sensitivity(setting, &mut options, &mut failures, event.value);
         }
         Setting::UiScale => {}
-    }
-    if changed {
-        commands.entity(event.source).insert(SliderValue(value));
-        if game.sound {
-            frontend::click(&mut commands, &assets);
-        }
     }
 }
 

@@ -729,6 +729,18 @@ pub enum Action {
     ConfirmJoinPassword,
 }
 impl Action {
+    fn option_enabled(self, page: Page, browser: &Browser) -> bool {
+        if browser.is_read_only() && self.requires_write() {
+            return false;
+        }
+        match self {
+            Self::Ocean => Selector::Surface.enabled(page, browser),
+            Self::Seasons => browser.can_edit_seasons(),
+            Self::OpenList(selector) => selector.enabled(page, browser),
+            _ => true,
+        }
+    }
+
     fn requires_write(self) -> bool {
         matches!(
             self,
@@ -3483,9 +3495,7 @@ pub fn refresh(
             Action::ServerProperties => directory.as_ref().is_some_and(|directory| {
                 directory.selected_world_info().is_some()
             }),
-            Action::Ocean => Selector::Surface.enabled(game.page, &browser),
-            Action::Seasons => browser.can_edit_seasons(),
-            Action::OpenList(selector) => !ro && selector.enabled(game.page, &browser),
+            Action::Ocean | Action::Seasons | Action::OpenList(_) => action.option_enabled(game.page, &browser),
             Action::SaveBalanceWeapon => !ro && browser.balance_edit_valid(),
             _ if ro && action.requires_write() => false,
             Action::RemoveServer => directory.as_ref().is_some_and(|directory| {

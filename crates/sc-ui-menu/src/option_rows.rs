@@ -1,4 +1,9 @@
-use bevy::{prelude::*, ui_widgets::Button};
+use bevy::{
+    ecs::system::SystemParam,
+    prelude::*,
+    ui_widgets::{Button, SliderValue},
+};
+use sc_client::Session;
 use sc_i18n::i18n::Localized;
 use sc_ui_hud::ui::{
     self,
@@ -55,6 +60,26 @@ pub fn button() -> impl Bundle {
 
 pub fn value() -> impl Bundle {
     frontend::button_text("", VALUE_SIZE)
+}
+
+#[derive(SystemParam)]
+pub struct SliderFeedback<'w, 's> {
+    pub game: Res<'w, Session>,
+    assets: Res<'w, AssetServer>,
+    commands: Commands<'w, 's>,
+}
+
+impl SliderFeedback<'_, '_> {
+    pub fn set(&mut self, source: Entity, displayed: f32, value: f32) -> bool {
+        if displayed == value {
+            return false;
+        }
+        self.commands.entity(source).insert(SliderValue(value));
+        if self.game.sound {
+            frontend::click(&mut self.commands, &self.assets);
+        }
+        true
+    }
 }
 
 pub fn slider<'a>(
