@@ -150,9 +150,7 @@ fn death_sides(
         {
             continue;
         }
-        let model = model.0.get_or_insert_with(|| {
-            sc_world::creature_model::State::new(rules.seed ^ id as u32 ^ 0x51475044, frame.age - 2.)
-        });
+        let model = model.state(rules.seed, id, frame.age);
         if model.view.death == 0. {
             let (min, max) = body.body.bounds();
             let offset = attacker - (min + max) / 2.;
@@ -168,6 +166,15 @@ fn death_sides(
         }
     }
 }
+impl CreatureModel {
+    fn state(&mut self, seed: u32, id: u64, age: f64) -> &mut sc_world::creature_model::State {
+        // Legacy residents without a saved model have already finished spawning.
+        self.0.get_or_insert_with(|| {
+            sc_world::creature_model::State::new(seed ^ id as u32 ^ 0x51475044, age - 2.)
+        })
+    }
+}
+
 #[derive(QueryData)]
 #[query_data(mutable)]
 struct RigBody {
@@ -203,6 +210,29 @@ fn update_rigs(
         let BodyId::Creature(id) = body.identity.id else {
             return None;
         };
+        if let Some(human) = profiles.humans.get(&body.creature.model) {
+            let view = &mut body.model.state(rules.seed, id, frame.age).view;
+            let motion = sc_world::footsteps::Motion::from_body(
+                &body.physical.body,
+                false,
+                human.walk_animation_speed,
+                frame.dt,
+            );
+            if body.life.health > 0. {
+                motion.advance_walk(&mut view.phase);
+            } else {
+                view.phase = 0.;
+            }
+            let wave = (std::f32::consts::TAU * view.phase.fract()).sin();
+            let leg = human.walk_legs_angle * wave;
+            let arm = 0.5 * wave;
+            view.legs = [leg, -leg, -arm, arm];
+            let bob = human.walk_bob_height * wave * wave;
+            view.bob += (12. * frame.dt).min(1.) * (bob - view.bob);
+            // The shared fading pass publishes this generic pose, including shapeshifts.
+            body.projection.0.phase = view.phase;
+            return None;
+        }
         // Look orders, controller state and RNG belong to this creature.
         // Preserve controller precedence if a template supplies multiple profiles.
         let footstep = update_ground_rig(&mut body, id, rules.seed, &frame, &profiles, &terrain);
@@ -276,11 +306,7 @@ fn update_ground_rig(
     let forward = Quat::from_rotation_y(facing.0) * Vec3::NEG_Z;
     let v = body.velocity;
     let speed = v[0] * forward.x + v[1] * forward.y + v[2] * forward.z;
-    // Legacy residents have already spawned. A real future spawn caller
-    // can initialize State with its actual authoritative spawn time.
-    let state = model.0.get_or_insert_with(|| {
-        sc_world::creature_model::State::new(seed ^ id as u32 ^ 0x51475044, frame.age - 2.)
-    });
+    let state = model.state(seed, id, frame.age);
     if let Some(shake) = behavior
         .navigation
         .as_ref()
@@ -429,9 +455,7 @@ fn update_fish_rig(
         change: life.state.as_ref().map_or(0., |s| s.change),
         ice: body.embedded_in_ice(),
     };
-    let state = model.0.get_or_insert_with(|| {
-        sc_world::creature_model::State::new(seed ^ id as u32 ^ 0x51475044, frame.age - 2.)
-    });
+    let state = model.state(seed, id, frame.age);
     let fish = state.fish.get_or_insert_with(Default::default);
     let (min, max) = body.bounds();
     fish.update(profile, &context, max.y - min.y);
@@ -529,9 +553,7 @@ fn update_bird_rig(
         angles: sc_core::bird_model::angles(rotation.0),
         height: max.y - min.y,
     };
-    let state = model.0.get_or_insert_with(|| {
-        sc_world::creature_model::State::new(seed ^ id as u32 ^ 0x51475044, frame.age - 2.)
-    });
+    let state = model.state(seed, id, frame.age);
     let bird = state.bird.get_or_insert_with(Default::default);
     bird.update(profile, &context);
     state.view = sc_world::creature_model::View {
@@ -548,41 +570,53 @@ fn update_bird_rig(
     projection.0.pose = Some(state.view.clone());
 }
 
+type FadingBody = (
+    &'static CreatureIdentity,
+    &'static Life,
+    Option<&'static population::Shapeshifter>,
+    &'static mut CreatureModel,
+    &'static mut CreatureProjection,
+);
+
 fn fading(
     frame: Res<Frame>,
     profiles: Res<Profiles>,
-    mut creatures: Query<
-        (
-            &CreatureIdentity,
-            &Life,
-            &mut CreatureModel,
-            &mut CreatureProjection,
-        ),
-        With<Simulated>,
-    >,
+    mut creatures: Query<FadingBody, With<Simulated>>,
 ) {
-    for (creature, life, mut model, mut projection) in &mut creatures {
-        if profiles
-            .quadrupeds
-            .profiles
-            .get(&creature.model)
-            .is_some_and(|profile| profile.neck.is_some())
-            || profiles
-                .flightless
+    for (creature, life, shift, mut model, mut projection) in &mut creatures {
+        let despawn = life.state.as_ref().and_then(|life| life.despawn_time);
+        let (limit, transforming) =
+            if let Some(population::Shapeshifter::Transforming { started, .. }) = shift
+                && life.health > 0.
+                && despawn.is_none()
+            {
+                let fade = 1. - (frame.age - started) / population::SHIFT_DURATION;
+                (fade.clamp(0., 1.) as f32, true)
+            } else if profiles
+                .quadrupeds
                 .profiles
                 .get(&creature.model)
                 .is_some_and(|profile| profile.neck.is_some())
-            || profiles.fish.contains_key(&creature.model)
-            || profiles.birds.contains_key(&creature.model)
-        {
-            continue;
-        }
+                || profiles
+                    .flightless
+                    .profiles
+                    .get(&creature.model)
+                    .is_some_and(|profile| profile.neck.is_some())
+                || profiles.fish.contains_key(&creature.model)
+                || profiles.birds.contains_key(&creature.model)
+            {
+                continue;
+            } else {
+                (1., false)
+            };
         if let Some(state) = &mut model.0 {
-            state.refresh_opacity(
-                frame.age,
-                life.state.as_ref().and_then(|life| life.despawn_time),
-            );
-            projection.0.pose = Some(state.view.clone());
+            state.refresh_opacity(frame.age, despawn);
+            state.view.opacity = state.view.opacity.min(limit);
+            // Keep the flag off the cached rig so cancellation clears it on the next rig pass.
+            projection.0.pose = Some(sc_world::creature_model::View {
+                transforming,
+                ..state.view.clone()
+            });
         }
     }
 }

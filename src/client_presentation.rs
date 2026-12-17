@@ -272,6 +272,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
         .init_resource::<material_audio_view::Presentation>()
         .init_resource::<wildlife::Diagnostics>()
         .init_resource::<kill_view::Presentation>()
+        .init_resource::<shapeshift::Presentation>()
         .init_resource::<fireworks_view::Presentation>()
         .init_resource::<gun_smoke_view::Presentation>()
         .init_resource::<first_person::AimPose>()
@@ -542,7 +543,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                 )
                     .chain(),
                 (
-                    wildlife::bind_legs.before(wildlife::update),
+                    wildlife::bind_bones.before(wildlife::update),
                     wildlife::update,
                 )
                     .after(client::receive)
@@ -572,6 +573,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                     on_fire_view::update,
                     burnt_view::update,
                     kill_view::update,
+                    shapeshift::update.after(wildlife::update),
                     fireworks_view::update,
                     gun_smoke_view::update,
                     block_debris_view::update,

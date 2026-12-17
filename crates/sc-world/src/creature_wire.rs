@@ -19,6 +19,8 @@ const LAYOUT: u16 = 256;
 const RESET: u16 = 512;
 const SIDE: u8 = 8;
 const POSITIVE: u8 = 16;
+// Ordered deltas share an acknowledged baseline, so one bit covers both edges.
+const TOGGLE_TRANSFORM: u8 = 32;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Layout {
@@ -62,6 +64,7 @@ struct Pose {
     channels: [i16; 12],
     life: [u8; 3],
     positive: bool,
+    transforming: bool,
 }
 
 impl Pose {
@@ -70,6 +73,7 @@ impl Pose {
         channels: [0; 12],
         life: [0; 3],
         positive: false,
+        transforming: false,
     };
 
     fn pack(view: Option<&View>) -> Self {
@@ -104,6 +108,7 @@ impl Pose {
             channels: std::array::from_fn(|i| (values[i] * layout.scale(i)).round() as i16),
             life: [v.death, v.injury, v.opacity].map(unorm),
             positive: v.death_side > 0.,
+            transforming: v.transforming,
         }
     }
 
@@ -114,6 +119,7 @@ impl Pose {
             injury,
             opacity,
             death_side: if self.positive { 1. } else { -1. },
+            transforming: self.transforming,
             ..View::default()
         };
         let values: [f32; 12] =
@@ -157,7 +163,7 @@ impl Pose {
         }
         if self.layout != Layout::NoPose {
             out.extend(self.life);
-            out.push(self.positive.into());
+            out.push(u8::from(self.positive) | (u8::from(self.transforming) << 1));
         }
     }
 
@@ -171,11 +177,12 @@ impl Pose {
         }
         if layout != Layout::NoPose {
             pose.life = take(input)?;
-            pose.positive = match take(input)? {
-                [0] => false,
-                [1] => true,
-                _ => return Err("Invalid death side".into()),
-            };
+            let [flags] = take(input)?;
+            if flags & !3 != 0 {
+                return Err("Invalid lifecycle flags".into());
+            }
+            pose.positive = flags & 1 != 0;
+            pose.transforming = flags & 2 != 0;
         }
         Ok(pose)
     }
@@ -332,6 +339,9 @@ impl PackedCreature {
         let (p, q) = (self.pose, old.pose);
         let anim = changes(&p.channels, &q.channels);
         let mut life = changes(&p.life, &q.life) as u8;
+        if p.transforming != q.transforming {
+            life |= TOGGLE_TRANSFORM;
+        }
         if p.positive != q.positive {
             life |= SIDE;
             if p.positive {
@@ -410,9 +420,10 @@ impl PackedCreature {
         }
         if mask & LIFE != 0 {
             let [life] = take(input)?;
-            if life == 0 || life >= 32 || (life & POSITIVE != 0 && life & SIDE == 0) {
+            if life == 0 || life >= 64 || (life & POSITIVE != 0 && life & SIDE == 0) {
                 return Err("Invalid lifecycle mask".into());
             }
+            self.pose.transforming ^= life & TOGGLE_TRANSFORM != 0;
             if life & SIDE != 0 {
                 self.pose.positive = life & POSITIVE != 0;
             }
@@ -477,6 +488,7 @@ impl Sender {
             let mut state = last.state;
             let before = updates.len();
             if last.state.health.to_bits() != v.health.to_bits()
+                || last.state.pose.transforming != v.pose.as_ref().is_some_and(|p| p.transforming)
                 || due(*distance, tick.saturating_sub(last.tick))
             {
                 state = PackedCreature::pack(v).delta(last.state, next.len(), &mut updates);
@@ -629,6 +641,7 @@ mod tests {
             neck: [7., 8.],
             injury: 0.0001,
             opacity: 0.9999,
+            transforming: true,
             ..View::default()
         };
         for rig in [
@@ -659,6 +672,7 @@ mod tests {
             assert_eq!(received.position, v.position);
             assert!((received.yaw - TAU - v.yaw).abs() <= TAU / 131072.);
             assert_eq!(received.health, v.health);
+            assert!(received.pose.as_ref().is_some_and(|p| p.transforming));
             let packed = Pose::pack(v.pose.as_ref());
             assert_eq!(Pose::pack(received.pose.as_ref()), packed);
             assert_eq!(packed.life, [0, 1, 254]);
@@ -683,6 +697,12 @@ mod tests {
                 Pose::pack(link.views[0].pose.as_ref()),
                 Pose::pack(v.pose.as_ref())
             );
+            for transforming in [false, true] {
+                v.pose.as_mut().ok_or("missing pose")?.transforming = transforming;
+                assert_eq!(link.sync(3, std::slice::from_ref(&v))?, 5);
+                let received = link.views[0].pose.as_ref().ok_or("missing pose")?;
+                assert_eq!(received.transforming, transforming);
+            }
             for side in [1., -1.] {
                 let p = v.pose.as_mut().ok_or("missing pose")?;
                 p.death_side = side;
@@ -691,6 +711,7 @@ mod tests {
                 p.injury = 0.;
                 link.sync(3, std::slice::from_ref(&v))?;
                 let p = link.views[0].pose.as_ref().ok_or("missing pose")?;
+                assert!(p.transforming);
                 assert_eq!(
                     [p.death, p.opacity, p.injury, p.death_side],
                     [1., 1., 0., side]
@@ -806,6 +827,7 @@ mod tests {
             &[0, 0, 0, 16, 128, 4],
             &[0, 0, 0, 16, 1, 128, 128, 4],
             &[0, 0, 0, 64, 16],
+            &[0, 0, 0, 64, 64],
             &[0, 0, 0, 128, 1, 0, 0, 128, 127],
             &[0, 0, 0, 1, 2, 0, 1, 2],
             &[0, 0, 0, 1, 2, 1],

@@ -148,15 +148,8 @@ fn players(
         if motor.0.parent_target.is_some() {
             continue;
         }
-        if !actions.footsteps.advance(sc_world::footsteps::Motion {
-            velocity: Vec3::from_array(body.velocity),
-            standing_velocity: Vec3::from_array(body.standing_velocity),
-            ladder: body.motion.ladder.is_some(),
-            flying: values.flying,
-            slip: body.motion.slip,
-            speed: 0.48,
-            dt: frame.dt,
-        }) {
+        let motion = sc_world::footsteps::Motion::from_body(body, values.flying, 0.48, frame.dt);
+        if !actions.footsteps.advance(motion) {
             continue;
         }
         let position = Vec3::from_array(body.position);

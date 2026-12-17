@@ -3,6 +3,14 @@ use super::*;
 use sc_world::world_rules::{Mode, Rules};
 
 fn harness(mode: Mode, weather: bool) -> (Harness, usize, usize) {
+    configured_harness(mode, weather, |_| {})
+}
+
+fn configured_harness(
+    mode: Mode,
+    weather: bool,
+    setup: impl FnOnce(&mut Core),
+) -> (Harness, usize, usize) {
     let dir = tempfile::tempdir().unwrap();
     let mut c = core(dir.path(), mode != Mode::Creative).unwrap();
     c.simulation.time_mut().weather.enabled = weather;
@@ -11,6 +19,7 @@ fn harness(mode: Mode, weather: bool) -> (Harness, usize, usize) {
         ..Default::default()
     })
     .unwrap();
+    setup(&mut c);
     let runtime = Runtime::new(
         c,
         Some("127.0.0.1:0".parse().unwrap()),
@@ -29,6 +38,60 @@ fn harness(mode: Mode, weather: bool) -> (Harness, usize, usize) {
         inventory_command(&mut h, who, Intent::Input(Input::default()), true).unwrap();
     }
     (h, local, tcp)
+}
+
+#[test]
+fn creative_cycle_time_transforms_gray_wolves_on_both_shapeshifting_moons() {
+    for moon in [0, 4] {
+        let (mut h, local, tcp) = configured_harness(Mode::Creative, false, |c| {
+            c.simulation
+                .set_catalog(Catalog::load(std::path::Path::new("assets")).unwrap());
+            c.simulation.clear_creatures();
+            c.spawn_creature("Wolf_Gray", Vec3::new(4.5, 65., 0.5), 0., 0.25)
+                .unwrap();
+        });
+        let id = h.runtime.core.creatures().next().unwrap().view.id;
+        let active = Intent::Input(Input {
+            active: true,
+            ..Default::default()
+        });
+        inventory_command(&mut h, local, active.clone(), true).unwrap();
+        for _ in 0..32 {
+            inventory_command(&mut h, tcp, Intent::CycleTime, true).unwrap();
+            let time = h.runtime.core.simulation.time();
+            let view = time.calendar.view(time.elapsed);
+            if view.moon == moon && view.sky < 0.1 {
+                break;
+            }
+        }
+        let time = h.runtime.core.simulation.time();
+        let view = time.calendar.view(time.elapsed);
+        assert_eq!(view.moon, moon);
+        assert!(view.sky < 0.1);
+        assert_eq!(
+            h.runtime.core.simulation.creature(id).unwrap().view.model,
+            "Wolf_Gray"
+        );
+        for _ in 0..=(18. * HZ) as usize {
+            if h.runtime.core.simulation.creature(id).unwrap().view.model == "Werewolf" {
+                break;
+            }
+            inventory_command(&mut h, local, active.clone(), true).unwrap();
+        }
+        assert_eq!(
+            h.runtime.core.simulation.creature(id).unwrap().view.model,
+            "Werewolf",
+            "moon {moon}"
+        );
+        h.wait(|h| {
+            h.peers.iter().all(|p| {
+                p.creatures
+                    .iter()
+                    .any(|v| v.id == id && v.model == "Werewolf")
+            })
+        })
+        .unwrap();
+    }
 }
 
 #[test]

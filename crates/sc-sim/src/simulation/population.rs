@@ -521,42 +521,139 @@ impl AuthorityWorld {
     }
 }
 
-pub(super) fn update_shapeshifters(world: &mut World, supernatural: bool) -> Result<(), String> {
-    let view = {
-        let clock = world.resource::<timeflow::WorldTime>();
-        clock.calendar.view(clock.elapsed)
+pub(super) const SHIFT_DURATION: f64 = 3.;
+
+#[derive(Component)]
+pub(super) enum Shapeshifter {
+    Waiting(f32),
+    Transforming { started: f64, night: bool },
+}
+
+fn shift_random(seed: u32, id: u64, tick: u64) -> Random {
+    Random::new(seed ^ id as u32 ^ (tick as u32).rotate_left(16) ^ 0x53484946)
+}
+
+fn waiting(random: &mut Random) -> Shapeshifter {
+    Shapeshifter::Waiting(3. + 12. * random.unit())
+}
+
+pub(super) fn init_shapeshifter(
+    mut world: bevy::ecs::world::DeferredWorld,
+    context: bevy::ecs::lifecycle::HookContext,
+) {
+    let entity = context.entity;
+    let Some(kind) = world.get::<CreatureIdentity>(entity) else {
+        return;
     };
-    let night_werewolf = supernatural && view.moon == 0 && view.sky < 0.1;
-    let day_wolf = view.sky > 0.9;
-    if !night_werewolf && !day_wolf {
-        return Ok(());
+    let template = sc_world::chase_server::template(&kind.model);
+    let Some(profile) = world
+        .resource::<models::Profiles>()
+        .shapeshifters
+        .get(template)
+    else {
+        return;
+    };
+    let Some(BodyId::Creature(id)) = world.get::<Identity>(entity).map(|v| v.id) else {
+        return;
+    };
+    let mut random = shift_random(
+        world.resource::<Rules>().seed,
+        id,
+        world.resource::<Frame>().tick,
+    );
+    if random.unit() < profile.probability {
+        world.commands().entity(entity).insert(waiting(&mut random));
     }
-    let mut query = world.query_filtered::<
-        (&Identity, &CreatureIdentity, &Life),
-        (With<Simulated>, Without<BodyPending>),
-    >();
-    let targets: Vec<(u64, &'static str)> = query
-        .iter(world)
-        .filter_map(|(identity, kind, life)| {
-            let BodyId::Creature(id) = identity.id else {
-                return None;
+}
+
+pub(super) fn update_shapeshifters(world: &mut World, supernatural: bool) -> Result<(), String> {
+    use Shapeshifter::*;
+    let clock = world.resource::<timeflow::WorldTime>();
+    let view = clock.calendar.view(clock.elapsed);
+    let Frame {
+        age,
+        dt,
+        game_time,
+        tick,
+    } = *world.resource::<Frame>();
+    let seed = world.resource::<Rules>().seed;
+    let profiles = world.resource::<models::Profiles>().shapeshifters.clone();
+    let mut query = world.query_filtered::<(
+        &Identity,
+        &CreatureIdentity,
+        &Life,
+        &PhysicalBody,
+        &mut Shapeshifter,
+    ), (With<Simulated>, Without<BodyPending>)>();
+    let mut sounds = Vec::new();
+    let mut targets = Vec::new();
+    for (identity, kind, life, body, mut shift) in query.iter_mut(world) {
+        let BodyId::Creature(id) = identity.id else {
+            continue;
+        };
+        if life.health <= 0.
+            || life
+                .state
+                .as_ref()
+                .is_some_and(|s| s.despawn_time.is_some())
+        {
+            continue;
+        }
+        let Some(profile) = profiles.get(sc_world::chase_server::template(&kind.model)) else {
+            continue;
+        };
+        let remaining = match &mut *shift {
+            Transforming { night: true, .. } if !supernatural => {
+                *shift = waiting(&mut shift_random(seed, id, tick));
+                continue;
+            }
+            Transforming { started, night } => {
+                if age - *started >= SHIFT_DURATION {
+                    targets.push((id, if *night { &profile.night } else { &profile.day }));
+                }
+                continue;
+            }
+            Waiting(remaining) => remaining,
+        };
+        let night = if !supernatural && !profile.day.is_empty() {
+            *remaining = 0.;
+            false
+        } else if !profile.day.is_empty() && view.sky > 0.25 {
+            *remaining -= 2. * dt;
+            false
+        } else if supernatural
+            && !profile.night.is_empty()
+            && view.sky < 0.1
+            && matches!(view.moon, 0 | 4)
+        {
+            *remaining -= dt;
+            true
+        } else {
+            continue;
+        };
+        if *remaining <= 0. {
+            *shift = Transforming {
+                started: age,
+                night,
             };
-            if life.health <= 0. || life.state.as_ref().is_some_and(|s| s.despawn_time.is_some()) {
-                return None;
-            }
-            match sc_world::chase_server::template(&kind.model) {
-                "Wolf_Gray" if night_werewolf => Some((id, "Werewolf")),
-                "Werewolf" if day_wolf => Some((id, "Wolf_Gray")),
-                _ => None,
-            }
-        })
-        .collect();
-    let mut changed = false;
-    for (id, target) in targets {
-        changed |= residents::replace_template(world, id, target)?;
+            sounds.push(Vec3::from_array(body.body.position));
+        }
     }
-    if changed {
-        world.resource_mut::<SaveRequest>().record(true);
+    for position in sounds {
+        let sound = effects::material_state(world, seed).fixed(
+            "Audio/Shapeshift".into(),
+            1.,
+            0.,
+            position,
+            3.,
+            game_time,
+        );
+        effects::publish_material(world, sound, true)?;
+    }
+    for (id, target) in targets {
+        if residents::replace_template(world, id, target, 0.5)? {
+            world.resource_mut::<SaveRequest>().record(true);
+        }
     }
     Ok(())
 }

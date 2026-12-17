@@ -81,13 +81,6 @@ impl Pool {
         !active && self.time >= 0.5
     }
 }
-pub fn uv(slot: usize, flip_x: bool, flip_y: bool) -> [[f32; 2]; 4] {
-    [[0., 1.], [1., 1.], [1., 0.], [0., 0.]].map(|[u, v]| {
-        let u = if flip_x { 1. - u } else { u };
-        let v = if flip_y { 1. - v } else { v };
-        [((slot % 3) as f32 + u) / 3., ((slot / 3) as f32 + v) / 3.]
-    })
-}
 #[cfg(test)]
 mod tests {
     use super::*;

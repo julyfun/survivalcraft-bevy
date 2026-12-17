@@ -754,49 +754,126 @@ fn ecs_population_replays_original_shared_queue_shuffles_density_and_same_frame_
     assert_eq!((cases, births), (6, 10));
 }
 
-#[test]
-fn gray_wolf_shapeshifts_to_werewolf_on_full_moon_night_when_supernatural_enabled() {
+fn wolf_fixture() -> (App, u64) {
     let mut app = fixture();
-    let wolf = residents::spawn_from_template(
-        app.world_mut(),
-        42,
-        "Wolf_Gray",
-        Vec3::new(0.5, 65., 0.5),
-        0.,
-        2.,
-    )
-    .unwrap();
-    {
-        let mut time = app.world_mut().resource_mut::<timeflow::WorldTime>();
-        time.calendar.offset = 4.0;
-        time.calendar.mode = 2;
-    }
-    let view = {
-        let time = app.world().resource::<timeflow::WorldTime>();
-        time.calendar.view(time.elapsed)
+    let wolf = 1;
+    creature(&mut app, wolf, "Wolf_Gray", [0.5, 65., 0.5], true);
+    let mut time = app.world_mut().resource_mut::<timeflow::WorldTime>();
+    time.calendar.offset = 4.;
+    time.calendar.mode = 2;
+    assert_eq!(time.calendar.view(time.elapsed).moon, 0);
+    (app, wolf)
+}
+
+#[test]
+fn shapeshifting_does_not_replace_dead_or_despawning_residents() {
+    let (mut app, id) = wolf_fixture();
+    let world = app.world_mut();
+    let entity = world.resource::<Identities>().creatures[&id];
+    world.resource_mut::<Frame>().dt = 15.;
+    update_shapeshifters(world, true).unwrap();
+    world.resource_mut::<Frame>().age += 3.;
+    world.get_mut::<Life>(entity).unwrap().health = 0.;
+    update_shapeshifters(world, true).unwrap();
+    let mut life = world.get_mut::<Life>(entity).unwrap();
+    life.health = 1.;
+    life.state.get_or_insert_default().despawn_time = Some(103.);
+    update_shapeshifters(world, true).unwrap();
+    assert_eq!(world.resource::<Identities>().creatures[&id], entity);
+}
+
+#[test]
+fn shapeshifter_waits_only_on_eligible_nights_then_preserves_current_body_and_health() {
+    let (mut app, id) = wolf_fixture();
+    let world = app.world_mut();
+    let entity = world.resource::<Identities>().creatures[&id];
+    let remaining = |w: &World| match *w.get::<Shapeshifter>(entity).unwrap() {
+        Shapeshifter::Waiting(t) => t,
+        _ => panic!("unexpected transformation"),
     };
-    assert_eq!(view.moon, 0);
-    assert!(view.sky < 0.1);
-
-    let model = |world: &World| {
-        let entity = *world.resource::<Identities>().creatures.get(&wolf).unwrap();
-        world.get::<CreatureIdentity>(entity).unwrap().model.clone()
+    let wait = remaining(world);
+    assert!((3.0..=15.0).contains(&wait));
+    world.resource_mut::<Frame>().dt = 1.;
+    update_shapeshifters(world, false).unwrap();
+    assert_eq!(remaining(world), wait);
+    update_shapeshifters(world, true).unwrap();
+    assert_eq!(remaining(world), wait - 1.);
+    world.resource_mut::<timeflow::WorldTime>().calendar.offset += 1.;
+    update_shapeshifters(world, true).unwrap();
+    assert_eq!(remaining(world), wait - 1.);
+    world.resource_mut::<timeflow::WorldTime>().calendar.offset -= 1.;
+    world.resource_mut::<Frame>().dt = wait - 1.;
+    update_shapeshifters(world, true).unwrap();
+    world.resource_mut::<Frame>().age += 2.99;
+    update_shapeshifters(world, true).unwrap();
+    assert_eq!(
+        world.get::<CreatureIdentity>(entity).unwrap().model,
+        "Wolf_Gray"
+    );
+    world.get_mut::<Life>(entity).unwrap().health = 0.4;
+    let mut physical = world.get_mut::<PhysicalBody>(entity).unwrap();
+    physical.body.position = [2., 65., 1.];
+    physical.body.velocity = [1., 0., 2.];
+    world.resource_mut::<Frame>().age = 103.;
+    update_shapeshifters(world, true).unwrap();
+    let entity = world.resource::<Identities>().creatures[&id];
+    assert_eq!(
+        world.get::<CreatureIdentity>(entity).unwrap().model,
+        "Werewolf"
+    );
+    assert_eq!(world.get::<Life>(entity).unwrap().health, 0.4);
+    let body = &world.get::<PhysicalBody>(entity).unwrap().body;
+    assert_eq!(body.position, [2., 65., 1.]);
+    assert_eq!(body.velocity, [1., 0., 2.]);
+    assert_eq!(
+        world
+            .get::<CreatureModel>(entity)
+            .unwrap()
+            .0
+            .as_ref()
+            .unwrap()
+            .spawn_duration,
+        0.5
+    );
+    world.resource_mut::<timeflow::WorldTime>().calendar.mode = 1;
+    world.resource_mut::<Frame>().dt = 1.;
+    let Shapeshifter::Waiting(before) = *world.get::<Shapeshifter>(entity).unwrap() else {
+        panic!()
     };
+    update_shapeshifters(world, true).unwrap();
+    assert!(
+        matches!(world.get::<Shapeshifter>(entity), Some(Shapeshifter::Waiting(t)) if *t == before - 2.)
+    );
+}
 
-    update_shapeshifters(app.world_mut(), false).unwrap();
-    assert_eq!(model(app.world()), "Wolf_Gray");
-
-    let entity = app.world().resource::<Identities>().creatures[&wolf];
-    app.world_mut().get_mut::<Life>(entity).unwrap().health = 0.4;
-    update_shapeshifters(app.world_mut(), true).unwrap();
-    assert_eq!(model(app.world()), "Werewolf");
-    let entity = app.world().resource::<Identities>().creatures[&wolf];
-    assert_eq!(app.world().get::<Life>(entity).unwrap().health, 0.4);
-
-    app.world_mut()
-        .resource_mut::<timeflow::WorldTime>()
-        .calendar
-        .mode = 1;
-    update_shapeshifters(app.world_mut(), true).unwrap();
-    assert_eq!(model(app.world()), "Wolf_Gray");
+#[test]
+fn disabling_supernatural_cancels_forward_shift_and_forces_night_reversion() {
+    let (mut app, id) = wolf_fixture();
+    let world = app.world_mut();
+    world.resource_mut::<Frame>().dt = 15.;
+    update_shapeshifters(world, true).unwrap();
+    world.resource_mut::<Frame>().age += 3.;
+    update_shapeshifters(world, false).unwrap();
+    let entity = world.resource::<Identities>().creatures[&id];
+    assert_eq!(
+        world.get::<CreatureIdentity>(entity).unwrap().model,
+        "Wolf_Gray"
+    );
+    update_shapeshifters(world, true).unwrap();
+    world.resource_mut::<Frame>().age += 3.;
+    update_shapeshifters(world, true).unwrap();
+    let entity = world.resource::<Identities>().creatures[&id];
+    assert_eq!(
+        world.get::<CreatureIdentity>(entity).unwrap().model,
+        "Werewolf"
+    );
+    world.resource_mut::<Frame>().dt = DT;
+    update_shapeshifters(world, false).unwrap();
+    world.resource_mut::<Frame>().age += 3.;
+    update_shapeshifters(world, false).unwrap();
+    let entity = world.resource::<Identities>().creatures[&id];
+    assert_eq!(
+        world.get::<CreatureIdentity>(entity).unwrap().model,
+        "Wolf_Gray"
+    );
 }

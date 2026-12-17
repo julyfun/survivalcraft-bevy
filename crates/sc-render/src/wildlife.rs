@@ -79,7 +79,7 @@ pub struct Grazer {
     id: u64,
     height: f32,
     light: ModelLight,
-    template: String,
+    pub(crate) template: String,
     texture: Option<Handle<Image>>,
     alive: bool,
     motion: Segment<Frame>,
@@ -116,7 +116,7 @@ pub struct Diagnostics {
 
 type NewBoneNodes<'w, 's> =
     Query<'w, 's, (Entity, &'static Name, &'static Transform), (Added<Name>, Without<Mesh3d>)>;
-pub fn bind_legs(mut commands: Commands, nodes: NewBoneNodes) {
+pub fn bind_bones(mut commands: Commands, nodes: NewBoneNodes) {
     for (e, name, t) in &nodes {
         // Primitive names can equal the bones above them. Never animate both.
         if matches!(
@@ -128,6 +128,8 @@ pub fn bind_legs(mut commands: Commands, nodes: NewBoneNodes) {
                 | "Leg2"
                 | "Leg3"
                 | "Leg4"
+                | "Hand1"
+                | "Hand2"
                 | "Tail1"
                 | "Tail2"
                 | "Jaw"

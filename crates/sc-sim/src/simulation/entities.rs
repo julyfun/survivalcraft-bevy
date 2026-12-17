@@ -568,7 +568,7 @@ pub fn actor_snapshot(world: &World, entity: Entity) -> Result<Actor, String> {
 }
 
 #[derive(Component, Clone)]
-#[component(on_insert = super::boat::sync_template)]
+#[component(on_add = super::population::init_shapeshifter, on_insert = super::boat::sync_template)]
 pub struct CreatureIdentity {
     pub model: String,
     pub home: [f32; 2],
@@ -697,6 +697,7 @@ impl CreatureBundle {
             || models.flightless.profiles.contains_key(template)
             || models.birds.contains_key(template)
             || models.fish.contains_key(template)
+            || models.humans.contains_key(template)
             || sc_world::eggs::egg_type(template).is_some())
         .then(|| {
             let mut state = sc_world::creature_model::State::new(seed ^ 0x51475044, age);

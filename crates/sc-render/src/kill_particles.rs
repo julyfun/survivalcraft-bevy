@@ -76,17 +76,6 @@ impl Pool {
         !active
     }
 }
-pub fn uv(slot: usize, flip_x: bool, flip_y: bool) -> [[f32; 2]; 4] {
-    let (x, y) = ((slot % 2) as f32, (slot / 2) as f32);
-    let (left, right) = if flip_x { (1., 0.) } else { (0., 1.) };
-    let (bottom, top) = if flip_y { (0., 1.) } else { (1., 0.) };
-    [
-        [(x + left) * 0.5, (y + bottom) * 0.5],
-        [(x + right) * 0.5, (y + bottom) * 0.5],
-        [(x + right) * 0.5, (y + top) * 0.5],
-        [(x + left) * 0.5, (y + top) * 0.5],
-    ]
-}
 pub fn verify() -> Result<serde_json::Value, String> {
     use std::io::Read;
     #[derive(Deserialize)]
@@ -142,7 +131,7 @@ pub fn verify() -> Result<serde_json::Value, String> {
                 differences.push(format!("draw length {index}"));
             }
             for (p, quad) in active.iter().zip(draw.vertices.chunks_exact(4)) {
-                let coords = uv(p.slot, p.flip_x, p.flip_y);
+                let coords = crate::particle_atlas::uv(2, p.slot, p.flip_x, p.flip_y);
                 for (k, v) in quad.iter().enumerate() {
                     let corner = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]][k];
                     let position = Vec3::from_array(p.position)

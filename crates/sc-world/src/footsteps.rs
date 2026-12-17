@@ -16,40 +16,52 @@ pub struct Motion {
     pub speed: f32,
     pub dt: f32,
 }
+impl Motion {
+    pub fn from_body(body: &crate::locomotion::Body, flying: bool, speed: f32, dt: f32) -> Self {
+        Self {
+            velocity: Vec3::from_array(body.velocity),
+            standing_velocity: Vec3::from_array(body.standing_velocity),
+            ladder: body.motion.ladder.is_some(),
+            flying,
+            slip: body.motion.slip,
+            speed,
+            dt,
+        }
+    }
+
+    /// Advance the human walk cycle and return the speed driving ground footsteps.
+    pub fn advance_walk(&self, movement: &mut f32) -> f32 {
+        if !self.ladder && !self.flying {
+            let v = self.velocity - self.standing_velocity;
+            let speed = self
+                .slip
+                .unwrap_or_else(|| f64::from(v.x * v.x + v.z * v.z).sqrt() as f32);
+            if speed > 0.5 {
+                *movement += speed * self.dt * self.speed;
+                return speed;
+            }
+        }
+        let floor = 0.5 * (2. * *movement).floor();
+        *movement = if *movement - floor > 0.25 {
+            (*movement + 2. * self.dt).min(floor + 0.5)
+        } else {
+            (*movement - 2. * self.dt).max(floor)
+        };
+        0.
+    }
+}
 impl Phase {
     /// Return the original crossing predicate; failed sound resolution resets phase.
     pub fn advance(&mut self, input: Motion) -> bool {
         let before = self.phase;
-        let mut settle = true;
-        let mut reset = true;
+        let speed = input.advance_walk(&mut self.movement);
         if input.ladder {
             let v = input.velocity;
             let length = f64::from(v.x * v.x + v.y * v.y + v.z * v.z).sqrt() as f32;
             self.phase += 1.5 * input.speed * length * input.dt;
-            reset = false;
-        } else if !input.flying {
-            let v = input.velocity - input.standing_velocity;
-            let speed = input
-                .slip
-                .unwrap_or_else(|| f64::from(v.x * v.x + v.z * v.z).sqrt() as f32);
-            if speed > 0.5 {
-                self.movement += speed * input.dt * input.speed;
-                self.phase += input.speed * speed * input.dt;
-                settle = false;
-                reset = false;
-            }
-        }
-        if settle {
-            let floor = 0.5 * (2. * self.movement).floor();
-            if self.movement != floor {
-                self.movement = if self.movement - floor > 0.25 {
-                    (self.movement + 2. * input.dt).min(floor + 0.5)
-                } else {
-                    (self.movement - 2. * input.dt).max(floor)
-                };
-            }
-        }
-        if reset {
+        } else if speed > 0. {
+            self.phase += input.speed * speed * input.dt;
+        } else {
             self.phase = 0.;
         }
         let floor = self.phase.floor();

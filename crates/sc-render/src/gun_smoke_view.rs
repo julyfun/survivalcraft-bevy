@@ -7,11 +7,7 @@ use crate::{
     gun_smoke::Pool,
     weather_splash_view::{SplashMaterial, particle_material},
 };
-use bevy::{
-    asset::RenderAssetUsages,
-    mesh::{Indices, PrimitiveTopology},
-    prelude::*,
-};
+use bevy::prelude::*;
 use std::collections::BTreeSet;
 struct System {
     id: u64,
@@ -29,22 +25,6 @@ pub struct Presentation {
     pub emissions: usize,
     pub drawn_frames: usize,
     pub active: usize,
-}
-pub fn quad(slot: usize, flip_x: bool, flip_y: bool) -> Mesh {
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_POSITION,
-        vec![[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]],
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 0., 1.]; 4])
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_UV_0,
-        crate::gun_smoke::uv(slot, flip_x, flip_y).to_vec(),
-    )
-    .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]))
 }
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct View<'w> {
@@ -80,9 +60,7 @@ pub fn update(
         mut display,
     } = view;
     if display.meshes.is_empty() {
-        display.meshes = (0..36)
-            .map(|i| meshes.add(quad(i / 4, i & 1 != 0, i & 2 != 0)))
-            .collect();
+        display.meshes = crate::particle_atlas::meshes(&mut meshes, 3);
         display.material = Some(materials.add(particle_material(StandardMaterial {
             base_color_texture: Some(assets.load("imported/Textures/GunSmokeParticle.png")),
             alpha_mode: AlphaMode::Premultiplied,

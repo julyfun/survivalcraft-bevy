@@ -14,6 +14,7 @@ pub struct View {
     pub phase: f32,
     pub gait: u8,
     pub bob: f32,
+    /// Leg1, Leg2, then Leg3/Leg4 or Hand1/Hand2 on a human model.
     pub legs: [f32; 4],
     /// Yaw, pitch after original look clamp, feeding and butting.
     pub head: [f32; 2],
@@ -23,6 +24,8 @@ pub struct View {
     pub death_side: f32,
     pub injury: f32,
     pub opacity: f32,
+    #[serde(default)]
+    pub transforming: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rig: Option<Rig>,
 }
@@ -80,8 +83,8 @@ impl View {
             "Neck" => Mat4::from_rotation_z(-self.neck[0]) * Mat4::from_rotation_x(self.neck[1]),
             "Leg1" => Mat4::from_rotation_x(self.legs[0]),
             "Leg2" => Mat4::from_rotation_x(self.legs[1]),
-            "Leg3" => Mat4::from_rotation_x(self.legs[2]),
-            "Leg4" => Mat4::from_rotation_x(self.legs[3]),
+            "Leg3" | "Hand1" => Mat4::from_rotation_x(self.legs[2]),
+            "Leg4" | "Hand2" => Mat4::from_rotation_x(self.legs[3]),
             _ => Mat4::IDENTITY,
         }
     }

@@ -15,6 +15,70 @@ fn open(path: std::path::PathBuf) -> Core {
     .unwrap()
 }
 #[test]
+fn werewolf_spawner_egg_reverts_after_three_seconds_with_supernatural_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = open(dir.path().join("egg.json"));
+    c.simulation.clear_creatures();
+    c.apply_initial_rules(sc_world::world_rules::Rules {
+        supernatural: false,
+        ..c.rules()
+    })
+    .unwrap();
+    c.simulation.time_mut().calendar.mode = 2;
+    c.simulation
+        .set_spawn_point([0.5, 65. + sc_world::locomotion::EYE, 0.5]);
+    let (player, _) = c.join("Player".into(), None).unwrap();
+    let index = sc_world::eggs::egg_type("Werewolf").unwrap().index;
+    c.simulation
+        .add_projectile(
+            sc_world::explosions::Debris {
+                value: 118 | (index << 18),
+                position: [4.5, 66., 0.5],
+                velocity: [0., -12., 0.],
+                angular: [0.; 3],
+                incendiary: false,
+                stop: 0,
+                trail: None,
+            },
+            0.,
+            None,
+        )
+        .unwrap();
+    let step = |c: &mut Core| {
+        let seq = c.player(player).unwrap().view.acknowledged + 1;
+        c.command(
+            player,
+            seq,
+            c.tick(),
+            Intent::Input(Input {
+                active: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        c.step();
+        assert_eq!(c.simulation_error, None);
+    };
+    for _ in 0..30 {
+        step(&mut c);
+        if c.simulation.creature_count() != 0 {
+            break;
+        }
+    }
+    let id = c.creatures().next().unwrap().view.id;
+    assert_eq!(c.simulation.creature(id).unwrap().view.model, "Werewolf");
+    for _ in 1..(3. * HZ) as usize {
+        step(&mut c);
+    }
+    assert_eq!(c.simulation.creature(id).unwrap().view.model, "Werewolf");
+    for _ in 0..2 {
+        step(&mut c);
+    }
+    assert_eq!(c.simulation.creature(id).unwrap().view.model, "Wolf_Gray");
+    assert_eq!(c.simulation.creature_count(), 1);
+}
+
+#[test]
 fn eggs_dynamic_all_50_factories_body_space_monotonic_ids_save11_validation_and_spawn_reload() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("entities.json");

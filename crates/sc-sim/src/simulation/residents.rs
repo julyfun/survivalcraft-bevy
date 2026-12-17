@@ -324,7 +324,12 @@ impl AuthorityWorld {
     }
 }
 
-pub(super) fn replace_template(world: &mut World, id: u64, template: &str) -> Result<bool, String> {
+pub(super) fn replace_template(
+    world: &mut World,
+    id: u64,
+    template: &str,
+    duration: f32,
+) -> Result<bool, String> {
     let Some(creature) = read(world, id).filter(|c| c.view.health > 0.) else {
         return Ok(false);
     };
@@ -337,7 +342,7 @@ pub(super) fn replace_template(world: &mut World, id: u64, template: &str) -> Re
         template,
         Vec3::from_array(body.position),
         creature.view.yaw,
-        0.,
+        duration,
     )?;
     bundle.creature.constant_spawn = creature.constant_spawn;
     bundle.creature.home = creature.home;
@@ -362,7 +367,7 @@ pub(super) fn saddle(world: &mut World, id: u64) -> Result<bool, String> {
     else {
         return Ok(false);
     };
-    replace_template(world, id, &template)
+    replace_template(world, id, &template, 0.)
 }
 
 pub(super) fn spawn_from_template(
