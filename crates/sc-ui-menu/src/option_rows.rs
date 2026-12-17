@@ -56,3 +56,40 @@ pub fn button() -> impl Bundle {
 pub fn value() -> impl Bundle {
     frontend::button_text("", VALUE_SIZE)
 }
+
+pub fn slider<'a>(
+    p: &'a mut ChildSpawnerCommands,
+    controls: impl Bundle,
+    track: impl Bundle,
+    thumb: impl Bundle,
+) -> EntityCommands<'a> {
+    let mut slider = p.spawn((
+        Node {
+            flex_grow: 1.,
+            flex_basis: Val::Px(0.),
+            min_width: Val::Px(40.),
+            height: Val::Px(HEIGHT),
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        controls,
+        bevy::input_focus::tab_navigation::TabIndex(0),
+    ));
+    slider.with_children(|p| {
+        p.spawn((track, Pickable::IGNORE));
+        p.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(frontend::SLIDER_THUMB_SIZE.x),
+                left: Val::Px(0.),
+                top: Val::Px(0.),
+                bottom: Val::Px(0.),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_child((bevy::ui_widgets::SliderThumb, thumb));
+    });
+    slider
+}

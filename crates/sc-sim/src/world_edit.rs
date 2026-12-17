@@ -75,6 +75,7 @@ struct DraftHeader {
     source: Option<PathBuf>,
     seed: u32,
     survival: bool,
+    calendar: sc_world::calendar::State,
     world_rules: Option<Rules>,
     world_settings: Option<sc_world::world_browser::Settings>,
     local_owner: Option<PlayerId>,
@@ -218,7 +219,7 @@ pub fn read(path: &Path, lease: &WorldLock, catalog: &Catalog) -> Result<Draft, 
 }
 pub fn draft(path: &Path, before: String, _: &Catalog) -> Result<Draft, String> {
     let header: DraftHeader = serde_json::from_str(&before).map_err(|e| e.to_string())?;
-    let (rules, seed) = validate_metadata(
+    let (mut rules, seed) = validate_metadata(
         header.version,
         &header.regions,
         header.source.as_deref(),
@@ -227,6 +228,7 @@ pub fn draft(path: &Path, before: String, _: &Catalog) -> Result<Draft, String> 
         header.world_rules.as_ref(),
         header.world_settings.as_ref(),
     )?;
+    rules.read_seasons(&header.calendar);
     let characters = header
         .players
         .into_iter()
@@ -358,7 +360,22 @@ fn edit_rules(
     join_password: Option<&str>,
     catalog: &Catalog,
 ) -> Result<Option<Snapshot>, String> {
-    let (original, _) = validate(&draft.path, parse(&draft.before)?, catalog)?;
+    let (mut original, _) = validate(&draft.path, parse(&draft.before)?, catalog)?;
+    original.read_seasons(&saved.calendar);
+    if rules.year != original.year
+        || rules.year_days != original.year_days
+        || rules.changing_seasons != original.changing_seasons
+    {
+        if original.mode != Mode::Creative || rules.mode != Mode::Creative {
+            return Err("Season changes require a creative world".into());
+        }
+        if !rules.valid_seasons()
+            || (rules.year != original.year && rules.year > sc_world::calendar::MAX_YEAR)
+        {
+            return Err("Invalid season settings".into());
+        }
+        saved.calendar.apply_seasons(&rules);
+    }
     if !sc_world::world_rules::valid_name(&rules.name)
         || rules.original_serialization_version != original.original_serialization_version
     {

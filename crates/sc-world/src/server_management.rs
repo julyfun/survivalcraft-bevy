@@ -189,6 +189,7 @@ pub enum Action {
     Edit {
         world: [u8; 16],
         rules: Rules,
+        set_year: bool,
         password: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         join_password: Option<String>,
@@ -410,7 +411,7 @@ mod tests {
     fn save_summary_preserves_bytes_and_floors_unix_seconds() {
         use std::time::Duration;
 
-        assert_eq!(VERSION, 68);
+        assert_eq!(VERSION, 69);
         for (time, seconds) in [
             (SystemTime::UNIX_EPOCH - Duration::from_millis(1), -1),
             (SystemTime::UNIX_EPOCH + Duration::from_millis(1999), 1),

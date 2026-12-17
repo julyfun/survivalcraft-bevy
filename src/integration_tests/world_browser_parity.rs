@@ -223,12 +223,13 @@ fn original_world_forms_options_and_live_save_contract() -> Result<(), Box<dyn s
         );
     }
     let all = serde_json::to_value(Settings::default())?;
-    let full: std::collections::BTreeSet<_> = all
+    let mut full: std::collections::BTreeSet<_> = all
         .as_object()
         .ok_or("Expected settings object")?
         .keys()
         .map(String::as_str)
         .collect();
+    assert!(full.remove("Balance"));
     assert_eq!(
         full,
         source.full_save_fields.iter().map(String::as_str).collect()

@@ -105,25 +105,21 @@ fn message(locale: &I18n, key: &str, value: String) -> String {
     locale.format(key, Some(&args))
 }
 
-pub fn season_name(
-    locale: &I18n,
-    environment: &sc_world::calendar::View,
-    changing: bool,
-) -> String {
-    let season = environment.season as usize;
+pub fn season_name(locale: &I18n, year: f32, changing: bool) -> String {
+    let (season, fraction) = sc_world::calendar::season_progress(year);
     let season = locale.text(
         [
             "ui-pause-summer",
             "ui-pause-autumn",
             "ui-pause-winter",
             "ui-pause-spring",
-        ][season.min(3)],
+        ][season as usize],
     );
     if !changing {
         message(locale, "ui-pause-fixed-season", season)
-    } else if environment.time_of_season < 0.25 {
+    } else if fraction < 0.25 {
         message(locale, "ui-pause-early-season", season)
-    } else if environment.time_of_season >= 0.75 {
+    } else if fraction >= 0.75 {
         message(locale, "ui-pause-late-season", season)
     } else {
         season
@@ -155,7 +151,7 @@ fn statistics(
             format!("{value:+}")
         }
     };
-    let season = season_name(locale, &game.environment, world.changing_seasons);
+    let season = season_name(locale, game.environment.year, world.changing_seasons);
     let environment = locale.text(if world.environment == 0 {
         "ui-pause-living"
     } else {

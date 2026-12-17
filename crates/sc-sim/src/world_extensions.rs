@@ -50,7 +50,9 @@ impl Core {
         if !rules.valid() {
             return Err(sc_world::world_rules::INVALID_NAME.into());
         }
-        if self.storage.save.exists() && self.rules() != rules {
+        if !self.storage.save.exists() {
+            self.simulation.time_mut().calendar.apply_seasons(&rules);
+        } else if self.rules() != rules {
             return Err("Saved world rules differ from the requested rules".into());
         }
         self.simulation.set_world_rules(Some(rules));

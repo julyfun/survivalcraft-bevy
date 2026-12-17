@@ -86,6 +86,64 @@ fn inventory_modes_match_reference_roundtrips() {
 }
 
 #[test]
+fn world_edit_seasons_follow_the_saved_calendar() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library { root: dir.path().into() };
+    let cat = catalog();
+    let (mut core, lease) = library.create(
+        Settings {
+            name: "Seasons".into(),
+            mode: Mode::Creative as u8,
+            year: 0.625,
+            year_days: 12.,
+            seasons: false,
+            ..Default::default()
+        },
+        None,
+        cat.clone(),
+        42,
+    ).unwrap();
+    let path = core.storage.save.clone();
+    let winter = core.simulation.time().calendar.starts;
+    let summer = sc_world::calendar::State::default().starts;
+    assert_ne!(winter, summer);
+    core.simulation.time_mut().calendar.advance(5.);
+    assert_eq!(core.simulation.time().calendar.year, 0.625);
+    assert_eq!(core.simulation.time().calendar.year_days, 12.);
+    drop(core);
+    drop(lease);
+    let draft = library.properties(&path, &cat).unwrap();
+    let mut rules = draft.rules.clone();
+    rules.changing_seasons = true;
+    rules.year_days = 48.;
+    rules.year = 0.125;
+    library.apply_properties(&draft, rules, None, &cat).unwrap();
+    let (mut core, lease) = library.load(&path, cat.clone()).unwrap();
+    {
+        let clock = &mut core.simulation.time_mut().calendar;
+        assert_eq!(clock.starts, summer);
+        assert_eq!(clock.year_days, 48.);
+        clock.advance(5.);
+        assert!(clock.year > 0.125);
+        clock.year = 0.9995;
+    }
+    core.save().unwrap();
+    drop(core);
+    drop(lease);
+    let draft = library.properties(&path, &cat).unwrap();
+    assert_eq!(draft.rules.year, 0.9995);
+    let mut rules = draft.rules.clone();
+    rules.name = "Renamed".into();
+    rules.mode = Mode::Survival;
+    library.apply_properties(&draft, rules, None, &cat).unwrap();
+    let draft = library.properties(&path, &cat).unwrap();
+    assert_eq!(draft.rules.year, 0.9995);
+    let mut rules = draft.rules.clone();
+    rules.year = 0.5;
+    assert!(library.apply_properties(&draft, rules, None, &cat).is_err());
+}
+
+#[test]
 fn world_edit_preserves_both_families_and_all_unrelated_persistent_state() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library {

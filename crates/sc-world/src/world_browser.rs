@@ -233,6 +233,9 @@ impl Settings {
             respawn: rules.adventure_respawn,
             mechanics: rules.survival_mechanics,
             friendly_fire: rules.friendly_fire,
+            seasons: rules.changing_seasons,
+            year_days: rules.year_days,
+            year: rules.year,
             join_access: rules.join_access,
             extensions: rules.extensions.clone(),
             seed,
@@ -245,7 +248,7 @@ impl Settings {
             .get(self.mode as usize)
             .ok_or("Invalid game mode")?;
         self.balance.validate()?;
-        Ok(crate::world_rules::Rules {
+        let rules = crate::world_rules::Rules {
             name: self.name.clone(),
             original_serialization_version: self.original_version.clone(),
             mode,
@@ -253,9 +256,16 @@ impl Settings {
             adventure_respawn: self.respawn,
             survival_mechanics: self.mechanics,
             friendly_fire: self.friendly_fire,
+            changing_seasons: self.seasons,
+            year_days: self.year_days,
+            year: self.year,
             extensions: self.extensions.clone(),
             join_access: self.join_access,
-        })
+        };
+        if !rules.valid_seasons() {
+            return Err("Invalid season settings".into());
+        }
+        Ok(rules)
     }
     pub fn valid_text(&self) -> bool {
         world_rules::valid_name(&self.name)
@@ -264,6 +274,13 @@ impl Settings {
     }
 
     pub fn validate_supported(&self) -> Result<crate::world_rules::Rules, String> {
+        if self.year > crate::calendar::MAX_YEAR {
+            return Err("Invalid initial season".into());
+        }
+        self.validate_settings()
+    }
+
+    fn validate_settings(&self) -> Result<crate::world_rules::Rules, String> {
         if !self.valid_text() {
             return Err("Invalid world name or seed length".into());
         }
@@ -275,7 +292,7 @@ impl Settings {
     }
 
     pub fn validate_saved(&self, rules: &crate::world_rules::Rules) -> Result<(), String> {
-        if self.validate_supported()? != *rules {
+        if self.validate_settings()? != *rules {
             return Err("Saved world settings/rules mismatch".into());
         }
         Ok(())

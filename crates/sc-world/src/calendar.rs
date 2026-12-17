@@ -1,5 +1,8 @@
 //! Original year progression, season curves and load-cached day boundaries.
 use serde::{Deserialize, Serialize};
+pub const YEAR_DAYS: [f32; 9] = [8., 12., 16., 20., 24., 32., 48., 64., 96.];
+pub const MAX_YEAR: f32 = 0.999;
+
 fn norm(x: f32) -> f32 {
     x - x.floor()
 }
@@ -46,11 +49,12 @@ fn curve(year: f32) -> i32 {
     };
     v.round_ties_even() as i32
 }
+pub fn season_progress(year: f32) -> (u8, f32) {
+    let phase = norm(year) * 4.;
+    (phase as u8, phase.fract())
+}
 fn season(year: f32) -> (u8, f32, String) {
-    let season = (0..3)
-        .find(|i| interval(*i as f32 * 0.25, year) < 0.25)
-        .unwrap_or(3);
-    let fraction = interval(season as f32 * 0.25, year) / 0.25;
+    let (season, fraction) = season_progress(year);
     let prefix = if fraction < 0.25 {
         "Early "
     } else if fraction >= 0.75 {
@@ -59,11 +63,11 @@ fn season(year: f32) -> (u8, f32, String) {
         ""
     };
     (
-        season as u8,
+        season,
         fraction,
         format!(
             "{prefix}{}",
-            ["Summer", "Autumn", "Winter", "Spring"][season]
+            ["Summer", "Autumn", "Winter", "Spring"][season as usize]
         ),
     )
 }
@@ -169,6 +173,13 @@ impl Default for State {
     }
 }
 impl State {
+    pub fn apply_seasons(&mut self, rules: &crate::world_rules::Rules) {
+        self.changing = rules.changing_seasons;
+        self.year_days = rules.year_days;
+        self.year = rules.year;
+        self.starts = starts(self.year);
+    }
+
     pub fn next_period(&mut self, elapsed: f64) -> Period {
         let time = self.view(elapsed).time_of_day;
         let [dawn, day, dusk, night] = self.starts;

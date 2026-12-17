@@ -175,13 +175,19 @@ pub fn button(width: f32, size: f32, style: ButtonStyle) -> impl Bundle {
     )
 }
 
+pub const DISABLED_TEXT: Color = Color::srgb_u8(160, 160, 160);
 pub const SLIDER_THUMB_SIZE: Vec2 = Vec2::new(30., 45.);
 
 pub fn slider_thumb() -> impl Bundle {
+    slider_thumb_at(Val::Auto)
+}
+
+pub fn slider_thumb_at(left: Val) -> impl Bundle {
     (
         bevel(
             Node {
                 position_type: PositionType::Absolute,
+                left,
                 width: Val::Px(SLIDER_THUMB_SIZE.x),
                 height: Val::Px(SLIDER_THUMB_SIZE.y),
                 ..default()
@@ -643,7 +649,7 @@ fn style_buttons(
         border.set_if_neq(edges);
         if let Some(children) = children {
             let (text_color, icon_color) = if disabled {
-                (Color::srgb_u8(160, 160, 160), Color::srgb_u8(112, 112, 112))
+                (DISABLED_TEXT, Color::srgb_u8(112, 112, 112))
             } else {
                 (Color::WHITE, Color::WHITE)
             };

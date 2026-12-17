@@ -1844,7 +1844,8 @@ impl Runtime {
             }
             Action::Edit {
                 world,
-                rules,
+                mut rules,
+                set_year,
                 password,
                 join_password,
             } => {
@@ -1855,6 +1856,9 @@ impl Runtime {
                 let lease = self._world_lock.as_ref().ok_or("World lease missing")?;
                 let catalog = self.core.simulation.catalog().clone();
                 let draft = sc_sim::authority::edit::read(&path, lease, &catalog)?;
+                if !set_year {
+                    rules.year = draft.rules.year;
+                }
                 sc_sim::authority::edit::apply(
                     &draft,
                     sc_sim::authority::edit::Edit::World(rules),

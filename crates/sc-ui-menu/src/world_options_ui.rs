@@ -1,6 +1,13 @@
 //! Desktop layout only; switches and persistence belong to Settings and Library.
 use super::*;
 use crate::option_rows;
+use bevy::ui_widgets::{
+    Slider, SliderPrecision, SliderRange, SliderStep, SliderThumb, SliderValue, TrackClick,
+    ValueChange,
+};
+use sc_world::calendar::{MAX_YEAR, YEAR_DAYS};
+
+pub(super) const SEASON_GRADIENT: &str = "imported/Textures/Gui/SeasonsSlider.png";
 
 const LABEL_COLOR: Color = Color::srgb_u8(128, 128, 128);
 
@@ -164,10 +171,143 @@ fn option_button(p: &mut ChildSpawnerCommands, key: &'static str, action: Action
         .observe(activate);
 }
 
+#[derive(Component, Clone, Copy, PartialEq)]
+enum SeasonSlider {
+    Days,
+    Year,
+}
+
+impl SeasonSlider {
+    fn label(self, form: &Settings, locale: &I18n) -> String {
+        match self {
+            Self::Days => form.year_days.to_string(),
+            Self::Year => sc_ui_hud::ui::pause::season_name(locale, form.year, form.seasons),
+        }
+    }
+
+    fn enabled(self, browser: &Browser) -> bool {
+        browser.can_edit_seasons() && (self == Self::Year || browser.form.seasons)
+    }
+
+    fn draw(
+        self,
+        p: &mut ChildSpawnerCommands,
+        browser: &Browser,
+        locale: &I18n,
+        assets: &AssetServer,
+    ) {
+        let form = &browser.form;
+        let enabled = self.enabled(browser);
+        let (key, value, max, precision) = match self {
+            Self::Days => (
+                "ui-option-year-days",
+                YEAR_DAYS.partition_point(|&days| days < form.year_days) as f32,
+                (YEAR_DAYS.len() - 1) as f32,
+                0,
+            ),
+            Self::Year => (
+                if browser.options_parent == Some(Page::NewWorld) {
+                    "ui-option-initial-season"
+                } else {
+                    "ui-option-current-season"
+                },
+                form.year.min(MAX_YEAR),
+                MAX_YEAR,
+                3,
+            ),
+        };
+        option_rows::row(p, key, LABEL_COLOR, |p| {
+            let gradient = self == Self::Year;
+            let mut slider = option_rows::slider(
+                p,
+                (
+                    self,
+                    Slider {
+                        track_click: TrackClick::Snap,
+                        ..default()
+                    },
+                    SliderRange::new(0., max),
+                    SliderStep(if gradient { 0.001 } else { 1. }),
+                    SliderPrecision(precision),
+                    SliderValue(value),
+                ),
+                (
+                    Node {
+                        width: percent(100.),
+                        height: px(if gradient { 18. } else { 6. }),
+                        ..default()
+                    },
+                    if !enabled {
+                        ImageNode::solid_color(LABEL_COLOR)
+                    } else if gradient {
+                        ImageNode::new(assets.load(SEASON_GRADIENT))
+                    } else {
+                        ImageNode::solid_color(Color::srgb_u8(24, 112, 0))
+                    },
+                ),
+                (self, frontend::slider_thumb_at(percent(100. * value / max))),
+            );
+            if enabled {
+                slider.observe(slide);
+            } else {
+                slider.insert(InteractionDisabled);
+            }
+            p.spawn((
+                self,
+                text(&self.label(form, locale), option_rows::LABEL_SIZE),
+                TextColor(if enabled {
+                    Color::WHITE
+                } else {
+                    frontend::DISABLED_TEXT
+                }),
+                Node {
+                    width: px(130.),
+                    flex_shrink: 0.,
+                    ..default()
+                },
+            ));
+        });
+    }
+}
+
+fn slide(
+    event: On<ValueChange<f32>>,
+    mut browser: ResMut<Browser>,
+    locale: Res<I18n>,
+    mut commands: Commands,
+    sliders: Query<(&SeasonSlider, &SliderRange)>,
+    mut thumbs: Query<(&SeasonSlider, &mut Node), With<SliderThumb>>,
+    mut labels: Query<(&SeasonSlider, &mut Text)>,
+) {
+    let Ok((&setting, range)) = sliders.get(event.source) else {
+        return;
+    };
+    if !setting.enabled(&browser) {
+        return;
+    }
+    let value = range.clamp(event.value);
+    commands.entity(event.source).insert(SliderValue(value));
+    match setting {
+        SeasonSlider::Days => browser.form.year_days = YEAR_DAYS[value.round() as usize],
+        SeasonSlider::Year => browser.form.year = value,
+    }
+    for (&key, mut thumb) in &mut thumbs {
+        if key == setting {
+            thumb.left = percent(100. * range.thumb_position(value));
+        }
+    }
+    for (&key, mut label) in &mut labels {
+        if key == setting {
+            sc_i18n::native_fonts::set_text(&mut label, &setting.label(&browser.form, &locale));
+        }
+    }
+}
+
 pub(super) fn draw(
     p: &mut ChildSpawnerCommands,
     browser: &Browser,
     locale: &I18n,
+    assets: &AssetServer,
     scroll: (MenuScroll, ScrollPosition),
 ) {
     let web_local = browser.is_web_local_world();
@@ -196,6 +336,15 @@ pub(super) fn draw(
                 option_button(p, "ui-character-management", Action::ManageCharacters);
             });
         }
+        option_rows::row(p, "ui-option-seasons", LABEL_COLOR, |p| {
+            option_button(
+                p,
+                crate::client_options::state_key(browser.form.seasons),
+                Action::Seasons,
+            );
+        });
+        SeasonSlider::Days.draw(p, browser, locale, assets);
+        SeasonSlider::Year.draw(p, browser, locale, assets);
         for option in PlayerOption::ALL {
             if !option.available(&browser.form) {
                 continue;

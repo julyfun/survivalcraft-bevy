@@ -206,7 +206,9 @@ fn management_rechecks_each_request_and_uses_the_startup_password_after_restart(
     };
     let mut rules = status.world.unwrap().rules;
     rules.name = "Renamed".into();
+    rules.year = 0.625; // A stale form must not rewind the server calendar.
     let edit = |password: &str| Action::Edit {
+        set_year: false,
         world: id,
         rules: rules.clone(),
         password: password.into(),
@@ -234,7 +236,9 @@ fn management_rechecks_each_request_and_uses_the_startup_password_after_restart(
     else {
         panic!("Expected world properties")
     };
-    assert_eq!(status.world.unwrap().rules.name, "Renamed");
+    let saved = status.world.unwrap().rules;
+    assert_eq!(saved.name, "Renamed");
+    assert_ne!(saved.year, rules.year);
     let delete = Action::DeleteWorld {
         world: id,
         password: PASSWORD.into(),

@@ -471,6 +471,12 @@ impl Browser {
             .map(|world| &world.rules)
             .or_else(|| self.properties.as_ref().map(|draft| &draft.rules))
     }
+    fn can_edit_seasons(&self) -> bool {
+        !self.is_read_only()
+            && self.original_rules().is_none_or(|rules| {
+                rules.mode == Mode::Creative && self.form.mode == Mode::Creative as u8
+            })
+    }
     fn has_world_form(&self, page: Page) -> bool {
         page == Page::NewWorld || (page == Page::Properties && self.original_rules().is_some())
     }
@@ -688,6 +694,7 @@ pub enum Action {
     ConfirmDelete,
     CancelDelete,
     Options,
+    Seasons,
     PlayerOption(PlayerOption),
     Extension(&'static WorldOption),
     ChooseJoinAccess(JoinAccess),
@@ -708,6 +715,7 @@ impl Action {
                 | Self::Choose(_)
                 | Self::Delete
                 | Self::ManageCharacters
+                | Self::Seasons
                 | Self::PlayerOption(_)
                 | Self::Extension(_)
                 | Self::ChooseJoinAccess(_)
@@ -2220,10 +2228,13 @@ pub fn draw(
             ))
             .with_children(|p| {
                 if show_season {
-                    let season =
-                        sc_ui_hud::ui::pause::season_name(&locale, &game.environment, true);
+                    let season = sc_ui_hud::ui::pause::season_name(
+                        &locale,
+                        game.environment.year,
+                        game.rules.changing_seasons,
+                    );
                     p.spawn((
-                        LoadingSeason(assets.load("imported/Textures/Gui/SeasonsSlider.png")),
+                        LoadingSeason(assets.load(options::SEASON_GRADIENT)),
                         text(&season, 32.),
                     ));
                     let mut args = fluent_bundle::FluentArgs::new();
@@ -2285,7 +2296,7 @@ pub fn draw(
             })
             .with_children(|p| {
                 if game.page == Page::WorldOptions {
-                    options::draw(p, &browser, &locale, scroll);
+                    options::draw(p, &browser, &locale, &assets, scroll);
                 } else if game.page == Page::BalanceWeapons {
                     balance_ui::draw(p, &browser, &locale, scroll);
                 } else if game.page == Page::CharacterManagement {
@@ -2831,6 +2842,10 @@ fn activate(
             browser.options_description = None;
             frontend::navigate_quietly(&mut game, Page::WorldOptions);
         }
+        Action::Seasons if game.page == Page::WorldOptions && browser.can_edit_seasons() => {
+            browser.form.seasons = !browser.form.seasons;
+            browser.dirty = true;
+        }
         Action::PlayerOption(option) if game.page == Page::WorldOptions => {
             if option.toggle(&mut browser.form) {
                 browser.options_description = Some(options::description_key(option));
@@ -2924,6 +2939,11 @@ fn activate(
         Action::Choose(mode) if browser.selector == Some(Selector::Mode) => {
             browser.dirty |= browser.form.mode != mode;
             browser.form.mode = mode;
+            if mode != Mode::Creative as u8 && let Some(rules) = browser.original_rules() {
+                let seasons = (rules.changing_seasons, rules.year_days, rules.year);
+                let form = &mut browser.form;
+                (form.seasons, form.year_days, form.year) = seasons;
+            }
             browser.selector = None;
         }
         _ => return,
@@ -3073,6 +3093,7 @@ impl ServerProperties {
             Some(world) => Remote::Edit {
                 world: world.id,
                 rules: browser.form.rules()?,
+                set_year: browser.form.year != world.rules.year,
                 password,
                 join_password,
             },
@@ -3376,6 +3397,7 @@ pub fn refresh(
             Action::ServerProperties => directory.as_ref().is_some_and(|directory| {
                 directory.selected_world_info().is_some()
             }),
+            Action::Seasons => browser.can_edit_seasons(),
             Action::OpenList(selector) => !ro && selector.enabled(game.page, &browser),
             Action::SaveBalanceWeapon => !ro && browser.balance_edit_valid(),
             _ if ro && action.requires_write() => false,

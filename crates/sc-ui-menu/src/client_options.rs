@@ -6,7 +6,7 @@ use bevy::{
     prelude::*,
     ui_widgets::{
         Activate, Button, ScrollArea, Slider, SliderDragState, SliderPrecision, SliderRange,
-        SliderStep, SliderThumb, SliderValue, TrackClick, ValueChange,
+        SliderStep, SliderValue, TrackClick, ValueChange,
     },
     window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode},
 };
@@ -271,54 +271,33 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
     let (min, max, step, precision) = setting.range();
     let label = Label::Slider(setting);
     option_rows::row(parent, label.name(), Color::WHITE, |p| {
-        p.spawn((
-            Node {
-                flex_grow: 1.,
-                flex_basis: Val::Px(0.),
-                min_width: Val::Px(40.),
-                height: Val::Px(option_rows::HEIGHT),
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            Slider {
-                track_click: if matches!(setting, Setting::UiScale) {
-                    TrackClick::Drag
-                } else {
-                    TrackClick::Snap
+        option_rows::slider(
+            p,
+            (
+                Slider {
+                    track_click: if matches!(setting, Setting::UiScale) {
+                        TrackClick::Drag
+                    } else {
+                        TrackClick::Snap
+                    },
+                    ..default()
                 },
-                ..default()
-            },
-            SliderRange::new(min, max),
-            SliderStep(step),
-            SliderPrecision(precision),
-            SliderValue(value),
-            TabIndex(0),
-            setting,
-        ))
-        .with_children(|p| {
-            p.spawn((
+                SliderRange::new(min, max),
+                SliderStep(step),
+                SliderPrecision(precision),
+                SliderValue(value),
+                setting,
+            ),
+            (
                 Node {
                     width: Val::Percent(100.),
                     height: Val::Px(6.),
                     ..default()
                 },
                 BackgroundColor(Color::srgb_u8(24, 112, 0)),
-                Pickable::IGNORE,
-            ));
-            p.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    right: Val::Px(frontend::SLIDER_THUMB_SIZE.x),
-                    left: Val::Px(0.),
-                    top: Val::Px(0.),
-                    bottom: Val::Px(0.),
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-                Pickable::IGNORE,
-            ))
-            .with_child((SliderThumb, Thumb(setting), frontend::slider_thumb()));
-        })
+            ),
+            (Thumb(setting), frontend::slider_thumb()),
+        )
         .observe(slide);
         p.spawn((
             sc_ui_hud::ui::label("", option_rows::LABEL_SIZE),

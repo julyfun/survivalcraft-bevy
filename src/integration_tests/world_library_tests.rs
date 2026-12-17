@@ -57,6 +57,10 @@ fn world_text_limits_and_seed_conversion() -> Result<(), Box<dyn std::error::Err
     let loaded: Settings = serde_json::from_value(saved)?;
     assert_eq!(loaded, form);
     loaded.validate_saved(&rules)?;
+    for (year_days, year) in [(10., 0.125), (24., -0.1), (24., 1.), (24., f32::NAN)] {
+        let invalid = Settings { year_days, year, ..form.clone() };
+        assert!(invalid.validate_supported().is_err());
+    }
     let mut changed = form.clone();
     changed.name.push('界');
     assert!(changed.validate_supported().is_err());
@@ -352,6 +356,7 @@ fn client_world_enforces_join_password_caches_it_and_recovers_after_rotation() {
             id: 1,
         },
         Action::Edit {
+            set_year: false,
             world: world_id,
             rules: info.rules.clone(),
             password: "secret1".into(),

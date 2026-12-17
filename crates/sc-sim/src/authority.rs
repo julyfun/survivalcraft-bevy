@@ -998,6 +998,7 @@ impl Core {
 
     pub fn online_info(&self, token: Option<&str>, managed: bool) -> WorldInfo {
         let mut rules = self.rules();
+        rules.read_seasons(&self.simulation.time().calendar);
         rules.join_access = self.join_policy().access();
         WorldInfo {
             id: self.online.as_ref().map_or([0; 16], |online| online.id),
