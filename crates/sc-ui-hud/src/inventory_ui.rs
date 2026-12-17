@@ -900,22 +900,45 @@ pub(crate) fn set_icon(mut node: Mut<ImageNode>, icon: Option<&IconRegion>, tint
     }
 }
 
+/// Static menu items share the inventory's projected atlas and flat texture fallback.
+#[derive(Component)]
+pub struct ItemIcon(pub u32);
+
+pub fn menu_icons(
+    mut nodes: Query<(&ItemIcon, &mut ImageNode), Added<ItemIcon>>,
+    mut targets: sc_render::item_icons::Targets,
+    mut icons: ResMut<Icons>,
+    catalog: Res<sc_world::catalog::Catalog>,
+) {
+    if nodes.is_empty() {
+        return;
+    }
+    targets.cache_items(&mut icons, nodes.iter().map(|(item, _)| item.0));
+    for (item, node) in &mut nodes {
+        item_icon(node, item.0, &icons, &catalog);
+    }
+}
+
 fn slot_icon(node: Mut<ImageNode>, slot: Slot, icons: &Icons, catalog: &sc_world::catalog::Catalog) {
     if slot.count == 0 {
         return set_icon(node, None, Color::NONE);
     }
-    let icon = icons.image(slot.value);
+    item_icon(node, slot.value, icons, catalog);
+}
+
+fn item_icon(node: Mut<ImageNode>, value: u32, icons: &Icons, catalog: &sc_world::catalog::Catalog) {
+    let icon = icons.image(value);
     // Only values without a projected model use the flat block texture.
-    if icon.is_some() || sc_render::draw_models::model(slot.value).is_some() {
+    if icon.is_some() || sc_render::draw_models::model(value).is_some() {
         return set_icon(node, icon, Color::WHITE);
     }
-    let index = catalog.icon_slot(slot.value);
+    let index = catalog.icon_slot(value);
     let min = UVec2::new(index % 16, index / 16).as_vec2() * 32.;
     let block = IconRegion {
         image: icons.blocks.clone(),
         rect: Rect::from_corners(min, min + Vec2::splat(32.)),
     };
-    set_icon(node, Some(&block), catalog.icon_tint(slot.value));
+    set_icon(node, Some(&block), catalog.icon_tint(value));
 }
 
 pub fn display(

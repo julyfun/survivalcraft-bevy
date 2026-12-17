@@ -30,14 +30,6 @@ impl JoinAccess {
     pub fn is_allowed(&self) -> bool {
         *self == Self::Allowed
     }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Allowed => Self::PasswordRequired,
-            Self::PasswordRequired => Self::NotAllowed,
-            Self::NotAllowed => Self::Allowed,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

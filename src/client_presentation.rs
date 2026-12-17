@@ -177,7 +177,8 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
             .before(client::receive)
             .before(input),
     )
-    .add_systems(Update, world_menu::loading_progress);
+    .add_systems(Update, world_menu::loading_progress)
+    .add_systems(Update, inventory_ui::menu_icons.after(world_menu::draw));
     let catalog = app.world().resource::<catalog::Catalog>();
     let models = catalog.database_profiles()?.models.clone();
     app.insert_resource(models);
@@ -343,6 +344,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
             (
                 setup,
                 ui::setup,
+                item_icons::setup,
                 native_fonts::setup,
                 air_fog_view::setup,
             ),
@@ -376,7 +378,6 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
                             sky::setup,
                             sky_ui::setup,
                             stars_ui::setup,
-                            item_icons::setup,
                             weapon_view::setup,
                             edit_ui::setup,
                             weapon_ui::setup,

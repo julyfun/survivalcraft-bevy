@@ -20,14 +20,157 @@ fn label_key(option: PlayerOption) -> &'static str {
         PlayerOption::FriendlyFire => "ui-option-friendly-fire",
     }
 }
-pub(super) fn join_access_key(access: sc_world::server_management::JoinAccess) -> &'static str {
-    use sc_world::server_management::JoinAccess;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selector {
+    Mode,
+    Balance,
+    JoinAccess,
+}
+
+impl Selector {
+    pub(super) fn enabled(self, page: Page, browser: &Browser) -> bool {
+        match self {
+            Self::Mode => {
+                page == Page::NewWorld || page == Page::Properties && browser.can_edit_mode()
+            }
+            Self::Balance => page == Page::WorldOptions,
+            Self::JoinAccess => page == Page::WorldOptions && !browser.is_web_local_world(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BalanceMode {
+    Preset(Preset),
+    Custom,
+}
+
+impl From<&Balance> for BalanceMode {
+    fn from(balance: &Balance) -> Self {
+        match *balance {
+            Balance::Preset(preset) => Self::Preset(preset),
+            Balance::Custom { .. } => Self::Custom,
+        }
+    }
+}
+
+impl BalanceMode {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Preset(Preset::Sc24) => "ui-option-balance-sc24",
+            Self::Preset(Preset::Sc25) => "ui-option-balance-sc25",
+            Self::Custom => "ui-option-balance-custom",
+        }
+    }
+}
+
+fn join_access_key(access: JoinAccess) -> &'static str {
     match access {
         JoinAccess::Allowed => "ui-option-join-allowed",
         JoinAccess::PasswordRequired => "ui-option-join-password-required",
         JoinAccess::NotAllowed => "ui-option-join-not-allowed",
     }
 }
+
+pub(super) fn selection_dialog(
+    commands: &mut Commands,
+    selector: Selector,
+    page: Page,
+    form: &Settings,
+    locale: &I18n,
+) -> frontend::ModalDialog {
+    let title = match selector {
+        Selector::Mode => "ui-world-select-mode",
+        Selector::Balance => "ui-world-select-balance",
+        Selector::JoinAccess => "ui-world-select-join-access",
+    };
+    frontend::modal_list_dialog(
+        commands,
+        (Text::new(""), Localized(title)),
+        620.,
+        420.,
+        |p| {
+            let mut row = |key, description, action, selected| {
+                let style = if selected {
+                    frontend::ButtonStyle::Green
+                } else {
+                    frontend::ButtonStyle::Neutral
+                };
+                let node = Node {
+                    width: Val::Percent(100.),
+                    padding: UiRect::axes(px(14.), px(12.)),
+                    margin: UiRect::bottom(px(4.)),
+                    flex_shrink: 0.,
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    row_gap: px(4.),
+                    ..default()
+                };
+                p.spawn((Button, action, frontend::styled_button(node, style)))
+                    .with_child((localized(key, 30.), TextLayout::justify(Justify::Center)))
+                    .with_child((
+                        Node {
+                            max_width: Val::Percent(100.),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                        children![(
+                            sc_ui_hud::ui::text(
+                                sc_ui_hud::ui::widen_word_spaces(description, locale),
+                                18.,
+                            ),
+                            TextColor(Color::srgb_u8(225, 225, 225)),
+                            TextLayout::justify(Justify::Center),
+                            Pickable::IGNORE,
+                        )],
+                    ))
+                    .observe(activate);
+            };
+            match selector {
+                Selector::Mode => {
+                    use sc_world::world_browser::{EDIT_MODES, NEW_MODES};
+                    let modes = if page == Page::Properties {
+                        &EDIT_MODES[..]
+                    } else {
+                        &NEW_MODES[..]
+                    };
+                    for &mode in modes {
+                        row(
+                            mode_key(mode),
+                            locale.mode_description(Mode::ALL[mode as usize]),
+                            Action::Choose(mode),
+                            mode == form.mode,
+                        );
+                    }
+                }
+                Selector::Balance => {
+                    use BalanceMode::{Custom, Preset as Base};
+                    for mode in [Base(Preset::Sc24), Base(Preset::Sc25), Custom] {
+                        let key = mode.key();
+                        row(
+                            key,
+                            locale.text(&format!("{key}-description")),
+                            Action::ChooseBalance(mode),
+                            mode == BalanceMode::from(&form.balance),
+                        );
+                    }
+                }
+                Selector::JoinAccess => {
+                    for access in JoinAccess::ALL {
+                        let key = join_access_key(access);
+                        row(
+                            key,
+                            locale.text(&format!("{key}-description")),
+                            Action::ChooseJoinAccess(access),
+                            access == form.join_access,
+                        );
+                    }
+                }
+            }
+        },
+    )
+}
+
 pub(super) fn description_key(option: PlayerOption) -> &'static str {
     match option {
         PlayerOption::Respawn => "ui-option-respawn-description",
@@ -49,8 +192,7 @@ pub(super) fn draw(
     scroll: (MenuScroll, ScrollPosition),
 ) {
     let web_local = browser.is_web_local_world();
-    let password_enabled = !web_local
-        && browser.form.join_access == sc_world::server_management::JoinAccess::PasswordRequired;
+    let password_enabled = !web_local && browser.form.join_access == JoinAccess::PasswordRequired;
     p.spawn((
         Node {
             width: Val::Percent(100.),
@@ -93,27 +235,20 @@ pub(super) fn draw(
                 && (on || !browser.form.extensions.contains_key(option.id))
             {
                 option_rows::row(p, option.label, LABEL_COLOR, |p| {
-                    option_button(p, crate::client_options::state_key(on), Action::Extension(option));
+                    option_button(
+                        p,
+                        crate::client_options::state_key(on),
+                        Action::Extension(option),
+                    );
                 });
             }
         }
-        let balance_key = match browser.form.balance {
-            sc_world::balance::Balance::Preset(sc_world::balance::Preset::Sc24) => {
-                "ui-option-balance-sc24"
-            }
-            sc_world::balance::Balance::Preset(sc_world::balance::Preset::Sc25) => {
-                "ui-option-balance-sc25"
-            }
-            sc_world::balance::Balance::Custom { .. } => "ui-option-balance-custom",
-        };
         option_rows::row(p, "ui-option-balance", LABEL_COLOR, |p| {
-            option_button(p, balance_key, Action::CycleBalance);
+            let mode = BalanceMode::from(&browser.form.balance);
+            option_button(p, mode.key(), Action::OpenList(Selector::Balance));
         });
-        if let sc_world::balance::Balance::Custom { base, .. } = browser.form.balance {
-            let base_key = match base {
-                sc_world::balance::Preset::Sc24 => "ui-option-balance-sc24",
-                sc_world::balance::Preset::Sc25 => "ui-option-balance-sc25",
-            };
+        if let Balance::Custom { base, .. } = browser.form.balance {
+            let base_key = BalanceMode::Preset(base).key();
             option_rows::row(p, "ui-option-balance-base", LABEL_COLOR, |p| {
                 option_button(p, base_key, Action::CycleBalanceBase);
             });
@@ -130,7 +265,7 @@ pub(super) fn draw(
             option_button(
                 p,
                 join_access_key(browser.form.join_access),
-                Action::CycleJoinAccess,
+                Action::OpenList(Selector::JoinAccess),
             );
         });
         let password_enabled = password_enabled && !browser.is_read_only();

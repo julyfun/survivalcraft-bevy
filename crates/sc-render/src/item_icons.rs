@@ -76,6 +76,10 @@ pub struct Targets<'w, 's> {
 }
 
 impl Targets<'_, '_> {
+    pub fn cache_items(&mut self, icons: &mut Icons, values: impl Iterator<Item = u32>) {
+        self.cache(&mut icons.items, values.filter_map(draw_models::model), ICON);
+    }
+
     fn create(&mut self, models: &[&'static Model], size: u32, audit: bool) -> Batch {
         let cols = 8.min(models.len() as u32);
         let rows = (models.len() as u32).div_ceil(cols);
@@ -145,7 +149,7 @@ pub fn request(game: Res<Session>, mut icons: ResMut<Icons>, mut targets: Target
         (slot.count > 0).then_some(slot.value)
     });
     let items = slots.chain(page.iter().filter_map(|&i| inv.item(i)));
-    targets.cache(&mut icons.items, items.filter_map(draw_models::model), ICON);
+    targets.cache_items(&mut icons, items);
     if let Some(binding) = game.weapon_edit {
         let model = draw_models::editor_model(game.inventory.slot(binding.slot).value);
         targets.cache(&mut icons.editors, model.into_iter(), ICON * 2);

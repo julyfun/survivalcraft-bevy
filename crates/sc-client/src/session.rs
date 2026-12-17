@@ -20,6 +20,7 @@ pub enum Page {
     NewWorld,
     Properties,
     WorldOptions,
+    BalanceWeapons,
     CharacterManagement,
     PlayerSetup,
     Loading,

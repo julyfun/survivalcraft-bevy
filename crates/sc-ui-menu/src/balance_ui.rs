@@ -1,8 +1,7 @@
-//! Weapon/tool custom balance list and edit modal dialogs.
+//! Weapon and tool settings for the current world form.
 use super::*;
 use sc_world::balance::{Balance, ItemStat, Number};
 
-#[derive(Clone, Debug, Default)]
 pub(super) struct BalanceWeaponDraft {
     pub id: u16,
     pub melee: String,
@@ -12,61 +11,44 @@ pub(super) struct BalanceWeaponDraft {
     pub break_prob: String,
 }
 
-#[derive(Clone, Debug, Default)]
-pub(super) enum BalanceDialog {
-    #[default]
-    Closed,
-    List {
-        selected: Option<u16>,
-        last_click: Option<(u16, Instant)>,
-    },
-    Edit {
-        selected: Option<u16>,
-        draft: BalanceWeaponDraft,
-    },
+#[derive(Default)]
+pub(super) struct WeaponList {
+    pub selected: Option<u16>,
+    pub editing: Option<BalanceWeaponDraft>,
+    last_click: Option<Instant>,
 }
 
-impl BalanceDialog {
-    pub fn editing(&self) -> Option<&BalanceWeaponDraft> {
-        match self {
-            Self::Edit { draft, .. } => Some(draft),
-            _ => None,
-        }
+impl WeaponList {
+    pub fn background(&self, id: u16) -> BackgroundColor {
+        BackgroundColor(if self.selected == Some(id) {
+            Color::srgba_u8(50, 150, 35, 90)
+        } else {
+            Color::NONE
+        })
     }
 
-    pub fn editing_mut(&mut self) -> Option<&mut BalanceWeaponDraft> {
-        match self {
-            Self::Edit { draft, .. } => Some(draft),
-            _ => None,
-        }
-    }
-
-    pub fn selected(&self) -> Option<u16> {
-        match self {
-            Self::List { selected, .. } | Self::Edit { selected, .. } => *selected,
-            Self::Closed => None,
-        }
-    }
-
-    pub fn close_step(&mut self) -> bool {
-        match self {
-            Self::Edit { selected, .. } => {
-                *self = Self::List {
-                    selected: *selected,
-                    last_click: None,
-                };
-                true
-            }
-            Self::List { .. } => {
-                *self = Self::Closed;
-                true
-            }
-            Self::Closed => false,
-        }
+    pub fn select(&mut self, id: u16, now: Instant) -> bool {
+        let double = self.selected == Some(id)
+            && self
+                .last_click
+                .is_some_and(|at| now.duration_since(at).as_secs_f32() <= 0.45);
+        self.selected = Some(id);
+        self.last_click = (!double).then_some(now);
+        double
     }
 }
 
 impl BalanceWeaponDraft {
+    fn fields(&self) -> [(Field, &str); 5] {
+        [
+            (Field::BalanceMelee, &self.melee),
+            (Field::BalanceHack, &self.hack),
+            (Field::BalanceShovel, &self.shovel),
+            (Field::BalanceQuarry, &self.quarry),
+            (Field::BalanceBreakProb, &self.break_prob),
+        ]
+    }
+
     pub fn from_resolved(id: u16, resolved: &sc_world::balance::ResolvedBalance) -> Self {
         let miner = resolved.miner.all().get(&id);
         Self {
@@ -81,7 +63,10 @@ impl BalanceWeaponDraft {
 
     pub fn parse(&self) -> Result<[(ItemStat, Number); 5], String> {
         let num = |raw: &str| -> Result<Number, String> {
-            let v: f32 = raw.trim().parse().map_err(|_| "Invalid number".to_owned())?;
+            let v: f32 = raw
+                .trim()
+                .parse()
+                .map_err(|_| "Invalid number".to_owned())?;
             let n = Number::new(v)?;
             if n.get() < 0. {
                 return Err("Must be non-negative".into());
@@ -102,29 +87,14 @@ impl BalanceWeaponDraft {
     }
 }
 
-pub(super) fn weapon_ids(resolved: &sc_world::balance::ResolvedBalance) -> Vec<u16> {
-    let mut ids: Vec<u16> = resolved
-        .miner
-        .all()
-        .iter()
-        .filter(|&(&id, p)| {
-            id == 23 || p.power != [1., 1., 1.] || resolved.combat.block_power(id) > 1.
-        })
-        .map(|(&id, _)| id)
-        .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    ids
-}
-
 fn item_label(id: u16, locale: &I18n) -> String {
-    let key = format!("item-v-{id}");
-    let localized = locale.text(&key);
-    if localized == key {
-        format!("#{id}")
-    } else {
-        format!("{localized} (#{id})")
-    }
+    let value = u32::from(id);
+    let name = sc_world::creative::catalog()
+        .entries
+        .iter()
+        .find(|entry| entry.value == value)
+        .map_or("", |entry| entry.name.as_str());
+    locale.item_name(value, name)
 }
 
 pub(super) fn apply_edit(balance: &mut Balance, draft: &BalanceWeaponDraft) -> Result<(), String> {
@@ -145,59 +115,79 @@ pub(super) fn apply_edit(balance: &mut Balance, draft: &BalanceWeaponDraft) -> R
     Ok(())
 }
 
-pub(super) fn spawn_weapons_dialog(
-    commands: &mut Commands,
+pub(super) fn draw(
+    p: &mut ChildSpawnerCommands,
     browser: &Browser,
     locale: &I18n,
-) -> frontend::ModalDialog {
-    let resolved = browser.form.balance.resolve(None).ok();
-    let selected_id = browser.balance_ui.selected();
-    let ids = resolved.as_ref().map_or_else(Vec::new, weapon_ids);
-    frontend::modal_list_dialog(
-        commands,
-        (Text::new(""), Localized("ui-balance-weapons-title")),
-        620.,
-        420.,
-        |p| {
-            let Some(resolved) = resolved.as_ref() else {
-                return;
-            };
-            for id in ids {
-                let selected = selected_id == Some(id);
-                let d = BalanceWeaponDraft::from_resolved(id, resolved);
-                let summary = format!(
-                    "M:{}  H:{}  S:{}  Q:{}  B:{}",
-                    d.melee, d.hack, d.shovel, d.quarry, d.break_prob
-                );
+    scroll: (MenuScroll, ScrollPosition),
+) {
+    let balance = &browser.form.balance;
+    let Ok(resolved) = balance.resolve(None) else {
+        list_hint(p, "ui-operation-failed");
+        return;
+    };
+    p.spawn((frontend::list_panel(), scroll))
+        .with_children(|p| {
+            for (&id, tool) in resolved.miner.all() {
+                // Keep edited tools accessible even when all powers are reset to one.
+                if tool.power == [1.; 3]
+                    && resolved.combat.block_power(id) <= 1.
+                    && !balance
+                        .overrides()
+                        .is_some_and(|o| o.items.contains_key(&id))
+                {
+                    continue;
+                }
+                let draft = BalanceWeaponDraft::from_resolved(id, &resolved);
+                let summary = draft
+                    .fields()
+                    .map(|(field, value)| format!("{}: {value}", locale.text(field.label_key())))
+                    .join("    ");
                 p.spawn((
                     Button,
                     Action::BalanceWeaponRow(id),
                     Node {
-                        width: Val::Percent(100.),
-                        height: Val::Px(56.),
+                        width: percent(100.),
                         flex_shrink: 0.,
-                        padding: UiRect::horizontal(Val::Px(12.)),
-                        justify_content: JustifyContent::SpaceBetween,
+                        padding: UiRect::axes(px(16.), px(10.)),
                         align_items: AlignItems::Center,
+                        column_gap: px(16.),
                         ..default()
                     },
-                    BackgroundColor(if selected {
-                        Color::srgba_u8(50, 150, 35, 90)
-                    } else {
-                        Color::NONE
-                    }),
+                    browser.balance_ui.background(id),
                 ))
                 .with_children(|p| {
-                    p.spawn(text(&item_label(id, locale), 20.));
                     p.spawn((
-                        text(&summary, 16.),
-                        TextColor(Color::srgb_u8(180, 180, 180)),
+                        sc_ui_hud::inventory_ui::ItemIcon(u32::from(id)),
+                        ImageNode::default(),
+                        Node {
+                            width: px(56.),
+                            height: px(56.),
+                            flex_shrink: 0.,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
                     ));
+                    p.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            flex_grow: 1.,
+                            min_width: px(0.),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|p| {
+                        p.spawn(text(&item_label(id, locale), 24.));
+                        p.spawn((
+                            text(&summary, 18.),
+                            TextColor(Color::srgb_u8(160, 160, 160)),
+                        ));
+                    });
                 })
                 .observe(activate);
             }
-        },
-    )
+        });
 }
 
 pub(super) fn spawn_edit_dialog(
@@ -207,7 +197,12 @@ pub(super) fn spawn_edit_dialog(
     draft: &BalanceWeaponDraft,
 ) -> frontend::ModalDialog {
     let ro = browser.is_read_only();
-    let title = format!("{} - {}", locale.text("ui-balance-edit-title"), item_label(draft.id, locale));
+    let name = item_label(draft.id, locale);
+    let title = if ro {
+        name
+    } else {
+        format!("{} - {name}", locale.text("ui-balance-edit-title"))
+    };
     frontend::modal_dialog(
         commands,
         frontend::dialog_frame(Node {
@@ -221,14 +216,7 @@ pub(super) fn spawn_edit_dialog(
         }),
         |p| {
             p.spawn((text(&title, 24.), TextLayout::justify(Justify::Center)));
-            let fields = [
-                (Field::BalanceMelee, draft.melee.as_str()),
-                (Field::BalanceHack, draft.hack.as_str()),
-                (Field::BalanceShovel, draft.shovel.as_str()),
-                (Field::BalanceQuarry, draft.quarry.as_str()),
-                (Field::BalanceBreakProb, draft.break_prob.as_str()),
-            ];
-            for (f, val) in fields {
+            for (f, val) in draft.fields() {
                 form_row(p, f.label_key(), |p| {
                     text_field(p, f, val, px(220.), !ro);
                 });

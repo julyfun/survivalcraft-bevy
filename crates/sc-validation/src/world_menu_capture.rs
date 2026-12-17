@@ -6,7 +6,7 @@ use sc_client::{
     client::Client,
 };
 use sc_world::world_browser::PlayerOption;
-use sc_ui_menu::world_menu::{Action, Browser, Field};
+use sc_ui_menu::world_menu::{Action, Browser, Field, Selector};
 use bevy::{
     input::{
         ButtonState,
@@ -64,7 +64,7 @@ fn steps() -> Vec<Step> {
         Step::Click(Action::Back),
         Step::Page(Page::NewWorld),
         Step::Shot("options-return"),
-        Step::Click(Action::Mode),
+        Step::Click(Action::OpenList(Selector::Mode)),
         Step::Shot("modes"),
         Step::Scroll(-6.),
         Step::Click(Action::Choose(1)),
@@ -99,7 +99,7 @@ fn steps() -> Vec<Step> {
         Step::Page(Page::NewWorld),
         Step::Edit(Field::Name, "Menu Beta"),
         Step::Edit(Field::Seed, "0"),
-        Step::Click(Action::Mode),
+        Step::Click(Action::OpenList(Selector::Mode)),
         Step::Click(Action::Choose(0)),
         Step::Click(Action::Options),
         Step::Page(Page::WorldOptions),
@@ -183,7 +183,7 @@ fn setup_steps(kind: &str) -> Vec<Step> {
             Step::Shot("new-server-world"),
             Step::Edit(Field::Name, "Shared Realm"),
             Step::Edit(Field::Seed, "42"),
-            Step::Click(Action::Mode),
+            Step::Click(Action::OpenList(Selector::Mode)),
             Step::Click(Action::Choose(2)),
             Step::Click(Action::Options),
             Step::Page(Page::WorldOptions),
@@ -261,7 +261,7 @@ fn properties_steps() -> Vec<Step> {
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
         Step::Edit(Field::Name, "Mode Creative"),
-        Step::Click(Action::Mode),
+        Step::Click(Action::OpenList(Selector::Mode)),
         Step::Shot("edit-modes"),
         Step::Click(Action::Choose(0)),
         Step::Click(Action::Options),
@@ -289,7 +289,7 @@ fn properties_steps() -> Vec<Step> {
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
         Step::Edit(Field::Name, "Mode Normal"),
-        Step::Click(Action::Mode),
+        Step::Click(Action::OpenList(Selector::Mode)),
         Step::Click(Action::Choose(2)),
         Step::Click(Action::Apply),
         Step::Page(Page::Worlds),
@@ -307,7 +307,7 @@ fn properties_steps() -> Vec<Step> {
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
         Step::Edit(Field::Name, "Adventure"),
-        Step::Click(Action::Mode),
+        Step::Click(Action::OpenList(Selector::Mode)),
         Step::Scroll(-10.),
         Step::Click(Action::Choose(5)),
         Step::Click(Action::Apply),
@@ -323,7 +323,7 @@ fn properties_steps() -> Vec<Step> {
         Step::Select(0),
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
-        Step::Click(Action::Mode),
+        Step::Click(Action::OpenList(Selector::Mode)),
         Step::Scroll(-6.),
         Step::Click(Action::Choose(4)),
         Step::Click(Action::Apply),
@@ -331,7 +331,7 @@ fn properties_steps() -> Vec<Step> {
         Step::Select(0),
         Step::Click(Action::Properties),
         Step::Page(Page::Properties),
-        Step::Click(Action::Mode),
+        Step::Click(Action::OpenList(Selector::Mode)),
         Step::Shot("cruel-locked"),
         Step::Edit(Field::Name, "Still Cruel"),
         Step::Click(Action::Apply),
@@ -666,7 +666,7 @@ pub fn drive(
                     assert_eq!(browser.form.name, "Discarded");
                 }
                 if name == "cruel-locked" {
-                    assert!(!browser.mode_open);
+                    assert!(browser.selector.is_none());
                     assert_eq!(browser.form.mode, 4);
                 }
                 if matches!(

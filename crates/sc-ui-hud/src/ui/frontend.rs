@@ -157,22 +157,22 @@ impl ButtonStyle {
 }
 
 pub fn button(width: f32, size: f32, style: ButtonStyle) -> impl Bundle {
-    (
+    styled_button(
+        Node {
+            width: Val::Px(width),
+            height: Val::Px(size),
+            flex_shrink: 0.,
+            padding: UiRect::horizontal(Val::Px(4.)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
         style,
-        Hovered::default(),
-        bevel(
-            Node {
-                width: Val::Px(width),
-                height: Val::Px(size),
-                flex_shrink: 0.,
-                padding: UiRect::horizontal(Val::Px(4.)),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            style,
-        ),
     )
+}
+
+pub fn styled_button(node: Node, style: ButtonStyle) -> impl Bundle {
+    (style, Hovered::default(), bevel(node, style))
 }
 
 pub const SLIDER_THUMB_SIZE: Vec2 = Vec2::new(30., 45.);
