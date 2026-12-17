@@ -43,6 +43,7 @@ impl Core {
     }
 
     pub fn apply_initial_rules(&mut self, rules: Rules) -> Result<(), String> {
+        rules.check_continent(self.simulation.terrain().continent())?;
         if (rules.mode != Mode::Creative) != self.simulation.survival() {
             return Err("Mode and inventory family mismatch".into());
         }

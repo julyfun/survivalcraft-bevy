@@ -3092,7 +3092,7 @@ impl ServerProperties {
         Ok(match &self.world {
             Some(world) => Remote::Edit {
                 world: world.id,
-                rules: browser.form.rules()?,
+                rules: browser.form.edited_rules(&world.rules)?,
                 set_year: browser.form.year != world.rules.year,
                 password,
                 join_password,
@@ -3110,7 +3110,7 @@ fn changes(
     browser: &Browser,
     original: &sc_world::world_rules::Rules,
 ) -> Result<Option<sc_world::world_rules::Rules>, String> {
-    let rules = browser.form.rules()?;
+    let rules = browser.form.edited_rules(original)?;
     Ok((&rules != original || browser.has_join_password_edit()).then_some(rules))
 }
 fn play_selected(browser: &mut Browser, game: &mut Session) {

@@ -57,6 +57,7 @@ pub struct Rules {
     pub changing_seasons: bool,
     pub year_days: f32,
     pub year: f32,
+    pub continent: sc_core::noise::Continent,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub extensions: crate::extensions::Capabilities,
     #[serde(skip_serializing_if = "crate::server_management::JoinAccess::is_allowed")]
@@ -75,6 +76,7 @@ impl Default for Rules {
             changing_seasons: true,
             year_days: 24.,
             year: 0.125,
+            continent: Default::default(),
             extensions: Default::default(),
             join_access: crate::server_management::JoinAccess::Allowed,
         }
@@ -87,6 +89,13 @@ impl Rules {
         self.year = calendar.year;
     }
 
+    pub fn check_continent(&self, original: sc_core::noise::Continent) -> Result<(), String> {
+        if self.continent != original {
+            return Err("Terrain generation settings cannot be changed".into());
+        }
+        Ok(())
+    }
+
     pub fn valid_seasons(&self) -> bool {
         crate::calendar::YEAR_DAYS.contains(&self.year_days) && (0.0..1.0).contains(&self.year)
     }
@@ -95,6 +104,7 @@ impl Rules {
         (self.name.is_empty() || valid_name(&self.name))
             && self.balance.validate().is_ok()
             && self.valid_seasons()
+            && self.continent.valid()
     }
     pub fn legacy(survival: bool) -> Self {
         Self {

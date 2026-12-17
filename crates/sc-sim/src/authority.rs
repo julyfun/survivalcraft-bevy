@@ -358,8 +358,14 @@ impl Core {
         };
         Self::restore(config, catalog, saved, true)
     }
-    pub fn new_world(config: Config, catalog: Catalog) -> Result<Self, String> {
-        Self::restore(config, catalog, None, true)
+    pub fn new_world(
+        config: Config,
+        catalog: Catalog,
+        rules: sc_world::world_rules::Rules,
+    ) -> Result<Self, String> {
+        let mut core = Self::build(config, catalog, None, true, rules.continent)?;
+        core.apply_initial_rules(rules)?;
+        Ok(core)
     }
     #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
     pub fn open_browser_save(
@@ -411,7 +417,21 @@ impl Core {
         if let Some(save) = &saved {
             validate_save_version(save.version)?;
         }
-        let mut world = Terrain::new(config.seed, config.flat);
+        let continent = saved
+            .as_ref()
+            .and_then(|save| save.world_rules.as_ref())
+            .map_or_else(Default::default, |rules| rules.continent);
+        Self::build(config, catalog, saved, preload_chunks, continent)
+    }
+
+    fn build(
+        config: Config,
+        catalog: Catalog,
+        saved: Option<Stored>,
+        preload_chunks: bool,
+        continent: sc_core::noise::Continent,
+    ) -> Result<Self, String> {
+        let mut world = Terrain::with_continent(config.seed, config.flat, continent);
         *world.storage_mut() = region_store::Store::open(
             &config.save,
             saved
@@ -1361,16 +1381,17 @@ impl Core {
         let settings = self.simulation.world_settings();
         let calendar = &self.simulation.time().calendar;
         let terrain = self.simulation.terrain();
+        let continent = terrain.continent();
         Some(
             owner.pause_statistics(request, offset, || sc_world::player_statistics::World {
                 terrain: settings.map_or(if terrain.flat { 2 } else { 0 }, |settings| {
                     settings.terrain
                 }),
                 environment: settings.map_or(0, |settings| settings.environment),
-                sea_level: settings.map_or(0, |settings| settings.sea_level),
-                temperature: settings.map_or(0., |settings| settings.temperature),
-                humidity: settings.map_or(0., |settings| settings.humidity),
-                biome: settings.map_or(1., |settings| settings.biome),
+                sea_level: continent.sea_level,
+                temperature: continent.temperature,
+                humidity: continent.humidity,
+                biome: continent.biome,
                 changing_seasons: calendar.changing,
                 year_days: calendar.year_days,
             }),

@@ -1851,6 +1851,7 @@ impl Runtime {
             } => {
                 online.check(world)?;
                 self.authorize_management(&password)?;
+                rules.check_continent(self.core.simulation.terrain().continent())?;
                 self.core.save()?;
                 let path = self.core.storage.save.clone();
                 let lease = self._world_lock.as_ref().ok_or("World lease missing")?;

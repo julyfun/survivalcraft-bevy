@@ -179,7 +179,7 @@ impl Welcome {
         }
     }
     pub fn replica(&self, catalog: &sc_world::catalog::Catalog) -> Terrain {
-        let mut world = Terrain::new(self.seed, self.flat);
+        let mut world = Terrain::with_continent(self.seed, self.flat, self.rules.continent);
         world.replica = true;
         world.set_environment(self.environment.clone());
         world.weather = self.weather.clone();

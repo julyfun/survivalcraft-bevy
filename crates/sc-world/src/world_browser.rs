@@ -1,7 +1,7 @@
 //! Device-independent original world form/settings model. No file IO, input
 //! devices or renderer. Options not yet supported by generation stay unavailable.
 #![allow(dead_code)] // Source-verified options are retained ahead of their live adapters.
-use sc_core::noise::Random;
+use sc_core::noise::{Continent, Random};
 use crate::world_rules::{self, Mode};
 use serde::{Deserialize, Serialize};
 
@@ -236,6 +236,10 @@ impl Settings {
             seasons: rules.changing_seasons,
             year_days: rules.year_days,
             year: rules.year,
+            temperature: rules.continent.temperature,
+            humidity: rules.continent.humidity,
+            biome: rules.continent.biome,
+            sea_level: rules.continent.sea_level,
             join_access: rules.join_access,
             extensions: rules.extensions.clone(),
             seed,
@@ -259,14 +263,30 @@ impl Settings {
             changing_seasons: self.seasons,
             year_days: self.year_days,
             year: self.year,
+            continent: Continent {
+                temperature: self.temperature,
+                humidity: self.humidity,
+                biome: self.biome,
+                sea_level: self.sea_level,
+            },
             extensions: self.extensions.clone(),
             join_access: self.join_access,
         };
         if !rules.valid_seasons() {
             return Err("Invalid season settings".into());
         }
+        if !rules.continent.valid() {
+            return Err("Invalid continent settings".into());
+        }
         Ok(rules)
     }
+
+    pub fn edited_rules(&self, original: &world_rules::Rules) -> Result<world_rules::Rules, String> {
+        let rules = self.rules()?;
+        rules.check_continent(original.continent)?;
+        Ok(rules)
+    }
+
     pub fn valid_text(&self) -> bool {
         world_rules::valid_name(&self.name)
             && self.seed.chars().count() <= TEXT_LIMIT

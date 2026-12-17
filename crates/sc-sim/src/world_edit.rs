@@ -361,6 +361,7 @@ fn edit_rules(
     catalog: &Catalog,
 ) -> Result<Option<Snapshot>, String> {
     let (mut original, _) = validate(&draft.path, parse(&draft.before)?, catalog)?;
+    rules.check_continent(original.continent)?;
     original.read_seasons(&saved.calendar);
     if rules.year != original.year
         || rules.year_days != original.year_days

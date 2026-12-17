@@ -1,5 +1,5 @@
 use sc_core::noise::{Geography, Random, noise3};
-use crate::terrain::{Chunk, SEA};
+use crate::terrain::Chunk;
 use bevy::math::IVec2;
 
 pub fn continent(geo: &Geography, seed: u32, k: IVec2) -> Chunk {
@@ -87,7 +87,7 @@ fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
                         for dy in 0..8 {
                             let y = gy as i32 * 8 + dy;
                             let id = if value < 0. {
-                                if y <= SEA { 18 } else { 0 }
+                                if y <= geo.continent().ocean_level() { 18 } else { 0 }
                             } else if sandy && value < sand_limit {
                                 4
                             } else if value < granite_limit {

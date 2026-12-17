@@ -86,29 +86,78 @@ pub fn hash(mut x: u32) -> u32 {
     x ^ (x >> 16)
 }
 
+pub const BIOME_SIZES: [f32; 9] = [0.25, 0.33, 0.5, 0.75, 1., 1.5, 2., 3., 4.];
+pub const SEA: i32 = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Continent {
+    pub temperature: f32,
+    pub humidity: f32,
+    pub biome: f32,
+    pub sea_level: i32,
+}
+
+impl Default for Continent {
+    fn default() -> Self {
+        Self {
+            temperature: 0.,
+            humidity: 0.,
+            biome: 1.,
+            sea_level: 0,
+        }
+    }
+}
+
+impl Continent {
+    pub fn valid(self) -> bool {
+        (-16.0..=16.0).contains(&self.temperature)
+            && (-16.0..=16.0).contains(&self.humidity)
+            && BIOME_SIZES.contains(&self.biome)
+            && (0..=16).contains(&self.sea_level)
+    }
+
+    pub fn ocean_level(self) -> i32 {
+        SEA + self.sea_level
+    }
+}
+
 pub struct Geography {
+    continent: Continent,
+    scale: f32,
     offsets: [[f32; 2]; 4],
 }
 impl Geography {
-    pub fn new(seed: u32) -> Self {
+    pub fn new(seed: u32, continent: Continent) -> Self {
         let mut random = Random::new(seed);
         let offsets =
             std::array::from_fn(|_| std::array::from_fn(|_| -3000. + 6000. * random.unit()));
-        Self { offsets }
+        Self {
+            offsets,
+            continent,
+            scale: 1.75 * continent.biome,
+        }
     }
+    pub fn continent(&self) -> Continent {
+        self.continent
+    }
+
     pub fn shore(x: f32, z: f32) -> f32 {
         let sx = -200. + 150. * oct(z, 0., 0.005 / 3., 4, 1.95, 1.);
         let sz = -200. + 150. * oct(0., x, 0.005 / 3., 4, 1.95, 1.);
         (x - sx).min(z - sz)
     }
     pub fn climate(&self, x: f32, z: f32) -> (u8, u8) {
-        let climate = |index: usize, freq: f32, bias: f32| {
+        let climate = |index: usize, freq: f32, bias: f32, offset: f32| {
             let [ox, oz] = self.offsets[index];
-            ((3. * oct(x + ox, z + oz, freq / 1.75, 5, 2., 0.6) - bias) * 16.).clamp(0., 15.) as u8
+            let noise = oct(x + ox, z + oz, freq / self.scale, 5, 2., 0.6);
+            ((3. * noise - bias + offset / 16.) * 16.).clamp(0., 15.) as u8
         };
-        (climate(0, 0.0015, 1.1), climate(1, 0.0012, 0.9))
+        (
+            climate(0, 0.0015, 1.1, self.continent.temperature),
+            climate(1, 0.0012, 0.9, self.continent.humidity),
+        )
     }
-    // Terrain height calculation with default continent settings.
     pub fn height(&self, x: f32, z: f32, shore: f32) -> f32 {
         let sat = |x: f32| x.clamp(0., 1.);
         let [mx, mz] = self.offsets[2];
@@ -120,8 +169,8 @@ impl Geography {
         let ocean = sat(sat(-slope * shore) - 0.85 * islands);
         let offshore = sat(sat(0.05 * (-shore - 10.)) - islands);
         let ridge = self.ridge(x, z);
-        let broad = (1. - coastal) * oct(x, z, 0.001 / 1.75, 2, 2., 0.5);
-        let low = (1. - coastal) * oct(x, z, 0.0017 / 1.75, 2, 4., 0.7);
+        let broad = (1. - coastal) * oct(x, z, 0.001 / self.scale, 2, 2., 0.5);
+        let low = (1. - coastal) * oct(x, z, 0.0017 / self.scale, 2, 4., 0.7);
         let hills = (1. - offshore) * (1. - coastal) * sat((ridge - 0.72) / (0.89 - 0.72));
         let mountains = (1. - offshore) * sat((ridge - 0.89) / (1. - 0.89));
         let detail =
@@ -213,7 +262,7 @@ pub fn noise3(x: f32, y: f32, z: f32) -> f32 {
 impl Geography {
     pub fn ridge(&self, x: f32, z: f32) -> f32 {
         let [mx, mz] = self.offsets[2];
-        1. - (2. * oct(x + mx, z + mz, 0.0006 / 1.75, 3, 1.91, 0.75) - 1.).abs()
+        1. - (2. * oct(x + mx, z + mz, 0.0006 / self.scale, 3, 1.91, 0.75) - 1.).abs()
     }
     pub fn spawn(&self) -> (i32, i32) {
         let mut best = f32::NEG_INFINITY;

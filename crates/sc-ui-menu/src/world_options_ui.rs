@@ -5,6 +5,8 @@ use bevy::ui_widgets::{
     Slider, SliderPrecision, SliderRange, SliderStep, SliderThumb, SliderValue, TrackClick,
     ValueChange,
 };
+use sc_core::noise::BIOME_SIZES;
+use sc_ui_hud::ui::pause;
 use sc_world::calendar::{MAX_YEAR, YEAR_DAYS};
 
 pub(super) const SEASON_GRADIENT: &str = "imported/Textures/Gui/SeasonsSlider.png";
@@ -172,21 +174,33 @@ fn option_button(p: &mut ChildSpawnerCommands, key: &'static str, action: Action
 }
 
 #[derive(Component, Clone, Copy, PartialEq)]
-enum SeasonSlider {
+enum WorldSlider {
     Days,
     Year,
+    Temperature,
+    Humidity,
+    Biome,
+    SeaLevel,
 }
 
-impl SeasonSlider {
+impl WorldSlider {
     fn label(self, form: &Settings, locale: &I18n) -> String {
         match self {
             Self::Days => form.year_days.to_string(),
-            Self::Year => sc_ui_hud::ui::pause::season_name(locale, form.year, form.seasons),
+            Self::Year => pause::season_name(locale, form.year, form.seasons),
+            Self::Temperature => pause::offset(locale, form.temperature),
+            Self::Humidity => pause::offset(locale, form.humidity),
+            Self::Biome => format!("{}×", form.biome),
+            Self::SeaLevel => pause::offset(locale, form.sea_level as f32),
         }
     }
 
     fn enabled(self, browser: &Browser) -> bool {
-        browser.can_edit_seasons() && (self == Self::Year || browser.form.seasons)
+        match self {
+            Self::Days => browser.can_edit_seasons() && browser.form.seasons,
+            Self::Year => browser.can_edit_seasons(),
+            _ => browser.options_parent == Some(Page::NewWorld) && !browser.is_read_only(),
+        }
     }
 
     fn draw(
@@ -198,13 +212,16 @@ impl SeasonSlider {
     ) {
         let form = &browser.form;
         let enabled = self.enabled(browser);
-        let (key, value, max, precision) = match self {
-            Self::Days => (
-                "ui-option-year-days",
-                YEAR_DAYS.partition_point(|&days| days < form.year_days) as f32,
-                (YEAR_DAYS.len() - 1) as f32,
-                0,
-            ),
+        let indexed = |key, values: &[f32], value| {
+            (
+                key,
+                values.partition_point(|&v| v < value) as f32,
+                0.,
+                (values.len() - 1) as f32,
+            )
+        };
+        let (key, value, min, max) = match self {
+            Self::Days => indexed("ui-option-year-days", &YEAR_DAYS, form.year_days),
             Self::Year => (
                 if browser.options_parent == Some(Page::NewWorld) {
                     "ui-option-initial-season"
@@ -212,12 +229,18 @@ impl SeasonSlider {
                     "ui-option-current-season"
                 },
                 form.year.min(MAX_YEAR),
+                0.,
                 MAX_YEAR,
-                3,
             ),
+            Self::Temperature => ("ui-pause-stat-temperature", form.temperature, -16., 16.),
+            Self::Humidity => ("ui-pause-stat-humidity", form.humidity, -16., 16.),
+            Self::Biome => indexed("ui-pause-stat-biome", &BIOME_SIZES, form.biome),
+            Self::SeaLevel => ("ui-pause-stat-sea", form.sea_level as f32, 0., 16.),
         };
         option_rows::row(p, key, LABEL_COLOR, |p| {
             let gradient = self == Self::Year;
+            let range = SliderRange::new(min, max);
+            let left = percent(100. * range.thumb_position(value));
             let mut slider = option_rows::slider(
                 p,
                 (
@@ -226,9 +249,9 @@ impl SeasonSlider {
                         track_click: TrackClick::Snap,
                         ..default()
                     },
-                    SliderRange::new(0., max),
+                    range,
                     SliderStep(if gradient { 0.001 } else { 1. }),
-                    SliderPrecision(precision),
+                    SliderPrecision(if gradient { 3 } else { 0 }),
                     SliderValue(value),
                 ),
                 (
@@ -245,7 +268,7 @@ impl SeasonSlider {
                         ImageNode::solid_color(Color::srgb_u8(24, 112, 0))
                     },
                 ),
-                (self, frontend::slider_thumb_at(percent(100. * value / max))),
+                (self, frontend::slider_thumb_at(left)),
             );
             if enabled {
                 slider.observe(slide);
@@ -275,9 +298,9 @@ fn slide(
     mut browser: ResMut<Browser>,
     locale: Res<I18n>,
     mut commands: Commands,
-    sliders: Query<(&SeasonSlider, &SliderRange)>,
-    mut thumbs: Query<(&SeasonSlider, &mut Node), With<SliderThumb>>,
-    mut labels: Query<(&SeasonSlider, &mut Text)>,
+    sliders: Query<(&WorldSlider, &SliderRange)>,
+    mut thumbs: Query<(&WorldSlider, &mut Node), With<SliderThumb>>,
+    mut labels: Query<(&WorldSlider, &mut Text)>,
 ) {
     let Ok((&setting, range)) = sliders.get(event.source) else {
         return;
@@ -286,10 +309,19 @@ fn slide(
         return;
     }
     let value = range.clamp(event.value);
+    let value = if setting == WorldSlider::Year {
+        value
+    } else {
+        value.round()
+    };
     commands.entity(event.source).insert(SliderValue(value));
     match setting {
-        SeasonSlider::Days => browser.form.year_days = YEAR_DAYS[value.round() as usize],
-        SeasonSlider::Year => browser.form.year = value,
+        WorldSlider::Days => browser.form.year_days = YEAR_DAYS[value as usize],
+        WorldSlider::Year => browser.form.year = value,
+        WorldSlider::Temperature => browser.form.temperature = value,
+        WorldSlider::Humidity => browser.form.humidity = value,
+        WorldSlider::Biome => browser.form.biome = BIOME_SIZES[value as usize],
+        WorldSlider::SeaLevel => browser.form.sea_level = value as i32,
     }
     for (&key, mut thumb) in &mut thumbs {
         if key == setting {
@@ -343,8 +375,16 @@ pub(super) fn draw(
                 Action::Seasons,
             );
         });
-        SeasonSlider::Days.draw(p, browser, locale, assets);
-        SeasonSlider::Year.draw(p, browser, locale, assets);
+        for slider in [
+            WorldSlider::Days,
+            WorldSlider::Year,
+            WorldSlider::Temperature,
+            WorldSlider::Humidity,
+            WorldSlider::Biome,
+            WorldSlider::SeaLevel,
+        ] {
+            slider.draw(p, browser, locale, assets);
+        }
         for option in PlayerOption::ALL {
             if !option.available(&browser.form) {
                 continue;

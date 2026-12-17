@@ -5,7 +5,7 @@ use sc_client::{
     Session,
 };
 use sc_core::noise::Geography;
-use sc_world::terrain::{SEA, Terrain};
+use sc_world::terrain::Terrain;
 use bevy::prelude::*;
 
 #[derive(Component)]
@@ -33,6 +33,7 @@ pub fn setup(
     {
         return;
     }
+    let sea = world.continent().ocean_level();
     let shore = view.0.xz();
     let mut best = f32::INFINITY;
     let mut direction = Vec2::X;
@@ -53,13 +54,13 @@ pub fn setup(
         for x in center.x - 15..center.x + 15 {
             let p = Vec2::new(x as f32, z as f32);
             let coast = Geography::shore(p.x, p.y);
-            let depth = (SEA - world.height(x, z)).clamp(0, 6);
+            let depth = (sea - world.height(x, z)).clamp(0, 6);
             let s = -(shore.distance(p) - 20.).abs() - 0.25 * coast + 2. * depth as f32
                 - if coast > -8. { 100. } else { 0. }
                 - if depth < 2 { 100. } else { 0. };
             if s > score {
                 score = s;
-                ship = Vec3::new(p.x, SEA as f32 + 0.5, p.y);
+                ship = Vec3::new(p.x, sea as f32 + 0.5, p.y);
             }
         }
     }

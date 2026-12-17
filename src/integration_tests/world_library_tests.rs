@@ -35,6 +35,12 @@ fn world_library_empty_menu_and_invalid_creation_do_not_write() {
     for invalid in [
         settings(" invalid", 2, "42"),
         settings("Valid", 5, "42"),
+        Settings { terrain: 2, ..settings("Flat", 2, "42") },
+        Settings { island: [200.; 2], ..settings("Island", 0, "42") },
+        Settings { biome: 0.34, ..settings("Biome", 0, "42") },
+        Settings { temperature: -17., ..settings("Cold", 2, "42") },
+        Settings { humidity: f32::NAN, ..settings("Wet", 2, "42") },
+        Settings { sea_level: 17, ..settings("Sea", 0, "42") },
         settings("Valid", 2, &"🌊".repeat(33)),
         Settings {
             starting_position: 2,
@@ -44,6 +50,55 @@ fn world_library_empty_menu_and_invalid_creation_do_not_write() {
         assert!(library.create(invalid, None, catalog(), 42).is_err());
     }
     assert!(!root.exists());
+}
+
+#[test]
+fn continent_settings_survive_edits_and_generate_new_chunks_after_reload() {
+    use bevy::math::IVec2;
+    use sc_core::noise::Geography;
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library { root: dir.path().into() };
+    let form = Settings {
+        temperature: 16.,
+        humidity: -16.,
+        biome: 0.33,
+        sea_level: 16,
+        ..settings("Coast", 0, "42")
+    };
+    let rules = form.validate_supported().unwrap();
+    let cat = catalog();
+    let (mut core, lease) = library.create(form.clone(), None, cat.clone(), 42).unwrap();
+    let path = core.storage.save.clone();
+    assert_eq!(core.simulation.terrain().continent(), rules.continent);
+    assert!(core.simulation.free_spawn()[1] > 80.);
+    drop(core);
+    drop(lease);
+
+    let draft = library.properties(&path, &cat).unwrap();
+    assert_eq!(Settings::from_rules(&draft.rules, draft.seed.clone()), form);
+    let mut edited = form;
+    edited.temperature = 0.;
+    assert!(edited.edited_rules(&draft.rules).is_err());
+    let mut invalid = draft.rules.clone();
+    invalid.continent.sea_level = 0;
+    assert!(library.apply_properties(&draft, invalid, None, &cat).is_err());
+    let mut renamed = draft.rules.clone();
+    renamed.name = "Harbor".into();
+    library.apply_properties(&draft, renamed, None, &cat).unwrap();
+
+    let (mut core, _lease) = library.load(&path, cat).unwrap();
+    let key = IVec2::splat(-40);
+    let seed = core.simulation.seed();
+    let geo = Geography::new(seed, rules.continent);
+    let default = Geography::new(seed, Default::default());
+    assert_ne!(geo.ridge(0., 0.), default.ridge(0., 0.));
+    let expected = sc_world::generation::continent(&geo, seed, key);
+    let (_, chunk) = core.local_chunk(key);
+    assert_eq!(chunk.climate, expected.climate);
+    assert!(chunk.climate.contains(&(15, 0)));
+    assert_eq!(chunk.network_runs(), expected.network_runs());
+    assert_eq!(chunk.id(0, 80, 0), 18);
+    assert_eq!(chunk.id(0, 81, 0), 0);
 }
 
 #[test]
@@ -230,6 +285,8 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
     };
     let mut form = settings("Network", 1, "42");
     form.friendly_fire = false;
+    form.biome = 1.5;
+    form.sea_level = 3;
     let (core, lease) = library.create(form, None, catalog(), 999).unwrap();
     let path = core.storage.save.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -237,6 +294,7 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
     drop(listener);
     let (mut owner, welcome) = Client::local_locked(core, Some(address), lease).unwrap();
     assert!(!welcome.rules.friendly_fire);
+    assert_eq!(welcome.replica(&catalog()).continent().ocean_level(), 67);
     let mut peers = Vec::new();
     let mut ids = std::collections::BTreeSet::new();
     for name in ["LAN One", "LAN Two"] {
@@ -265,6 +323,8 @@ fn world_library_two_tcp_clients_use_created_save_and_release_it_on_exit() {
                 {
                     assert_eq!(rules.mode, Mode::Harmless);
                     assert!(!rules.friendly_fire);
+                    assert_eq!(rules.continent, welcome.rules.continent);
+                    assert_eq!(rules.continent.biome, 1.5);
                     assert_eq!(seed, 1552);
                     assert!(ids.insert(player));
                     joined = true;

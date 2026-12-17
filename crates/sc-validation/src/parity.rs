@@ -81,7 +81,7 @@ pub fn verify(path: &Path) -> Result<Vec<Report>, Box<dyn std::error::Error>> {
         {
             return Err(format!("Snapshot metadata mismatch {}", case.file).into());
         }
-        let geo = Geography::new(case.seed as u32);
+        let geo = Geography::new(case.seed as u32, Default::default());
         let actual = generation::continent_through_pass(
             &geo,
             case.seed as u32,

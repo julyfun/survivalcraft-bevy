@@ -105,6 +105,14 @@ fn message(locale: &I18n, key: &str, value: String) -> String {
     locale.format(key, Some(&args))
 }
 
+pub fn offset(locale: &I18n, value: f32) -> String {
+    if value == 0. {
+        locale.text("ui-pause-normal")
+    } else {
+        format!("{value:+}")
+    }
+}
+
 pub fn season_name(locale: &I18n, year: f32, changing: bool) -> String {
     let (season, fraction) = sc_world::calendar::season_progress(year);
     let season = locale.text(
@@ -144,13 +152,6 @@ fn statistics(
             |time| message(locale, key, days(game.elapsed - time)),
         )
     };
-    let offset = |value: f32| {
-        if value == 0. {
-            locale.text("ui-pause-normal")
-        } else {
-            format!("{value:+}")
-        }
-    };
     let season = season_name(locale, game.environment.year, world.changing_seasons);
     let environment = locale.text(if world.environment == 0 {
         "ui-pause-living"
@@ -184,9 +185,9 @@ fn statistics(
                     game.seed_text.clone()
                 },
             ),
-            ("ui-pause-stat-sea", offset(world.sea_level as f32)),
-            ("ui-pause-stat-temperature", offset(world.temperature)),
-            ("ui-pause-stat-humidity", offset(world.humidity)),
+            ("ui-pause-stat-sea", offset(locale, world.sea_level as f32)),
+            ("ui-pause-stat-temperature", offset(locale, world.temperature)),
+            ("ui-pause-stat-humidity", offset(locale, world.humidity)),
             ("ui-pause-stat-biome", format!("{}×", world.biome)),
         ]
         .into_iter()

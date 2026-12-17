@@ -298,7 +298,6 @@ impl Management {
         join_password: Option<&str>,
         started: Instant,
     ) -> Result<Core, String> {
-        settings.validate_supported()?;
         if settings.original_version != "2.4" {
             return Err("Unsupported new-world settings".into());
         }

@@ -214,6 +214,11 @@ fn management_rechecks_each_request_and_uses_the_startup_password_after_restart(
         password: password.into(),
         join_password: None,
     };
+    let mut invalid = edit(PASSWORD);
+    if let Action::Edit { rules, .. } = &mut invalid {
+        rules.continent.biome = 4.;
+    }
+    assert!(manage(&mut server, invalid).is_err());
     assert!(matches!(
         manage(&mut server, edit(PASSWORD)),
         Ok(ManagementReply::Updated)

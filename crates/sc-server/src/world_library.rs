@@ -293,8 +293,8 @@ pub fn new_config(
     mut settings: Settings,
     elapsed_millis: u64,
 ) -> Result<(Settings, Config), String> {
-    settings.setup_players();
     let rules = settings.validate_supported()?;
+    settings.setup_players();
     sc_world::extensions::require_installed(&rules.extensions)?;
     if !sc_world::world_browser::NEW_MODES.contains(&settings.mode) {
         return Err("Mode unavailable for a new world".into());
@@ -315,8 +315,7 @@ pub fn initialize(
     settings: Settings,
     catalog: Catalog,
 ) -> Result<Core, String> {
-    let mut core = Core::new_world(config, catalog)?;
-    core.apply_initial_rules(settings.rules()?)?;
+    let mut core = Core::new_world(config, catalog, settings.validate_supported()?)?;
     core.simulation.set_world_settings(Some(settings));
     Ok(core)
 }

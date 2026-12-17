@@ -1,5 +1,5 @@
 use crate::sections::{BlockSections, LightSections};
-use sc_core::noise::Geography;
+use sc_core::noise::{Continent, Geography, SEA};
 use bevy::prelude::*;
 use std::{
     collections::{HashMap, HashSet},
@@ -9,7 +9,6 @@ use std::{
 #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
 pub mod mesh_transfer;
 
-pub const SEA: i32 = 64;
 pub fn solid(id: u16) -> bool {
     id != 0 && id != 18
 }
@@ -344,8 +343,16 @@ impl Terrain {
     }
 
     pub fn new(seed: u32, flat: bool) -> Self {
+        Self::with_continent(seed, flat, Continent::default())
+    }
+
+    pub fn continent(&self) -> Continent {
+        self.geo.continent()
+    }
+
+    pub fn with_continent(seed: u32, flat: bool, continent: Continent) -> Self {
         Self {
-            geo: Geography::new(seed),
+            geo: Geography::new(seed, continent),
             environment: crate::calendar::View::default(),
             weather: Default::default(),
             seed,
@@ -378,7 +385,7 @@ impl Terrain {
     }
     /// Snapshot only the chunks sampled by these mesh jobs, including their halo.
     pub fn mesh_snapshot(&self, keys: impl IntoIterator<Item = IVec2>) -> Self {
-        let mut snapshot = Self::new(self.seed, self.flat);
+        let mut snapshot = Self::with_continent(self.seed, self.flat, self.continent());
         snapshot.replica = true;
         snapshot.environment = self.environment.clone();
         snapshot.tiles = self.tiles;

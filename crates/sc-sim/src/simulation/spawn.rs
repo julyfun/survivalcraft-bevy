@@ -2,7 +2,7 @@
 use super::*;
 use sc_world::{
     locomotion::{EYE, HEIGHT, WIDTH},
-    terrain::{key, solid},
+    terrain::key,
 };
 
 #[derive(Resource, Default)]
@@ -112,9 +112,10 @@ fn blocked(eye: Vec3, terrain: &Terrain) -> bool {
             for z in lo.z..=hi.z {
                 let cell = IVec3::new(x, y, z);
                 let id = terrain.get(cell);
-                if solid(id)
-                    && terrain.collidable[id as usize]
-                    && sc_world::shapes::intersects(terrain.value(cell), cell, min, max)
+                if id == 18
+                    || (id != 0
+                        && terrain.collidable[id as usize]
+                        && sc_world::shapes::intersects(terrain.value(cell), cell, min, max))
                 {
                     return true;
                 }
