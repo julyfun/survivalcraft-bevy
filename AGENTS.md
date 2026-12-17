@@ -1,11 +1,13 @@
 - delete more code, add less; simplify code, extract common logic
 - when fixing bugs, identify the root cause, do not introduces tons of special cases only to make things look right
+- consider and explain the each proposal's costs, e.g. logical bloat, increased complexity, additional state, or marginal benefits
+- avoid unnecessary default values and Option, keep boundaries clean
 - do git commits
-- avoid unnecessary default values and Option; keep boundaries clean
 - do not edit README, just point out outdated content
-- In /docs or /skills, avoid hardcoding content that is prone to becoming outdated—such as specific project parameters, short-term requirements and results
+- In /docs or /skills, avoid hardcoding content that is prone to becoming outdated, e.g. specific project parameters, short-term requirements and results
 - for binary files larger than 10 KiB, use git lfs if they are expected to be modified with updates or SC upstream
 - do cargo clippy
 - aggressively fix issues, while keeping in mind the potential for README.md's future content
 - use cargo dev and test-dev to speed up testing, also applies to packages
 - commits (including comments) must ensure zero-leak confidentiality regarding internal testing, documentation, information, and raw artifacts
+- we're in the early dev, for simplicity there is no need to overly consider compatibility with legacy game save or existing code.
