@@ -416,6 +416,13 @@ impl Core {
     ) -> Result<Self, String> {
         if let Some(save) = &saved {
             validate_save_version(save.version)?;
+            if save
+                .world_settings
+                .as_ref()
+                .is_some_and(|s| (s.terrain >= 2) != save.flat)
+            {
+                return Err("Saved terrain mode mismatch".into());
+            }
         }
         let continent = saved
             .as_ref()

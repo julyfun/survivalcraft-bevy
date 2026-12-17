@@ -471,6 +471,9 @@ impl Browser {
             .map(|world| &world.rules)
             .or_else(|| self.properties.as_ref().map(|draft| &draft.rules))
     }
+    fn can_edit_terrain(&self) -> bool {
+        self.options_parent == Some(Page::NewWorld) && !self.is_read_only()
+    }
     fn can_edit_seasons(&self) -> bool {
         !self.is_read_only()
             && self.original_rules().is_none_or(|rules| {
@@ -553,7 +556,8 @@ impl Browser {
     }
 
     fn can_edit_mode(&self) -> bool {
-        self.original_rules().is_some_and(|rules| rules.mode != Mode::Cruel)
+        self.original_rules()
+            .is_some_and(|rules| rules.mode != Mode::Cruel && !rules.continent.flat())
     }
 
     fn characters(&self) -> &[CharacterSummary] {
@@ -694,6 +698,9 @@ pub enum Action {
     ConfirmDelete,
     CancelDelete,
     Options,
+    Terrain(u8),
+    Surface(i32),
+    Ocean,
     Seasons,
     PlayerOption(PlayerOption),
     Extension(&'static WorldOption),
@@ -715,6 +722,9 @@ impl Action {
                 | Self::Choose(_)
                 | Self::Delete
                 | Self::ManageCharacters
+                | Self::Terrain(_)
+                | Self::Surface(_)
+                | Self::Ocean
                 | Self::Seasons
                 | Self::PlayerOption(_)
                 | Self::Extension(_)
@@ -1953,7 +1963,7 @@ fn sync_menu_dialogs(
     let Some(kind) = desired else { return };
     let dialog = match kind {
         MenuDialog::List(selector) => {
-            options::selection_dialog(commands, selector, game.page, locale)
+            options::selection_dialog(commands, selector, game.page, browser, locale)
         }
         MenuDialog::Skin(_) => {
             let Some(form) = browser.player_setup.as_ref() else {
@@ -2487,6 +2497,8 @@ fn activate(
         browser.selector.is_some_and(|selector| !matches!(
             (selector, action),
             (_, Action::CloseDialog | Action::Back)
+                | (Selector::Terrain, Action::Terrain(_))
+                | (Selector::Surface, Action::Surface(_))
                 | (Selector::Mode, Action::Choose(_))
                 | (Selector::Balance, Action::ChooseBalance(_))
                 | (Selector::JoinAccess, Action::ChooseJoinAccess(_))
@@ -2842,6 +2854,32 @@ fn activate(
             browser.options_description = None;
             frontend::navigate_quietly(&mut game, Page::WorldOptions);
         }
+        Action::Terrain(mode)
+            if browser.selector == Some(Selector::Terrain)
+                && browser.can_edit_terrain()
+                && browser.form.allows_terrain(mode) =>
+        {
+            browser.form.terrain = mode;
+            browser.selector = None;
+            browser.dirty = true;
+        }
+        Action::Surface(id)
+            if browser.selector == Some(Selector::Surface)
+                && Selector::Surface.enabled(game.page, &browser)
+                && sc_core::noise::SURFACE_BLOCKS.contains(&id) =>
+        {
+            browser.form.terrain_block = id;
+            browser.selector = None;
+            browser.dirty = true;
+        }
+        Action::Ocean if Selector::Surface.enabled(game.page, &browser) => {
+            browser.form.ocean_block = if browser.form.ocean_block == 18 {
+                92
+            } else {
+                18
+            };
+            browser.dirty = true;
+        }
         Action::Seasons if game.page == Page::WorldOptions && browser.can_edit_seasons() => {
             browser.form.seasons = !browser.form.seasons;
             browser.dirty = true;
@@ -2939,6 +2977,9 @@ fn activate(
         Action::Choose(mode) if browser.selector == Some(Selector::Mode) => {
             browser.dirty |= browser.form.mode != mode;
             browser.form.mode = mode;
+            if game.page == Page::NewWorld {
+                browser.form.setup_players();
+            }
             if mode != Mode::Creative as u8 && let Some(rules) = browser.original_rules() {
                 let seasons = (rules.changing_seasons, rules.year_days, rules.year);
                 let form = &mut browser.form;
@@ -3397,6 +3438,7 @@ pub fn refresh(
             Action::ServerProperties => directory.as_ref().is_some_and(|directory| {
                 directory.selected_world_info().is_some()
             }),
+            Action::Ocean => Selector::Surface.enabled(game.page, &browser),
             Action::Seasons => browser.can_edit_seasons(),
             Action::OpenList(selector) => !ro && selector.enabled(game.page, &browser),
             Action::SaveBalanceWeapon => !ro && browser.balance_edit_valid(),

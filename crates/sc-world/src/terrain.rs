@@ -1,5 +1,5 @@
 use crate::sections::{BlockSections, LightSections};
-use sc_core::noise::{Continent, Geography, SEA};
+use sc_core::noise::{Continent, Geography};
 use bevy::prelude::*;
 use std::{
     collections::{HashMap, HashSet},
@@ -347,7 +347,7 @@ impl Terrain {
     }
 
     pub fn continent(&self) -> Continent {
-        self.geo.continent()
+        *self.geo.continent()
     }
 
     pub fn with_continent(seed: u32, flat: bool, continent: Continent) -> Self {
@@ -470,18 +470,21 @@ impl Terrain {
     }
     /// The same coast boundary used by this terrain generator, independent of rendering.
     pub fn shore_distance(&self, x: i32, z: i32) -> f32 {
+        self.shore(x as f32, z as f32)
+    }
+    pub fn shore(&self, x: f32, z: f32) -> f32 {
         if self.flat {
-            (x as f32 + 199.).min(z as f32 + 199.)
+            self.geo.flat_shore(x, z)
         } else {
-            Geography::shore(x as f32, z as f32)
+            self.geo.shore(x, z)
         }
     }
     pub fn height(&self, x: i32, z: i32) -> i32 {
         if self.flat {
-            return if x >= -199 && z >= -199 { 64 } else { 1 };
+            return self.continent().terrain_level;
         }
         self.geo
-            .height(x as f32, z as f32, Geography::shore(x as f32, z as f32))
+            .height(x as f32, z as f32, self.shore_distance(x, z))
             .floor() as i32
     }
     pub fn spawn(&mut self) -> Vec3 {
@@ -489,7 +492,7 @@ impl Terrain {
             return p;
         }
         let (x, z) = if self.flat {
-            (-196, -196)
+            self.geo.flat_spawn()
         } else {
             self.geo.spawn()
         };
@@ -506,7 +509,7 @@ impl Terrain {
                 let score = -0.01 * ((dx * dx + dz * dz) as f32).sqrt()
                     - if (64..=85).contains(&h) { 0. } else { 5. }
                     - if climate.0 < 8 { 5. } else { 0. }
-                    - if !self.collidable[top as usize] || matches!(top, 12 | 18) {
+                    - if !self.collidable[top as usize] || matches!(top, 12 | 18 | 92) {
                         5.
                     } else {
                         0.
@@ -560,32 +563,11 @@ impl Terrain {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     fn generate(&self, k: IVec2) -> Chunk {
-        if !self.flat {
-            return crate::generation::continent(&self.geo, self.seed, k);
+        if self.flat {
+            crate::generation::flat(&self.geo, k)
+        } else {
+            crate::generation::continent(&self.geo, self.seed, k)
         }
-        let mut chunk = Chunk::empty();
-        for x in 0..16 {
-            for z in 0..16 {
-                let land = k.x * 16 + x >= -199 && k.y * 16 + z >= -199;
-                for y in 0..=SEA {
-                    chunk.set(
-                        x,
-                        y,
-                        z,
-                        if y < 2 {
-                            1
-                        } else if !land {
-                            18
-                        } else if y == 64 {
-                            8
-                        } else {
-                            2
-                        },
-                    );
-                }
-            }
-        }
-        chunk
     }
     pub fn get(&self, p: IVec3) -> u16 {
         if !(0..256).contains(&p.y) {
@@ -707,6 +689,40 @@ mod tests {
         assert_eq!(world.value(cell), 3);
         assert!(world.storage().pending.is_empty());
     }
+    #[test]
+    fn flat_island_has_four_shores_and_a_sealed_floor() {
+        let settings = Continent {
+            terrain: 3,
+            island: [30., 50.],
+            shore: 0.,
+            terrain_level: 12,
+            terrain_block: 7,
+            ocean_block: 92,
+            temperature: -16.,
+            humidity: 4.,
+            ..default()
+        };
+        let mut world = Terrain::with_continent(42, true, settings);
+        for (x, z, land) in [
+            (-199, -199, true),
+            (-169, -149, true),
+            (-200, -180, false),
+            (-180, -200, false),
+            (-168, -180, false),
+            (-180, -148, false),
+        ] {
+            let p = IVec3::new(x, 12, z);
+            world.ensure(key(p));
+            let chunk = &world.chunks[&key(p)];
+            assert_eq!(chunk.climate[0], (0, 15));
+            assert_eq!(world.get(IVec3::new(x, 1, z)), 1);
+            assert_eq!(world.get(IVec3::new(x, 2, z)), if land { 7 } else { 92 });
+            assert_eq!(world.get(p), if land { 7 } else { 92 });
+            assert_eq!(world.get(p + IVec3::Y), 0);
+            assert_eq!(chunk.data(x & 15, 12, z & 15), if land { 0 } else { 16 });
+        }
+    }
+
     #[test]
     fn edited_boundary_survives_eviction_and_raycast_hits_face() {
         let mut world = Terrain::new(1, true);

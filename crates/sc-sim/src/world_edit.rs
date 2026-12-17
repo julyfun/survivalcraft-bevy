@@ -377,7 +377,8 @@ fn edit_rules(
         }
         saved.calendar.apply_seasons(&rules);
     }
-    if !sc_world::world_rules::valid_name(&rules.name)
+    if !rules.valid_terrain()
+        || !sc_world::world_rules::valid_name(&rules.name)
         || rules.original_serialization_version != original.original_serialization_version
     {
         return Err("Invalid world properties".into());

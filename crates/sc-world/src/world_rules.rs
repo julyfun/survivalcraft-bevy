@@ -96,6 +96,10 @@ impl Rules {
         Ok(())
     }
 
+    pub fn valid_terrain(&self) -> bool {
+        self.continent.valid() && (!self.continent.flat() || self.mode == Mode::Creative)
+    }
+
     pub fn valid_seasons(&self) -> bool {
         crate::calendar::YEAR_DAYS.contains(&self.year_days) && (0.0..1.0).contains(&self.year)
     }
@@ -104,7 +108,7 @@ impl Rules {
         (self.name.is_empty() || valid_name(&self.name))
             && self.balance.validate().is_ok()
             && self.valid_seasons()
-            && self.continent.valid()
+            && self.valid_terrain()
     }
     pub fn legacy(survival: bool) -> Self {
         Self {

@@ -55,10 +55,14 @@ fn noise(x: f32, y: f32) -> f32 {
             + corner(i + 1, j + 1, dx - 1. + 0.42264974, dy - 1. + 0.42264974))
 }
 
-pub fn oct(x: f32, z: f32, mut freq: f32, n: u8, step: f32, persist: f32) -> f32 {
+pub fn oct(x: f32, z: f32, freq: f32, n: u8, step: f32, persist: f32) -> f32 {
+    octaves(freq, n, step, persist, |f| noise(x * f, z * f))
+}
+
+fn octaves(mut freq: f32, n: u8, step: f32, persist: f32, sample: impl Fn(f32) -> f32) -> f32 {
     let (mut value, mut total, mut amp) = (0., 0., 1.);
     for _ in 0..n {
-        value += amp * noise(x * freq, z * freq);
+        value += amp * sample(freq);
         total += amp;
         freq *= step;
         amp *= persist;
@@ -87,11 +91,24 @@ pub fn hash(mut x: u32) -> u32 {
 }
 
 pub const BIOME_SIZES: [f32; 9] = [0.25, 0.33, 0.5, 0.75, 1., 1.5, 2., 3., 4.];
+pub const ISLAND_SIZES: [f32; 20] = [
+    30., 40., 50., 60., 80., 100., 120., 150., 200., 250., 300., 400., 500., 600., 800., 1000.,
+    1200., 1500., 2000., 2500.,
+];
+pub const SURFACE_BLOCKS: [i32; 19] = [
+    8, 2, 7, 3, 67, 66, 4, 5, 26, 73, 21, 46, 47, 15, 62, 68, 126, 71, 1,
+];
 pub const SEA: i32 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Continent {
+    pub terrain: u8,
+    pub island: [f32; 2],
+    pub terrain_level: i32,
+    pub shore: f32,
+    pub terrain_block: i32,
+    pub ocean_block: i32,
     pub temperature: f32,
     pub humidity: f32,
     pub biome: f32,
@@ -101,6 +118,12 @@ pub struct Continent {
 impl Default for Continent {
     fn default() -> Self {
         Self {
+            terrain: 0,
+            island: [400.; 2],
+            terrain_level: SEA,
+            shore: 0.5,
+            terrain_block: 8,
+            ocean_block: 18,
             temperature: 0.,
             humidity: 0.,
             biome: 1.,
@@ -110,15 +133,30 @@ impl Default for Continent {
 }
 
 impl Continent {
-    pub fn valid(self) -> bool {
+    pub fn flat(&self) -> bool {
+        self.terrain >= 2
+    }
+
+    pub fn is_island(&self) -> bool {
+        matches!(self.terrain, 1 | 3)
+    }
+
+    pub fn valid(&self) -> bool {
         (-16.0..=16.0).contains(&self.temperature)
             && (-16.0..=16.0).contains(&self.humidity)
             && BIOME_SIZES.contains(&self.biome)
             && (0..=16).contains(&self.sea_level)
+            && self.terrain <= 3
+            && self.island.iter().all(|size| ISLAND_SIZES.contains(size))
+            && (2..=252).contains(&self.terrain_level)
+            && (0.0..=1.0).contains(&self.shore)
+            && SURFACE_BLOCKS.contains(&self.terrain_block)
+            && matches!(self.ocean_block, 18 | 92)
     }
 
-    pub fn ocean_level(self) -> i32 {
-        SEA + self.sea_level
+    pub fn ocean_level(&self) -> i32 {
+        let base = if self.flat() { self.terrain_level } else { SEA };
+        base + self.sea_level
     }
 }
 
@@ -130,23 +168,83 @@ pub struct Geography {
 impl Geography {
     pub fn new(seed: u32, continent: Continent) -> Self {
         let mut random = Random::new(seed);
+        let span = if continent.flat() { 2000. } else { 3000. };
         let offsets =
-            std::array::from_fn(|_| std::array::from_fn(|_| -3000. + 6000. * random.unit()));
+            std::array::from_fn(|_| std::array::from_fn(|_| -span + 2. * span * random.unit()));
         Self {
             offsets,
             continent,
-            scale: 1.75 * continent.biome,
+            scale: if continent.is_island() { 1. } else { 1.75 } * continent.biome,
         }
     }
-    pub fn continent(&self) -> Continent {
-        self.continent
+    pub fn continent(&self) -> &Continent {
+        &self.continent
     }
 
-    pub fn shore(x: f32, z: f32) -> f32 {
-        let sx = -200. + 150. * oct(z, 0., 0.005 / 3., 4, 1.95, 1.);
-        let sz = -200. + 150. * oct(0., x, 0.005 / 3., 4, 1.95, 1.);
-        (x - sx).min(z - sz)
+    fn coast(&self, x: f32, z: f32) -> f32 {
+        let [width, depth] = self.continent.island;
+        let size = if self.continent.is_island() {
+            width.min(depth)
+        } else {
+            400.
+        };
+        let amplitude = (2. * size).min(150.);
+        let frequency = 0.005 / (0.04 * size).clamp(0.5, 3.);
+        -200. + amplitude * oct(x, z, frequency, 4, 1.95, 1.)
     }
+
+    pub fn shore(&self, x: f32, z: f32) -> f32 {
+        let distance = (x - self.coast(z, 0.)).min(z - self.coast(0., x));
+        if !self.continent.is_island() {
+            return distance;
+        }
+        let [width, depth] = self.continent.island;
+        distance
+            .min(self.coast(z + 1000., 0.) + width - x)
+            .min(self.coast(0., x + 1000.) + depth - z)
+    }
+
+    pub fn flat_shore(&self, x: f32, z: f32) -> f32 {
+        let settings = &self.continent;
+        let axis = |i: usize, pos: f32, along: f32| {
+            let size = settings.island[i];
+            let roughness = settings.shore;
+            let span = if settings.is_island() {
+                (4. * size).min(400.)
+            } else {
+                400.
+            };
+            let amplitude = roughness * roughness * span;
+            let edge = |side: usize| {
+                if amplitude == 0. || !settings.flat() {
+                    return 0.;
+                }
+                let freq = (0.5 + 0.5 * roughness) / amplitude;
+                let count = ((1. / freq).log2() - 1.).clamp(1., 7.) as u8;
+                let t = along + self.offsets[i][side];
+                amplitude * octaves(freq, count, 2., 0.6, |f| noise1(t * f))
+            };
+            let near = pos - (-199. + edge(0));
+            if settings.is_island() {
+                near.min(-199. + size + edge(1) - pos)
+            } else {
+                near
+            }
+        };
+        axis(0, x, z).min(axis(1, z, x))
+    }
+
+    pub fn flat_spawn(&self) -> (i32, i32) {
+        for x in (-599..=201).step_by(10) {
+            for z in (-599..=201).step_by(10) {
+                if (1.0..=20.0).contains(&self.flat_shore(x as f32, z as f32)) {
+                    return (x, z);
+                }
+            }
+        }
+        (-199, -199)
+    }
+
     pub fn climate(&self, x: f32, z: f32) -> (u8, u8) {
         let climate = |index: usize, freq: f32, bias: f32, offset: f32| {
             let [ox, oz] = self.offsets[index];
@@ -271,10 +369,10 @@ impl Geography {
         for i in (0..1000).step_by(5) {
             let along = -200. + i as f32;
             for step in [0., 5., 10.] {
-                let sx = -200. + 150. * oct(along, 0., 0.005 / 3., 4, 1.95, 1.) + step;
-                let sz = -200. + 150. * oct(0., along, 0.005 / 3., 4, 1.95, 1.) + step;
+                let sx = self.coast(along, 0.) + step;
+                let sz = self.coast(0., along) + step;
                 for (x, z) in [(sx.floor(), along), (along, sz.floor())] {
-                    let height = |xx, zz| self.height(xx, zz, Self::shore(xx, zz));
+                    let height = |xx, zz| self.height(xx, zz, self.shore(xx, zz));
                     let h = height(x, z);
                     let nearby = height(x - 8., z - 8.)
                         .max(height(x + 8., z - 8.))

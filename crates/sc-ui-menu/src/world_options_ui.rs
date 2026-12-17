@@ -5,7 +5,7 @@ use bevy::ui_widgets::{
     Slider, SliderPrecision, SliderRange, SliderStep, SliderThumb, SliderValue, TrackClick,
     ValueChange,
 };
-use sc_core::noise::BIOME_SIZES;
+use sc_core::noise::{BIOME_SIZES, ISLAND_SIZES, SURFACE_BLOCKS};
 use sc_ui_hud::ui::pause;
 use sc_world::calendar::{MAX_YEAR, YEAR_DAYS};
 
@@ -32,6 +32,8 @@ fn label_key(option: PlayerOption) -> &'static str {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selector {
     Mode,
+    Terrain,
+    Surface,
     Balance,
     JoinAccess,
 }
@@ -42,6 +44,8 @@ impl Selector {
             Self::Mode => {
                 page == Page::NewWorld || page == Page::Properties && browser.can_edit_mode()
             }
+            Self::Terrain => page == Page::WorldOptions && browser.can_edit_terrain(),
+            Self::Surface => Self::Terrain.enabled(page, browser) && browser.form.terrain >= 2,
             Self::Balance => page == Page::WorldOptions,
             Self::JoinAccess => page == Page::WorldOptions && !browser.is_web_local_world(),
         }
@@ -85,10 +89,13 @@ pub(super) fn selection_dialog(
     commands: &mut Commands,
     selector: Selector,
     page: Page,
+    browser: &Browser,
     locale: &I18n,
 ) -> frontend::ModalDialog {
     let title = match selector {
         Selector::Mode => "ui-world-select-mode",
+        Selector::Terrain => "ui-pause-stat-terrain",
+        Selector::Surface => "ui-option-surface",
         Selector::Balance => "ui-world-select-balance",
         Selector::JoinAccess => "ui-world-select-join-access",
     };
@@ -98,7 +105,9 @@ pub(super) fn selection_dialog(
         620.,
         420.,
         |p| {
-            let mut row = |key, description, action| {
+            let mut row = |name: String, description: String, action| {
+                let disabled =
+                    matches!(action, Action::Terrain(mode) if !browser.form.allows_terrain(mode));
                 let node = Node {
                     width: Val::Percent(100.),
                     padding: UiRect::axes(px(14.), px(12.)),
@@ -108,16 +117,46 @@ pub(super) fn selection_dialog(
                     row_gap: px(4.),
                     ..default()
                 };
-                p.spawn((Button, action, node, BackgroundColor(Color::NONE)))
-                    .with_child((localized(key, 30.), TextLayout::justify(Justify::Center)))
-                    .with_child((
+                let mut button = p.spawn((Button, action, node, BackgroundColor(Color::NONE)));
+                button.with_child((
+                    text(&name, 30.),
+                    TextColor(if disabled {
+                        frontend::DISABLED_TEXT
+                    } else {
+                        Color::WHITE
+                    }),
+                    TextLayout::justify(Justify::Center),
+                ));
+                let description = if disabled {
+                    button.insert(InteractionDisabled);
+                    locale.text("ui-option-flat-creative")
+                } else {
+                    button.observe(activate);
+                    description
+                };
+                if !description.is_empty() {
+                    button.with_child((
                         text(&sc_ui_hud::ui::widen_word_spaces(description, locale), 18.),
                         TextColor(Color::srgb_u8(144, 144, 144)),
                         TextLayout::justify(Justify::Center),
-                    ))
-                    .observe(activate);
+                    ));
+                }
             };
             match selector {
+                Selector::Terrain => {
+                    for (mode, key) in pause::TERRAIN_KEYS.into_iter().enumerate() {
+                        row(locale.text(key), String::new(), Action::Terrain(mode as u8));
+                    }
+                }
+                Selector::Surface => {
+                    for id in SURFACE_BLOCKS {
+                        row(
+                            pause::block_name(locale, id),
+                            String::new(),
+                            Action::Surface(id),
+                        );
+                    }
+                }
                 Selector::Mode => {
                     use sc_world::world_browser::{EDIT_MODES, NEW_MODES};
                     let modes = if page == Page::Properties {
@@ -127,7 +166,7 @@ pub(super) fn selection_dialog(
                     };
                     for &mode in modes {
                         row(
-                            mode_key(mode),
+                            locale.text(mode_key(mode)),
                             locale.mode_description(Mode::ALL[mode as usize]),
                             Action::Choose(mode),
                         );
@@ -138,7 +177,7 @@ pub(super) fn selection_dialog(
                     for mode in [Base(Preset::Sc24), Base(Preset::Sc25), Custom] {
                         let key = mode.key();
                         row(
-                            key,
+                            locale.text(key),
                             locale.text(&format!("{key}-description")),
                             Action::ChooseBalance(mode),
                         );
@@ -148,7 +187,7 @@ pub(super) fn selection_dialog(
                     for access in JoinAccess::ALL {
                         let key = join_access_key(access);
                         row(
-                            key,
+                            locale.text(key),
                             locale.text(&format!("{key}-description")),
                             Action::ChooseJoinAccess(access),
                         );
@@ -181,11 +220,17 @@ enum WorldSlider {
     Humidity,
     Biome,
     SeaLevel,
+    Island(usize),
+    Level,
+    Roughness,
 }
 
 impl WorldSlider {
     fn label(self, form: &Settings, locale: &I18n) -> String {
         match self {
+            Self::Island(i) => form.island[i].to_string(),
+            Self::Level => form.terrain_level.to_string(),
+            Self::Roughness => format!("{:.0}%", form.shore * 100.),
             Self::Days => form.year_days.to_string(),
             Self::Year => pause::season_name(locale, form.year, form.seasons),
             Self::Temperature => pause::offset(locale, form.temperature),
@@ -199,7 +244,12 @@ impl WorldSlider {
         match self {
             Self::Days => browser.can_edit_seasons() && browser.form.seasons,
             Self::Year => browser.can_edit_seasons(),
-            _ => browser.options_parent == Some(Page::NewWorld) && !browser.is_read_only(),
+            Self::Island(_) => browser.can_edit_terrain() && matches!(browser.form.terrain, 1 | 3),
+            Self::Level | Self::Roughness => {
+                browser.can_edit_terrain() && browser.form.terrain >= 2
+            }
+            Self::Biome => browser.can_edit_terrain() && browser.form.terrain < 2,
+            _ => browser.can_edit_terrain(),
         }
     }
 
@@ -221,6 +271,13 @@ impl WorldSlider {
             )
         };
         let (key, value, min, max) = match self {
+            Self::Island(i) => indexed(
+                ["ui-option-island-ew", "ui-option-island-ns"][i],
+                &ISLAND_SIZES,
+                form.island[i],
+            ),
+            Self::Level => ("ui-option-level", form.terrain_level as f32, 2., 252.),
+            Self::Roughness => ("ui-option-roughness", form.shore * 100., 0., 100.),
             Self::Days => indexed("ui-option-year-days", &YEAR_DAYS, form.year_days),
             Self::Year => (
                 if browser.options_parent == Some(Page::NewWorld) {
@@ -316,6 +373,9 @@ fn slide(
     };
     commands.entity(event.source).insert(SliderValue(value));
     match setting {
+        WorldSlider::Island(i) => browser.form.island[i] = ISLAND_SIZES[value as usize],
+        WorldSlider::Level => browser.form.terrain_level = value as i32,
+        WorldSlider::Roughness => browser.form.shore = value / 100.,
         WorldSlider::Days => browser.form.year_days = YEAR_DAYS[value as usize],
         WorldSlider::Year => browser.form.year = value,
         WorldSlider::Temperature => browser.form.temperature = value,
@@ -375,15 +435,44 @@ pub(super) fn draw(
                 Action::Seasons,
             );
         });
+        WorldSlider::Days.draw(p, browser, locale, assets);
+        WorldSlider::Year.draw(p, browser, locale, assets);
+        let form = &browser.form;
+        option_rows::row(p, "ui-pause-stat-terrain", LABEL_COLOR, |p| {
+            option_button(
+                p,
+                pause::TERRAIN_KEYS[form.terrain as usize],
+                Action::OpenList(Selector::Terrain),
+            );
+        });
         for slider in [
-            WorldSlider::Days,
-            WorldSlider::Year,
+            WorldSlider::Island(0),
+            WorldSlider::Island(1),
+            WorldSlider::Level,
+            WorldSlider::Roughness,
             WorldSlider::Temperature,
             WorldSlider::Humidity,
             WorldSlider::Biome,
             WorldSlider::SeaLevel,
         ] {
             slider.draw(p, browser, locale, assets);
+        }
+        for (key, id, action) in [
+            (
+                "ui-option-surface",
+                form.terrain_block,
+                Action::OpenList(Selector::Surface),
+            ),
+            ("ui-option-ocean", form.ocean_block, Action::Ocean),
+        ] {
+            option_rows::row(p, key, LABEL_COLOR, |p| {
+                p.spawn((option_rows::button(), action))
+                    .with_child(frontend::button_text(
+                        &pause::block_name(locale, id),
+                        option_rows::VALUE_SIZE,
+                    ))
+                    .observe(activate);
+            });
         }
         for option in PlayerOption::ALL {
             if !option.available(&browser.form) {

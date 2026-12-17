@@ -65,7 +65,7 @@ impl AuthorityWorld {
             for y in ((foot - 4).max(1)..=(foot + 4).min(252)).rev() {
                 let cell = IVec3::new(x.floor() as i32, y, z.floor() as i32);
                 let id = terrain.get(cell);
-                if id != 0 && id != 18 && terrain.collidable[id as usize] {
+                if !matches!(id, 0 | 18 | 92) && terrain.collidable[id as usize] {
                     let eye = Vec3::new(x, y as f32 + 1. + EYE + 0.01, z);
                     if !blocked(eye, terrain) {
                         return eye.to_array();
@@ -112,7 +112,7 @@ fn blocked(eye: Vec3, terrain: &Terrain) -> bool {
             for z in lo.z..=hi.z {
                 let cell = IVec3::new(x, y, z);
                 let id = terrain.get(cell);
-                if id == 18
+                if matches!(id, 18 | 92)
                     || (id != 0
                         && terrain.collidable[id as usize]
                         && sc_world::shapes::intersects(terrain.value(cell), cell, min, max))

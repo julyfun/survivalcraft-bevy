@@ -35,12 +35,54 @@ fn world_library_empty_menu_and_invalid_creation_do_not_write() {
     for invalid in [
         settings(" invalid", 2, "42"),
         settings("Valid", 5, "42"),
-        Settings { terrain: 2, ..settings("Flat", 2, "42") },
-        Settings { island: [200.; 2], ..settings("Island", 0, "42") },
-        Settings { biome: 0.34, ..settings("Biome", 0, "42") },
-        Settings { temperature: -17., ..settings("Cold", 2, "42") },
-        Settings { humidity: f32::NAN, ..settings("Wet", 2, "42") },
-        Settings { sea_level: 17, ..settings("Sea", 0, "42") },
+        Settings {
+            terrain: 2,
+            ..settings("Flat", 2, "42")
+        },
+        Settings {
+            terrain: 3,
+            ..settings("Flat", 1, "42")
+        },
+        Settings {
+            terrain: 4,
+            ..settings("Mode", 0, "42")
+        },
+        Settings {
+            terrain_level: 253,
+            ..settings("Height", 0, "42")
+        },
+        Settings {
+            shore: 1.1,
+            ..settings("Shore", 0, "42")
+        },
+        Settings {
+            terrain_block: 18,
+            ..settings("Surface", 0, "42")
+        },
+        Settings {
+            ocean_block: 8,
+            ..settings("Ocean", 0, "42")
+        },
+        Settings {
+            island: [201.; 2],
+            ..settings("Island", 0, "42")
+        },
+        Settings {
+            biome: 0.34,
+            ..settings("Biome", 0, "42")
+        },
+        Settings {
+            temperature: -17.,
+            ..settings("Cold", 2, "42")
+        },
+        Settings {
+            humidity: f32::NAN,
+            ..settings("Wet", 2, "42")
+        },
+        Settings {
+            sea_level: 17,
+            ..settings("Sea", 0, "42")
+        },
         settings("Valid", 2, &"🌊".repeat(33)),
         Settings {
             starting_position: 2,
@@ -99,6 +141,53 @@ fn continent_settings_survive_edits_and_generate_new_chunks_after_reload() {
     assert_eq!(chunk.network_runs(), expected.network_runs());
     assert_eq!(chunk.id(0, 80, 0), 18);
     assert_eq!(chunk.id(0, 81, 0), 0);
+}
+
+#[test]
+fn terrain_modes_persist_and_cannot_be_replaced() {
+    use bevy::math::IVec2;
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library {
+        root: dir.path().into(),
+    };
+    let cat = catalog();
+    for terrain in 1..=3 {
+        let form = Settings {
+            terrain,
+            island: [100., 200.],
+            terrain_level: 72,
+            shore: 0.25,
+            terrain_block: 3,
+            ocean_block: 92,
+            ..settings("Coast", 0, "42")
+        };
+        let (mut core, lease) = library.create(form.clone(), None, cat.clone(), 42).unwrap();
+        assert_eq!(core.simulation.flat(), terrain >= 2);
+        let path = core.storage.save.clone();
+        let key = IVec2::new(50, 50);
+        let (_, chunk) = core.local_chunk(key);
+        assert_eq!(
+            core.simulation.terrain().shore_distance(800, 800) < 0.,
+            terrain != 2
+        );
+        if terrain >= 2 {
+            assert_eq!(chunk.id(0, 72, 0), if terrain == 2 { 3 } else { 92 });
+        }
+        drop(core);
+        drop(lease);
+        let draft = library.properties(&path, &cat).unwrap();
+        assert_eq!(Settings::from_rules(&draft.rules, draft.seed.clone()), form);
+        let mut rules = draft.rules.clone();
+        rules.continent.island[0] = 50.;
+        assert!(library.apply_properties(&draft, rules, None, &cat).is_err());
+        let mut renamed = draft.rules.clone();
+        renamed.name = "Renamed".into();
+        library
+            .apply_properties(&draft, renamed, None, &cat)
+            .unwrap();
+        let (mut core, _lease) = library.load(&path, cat.clone()).unwrap();
+        assert_eq!(core.local_chunk(key).1.network_runs(), chunk.network_runs());
+    }
 }
 
 #[test]

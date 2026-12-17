@@ -302,7 +302,7 @@ pub fn new_config(
     let config = Config {
         natural_spawning: true,
         seed: settings.generator_seed(elapsed_millis),
-        flat: false,
+        flat: rules.continent.flat(),
         survival: settings.mode != 0,
         save: PathBuf::new(),
         source: None,

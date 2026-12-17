@@ -192,7 +192,7 @@ fn caves(geo: &Geography, seed: u32, k: IVec2, chunk: &mut Chunk, table: &Brushe
     let types = &table[16..];
     // Use an immutable pass-2 halo, independent of streaming/player edits.
     let mut halo = HashMap::<IVec2, Chunk>::new();
-    let height = |x: f32, z: f32| geo.height(x, z, Geography::shore(x, z));
+    let height = |x: f32, z: f32| geo.height(x, z, geo.shore(x, z));
     for x in k.x - 2..=k.x + 2 {
         for z in k.y - 2..=k.y + 2 {
             let mut random = Random::new(seed_for(seed, x, z, 9973));

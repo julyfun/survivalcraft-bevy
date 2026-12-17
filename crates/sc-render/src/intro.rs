@@ -4,7 +4,6 @@ use sc_client::{
     Player,
     Session,
 };
-use sc_core::noise::Geography;
 use sc_world::terrain::Terrain;
 use bevy::prelude::*;
 
@@ -41,7 +40,7 @@ pub fn setup(
         let angle = i as f32 / 36. * std::f32::consts::TAU + 0.01;
         let v = Vec2::new(-angle.sin(), angle.cos());
         let p = shore + v * 50.;
-        let d = Geography::shore(p.x, p.y);
+        let d = world.shore(p.x, p.y);
         if d < best {
             best = d;
             direction = v;
@@ -53,7 +52,7 @@ pub fn setup(
     for z in center.y - 15..center.y + 15 {
         for x in center.x - 15..center.x + 15 {
             let p = Vec2::new(x as f32, z as f32);
-            let coast = Geography::shore(p.x, p.y);
+            let coast = world.shore(p.x, p.y);
             let depth = (sea - world.height(x, z)).clamp(0, 6);
             let s = -(shore.distance(p) - 20.).abs() - 0.25 * coast + 2. * depth as f32
                 - if coast > -8. { 100. } else { 0. }

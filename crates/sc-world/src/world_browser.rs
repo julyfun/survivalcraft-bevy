@@ -236,6 +236,12 @@ impl Settings {
             seasons: rules.changing_seasons,
             year_days: rules.year_days,
             year: rules.year,
+            terrain: rules.continent.terrain,
+            island: rules.continent.island,
+            terrain_level: rules.continent.terrain_level,
+            shore: rules.continent.shore,
+            terrain_block: rules.continent.terrain_block,
+            ocean_block: rules.continent.ocean_block,
             temperature: rules.continent.temperature,
             humidity: rules.continent.humidity,
             biome: rules.continent.biome,
@@ -264,6 +270,12 @@ impl Settings {
             year_days: self.year_days,
             year: self.year,
             continent: Continent {
+                terrain: self.terrain,
+                island: self.island,
+                terrain_level: self.terrain_level,
+                shore: self.shore,
+                terrain_block: self.terrain_block,
+                ocean_block: self.ocean_block,
                 temperature: self.temperature,
                 humidity: self.humidity,
                 biome: self.biome,
@@ -275,7 +287,7 @@ impl Settings {
         if !rules.valid_seasons() {
             return Err("Invalid season settings".into());
         }
-        if !rules.continent.valid() {
+        if !rules.valid_terrain() {
             return Err("Invalid continent settings".into());
         }
         Ok(rules)
@@ -364,11 +376,8 @@ impl Settings {
         }
     }
     pub fn reset_non_creative(&mut self, original: Option<&Self>) {
-        if self.terrain == 2 {
-            self.terrain = 0;
-        }
-        if self.terrain == 3 {
-            self.terrain = 1;
+        if matches!(self.terrain, 2 | 3) {
+            self.terrain -= 2;
         }
         self.environment = 0;
         self.time_mode = 0;
@@ -384,6 +393,10 @@ impl Settings {
             self.year = o.year;
         }
     }
+    pub fn allows_terrain(&self, terrain: u8) -> bool {
+        terrain < 2 || (terrain < 4 && self.mode == Mode::Creative as u8)
+    }
+
     pub fn setup_players(&mut self) {
         if self.mode != 0 {
             self.reset_non_creative(None);

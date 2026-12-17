@@ -2,6 +2,40 @@ use sc_core::noise::{Geography, Random, noise3};
 use crate::terrain::Chunk;
 use bevy::math::IVec2;
 
+pub fn flat(geo: &Geography, k: IVec2) -> Chunk {
+    let settings = geo.continent();
+    let mut out = Chunk::empty();
+    let climate = |offset: f32| (12 + offset as i32).clamp(0, 15) as u8;
+    out.climate
+        .fill((climate(settings.temperature), climate(settings.humidity)));
+    let surface = settings.terrain_block as u16;
+    let fill = if surface == 8 { 2 } else { surface };
+    let level = settings.terrain_level;
+    let ocean = settings.ocean_level().min(255);
+    let fluid = settings.ocean_block as u16;
+    for z in 0..16 {
+        for x in 0..16 {
+            let land = geo.flat_shore((k.x * 16 + x) as f32, (k.y * 16 + z) as f32) >= 0.;
+            out.set(x, 0, z, 1);
+            out.set(x, 1, z, 1);
+            if land {
+                for y in 2..level {
+                    out.set(x, y, z, fill);
+                }
+                out.set(x, level, z, surface);
+            }
+            let bottom = if land { level + 1 } else { 2 };
+            if bottom <= ocean {
+                for y in bottom..ocean {
+                    out.set(x, y, z, fluid);
+                }
+                out.set_value(x, ocean, z, u32::from(fluid) | (16 << 14));
+            }
+        }
+    }
+    out
+}
+
 pub fn continent(geo: &Geography, seed: u32, k: IVec2) -> Chunk {
     continent_through_pass(geo, seed, k, 4)
 }
@@ -21,7 +55,7 @@ pub fn continent_through_pass(geo: &Geography, seed: u32, k: IVec2, pass: u8) ->
         surface(geo, seed, k, &mut out);
     }
     if pass >= 4 {
-        crate::decoration::generate(seed, k, &mut out);
+        crate::decoration::generate(geo, seed, k, &mut out);
     }
     out
 }
@@ -36,7 +70,7 @@ fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
         for (gz, column) in plane.iter_mut().enumerate() {
             let x = (origin.x + gx as i32 * 4) as f32;
             let z = (origin.y + z1 + gz as i32 * 4) as f32;
-            let height = geo.height(x, z, Geography::shore(x, z));
+            let height = geo.height(x, z, geo.shore(x, z));
             let scale = 0.04 + (1. - 0.04) * ((geo.ridge(x, z) - 0.84) / (1. - 0.84)).clamp(0., 1.);
             for (gy, d) in column.iter_mut().enumerate() {
                 let y = (gy * 8) as f32;
@@ -76,8 +110,7 @@ fn base_half(geo: &Geography, k: IVec2, out: &mut Chunk, z1: i32) {
                         let wz = (origin.y + z) as f32;
                         let (temp, humidity) = out.climate[(x + 16 * z) as usize];
                         let ridge = geo.ridge(wx, wz);
-                        let sandy = ((temp > 8 && humidity < 8)
-                            || Geography::shore(wx, wz).abs() < 16.)
+                        let sandy = ((temp > 8 && humidity < 8) || geo.shore(wx, wz).abs() < 16.)
                             && ridge < 0.97;
                         let f = ridge - 0.01 * humidity as f32;
                         let sand_limit = 100. + (0. - 100.) * f;

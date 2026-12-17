@@ -102,20 +102,20 @@ pub fn validate_metadata() -> Result<(), &'static str> {
     trees_table().map(|_| ())
 }
 
-pub fn generate(seed: u32, k: IVec2, c: &mut Chunk) {
+pub fn generate(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
     grass(seed, k, c);
     logs(seed, k, c);
     trees(seed, k, c);
     cacti(seed, k, c);
     pumpkins(seed, k, c);
-    kelp(seed, k, c);
-    seagrass(seed, k, c);
-    bottom_suckers(seed, k, c);
-    traps(seed, k, c);
+    kelp(geo, seed, k, c);
+    seagrass(geo, seed, k, c);
+    bottom_suckers(geo, seed, k, c);
+    traps(geo, seed, k, c);
     ivy(seed, k, c);
-    graves(seed, k, c);
+    graves(geo, seed, k, c);
     cairns(c);
-    snow(k, c);
+    snow(geo, k, c);
     finish(k, c);
 }
 
@@ -317,7 +317,7 @@ fn pumpkins(seed: u32, k: IVec2, c: &mut Chunk) {
     }
 }
 
-fn kelp(seed: u32, k: IVec2, c: &mut Chunk) {
+fn kelp(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
     let mut chance = 0f32;
     for i in 0..9 {
         let nk = k + IVec2::new(i % 3 - 1, i / 3 - 1);
@@ -336,7 +336,7 @@ fn kelp(seed: u32, k: IVec2, c: &mut Chunk) {
     for _ in 0..rng.range(0, (256. * chance) as i32) {
         let x = rng.range(2, 13);
         let z = rng.range(2, 13);
-        let coastal = Geography::shore((k.x * 16 + x) as f32, (k.y * 16 + z) as f32) <= 5.;
+        let coastal = geo.shore((k.x * 16 + x) as f32, (k.y * 16 + z) as f32) <= 5.;
         let count = rng.range(10, 26);
         let limit = if coastal { 6 } else { 4 };
         for _ in 0..count {
@@ -371,12 +371,12 @@ fn kelp(seed: u32, k: IVec2, c: &mut Chunk) {
     }
 }
 
-fn seagrass(seed: u32, k: IVec2, c: &mut Chunk) {
+fn seagrass(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
     let mut rng = random(seed, k, 378);
     for _ in 0..6 {
         let x = rng.range(1, 14);
         let z = rng.range(1, 14);
-        let coastal = Geography::shore((k.x * 16 + x) as f32, (k.y * 16 + z) as f32) < 10.;
+        let coastal = geo.shore((k.x * 16 + x) as f32, (k.y * 16 + z) as f32) < 10.;
         for _ in 0..rng.range(1, 3) {
             let px = x + rng.range(-1, 1);
             let pz = z + rng.range(-1, 1);
@@ -409,7 +409,7 @@ fn seagrass(seed: u32, k: IVec2, c: &mut Chunk) {
     }
 }
 
-fn bottom_suckers(seed: u32, k: IVec2, c: &mut Chunk) {
+fn bottom_suckers(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
     let mut rng = random(seed, k, 2210);
     for x in 0..16 {
         for z in 0..16 {
@@ -417,7 +417,7 @@ fn bottom_suckers(seed: u32, k: IVec2, c: &mut Chunk) {
                 continue;
             }
             let temp = c.climate[(x + 16 * z) as usize].0;
-            if Geography::shore((k.x * 16 + x) as f32, (k.y * 16 + z) as f32) > 10. {
+            if geo.shore((k.x * 16 + x) as f32, (k.y * 16 + z) as f32) > 10. {
                 continue;
             }
             let mut depth = 0;
@@ -466,9 +466,9 @@ fn bottom_suckers(seed: u32, k: IVec2, c: &mut Chunk) {
     }
 }
 
-fn traps(seed: u32, k: IVec2, c: &mut Chunk) {
+fn traps(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
     let mut rng = random(seed, k, 2113);
-    if rng.unit() >= 0.15 || Geography::shore((k.x * 16) as f32, (k.y * 16) as f32) <= 50. {
+    if rng.unit() >= 0.15 || geo.shore((k.x * 16) as f32, (k.y * 16) as f32) <= 50. {
         return;
     }
     for _ in 0..rng.range(0, 2) {
@@ -565,10 +565,10 @@ fn ivy(seed: u32, k: IVec2, c: &mut Chunk) {
     }
 }
 
-fn graves(seed: u32, k: IVec2, c: &mut Chunk) {
+fn graves(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
     let state = seed.wrapping_add(k.x.wrapping_add(10323i32.wrapping_mul(k.y)) as u32);
     let mut rng = Random::new(hash(state));
-    if rng.unit() >= 0.033 || Geography::shore((k.x * 16) as f32, (k.y * 16) as f32) <= 10. {
+    if rng.unit() >= 0.033 || geo.shore((k.x * 16) as f32, (k.y * 16) as f32) <= 10. {
         return;
     }
     for _ in 0..rng.range(0, 1) {
@@ -750,7 +750,7 @@ fn cairns(c: &mut Chunk) {
     }
 }
 
-fn snow(k: IVec2, c: &mut Chunk) {
+fn snow(geo: &Geography, k: IVec2, c: &mut Chunk) {
     for x in 0..16 {
         for z in 0..16 {
             let Some(y) = (0..255).rev().find(|&y| c.id(x, y, z) != 0) else {
@@ -763,7 +763,7 @@ fn snow(k: IVec2, c: &mut Chunk) {
             if water(id) {
                 let wx = (k.x * 16 + x) as f32;
                 let wz = (k.y * 16 + z) as f32;
-                if Geography::shore(wx, wz) > -20. {
+                if geo.shore(wx, wz) > -20. {
                     let noise = oct(wx, wz, 0.2, 1, 2., 1.);
                     let thickness = 1 + (2. * (noise * noise)) as i32;
                     for d in 0..thickness {

@@ -105,6 +105,22 @@ fn message(locale: &I18n, key: &str, value: String) -> String {
     locale.format(key, Some(&args))
 }
 
+pub const TERRAIN_KEYS: [&str; 4] = [
+    "ui-pause-continent",
+    "ui-pause-island",
+    "ui-pause-flat-continent",
+    "ui-pause-flat-island",
+];
+
+pub fn block_name(locale: &I18n, id: i32) -> String {
+    match id {
+        1 => locale.text("ui-option-bedrock"),
+        18 => locale.text("ui-option-water"),
+        92 => locale.text("ui-option-magma"),
+        _ => locale.item_name(id as u32, ""),
+    }
+}
+
 pub fn offset(locale: &I18n, value: f32) -> String {
     if value == 0. {
         locale.text("ui-pause-normal")
@@ -158,15 +174,11 @@ fn statistics(
     } else {
         "ui-pause-static"
     });
-    let terrain = [
-        "ui-pause-continent",
-        "ui-pause-island",
-        "ui-pause-flat-continent",
-        "ui-pause-flat-island",
-    ]
-    .get(usize::from(world.terrain))
-    .copied()
-    .unwrap_or("ui-pause-unrecorded");
+    let terrain = TERRAIN_KEYS
+        .get(usize::from(world.terrain))
+        .copied()
+        .unwrap_or("ui-pause-unrecorded");
+    let generation = game.rules.continent;
     section(
         p,
         locale,
@@ -188,9 +200,44 @@ fn statistics(
             ("ui-pause-stat-sea", offset(locale, world.sea_level as f32)),
             ("ui-pause-stat-temperature", offset(locale, world.temperature)),
             ("ui-pause-stat-humidity", offset(locale, world.humidity)),
-            ("ui-pause-stat-biome", format!("{}×", world.biome)),
         ]
         .into_iter()
+        .chain((!generation.flat()).then(|| ("ui-pause-stat-biome", format!("{}×", world.biome))))
+        .chain(
+            generation
+                .is_island()
+                .then(|| {
+                    [
+                        ("ui-option-island-ew", generation.island[0].to_string()),
+                        ("ui-option-island-ns", generation.island[1].to_string()),
+                    ]
+                })
+                .into_iter()
+                .flatten(),
+        )
+        .chain(
+            generation
+                .flat()
+                .then(|| {
+                    [
+                        ("ui-option-level", generation.terrain_level.to_string()),
+                        (
+                            "ui-option-roughness",
+                            format!("{:.0}%", generation.shore * 100.),
+                        ),
+                        (
+                            "ui-option-surface",
+                            block_name(locale, generation.terrain_block),
+                        ),
+                        (
+                            "ui-option-ocean",
+                            block_name(locale, generation.ocean_block),
+                        ),
+                    ]
+                })
+                .into_iter()
+                .flatten(),
+        )
         .chain(world.changing_seasons.then(|| {
             (
                 "ui-pause-stat-year",
