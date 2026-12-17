@@ -231,6 +231,15 @@ incremental = true
 [profile.dev.package."*"]
 opt-level = 3
 
+[profile.dev.package."objc2:0.6.5"]
+debug-assertions = false
+
+[profile.dev.package."objc2:0.5.3"]
+debug-assertions = false
+
+[profile.dev.package.sc-render]
+opt-level = 3
+
 # Aligned with openai/codex 923ced7a315029e473df791a36069dc3a02cc1a5.
 [workspace.lints.clippy]
 await_holding_invalid_type = "deny"
