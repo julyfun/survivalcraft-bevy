@@ -5,6 +5,7 @@ use bevy::prelude::*;
 pub struct Bar {
     pub value: f32,
     pub vertical: bool,
+    pub lit: Srgba,
 }
 #[derive(Component)]
 pub struct Square(usize);
@@ -17,6 +18,11 @@ pub fn spawn(p: &mut ChildSpawnerCommands, marker: impl Bundle, vertical: bool) 
         Bar {
             value: 0.,
             vertical,
+            lit: if vertical {
+                Srgba::rgb_u8(32, 128, 0)
+            } else {
+                Srgba::rgb_u8(16, 140, 0)
+            },
         },
         Pickable::IGNORE,
         Node {
@@ -65,17 +71,14 @@ fn square(i: usize, vertical: bool) -> (Square, Pickable, ImageNode, Node) {
         },
     )
 }
-pub fn color(value: f32, i: usize, vertical: bool) -> Color {
-    let count = if vertical { 3. } else { 5. };
-    let step = 1. / count;
-    let blend = ((value.clamp(0., 1.) - i as f32 * step) / step).clamp(0., 1.);
-    let (off, on) = if vertical {
-        ([24., 24., 24., 64.], [32., 128., 0., 255.])
+fn color(bar: &Bar, i: usize) -> Color {
+    let (count, off) = if bar.vertical {
+        (3., Srgba::rgba_u8(24, 24, 24, 64))
     } else {
-        ([48., 48., 48., 255.], [16., 140., 0., 255.])
+        (5., Srgba::rgb_u8(48, 48, 48))
     };
-    let rgba: [u8; 4] = std::array::from_fn(|k| (off[k] + (on[k] - off[k]) * blend) as u8);
-    Color::srgba_u8(rgba[0], rgba[1], rgba[2], rgba[3])
+    off.mix(&bar.lit, (bar.value * count - i as f32).clamp(0., 1.))
+        .into()
 }
 const BUSY_STEP_SECONDS: f32 = 0.25;
 
@@ -110,7 +113,7 @@ pub fn update(
                 for i in 0..3 {
                     let (square, pickable, mut image, node) = square(i, true);
                     image.image = atlas.clone();
-                    image.color = color(bar.value, i, true);
+                    image.color = color(bar, i);
                     p.spawn((square, pickable, image, node));
                 }
             });
@@ -124,7 +127,7 @@ pub fn update(
             let tint = if busy.contains(parent.parent()) {
                 busy_color(time.elapsed_secs(), square.0)
             } else {
-                color(bar.value, square.0, bar.vertical)
+                color(bar, square.0)
             };
             if image.color != tint {
                 image.color = tint;

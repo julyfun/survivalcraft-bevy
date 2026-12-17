@@ -177,7 +177,7 @@ pub(super) fn install(app: &mut App, audits_enabled: bool) -> Result<(), String>
             .before(client::receive)
             .before(input),
     )
-    .add_systems(Update, world_menu::loading_progress)
+    .add_systems(Update, world_menu::loading_progress.after(world_menu::draw))
     .add_systems(Update, inventory_ui::menu_icons.after(world_menu::draw));
     let catalog = app.world().resource::<catalog::Catalog>();
     let models = catalog.database_profiles()?.models.clone();

@@ -105,6 +105,31 @@ fn message(locale: &I18n, key: &str, value: String) -> String {
     locale.format(key, Some(&args))
 }
 
+pub fn season_name(
+    locale: &I18n,
+    environment: &sc_world::calendar::View,
+    changing: bool,
+) -> String {
+    let season = environment.season as usize;
+    let season = locale.text(
+        [
+            "ui-pause-summer",
+            "ui-pause-autumn",
+            "ui-pause-winter",
+            "ui-pause-spring",
+        ][season.min(3)],
+    );
+    if !changing {
+        message(locale, "ui-pause-fixed-season", season)
+    } else if environment.time_of_season < 0.25 {
+        message(locale, "ui-pause-early-season", season)
+    } else if environment.time_of_season >= 0.75 {
+        message(locale, "ui-pause-late-season", season)
+    } else {
+        season
+    }
+}
+
 fn statistics(
     p: &mut ChildSpawnerCommands,
     game: &Session,
@@ -130,24 +155,7 @@ fn statistics(
             format!("{value:+}")
         }
     };
-    let season = game.environment.season as usize;
-    let season = locale.text(
-        [
-            "ui-pause-summer",
-            "ui-pause-autumn",
-            "ui-pause-winter",
-            "ui-pause-spring",
-        ][season.min(3)],
-    );
-    let season = if !world.changing_seasons {
-        message(locale, "ui-pause-fixed-season", season)
-    } else if game.environment.time_of_season < 0.25 {
-        message(locale, "ui-pause-early-season", season)
-    } else if game.environment.time_of_season >= 0.75 {
-        message(locale, "ui-pause-late-season", season)
-    } else {
-        season
-    };
+    let season = season_name(locale, &game.environment, world.changing_seasons);
     let environment = locale.text(if world.environment == 0 {
         "ui-pause-living"
     } else {

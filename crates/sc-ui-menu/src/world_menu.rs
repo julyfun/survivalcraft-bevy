@@ -2124,6 +2124,8 @@ pub fn draw(
     mut commands: Commands,
     mut browser: ResMut<Browser>,
     game: Res<Session>,
+    client: Option<Res<Client>>,
+    titles: Query<(), With<LoadingSeason>>,
     locale: Res<I18n>,
     roots: Query<Entity, With<Root>>,
     assets: Res<AssetServer>,
@@ -2158,7 +2160,14 @@ pub fn draw(
         portrait.as_deref(),
         &mut menu_dialogs,
     );
-    if locale.is_changed() {
+    let show_season = game.page == Page::Loading
+        && game.started
+        && client.is_some_and(|c| c.connected)
+        && game.environment.season < 4
+        && (0.0..=1.0).contains(&game.environment.year)
+        && (0.0..=1.0).contains(&game.environment.time_of_season);
+    let season_visible = !titles.is_empty();
+    if locale.is_changed() || show_season != season_visible {
         browser.dirty = true;
     }
     if browser.drawn == Some(game.page) && !browser.dirty {
@@ -2210,8 +2219,34 @@ pub fn draw(
                 },
             ))
             .with_children(|p| {
-                p.spawn(text(&locale.text("ui-world-loading"), 24.));
-                sc_ui_hud::value_bar_ui::spawn(p, LoadingBar::default(), false);
+                if show_season {
+                    let season =
+                        sc_ui_hud::ui::pause::season_name(&locale, &game.environment, true);
+                    p.spawn((
+                        LoadingSeason(assets.load("imported/Textures/Gui/SeasonsSlider.png")),
+                        text(&season, 32.),
+                    ));
+                    let mut args = fluent_bundle::FluentArgs::new();
+                    args.set("name", game.player_name.as_str());
+                    args.set("level", game.personal_crafting.level.floor() as u32);
+                    p.spawn((
+                        text(&locale.format("ui-world-spawning", Some(&args)), 18.),
+                        TextLayout::justify(Justify::Center),
+                    ));
+                    p.spawn((
+                        text(&locale.text("ui-world-preparing-terrain"), 18.),
+                        TextColor(Color::srgb_u8(128, 128, 128)),
+                        TextLayout::justify(Justify::Center),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            bottom: px(20.),
+                            ..default()
+                        },
+                    ));
+                } else {
+                    p.spawn(text(&locale.text("ui-world-loading"), 24.));
+                }
+                sc_ui_hud::value_bar_ui::spawn(p, LoadingBar, false);
             });
         return;
     }
@@ -4303,18 +4338,31 @@ mod loading_tests {
     }
 }
 
-#[derive(Component, Default)]
-pub struct LoadingBar {
-    shown: f32,
-}
+#[derive(Component)]
+pub struct LoadingBar;
+#[derive(Component)]
+pub struct LoadingSeason(Handle<Image>);
+
 /// Progress follows actual connection, CPU mesh and GPU readiness, never a timer.
 pub fn loading_progress(
     client: Res<Client>,
+    game: Res<Session>,
+    images: Res<Assets<Image>>,
     ready: Res<sc_render::world_ready::Bridge>,
-    mut bars: Query<(&mut sc_ui_hud::value_bar_ui::Bar, &mut LoadingBar)>,
+    mut bars: Query<&mut sc_ui_hud::value_bar_ui::Bar, With<LoadingBar>>,
+    mut titles: Query<(&LoadingSeason, &mut TextColor)>,
 ) {
-    if bars.is_empty() {
+    let Ok(mut bar) = bars.single_mut() else {
         return;
+    };
+    if let Ok((gradient, mut color)) = titles.single_mut()
+        && let Some(image) = images.get(&gradient.0)
+    {
+        let x = (game.environment.year * (image.width() - 1) as f32).round() as u32;
+        if let Ok(tint) = image.get_color_at(x, 0) {
+            color.set_if_neq(TextColor(tint));
+            bar.lit = tint.to_srgba();
+        }
     }
     let status = ready.loading_status();
     let value = if !client.connected {
@@ -4326,8 +4374,5 @@ pub fn loading_progress(
     } else {
         0.2 + 0.4 * (status.total_meshes as f32 / 49.).min(1.)
     };
-    for (mut bar, mut progress) in &mut bars {
-        progress.shown = progress.shown.max(value);
-        bar.value = progress.shown;
-    }
+    bar.value = bar.value.max(value);
 }
