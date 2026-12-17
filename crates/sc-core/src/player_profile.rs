@@ -6,47 +6,23 @@ pub struct Skin {
     pub female: bool,
 }
 
-pub const SKINS: [Skin; 8] = [
-    Skin {
-        id: "HumanMale1",
-        name: "Walter",
-        female: false,
-    },
-    Skin {
-        id: "HumanMale2",
-        name: "Basil",
-        female: false,
-    },
-    Skin {
-        id: "HumanMale3",
-        name: "Geoffrey",
-        female: false,
-    },
-    Skin {
-        id: "HumanMale4",
-        name: "Zachary",
-        female: false,
-    },
-    Skin {
-        id: "HumanFemale1",
-        name: "Laura",
-        female: true,
-    },
-    Skin {
-        id: "HumanFemale2",
-        name: "Zoe",
-        female: true,
-    },
-    Skin {
-        id: "HumanFemale3",
-        name: "Chloe",
-        female: true,
-    },
-    Skin {
-        id: "HumanFemale4",
-        name: "Ada",
-        female: true,
-    },
+pub const SKINS: [Skin; 16] = [
+    Skin { id: "HumanMale1", name: "Walter", female: false },
+    Skin { id: "HumanMale2", name: "Basil", female: false },
+    Skin { id: "HumanMale3", name: "Geoffrey", female: false },
+    Skin { id: "HumanMale4", name: "Zachary", female: false },
+    Skin { id: "HumanMale5", name: "Narayan", female: false },
+    Skin { id: "HumanMale6", name: "Arthur", female: false },
+    Skin { id: "HumanMale7", name: "Samuel", female: false },
+    Skin { id: "HumanMale8", name: "Jin", female: false },
+    Skin { id: "HumanFemale1", name: "Doris", female: true },
+    Skin { id: "HumanFemale2", name: "Mabel", female: true },
+    Skin { id: "HumanFemale3", name: "Ada", female: true },
+    Skin { id: "HumanFemale4", name: "Shirley", female: true },
+    Skin { id: "HumanFemale5", name: "Solveig", female: true },
+    Skin { id: "HumanFemale6", name: "Parvati", female: true },
+    Skin { id: "HumanFemale7", name: "Fatimah", female: true },
+    Skin { id: "HumanFemale8", name: "Jacinta", female: true },
 ];
 
 pub fn default_skin(female: bool) -> &'static str {
@@ -54,13 +30,13 @@ pub fn default_skin(female: bool) -> &'static str {
 }
 
 pub fn default_name(female: bool) -> &'static str {
-    if female { "Laura" } else { "Walter" }
+    if female { "Doris" } else { "Walter" }
 }
 
 pub fn normalize_skin(skin: &str, female: bool) -> &'static str {
     SKINS
         .iter()
-        .find(|entry| entry.id.eq_ignore_ascii_case(skin))
+        .find(|entry| entry.female == female && entry.id.eq_ignore_ascii_case(skin))
         .map_or_else(|| default_skin(female), |entry| entry.id)
 }
 

@@ -3385,7 +3385,7 @@ mod loading_tests {
             let b = app.world().resource::<Browser>();
             let form = b.player_setup.as_ref().unwrap();
             assert!(form.female);
-            assert_eq!(form.name, "Laura");
+            assert_eq!(form.name, "Doris");
             assert_eq!(form.skin, "HumanFemale1");
         }
         app.world_mut()

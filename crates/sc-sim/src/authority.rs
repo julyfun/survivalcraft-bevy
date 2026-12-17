@@ -864,10 +864,11 @@ impl Core {
         skin: String,
         token: String,
     ) -> crate::simulation::entities::PlayerSpawn {
+        let skin = sc_core::player_profile::normalize_skin(&skin, female);
         let clothing = if !self.simulation.naked_spawn()
             && self.simulation.catalog().blocks.contains_key(&203)
         {
-            sc_world::clothing::State::starter(id as u32)
+            sc_world::clothing::State::starter_for(skin, id as u32)
         } else {
             sc_world::clothing::State::new(id as u32)
         };
@@ -886,7 +887,7 @@ impl Core {
             id,
             name,
             female,
-            skin: sc_core::player_profile::normalize_skin(&skin, female).into(),
+            skin: skin.into(),
             token,
             position: self.simulation.spawn_point(),
             inventory,

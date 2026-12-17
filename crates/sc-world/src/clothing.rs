@@ -2,6 +2,7 @@
 use crate::inventory::Slot;
 use sc_core::noise::Random;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 pub const FIRST: usize = 48;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -66,7 +67,7 @@ pub struct Garment {
 #[derive(Deserialize)]
 struct Metadata {
     metadata: Vec<Garment>,
-    starter: [Vec<u32>; 4],
+    starters: BTreeMap<String, [Vec<u32>; 4]>,
 }
 fn metadata() -> Result<&'static Metadata, &'static serde_json::Error> {
     static DATA: OnceLock<Result<Metadata, serde_json::Error>> = OnceLock::new();
@@ -84,12 +85,21 @@ pub fn validate_metadata() -> Result<(), String> {
     {
         return Err("Invalid clothing index or body slot in catalog".into());
     }
-    for (slot, items) in data.starter.iter().enumerate() {
-        if !items
-            .iter()
-            .all(|&value| garment(value).is_some_and(|g| g.slot == slot))
-        {
-            return Err(format!("Invalid starter clothing for body slot {slot}"));
+    for skin in sc_core::player_profile::SKINS {
+        let slots = data
+            .starters
+            .get(skin.id)
+            .ok_or_else(|| format!("Missing starter clothing for {}", skin.id))?;
+        for (slot, items) in slots.iter().enumerate() {
+            if !items
+                .iter()
+                .all(|&value| garment(value).is_some_and(|g| g.slot == slot))
+            {
+                return Err(format!(
+                    "Invalid starter clothing for {} slot {slot}",
+                    skin.id
+                ));
+            }
         }
     }
     Ok(())
@@ -128,9 +138,15 @@ impl Default for State {
 }
 impl State {
     pub fn starter(seed: u32) -> Self {
+        Self::starter_for("HumanMale1", seed)
+    }
+
+    pub fn starter_for(skin: &str, seed: u32) -> Self {
         let mut s = Self::new(seed);
-        if let Ok(data) = metadata() {
-            for (slot, items) in data.starter.iter().enumerate() {
+        if let Ok(data) = metadata()
+            && let Some(slots) = data.starters.get(skin)
+        {
+            for (slot, items) in slots.iter().enumerate() {
                 s.set(slot, items.clone());
             }
         }
