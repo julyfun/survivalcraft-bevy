@@ -390,6 +390,14 @@ impl Directory {
         self.online.get(&address).and_then(Inspection::compatible)
     }
 
+    pub(crate) fn selected_world_info(
+        &self,
+    ) -> Option<(SocketAddr, &sc_server::server_management::WorldInfo)> {
+        let address = self.selected?;
+        let world = self.compatible_online(address)?.world.as_ref()?;
+        Some((address, world))
+    }
+
     pub(crate) fn managed_world(&self) -> Option<(SocketAddr, [u8; 16])> {
         let address = self.selected.filter(|address| !self.is_lan(*address))?;
         let world = self.compatible_online(address)?.world.as_ref()?;

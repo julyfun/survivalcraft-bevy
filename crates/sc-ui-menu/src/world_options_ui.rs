@@ -97,6 +97,35 @@ pub(super) fn draw(
                 });
             }
         }
+        let balance_key = match browser.form.balance {
+            sc_world::balance::Balance::Preset(sc_world::balance::Preset::Sc24) => {
+                "ui-option-balance-sc24"
+            }
+            sc_world::balance::Balance::Preset(sc_world::balance::Preset::Sc25) => {
+                "ui-option-balance-sc25"
+            }
+            sc_world::balance::Balance::Custom { .. } => "ui-option-balance-custom",
+        };
+        option_rows::row(p, "ui-option-balance", LABEL_COLOR, |p| {
+            option_button(p, balance_key, Action::CycleBalance);
+        });
+        if let sc_world::balance::Balance::Custom { base, .. } = browser.form.balance {
+            let base_key = match base {
+                sc_world::balance::Preset::Sc24 => "ui-option-balance-sc24",
+                sc_world::balance::Preset::Sc25 => "ui-option-balance-sc25",
+            };
+            option_rows::row(p, "ui-option-balance-base", LABEL_COLOR, |p| {
+                option_button(p, base_key, Action::CycleBalanceBase);
+            });
+            let detail_key = if browser.is_read_only() {
+                "ui-option-balance-view"
+            } else {
+                "ui-option-balance-edit"
+            };
+            option_rows::row(p, "ui-option-balance-weapons", LABEL_COLOR, |p| {
+                option_button(p, detail_key, Action::OpenBalanceWeapons);
+            });
+        }
         option_rows::row(p, "ui-option-join-access", LABEL_COLOR, |p| {
             option_button(
                 p,
@@ -104,6 +133,7 @@ pub(super) fn draw(
                 Action::CycleJoinAccess,
             );
         });
+        let password_enabled = password_enabled && !browser.is_read_only();
         let password_color = if password_enabled {
             LABEL_COLOR
         } else {

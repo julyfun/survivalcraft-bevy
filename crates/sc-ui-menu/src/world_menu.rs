@@ -43,6 +43,8 @@ use std::sync::mpsc;
 pub mod text_dialog;
 #[path = "world_options_ui.rs"]
 mod options;
+#[path = "balance_ui.rs"]
+mod balance_ui;
 #[path = "character_management.rs"]
 mod characters;
 #[path = "player_setup_ui.rs"]
@@ -230,6 +232,7 @@ struct ServerProperties {
     address: SocketAddr,
     password: String,
     world: Option<WorldInfo>,
+    read_only: bool,
 }
 
 #[derive(Resource)]
@@ -257,6 +260,7 @@ pub struct Browser {
     error_generation: u64,
     worker_failure_mode: FailureMode,
     pub mode_open: bool,
+    balance_ui: balance_ui::BalanceDialog,
     pub properties: Option<Arc<Draft>>,
     pub discard_open: bool,
     pub delete_confirmation: Option<Entry>,
@@ -298,6 +302,7 @@ impl Browser {
             error_generation: 0,
             worker_failure_mode: FailureMode::Local,
             mode_open: false,
+            balance_ui: Default::default(),
             properties: None,
             discard_open: false,
             delete_confirmation: None,
@@ -401,6 +406,7 @@ impl Browser {
             address,
             password: prompt.password,
             world: status.world,
+            read_only: false,
         }));
         frontend::navigate_quietly(game, page);
     }
@@ -423,6 +429,35 @@ impl Browser {
 
     fn server_world(&self) -> Option<&WorldInfo> {
         self.server_properties.as_ref()?.world.as_ref()
+    }
+
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.server_properties.as_ref().is_some_and(|p| p.read_only)
+    }
+
+    fn open_read_only_server_properties(
+        &mut self,
+        address: SocketAddr,
+        world: WorldInfo,
+        game: &mut Session,
+    ) {
+        self.admin_prompt = None;
+        self.error.clear();
+        self.join_password.clear();
+        self.form = Settings::from_rules(&world.rules, world.seed.clone());
+        self.server_properties = Some(Box::new(ServerProperties {
+            address,
+            password: String::new(),
+            world: Some(world),
+            read_only: true,
+        }));
+        frontend::navigate_quietly(game, Page::Properties);
+    }
+
+    fn balance_edit_valid(&self) -> bool {
+        self.balance_ui
+            .editing()
+            .is_some_and(|d| d.parse().is_ok())
     }
 
     pub(crate) fn is_web_local_world(&self) -> bool {
@@ -466,6 +501,11 @@ impl Browser {
             Field::JoinPassword => &self.join_password,
             Field::Name => &self.form.name,
             Field::Seed => &self.form.seed,
+            Field::BalanceMelee => self.balance_ui.editing().map_or("", |d| &d.melee),
+            Field::BalanceHack => self.balance_ui.editing().map_or("", |d| &d.hack),
+            Field::BalanceShovel => self.balance_ui.editing().map_or("", |d| &d.shovel),
+            Field::BalanceQuarry => self.balance_ui.editing().map_or("", |d| &d.quarry),
+            Field::BalanceBreakProb => self.balance_ui.editing().map_or("", |d| &d.break_prob),
         }
     }
 
@@ -599,6 +639,8 @@ pub enum MenuDialog {
     Error(u64),
     Mode(Page),
     Skin(bool),
+    BalanceWeapons,
+    BalanceWeaponEdit(u16),
     JoinPassword,
     ServerPassword,
     PlayerDelete,
@@ -632,6 +674,7 @@ pub enum Action {
     PlayerApply,
     PlayerDelete,
     Authenticate,
+    ViewServerProperties,
     Play,
     Create,
     Mode,
@@ -647,7 +690,30 @@ pub enum Action {
     PlayerOption(PlayerOption),
     Extension(&'static WorldOption),
     CycleJoinAccess,
+    CycleBalance,
+    CycleBalanceBase,
+    OpenBalanceWeapons,
+    BalanceWeaponRow(u16),
+    SaveBalanceWeapon,
+    CloseBalanceEdit,
     ConfirmJoinPassword,
+}
+impl Action {
+    fn requires_write(self) -> bool {
+        matches!(
+            self,
+            Self::Apply
+                | Self::Mode
+                | Self::Delete
+                | Self::ManageCharacters
+                | Self::PlayerOption(_)
+                | Self::Extension(_)
+                | Self::CycleJoinAccess
+                | Self::CycleBalance
+                | Self::CycleBalanceBase
+                | Self::SaveBalanceWeapon
+        )
+    }
 }
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -657,6 +723,11 @@ pub enum Field {
     JoinPassword,
     Name,
     Seed,
+    BalanceMelee,
+    BalanceHack,
+    BalanceShovel,
+    BalanceQuarry,
+    BalanceBreakProb,
 }
 #[derive(Component)]
 pub struct ErrorLabel;
@@ -687,6 +758,11 @@ impl Field {
             Self::PlayerName => "ui-player-name",
             Self::Password => "ui-server-password",
             Self::JoinPassword => "ui-server-join-password",
+            Self::BalanceMelee => "ui-balance-melee",
+            Self::BalanceHack => "ui-balance-hack",
+            Self::BalanceShovel => "ui-balance-shovel",
+            Self::BalanceQuarry => "ui-balance-quarry",
+            Self::BalanceBreakProb => "ui-balance-break-prob",
         }
     }
 
@@ -696,6 +772,11 @@ impl Field {
             Self::Address => 64,
             Self::PlayerName => MAX_PLAYER_NAME_LEN,
             Self::Password | Self::JoinPassword => MAX_PASSWORD_LEN,
+            Self::BalanceMelee
+            | Self::BalanceHack
+            | Self::BalanceShovel
+            | Self::BalanceQuarry
+            | Self::BalanceBreakProb => 16,
         }
     }
 
@@ -1252,8 +1333,12 @@ fn form_row(
 }
 
 fn field(p: &mut ChildSpawnerCommands, field: Field, value: &str) {
+    field_enabled(p, field, value, true);
+}
+
+fn field_enabled(p: &mut ChildSpawnerCommands, field: Field, value: &str, enabled: bool) {
     form_row(p, field.label_key(), |p| {
-        text_field(p, field, value, px(400.), true);
+        text_field(p, field, value, px(400.), enabled);
     });
 }
 
@@ -1289,6 +1374,14 @@ fn text_field(p: &mut ChildSpawnerCommands, field: Field, value: &str, width: Va
             }),
         ));
         if !enabled {
+            if !field.is_password() {
+                input.with_child((
+                    text(value, size),
+                    TextColor(Color::srgb_u8(128, 128, 128)),
+                    TextLayout::no_wrap(),
+                    Pickable::IGNORE,
+                ));
+            }
             return;
         }
         input.insert(field);
@@ -1775,6 +1868,14 @@ fn sync_busy_dialog(
 fn active_menu_dialog(game: &Session, browser: &Browser) -> Option<MenuDialog> {
     if !browser.error_dialogs.is_empty() {
         Some(MenuDialog::Error(browser.error_generation))
+    } else if game.page == Page::WorldOptions
+        && let Some(draft) = browser.balance_ui.editing()
+    {
+        Some(MenuDialog::BalanceWeaponEdit(draft.id))
+    } else if game.page == Page::WorldOptions
+        && matches!(browser.balance_ui, balance_ui::BalanceDialog::List { .. })
+    {
+        Some(MenuDialog::BalanceWeapons)
     } else if browser.mode_open && matches!(game.page, Page::NewWorld | Page::Properties) {
         Some(MenuDialog::Mode(game.page))
     } else if game.page == Page::PlayerSetup
@@ -1885,9 +1986,19 @@ fn sync_menu_dialogs(
             };
             player_setup::spawn_skin_dialog(commands, form, portrait)
         }
+        MenuDialog::BalanceWeapons => balance_ui::spawn_weapons_dialog(commands, browser, locale),
+        MenuDialog::BalanceWeaponEdit(_) => {
+            let Some(draft) = browser.balance_ui.editing() else {
+                return;
+            };
+            balance_ui::spawn_edit_dialog(commands, browser, locale, draft)
+        }
         _ => message_dialog(commands, kind, browser, locale),
     };
-    if matches!(kind, MenuDialog::Mode(_) | MenuDialog::Skin(_)) {
+    if matches!(
+        kind,
+        MenuDialog::Mode(_) | MenuDialog::Skin(_) | MenuDialog::BalanceWeapons
+    ) {
         commands
             .entity(dialog.backdrop)
             .insert((Button, Action::CloseDialog))
@@ -1925,6 +2036,7 @@ fn message_dialog(
             locale.text("ui-server-password-prompt"),
             &[
                 ("ui-server-authenticate", Action::Authenticate),
+                ("ui-server-view-only", Action::ViewServerProperties),
                 ("ui-server-cancel", Action::Back),
             ],
         ),
@@ -1970,7 +2082,7 @@ fn message_dialog(
                 ("ui-world-keep", Action::KeepEditing),
             ],
         ),
-        MenuDialog::Mode(_) | MenuDialog::Skin(_) => unreachable!(),
+        MenuDialog::Mode(_) | MenuDialog::Skin(_) | MenuDialog::BalanceWeapons | MenuDialog::BalanceWeaponEdit(_) => unreachable!(),
     };
     frontend::modal_dialog(
         commands,
@@ -2232,7 +2344,7 @@ pub fn draw(
                             error_label(p);
                             return;
                         }
-                        field(p, Field::Name, &browser.form.name);
+                        field_enabled(p, Field::Name, &browser.form.name, !browser.is_read_only());
                         if game.page == Page::NewWorld {
                             field(p, Field::Seed, &browser.form.seed);
                         } else {
@@ -2363,7 +2475,10 @@ fn activate(
         || (skin_open && !matches!(action, Action::PlayerSkinChoose(_) | Action::CloseDialog | Action::Back))
         || (browser.discard_open && !matches!(action, Action::Discard | Action::KeepEditing))
         || (browser.admin_prompt.is_some()
-            && !matches!(action, Action::Authenticate | Action::Back))
+            && !matches!(
+                action,
+                Action::Authenticate | Action::ViewServerProperties | Action::Back
+            ))
         || (browser.join_password_prompt.is_some()
             && !matches!(action, Action::ConfirmJoinPassword | Action::Back))
         || directory.as_ref().is_some_and(|directory| directory.busy())
@@ -2377,6 +2492,9 @@ fn activate(
             ))
     }
     {
+        return;
+    }
+    if browser.is_read_only() && action.requires_write() {
         return;
     }
     match *action {
@@ -2449,6 +2567,21 @@ fn activate(
                 .and_then(crate::server_directory::Directory::managed_world)
             {
                 browser.prompt_admin(address, Some(id));
+            } else if let Some((address, world)) = directory
+                .as_deref()
+                .and_then(crate::server_directory::Directory::selected_world_info)
+            {
+                let world = world.clone();
+                browser.open_read_only_server_properties(address, world, &mut game);
+            }
+        }
+        Action::ViewServerProperties if game.page == Page::Multiplayer => {
+            if let Some((address, world)) = directory
+                .as_deref()
+                .and_then(crate::server_directory::Directory::selected_world_info)
+            {
+                let world = world.clone();
+                browser.open_read_only_server_properties(address, world, &mut game);
             }
         }
         Action::Authenticate if game.page == Page::Multiplayer => {
@@ -2605,7 +2738,8 @@ fn activate(
         Action::CancelDelete if browser.server_delete => back(&mut browser, &mut game),
         Action::CloseDialog => {
             if !browser.dismiss_error_dialog() {
-                if browser.mode_open {
+                if browser.balance_ui.close_step() {
+                } else if browser.mode_open {
                     browser.mode_open = false;
                 } else if let Some(form) = browser.player_setup.as_mut()
                     && form.skin_open
@@ -2700,6 +2834,70 @@ fn activate(
             option.toggle(&mut browser.form.extensions);
             browser.options_description = Some(option.description);
             browser.dirty = true;
+        }
+        Action::CycleBalance if game.page == Page::WorldOptions => {
+            use sc_world::balance::{Balance, Overrides, Preset};
+            browser.form.balance = match browser.form.balance {
+                Balance::Preset(Preset::Sc24) => Balance::Preset(Preset::Sc25),
+                Balance::Preset(Preset::Sc25) => Balance::Custom {
+                    base: Preset::Sc25,
+                    overrides: Overrides::default(),
+                },
+                Balance::Custom { .. } => Balance::Preset(Preset::Sc24),
+            };
+            browser.options_description = Some("ui-option-balance-description");
+            browser.dirty = true;
+        }
+        Action::CycleBalanceBase if game.page == Page::WorldOptions => {
+            use sc_world::balance::{Balance, Preset};
+            if let Balance::Custom { base, .. } = &mut browser.form.balance {
+                *base = match *base {
+                    Preset::Sc24 => Preset::Sc25,
+                    Preset::Sc25 => Preset::Sc24,
+                };
+                browser.options_description = Some("ui-option-balance-description");
+                browser.dirty = true;
+            }
+        }
+        Action::OpenBalanceWeapons if game.page == Page::WorldOptions => {
+            browser.balance_ui = balance_ui::BalanceDialog::List {
+                selected: None,
+                last_click: None,
+            };
+        }
+        Action::BalanceWeaponRow(id) if game.page == Page::WorldOptions => {
+            let now = Instant::now();
+            let double_clicked = matches!(
+                browser.balance_ui,
+                balance_ui::BalanceDialog::List {
+                    last_click: Some((prev, at)),
+                    ..
+                } if prev == id && now.duration_since(at).as_secs_f32() <= 0.45
+            );
+            if double_clicked {
+                if let Ok(resolved) = browser.form.balance.resolve(None) {
+                    browser.balance_ui = balance_ui::BalanceDialog::Edit {
+                        selected: Some(id),
+                        draft: balance_ui::BalanceWeaponDraft::from_resolved(id, &resolved),
+                    };
+                }
+            } else {
+                browser.balance_ui = balance_ui::BalanceDialog::List {
+                    selected: Some(id),
+                    last_click: Some((id, now)),
+                };
+            }
+        }
+        Action::SaveBalanceWeapon if game.page == Page::WorldOptions => {
+            if let Some(draft) = browser.balance_ui.editing().cloned()
+                && balance_ui::apply_edit(&mut browser.form.balance, &draft).is_ok()
+            {
+                browser.balance_ui.close_step();
+                browser.dirty = true;
+            }
+        }
+        Action::CloseBalanceEdit if game.page == Page::WorldOptions => {
+            browser.balance_ui.close_step();
         }
         Action::CycleJoinAccess if game.page == Page::WorldOptions => {
             if !browser.is_web_local_world() {
@@ -2916,6 +3114,9 @@ fn back(browser: &mut Browser, game: &mut Session) {
     if browser.dismiss_error_dialog() {
         return;
     }
+    if game.page == Page::WorldOptions && browser.balance_ui.close_step() {
+        return;
+    }
     if browser.join_password_prompt.take().is_some() {
         browser.join_password.clear();
         browser.error.clear();
@@ -2997,6 +3198,26 @@ impl FieldEditor<'_, '_> {
         let dest = match field {
             Field::Name => &mut browser.form.name,
             Field::Seed => &mut browser.form.seed,
+            Field::BalanceMelee => {
+                let Some(d) = browser.balance_ui.editing_mut() else { return; };
+                &mut d.melee
+            }
+            Field::BalanceHack => {
+                let Some(d) = browser.balance_ui.editing_mut() else { return; };
+                &mut d.hack
+            }
+            Field::BalanceShovel => {
+                let Some(d) = browser.balance_ui.editing_mut() else { return; };
+                &mut d.shovel
+            }
+            Field::BalanceQuarry => {
+                let Some(d) = browser.balance_ui.editing_mut() else { return; };
+                &mut d.quarry
+            }
+            Field::BalanceBreakProb => {
+                let Some(d) = browser.balance_ui.editing_mut() else { return; };
+                &mut d.break_prob
+            }
             Field::Address => &mut browser.server_address,
             Field::PlayerName => {
                 let Some(form) = &mut browser.player_setup else {
@@ -3124,6 +3345,7 @@ pub fn refresh(
             }
         }
     }
+    let ro = browser.is_read_only();
     for (entity, action, disabled) in &buttons {
         let enabled = match action {
             #[cfg(all(target_arch = "wasm32", feature = "web-preview"))]
@@ -3145,9 +3367,11 @@ pub fn refresh(
                 })
             }),
             Action::ServerProperties => directory.as_ref().is_some_and(|directory| {
-                directory.managed_world().is_some()
+                directory.selected_world_info().is_some()
             }),
-            Action::CycleJoinAccess => !browser.is_web_local_world(),
+            Action::CycleJoinAccess => !ro && !browser.is_web_local_world(),
+            Action::SaveBalanceWeapon => !ro && browser.balance_edit_valid(),
+            _ if ro && action.requires_write() => false,
             Action::RemoveServer => directory.as_ref().is_some_and(|directory| {
                 directory
                     .selected
@@ -3163,7 +3387,7 @@ pub fn refresh(
             }
             Action::Create => !browser.busy() && browser.form.valid_text(),
             Action::Apply if browser.server_properties.is_some() => {
-                directory.as_ref().is_some_and(|directory| {
+                !ro && directory.as_ref().is_some_and(|directory| {
                     !directory.busy()
                         && browser.server_world().is_some_and(|world| {
                             changes(&browser, &world.rules).is_ok_and(|rules| rules.is_some())
@@ -3173,8 +3397,8 @@ pub fn refresh(
             Action::Authenticate => {
                 directory.as_ref().is_none_or(|directory| !directory.busy())
             }
-            Action::Apply => browser.form.valid_text() && changed(&browser),
-            Action::Mode if game.page == Page::Properties => browser.can_edit_mode(),
+            Action::Apply => !ro && browser.form.valid_text() && changed(&browser),
+            Action::Mode if game.page == Page::Properties => !ro && browser.can_edit_mode(),
             _ => continue,
         };
         if enabled && disabled {
@@ -3445,6 +3669,10 @@ mod loading_tests {
         select(&mut app, info.clone());
         action(&mut app, Action::ServerProperties);
         assert!(app.world().resource::<Browser>().admin_prompt.is_none());
+        assert_eq!(app.world().resource::<Session>().page, Page::Properties);
+        assert!(app.world().resource::<Browser>().is_read_only());
+        action(&mut app, Action::Back);
+        assert_eq!(app.world().resource::<Session>().page, Page::Multiplayer);
         info.managed = true;
         select(&mut app, info.clone());
         action(&mut app, Action::ServerProperties);
