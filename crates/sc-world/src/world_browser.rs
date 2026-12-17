@@ -160,6 +160,12 @@ pub struct Settings {
     pub extensions: crate::extensions::Capabilities,
     #[serde(rename = "JoinAccess", default, skip_serializing_if = "crate::server_management::JoinAccess::is_allowed")]
     pub join_access: crate::server_management::JoinAccess,
+    #[serde(
+        rename = "MaxPlayers",
+        default = "crate::server_management::default_max_players",
+        skip_serializing_if = "crate::server_management::is_default_max_players"
+    )]
+    pub max_players: u16,
     #[serde(rename = "StartingPositionMode")]
     pub starting_position: u8,
     #[serde(rename = "TerrainGenerationMode")]
@@ -207,6 +213,7 @@ impl Default for Settings {
             friendly_fire: true,
             extensions: crate::extensions::defaults(),
             join_access: crate::server_management::JoinAccess::Allowed,
+            max_players: crate::server_management::DEFAULT_MAX_ONLINE_PLAYERS,
             starting_position: 0,
             terrain: 0,
             island: [400.; 2],
@@ -232,6 +239,7 @@ impl Settings {
             balance: rules.balance.clone(),
             respawn: rules.adventure_respawn,
             mechanics: rules.survival_mechanics,
+            supernatural: rules.supernatural,
             friendly_fire: rules.friendly_fire,
             seasons: rules.changing_seasons,
             year_days: rules.year_days,
@@ -247,6 +255,7 @@ impl Settings {
             biome: rules.continent.biome,
             sea_level: rules.continent.sea_level,
             join_access: rules.join_access,
+            max_players: rules.max_players,
             extensions: rules.extensions.clone(),
             seed,
             ..Self::default()
@@ -265,6 +274,7 @@ impl Settings {
             balance: self.balance.clone(),
             adventure_respawn: self.respawn,
             survival_mechanics: self.mechanics,
+            supernatural: self.supernatural,
             friendly_fire: self.friendly_fire,
             changing_seasons: self.seasons,
             year_days: self.year_days,
@@ -283,12 +293,16 @@ impl Settings {
             },
             extensions: self.extensions.clone(),
             join_access: self.join_access,
+            max_players: self.max_players,
         };
         if !rules.valid_seasons() {
             return Err("Invalid season settings".into());
         }
         if !rules.valid_terrain() {
             return Err("Invalid continent settings".into());
+        }
+        if !crate::server_management::valid_max_players(rules.max_players) {
+            return Err("Invalid max players".into());
         }
         Ok(rules)
     }
@@ -429,6 +443,7 @@ impl Settings {
             && self.friendly_fire == other.friendly_fire
             && self.extensions == other.extensions
             && self.join_access == other.join_access
+            && self.max_players == other.max_players
             && self.texture == other.texture
             && self.palette == other.palette
     }

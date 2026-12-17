@@ -1130,9 +1130,11 @@ impl Runtime {
             lan.tick(&self.core);
         }
         if let Some(listener) = &self.listener {
+            // Leave room for handshakes, status queries and administration even when full.
+            let peer_limit = self.core.simulation.connected().len() + 32;
             for _ in 0..16 {
                 match listener.accept() {
-                    Ok((s, addr)) if self.peers.len() < 32 => {
+                    Ok((s, addr)) if self.peers.len() < peer_limit => {
                         if let Ok(w) = Wire::new(s) {
                             let mut peer = Peer::new(ServerIo::Tcp(w));
                             #[cfg(not(target_arch = "wasm32"))]

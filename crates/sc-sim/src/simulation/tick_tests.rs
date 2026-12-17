@@ -118,6 +118,7 @@ fn accelerated_population_sees_the_current_night_lighting_epoch() {
     authority.world.insert_resource(Policy {
         natural_spawning: true,
         living_environment: true,
+        supernatural: true,
         friendly_fire: true,
     });
     authority.time_mut().policy.updates = 20;

@@ -53,6 +53,7 @@ pub struct Rules {
     pub balance: crate::balance::Balance,
     pub adventure_respawn: bool,
     pub survival_mechanics: bool,
+    pub supernatural: bool,
     pub friendly_fire: bool,
     pub changing_seasons: bool,
     pub year_days: f32,
@@ -62,6 +63,11 @@ pub struct Rules {
     pub extensions: crate::extensions::Capabilities,
     #[serde(skip_serializing_if = "crate::server_management::JoinAccess::is_allowed")]
     pub join_access: crate::server_management::JoinAccess,
+    #[serde(
+        default = "crate::server_management::default_max_players",
+        skip_serializing_if = "crate::server_management::is_default_max_players"
+    )]
+    pub max_players: u16,
 }
 impl Default for Rules {
     fn default() -> Self {
@@ -72,6 +78,7 @@ impl Default for Rules {
             balance: crate::balance::Balance::default(),
             adventure_respawn: true,
             survival_mechanics: true,
+            supernatural: true,
             friendly_fire: true,
             changing_seasons: true,
             year_days: 24.,
@@ -79,6 +86,7 @@ impl Default for Rules {
             continent: Default::default(),
             extensions: Default::default(),
             join_access: crate::server_management::JoinAccess::Allowed,
+            max_players: crate::server_management::DEFAULT_MAX_ONLINE_PLAYERS,
         }
     }
 }
@@ -109,6 +117,7 @@ impl Rules {
             && self.balance.validate().is_ok()
             && self.valid_seasons()
             && self.valid_terrain()
+            && crate::server_management::valid_max_players(self.max_players)
     }
     pub fn legacy(survival: bool) -> Self {
         Self {
@@ -168,6 +177,7 @@ pub fn import_rules(path: &std::path::Path) -> Result<Rules, String> {
         original_serialization_version: field("OriginalSerializationVersion").unwrap_or("").into(),
         adventure_respawn: boolean("IsAdventureRespawnAllowed")?,
         survival_mechanics: boolean("AreAdventureSurvivalMechanicsEnabled")?,
+        supernatural: boolean("AreSupernaturalCreaturesEnabled")?,
         friendly_fire: boolean("IsFriendlyFireEnabled")?,
         ..Rules::default()
     };

@@ -54,7 +54,7 @@ fn source_support(
             }
         } else if neighbor_changed && let Some(face) = sc_core::torch::support_face(value) {
             let support = world.value(cell - NEIGHBORS[face]);
-            if !world.collidable[(support & 1023) as usize] {
+            if !sc_world::thermal::properties(support).collidable {
                 spread.destroy(world, catalog, cell, 0);
                 for changed in drain(spread, trace) {
                     pending.extend(NEIGHBORS.map(|d| (changed + d, true)));

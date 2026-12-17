@@ -379,6 +379,7 @@ fn edit_rules(
     }
     if !rules.valid_terrain()
         || !sc_world::world_rules::valid_name(&rules.name)
+        || !sc_world::server_management::valid_max_players(rules.max_players)
         || rules.original_serialization_version != original.original_serialization_version
     {
         return Err("Invalid world properties".into());

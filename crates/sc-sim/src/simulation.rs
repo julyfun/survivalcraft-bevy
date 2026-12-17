@@ -1107,6 +1107,16 @@ impl AuthorityWorld {
 
     pub fn with_catalog(catalog: Catalog) -> Result<Self, String> {
         sc_world::validate_authority()?;
+        let mut app = Self::app_with_catalog(catalog)?;
+        if let Some(install) = AUTHORITY_PLUGINS.get() {
+            install(&mut app);
+        }
+        Ok(Self {
+            world: std::mem::take(app.world_mut()),
+        })
+    }
+
+    fn app_with_catalog(catalog: Catalog) -> Result<App, String> {
         let database = catalog.database_profiles()?;
         let mut app = App::new();
         app.add_plugins(AuthorityPlugin)
@@ -1131,12 +1141,7 @@ impl AuthorityWorld {
             .insert_resource(contacts::Profiles::load()?)
             .insert_resource(Terrain::new(0, true))
             .insert_resource(catalog);
-        if let Some(install) = AUTHORITY_PLUGINS.get() {
-            install(&mut app);
-        }
-        Ok(Self {
-            world: std::mem::take(app.world_mut()),
-        })
+        Ok(app)
     }
     pub fn connected(&self) -> &BTreeSet<PlayerId> {
         &self.world.resource::<ConnectedPlayers>().0

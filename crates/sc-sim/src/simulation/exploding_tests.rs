@@ -2,7 +2,8 @@ use super::*;
 fn authority() -> AuthorityWorld {
     let mut app = App::new();
     configure(&mut app);
-    app.insert_resource(Terrain::new(42, true));
+    app.init_resource::<kernel::Propagation>()
+        .insert_resource(Terrain::new(42, true));
     AuthorityWorld {
         world: std::mem::take(app.world_mut()),
     }

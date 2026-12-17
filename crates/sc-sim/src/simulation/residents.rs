@@ -324,15 +324,11 @@ impl AuthorityWorld {
     }
 }
 
-pub(super) fn saddle(world: &mut World, id: u64) -> Result<bool, String> {
+pub(super) fn replace_template(world: &mut World, id: u64, template: &str) -> Result<bool, String> {
     let Some(creature) = read(world, id).filter(|c| c.view.health > 0.) else {
         return Ok(false);
     };
-    let riding = world.resource::<sc_world::riding::Profiles>();
-    let Some(template) = riding.saddled.get(creature.view.model) else {
-        return Ok(false);
-    };
-    let body = creature.body.as_ref().ok_or("Missing mount body")?;
+    let body = creature.body.as_ref().ok_or("Missing creature body")?;
     let old = creature.entity;
     let mut bundle = creature_bundle(
         world,
@@ -343,6 +339,9 @@ pub(super) fn saddle(world: &mut World, id: u64) -> Result<bool, String> {
         creature.view.yaw,
         0.,
     )?;
+    bundle.creature.constant_spawn = creature.constant_spawn;
+    bundle.creature.home = creature.home;
+    bundle.life = world.get::<Life>(old).ok_or("Missing creature life")?.clone();
     bundle.body.body.velocity = body.velocity;
     bundle.order = world
         .get::<CreatureOrder>(old)
@@ -355,6 +354,15 @@ pub(super) fn saddle(world: &mut World, id: u64) -> Result<bool, String> {
         .insert(id, entity);
     world.despawn(old);
     Ok(true)
+}
+
+pub(super) fn saddle(world: &mut World, id: u64) -> Result<bool, String> {
+    let riding = world.resource::<sc_world::riding::Profiles>();
+    let Some(template) = read(world, id).and_then(|c| riding.saddled.get(c.view.model)).cloned()
+    else {
+        return Ok(false);
+    };
+    replace_template(world, id, &template)
 }
 
 pub(super) fn spawn_from_template(

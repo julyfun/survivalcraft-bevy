@@ -11,7 +11,8 @@ use sc_world::{
     balance::{Balance, Preset},
     extensions::{self, Capabilities, WorldOption},
     server_management::{
-        JoinAccess, MAX_ONLINE_PLAYERS, MAX_PASSWORD_LEN, MAX_PLAYER_NAME_LEN, SaveSummary,
+        JoinAccess, DEFAULT_MAX_ONLINE_PLAYERS, MAX_PASSWORD_LEN, MAX_PLAYER_NAME_LEN, SaveSummary,
+        valid_max_players,
     },
     world_browser::{PlayerOption, Settings, TEXT_LIMIT, format_size},
     world_rules::Mode,
@@ -246,6 +247,7 @@ pub struct Browser {
     pub player_setup: Option<PlayerForm>,
     server_address: String,
     pub(crate) join_password: String,
+    pub(crate) max_players: String,
     join_password_prompt: Option<ServerTarget>,
     server_properties: Option<Box<ServerProperties>>,
     server_delete: bool,
@@ -288,6 +290,7 @@ impl Browser {
             player_setup: None,
             server_address: String::new(),
             join_password: String::new(),
+            max_players: DEFAULT_MAX_ONLINE_PLAYERS.to_string(),
             join_password_prompt: None,
             server_properties: None,
             server_delete: false,
@@ -375,6 +378,7 @@ impl Browser {
         self.capabilities = capabilities;
         self.form.enter_new(false, &mut self.random);
         self.form.extensions.retain(|id, v| self.capabilities.get(id) == Some(v));
+        self.max_players = self.form.max_players.to_string();
     }
     fn prompt_admin(&mut self, address: SocketAddr, world: Option<[u8; 16]>) {
         self.error.clear();
@@ -398,6 +402,7 @@ impl Browser {
         self.error.clear();
         let page = if let Some(world) = &status.world {
             self.form = Settings::from_rules(&world.rules, world.seed.clone());
+            self.max_players = self.form.max_players.to_string();
             self.capabilities = status.capabilities;
             Page::Properties
         } else {
@@ -447,6 +452,7 @@ impl Browser {
         self.error.clear();
         self.join_password.clear();
         self.form = Settings::from_rules(&world.rules, world.seed.clone());
+        self.max_players = self.form.max_players.to_string();
         self.server_properties = Some(Box::new(ServerProperties {
             address,
             password: String::new(),
@@ -486,6 +492,13 @@ impl Browser {
     fn has_join_password_edit(&self) -> bool {
         !self.join_password.is_empty() && self.form.join_access == JoinAccess::PasswordRequired
     }
+    fn validate_max_players(&self) -> Result<u16, String> {
+        self.max_players
+            .parse::<u16>()
+            .ok()
+            .filter(|&value| self.max_players.bytes().all(|c| c.is_ascii_digit()) && valid_max_players(value))
+            .ok_or_else(|| "ui-server-max-players-invalid".into())
+    }
     fn join_password_for_save(&self) -> Result<Option<&str>, String> {
         use sc_world::server_management::valid_password;
         if self.form.join_access != JoinAccess::PasswordRequired {
@@ -510,6 +523,7 @@ impl Browser {
             Field::PlayerName => self.player_setup.as_ref().map_or("", |f| &f.name),
             Field::Password => self.admin_prompt.as_ref().map_or("", |p| &p.password),
             Field::JoinPassword => &self.join_password,
+            Field::MaxPlayers => &self.max_players,
             Field::Name => &self.form.name,
             Field::Seed => &self.form.seed,
             Field::BalanceMelee => self.balance_ui.editing.as_ref().map_or("", |d| &d.melee),
@@ -702,6 +716,7 @@ pub enum Action {
     Surface(i32),
     Ocean,
     Seasons,
+    Supernatural,
     PlayerOption(PlayerOption),
     Extension(&'static WorldOption),
     ChooseJoinAccess(JoinAccess),
@@ -726,6 +741,7 @@ impl Action {
                 | Self::Surface(_)
                 | Self::Ocean
                 | Self::Seasons
+                | Self::Supernatural
                 | Self::PlayerOption(_)
                 | Self::Extension(_)
                 | Self::ChooseJoinAccess(_)
@@ -741,6 +757,7 @@ pub enum Field {
     PlayerName,
     Password,
     JoinPassword,
+    MaxPlayers,
     Name,
     Seed,
     BalanceMelee,
@@ -778,6 +795,7 @@ impl Field {
             Self::PlayerName => "ui-player-name",
             Self::Password => "ui-server-password",
             Self::JoinPassword => "ui-server-join-password",
+            Self::MaxPlayers => "ui-option-max-players",
             Self::BalanceMelee => "ui-balance-melee",
             Self::BalanceHack => "ui-balance-hack",
             Self::BalanceShovel => "ui-balance-shovel",
@@ -792,6 +810,7 @@ impl Field {
             Self::Address => 64,
             Self::PlayerName => MAX_PLAYER_NAME_LEN,
             Self::Password | Self::JoinPassword => MAX_PASSWORD_LEN,
+            Self::MaxPlayers => TEXT_LIMIT,
             Self::BalanceMelee
             | Self::BalanceHack
             | Self::BalanceShovel
@@ -939,6 +958,7 @@ pub fn lifecycle(world: &mut World) {
                 let mut browser = world.resource_mut::<Browser>();
                 browser.capabilities = extensions::capabilities();
                 browser.form = Settings::from_rules(&draft.rules, draft.seed.clone());
+                browser.max_players = browser.form.max_players.to_string();
                 browser.properties = Some(Arc::new(draft));
                 browser.dirty = true;
                 frontend::navigate_quietly(&mut world.resource_mut::<Session>(), Page::Properties);
@@ -1162,10 +1182,13 @@ fn run_desktop(world: &mut World, request: Request) {
     let label = request.busy_key();
     let catalog = world.resource::<sc_world::catalog::Catalog>().clone();
     let create_join_password = if matches!(request, Request::Create) {
-        match world.resource::<Browser>().join_password_for_save().map(|password| password.map(str::to_owned)) {
+        let mut browser = world.resource_mut::<Browser>();
+        match browser.validate_max_players().and_then(|max_players| {
+            browser.form.max_players = max_players;
+            browser.join_password_for_save().map(|password| password.map(str::to_owned))
+        }) {
             Ok(password) => password,
             Err(error) => {
-                let mut browser = world.resource_mut::<Browser>();
                 browser.error = error;
                 browser.dirty = true;
                 return;
@@ -1506,7 +1529,7 @@ fn world_details(
     save: Option<SaveSummary>,
     mode: Mode,
     access: JoinAccess,
-    players: Option<usize>,
+    players: Option<(usize, u16)>,
 ) -> String {
     let mut fields = Vec::with_capacity(4);
     if let Some(save) = save {
@@ -1520,8 +1543,8 @@ fn world_details(
         }
     }
     fields.push(locale.mode_name(mode));
-    if access != JoinAccess::NotAllowed && let Some(players) = players {
-        fields.push(format!("{players}/{MAX_ONLINE_PLAYERS}"));
+    if access != JoinAccess::NotAllowed && let Some((players, max_players)) = players {
+        fields.push(format!("{players}/{max_players}"));
     }
     fields.join(" | ")
 }
@@ -1759,7 +1782,7 @@ fn server_list(
             for (&address, beacon) in &directory.lan {
                 let access = beacon.join_access;
                 let (details, color) = if beacon.version == sc_world::protocol::VERSION {
-                    (world_details(locale, beacon.save, beacon.mode, access, Some(beacon.players)), green)
+                    (world_details(locale, beacon.save, beacon.mode, access, Some((beacon.players, beacon.max_players))), green)
                 } else {
                     (incompatible.clone(), red)
                 };
@@ -1777,7 +1800,7 @@ fn server_list(
                     if let Some(world) = &status.world {
                         let access = world.rules.join_access;
                         let details = world_details(
-                            locale, world.save, world.rules.mode, access, Some(world.players),
+                            locale, world.save, world.rules.mode, access, Some((world.players, world.rules.max_players)),
                         );
                         return row(
                             address, group, version,
@@ -2337,7 +2360,7 @@ pub fn draw(
                                 Some(error) => entry_error_text(error, &locale),
                                 None => world_details(
                                     &locale, Some(entry.summary()), entry.mode, entry.join_access,
-                                    (!browser.is_web_local_world()).then_some(0),
+                                    (!browser.is_web_local_world()).then_some((0, entry.max_players)),
                                 ),
                             };
                             world_row(
@@ -2807,6 +2830,11 @@ fn activate(
             browser.delete_confirmation = None;
         }
         Action::Apply => {
+            if let Err(error) = browser.validate_max_players() {
+                browser.error = error;
+                browser.dirty = true;
+                return;
+            }
             if browser.form.valid_text()
                 && let Some(draft) = &browser.properties
                 && let Ok(Some(rules)) = changes(&browser, &draft.rules)
@@ -2882,6 +2910,11 @@ fn activate(
         }
         Action::Seasons if game.page == Page::WorldOptions && browser.can_edit_seasons() => {
             browser.form.seasons = !browser.form.seasons;
+            browser.dirty = true;
+        }
+        Action::Supernatural if game.page == Page::WorldOptions => {
+            browser.form.supernatural = !browser.form.supernatural;
+            browser.options_description = Some("ui-option-supernatural-description");
             browser.dirty = true;
         }
         Action::PlayerOption(option) if game.page == Page::WorldOptions => {
@@ -3128,18 +3161,20 @@ impl ServerProperties {
         if !browser.form.valid_text() {
             return Err("ui-world-invalid-name".into());
         }
+        let mut form = browser.form.clone();
+        form.max_players = browser.validate_max_players()?;
         let join_password = browser.join_password_for_save()?.map(str::to_owned);
         let password = self.password.clone();
         Ok(match &self.world {
             Some(world) => Remote::Edit {
                 world: world.id,
-                rules: browser.form.edited_rules(&world.rules)?,
-                set_year: browser.form.year != world.rules.year,
+                rules: form.edited_rules(&world.rules)?,
+                set_year: form.year != world.rules.year,
                 password,
                 join_password,
             },
             None => Remote::Create {
-                settings: Box::new(browser.form.clone()),
+                settings: Box::new(form),
                 password,
                 join_password,
             },
@@ -3151,7 +3186,8 @@ fn changes(
     browser: &Browser,
     original: &sc_world::world_rules::Rules,
 ) -> Result<Option<sc_world::world_rules::Rules>, String> {
-    let rules = browser.form.edited_rules(original)?;
+    let mut rules = browser.form.edited_rules(original)?;
+    rules.max_players = browser.validate_max_players()?;
     Ok((&rules != original || browser.has_join_password_edit()).then_some(rules))
 }
 fn play_selected(browser: &mut Browser, game: &mut Session) {
@@ -3172,7 +3208,7 @@ fn play_selected(browser: &mut Browser, game: &mut Session) {
 }
 fn changed(browser: &Browser) -> bool {
     browser.properties.as_ref().is_some_and(|draft| {
-        changes(browser, &draft.rules).is_ok_and(|rules| rules.is_some())
+        !matches!(changes(browser, &draft.rules), Ok(None))
     })
 }
 fn back(browser: &mut Browser, game: &mut Session) {
@@ -3297,6 +3333,11 @@ impl FieldEditor<'_, '_> {
                 browser.options_description = Some(JOIN_DESCRIPTION);
                 &mut browser.join_password
             }
+            Field::MaxPlayers => {
+                const MAX_PLAYERS_DESCRIPTION: &str = "ui-option-max-players-description";
+                browser.options_description = Some(MAX_PLAYERS_DESCRIPTION);
+                &mut browser.max_players
+            }
             Field::Password => {
                 let Some(prompt) = &mut browser.admin_prompt else {
                     return;
@@ -3316,6 +3357,9 @@ impl FieldEditor<'_, '_> {
                     FieldDisplay::JoinDescription if field == Field::JoinPassword => {
                         text.0 = self.locale.text(JOIN_DESCRIPTION);
                     }
+                    FieldDisplay::JoinDescription if field == Field::MaxPlayers => {
+                        text.0 = self.locale.text("ui-option-max-players-description");
+                    }
                     _ => {}
                 }
             }
@@ -3330,6 +3374,7 @@ impl FieldEditor<'_, '_> {
             (field, browser.error.as_str()),
             (Field::Password, "ui-server-password-length" | "ui-server-password-invalid")
                 | (Field::JoinPassword, "ui-server-join-password-length" | "ui-server-join-password-required" | "ui-server-join-password-invalid")
+                | (Field::MaxPlayers, "ui-server-max-players-invalid")
                 | (Field::PlayerName, "ui-server-invalid-player" | "ui-server-name-taken")
                 | (Field::Address, "ui-server-invalid-address")
         ) {
@@ -3461,7 +3506,7 @@ pub fn refresh(
                 !ro && directory.as_ref().is_some_and(|directory| {
                     !directory.busy()
                         && browser.server_world().is_some_and(|world| {
-                            changes(&browser, &world.rules).is_ok_and(|rules| rules.is_some())
+                            !matches!(changes(&browser, &world.rules), Ok(None))
                         })
                 })
             }
@@ -3569,22 +3614,36 @@ mod loading_tests {
     use super::*;
 
     #[test]
+    fn max_players_rejects_invalid_input_without_reinterpreting_it() {
+        let mut browser = Browser::new(PathBuf::new(), None);
+        for input in ["", "0", "-1", "1.5", "2049", "20480", "65536"] {
+            browser.max_players = input.into();
+            Field::MaxPlayers.normalize(&mut browser.max_players);
+            assert!(browser.validate_max_players().is_err(), "{input}");
+        }
+        for limit in [1, 16, 2048] {
+            browser.max_players = limit.to_string();
+            assert_eq!(browser.validate_max_players().unwrap(), limit);
+        }
+    }
+
+    #[test]
     fn world_details_omit_unavailable_fields_and_do_not_repeat_addresses() {
         let locale = I18n::new(Some("en-US"), None).unwrap();
         let save = SaveSummary { bytes: 1536, saved_unix_seconds: i64::MAX };
         let details = |access, players| {
             world_details(&locale, Some(save), Mode::Survival, access, players)
         };
-        assert_eq!(details(JoinAccess::NotAllowed, Some(0)), "2KB | Survival");
+        assert_eq!(details(JoinAccess::NotAllowed, Some((0, 16))), "2KB | Survival");
         assert_eq!(details(JoinAccess::Allowed, None), "2KB | Survival");
-        assert_eq!(details(JoinAccess::Allowed, Some(0)), "2KB | Survival | 0/16");
+        assert_eq!(details(JoinAccess::Allowed, Some((0, 16))), "2KB | Survival | 0/16");
         let address = "127.0.0.1:40100".parse().unwrap();
-        let summary = world_details(&locale, None, Mode::Survival, JoinAccess::PasswordRequired, Some(3));
+        let summary = world_details(&locale, None, Mode::Survival, JoinAccess::PasswordRequired, Some((3, 32)));
         for (group, label) in [(None, ""), (Some("ui-server-lan"), "LAN, ")] {
             let (_, text) = server_details(&locale, "World", summary.clone(), group, address, Some(68));
             assert_eq!(
                 sc_i18n::i18n::without_isolation(&text),
-                format!("Survival | 3/16 | {label}{address}, Protocol v68")
+                format!("Survival | 3/32 | {label}{address}, Protocol v68")
             );
         }
         let (title, text) = server_details(&locale, "", String::new(), None, address, None);
@@ -3638,6 +3697,7 @@ mod loading_tests {
             name: name.into(),
             mode: Mode::Survival,
             join_access: JoinAccess::Allowed,
+            max_players: DEFAULT_MAX_ONLINE_PLAYERS,
             saved: std::time::UNIX_EPOCH,
             bytes: 100,
             has_owner: true,
@@ -4279,6 +4339,8 @@ mod loading_tests {
         drop(lease);
         let draft = browser.library.properties(&path, &catalog).unwrap();
         browser.form = Settings::from_rules(&draft.rules, draft.seed.clone());
+        browser.max_players = "2048".into();
+        browser.form.supernatural = false;
         browser.form.name = "Edited world".into();
         browser.form.join_access = JoinAccess::PasswordRequired;
         browser.join_password = "password".into();
@@ -4294,7 +4356,11 @@ mod loading_tests {
         for _ in 0..2 {
             action(&mut app, Action::Apply);
             let mut browser = app.world_mut().resource_mut::<Browser>();
-            assert!(matches!(browser.request.take(), Some(Request::Apply(..))));
+            let Some(Request::Apply(_, rules, _)) = browser.request.take() else {
+                panic!("expected a world edit");
+            };
+            assert_eq!(rules.max_players, 2048);
+            assert!(!rules.supernatural);
             assert!(browser.properties.is_some());
             assert_eq!(browser.join_password, "password");
             browser.error = "write failure".into();

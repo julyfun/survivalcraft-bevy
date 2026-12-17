@@ -298,35 +298,52 @@ impl WorldSlider {
             let gradient = self == Self::Year;
             let range = SliderRange::new(min, max);
             let left = percent(100. * range.thumb_position(value));
-            let mut slider = option_rows::slider(
-                p,
-                (
-                    self,
-                    Slider {
-                        track_click: TrackClick::Snap,
-                        ..default()
-                    },
-                    range,
-                    SliderStep(if gradient { 0.001 } else { 1. }),
-                    SliderPrecision(if gradient { 3 } else { 0 }),
-                    SliderValue(value),
-                ),
-                (
-                    Node {
-                        width: percent(100.),
-                        height: px(if gradient { 18. } else { 6. }),
-                        ..default()
-                    },
-                    if !enabled {
-                        ImageNode::solid_color(LABEL_COLOR)
-                    } else if gradient {
-                        ImageNode::new(assets.load(SEASON_GRADIENT))
-                    } else {
-                        ImageNode::solid_color(Color::srgb_u8(24, 112, 0))
-                    },
-                ),
-                (self, frontend::slider_thumb_at(left)),
+            let controls = (
+                self,
+                Slider {
+                    track_click: TrackClick::Snap,
+                    ..default()
+                },
+                range,
+                SliderStep(if gradient { 0.001 } else { 1. }),
+                SliderPrecision(if gradient { 3 } else { 0 }),
+                SliderValue(value),
             );
+            let track_node = Node {
+                width: percent(100.),
+                height: px(if gradient { 18. } else { 6. }),
+                ..default()
+            };
+            let thumb = (self, frontend::slider_thumb_at(left));
+            let mut slider = if gradient && enabled {
+                option_rows::slider(
+                    p,
+                    controls,
+                    (
+                        track_node,
+                        ImageNode {
+                            image: assets.load(SEASON_GRADIENT),
+                            image_mode: NodeImageMode::Stretch,
+                            ..default()
+                        },
+                    ),
+                    thumb,
+                )
+            } else {
+                option_rows::slider(
+                    p,
+                    controls,
+                    (
+                        track_node,
+                        BackgroundColor(if !enabled {
+                            LABEL_COLOR
+                        } else {
+                            Color::srgb_u8(24, 112, 0)
+                        }),
+                    ),
+                    thumb,
+                )
+            };
             if enabled {
                 slider.observe(slide);
             } else {
@@ -403,7 +420,6 @@ pub(super) fn draw(
     scroll: (MenuScroll, ScrollPosition),
 ) {
     let web_local = browser.is_web_local_world();
-    let password_enabled = !web_local && browser.form.join_access == JoinAccess::PasswordRequired;
     p.spawn((
         Node {
             width: Val::Percent(100.),
@@ -428,15 +444,6 @@ pub(super) fn draw(
                 option_button(p, "ui-character-management", Action::ManageCharacters);
             });
         }
-        option_rows::row(p, "ui-option-seasons", LABEL_COLOR, |p| {
-            option_button(
-                p,
-                crate::client_options::state_key(browser.form.seasons),
-                Action::Seasons,
-            );
-        });
-        WorldSlider::Days.draw(p, browser, locale, assets);
-        WorldSlider::Year.draw(p, browser, locale, assets);
         let form = &browser.form;
         option_rows::row(p, "ui-pause-stat-terrain", LABEL_COLOR, |p| {
             option_button(
@@ -450,10 +457,6 @@ pub(super) fn draw(
             WorldSlider::Island(1),
             WorldSlider::Level,
             WorldSlider::Roughness,
-            WorldSlider::Temperature,
-            WorldSlider::Humidity,
-            WorldSlider::Biome,
-            WorldSlider::SeaLevel,
         ] {
             slider.draw(p, browser, locale, assets);
         }
@@ -474,7 +477,24 @@ pub(super) fn draw(
                     .observe(activate);
             });
         }
-        for option in PlayerOption::ALL {
+        for slider in [
+            WorldSlider::Temperature,
+            WorldSlider::Humidity,
+            WorldSlider::Biome,
+            WorldSlider::SeaLevel,
+        ] {
+            slider.draw(p, browser, locale, assets);
+        }
+        option_rows::row(p, "ui-option-seasons", LABEL_COLOR, |p| {
+            option_button(
+                p,
+                crate::client_options::state_key(browser.form.seasons),
+                Action::Seasons,
+            );
+        });
+        WorldSlider::Days.draw(p, browser, locale, assets);
+        WorldSlider::Year.draw(p, browser, locale, assets);
+        for option in [PlayerOption::Respawn, PlayerOption::Mechanics] {
             if !option.available(&browser.form) {
                 continue;
             }
@@ -483,6 +503,22 @@ pub(super) fn draw(
                     p,
                     value_key(option, &browser.form),
                     Action::PlayerOption(option),
+                );
+            });
+        }
+        option_rows::row(p, "ui-option-supernatural", LABEL_COLOR, |p| {
+            option_button(
+                p,
+                crate::client_options::state_key(browser.form.supernatural),
+                Action::Supernatural,
+            );
+        });
+        if PlayerOption::FriendlyFire.available(&browser.form) {
+            option_rows::row(p, label_key(PlayerOption::FriendlyFire), LABEL_COLOR, |p| {
+                option_button(
+                    p,
+                    value_key(PlayerOption::FriendlyFire, &browser.form),
+                    Action::PlayerOption(PlayerOption::FriendlyFire),
                 );
             });
         }
@@ -525,21 +561,21 @@ pub(super) fn draw(
                 Action::OpenList(Selector::JoinAccess),
             );
         });
-        let password_enabled = password_enabled && !browser.is_read_only();
-        let password_color = if password_enabled {
-            LABEL_COLOR
-        } else {
-            Color::srgb_u8(100, 100, 100)
-        };
-        option_rows::row(p, "ui-option-join-password", password_color, |p| {
-            text_field(
-                p,
+        let editable = !web_local && !browser.is_read_only();
+        for (key, field, value, enabled) in [
+            ("ui-option-max-players", Field::MaxPlayers, &browser.max_players, editable),
+            (
+                "ui-option-join-password",
                 Field::JoinPassword,
                 &browser.join_password,
-                px(option_rows::BUTTON_WIDTH),
-                password_enabled,
-            );
-        });
+                editable && form.join_access == JoinAccess::PasswordRequired,
+            ),
+        ] {
+            let color = if enabled { LABEL_COLOR } else { Color::srgb_u8(100, 100, 100) };
+            option_rows::row(p, key, color, |p| {
+                text_field(p, field, value, px(option_rows::BUTTON_WIDTH), enabled);
+            });
+        }
     });
     if browser.server_world().is_some() {
         error_label(p);

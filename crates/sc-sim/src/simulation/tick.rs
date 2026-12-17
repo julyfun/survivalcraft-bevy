@@ -9,6 +9,7 @@ use bevy::ecs::{
 struct Policy {
     pub natural_spawning: bool,
     pub living_environment: bool,
+    pub supernatural: bool,
     pub friendly_fire: bool,
 }
 
@@ -377,7 +378,8 @@ fn update_population(world: &mut World) -> Result<(), String> {
         world,
         policy.natural_spawning,
         policy.living_environment,
-    )
+    )?;
+    population::update_shapeshifters(world, policy.supernatural)
 }
 
 fn update_actors(world: &mut World) -> Result<(), String> {
@@ -452,6 +454,10 @@ impl AuthorityWorld {
             .is_none_or(|settings| settings.environment == 0)
     }
 
+    pub fn supernatural(&self) -> bool {
+        self.world_rules().is_none_or(|rules| rules.supernatural)
+    }
+
     pub fn friendly_fire(&self) -> bool {
         self.world_rules().is_none_or(|rules| rules.friendly_fire)
     }
@@ -460,6 +466,7 @@ impl AuthorityWorld {
         let policy = Policy {
             natural_spawning: self.natural_spawning(),
             living_environment: self.living_environment(),
+            supernatural: self.supernatural(),
             friendly_fire: self.friendly_fire(),
         };
         self.world.insert_resource(self.phase_frame());

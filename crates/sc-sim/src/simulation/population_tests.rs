@@ -753,3 +753,50 @@ fn ecs_population_replays_original_shared_queue_shuffles_density_and_same_frame_
     }
     assert_eq!((cases, births), (6, 10));
 }
+
+#[test]
+fn gray_wolf_shapeshifts_to_werewolf_on_full_moon_night_when_supernatural_enabled() {
+    let mut app = fixture();
+    let wolf = residents::spawn_from_template(
+        app.world_mut(),
+        42,
+        "Wolf_Gray",
+        Vec3::new(0.5, 65., 0.5),
+        0.,
+        2.,
+    )
+    .unwrap();
+    {
+        let mut time = app.world_mut().resource_mut::<timeflow::WorldTime>();
+        time.calendar.offset = 4.0;
+        time.calendar.mode = 2;
+    }
+    let view = {
+        let time = app.world().resource::<timeflow::WorldTime>();
+        time.calendar.view(time.elapsed)
+    };
+    assert_eq!(view.moon, 0);
+    assert!(view.sky < 0.1);
+
+    let model = |world: &World| {
+        let entity = *world.resource::<Identities>().creatures.get(&wolf).unwrap();
+        world.get::<CreatureIdentity>(entity).unwrap().model.clone()
+    };
+
+    update_shapeshifters(app.world_mut(), false).unwrap();
+    assert_eq!(model(app.world()), "Wolf_Gray");
+
+    let entity = app.world().resource::<Identities>().creatures[&wolf];
+    app.world_mut().get_mut::<Life>(entity).unwrap().health = 0.4;
+    update_shapeshifters(app.world_mut(), true).unwrap();
+    assert_eq!(model(app.world()), "Werewolf");
+    let entity = app.world().resource::<Identities>().creatures[&wolf];
+    assert_eq!(app.world().get::<Life>(entity).unwrap().health, 0.4);
+
+    app.world_mut()
+        .resource_mut::<timeflow::WorldTime>()
+        .calendar
+        .mode = 1;
+    update_shapeshifters(app.world_mut(), true).unwrap();
+    assert_eq!(model(app.world()), "Wolf_Gray");
+}

@@ -7,10 +7,22 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
 
-pub const MAX_ONLINE_PLAYERS: usize = 16;
+pub const DEFAULT_MAX_ONLINE_PLAYERS: u16 = 16;
+pub const MAX_ONLINE_PLAYERS_LIMIT: u16 = 2048;
 pub const MAX_PLAYER_NAME_LEN: usize = crate::world_browser::TEXT_LIMIT;
 pub const MIN_PASSWORD_LEN: usize = 6;
 pub const MAX_PASSWORD_LEN: usize = 128;
+
+pub fn valid_max_players(value: u16) -> bool {
+    (1..=MAX_ONLINE_PLAYERS_LIMIT).contains(&value)
+}
+pub fn default_max_players() -> u16 {
+    DEFAULT_MAX_ONLINE_PLAYERS
+}
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub(crate) fn is_default_max_players(value: &u16) -> bool {
+    *value == DEFAULT_MAX_ONLINE_PLAYERS
+}
 
 pub fn valid_password(password: &str) -> bool {
     password.chars().count() >= MIN_PASSWORD_LEN && password.len() <= MAX_PASSWORD_LEN

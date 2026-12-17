@@ -521,6 +521,46 @@ impl AuthorityWorld {
     }
 }
 
+pub(super) fn update_shapeshifters(world: &mut World, supernatural: bool) -> Result<(), String> {
+    let view = {
+        let clock = world.resource::<timeflow::WorldTime>();
+        clock.calendar.view(clock.elapsed)
+    };
+    let night_werewolf = supernatural && view.moon == 0 && view.sky < 0.1;
+    let day_wolf = view.sky > 0.9;
+    if !night_werewolf && !day_wolf {
+        return Ok(());
+    }
+    let mut query = world.query_filtered::<
+        (&Identity, &CreatureIdentity, &Life),
+        (With<Simulated>, Without<BodyPending>),
+    >();
+    let targets: Vec<(u64, &'static str)> = query
+        .iter(world)
+        .filter_map(|(identity, kind, life)| {
+            let BodyId::Creature(id) = identity.id else {
+                return None;
+            };
+            if life.health <= 0. || life.state.as_ref().is_some_and(|s| s.despawn_time.is_some()) {
+                return None;
+            }
+            match sc_world::chase_server::template(&kind.model) {
+                "Wolf_Gray" if night_werewolf => Some((id, "Werewolf")),
+                "Werewolf" if day_wolf => Some((id, "Wolf_Gray")),
+                _ => None,
+            }
+        })
+        .collect();
+    let mut changed = false;
+    for (id, target) in targets {
+        changed |= residents::replace_template(world, id, target)?;
+    }
+    if changed {
+        world.resource_mut::<SaveRequest>().record(true);
+    }
+    Ok(())
+}
+
 pub(super) fn update_resident_population(
     world: &mut World,
     enabled: bool,

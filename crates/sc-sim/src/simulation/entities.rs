@@ -696,7 +696,8 @@ impl CreatureBundle {
         let model = (models.quadrupeds.profiles.contains_key(template)
             || models.flightless.profiles.contains_key(template)
             || models.birds.contains_key(template)
-            || models.fish.contains_key(template))
+            || models.fish.contains_key(template)
+            || sc_world::eggs::egg_type(template).is_some())
         .then(|| {
             let mut state = sc_world::creature_model::State::new(seed ^ 0x51475044, age);
             state.spawn_duration = duration;

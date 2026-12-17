@@ -49,6 +49,11 @@ pub struct Entry {
     pub name: String,
     pub mode: Mode,
     pub join_access: JoinAccess,
+    #[cfg_attr(
+        all(target_arch = "wasm32", feature = "web-preview"),
+        serde(default = "sc_world::server_management::default_max_players")
+    )]
+    pub max_players: u16,
     pub saved: SystemTime,
     pub bytes: u64,
     pub has_owner: bool,
@@ -61,6 +66,7 @@ impl Entry {
             path,
             mode: Mode::Survival,
             join_access: JoinAccess::NotAllowed,
+            max_players: sc_world::server_management::DEFAULT_MAX_ONLINE_PLAYERS,
             saved,
             bytes,
             has_owner: false,
@@ -74,6 +80,7 @@ impl Entry {
                 entry.mode = rules.mode;
                 if entry.error.is_none() {
                     entry.join_access = rules.join_access;
+                    entry.max_players = rules.max_players;
                     entry.has_owner = header
                         .local_owner
                         .is_some_and(|id| header.players.contains_key(&id));

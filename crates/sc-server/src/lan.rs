@@ -27,6 +27,8 @@ pub struct Beacon {
     pub name: String,
     pub mode: Mode,
     pub players: usize,
+    #[serde(default = "sc_world::server_management::default_max_players")]
+    pub max_players: u16,
     pub join_access: JoinAccess,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub save: Option<SaveSummary>,
@@ -75,6 +77,7 @@ impl Advertiser {
             name: rules.name,
             mode: rules.mode,
             players: core.simulation.connected().len(),
+            max_players: rules.max_players,
             join_access: access,
             save: core.save_summary(),
         };
@@ -127,7 +130,10 @@ impl Scanner {
                     let Ok(beacon) = serde_json::from_slice::<Beacon>(&buf[..len]) else {
                         continue;
                     };
-                    if beacon.tcp_port == 0 || beacon.world_id == [0; 16] {
+                    if beacon.tcp_port == 0
+                        || beacon.world_id == [0; 16]
+                        || !sc_world::server_management::valid_max_players(beacon.max_players)
+                    {
                         continue;
                     }
                     let address = SocketAddr::new(sender.ip(), beacon.tcp_port);
@@ -180,7 +186,8 @@ mod tests {
             tcp_port: 41234,
             name: "🌍".repeat(sc_world::world_browser::TEXT_LIMIT),
             mode: Mode::Challenging,
-            players: sc_world::server_management::MAX_ONLINE_PLAYERS,
+            players: usize::from(sc_world::server_management::MAX_ONLINE_PLAYERS_LIMIT),
+            max_players: sc_world::server_management::MAX_ONLINE_PLAYERS_LIMIT,
             join_access: JoinAccess::PasswordRequired,
             save: Some(SaveSummary {
                 bytes: u64::MAX,

@@ -218,8 +218,11 @@ pub fn update(
     };
     let mut present_ids = std::collections::HashSet::with_capacity(by_id.len());
     for (e, mut t, mut animal) in &mut herd {
-        if let Some(v) = by_id.get(&animal.id).map(|&i| &client.creatures[i]) {
-            present_ids.insert(animal.id);
+        if let Some(v) = by_id.get(&animal.id).map(|&i| &client.creatures[i])
+            && (animal.template == v.model
+                || crate::creature_visual::model(&animal.template)
+                    == crate::creature_visual::model(&v.model))
+        {
             let target = Frame::from(v);
             if animal.template == v.model {
                 animal.motion.push(target, client.tick, now);
@@ -233,6 +236,7 @@ pub fn update(
                 animal.template.clone_from(&v.model);
                 animal.texture = texture(&assets, &v.model);
             }
+            present_ids.insert(animal.id);
             let frame = animal.motion.sample(now);
             t.translation = frame.position;
             t.rotation = rotation(v, frame.yaw);

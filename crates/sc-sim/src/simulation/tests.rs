@@ -84,24 +84,8 @@ pub(super) fn fixture() -> (App, Actor) {
             terrain.chunks.insert(IVec2::new(x, z), chunk);
         }
     }
-    let mut app = App::new();
-    app.add_plugins(AuthorityPlugin)
-        .insert_resource(sc_world::health::Profiles::load().unwrap())
-        .insert_resource(sc_world::body_profile::PlayerLookSpeed::load().unwrap())
-        .insert_resource(sc_world::combat::Profiles::load().unwrap())
-        .insert_resource(sc_world::miner::Profiles::load().unwrap())
-        .insert_resource(sc_world::throwable::Profiles::load().unwrap())
-        .insert_resource(sc_world::projectiles::Profiles::load().unwrap())
-        .insert_resource(sc_world::campfire::Profiles::load().unwrap())
-        .insert_resource(sc_world::fire::Profiles::load().unwrap())
-        .insert_resource(sc_world::on_fire::Profiles::load().unwrap())
-        .insert_resource(sc_world::loot::Profiles::load().unwrap())
-        .insert_resource(rest::Beds::load().unwrap())
-        .insert_resource(models::Profiles::load().unwrap())
-        .insert_resource(catalog.database_profiles().unwrap().riding.clone())
-        .insert_resource(contacts::Profiles::load().unwrap())
-        .insert_resource(terrain)
-        .insert_resource(catalog);
+    let mut app = AuthorityWorld::app_with_catalog(catalog).unwrap();
+    app.insert_resource(terrain);
     (app, actor)
 }
 

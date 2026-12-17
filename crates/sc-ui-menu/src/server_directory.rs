@@ -856,6 +856,7 @@ mod tests {
             name: "LAN".into(),
             mode: sc_world::world_rules::Mode::Survival,
             players: 1,
+            max_players: sc_world::server_management::DEFAULT_MAX_ONLINE_PLAYERS,
             join_access: sc_world::server_management::JoinAccess::Allowed,
             save: None,
         });

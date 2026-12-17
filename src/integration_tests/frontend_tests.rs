@@ -313,6 +313,7 @@ fn frontend_actual_world_row_contains_size_unit_and_date() {
         name: "Row fixture".into(),
         mode: sc_world::world_rules::Mode::Survival,
         join_access: sc_world::server_management::JoinAccess::Allowed,
+        max_players: sc_world::server_management::DEFAULT_MAX_ONLINE_PLAYERS,
         saved: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_599_387_200),
         bytes: 1536,
         has_owner: false,

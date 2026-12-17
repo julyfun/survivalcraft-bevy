@@ -22,9 +22,15 @@ pub fn verify() -> Result<Value, String> {
             differences.push(format!("World name {row}"));
         }
     }
+    // Original samples omit the additional settings stored by this engine.
+    let matches_sample = |rules: &Rules, sample: &Value| {
+        let saved = serde_json::to_value(rules).unwrap();
+        sample.as_object().unwrap().iter().all(|(key, value)| saved.get(key) == Some(value))
+            && serde_json::from_value::<Rules>(sample.clone()).is_ok_and(|decoded| decoded == *rules)
+    };
     for row in r["roundtrips"].as_array().unwrap() {
         let rules: Rules = serde_json::from_value(row.clone()).map_err(|e| e.to_string())?;
-        if !rules.valid() || serde_json::to_value(&rules).unwrap() != *row {
+        if !rules.valid() || !matches_sample(&rules, row) {
             differences.push("Rules roundtrip".into());
         }
     }
@@ -32,7 +38,7 @@ pub fn verify() -> Result<Value, String> {
         original_serialization_version: String::new(),
         ..Default::default()
     };
-    if serde_json::to_value(&defaults).unwrap() != r["constructor"] {
+    if !matches_sample(&defaults, &r["constructor"]) {
         differences.push("Constructor defaults".into());
     }
     let loaded = Rules {
@@ -40,7 +46,7 @@ pub fn verify() -> Result<Value, String> {
         name: "Test".into(),
         ..defaults
     };
-    if serde_json::to_value(&loaded).unwrap() != r["load_defaults"] {
+    if !matches_sample(&loaded, &r["load_defaults"]) {
         differences.push("Load defaults".into());
     }
     let mut maximum = 0f32;
@@ -87,6 +93,18 @@ pub fn verify() -> Result<Value, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extended_rules_keep_defaults_and_custom_settings_on_reload() {
+        use sc_world::{server_management::DEFAULT_MAX_ONLINE_PLAYERS, world_rules::Rules};
+        let mut rules: Rules = serde_json::from_str("{}").unwrap();
+        assert!(rules.supernatural);
+        assert_eq!(rules.max_players, DEFAULT_MAX_ONLINE_PLAYERS);
+        rules.supernatural = false;
+        rules.max_players = 2048;
+        let saved = serde_json::to_vec(&rules).unwrap();
+        assert_eq!(serde_json::from_slice::<Rules>(&saved).unwrap(), rules);
+    }
+
     #[test]
     fn original_settings_names_and_six_mode_miner_rules() {
         assert_eq!(

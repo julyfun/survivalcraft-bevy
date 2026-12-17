@@ -10,7 +10,7 @@ use sc_world::{
     protocol::*,
     region_store::{self, Index},
     regions::SourceWorld,
-    server_management::{JoinPolicy, MAX_ONLINE_PLAYERS, SaveSummary, WorldInfo},
+    server_management::{JoinPolicy, MAX_ONLINE_PLAYERS_LIMIT, SaveSummary, WorldInfo},
     spread::Spread,
     terrain::{Terrain, key},
 };
@@ -949,8 +949,13 @@ impl Core {
         female: bool,
         skin: String,
     ) -> Result<(PlayerId, String), String> {
-        if self.simulation.connected().len() >= MAX_ONLINE_PLAYERS
-            || (resume.is_none() && self.simulation.player_count() >= 1024)
+        let max_players = self.simulation.world_rules().map_or(
+            sc_world::server_management::DEFAULT_MAX_ONLINE_PLAYERS,
+            |rules| rules.max_players,
+        );
+        if self.simulation.connected().len() >= usize::from(max_players)
+            || (resume.is_none()
+                && self.simulation.player_count() >= usize::from(MAX_ONLINE_PLAYERS_LIMIT))
         {
             return Err("Server is full".into());
         }

@@ -72,6 +72,21 @@ fn core() -> (tempfile::TempDir, Core) {
     .unwrap();
     (directory, core)
 }
+#[test]
+fn online_limit_counts_connections_including_resumes() {
+    let (_directory, mut core) = core();
+    let mut rules = core.rules();
+    rules.max_players = 1;
+    core.simulation.set_world_rules(Some(rules));
+    let (first, token) = core.join("First".into(), None).unwrap();
+    assert_eq!(core.join("Second".into(), None).unwrap_err(), "Server is full");
+    core.disconnect(first);
+    let (second, _) = core.join("Second".into(), None).unwrap();
+    assert_eq!(core.join("First".into(), Some(&token)).unwrap_err(), "Server is full");
+    core.disconnect(second);
+    assert_eq!(core.join("First".into(), Some(&token)).unwrap().0, first);
+}
+
 fn removed(
     mut bodies: RemovedComponents<PhysicalBody>,
     mut equipment: RemovedComponents<Equipment>,
