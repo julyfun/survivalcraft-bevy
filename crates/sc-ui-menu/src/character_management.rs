@@ -36,13 +36,7 @@ pub(super) fn draw(
     p.spawn((frontend::list_panel(), scroll))
         .with_children(|p| {
             if actors.is_empty() {
-                p.spawn((
-                    localized("ui-characters-empty", 24.),
-                    Node {
-                        margin: UiRect::all(Val::Auto),
-                        ..default()
-                    },
-                ));
+                super::list_hint(p, "ui-characters-empty");
             }
             for actor in actors {
                 let mut args = fluent_bundle::FluentArgs::new();

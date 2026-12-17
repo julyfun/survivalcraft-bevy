@@ -1379,7 +1379,6 @@ fn text_field(p: &mut ChildSpawnerCommands, field: Field, value: &str, width: Va
                     text(value, size),
                     TextColor(Color::srgb_u8(128, 128, 128)),
                     TextLayout::no_wrap(),
-                    Pickable::IGNORE,
                 ));
             }
             return;
@@ -1552,6 +1551,21 @@ fn lock_icon(p: &mut ChildSpawnerCommands) {
     });
 }
 
+pub(super) fn list_hint(p: &mut ChildSpawnerCommands, key: &'static str) {
+    p.spawn(Node {
+        flex_grow: 1.,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        padding: UiRect::axes(px(20.), px(10.)),
+        ..default()
+    })
+    .with_child((
+        localized(key, 18.),
+        TextColor(Color::srgb_u8(128, 128, 128)),
+        TextLayout::justify(Justify::Center),
+    ));
+}
+
 fn world_row(
     p: &mut ChildSpawnerCommands,
     assets: &AssetServer,
@@ -1701,14 +1715,12 @@ fn server_list(
         .insert(scroll)
         .with_children(|p| {
         if !managing && !directory.has_any_world() {
-            p.spawn(localized(
-                if directory.scanning() {
-                    "ui-server-discovering"
-                } else {
-                    "ui-server-list-empty"
-                },
-                24.,
-            ));
+            let key = if directory.scanning() {
+                "ui-server-discovering"
+            } else {
+                "ui-server-list-empty"
+            };
+            list_hint(p, key);
         }
         use sc_server::server_connection::Inspection;
         let green = Color::srgb_u8(124, 197, 114);
@@ -2306,9 +2318,9 @@ pub fn draw(
                         .insert(scroll)
                         .with_children(|p| {
                         if !browser.directory_ready() {
-                            p.spawn(localized("ui-world-directory-hint", 24.));
+                            list_hint(p, "ui-world-directory-hint");
                         } else if browser.entries.is_empty() && !browser.busy() {
-                            p.spawn(localized("ui-world-empty", 24.));
+                            list_hint(p, "ui-world-empty");
                         }
                         for (index, entry) in browser.entries.iter().enumerate() {
                             let details = match &entry.error {

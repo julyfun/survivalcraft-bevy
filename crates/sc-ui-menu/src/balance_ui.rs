@@ -118,7 +118,7 @@ pub(super) fn weapon_ids(resolved: &sc_world::balance::ResolvedBalance) -> Vec<u
 }
 
 fn item_label(id: u16, locale: &I18n) -> String {
-    let key = format!("item-{id}-name");
+    let key = format!("item-v-{id}");
     let localized = locale.text(&key);
     if localized == key {
         format!("#{id}")
@@ -188,11 +188,10 @@ pub(super) fn spawn_weapons_dialog(
                     }),
                 ))
                 .with_children(|p| {
-                    p.spawn((text(&item_label(id, locale), 20.), Pickable::IGNORE));
+                    p.spawn(text(&item_label(id, locale), 20.));
                     p.spawn((
                         text(&summary, 16.),
                         TextColor(Color::srgb_u8(180, 180, 180)),
-                        Pickable::IGNORE,
                     ));
                 })
                 .observe(activate);
