@@ -306,7 +306,7 @@ pub(super) fn orders(
     blocked: bool,
     frame: &Frame,
     survival: bool,
-) -> (sc_world::navigation::Orders, f32) {
+) -> ((sc_world::navigation::Orders, f32), bool) {
     use sc_world::riding::Behavior;
     let stop = (
         sc_world::navigation::Orders {
@@ -315,26 +315,33 @@ pub(super) fn orders(
         },
         1.,
     );
-    let Some(player) = rider else { return stop };
+    let Some(player) = rider else {
+        return (stop, false);
+    };
     let mut player = world.entity_mut(player);
     let Ok((mut rider, mut life, controller, conditions, equipment)) = player
         .get_components_mut::<(&mut Rider, &mut Life, &Controller, &Conditions, &Equipment)>()
     else {
-        return stop;
+        return (stop, false);
     };
     if matches!(rider.state, State::Dismounting { .. }) {
-        return stop;
+        return (stop, false);
     }
+    let active = controller.active(frame.tick) && !conditions.sleep_blocked();
+    let input = &controller.input;
+    let axes = if active { input.axes } else { [0.; 3] };
+    let jump = active && input.jump;
     match behavior {
         Behavior::Ride => {
-            let active = controller.active(frame.tick) && !conditions.sleep_blocked();
-            let input = &controller.input;
-            let axes = if active { input.axes } else { [0.; 3] };
             let factor = equipment.clothing.as_ref().map_or(1., |c| c.steed);
             (
-                steed.control(axes, active && input.jump, blocked, frame.dt),
-                factor,
+                (steed.control(axes, jump, blocked, frame.dt), factor),
+                false,
             )
+        }
+        Behavior::Stubborn => {
+            let refused = sc_world::riding::Steed::ordered(axes, jump) && steed.refuse();
+            (stop, refused)
         }
         Behavior::Dump if matches!(rider.state, State::Riding { .. }) => {
             let (orders, throw) = steed.buck(frame.dt);
@@ -344,9 +351,9 @@ pub(super) fn orders(
             if throw {
                 rider.state = State::Thrown;
             }
-            (orders, 1.)
+            ((orders, 1.), false)
         }
-        _ => stop,
+        _ => (stop, false),
     }
 }
 

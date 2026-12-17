@@ -50,6 +50,8 @@ pub struct State {
     pub legs: [f32; 4],
     #[serde(skip)]
     pub head_angle: f32,
+    #[serde(skip)]
+    pub head_shake: f32,
     pub random: sc_core::noise::Random,
     pub spawn_time: f64,
     #[serde(skip, default = "spawn_duration")]

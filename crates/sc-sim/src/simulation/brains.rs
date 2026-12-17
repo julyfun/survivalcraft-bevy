@@ -1014,11 +1014,12 @@ impl Engine<'_> {
         if let Some(look) = laying.look {
             n.motion.look_order = look;
         }
+        let mut stubborn_refused = false;
         if mount_active && let Some(steed) = n.steed.as_mut() {
             b.path.stop(&mut n.pilot, me.position);
             n.pilot.orders = default();
             n.pilot.next = self.frame.game_time;
-            steed.drive = Some(riding::orders(
+            let (drive, refused) = riding::orders(
                 self.ecs,
                 steed,
                 mount_behavior,
@@ -1026,7 +1027,9 @@ impl Engine<'_> {
                 blocked,
                 &self.frame,
                 self.rules.survival,
-            ));
+            );
+            steed.drive = Some(drive);
+            stubborn_refused = refused;
         }
         n.behavior = Some(b);
         self.ecs
@@ -1041,6 +1044,9 @@ impl Engine<'_> {
         }
         for _ in 0..herd_idle {
             self.creature_idle(id);
+        }
+        if stubborn_refused {
+            self.creature_voice(id, crate::creature_reactions::VoiceCall::Pain);
         }
         if let Some(egg) = laying.egg {
             self.egg_laid(egg);

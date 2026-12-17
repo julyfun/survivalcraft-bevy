@@ -281,6 +281,15 @@ fn update_ground_rig(
     let state = model.0.get_or_insert_with(|| {
         sc_world::creature_model::State::new(seed ^ id as u32 ^ 0x51475044, frame.age - 2.)
     });
+    if let Some(shake) = behavior
+        .navigation
+        .as_ref()
+        .and_then(|n| n.steed.as_ref())
+        .map(|s| s.head_shake)
+        .filter(|&s| s > 0. && state.head_shake <= 0.)
+    {
+        state.head_shake = shake;
+    }
     let context = sc_world::quadruped::Context {
         dt: frame.dt,
         time: frame.game_time,

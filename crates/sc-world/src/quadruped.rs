@@ -99,6 +99,7 @@ impl State {
             hit: false,
             legs: [0.; 4],
             head_angle: 0.,
+            head_shake: 0.,
             random: sc_core::noise::Random::new(seed),
             spawn_time,
             spawn_duration: 2.,
@@ -226,6 +227,15 @@ impl State {
                     look[0] + (0. - look[0]) * self.butt,
                     look[1] + (pitch - look[1]) * self.butt,
                 ];
+            }
+            if self.head_shake > 0. {
+                self.head_shake = (self.head_shake - c.dt).max(0.);
+                let shake = radians(25.) * sin(25. * self.head_shake);
+                look[0] += shake;
+                if neck {
+                    self.view.neck[0] += 0.6 * shake;
+                    look[0] -= 0.6 * shake;
+                }
             }
             self.view.head = look;
             self.view.legs = self.legs;

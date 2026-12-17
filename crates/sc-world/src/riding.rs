@@ -189,6 +189,8 @@ pub struct Steed {
     blocked: f32,
     turn: f32,
     buck_in: f32,
+    stubborn_offset: f64,
+    pub head_shake: f32,
     pub drive: Option<(Orders, f32)>,
 }
 
@@ -204,6 +206,8 @@ impl Steed {
             blocked: 0.,
             turn: 0.,
             buck_in: 0.,
+            stubborn_offset: f64::from(Random::new(seed).unit()),
+            head_shake: 0.,
             drive: None,
         }
     }
@@ -238,10 +242,15 @@ impl Steed {
         if mount.steed {
             self.wait_until = time + 10.;
         }
+        self.head_shake = (self.head_shake - dt).max(0.);
         if let Some(p) = mount.stubborn_probability
             && !fed
         {
-            if time >= self.stubborn_end_time && self.random.unit() < p * dt {
+            if time >= self.stubborn_end_time
+                && p > 0.
+                && crate::vitals::periodic(time, dt, 1., self.stubborn_offset)
+                && self.random.unit() < p
+            {
                 self.stubborn_end_time = time + 60. + 60. * f64::from(self.random.unit());
             }
             if time < self.stubborn_end_time {
@@ -255,6 +264,18 @@ impl Steed {
         } else {
             Behavior::Free
         }
+    }
+
+    pub fn ordered(axes: [f32; 3], jump: bool) -> bool {
+        axes[0].abs() > 0.25 || axes[2].abs() > 0.25 || jump
+    }
+
+    pub fn refuse(&mut self) -> bool {
+        if self.head_shake > 0. {
+            return false;
+        }
+        self.head_shake = 0.6 + 0.4 * self.random.unit();
+        true
     }
 
     pub fn control(&mut self, axes: [f32; 3], jump: bool, obstructed: bool, dt: f32) -> Orders {
@@ -486,4 +507,45 @@ fn score_mount_looks_at_rotated_seat_from_eye() {
     assert_eq!(score(Vec3::Y - 2. * Vec3::X, turn), None);
     assert_eq!(score(Vec3::Y, 0.), None);
     assert_eq!(score(Vec3::Y, -turn), None);
+}
+
+#[test]
+fn stubborn_checks_once_per_second_and_refuses_orders() {
+    assert!(!Steed::ordered([0.2, 0., -0.25], false));
+    assert!(Steed::ordered([0., 0., -0.5], false));
+    assert!(Steed::ordered([0.3, 0., 0.], false));
+    assert!(Steed::ordered([0., 0., 0.], true));
+
+    let mut steed = Steed::new(7);
+    assert!(steed.refuse());
+    let shake = steed.head_shake;
+    assert!((0.6..1.0).contains(&shake));
+    assert!(!steed.refuse());
+
+    let mount = Mount {
+        steed: true,
+        dump_rider: false,
+        stubborn_probability: Some(1.0),
+        mount_offset: [0.; 3],
+        dismount_offset: [0.; 3],
+        boat: false,
+    };
+    // Between periodic ticks (< 1.0s), stubbornness does not re-sample.
+    let mut t = 0.0;
+    let mut became_stubborn = false;
+    for _ in 0..20 {
+        t += 0.1;
+        if steed.behavior(&mount, t, 0.1, true, true, false) == Behavior::Stubborn {
+            became_stubborn = true;
+            break;
+        }
+    }
+    assert!(became_stubborn);
+    assert_eq!(steed.behavior(&mount, t, 0.1, true, true, true), Behavior::Ride);
+
+    let palomino = Mount {
+        stubborn_probability: Some(0.0),
+        ..mount
+    };
+    assert_eq!(steed.behavior(&palomino, 2.0, 0.1, true, true, false), Behavior::Ride);
 }
