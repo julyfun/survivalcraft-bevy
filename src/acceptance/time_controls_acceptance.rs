@@ -41,6 +41,56 @@ fn configured_harness(
 }
 
 #[test]
+fn creative_lightning_uses_server_look_and_resolves_once_for_local_and_tcp() {
+    let (mut h, local, _) = harness(Mode::Survival, true);
+    inventory_command(&mut h, local, Intent::SummonLightning, false).unwrap();
+    assert_eq!(h.runtime.core.simulation.storm().next, 1);
+
+    for weather in [false, true] {
+        let (mut h, local, tcp) = configured_harness(Mode::Creative, weather, |c| {
+            {
+                let mut time = c.simulation.time_mut();
+                time.calendar.game_time = 2.;
+                time.calendar.mode = 1;
+                time.weather.precipitation_start = 1e6;
+                time.weather.precipitation_end = None;
+            }
+            // Only the pitched westward search can reach this elevated patch.
+            for x in -18..=-14 {
+                for z in -2..=2 {
+                    c.edit(IVec3::new(x, 75, z), 15);
+                }
+            }
+        });
+        let look = Input {
+            active: true,
+            yaw: std::f32::consts::FRAC_PI_2,
+            pitch: std::f32::consts::FRAC_PI_3,
+            ..Default::default()
+        };
+        // Exercise both the normal client FIFO and a look already applied by a tick.
+        let input = h.peers[tcp].send(Intent::Input(look)).unwrap();
+        if weather {
+            h.pump().unwrap();
+        }
+        inventory_command(&mut h, tcp, Intent::SummonLightning, true).unwrap();
+        assert_eq!(h.peers[tcp].accepted(input), Some(true));
+        let view = h.runtime.core.player(h.peers[tcp].id).unwrap().view;
+        assert_eq!(view.yaw, std::f32::consts::FRAC_PI_2);
+        assert_eq!(view.pitch, std::f32::consts::FRAC_PI_3);
+        assert_eq!(h.runtime.core.simulation.time().weather.precipitation, 0.);
+        inventory_command(&mut h, local, Intent::SummonLightning, true).unwrap();
+        h.wait(|h| h.peers.iter().all(|p| !p.strikes.is_empty())).unwrap();
+        assert_eq!(h.runtime.core.simulation.storm().next, 2);
+        assert_eq!(h.peers[local].strikes, h.peers[tcp].strikes);
+        assert_eq!(h.peers[tcp].strikes.len(), 1);
+        let [x, y, z] = h.peers[tcp].strikes[0].position;
+        assert!((-18.0..=-14.0).contains(&x) && (-2.0..=2.0).contains(&z));
+        assert_eq!(y, 75.);
+    }
+}
+
+#[test]
 fn creative_cycle_time_transforms_gray_wolves_on_both_shapeshifting_moons() {
     for moon in [0, 4] {
         let (mut h, local, tcp) = configured_harness(Mode::Creative, false, |c| {

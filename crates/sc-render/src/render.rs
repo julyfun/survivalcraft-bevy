@@ -621,11 +621,12 @@ fn terrain_mesh(
     split: bool,
 ) -> (Mesh, Option<Mesh>, Vec<(IVec3, u8, u8)>) {
     let mut output = BlockMesher::new(world, compact, split);
+    let visible = |id| !matches!(id, 0 | 104 | 120 | sc_world::treasure::GENERATOR);
     let shaft = |coordinate: Option<i32>| coordinate.map_or(0..16, |n| (n & 15)..(n & 15) + 1);
     let y = if let Some(p) = cell {
         p.y as usize..p.y as usize + 1
     } else {
-        let mask = world.chunks[&k].section_mask(|id| !matches!(id, 0 | 104 | 120));
+        let mask = world.chunks[&k].section_mask(visible);
         if mask == 0 {
             return output.finish();
         }
@@ -668,7 +669,7 @@ fn terrain_mesh(
                 world.column(key(p), p.x & 15, p.z & 15)
             });
             for (y, &id) in col.iter().enumerate().skip(y.start).take(y.len()) {
-                if matches!(id, 0 | 104 | 120) {
+                if !visible(id) {
                     continue;
                 }
                 if common_opaque_cube(id)

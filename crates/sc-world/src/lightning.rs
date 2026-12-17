@@ -1,4 +1,5 @@
 //! Source lightning admission/outcomes; simulation RNG is separate from drawing.
+use bevy::math::Vec3;
 use sc_core::noise::Random;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -147,6 +148,35 @@ impl State {
         }
     }
 }
+/// Keep the first highest column, including ties on flat ground.
+fn highest(
+    columns: impl Iterator<Item = (i32, i32)>,
+    mut height: impl FnMut(i32, i32) -> i32,
+) -> [f32; 3] {
+    // Even a column with height zero is eligible.
+    let mut best = [0., -1., 0.];
+    for (x, z) in columns {
+        let y = height(x, z) as f32;
+        if y > best[1] {
+            best = [x as f32, y, z as f32];
+        }
+    }
+    best
+}
+
+pub fn select_manual(
+    random: &mut Random,
+    eye: Vec3,
+    forward: Vec3,
+    height: impl FnMut(i32, i32) -> i32,
+) -> [f32; 3] {
+    let center = (eye + forward * 32.).floor().as_ivec3();
+    let samples = (0..300).map(|_| {
+        (center.x + random.range(-8, 8), center.z + random.range(-8, 8))
+    });
+    highest(samples, height)
+}
+
 /// One original periodic sampling pass. Chunk order belongs to the server;
 /// callers supply ready state and top heights without loading new chunks.
 pub fn select(
@@ -156,7 +186,7 @@ pub fn select(
     time: f64,
     dt: f32,
     chunks: &[([i32; 2], bool)],
-    mut height: impl FnMut(i32, i32) -> i32,
+    height: impl FnMut(i32, i32) -> i32,
 ) -> Option<[f32; 3]> {
     if rain != 1. || !crate::spread::periodic(time, dt, 1.) {
         return None;
@@ -168,16 +198,8 @@ pub fn select(
         }
         let x = key[0] * 16 + random.range(0, 15);
         let z = key[1] * 16 + random.range(0, 15);
-        let mut target = None;
-        for a in x - 8..x + 8 {
-            for b in z - 8..z + 8 {
-                let y = height(a, b) as f32;
-                if target.is_none_or(|p: [f32; 3]| y > p[1]) {
-                    target = Some([a as f32, y, b as f32]);
-                }
-            }
-        }
-        return target;
+        let columns = (x - 8..x + 8).flat_map(|a| (z - 8..z + 8).map(move |b| (a, b)));
+        return Some(highest(columns, height));
     }
     None
 }

@@ -5,30 +5,14 @@ use sc_electric::electricity;
 use bevy::ecs::schedule::SingleThreadedExecutor;
 use std::collections::VecDeque;
 
-const NEIGHBORS: [IVec3; 6] = [
-    IVec3::Z,
-    IVec3::X,
-    IVec3::NEG_Z,
-    IVec3::NEG_X,
-    IVec3::Y,
-    IVec3::NEG_Y,
-];
-const HEAT_NEIGHBORS: [IVec3; 7] = [
-    IVec3::ZERO,
-    IVec3::NEG_X,
-    IVec3::X,
-    IVec3::NEG_Y,
-    IVec3::Y,
-    IVec3::NEG_Z,
-    IVec3::Z,
-];
+use sc_world::{block_updates::NORMALS as NEIGHBORS, spread::NOTIFY};
 #[derive(Resource, Default)]
 pub struct Pending {
     cells: VecDeque<[i32; 3]>,
     known: BTreeSet<[i32; 3]>,
     magma: VecDeque<[i32; 3]>,
     running: bool,
-    heat: Option<(IVec3, usize)>,
+    scan: Option<(IVec3, usize)>,
 }
 impl Pending {
     pub fn changed(&mut self, cell: [i32; 3]) {
@@ -47,7 +31,7 @@ impl Pending {
         true
     }
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty() && self.magma.is_empty() && self.heat.is_none()
+        self.cells.is_empty() && self.magma.is_empty() && self.scan.is_none()
     }
 }
 #[derive(Component)]
@@ -74,6 +58,7 @@ struct Reply(Option<Result<Signal, String>>);
 #[derive(Debug, PartialEq)]
 pub enum Reaction {
     Support(IVec3),
+    Treasure(IVec3),
     Magma(Vec<IVec3>),
     Complete,
 }
@@ -202,12 +187,17 @@ fn reaction(mut pending: ResMut<Pending>, terrain: Res<Terrain>, mut reply: ResM
         if !pending.running {
             return Err("Block reactions were not started".into());
         }
-        if let Some((cell, mut next)) = pending.heat.take() {
-            while next < HEAT_NEIGHBORS.len() {
-                let neighbor = cell + HEAT_NEIGHBORS[next];
+        if let Some((cell, mut next)) = pending.scan.take() {
+            while next < NOTIFY.len() {
+                let neighbor = cell + NOTIFY[next];
                 next += 1;
-                if terrain.get(neighbor) == 92 {
-                    pending.heat = Some((cell, next));
+                let id = terrain.get(neighbor);
+                if sc_world::block_updates::exposes_treasure(&terrain, cell, id) {
+                    pending.scan = Some((cell, next));
+                    return Ok(Reaction::Treasure(neighbor));
+                }
+                if id == 92 {
+                    pending.scan = Some((cell, next));
                     return Ok(Reaction::Magma(vec![cell]));
                 }
             }
@@ -233,7 +223,7 @@ fn reaction(mut pending: ResMut<Pending>, terrain: Res<Terrain>, mut reply: ResM
         };
         pending.known.remove(&cell);
         let cell = IVec3::from_array(cell);
-        pending.heat = Some((cell, 0));
+        pending.scan = Some((cell, 0));
         Ok(Reaction::Support(cell))
     })());
 }
@@ -383,6 +373,21 @@ pub(super) fn process_block_updates(
     loop {
         match next_block_reaction(world) {
             Ok(Reaction::Support(cell)) => update_shapes(world, cell, loose_enabled, fault),
+            Ok(Reaction::Treasure(cell)) => {
+                // Commit and enqueue the cavity before drawing, even on a miss.
+                terrain_changes::change_terrain(world, cell, 0);
+                terrain_changes::flush(world, loose_enabled, fault);
+                let center = cell.as_vec3() + Vec3::splat(0.5);
+                let seed = world.resource::<Terrain>().seed;
+                let age = world.resource::<Frame>().age;
+                world.resource_scope(|world, mut spread: Mut<items::SpreadState>| {
+                    spread.0.roll_treasure(seed, |value, offset| {
+                        items::spawn_pickable(
+                            world, value, 1, (center + offset).to_array(), Some([0.; 3]), None, age,
+                        );
+                    });
+                });
+            }
             Ok(Reaction::Magma(cells)) => {
                 for cell in cells {
                     magma_effect(world, cell, loose_enabled, fault);
@@ -392,7 +397,7 @@ pub(super) fn process_block_updates(
             Err(error) => {
                 let mut pending = world.resource_mut::<Pending>();
                 pending.running = false;
-                pending.heat = None;
+                pending.scan = None;
                 *fault = Some(error);
                 return;
             }

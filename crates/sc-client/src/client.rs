@@ -800,7 +800,7 @@ impl Client {
         None
     }
     pub fn queue(&mut self, intent: Intent) {
-        if matches!(intent, Intent::CycleTime | Intent::ToggleFog | Intent::ExtensionCommand(_))
+        if intent.is_creative_command()
             && self.pending.iter().any(|queued| match (&intent, queued) {
                 (Intent::ExtensionCommand(a), Intent::ExtensionCommand(b)) => a == b,
                 _ => std::mem::discriminant(&intent) == std::mem::discriminant(queued),

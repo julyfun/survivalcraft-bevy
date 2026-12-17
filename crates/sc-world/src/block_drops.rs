@@ -153,13 +153,15 @@ impl Drops {
         );
         self.evaluate(value, next, tool, params)
     }
+    pub(crate) fn random(&mut self, index: u16) -> &mut Random {
+        self.base
+            .entry(index)
+            .or_insert_with(|| Random::new(self.seed ^ u32::from(index)))
+    }
     fn evaluate(&mut self, value: u32, next: u32, tool: u32, params: Parameters) -> Outcome {
         let p = properties(value);
         let data = value >> 14;
-        let rng = self
-            .base
-            .entry(p.index)
-            .or_insert_with(|| Random::new(self.seed ^ u32::from(p.index)));
+        let rng = self.random(p.index);
         let mut out = Outcome {
             drops: Vec::new(),
             debris: true,
@@ -197,7 +199,7 @@ impl Drops {
                 if leaf.unit() < 0.25 {
                     out.add(23, 1);
                 } else if p.method == "EvergreenLeavesBlock" {
-                    return base(p, rng, tool, params);
+                    return base(p, self.random(p.index), tool, params);
                 } else {
                     out.add(
                         params.drop_id

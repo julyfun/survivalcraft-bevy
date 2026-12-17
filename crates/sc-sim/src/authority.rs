@@ -1195,7 +1195,7 @@ impl Core {
         let crate::simulation::controls::Action::Dispatch(intent) = accepted.action else {
             return Ok(());
         };
-        if matches!(intent, Intent::CycleTime | Intent::ToggleFog | Intent::ExtensionCommand(_)) {
+        if intent.is_creative_command() {
             if self.mode() != sc_world::world_rules::Mode::Creative {
                 return Err("Action requires Creative mode".into());
             }
@@ -1256,6 +1256,7 @@ impl Core {
             | Intent::CloseCrafting => unreachable!("inventory handled by ECS transaction"),
             Intent::Save => self.simulation.request_save(true),
             Intent::CycleTime => return self.simulation.cycle_period(id),
+            Intent::SummonLightning => return self.summon_lightning(id),
             Intent::ToggleFog => return self.simulation.toggle_fog(),
             Intent::ExtensionCommand(action) => return self.simulation.trigger(&action, id),
             Intent::Respawn

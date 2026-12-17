@@ -7,7 +7,7 @@ use crate::{
 use bevy::math::IVec3;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
-const NOTIFY: [IVec3; 7] = [
+pub const NOTIFY: [IVec3; 7] = [
     IVec3::ZERO,
     IVec3::NEG_X,
     IVec3::X,
@@ -118,6 +118,14 @@ impl Spread {
         let removed_door = crate::block_updates::door((old & 1023) as u16)
             && !crate::block_updates::door((value & 1023) as u16);
         self.write(world, p, value);
+        if old == u32::from(crate::treasure::GENERATOR) && value == 0 {
+            // After reload the other half of a grave may still be on disk.
+            for d in SIDES {
+                if key(p + d) != key(p) {
+                    world.ensure(key(p + d));
+                }
+            }
+        }
         if removed_door {
             for cell in [p - IVec3::Y, p + IVec3::Y] {
                 if crate::block_updates::door(world.get(cell)) {
@@ -183,10 +191,14 @@ impl Spread {
         next: u32,
         tool: u32,
     ) -> crate::block_drops::Outcome {
-        let drops = self
-            .block_drops
-            .get_or_insert_with(|| crate::block_drops::Drops::new(world.seed));
-        drops.get_for(catalog, value, next, tool)
+        self.streams(world.seed).get_for(catalog, value, next, tool)
+    }
+    fn streams(&mut self, seed: u32) -> &mut crate::block_drops::Drops {
+        self.block_drops
+            .get_or_insert_with(|| crate::block_drops::Drops::new(seed))
+    }
+    pub fn roll_treasure(&mut self, seed: u32, emit: impl FnMut(u32, bevy::math::Vec3)) {
+        crate::treasure::roll(self.streams(seed).random(crate::treasure::GENERATOR), emit);
     }
     pub fn destroy(&mut self, world: &mut Terrain, catalog: &Catalog, p: IVec3, value: u32) {
         self.destroy_with_tool(world, catalog, p, value, 0);

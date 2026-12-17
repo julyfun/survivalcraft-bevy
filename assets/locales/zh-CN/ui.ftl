@@ -317,6 +317,7 @@ ui-delay-invalid = 无法编辑此延时或物品。
 
 ui-too-many-creatures = 生物数量过多
 
+ui-lightning-button = 闪电
 ui-fog-button = 雾
 ui-time-button = 时间 [T]
 ui-touch-time-button = 时间

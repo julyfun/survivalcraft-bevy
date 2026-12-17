@@ -1,8 +1,8 @@
-//! Server-only natural strikes. No client intent can choose a strike or a body.
-use crate::simulation::storms::Operation;
+//! The server selects targets and resolves both natural and requested strikes.
+use crate::simulation::{interactions::eye_forward, storms::Operation};
 use crate::authority::Core;
 use sc_world::lightning;
-use bevy::math::{IVec2, IVec3};
+use bevy::math::{IVec2, IVec3, Vec3};
 impl Core {
     fn storm_action(&mut self, operation: Operation) -> Result<(), String> {
         if let Some(error) = &self.simulation_error {
@@ -10,6 +10,17 @@ impl Core {
         }
         self.simulation
             .run_resident_storm(self.tick_rules(), operation)
+    }
+    pub(crate) fn summon_lightning(&mut self, id: sc_world::protocol::PlayerId) -> Result<(), String> {
+        let player = self.player(id).ok_or("Missing player")?;
+        let eye = Vec3::from_array(player.view.position);
+        // The validated input arrives before queued actions, but the view updates on the next step.
+        let forward = if player.last_input == self.tick() && player.input.active {
+            eye_forward(player.input.yaw, player.input.pitch)
+        } else {
+            eye_forward(player.view.yaw, player.view.pitch)
+        };
+        self.storm_action(Operation::Manual { eye, forward })
     }
     pub fn update_lightning(&mut self) -> Result<(), String> {
         self.storm_action(Operation::Sample)
@@ -65,19 +76,7 @@ pub fn prepare_course(core: &mut Core, delay: f64, leaves: bool) -> Result<u32, 
                 2.,
                 sc_world::protocol::DT,
                 &chunks,
-                |x, z| {
-                    let k = IVec2::new(x >> 4, z >> 4);
-                    if core.simulation.terrain().chunks.contains_key(&k) {
-                        core.simulation
-                            .terrain()
-                            .column(k, x & 15, z & 15)
-                            .iter()
-                            .rposition(|v| *v != 0)
-                            .unwrap_or(0) as i32
-                    } else {
-                        0
-                    }
-                },
+                |x, z| core.simulation.terrain().top_height(x, z),
             ) == Some(target.as_vec3().to_array())
         })
         .ok_or("No lightning course seed")?;

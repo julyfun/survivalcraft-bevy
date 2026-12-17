@@ -644,7 +644,7 @@ fn graves(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
                     let bx = px + p.x * step;
                     let bz = pz + p.z * step;
                     if step == 0 || step == 1 {
-                        c.set(bx, height - 2, bz, 190);
+                        c.set(bx, height - 2, bz, crate::treasure::GENERATOR);
                         if let Some(id) = floor {
                             c.set(bx, height - 1, bz, id);
                             if step == 1 {
@@ -726,6 +726,29 @@ fn graves(geo: &Geography, seed: u32, k: IVec2, c: &mut Chunk) {
                 break;
             }
         }
+    }
+}
+
+#[test]
+fn natural_grave_has_two_buried_generators() {
+    let mut chunk = Chunk::empty();
+    for x in 0..16 {
+        for z in 0..16 {
+            for y in 62..=64 {
+                chunk.set(x, y, z, 2);
+            }
+        }
+    }
+    let geo = Geography::new(29, Default::default());
+    graves(&geo, 29, IVec2::splat(64), &mut chunk);
+    let stones = chunk.positions_of(189);
+    let markers = chunk.positions_of(190);
+    assert!(!stones.is_empty());
+    assert_eq!(markers.len(), 2 * stones.len());
+    for stone in stones {
+        let base = stone - 2 * IVec3::Y;
+        assert!(markers.contains(&base));
+        assert!(FACES[..4].iter().any(|d| markers.contains(&(base + *d))));
     }
 }
 

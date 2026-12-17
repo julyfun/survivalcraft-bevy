@@ -16,18 +16,7 @@ fn seed(terrain: &Terrain) -> u32 {
                 2.,
                 DT,
                 &chunks,
-                |x, z| {
-                    let key = IVec2::new(x >> 4, z >> 4);
-                    if terrain.chunks.contains_key(&key) {
-                        terrain
-                            .column(key, x & 15, z & 15)
-                            .iter()
-                            .rposition(|v| v & 1023 != 0)
-                            .unwrap_or(0) as i32
-                    } else {
-                        0
-                    }
-                },
+                |x, z| terrain.top_height(x, z),
             ) == Some(TARGET.as_vec3().to_array())
         })
         .unwrap()
@@ -62,6 +51,54 @@ fn run(app: &mut App, operation: Operation) {
     app.world_mut().insert_resource(operation);
     app.world_mut().run_schedule(StormStep);
     assert!(app.world().resource::<Events>().error.is_none());
+}
+
+#[test]
+fn manual_lightning_samples_with_replacement_and_keeps_first_highest() {
+    let mut samples = Vec::new();
+    let target = lightning::select_manual(
+        &mut sc_core::noise::Random::new(42),
+        Vec3::new(-0.2, 80., 0.5),
+        Vec3::new(-0.6, 0.8, 0.),
+        |x, z| {
+            samples.push((x, z));
+            if samples.len() == 1 { 50 } else { 80 }
+        },
+    );
+    assert_eq!(samples.len(), 300);
+    assert_eq!(samples[0], (-16, 7));
+    assert_eq!(samples[299], (-22, 7));
+    assert!(samples.iter().all(|(x, z)| (-28..=-12).contains(x) && (-8..=8).contains(z)));
+    assert_eq!(target, [-14., 80., 2.]);
+}
+
+#[test]
+fn manual_lightning_ignores_weather_and_leaves_but_shares_the_storm_cooldown() {
+    let mut app = fixture();
+    let entity = player(&mut app, 1, [4.5, 65., 4.5], true);
+    app.world_mut().resource_mut::<Terrain>().edit(TARGET - IVec3::Y, 12);
+    let mut time = app.world_mut().resource_mut::<timeflow::WorldTime>();
+    time.weather = sc_world::weather::State::new(42);
+    time.weather.enabled = false;
+    let manual = Operation::Manual {
+        eye: Vec3::new(0.5, 66., 29.5),
+        forward: Vec3::NEG_Z,
+    };
+    run(&mut app, manual);
+    let outcome = app.world().resource::<Events>().outcome.as_ref().unwrap();
+    assert_eq!(outcome.view.position, TARGET.as_vec3().to_array());
+    assert!(outcome.pressure.is_some());
+    assert_eq!(outcome.burns.len(), 1);
+    app.world_mut().resource_mut::<Frame>().dt = 1.;
+    run(&mut app, Operation::Finish);
+    assert!(app.world().resource::<Storm>().0.active.is_none());
+    app.world_mut().resource_mut::<Frame>().game_time = 3.;
+    run(&mut app, manual);
+    assert!(app.world().resource::<Events>().outcome.is_none());
+    assert_eq!(app.world().get::<CharacterValues>(entity).unwrap().lightning_strikes, 1);
+    app.world_mut().resource_mut::<Frame>().game_time = 3.01;
+    run(&mut app, manual);
+    assert_eq!(app.world().resource::<Events>().outcome.as_ref().unwrap().view.id, 2);
 }
 
 #[test]

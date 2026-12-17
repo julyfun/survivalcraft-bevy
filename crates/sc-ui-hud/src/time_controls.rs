@@ -24,6 +24,7 @@ pub struct MoreActionSpec {
 #[derive(Component, Clone, Copy)]
 pub enum MoreAction {
     Fog,
+    Lightning,
     Time,
     Extension(&'static MoreActionSpec),
 }
@@ -55,16 +56,13 @@ fn actions(menu: Option<&MoreMenu>) -> impl Iterator<Item = MoreAction> + '_ {
         .chain(menu.into_iter().flat_map(|m| m.extensions.iter().copied()))
 }
 
-pub fn more_visible(game: &Session, menu: Option<&MoreMenu>) -> bool {
-    actions(menu).any(|action| action.visible(game))
-}
-
 impl MoreAction {
-    const ALL: [Self; 2] = [Self::Fog, Self::Time];
+    const ALL: [Self; 3] = [Self::Fog, Self::Lightning, Self::Time];
 
     fn binding(self) -> &'static ActionSpec {
         match self {
             Self::Fog => keybindings::FOG,
+            Self::Lightning => keybindings::LIGHTNING,
             Self::Time => keybindings::TIME,
             Self::Extension(spec) => spec.action,
         }
@@ -73,6 +71,7 @@ impl MoreAction {
     fn intent(self) -> Intent {
         match self {
             Self::Fog => Intent::ToggleFog,
+            Self::Lightning => Intent::SummonLightning,
             Self::Time => Intent::CycleTime,
             Self::Extension(spec) => Intent::ExtensionCommand(spec.option.id.into()),
         }
@@ -82,6 +81,7 @@ impl MoreAction {
         creative_visible(game)
             && match self {
                 Self::Fog => game.weather.enabled,
+                Self::Lightning => true,
                 Self::Time => game.environment.mode == 0,
                 Self::Extension(spec) => spec.option.enabled(&game.rules.extensions),
             }
@@ -91,6 +91,8 @@ impl MoreAction {
         Some(match (self, active) {
             (Self::Fog, false) => Rect::new(529., 595., 593., 655.),
             (Self::Fog, true) => Rect::new(133., 623., 197., 683.),
+            (Self::Lightning, false) => Rect::new(505., 265., 573., 329.),
+            (Self::Lightning, true) => Rect::new(1., 389., 69., 453.),
             (Self::Time, false) => Rect::new(71., 389., 139., 453.),
             (Self::Time, true) => Rect::new(513., 397., 581., 461.),
             (Self::Extension(_), _) => return None,
@@ -98,7 +100,7 @@ impl MoreAction {
     }
 }
 
-fn creative_visible(game: &Session) -> bool {
+pub(crate) fn creative_visible(game: &Session) -> bool {
     survival_hud::visible(game) && game.rules.mode == Mode::Creative && !game.just_entered
 }
 
@@ -239,7 +241,7 @@ pub fn update(
     mut buttons: Query<(&MoreAction, &mut Node, Has<bevy::ui::Pressed>, &Children)>,
     mut icons: Query<&mut ImageNode>,
 ) {
-    if !more_visible(&game, Some(&more)) {
+    if !creative_visible(&game) {
         more.open = false;
     }
     let row_display = if more.open {
@@ -449,14 +451,11 @@ mod tests {
             Display::Flex
         );
 
-        // Neither available: MoreMenu collapses and Panel::More cannot reopen it.
-        app.world_mut().resource_mut::<Session>().environment.mode = 1;
+        // Leaving Creative hides all More actions.
+        app.world_mut().resource_mut::<Session>().rules.mode = Mode::Survival;
         app.update();
         assert!(!app.world().resource::<MoreMenu>().open);
-        assert!(!more_visible(
-            app.world().resource::<Session>(),
-            app.world().get_resource()
-        ));
+        assert!(!creative_visible(app.world().resource::<Session>()));
         app.world_mut().trigger(Activate { entity: more_button });
         assert!(!app.world().resource::<MoreMenu>().open);
 

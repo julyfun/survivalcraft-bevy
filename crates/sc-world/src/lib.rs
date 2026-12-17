@@ -108,6 +108,7 @@ pub mod terrain_wire;
 pub mod thermal;
 pub mod thermometer;
 pub mod throwable;
+pub mod treasure;
 pub mod underground;
 pub mod vital_stats;
 pub mod vitals;

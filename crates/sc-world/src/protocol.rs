@@ -133,12 +133,21 @@ pub enum Intent {
     Save,
     CycleTime,
     ToggleFog,
+    SummonLightning,
     ExtensionCommand(String),
     Sleep,
     InspectStats,
     Choke,
     WakeUp,
     Respawn,
+}
+impl Intent {
+    pub fn is_creative_command(&self) -> bool {
+        matches!(
+            self,
+            Self::CycleTime | Self::ToggleFog | Self::SummonLightning | Self::ExtensionCommand(_)
+        )
+    }
 }
 /// Logical owned slot or observed world cell; no pixel or client-written block data.
 #[derive(Debug, Clone, Serialize, Deserialize)]

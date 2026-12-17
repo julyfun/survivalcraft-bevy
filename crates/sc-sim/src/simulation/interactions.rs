@@ -51,7 +51,7 @@ type PlayerData = (
     &'static Life,
     &'static mut PlayerProjection,
 );
-pub(super) fn eye_forward(yaw: f32, pitch: f32) -> Vec3 {
+pub(crate) fn eye_forward(yaw: f32, pitch: f32) -> Vec3 {
     Quat::from_euler(bevy::math::EulerRot::YXZ, yaw, pitch, 0.) * Vec3::NEG_Z
 }
 

@@ -320,6 +320,7 @@ ui-delay-invalid = This delay or item cannot be edited.
 
 ui-too-many-creatures = Too many creatures
 
+ui-lightning-button = Lightning
 ui-fog-button = Fog
 ui-time-button = Time [T]
 ui-touch-time-button = Time

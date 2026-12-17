@@ -54,6 +54,8 @@ pub const EQUIPMENT: &ActionSpec =
     &Gameplay.action("inventory.equipment", "ui-help-desc-body", &[KeyC]);
 pub const FLIGHT: &ActionSpec = &Creative.action("creative.flight", "ui-help-desc-fly", &[KeyF]);
 pub const FOG: &ActionSpec = &Creative.action("creative.fog", "ui-fog-button", &[]);
+pub const LIGHTNING: &ActionSpec =
+    &Creative.action("creative.lightning", "ui-lightning-button", &[KeyL]);
 pub const TIME: &ActionSpec = &Creative.action("creative.time", "ui-touch-time-button", &[KeyT]);
 pub const RESUME: &ActionSpec = &Context::Pause.action("pause.resume", "ui-menu-resume", &[Enter]);
 pub const HOTBAR: [&ActionSpec; 10] = [
@@ -91,7 +93,7 @@ impl Keybindings {
     pub fn actions(&self) -> impl Iterator<Item = &'static ActionSpec> + '_ {
         [
             FORWARD, BACK, LEFT, RIGHT, JUMP, CROUCH, CAMERA, MOUNT, EDIT, DROP, INVENTORY,
-            EQUIPMENT, FLIGHT, FOG, TIME, RESUME,
+            EQUIPMENT, FLIGHT, FOG, LIGHTNING, TIME, RESUME,
         ]
         .into_iter()
         .chain(HOTBAR)

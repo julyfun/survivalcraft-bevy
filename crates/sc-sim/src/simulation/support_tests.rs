@@ -1,6 +1,109 @@
 use super::*;
 use sc_world::spread::Spread;
 
+fn grave_world(path: &std::path::Path) -> crate::authority::Core {
+    crate::authority::Core::open(
+        crate::authority::Config {
+            natural_spawning: false,
+            seed: 49,
+            flat: true,
+            survival: true,
+            save: path.join("graves.server.json"),
+            source: None,
+        },
+        Catalog::load(std::path::Path::new("assets")).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn grave_exposure_chains_once_across_chunks_and_survives_reload() {
+    for exposed in [0, 18 | (3 << 14)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = grave_world(dir.path());
+        let first = IVec3::new(15, 90, 4);
+        let second = first + IVec3::X;
+        let cover = first + IVec3::Y;
+        core.edit(cover, 2);
+        core.edit(first, 190);
+        core.edit(second, 190);
+        core.edit(cover, 3);
+        assert_eq!(core.simulation.terrain().get(first), 190);
+        assert_eq!(core.simulation.terrain().get(second), 190);
+        assert_eq!(core.simulation.pickable_count(), 0);
+
+        core.save().unwrap();
+        drop(core);
+        let mut core = grave_world(dir.path());
+        core.simulation
+            .terrain_mut()
+            .ensure(sc_world::terrain::key(first));
+        assert_eq!(core.simulation.terrain().get(first), 190);
+        core.edit(cover, exposed);
+        assert_eq!(core.simulation_error, None);
+        assert_eq!(core.simulation.terrain().get(first), 0);
+        assert_eq!(core.simulation.terrain().get(second), 0);
+        // Seed 49 hits both draws. Each cell has its own item and XP counts.
+        assert_eq!(core.simulation.pickable_count(), 13);
+        for (cell, variant, count, xp) in [(first, 6, 3, 6), (second, 7, 1, 3)] {
+            let mut totals = (0, 0);
+            for item in core.simulation.pickables() {
+                let pos = Vec3::from_array(item.position);
+                if pos.floor().as_ivec3() != cell {
+                    continue;
+                }
+                assert_eq!(item.velocity, [0.; 3]);
+                assert_eq!(item.count, 1);
+                assert!((0.1..=0.4).contains(&pos.distance(cell.as_vec3() + Vec3::splat(0.5))));
+                if item.value == 248 {
+                    totals.1 += 1;
+                } else {
+                    assert_eq!(item.value, 173 | (variant << 14));
+                    totals.0 += 1;
+                }
+            }
+            assert_eq!(totals, (count, xp));
+        }
+        core.save().unwrap();
+        drop(core);
+        let mut restored = grave_world(dir.path());
+        for cell in [first, second] {
+            restored.simulation
+                .terrain_mut()
+                .ensure(sc_world::terrain::key(cell));
+            assert_eq!(restored.simulation.terrain().get(cell), 0);
+            restored.edit(cell - IVec3::Y, 2);
+            restored.edit(cell - IVec3::Y, 0);
+        }
+        // The third draw misses. Resetting the stream or drawing twice would hit.
+        let third = first + 4 * IVec3::Z;
+        restored.edit(third, 190);
+        for side in [IVec3::Y, IVec3::Z] {
+            restored.edit(third + side, 2);
+            restored.edit(third + side, 0);
+        }
+        assert_eq!(restored.simulation.terrain().get(third), 0);
+        assert_eq!(restored.simulation_error, None);
+        assert_eq!(restored.simulation.pickable_count(), 13);
+    }
+}
+
+#[test]
+fn placed_gravestone_only_drops_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = grave_world(dir.path());
+    let cell = IVec3::new(4, 90, 4);
+    let value = 189 | (11 << 14);
+    core.edit(cell - IVec3::Y, 2);
+    core.edit(cell, value);
+    assert_eq!(core.simulation.terrain().get(cell - 2 * IVec3::Y), 0);
+    core.destroy(cell, 0);
+    core.edit(cell - IVec3::Y, 0);
+    assert_eq!(core.simulation_error, None);
+    assert_eq!(core.simulation.pickable_count(), 1);
+    assert_eq!(core.simulation.pickables().next().unwrap().value, value);
+}
+
 fn drain(spread: &mut Spread, trace: &mut Vec<serde_json::Value>) -> Vec<IVec3> {
     let writes = spread.take_writes();
     let magma = spread.take_added_magma();

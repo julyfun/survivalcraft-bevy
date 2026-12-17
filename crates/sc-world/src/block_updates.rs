@@ -12,6 +12,10 @@ pub const NORMALS: [IVec3; 6] = [
 ];
 const OPPOSITE: [usize; 6] = [2, 3, 0, 1, 5, 4];
 
+pub fn exposes_treasure(world: &crate::terrain::Terrain, changed: IVec3, neighbor: u16) -> bool {
+    neighbor == crate::treasure::GENERATOR && matches!(world.get(changed), 0 | 18)
+}
+
 pub fn door(id: u16) -> bool {
     matches!(id, 56..=58)
 }

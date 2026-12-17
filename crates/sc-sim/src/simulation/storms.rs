@@ -1,4 +1,4 @@
-//! Natural storm sampling and body outcomes between precipitation and fog phases.
+//! Lightning targeting and body outcomes between precipitation and fog phases.
 use super::{entities::*, *};
 use sc_world::{
     lightning,
@@ -24,6 +24,7 @@ pub enum Operation {
     Synchronize,
     #[default]
     Sample,
+    Manual { eye: Vec3, forward: Vec3 },
     Finish,
 }
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -63,6 +64,14 @@ fn select(
     match *operation {
         Operation::Synchronize => storm.0.synchronize_view(),
         Operation::Finish => storm.0.finish_frame(frame.game_time, frame.dt),
+        Operation::Manual { eye, forward } => {
+            chosen.0 = Some(lightning::select_manual(
+                &mut climate.weather.random,
+                eye,
+                forward,
+                |x, z| terrain.top_height(x, z),
+            ));
+        }
         Operation::Sample => {
             let weather = &mut climate.weather;
             if !can_sample(weather, &frame) {
@@ -81,18 +90,7 @@ fn select(
                 frame.game_time,
                 frame.dt,
                 &chunks,
-                |x, z| {
-                    let key = IVec2::new(x >> 4, z >> 4);
-                    if terrain.chunks.contains_key(&key) {
-                        terrain
-                            .column(key, x & 15, z & 15)
-                            .iter()
-                            .rposition(|v| v & 1023 != 0)
-                            .unwrap_or(0) as i32
-                    } else {
-                        0
-                    }
-                },
+                |x, z| terrain.top_height(x, z),
             );
         }
     }
@@ -125,6 +123,7 @@ struct Environment<'w> {
 }
 fn strike(
     environment: Environment,
+    operation: Res<Operation>,
     owners: Query<(Entity, &Identity, &PhysicalBody), With<Simulated>>,
     listeners: Query<&PlayerProjection, With<Simulated>>,
     mut fires: Query<&mut ignition::BodyFire>,
@@ -176,20 +175,19 @@ fn strike(
         })
         .collect();
     let cell = Vec3::from_array(target).floor().as_ivec3();
-    let mut leaves = false;
-    for x in -1..=1 {
-        for y in -1..=1 {
-            for z in -1..=1 {
-                leaves |=
-                    sc_world::block_properties::is_leaf(terrain.value(cell + IVec3::new(x, y, z)));
-            }
-        }
-    }
+    let manual = matches!(*operation, Operation::Manual { .. });
+    let leaves = !manual && (-1..=1).any(|x| {
+        (-1..=1).any(|y| {
+            (-1..=1).any(|z| {
+                sc_world::block_properties::is_leaf(terrain.value(cell + IVec3::new(x, y, z)))
+            })
+        })
+    });
     let distance = lightning::listener_distance(target, listeners.iter().map(|p| p.0.position));
     let Some(outcome) = storm.0.make(lightning::Context {
         time: frame.game_time,
         target,
-        manual: false,
+        manual,
         listener_distance: distance,
         bodies: &bodies,
         leaves,
