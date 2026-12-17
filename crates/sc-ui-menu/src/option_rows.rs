@@ -54,5 +54,5 @@ pub fn button() -> impl Bundle {
 }
 
 pub fn value() -> impl Bundle {
-    (ui::label("", VALUE_SIZE), TextLayout::no_wrap())
+    frontend::button_text("", VALUE_SIZE)
 }

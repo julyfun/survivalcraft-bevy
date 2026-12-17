@@ -599,14 +599,16 @@ pub fn back_arrow(assets: &AssetServer) -> impl Bundle {
     arrow(assets, ARROW_LEFT)
 }
 
-pub fn label(parent: &mut ChildSpawnerCommands, key: &'static str, size: f32) {
-    parent.spawn((
-        super::label("", size),
-        Localized(key),
+pub fn button_text(value: &str, size: f32) -> impl Bundle {
+    (
+        super::label(value, size),
         super::text_effects::TextOutline,
         TextLayout::no_wrap(),
-        TextColor(Color::WHITE),
-    ));
+    )
+}
+
+pub fn label(parent: &mut ChildSpawnerCommands, key: &'static str, size: f32) {
+    parent.spawn((button_text("", size), Localized(key)));
 }
 
 pub fn shadow() -> TextShadow {
@@ -640,19 +642,19 @@ fn style_buttons(
         background.set_if_neq(BackgroundColor(fill));
         border.set_if_neq(edges);
         if let Some(children) = children {
-            let tint = if disabled {
-                Color::srgb_u8(112, 112, 112)
+            let (text_color, icon_color) = if disabled {
+                (Color::srgb_u8(160, 160, 160), Color::srgb_u8(112, 112, 112))
             } else {
-                Color::WHITE
+                (Color::WHITE, Color::WHITE)
             };
             for child in children.iter() {
                 if let Ok(mut text) = labels.get_mut(child) {
-                    text.set_if_neq(TextColor(tint));
+                    text.set_if_neq(TextColor(text_color));
                 }
                 if let Ok(mut icon) = icons.get_mut(child) {
                     icon.reborrow()
                         .map_unchanged(|icon| &mut icon.color)
-                        .set_if_neq(tint);
+                        .set_if_neq(icon_color);
                 }
             }
         }

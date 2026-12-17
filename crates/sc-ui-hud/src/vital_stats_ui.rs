@@ -522,20 +522,15 @@ pub fn setup(mut commands: Commands, assets: Res<AssetServer>, images: Res<Asset
                         bottom: Val::Px(15.),
                         width: Val::Px(160.),
                         height: Val::Px(60.),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
                         ..default()
                     },
                     UiTransform::from_translation(Val2::percent(-50., 0.)),
                 ))
                 .with_children(|p| {
                     button_skin(p, "vital-ok");
-                    text(
-                        p,
-                        Label::Ok,
-                        32,
-                        node(0., 0., 160., 60.),
-                        Vec2::splat(0.5),
-                        Color::WHITE,
-                    );
+                    p.spawn((Label::Ok, crate::ui::frontend::button_text("", 32.)));
                 })
                 .observe(activate);
             });

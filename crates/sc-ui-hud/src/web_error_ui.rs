@@ -103,11 +103,7 @@ fn spawn(mut commands: Commands) {
                     Button,
                     frontend::button(150., 48., frontend::ButtonStyle::Neutral),
                 ))
-                .with_child((
-                    crate::ui::text("OK", 32.),
-                    frontend::shadow(),
-                    Pickable::IGNORE,
-                ))
+                .with_child(frontend::button_text("OK", 32.))
                 .observe(
                     |_: On<Activate>, mut card: Single<&mut Motion, With<Card>>| card.open = false,
                 );

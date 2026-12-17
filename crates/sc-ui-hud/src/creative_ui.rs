@@ -1,6 +1,7 @@
 //! Creative inventory UI: 614x382 panel, 8x4 grid, categories and pages.
 use crate::ui::{
     frontend,
+    label,
     panel_motion::{Backdrop, Motion},
 };
 use sc_client::{
@@ -42,16 +43,6 @@ pub struct Dialog;
 pub struct DialogRoot;
 #[derive(Component)]
 pub struct CategoryList;
-fn label(text: &str, size: f32) -> impl Bundle {
-    (
-        Text::new(text),
-        TextFont {
-            font_size: FontSize::Px(size),
-            ..default()
-        },
-        Pickable::IGNORE,
-    )
-}
 fn arrow_button(
     p: &mut ChildSpawnerCommands,
     assets: &AssetServer,
@@ -126,13 +117,7 @@ pub fn mount(
                         Action::Choose,
                         frontend::button(240., 60., frontend::ButtonStyle::Neutral),
                     ))
-                    .with_child((
-                        CategoryLabel,
-                        label("Terrain", 24.),
-                        crate::ui::text_effects::TextOutline,
-                        TextLayout::no_wrap(),
-                        TextColor(Color::WHITE),
-                    ))
+                    .with_child((CategoryLabel, frontend::button_text("Terrain", 24.)))
                     .observe(activate);
                     p.spawn((
                         PageLabel,

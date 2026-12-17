@@ -250,8 +250,6 @@ fn ellipsis_button(p: &mut ChildSpawnerCommands, action: Action) {
         action,
         frontend::button(70., 48., frontend::ButtonStyle::Neutral),
     ))
-    .with_children(|p| {
-        p.spawn((text("...", 22.), frontend::shadow()));
-    })
+    .with_child(frontend::button_text("...", 22.))
     .observe(activate);
 }
