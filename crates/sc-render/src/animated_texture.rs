@@ -14,6 +14,7 @@ use bevy::{
 };
 use std::sync::Arc;
 
+// The two 3×3 fluid blocks share one 3×6 upload, with magma above water.
 const CENTERS: [[i32; 2]; 2] = [[13, 11], [13, 8]];
 #[derive(Clone, Copy, Debug, Default)]
 struct Layer {
@@ -119,8 +120,7 @@ struct Region {
     level: u32,
     origin: Origin3d,
     size: Extent3d,
-    offset: usize,
-    len: usize,
+    range: std::ops::Range<usize>,
 }
 
 struct AtlasPatch {
@@ -132,42 +132,35 @@ struct AtlasPatch {
 
 impl AtlasPatch {
     fn new(image: AssetId<Image>, bytes: &[u8], side: usize, levels: u32) -> Self {
-        let mut regions = Vec::with_capacity(2 * levels as usize);
-        let mut total_bytes = 0usize;
-        for level in 0..levels {
-            let span = 3 * ((side >> level) / 16);
-            total_bytes += 2 * span * span * 4;
-        }
-        let mut data = Vec::with_capacity(total_bytes);
+        let mut regions = Vec::with_capacity(levels as usize);
+        let mut data = Vec::with_capacity(bytes.len() / (16 * 16) * (3 * 6));
         let mut offset = 0;
+        let [cx, cy] = CENTERS[1];
         for level in 0..levels {
             let width = side >> level;
             let tile = width / 16;
-            let span = 3 * tile;
-            for [x, y] in CENTERS {
-                let x = (x as usize - 1) * tile;
-                let y = (y as usize - 1) * tile;
-                let start_out = data.len();
-                for row in y..y + span {
-                    let start = offset + (row * width + x) * 4;
-                    data.extend_from_slice(&bytes[start..start + span * 4]);
-                }
-                regions.push(Region {
-                    level,
-                    origin: Origin3d {
-                        x: x as u32,
-                        y: y as u32,
-                        z: 0,
-                    },
-                    size: Extent3d {
-                        width: span as u32,
-                        height: span as u32,
-                        depth_or_array_layers: 1,
-                    },
-                    offset: start_out,
-                    len: data.len() - start_out,
-                });
+            let x = (cx as usize - 1) * tile;
+            let y = (cy as usize - 1) * tile;
+            let (w, h) = (3 * tile, 6 * tile);
+            let start_out = data.len();
+            for row in y..y + h {
+                let start = offset + (row * width + x) * 4;
+                data.extend_from_slice(&bytes[start..start + w * 4]);
             }
+            regions.push(Region {
+                level,
+                origin: Origin3d {
+                    x: x as u32,
+                    y: y as u32,
+                    z: 0,
+                },
+                size: Extent3d {
+                    width: w as u32,
+                    height: h as u32,
+                    depth_or_array_layers: 1,
+                },
+                range: start_out..data.len(),
+            });
             offset += width * width * 4;
         }
         Self {
@@ -226,7 +219,7 @@ fn upload_patch(
                 origin: region.origin,
                 aspect: TextureAspect::All,
             },
-            &patch.data[region.offset..region.offset + region.len],
+            &patch.data[region.range.clone()],
             TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(region.size.width * 4),
@@ -402,10 +395,7 @@ fn partial_upload_reconstructs_the_animated_atlas_at_every_mip() {
             .sum();
         let width = (side >> region.level) as usize;
         let row_bytes = region.size.width as usize * 4;
-        for (row, pixels) in patch.data[region.offset..region.offset + region.len]
-            .chunks_exact(row_bytes)
-            .enumerate()
-        {
+        for (row, pixels) in patch.data[region.range].chunks_exact(row_bytes).enumerate() {
             let start =
                 offset + ((region.origin.y as usize + row) * width + region.origin.x as usize) * 4;
             rebuilt[start..start + row_bytes].copy_from_slice(pixels);
