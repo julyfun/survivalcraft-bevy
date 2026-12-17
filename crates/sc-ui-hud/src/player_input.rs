@@ -61,8 +61,12 @@ pub fn move_player(
     gesture: Option<Res<crate::inventory_ui::Gesture>>,
 ) {
     let (keys, motion, scroll, mouse, throwables, options, touches, mut touch) = controls;
+    let focused = window.as_deref().is_none_or(|w| w.focused);
+    let shortcut_keys = [KeyCode::SuperLeft, KeyCode::SuperRight, KeyCode::PrintScreen];
+    let system_shortcut =
+        keys.any_pressed(shortcut_keys) || keys.any_just_pressed(shortcut_keys);
     let pressed = |action| options.keybindings.pressed(action, &keys);
-    let tapped = |action| options.keybindings.just_pressed(action, &keys);
+    let tapped = |action| !system_shortcut && options.keybindings.just_pressed(action, &keys);
     let touch_mode = options.controls == options::Controls::Touch;
     let touch_unit = touch_controls::touch_unit(window.as_deref().copied());
     let (pos, p, view) = &mut *camera;
@@ -75,9 +79,11 @@ pub fn move_player(
         .sleep
         .as_ref()
         .is_some_and(sc_world::sleep::View::blocked);
-    let wake_input = keys.get_just_pressed().next().is_some()
-        || mouse.get_just_pressed().next().is_some()
-        || touches.is_some_and(|touches| touches.iter_just_pressed().next().is_some());
+    let wake_input = focused
+        && !system_shortcut
+        && (keys.get_just_pressed().next().is_some()
+            || mouse.get_just_pressed().next().is_some()
+            || touches.is_some_and(|touches| touches.iter_just_pressed().next().is_some()));
     if game.playing
         && game.health > 0.
         && wake_input
@@ -87,7 +93,8 @@ pub fn move_player(
     {
         client.queue(sc_world::protocol::Intent::WakeUp);
     }
-    let control = !sleep_blocked
+    let control = focused
+        && !sleep_blocked
         && game.playing
         && game.health > 0.
         && game.intro.is_none()
@@ -158,7 +165,8 @@ pub fn move_player(
     client.input.yaw = p.yaw;
     client.input.pitch = p.pitch;
     client.input.selected = game.selected as u8;
-    let can_drop = !sleep_blocked
+    let can_drop = focused
+        && !sleep_blocked
         && (game.playing || matches!(game.page, Page::Craft | Page::Stats))
         && game.health > 0.
         && game.intro.is_none()
