@@ -302,6 +302,7 @@ impl Job {
     fn step(
         &mut self,
         world: &impl ReadWorld,
+        propagation: kernel::Propagation,
         resume: Option<Resume>,
     ) -> Result<Option<Call>, String> {
         let mut drops = self.receive(resume)?;
@@ -330,7 +331,7 @@ impl Job {
                     }
                     let request = self.kernel.queued.remove(self.scan);
                     let center = IVec3::from_array(request.cell);
-                    self.minimum = (0.13 * kernel::pow(request.pressure, 0.5)).max(1.);
+                    self.minimum = propagation.minimum(request.pressure);
                     self.request = Some(request);
                     self.phase = Phase::Seed;
                     Action::Change(center, 0)
@@ -367,13 +368,16 @@ impl Job {
                     }
                     self.count += self.current.len();
                     self.iteration += 1;
-                    let damping = 5. * self.iteration.saturating_sub(7) as f32;
-                    self.level = self
+                    let pressure = self
                         .request
                         .as_ref()
                         .ok_or("Explosion request is missing")?
-                        .pressure
-                        / (kernel::pow(self.count as f32, 0.66) + damping);
+                        .pressure;
+                    self.level = propagation.pressure_at(
+                        pressure,
+                        self.count,
+                        self.iteration,
+                    );
                     self.index = 0;
                     self.phase = if self.level >= self.minimum {
                         Phase::Point
@@ -591,13 +595,14 @@ fn advance(world: &mut World) {
         if runtime.complete {
             return Ok(None);
         }
+        let propagation = *world.resource::<kernel::Propagation>();
         let entity = runtime.job.ok_or("Explosion job is missing")?;
         let mut job = world
             .get_entity_mut(entity)
             .map_err(|_| "Explosion job was removed")?
             .take::<Job>()
             .ok_or("Explosion job component is missing")?;
-        let result = job.step(&TerrainView(world.resource::<Terrain>()), resume);
+        let result = job.step(&TerrainView(world.resource::<Terrain>()), propagation, resume);
         match result {
             Ok(None) => {
                 let dynamics = job

@@ -176,6 +176,9 @@ pub(crate) fn seed_text(settings: Option<&sc_world::world_browser::Settings>, se
 }
 
 #[derive(Resource)]
+struct BaseHealth(sc_world::health::Profiles);
+
+#[derive(Resource)]
 struct WorldConfiguration {
     settings: Option<sc_world::world_browser::Settings>,
     rules: Option<sc_world::world_rules::Rules>,
@@ -623,6 +626,7 @@ fn drive_creatures(
     frame: Res<Frame>,
     rules: Res<Rules>,
     navigation: Res<NavigationBodies>,
+    nav_profiles: Res<sc_world::navigation::Profiles>,
     mut events: ResMut<BodyEvents>,
     mut creatures: Query<CreatureDriveData, With<Simulated>>,
 ) {
@@ -648,7 +652,7 @@ fn drive_creatures(
             game_time: frame.game_time,
             ..Default::default()
         };
-        if let Some(profile) = sc_world::navigation::data().profiles.get(&creature.model) {
+        if let Some(profile) = nav_profiles.all().profiles.get(&creature.model) {
             let seed = rules.seed ^ id as u32;
             let state = behavior.navigation.get_or_insert_with(|| {
                 sc_world::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
@@ -1029,7 +1033,21 @@ impl AuthorityWorld {
 
     pub fn set_world_rules(&mut self, rules: Option<sc_world::world_rules::Rules>) {
         crate::extensions::configure(&mut self.world, rules.as_ref());
+        let balance = rules
+            .as_ref()
+            .map(|r| r.balance.clone())
+            .unwrap_or_default();
         self.world.resource_mut::<WorldConfiguration>().rules = rules;
+        let base_health = self.world.resource::<BaseHealth>().0.clone();
+        if let Ok(resolved) = balance.resolve(Some(&base_health)) {
+            self.world.insert_resource(resolved.preset);
+            self.world.insert_resource(resolved.health);
+            self.world.insert_resource(resolved.combat);
+            self.world.insert_resource(resolved.miner);
+            self.world.insert_resource(resolved.navigation);
+            self.world.insert_resource(resolved.item_damage);
+            self.world.insert_resource(resolved.propagation);
+        }
     }
 
     pub fn natural_spawning(&self) -> bool {
@@ -1092,10 +1110,15 @@ impl AuthorityWorld {
         let database = catalog.database_profiles()?;
         let mut app = App::new();
         app.add_plugins(AuthorityPlugin)
+            .insert_resource(sc_world::balance::Preset::default())
+            .insert_resource(BaseHealth(database.health.clone()))
             .insert_resource(database.health.clone())
             .insert_resource(database.look_speed)
             .insert_resource(sc_world::combat::Profiles::load()?)
             .insert_resource(sc_world::miner::Profiles::load()?)
+            .insert_resource(sc_world::navigation::Profiles::load()?)
+            .insert_resource(sc_world::item_damage::Profiles::default())
+            .insert_resource(sc_world::explosions::Propagation::default())
             .insert_resource(sc_world::throwable::Profiles::load()?)
             .insert_resource(sc_world::projectiles::Profiles::load()?)
             .insert_resource(sc_world::campfire::Profiles::load()?)

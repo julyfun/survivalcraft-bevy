@@ -1760,6 +1760,14 @@ impl Core {
         {
             return Err("Adventure snapshot rules mismatch".into());
         }
+        if let Some(current_rules) = self.simulation.world_rules() {
+            if let Some(saved_rules) = saved.world_rules.as_mut() {
+                saved_rules.balance = current_rules.balance.clone();
+            }
+            if let Some(saved_settings) = saved.world_settings.as_mut() {
+                saved_settings.balance = current_rules.balance.clone();
+            }
+        }
         saved.players.retain(|&id, actor| {
             let Some(current) = self
                 .player(id)

@@ -327,6 +327,7 @@ struct Environment<'w, 's> {
     models: Res<'w, models::Profiles>,
     frame: Res<'w, Frame>,
     rules: Res<'w, Rules>,
+    preset: Res<'w, sc_world::balance::Preset>,
     policy: Res<'w, Policy>,
     population: ResMut<'w, Population>,
     allocation: ResMut<'w, Allocation>,
@@ -347,6 +348,7 @@ fn advance(environment: Environment) {
         models,
         frame,
         rules,
+        preset,
         policy,
         mut population,
         mut allocation,
@@ -402,6 +404,7 @@ fn advance(environment: Environment) {
     let Some(state) = population.0.as_mut() else {
         return;
     };
+    state.continue_on_dense = *preset == sc_world::balance::Preset::Sc25;
     let order = creatures
         .iter()
         .map(|(_, _, _, _, _, order, _)| order.0)

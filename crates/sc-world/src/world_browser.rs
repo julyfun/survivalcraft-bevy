@@ -134,6 +134,8 @@ pub struct Settings {
     pub seed: String,
     #[serde(rename = "GameMode")]
     pub mode: u8,
+    #[serde(rename = "Balance", default)]
+    pub balance: crate::balance::Balance,
     #[serde(rename = "EnvironmentBehaviorMode")]
     pub environment: u8,
     #[serde(rename = "TimeOfDayMode")]
@@ -192,6 +194,7 @@ impl Default for Settings {
             original_version: String::new(),
             seed: String::new(),
             mode: 2,
+            balance: crate::balance::Balance::default(),
             environment: 0,
             time_mode: 0,
             seasons: true,
@@ -226,6 +229,7 @@ impl Settings {
             name: rules.name.clone(),
             original_version: rules.original_serialization_version.clone(),
             mode: rules.mode as u8,
+            balance: rules.balance.clone(),
             respawn: rules.adventure_respawn,
             mechanics: rules.survival_mechanics,
             friendly_fire: rules.friendly_fire,
@@ -240,10 +244,12 @@ impl Settings {
         let mode = *Mode::ALL
             .get(self.mode as usize)
             .ok_or("Invalid game mode")?;
+        self.balance.validate()?;
         Ok(crate::world_rules::Rules {
             name: self.name.clone(),
             original_serialization_version: self.original_version.clone(),
             mode,
+            balance: self.balance.clone(),
             adventure_respawn: self.respawn,
             survival_mechanics: self.mechanics,
             friendly_fire: self.friendly_fire,
@@ -360,6 +366,7 @@ impl Settings {
         self.name == other.name
             && self.original_version == other.original_version
             && self.mode == other.mode
+            && self.balance == other.balance
             && self.environment == other.environment
             && self.time_mode == other.time_mode
             && self.seasons == other.seasons

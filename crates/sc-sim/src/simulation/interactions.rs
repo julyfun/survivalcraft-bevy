@@ -106,6 +106,9 @@ fn prepare(
 pub(super) fn edit(
     In((id, edit)): In<(PlayerId, Edit)>,
     identities: Res<Identities>,
+    rules: Res<Rules>,
+    frame: Res<Frame>,
+    item_damage: Res<sc_world::item_damage::Profiles>,
     mut players: Query<(
         &mut Actions,
         &mut Equipment,
@@ -143,7 +146,8 @@ pub(super) fn edit(
         }
         Edit::RemoveSelected(count) => equipment.inventory.remove_slot(slot, count) > 0,
         Edit::DamageSelected => {
-            sc_world::item_damage::active(&mut equipment.inventory, slot, 1);
+            let mut rng = sc_core::noise::Random::new(rules.seed ^ frame.tick as u32 ^ id as u32);
+            sc_world::item_damage::active_with(&mut equipment.inventory, slot, 1, &item_damage, &mut rng);
             true
         }
         Edit::ReplaceSelected { expected, value } => {

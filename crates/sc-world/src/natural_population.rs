@@ -51,6 +51,7 @@ pub struct Saved {
 pub struct State {
     pub random: Random,
     pub respawn_random: Random,
+    pub continue_on_dense: bool,
     pub chunks: BTreeMap<[i32; 2], Chunk>,
     pub next: [f64; 4],
     pub new_chunks: Vec<[i32; 2]>,
@@ -73,6 +74,7 @@ impl State {
         Self {
             random: Random::new(seed ^ 0x4353504e),
             respawn_random: Random::new(seed ^ 0x53504157),
+            continue_on_dense: false,
             chunks: BTreeMap::new(),
             next: [1.; 4],
             new_chunks: Vec::new(),
@@ -287,6 +289,9 @@ impl State {
                 false,
             ) >= 52
             {
+                if self.continue_on_dense {
+                    continue;
+                }
                 break;
             }
             let location = rules::random_location(&mut self.random);
@@ -298,6 +303,9 @@ impl State {
                     false,
                 ) >= 3
                 {
+                    if self.continue_on_dense {
+                        continue;
+                    }
                     break;
                 }
                 if let Some(i) = self.choice(w, p, location, None) {

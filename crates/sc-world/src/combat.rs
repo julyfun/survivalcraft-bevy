@@ -7,13 +7,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
 };
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Property {
     pub id: u16,
     pub power: Vec<f32>,
     pub probability: Vec<f32>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Profile {
     pub power: f32,
     pub category: u32,
@@ -21,7 +21,7 @@ pub struct Profile {
     pub verbs: Vec<String>,
     pub resilience: f32,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Data {
     pub blocks: Vec<Property>,
     pub profiles: BTreeMap<String, Profile>,
@@ -39,6 +39,35 @@ impl Profiles {
     }
     pub fn load() -> std::result::Result<Self, String> {
         Self::cached().cloned()
+    }
+
+    pub fn all_profiles(&self) -> &BTreeMap<String, Profile> {
+        &self.0.profiles
+    }
+
+    pub fn block_power(&self, id: u16) -> f32 {
+        self.0
+            .blocks
+            .iter()
+            .find(|b| b.id == id)
+            .and_then(|b| b.power.first().copied())
+            .unwrap_or(1.0)
+    }
+
+    pub fn set_block_power(&mut self, id: u16, value: f32) {
+        let data = Arc::make_mut(&mut self.0);
+        if let Some(block) = data.blocks.iter_mut().find(|b| b.id == id)
+            && !block.power.is_empty()
+        {
+            block.power[0] = value;
+        }
+    }
+
+    pub fn set_creature_power(&mut self, name: &str, value: f32) {
+        let data = Arc::make_mut(&mut self.0);
+        if let Some(profile) = data.profiles.get_mut(name) {
+            profile.power = value;
+        }
     }
     pub fn from_json(json: &str) -> std::result::Result<Self, String> {
         let data: Data = serde_json::from_str(json)

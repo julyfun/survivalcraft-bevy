@@ -141,9 +141,18 @@ fn mine(context: Context, mut players: Query<PlayerData>) {
             .unwrap_or(0)
             & 1023) as u16;
         let tool_block = catalog.blocks.get(&tool);
-        let power = tool_block
-            .and_then(|b| b.power.get(block.dig))
+        let power = profiles
+            .all()
+            .get(&tool)
+            .and_then(|p| p.power.get(block.dig))
             .copied()
+            .or_else(|| {
+                catalog
+                    .blocks
+                    .get(&tool)
+                    .and_then(|b| b.power.get(block.dig))
+                    .copied()
+            })
             .unwrap_or(0.);
         let duration = sc_world::miner::dig_time(
             block.resilience,

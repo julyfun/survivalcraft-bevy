@@ -60,24 +60,76 @@ pub fn set(value: u32, damage: u32) -> u32 {
     };
     (value & 0x3fff) | ((((value >> 14) & p.preserve) | (damage << p.shift)) << 14)
 }
-pub fn damage(value: u32, count: u32) -> u32 {
-    let p = properties(value);
-    if p.durability < 0 {
+pub fn damage_with_limit(value: u32, count: u32, durability: i32) -> u32 {
+    if durability < 0 {
         return value;
     }
+    let p = properties(value);
     let next = get(value).saturating_add(count);
-    if next <= p.durability as u32 {
+    if next <= durability as u32 {
         set(value, next)
     } else {
         p.replacement | (value & (p.replacement_mask << 14))
     }
 }
+pub fn damage(value: u32, count: u32) -> u32 {
+    damage_with_limit(value, count, properties(value).durability)
+}
+#[derive(bevy::prelude::Resource, Clone, Default)]
+pub struct Profiles {
+    pub break_probability: std::collections::BTreeMap<u16, f32>,
+    pub durability: std::collections::BTreeMap<u16, i32>,
+}
+
+impl Profiles {
+    pub fn break_probability(&self, id: u16) -> f32 {
+        self.break_probability.get(&id).copied().unwrap_or(0.)
+    }
+}
+
 pub fn active(inventory: &mut crate::inventory::Inventory, slot: usize, count: u32) {
+    active_inner(inventory, slot, count, &Profiles::default(), None);
+}
+
+pub fn active_with(
+    inventory: &mut crate::inventory::Inventory,
+    slot: usize,
+    count: u32,
+    profiles: &Profiles,
+    random: &mut sc_core::noise::Random,
+) {
+    active_inner(inventory, slot, count, profiles, Some(random));
+}
+
+fn active_inner(
+    inventory: &mut crate::inventory::Inventory,
+    slot: usize,
+    count: u32,
+    profiles: &Profiles,
+    random: Option<&mut sc_core::noise::Random>,
+) {
     let previous = inventory.slot(slot);
     if previous.count == 0 {
         return;
     }
-    let next = damage(previous.value, count);
+    let id = (previous.value & 1023) as u16;
+    let prob = profiles.break_probability(id);
+    if prob > 0.
+        && let Some(random) = random
+    {
+        for _ in 0..count {
+            if random.unit() < prob {
+                inventory.remove_slot(slot, 1);
+                return;
+            }
+        }
+    }
+    let durability = profiles
+        .durability
+        .get(&id)
+        .copied()
+        .unwrap_or_else(|| properties(previous.value).durability);
+    let next = damage_with_limit(previous.value, count, durability);
     if next != 0 {
         inventory.remove_slot(slot, previous.count);
         inventory.add_slot(slot, next, previous.count);

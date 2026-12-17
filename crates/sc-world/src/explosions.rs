@@ -6,6 +6,36 @@ use sc_core::noise::Random;
 use bevy::math::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+#[derive(bevy::prelude::Resource, Clone, Copy, Debug, PartialEq)]
+pub struct Propagation {
+    pub minimum_factor: f32,
+    pub pressure_exponent: f32,
+    pub damping: f32,
+    pub damping_start: usize,
+}
+
+impl Default for Propagation {
+    fn default() -> Self {
+        Self {
+            minimum_factor: 0.13,
+            pressure_exponent: 0.66,
+            damping: 5.,
+            damping_start: 7,
+        }
+    }
+}
+
+impl Propagation {
+    pub fn minimum(self, pressure: f32) -> f32 {
+        (self.minimum_factor * pow(pressure, 0.5)).max(1.)
+    }
+
+    pub fn pressure_at(self, pressure: f32, count: usize, iteration: usize) -> f32 {
+        let damping = self.damping * iteration.saturating_sub(self.damping_start) as f32;
+        pressure / (pow(count as f32, self.pressure_exponent) + damping)
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Properties {
     pub behaviors: String,
@@ -585,7 +615,8 @@ impl Kernel {
         pressure: f32,
         incendiary: bool,
     ) {
-        let minimum = (0.13 * pow(pressure, 0.5)).max(1.);
+        let propagation = Propagation::default();
+        let minimum = propagation.minimum(pressure);
         world.change(center, 0);
         let mut processed = Grid::new(center, true);
         let (mut current, mut delayed, mut ahead) = (Vec::new(), Vec::new(), Vec::new());
@@ -603,8 +634,7 @@ impl Kernel {
         while !current.is_empty() || !delayed.is_empty() {
             count += current.len();
             iteration += 1;
-            let damping = 5. * iteration.saturating_sub(7) as f32;
-            let value = pressure / (pow(count as f32, 0.66) + damping);
+            let value = propagation.pressure_at(pressure, count, iteration);
             if value >= minimum {
                 for point in &current {
                     let p = point.p;

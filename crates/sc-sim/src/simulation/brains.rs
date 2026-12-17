@@ -459,7 +459,14 @@ impl Engine<'_> {
             .ok_or("Brain identity missing")?
             .model
             .clone();
-        let Some(profile) = sc_world::navigation::data().profiles.get(&name) else {
+        let Some(profile) = self
+            .ecs
+            .resource::<sc_world::navigation::Profiles>()
+            .all()
+            .profiles
+            .get(&name)
+            .cloned()
+        else {
             return Ok(());
         };
         let xp = sc_world::creature_escape::data()
@@ -480,7 +487,7 @@ impl Engine<'_> {
             let state = behavior.navigation.get_or_insert_with(|| {
                 sc_world::creature_navigation::State::new(seed ^ 0x50494c54, seed ^ 0x4c4f434f, yaw)
             });
-            state.initialize(profile);
+            state.initialize(&profile);
             state.motion.speeds[0]
         };
         self.ecs

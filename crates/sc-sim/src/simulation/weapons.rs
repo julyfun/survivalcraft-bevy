@@ -141,6 +141,7 @@ struct Context<'w> {
     rules: Res<'w, Rules>,
     terrain: Res<'w, Terrain>,
     mining: Res<'w, sc_world::miner::Profiles>,
+    item_damage: Res<'w, sc_world::item_damage::Profiles>,
     throwing: Res<'w, sc_world::throwable::Profiles>,
     projectiles: Res<'w, sc_world::projectiles::Profiles>,
     launcher: ResMut<'w, Launcher>,
@@ -195,6 +196,7 @@ fn process(
                 rules: &context.rules,
                 terrain: &context.terrain,
                 mining: &context.mining,
+                item_damage: &context.item_damage,
                 throwing: &context.throwing,
                 projectiles: &context.projectiles,
                 launcher: &mut context.launcher,
@@ -266,6 +268,7 @@ struct Runtime<'a> {
     rules: &'a Rules,
     terrain: &'a Terrain,
     mining: &'a sc_world::miner::Profiles,
+    item_damage: &'a sc_world::item_damage::Profiles,
     throwing: &'a sc_world::throwable::Profiles,
     projectiles: &'a sc_world::projectiles::Profiles,
     launcher: &'a mut Launcher,
@@ -443,7 +446,16 @@ fn call(
     if let Some(wear) = out.wear
         && !pawn.equipment.inventory.creative
     {
-        sc_world::item_damage::active(&mut pawn.equipment.inventory, slot, wear);
+        let mut rng = sc_core::noise::Random::new(
+            runtime.rules.seed ^ runtime.frame.tick as u32 ^ pawn.id as u32,
+        );
+        sc_world::item_damage::active_with(
+            &mut pawn.equipment.inventory,
+            slot,
+            wear,
+            runtime.item_damage,
+            &mut rng,
+        );
     }
     let current = pawn.equipment.inventory.slot(slot);
     pawn.actions.weapon.binding = (current.count > 0).then_some((slot, current.value));

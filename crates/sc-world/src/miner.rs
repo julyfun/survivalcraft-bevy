@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Profile {
     pub id: u16,
     pub method: u8,
@@ -24,6 +24,14 @@ impl Profiles {
     }
     pub fn load() -> Result<Self, String> {
         Self::cached().cloned()
+    }
+
+    pub fn set_power(&mut self, id: u16, slot: usize, value: f32) {
+        if slot < 3
+            && let Some(profile) = Arc::make_mut(&mut self.0).get_mut(&id)
+        {
+            profile.power[slot] = value;
+        }
     }
     pub fn from_json(json: &str) -> Result<Self, String> {
         #[derive(Deserialize)]

@@ -25,6 +25,7 @@ pub enum Category {
 }
 #[derive(bevy::prelude::Resource, Clone)]
 pub struct Profiles(Arc<ProfileData>);
+#[derive(Clone)]
 pub struct Damage {
     pub attack: f32,
     pub fall: f32,
@@ -32,6 +33,7 @@ pub struct Damage {
     pub destruction_sound: String,
 }
 
+#[derive(Clone)]
 struct ProfileData {
     damage: HashMap<String, Damage>,
     entries: HashMap<String, Profile>,
@@ -141,6 +143,16 @@ impl Profiles {
     }
     pub fn get(&self, name: &str) -> &Profile {
         self.0.entries.get(name).unwrap_or(&self.0.fallback)
+    }
+
+    pub fn set_attack(&mut self, name: &str, value: f32) {
+        let data = Arc::make_mut(&mut self.0);
+        if let Some(d) = data.damage.get_mut(name) {
+            d.attack = value;
+        }
+        if let Some(e) = data.entries.get_mut(name) {
+            e.attack = value;
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 #![allow(dead_code, reason = "Workspace crate exposes shared items to downstream crates")]
 
 pub mod animal_eating;
+pub mod balance;
 pub mod bird_profile;
 pub mod blast;
 pub mod block_debris;

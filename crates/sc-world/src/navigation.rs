@@ -7,13 +7,13 @@ use crate::{
 use sc_core::noise::Random;
 use bevy::math::{IVec3, Vec2, Vec3};
 use serde::Deserialize;
-use std::collections::BTreeMap;
-#[derive(Deserialize)]
+use std::{collections::BTreeMap, sync::Arc};
+#[derive(Clone, Deserialize)]
 pub struct Properties {
     pub blocks: Vec<Block>,
     pub profiles: BTreeMap<String, Profile>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Block {
     pub id: u32,
     pub collidable: bool,
@@ -60,6 +60,28 @@ static DATA: Json<Properties> = Json::new(
     }
     Ok(())
 });
+
+#[derive(bevy::prelude::Resource, Clone)]
+pub struct Profiles(Arc<Properties>);
+
+impl Profiles {
+    pub fn load() -> Result<Self, String> {
+        DATA.get()
+            .map(|p| Self(Arc::new(p.clone())))
+            .map_err(str::to_owned)
+    }
+
+    pub fn all(&self) -> &Properties {
+        &self.0
+    }
+
+    pub fn set_walk_speed(&mut self, name: &str, value: f32) {
+        let data = Arc::make_mut(&mut self.0);
+        if let Some(profile) = data.profiles.get_mut(name) {
+            profile.walk_speed = value;
+        }
+    }
+}
 
 pub fn validate_metadata() -> Result<(), &'static str> {
     DATA.validate()

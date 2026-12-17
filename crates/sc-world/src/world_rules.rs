@@ -50,6 +50,7 @@ pub struct Rules {
     pub original_serialization_version: String,
     pub name: String,
     pub mode: Mode,
+    pub balance: crate::balance::Balance,
     pub adventure_respawn: bool,
     pub survival_mechanics: bool,
     pub friendly_fire: bool,
@@ -64,6 +65,7 @@ impl Default for Rules {
             original_serialization_version: "2.4".into(),
             name: String::new(),
             mode: Mode::Survival,
+            balance: crate::balance::Balance::default(),
             adventure_respawn: true,
             survival_mechanics: true,
             friendly_fire: true,
@@ -74,7 +76,7 @@ impl Default for Rules {
 }
 impl Rules {
     pub fn valid(&self) -> bool {
-        self.name.is_empty() || valid_name(&self.name)
+        (self.name.is_empty() || valid_name(&self.name)) && self.balance.validate().is_ok()
     }
     pub fn legacy(survival: bool) -> Self {
         Self {

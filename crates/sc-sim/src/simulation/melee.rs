@@ -220,6 +220,7 @@ fn finish(
     identities: Res<Identities>,
     rules: Res<Rules>,
     frame: Res<Frame>,
+    item_damage: Res<sc_world::item_damage::Profiles>,
     mut players: Query<(
         &mut Actions,
         &mut Equipment,
@@ -250,10 +251,15 @@ fn finish(
                     .kills += 1;
             }
             if rules.survival {
-                sc_world::item_damage::active(
+                let mut rng = sc_core::noise::Random::new(
+                    rules.seed ^ frame.tick as u32 ^ request.player as u32,
+                );
+                sc_world::item_damage::active_with(
                     &mut equipment.inventory,
                     usize::from(values.selected),
                     1,
+                    &item_damage,
+                    &mut rng,
                 );
             }
         }
