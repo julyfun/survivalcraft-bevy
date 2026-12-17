@@ -1945,7 +1945,7 @@ fn sync_menu_dialogs(
     let Some(kind) = desired else { return };
     let dialog = match kind {
         MenuDialog::List(selector) => {
-            options::selection_dialog(commands, selector, game.page, &browser.form, locale)
+            options::selection_dialog(commands, selector, game.page, locale)
         }
         MenuDialog::Skin(_) => {
             let Some(form) = browser.player_setup.as_ref() else {

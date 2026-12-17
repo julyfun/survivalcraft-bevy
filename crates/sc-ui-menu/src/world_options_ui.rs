@@ -76,7 +76,6 @@ pub(super) fn selection_dialog(
     commands: &mut Commands,
     selector: Selector,
     page: Page,
-    form: &Settings,
     locale: &I18n,
 ) -> frontend::ModalDialog {
     let title = match selector {
@@ -90,12 +89,7 @@ pub(super) fn selection_dialog(
         620.,
         420.,
         |p| {
-            let mut row = |key, description, action, selected| {
-                let title_color = if selected {
-                    Color::srgb_u8(128, 224, 128)
-                } else {
-                    Color::WHITE
-                };
+            let mut row = |key, description, action| {
                 let node = Node {
                     width: Val::Percent(100.),
                     padding: UiRect::axes(px(14.), px(12.)),
@@ -106,11 +100,7 @@ pub(super) fn selection_dialog(
                     ..default()
                 };
                 p.spawn((Button, action, node, BackgroundColor(Color::NONE)))
-                    .with_child((
-                        localized(key, 30.),
-                        TextColor(title_color),
-                        TextLayout::justify(Justify::Center),
-                    ))
+                    .with_child((localized(key, 30.), TextLayout::justify(Justify::Center)))
                     .with_child((
                         text(&sc_ui_hud::ui::widen_word_spaces(description, locale), 18.),
                         TextColor(Color::srgb_u8(144, 144, 144)),
@@ -131,7 +121,6 @@ pub(super) fn selection_dialog(
                             mode_key(mode),
                             locale.mode_description(Mode::ALL[mode as usize]),
                             Action::Choose(mode),
-                            mode == form.mode,
                         );
                     }
                 }
@@ -143,7 +132,6 @@ pub(super) fn selection_dialog(
                             key,
                             locale.text(&format!("{key}-description")),
                             Action::ChooseBalance(mode),
-                            mode == BalanceMode::from(&form.balance),
                         );
                     }
                 }
@@ -154,7 +142,6 @@ pub(super) fn selection_dialog(
                             key,
                             locale.text(&format!("{key}-description")),
                             Action::ChooseJoinAccess(access),
-                            access == form.join_access,
                         );
                     }
                 }
