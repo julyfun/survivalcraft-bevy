@@ -40,7 +40,7 @@ fn parse_version_tag(tag: &str) -> Option<&str> {
         count += 1;
         !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())
     });
-    (valid && matches!(count, 3 | 4)).then_some(v)
+    (valid && count == 3).then_some(v)
 }
 
 fn parse_git_describe(desc: &str) -> Option<(String, String, String)> {
@@ -76,14 +76,10 @@ fn compute_app_version(is_release: bool) -> String {
         return "unknown".to_string();
     };
 
-    if is_release {
-        if base.bytes().filter(|&b| b == b'.').count() == 2 {
-            format!("{base}.{count}")
-        } else {
-            base
-        }
-    } else {
-        format!("{base}-dev.{count}+{hash}")
+    match (is_release, count.as_str()) {
+        (true, "0") => format!("{base}.0"),
+        (true, _) => format!("{base}.{count}+{hash}"),
+        (false, _) => format!("{base}-dev.{count}+{hash}"),
     }
 }
 
