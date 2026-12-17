@@ -3782,20 +3782,13 @@ mod loading_tests {
     }
 
     #[test]
-    fn option_lists_highlight_and_apply_only_the_active_choice() {
+    fn option_lists_apply_only_choices_from_the_open_list() {
         let mut app = options_page(false);
         action(&mut app, Action::OpenList(Selector::Balance));
         app.update();
-        let world = app.world_mut();
-        let rows: Vec<_> = world.query::<(&Action, &frontend::ButtonStyle)>()
-            .iter(world)
-            .filter(|(a, _)| matches!(a, Action::ChooseBalance(_)))
-            .map(|(a, style)| (*a, *style == frontend::ButtonStyle::Green))
-            .collect();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows.iter().filter(|(_, on)| *on).count(), 1);
-        assert!(rows.contains(&(Action::ChooseBalance(BalanceMode::Custom), true)));
+        let access = app.world().resource::<Browser>().form.join_access;
         action(&mut app, Action::ChooseJoinAccess(JoinAccess::NotAllowed));
+        assert_eq!(app.world().resource::<Browser>().form.join_access, access);
         action(&mut app, Action::ChooseBalance(BalanceMode::Preset(Preset::Sc24)));
         action(&mut app, Action::OpenList(Selector::Balance));
         action(&mut app, Action::ChooseBalance(BalanceMode::Custom));

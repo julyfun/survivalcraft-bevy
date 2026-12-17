@@ -91,38 +91,30 @@ pub(super) fn selection_dialog(
         420.,
         |p| {
             let mut row = |key, description, action, selected| {
-                let style = if selected {
-                    frontend::ButtonStyle::Green
+                let title_color = if selected {
+                    Color::srgb_u8(128, 224, 128)
                 } else {
-                    frontend::ButtonStyle::Neutral
+                    Color::WHITE
                 };
                 let node = Node {
                     width: Val::Percent(100.),
                     padding: UiRect::axes(px(14.), px(12.)),
-                    margin: UiRect::bottom(px(4.)),
                     flex_shrink: 0.,
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
                     row_gap: px(4.),
                     ..default()
                 };
-                p.spawn((Button, action, frontend::styled_button(node, style)))
-                    .with_child((localized(key, 30.), TextLayout::justify(Justify::Center)))
+                p.spawn((Button, action, node, BackgroundColor(Color::NONE)))
                     .with_child((
-                        Node {
-                            max_width: Val::Percent(100.),
-                            ..default()
-                        },
-                        Pickable::IGNORE,
-                        children![(
-                            sc_ui_hud::ui::text(
-                                sc_ui_hud::ui::widen_word_spaces(description, locale),
-                                18.,
-                            ),
-                            TextColor(Color::srgb_u8(225, 225, 225)),
-                            TextLayout::justify(Justify::Center),
-                            Pickable::IGNORE,
-                        )],
+                        localized(key, 30.),
+                        TextColor(title_color),
+                        TextLayout::justify(Justify::Center),
+                    ))
+                    .with_child((
+                        text(&sc_ui_hud::ui::widen_word_spaces(description, locale), 18.),
+                        TextColor(Color::srgb_u8(144, 144, 144)),
+                        TextLayout::justify(Justify::Center),
                     ))
                     .observe(activate);
             };
