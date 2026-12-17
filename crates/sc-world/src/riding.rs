@@ -285,18 +285,15 @@ impl Steed {
             self.held = false;
         } else if !self.held && forward.abs() > 0.5 {
             self.held = true;
-            let gear = self
+            self.gear = self
                 .gear
                 .saturating_add_signed(forward.signum() as isize)
                 .min(4);
-            if gear != self.gear {
-                self.gear = gear;
-                self.remaining = match gear {
-                    0 => 1.25,
-                    4 => 8. + 4. * self.random.unit(),
-                    _ => 0.,
-                };
-            }
+            self.remaining = match self.gear {
+                0 => 1.25,
+                4 => 8. + 4. * self.random.unit(),
+                _ => 0.,
+            };
         }
         if self.remaining > 0. {
             self.remaining -= dt;
@@ -358,12 +355,14 @@ fn steed_shifts_once_per_press_and_times_out_at_both_limits() {
         assert_eq!(step(0.26, 0.), after);
         assert_eq!(step(1., 0.), after);
     }
+    assert_eq!(step(0., 5.), 1.);
     assert_eq!(step(1., 7.99), 1.);
     assert_eq!(step(1., 4.02), 0.66);
     for after in [0.33, 0., -0.33] {
         step(0., 0.);
         assert_eq!(step(-1., 0.), after);
     }
+    assert_eq!(step(0., 0.5), -0.33);
     assert_eq!(step(-1., 1.), -0.33);
     assert_eq!(step(-1., 0.25), 0.);
 }
