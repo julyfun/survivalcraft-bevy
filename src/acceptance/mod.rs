@@ -583,6 +583,11 @@ impl Peer {
             })
     }
 
+    fn fully_asleep(&self) -> bool {
+        self.you.as_ref().and_then(|v| v.sleep.as_ref())
+            .is_some_and(|s| s.sleeping && s.factor == 1.)
+    }
+
     fn accepted(&self, seq: u64) -> Option<bool> {
         self.results
             .iter()
@@ -593,6 +598,10 @@ impl Peer {
             .or_else(|| (self.you.as_ref()?.acknowledged >= seq).then_some(true))
     }
 }
+// Twenty 50 ms substeps per reference frame while everyone sleeps.
+pub(crate) const SLEEP_TICK: f64 =
+    sc_sim::simulation::rest::REFERENCE_HZ / sc_world::protocol::HZ;
+
 struct Harness {
     runtime: Runtime,
     peers: Vec<Peer>,
@@ -647,7 +656,13 @@ impl Harness {
             for p in &mut self.peers {
                 p.receive()?;
             }
-            if self.peers.iter().all(|p| !p.ready || p.tick == tick) {
+            // Sleep transitions force a snapshot, but steady sleep suppresses most ticks.
+            if self.peers.iter().all(|p| {
+                !p.ready || p.tick == tick
+                    || (p.fully_asleep()
+                        && self.runtime.core.player(p.id).and_then(|a| a.sleep.as_ref())
+                            .is_some_and(|s| s.sleeping() && s.factor == 1.))
+            }) {
                 break;
             }
             if Instant::now() >= deadline {
@@ -658,6 +673,25 @@ impl Harness {
             std::thread::sleep(Duration::from_millis(1));
         }
         Ok(())
+    }
+    // TCP carries quantized positions and no velocity. Check each replica against
+    // its transport projection and return the original physics state for assertions.
+    fn replicated_drops(&self) -> Result<Vec<sc_world::pickables::Pickable>, String> {
+        let drops: Vec<_> = self.runtime.core.simulation.pickables().cloned().collect();
+        let mut remote = Vec::new();
+        let mut receiver = sc_world::entity_wire::Receiver::default();
+        let items: Vec<_> = drops.iter().map(|p| (0., p)).collect();
+        sc_world::entity_wire::Sender::default().send(
+            &items, &[], self.runtime.core.tick(), usize::MAX, |data| {
+                receiver.apply(&mut remote, &mut Vec::new(), &data)?;
+                Ok(data.len())
+            },
+        )?;
+        for peer in &self.peers {
+            let expected = if matches!(peer.io, ClientIo::Local { .. }) { &drops } else { &remote };
+            require(&peer.pickables == expected, "Drop replica differs from authority")?;
+        }
+        Ok(drops)
     }
     fn wait(&mut self, f: impl Fn(&Self) -> bool) -> Result<(), String> {
         for _ in 0..200 {
@@ -7418,6 +7452,9 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                 let s = h.peers[p].send(Intent::Input(Input::default()))?;
                 h.wait(|h| h.peers[p].accepted(s) == Some(true))?;
             }
+            let step = |h: &mut Harness, input: Input| {
+                inventory_command(h, owner, Intent::Input(Input { active: true, ..input }), true)
+            };
             let mut forced = 0;
             let mut heavy = false;
             let mut min_stamina = 1f32;
@@ -7426,16 +7463,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
             let mut mining_checks = 0;
             if water {
                 for _ in 0..150 {
-                    let seq = h.peers[owner].send(Intent::Input(Input {
-                        active: true,
-                        ..Default::default()
-                    }))?;
-                    h.wait(|h| {
-                        h.peers[owner]
-                            .you
-                            .as_ref()
-                            .is_some_and(|v| v.acknowledged >= seq)
-                    })?;
+                    step(&mut h, Input::default())?;
                     let m = h
                         .runtime
                         .core
@@ -7454,16 +7482,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                 )?;
             } else if starving {
                 while h.runtime.core.simulation.time().calendar.game_time < 50.2 {
-                    let seq = h.peers[owner].send(Intent::Input(Input {
-                        active: true,
-                        ..Default::default()
-                    }))?;
-                    h.wait(|h| {
-                        h.peers[owner]
-                            .you
-                            .as_ref()
-                            .is_some_and(|v| v.acknowledged >= seq)
-                    })?;
+                    step(&mut h, Input::default())?;
                     if h.runtime.core.simulation.time().calendar.game_time < 49.9 {
                         require(
                             h.peers[owner].you.as_ref().unwrap().health == 1.,
@@ -7487,24 +7506,11 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                 )?;
             } else {
                 for frame in 0..420 {
-                    let seq = h.peers[owner].send(Intent::Input(Input {
-                        active: true,
+                    step(&mut h, Input {
                         jump: frame % 3 == 0,
                         ..Default::default()
-                    }))?;
-                    h.wait(|h| {
-                        h.peers[owner]
-                            .you
-                            .as_ref()
-                            .is_some_and(|v| v.acknowledged >= seq)
                     })?;
-                    let m = h.peers[owner]
-                        .you
-                        .as_ref()
-                        .unwrap()
-                        .metabolism
-                        .as_ref()
-                        .unwrap();
+                    let m = h.runtime.core.player(id).unwrap().metabolism.as_ref().unwrap();
                     min_stamina = min_stamina.min(m.stamina);
                     if m.stamina < 0.04 {
                         break;
@@ -7515,16 +7521,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                     "Normal jump requests did not consume stamina",
                 )?;
                 for _ in 0..30 {
-                    let seq = h.peers[owner].send(Intent::Input(Input {
-                        active: true,
-                        ..Default::default()
-                    }))?;
-                    h.wait(|h| {
-                        h.peers[owner]
-                            .you
-                            .as_ref()
-                            .is_some_and(|v| v.acknowledged >= seq)
-                    })?;
+                    step(&mut h, Input::default())?;
                 }
                 require(
                     h.peers[owner]
@@ -7552,21 +7549,16 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                     "Fatigue mining target was not observed glass",
                 )?;
                 for _ in 0..6 {
-                    let seq = h.peers[owner].send(Intent::Input(Input {
-                        active: true,
+                    step(&mut h, Input {
                         dig: true,
                         target: Some(observed.clone()),
                         ..Default::default()
-                    }))?;
-                    h.wait(|h| {
-                        h.peers[owner]
-                            .you
-                            .as_ref()
-                            .is_some_and(|v| v.acknowledged >= seq)
                     })?;
                     let v = h.peers[owner].you.as_ref().unwrap();
-                    let strength = v.metabolism.as_ref().unwrap().strength;
                     if let Some((_, progress)) = v.mining {
+                        // PlayerStatus can lag the mining snapshot on TCP.
+                        let player = h.runtime.core.player(id).unwrap();
+                        let strength = player.view.metabolism.as_ref().unwrap().strength;
                         require(
                             strength < 0.9
                                 && progress == (v.dig_time / (3. / strength)).clamp(0., 1.),
@@ -7580,16 +7572,7 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                 for recovered in [false, true] {
                     if recovered {
                         for _ in 0..420 {
-                            let seq = h.peers[owner].send(Intent::Input(Input {
-                                active: true,
-                                ..Default::default()
-                            }))?;
-                            h.wait(|h| {
-                                h.peers[owner]
-                                    .you
-                                    .as_ref()
-                                    .is_some_and(|v| v.acknowledged >= seq)
-                            })?;
+                            step(&mut h, Input::default())?;
                             if h.peers[owner]
                                 .you
                                 .as_ref()
@@ -7607,16 +7590,9 @@ pub fn metabolism() -> Result<serde_json::Value, String> {
                     let start = h.peers[owner].you.as_ref().unwrap().position[2];
                     let began = h.peers[owner].game_time;
                     for _ in 0..60 {
-                        let seq = h.peers[owner].send(Intent::Input(Input {
-                            active: true,
+                        step(&mut h, Input {
                             axes: [0., 0., 1.],
                             ..Default::default()
-                        }))?;
-                        h.wait(|h| {
-                            h.peers[owner]
-                                .you
-                                .as_ref()
-                                .is_some_and(|v| v.acknowledged >= seq)
                         })?;
                     }
                     rates.push(
@@ -8605,7 +8581,8 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
             h.wait(|h| {
                 h.peers[owner].pickables.len() == 1 && h.peers[observer].pickables.len() == 1
             })?;
-            let drop = h.peers[owner].pickables[0].clone();
+            let drops = h.replicated_drops()?;
+            let drop = &drops[0];
             require(
                 drop.position == position
                     && drop.velocity == [0., 0., -12.]
@@ -8681,7 +8658,7 @@ pub fn world_drops() -> Result<serde_json::Value, String> {
                     "Shared world drop lost items",
                 )?;
             }
-            let drops = h.peers[owner].pickables.clone();
+            let drops = h.replicated_drops()?;
             inventory_command(&mut h, owner, Intent::Save, true)?;
             h.wait(|h| h.peers[owner].saved)?;
             let saved = Core::open(h.runtime.core.launch_config(), catalog())?;
@@ -8789,7 +8766,7 @@ pub fn hotbars() -> Result<serde_json::Value, String> {
                 h.peers[owner].pickables.len() == 3 && h.peers[observer].pickables.len() == 3
             })?;
             let expected_counts = if creative { [1, 1, 1] } else { [5, 2, 1] };
-            for (i, p) in h.peers[owner].pickables.iter().enumerate() {
+            for (i, p) in h.replicated_drops()?.iter().enumerate() {
                 require(
                     p.value == [9, 3 | (1 << 14), 29][i]
                         && p.count == expected_counts[i]

@@ -399,7 +399,9 @@ fn lighting_core_paused_bounded_jobs_sky_epochs_climate_eviction_and_reload() {
             c.simulation.terrain_mut().ensure(IVec2::new(x, z));
         }
     }
-    c.edit(IVec3::new(-1, 66, -1), 31);
+    // Stand the torch on a solid block so support updates keep it in place.
+    c.edit(IVec3::new(-1, 65, -1), 3);
+    c.edit(IVec3::new(-1, 66, -1), 31 | (4 << 14));
     let elapsed = c.simulation.time().elapsed;
     let physical = c.revision();
     for _ in 0..1000 {

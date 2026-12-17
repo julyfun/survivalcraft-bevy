@@ -421,19 +421,13 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
-    assert!(remote_id.is_some());
+    let remote_id = remote_id.expect("TCP welcome");
     local.receive().unwrap();
     type Frames = std::collections::BTreeMap<u64, serde_json::Value>;
-    fn drain(io: &mut ClientIo, frames: &mut Frames, expected: u64) -> bool {
-        let mut acknowledged = false;
+    fn drain(io: &mut ClientIo, frames: &mut Frames) {
         for m in io.receive().unwrap() {
             match m {
-                ServerMessage::Result {
-                    sequence, accepted, ..
-                } if sequence == expected => {
-                    assert!(accepted);
-                    acknowledged = true;
-                }
+                ServerMessage::Result { accepted, reason, .. } => assert!(accepted, "{reason}"),
                 ServerMessage::MovingBlocks {
                     tick,
                     active,
@@ -444,7 +438,6 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
                 _ => {}
             }
         }
-        acknowledged
     }
     let mut local_frames = std::collections::BTreeMap::new();
     let mut remote_frames = std::collections::BTreeMap::new();
@@ -491,24 +484,23 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
             .unwrap();
         // Both transports must register this input before the accelerated
         // simulation tick. TCP delivery is not synchronous with send().
-        let mut acknowledged = [false; 2];
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !acknowledged.into_iter().all(|a| a) && Instant::now() < deadline {
+        while [id, remote_id].into_iter().any(|player| {
+            runtime.core.player(player).unwrap().view.acknowledged < sequence
+        }) {
+            assert!(Instant::now() < deadline, "input {sequence} not admitted");
             runtime.poll_io();
-            acknowledged[0] |= drain(&mut local, &mut local_frames, sequence);
-            acknowledged[1] |= drain(&mut remote, &mut remote_frames, sequence);
-            if !acknowledged.into_iter().all(|a| a) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            drain(&mut local, &mut local_frames);
+            drain(&mut remote, &mut remote_frames);
+            std::thread::yield_now();
         }
-        assert!(acknowledged.into_iter().all(|a| a));
         runtime.cycle();
         began |= runtime.core.simulation.moving_active().next().is_some();
         for (io, frames) in [
             (&mut local, &mut local_frames),
             (&mut remote, &mut remote_frames),
         ] {
-            drain(io, frames, 0);
+            drain(io, frames);
         }
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -516,8 +508,8 @@ fn ordinary_mining_replicates_the_same_fall_to_local_and_tcp_clients() {
     let deadline = Instant::now() + Duration::from_secs(2);
     while remote_frames != local_frames && Instant::now() < deadline {
         runtime.poll_io();
-        drain(&mut local, &mut local_frames, 0);
-        drain(&mut remote, &mut remote_frames, 0);
+        drain(&mut local, &mut local_frames);
+        drain(&mut remote, &mut remote_frames);
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(began, "ordinary mining must start a fall");

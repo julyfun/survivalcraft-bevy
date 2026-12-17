@@ -1,3 +1,4 @@
+use crate::acceptance::SLEEP_TICK;
 use sc_sim::authority::{Config, Core};
 use sc_world::{
     catalog::Catalog,
@@ -149,11 +150,11 @@ fn sleep_authority_requires_every_connected_living_player_to_be_fully_asleep() {
     advance(&mut core, &[id, other], 110);
     let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id, other], 1);
-    assert!((core.simulation.time().elapsed - elapsed - 2.).abs() < 0.00001);
+    assert!((core.simulation.time().elapsed - elapsed - SLEEP_TICK).abs() < 0.00001);
     core.disconnect(other);
     let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id], 1);
-    assert!((core.simulation.time().elapsed - elapsed - 2.).abs() < 0.00001);
+    assert!((core.simulation.time().elapsed - elapsed - SLEEP_TICK).abs() < 0.00001);
     // A real late join vetoes the next batch; leaving resumes the same policy.
     let (late, _) = core.join("Late awake player".into(), None).unwrap();
     let elapsed = core.simulation.time().elapsed;
@@ -166,7 +167,7 @@ fn sleep_authority_requires_every_connected_living_player_to_be_fully_asleep() {
     advance(&mut core, &[id], 1);
     let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id], 1);
-    assert!((core.simulation.time().elapsed - elapsed - 2.).abs() < 0.00001);
+    assert!((core.simulation.time().elapsed - elapsed - SLEEP_TICK).abs() < 0.00001);
     command(&mut core, id, Intent::WakeUp).unwrap();
     let elapsed = core.simulation.time().elapsed;
     advance(&mut core, &[id], 1);
@@ -190,7 +191,7 @@ fn sleep_authority_midnight_wakes_at_original_day_start_without_fixed_duration()
     while core.player(id).unwrap().sleep.as_ref().unwrap().sleeping() {
         let elapsed = core.simulation.time().elapsed;
         advance(&mut core, &[id], 1);
-        assert!(core.simulation.time().elapsed - elapsed <= 2.00001);
+        assert!(core.simulation.time().elapsed - elapsed <= SLEEP_TICK + 0.00001);
         frames += 1;
         assert!(frames < 600);
     }

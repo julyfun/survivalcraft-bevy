@@ -165,7 +165,7 @@ fn death_inventory_authority_actual_mode_edits_local_tcp_save_reload_and_respawn
                 (9, 5),
                 (90, 1),
             ];
-            let drops = &h.peers[owner].pickables;
+            let drops = h.replicated_drops().unwrap();
             assert_eq!(
                 drops.iter().map(|p| (p.value, p.count)).collect::<Vec<_>>(),
                 expected
@@ -175,17 +175,7 @@ fn death_inventory_authority_actual_mode_edits_local_tcp_save_reload_and_respawn
                     .iter()
                     .all(|p| p.position == point && p.creation_time == age)
             );
-            assert_eq!(
-                h.peers[other]
-                    .pickables
-                    .iter()
-                    .map(|p| (p.id, p.value, p.count, p.velocity))
-                    .collect::<Vec<_>>(),
-                drops
-                    .iter()
-                    .map(|p| (p.id, p.value, p.count, p.velocity))
-                    .collect::<Vec<_>>()
-            );
+
             assert_eq!(h.peers[other].you.as_ref().unwrap().health, other_health);
             assert_eq!(h.runtime.core.simulation.time().elapsed, age);
             assert_eq!(h.runtime.core.player(id).unwrap().view.level, 5.);

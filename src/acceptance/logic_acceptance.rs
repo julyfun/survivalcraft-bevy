@@ -139,6 +139,7 @@ fn logic_gate_authority_all_six_truth_rotation_dig_place_support_local_tcp_modes
                             .by_face
                             .contains_key(&sc_electric::electricity::CellFace::new(gate.to_array(), 4))
                             && observed(h, who, a).is_some()
+                            && observed(h, who, b).is_some()
                             && observed(h, who, lamp).is_some()
                     },
                 );

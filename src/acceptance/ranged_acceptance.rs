@@ -263,6 +263,7 @@ fn ranged_authority_wall_water_blind_level_chest_lease_disconnect() {
         request.use_item = true;
         request.aim_started = true;
         let cell = IVec3::new(0, 66, -2);
+        h.wait(|h| h.peers[who].chunks.contains_key(&key(cell))).unwrap();
         request.target = Some(Target {
             cell: cell.to_array(),
             value: 45,

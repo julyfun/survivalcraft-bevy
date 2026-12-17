@@ -64,15 +64,10 @@ fn mixed_transport_sleep_accelerates_only_with_both_players_asleep_and_pauses_af
         });
         h.pump().unwrap();
         for (peer, sequence) in peers.into_iter().zip(sequences) {
-            assert_eq!(h.peers[peer].accepted(sequence), Some(true));
+            let player = h.runtime.core.player(h.peers[peer].id).unwrap();
+            assert_eq!(player.view.acknowledged, sequence);
+            assert_ne!(h.peers[peer].accepted(sequence), Some(false));
         }
-    };
-    let fully_asleep = |h: &Harness, peer: usize| {
-        h.peers[peer]
-            .you
-            .as_ref()
-            .and_then(|view| view.sleep.as_ref())
-            .is_some_and(|sleep| sleep.sleeping && sleep.factor == 1.)
     };
     let elapsed = |h: &Harness| h.runtime.core.simulation.time().elapsed;
 
@@ -89,27 +84,27 @@ fn mixed_transport_sleep_accelerates_only_with_both_players_asleep_and_pauses_af
         for _ in 0..120 {
             tick(&mut h, peers, true);
         }
-        assert!(fully_asleep(&h, owner));
-        assert!(!fully_asleep(&h, other));
+        assert!(h.peers[owner].fully_asleep());
+        assert!(!h.peers[other].fully_asleep());
         assert!((elapsed(&h) - start - 4.).abs() < 0.00002);
 
         inventory_command(&mut h, other, Intent::Sleep, true).unwrap();
         for _ in 0..120 {
             tick(&mut h, peers, true);
-            if peers.into_iter().all(|peer| fully_asleep(&h, peer)) {
+            if peers.into_iter().all(|peer| h.peers[peer].fully_asleep()) {
                 break;
             }
         }
-        assert!(peers.into_iter().all(|peer| fully_asleep(&h, peer)));
+        assert!(peers.into_iter().all(|peer| h.peers[peer].fully_asleep()));
         let start = elapsed(&h);
         let before_tick = h.runtime.core.tick();
         tick(&mut h, peers, true);
         assert_eq!(h.runtime.core.tick(), before_tick + 1);
         // The first accelerated tick starts with the previous frame's delta.
-        assert!((elapsed(&h) - start - (f64::from(DT) + 39. * f64::from(0.05f32))).abs() < 0.00002);
+        assert!((elapsed(&h) - start - (SLEEP_TICK - 0.05 + f64::from(DT))).abs() < 0.00002);
         let start = elapsed(&h);
         tick(&mut h, peers, true);
-        assert!((elapsed(&h) - start - 2.).abs() < 0.00002);
+        assert!((elapsed(&h) - start - SLEEP_TICK).abs() < 0.00002);
 
         let can_wake = |h: &Harness, peer: usize| {
             h.peers[peer]
