@@ -1522,22 +1522,10 @@ pub fn receive(
                 }
                 client.snapshot_acknowledged = you.acknowledged;
                 client.can_mount = you.can_mount;
-                let sync_ride = client.riding.map(|r| (r.mount, r.phase))
-                    != you.riding.map(|r| (r.mount, r.phase))
-                    || you
-                        .riding
-                        .is_some_and(|r| r.phase != sc_world::riding::Phase::Riding);
-                client.riding = you.riding;
-                client.aim = you.aim;
-                client.ranged = you.ranged;
-                if sync_ride || snap_camera {
-                    camera.1.last_mount = None;
-                }
-                if sync_ride
-                    || game
-                        .sleep
-                        .as_ref()
-                        .is_some_and(sc_world::sleep::View::blocked)
+                if game
+                    .sleep
+                    .as_ref()
+                    .is_some_and(sc_world::sleep::View::blocked)
                 {
                     camera.1.yaw = you.yaw;
                     camera.1.pitch = you.pitch;
@@ -1559,12 +1547,8 @@ pub fn receive(
                 game.poking = you.poking;
                 game.dig_time = you.dig_time;
                 if game.intro.is_none() && game.health > 0. {
-                    camera.1.motion.push(
-                        Vec3::from_array(you.position),
-                        tick,
-                        Instant::now(),
-                        snap_camera,
-                    );
+                    let (transform, player) = &mut *camera;
+                    player.snapshot(transform, &you, client.riding, tick, snap_camera);
                     if snap_camera {
                         camera.1.bob = Default::default();
                         camera.0.translation = Vec3::from_array(you.position);
@@ -1572,6 +1556,9 @@ pub fn receive(
                 } else {
                     camera.1.motion = Default::default();
                 }
+                client.riding = you.riding;
+                client.aim = you.aim;
+                client.ranged = you.ranged;
                 client.others = others;
             }
             ServerMessage::Chunk(data) => {
@@ -1847,6 +1834,7 @@ pub fn send_input(
     let advancing = time.delta_secs() > 0.;
     if advancing && let (Some(world), Some(camera)) = (&world, &mut camera) {
         let enabled = game.playing
+            && client.riding.is_none()
             && game.health > 0.
             && game.intro.is_none()
             && !game.sleep.as_ref().is_some_and(sc_world::sleep::View::blocked);

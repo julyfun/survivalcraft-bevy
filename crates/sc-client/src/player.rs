@@ -1,7 +1,8 @@
 //! Local player camera component and audio helpers.
 //! Input handling lives in `sc-ui-hud::player_input`.
-use crate::{Session, client::Client};
-use bevy::prelude::*;
+use crate::{Session, camera_motion::Eye, client::Client};
+use bevy::{platform::time::Instant, prelude::*};
+use sc_world::{creature_roaming::normalize_angle, protocol::PlayerMotion, riding::RidingView};
 
 #[derive(Component)]
 pub struct Player {
@@ -25,6 +26,56 @@ impl Default for Player {
 }
 
 impl Player {
+    pub(crate) fn snapshot(
+        &mut self,
+        camera: &Transform,
+        you: &PlayerMotion,
+        previous: Option<RidingView>,
+        tick: u64,
+        reset: bool,
+    ) {
+        let now = Instant::now();
+        let transition =
+            |ride: RidingView| ride.seated().is_none().then_some((ride.mount, ride.phase));
+        let from = previous.and_then(transition);
+        let to = you.riding.and_then(transition);
+        let mut yaw = self.motion.heading();
+        if reset {
+            self.last_mount = None;
+            yaw = you.yaw;
+        } else if from.is_some() || to.is_some() {
+            if to.is_some() && from != to {
+                // Start where walking prediction or the rendered seat left the camera.
+                yaw = camera.rotation.to_euler(EulerRot::YXZ).0;
+                self.yaw = yaw;
+                self.motion.push(
+                    Eye {
+                        position: camera.translation,
+                        yaw,
+                        seated: 0.,
+                    },
+                    tick,
+                    now,
+                    true,
+                );
+            }
+            // Only the body's turn is authoritative. Preserve local look input.
+            self.yaw =
+                (self.yaw + normalize_angle(you.yaw - yaw)).rem_euclid(std::f32::consts::TAU);
+            yaw = you.yaw;
+        }
+        self.motion.push(
+            Eye {
+                position: you.position.into(),
+                yaw,
+                seated: f32::from(you.riding.and_then(RidingView::seated).is_some()),
+            },
+            tick,
+            now,
+            reset,
+        );
+    }
+
     pub fn update_camera(
         &mut self,
         camera: &mut Transform,
@@ -37,9 +88,11 @@ impl Player {
             self.last_mount = None;
             return;
         }
+        let sample = self.motion.sample(Instant::now());
+        let turn = sample.map_or(0., |eye| normalize_angle(eye.yaw - self.motion.heading()));
         let mount = client
             .riding
-            .and_then(sc_world::riding::RidingView::seated)
+            .and_then(RidingView::seated)
             .and_then(|id| client.creatures.iter().find(|c| c.id == id));
         let previous = std::mem::replace(&mut self.last_mount, mount.map(|c| (c.id, c.yaw)));
         if let Some(mount) = mount {
@@ -49,14 +102,15 @@ impl Player {
             (self.yaw, self.pitch) =
                 sc_world::riding::riding_look(self.yaw, self.pitch, previous, mount.yaw);
             if let Some((eye, yaw)) = client.avatar.and_then(|a| a.seated_eye(seats)) {
-                let relative = sc_world::creature_roaming::normalize_angle(self.yaw - mount.yaw);
-                camera.translation = eye;
-                camera.rotation = Quat::from_euler(EulerRot::YXZ, yaw + relative, self.pitch, 0.);
+                let seated = sample.map_or(1., |s| s.seated);
+                camera.translation = sample.map_or(eye, |s| s.position.lerp(eye, seated));
+                let heading = self.yaw + turn + normalize_angle(yaw - mount.yaw) * seated;
+                camera.rotation = Quat::from_euler(EulerRot::YXZ, heading, self.pitch, 0.);
                 return;
             }
         }
-        if control || mount.is_some() {
-            camera.rotation = Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, 0.);
+        if control || client.riding.is_some() || turn != 0. {
+            camera.rotation = Quat::from_euler(EulerRot::YXZ, self.yaw + turn, self.pitch, 0.);
         }
         if client.prediction.ready()
             && game.playing
@@ -67,8 +121,8 @@ impl Player {
         {
             return;
         }
-        if let Some(position) = self.motion.sample(bevy::platform::time::Instant::now()) {
-            camera.translation = position;
+        if let Some(eye) = sample {
+            camera.translation = eye.position;
         }
     }
 }

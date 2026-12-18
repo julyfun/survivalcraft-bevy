@@ -32,12 +32,24 @@ pub trait Sample: Clone + PartialEq {
     fn blend(&self, target: &Self, alpha: f32) -> Self;
 }
 
-impl Sample for Vec3 {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Eye {
+    pub position: Vec3,
+    pub yaw: f32,
+    pub seated: f32,
+}
+
+impl Sample for Eye {
     fn position(&self) -> Vec3 {
-        *self
+        self.position
     }
     fn blend(&self, target: &Self, alpha: f32) -> Self {
-        self.lerp(*target, alpha)
+        Self {
+            position: self.position.lerp(target.position, alpha),
+            yaw: self.yaw
+                + sc_world::creature_roaming::normalize_angle(target.yaw - self.yaw) * alpha,
+            seated: self.seated.lerp(target.seated, alpha),
+        }
     }
 }
 
@@ -92,10 +104,10 @@ impl<T: Sample> Segment<T> {
 
 #[derive(Default)]
 pub struct Motion {
-    segment: Option<Segment<Vec3>>,
+    segment: Option<Segment<Eye>>,
 }
 impl Motion {
-    pub fn push(&mut self, target: Vec3, tick: u64, now: Instant, reset: bool) {
+    pub(crate) fn push(&mut self, target: Eye, tick: u64, now: Instant, reset: bool) {
         if let Some(segment) = &mut self.segment
             && !reset
         {
@@ -104,7 +116,11 @@ impl Motion {
             self.segment = Some(Segment::new(target, tick, now));
         }
     }
-    pub fn sample(&self, now: Instant) -> Option<Vec3> {
+    pub(crate) fn heading(&self) -> f32 {
+        self.segment.as_ref().map_or(0., |s| s.target.yaw)
+    }
+
+    pub(crate) fn sample(&self, now: Instant) -> Option<Eye> {
         self.segment.as_ref().map(|s| s.sample(now))
     }
 }
@@ -113,19 +129,41 @@ impl Motion {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn eye(position: Vec3) -> Eye {
+        Eye {
+            position,
+            ..default()
+        }
+    }
+
+    #[test]
+    fn eye_heading_crosses_zero_on_the_short_arc() {
+        let a = Eye {
+            yaw: 0.1,
+            ..default()
+        };
+        let b = Eye {
+            yaw: std::f32::consts::TAU - 0.3,
+            ..default()
+        };
+        assert!((a.blend(&b, 0.5).yaw + 0.1).abs() < 1e-5);
+    }
+
     #[test]
     fn thirty_hz_authority_has_continuous_120_hz_presentation_and_no_extrapolation() {
         let start = Instant::now();
         let mut motion = Motion::default();
-        motion.push(Vec3::ZERO, 0, start, true);
+        motion.push(eye(Vec3::ZERO), 0, start, true);
         let mut previous = Vec3::ZERO;
         for tick in 1..=30 {
             let at = start + Duration::from_secs_f64(tick as f64 / 30.);
-            motion.push(Vec3::X * tick as f32 * 0.1, tick, at, false);
+            motion.push(eye(Vec3::X * tick as f32 * 0.1), tick, at, false);
             for frame in 1..=4 {
                 let p = motion
                     .sample(at + Duration::from_secs_f32(frame as f32 / 120.))
-                    .unwrap();
+                    .unwrap()
+                    .position;
                 assert!(p.x > previous.x);
                 assert!((p.x - previous.x - 0.025).abs() < 0.00001);
                 previous = p;
@@ -133,22 +171,28 @@ mod tests {
         }
         assert_eq!(
             motion.sample(start + Duration::from_secs(5)),
-            Some(Vec3::X * 3.)
+            Some(eye(Vec3::X * 3.))
         );
     }
     #[test]
     fn stationary_packets_do_not_restart_blends_and_resets_snap() {
         let now = Instant::now();
         let mut m = Motion::default();
-        m.push(Vec3::ZERO, 0, now, true);
-        m.push(Vec3::X, 1, now, false);
-        m.push(Vec3::X, 2, now + Duration::from_millis(10), false);
-        assert_eq!(m.sample(now + Duration::from_millis(40)), Some(Vec3::X));
-        m.push(Vec3::ZERO, 0, now, false);
-        assert_eq!(m.sample(now + Duration::from_millis(40)), Some(Vec3::X));
-        m.push(Vec3::Y, 3, now, true);
-        assert_eq!(m.sample(now), Some(Vec3::Y));
-        m.push(Vec3::splat(100.), 4, now, false);
-        assert_eq!(m.sample(now), Some(Vec3::splat(100.)));
+        m.push(eye(Vec3::ZERO), 0, now, true);
+        m.push(eye(Vec3::X), 1, now, false);
+        m.push(eye(Vec3::X), 2, now + Duration::from_millis(10), false);
+        assert_eq!(
+            m.sample(now + Duration::from_millis(40)),
+            Some(eye(Vec3::X))
+        );
+        m.push(eye(Vec3::ZERO), 0, now, false);
+        assert_eq!(
+            m.sample(now + Duration::from_millis(40)),
+            Some(eye(Vec3::X))
+        );
+        m.push(eye(Vec3::Y), 3, now, true);
+        assert_eq!(m.sample(now), Some(eye(Vec3::Y)));
+        m.push(eye(Vec3::splat(100.)), 4, now, false);
+        assert_eq!(m.sample(now), Some(eye(Vec3::splat(100.))));
     }
 }
