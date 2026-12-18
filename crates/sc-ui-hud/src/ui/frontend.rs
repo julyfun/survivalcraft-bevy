@@ -1,18 +1,19 @@
-use sc_client::{
-    Page,
-    Session,
-};
-use sc_i18n::i18n::Localized;
 use bevy::{
     audio::Volume,
     image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor},
-    picking::{events::PointerDrag, hover::Hovered, pointer::PointerButton},
+    picking::{
+        events::{PointerDrag, PointerState},
+        hover::Hovered,
+        pointer::{PointerAction, PointerButton, PointerId, PointerInput},
+    },
     prelude::*,
     render::render_resource::AsBindGroup,
     shader::ShaderRef,
     ui::{InteractionDisabled, Pressed, UiSystems},
     ui_render::prelude::UiMaterialPlugin,
 };
+use sc_client::{Page, Session};
+use sc_i18n::i18n::Localized;
 
 pub fn install(app: &mut App) {
     app.add_plugins(UiMaterialPlugin::<Panorama>::default())
@@ -22,7 +23,7 @@ pub fn install(app: &mut App) {
         .add_systems(PostUpdate, style_buttons.before(UiSystems::Layout))
         .add_systems(Update, animate.after(super::refresh))
         .add_systems(Update, scroll_panorama.after(switch_page))
-        .add_systems(Update, update_scrollbars)
+        .add_systems(Update, (scroll_motion, update_scrollbars).chain())
         .add_observer(drag_scroll_area);
 }
 
@@ -179,15 +180,10 @@ pub const DISABLED_TEXT: Color = Color::srgb_u8(160, 160, 160);
 pub const SLIDER_THUMB_SIZE: Vec2 = Vec2::new(30., 45.);
 
 pub fn slider_thumb() -> impl Bundle {
-    slider_thumb_at(Val::Auto)
-}
-
-pub fn slider_thumb_at(left: Val) -> impl Bundle {
     (
         bevel(
             Node {
                 position_type: PositionType::Absolute,
-                left,
                 width: Val::Px(SLIDER_THUMB_SIZE.x),
                 height: Val::Px(SLIDER_THUMB_SIZE.y),
                 ..default()
@@ -345,6 +341,14 @@ pub fn scroll_area_with_padding(
     scroll
 }
 
+#[derive(Component)]
+struct ScrollMotion {
+    pointer: PointerId,
+    delta: f32,
+    velocity: f32,
+    overscroll: f32,
+}
+
 fn drag_scroll_area(
     mut event: On<PointerDrag>,
     scale: Res<UiScale>,
@@ -352,10 +356,10 @@ fn drag_scroll_area(
     mut commands: Commands,
     parents: Query<&ChildOf>,
     pressed: Query<(), With<Pressed>>,
-    mut scrollers: Query<(&Node, &ComputedNode, &mut ScrollPosition)>,
+    scrollers: Query<(&Node, &ComputedNode)>,
 ) {
     if event.button == PointerButton::Primary
-        && let Ok((node, computed, mut position)) = scrollers.get_mut(event.entity)
+        && let Ok((node, computed)) = scrollers.get(event.entity)
         && node.overflow.y == OverflowAxis::Scroll
         && active.contains(event.entity)
     {
@@ -364,7 +368,21 @@ fn drag_scroll_area(
             return;
         }
         event.propagate(false);
-        position.y = (position.y - event.delta.y / scale.0).clamp(0., range);
+        let pointer = event.pointer.id;
+        let delta = event.delta.y / scale.0;
+        commands
+            .entity(event.entity)
+            .entry::<ScrollMotion>()
+            .or_insert(ScrollMotion {
+                pointer,
+                delta: 0.,
+                velocity: 0.,
+                overscroll: 0.,
+            })
+            .and_modify(move |mut motion| {
+                motion.pointer = pointer;
+                motion.delta -= delta;
+            });
         if event.distance.length() > 8. {
             let target = event.original_event_target();
             for entity in std::iter::once(target)
@@ -375,6 +393,85 @@ fn drag_scroll_area(
                     commands.entity(entity).remove::<Pressed>();
                 }
             }
+        }
+    }
+}
+
+fn scroll_motion(
+    time: Res<Time<Real>>,
+    pointers: Res<PointerState>,
+    mut input: MessageReader<PointerInput>,
+    active: super::panel_motion::ActivePanel,
+    mut commands: Commands,
+    mut panels: Query<(
+        Entity,
+        &ComputedNode,
+        &InheritedVisibility,
+        &Children,
+        &mut ScrollPosition,
+        &mut ScrollMotion,
+    )>,
+    mut transforms: Query<&mut UiTransform>,
+) {
+    let dt = time.delta_secs().min(0.1);
+    let interrupt = input.read().any(|p| {
+        matches!(
+            p.action,
+            PointerAction::Press(PointerButton::Primary)
+                | PointerAction::Cancel
+                | PointerAction::Scroll { .. }
+        )
+    });
+    input.clear();
+    for (entity, node, visible, children, mut scroll, mut motion) in &mut panels {
+        let max = scroll_range(node);
+        let dragging = pointers
+            .get(motion.pointer, PointerButton::Primary)
+            .is_some_and(|state| !state.dragging.is_empty());
+        if interrupt {
+            motion.velocity = 0.;
+        }
+        let mut y = scroll.y + motion.overscroll;
+        if !visible.get() || !active.contains(entity) || max == 0. {
+            motion.velocity = 0.;
+            y = scroll.y;
+        } else if dragging || motion.delta != 0. {
+            let delta = std::mem::take(&mut motion.delta);
+            y += delta;
+            if dt > 0. {
+                let speed = delta / dt;
+                let rate = if speed.abs() >= motion.velocity.abs() {
+                    16.
+                } else {
+                    20.
+                };
+                motion.velocity = motion.velocity.lerp(speed, (rate * dt).min(1.));
+            }
+        } else {
+            motion.velocity *= 0.33_f32.powf(dt);
+            if motion.velocity.abs() < 40. {
+                motion.velocity = 0.;
+            }
+            y += motion.velocity * dt;
+        }
+        let position = y.clamp(0., max);
+        let mut excess = (y - position).clamp(-50., 50.);
+        if !dragging && excess != 0. {
+            motion.velocity = 0.;
+            excess = excess.signum() * (excess.abs() - 6. * dt * (excess.abs() + 5.)).max(0.);
+        }
+        scroll.y = position;
+        // Bevy clamps layout scroll offsets. Translate only the excess inside the clip.
+        if excess != motion.overscroll {
+            for child in children {
+                if let Ok(mut transform) = transforms.get_mut(*child) {
+                    transform.translation.y = px(-excess);
+                }
+            }
+            motion.overscroll = excess;
+        }
+        if !dragging && motion.velocity == 0. && excess == 0. {
+            commands.entity(entity).remove::<ScrollMotion>();
         }
     }
 }

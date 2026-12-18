@@ -5,8 +5,8 @@ use bevy::{
     picking::hover::PointerCaptureMap,
     prelude::*,
     ui_widgets::{
-        Activate, Button, ScrollArea, Slider, SliderDragState, SliderPrecision, SliderRange,
-        SliderStep, SliderValue, TrackClick, ValueChange,
+        Activate, Button, ScrollArea, SliderDragState, SliderRange, SliderStep, SliderValue,
+        ValueChange,
     },
     window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode},
 };
@@ -209,12 +209,12 @@ enum Setting {
 }
 
 impl Setting {
-    fn range(self) -> (f32, f32, f32, i32) {
+    fn range(self) -> (f32, f32, f32) {
         match self {
-            Self::Distance => (0., (ViewDistance::LEVELS.len() - 1) as f32, 1., 0),
-            Self::DarkAreaBrightness => (0., 10., 1., 0),
-            Self::MoveSensitivity | Self::LookSensitivity => (0., 1., 0.05, 2),
-            Self::UiScale => (50., 100., 5., 0),
+            Self::Distance => (0., (ViewDistance::LEVELS.len() - 1) as f32, 1.),
+            Self::DarkAreaBrightness => (0., 10., 1.),
+            Self::MoveSensitivity | Self::LookSensitivity => (0., 1., 0.05),
+            Self::UiScale => (50., 100., 5.),
         }
     }
 
@@ -228,9 +228,6 @@ impl Setting {
         }
     }
 }
-
-#[derive(Component)]
-struct Thumb(Setting);
 
 #[derive(Component)]
 enum Label {
@@ -268,35 +265,19 @@ fn setting_button(parent: &mut ChildSpawnerCommands, option: Toggle) {
 }
 
 fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
-    let (min, max, step, precision) = setting.range();
+    let (min, max, step) = setting.range();
     let label = Label::Slider(setting);
     option_rows::row(parent, label.name(), Color::WHITE, |p| {
         option_rows::slider(
             p,
             (
-                Slider {
-                    track_click: if matches!(setting, Setting::UiScale) {
-                        TrackClick::Drag
-                    } else {
-                        TrackClick::Snap
-                    },
-                    ..default()
-                },
                 SliderRange::new(min, max),
                 SliderStep(step),
-                SliderPrecision(precision),
                 SliderValue(value),
                 setting,
             ),
-            (
-                Node {
-                    width: Val::Percent(100.),
-                    height: Val::Px(6.),
-                    ..default()
-                },
-                BackgroundColor(Color::srgb_u8(24, 112, 0)),
-            ),
-            (Thumb(setting), frontend::slider_thumb()),
+            BackgroundColor(option_rows::TRACK_COLOR),
+            true,
         )
         .observe(slide);
         p.spawn((
@@ -314,6 +295,10 @@ fn slider(parent: &mut ChildSpawnerCommands, setting: Setting, value: f32) {
 pub fn install(app: &mut App) {
     app.init_resource::<SaveFailures>()
         .add_systems(Startup, setup)
+        .add_systems(
+            PostUpdate,
+            option_rows::position_thumbs.before(bevy::ui::UiSystems::Layout),
+        )
         .add_systems(Update, (update, draw, draw_save_failure).chain());
 }
 
@@ -667,7 +652,7 @@ fn update(
     let delta =
         i32::from(keys.just_pressed(KeyCode::Equal)) - i32::from(keys.just_pressed(KeyCode::Minus));
     if delta != 0 {
-        let (min, max, step, _) = Setting::LookSensitivity.range();
+        let (min, max, step) = Setting::LookSensitivity.range();
         let steps = (options.look_sensitivity / step).round() + delta as f32;
         save_sensitivity(
             Setting::LookSensitivity,
@@ -711,9 +696,8 @@ fn draw(
     mut commands: Commands,
     mut root: Single<&mut Visibility, With<PageRoot>>,
     mut scroll: Single<&mut ScrollPosition, With<SettingsScroll>>,
-    mut sections: Query<(&mut Node, &Section), Without<Thumb>>,
+    mut sections: Query<(&mut Node, &Section)>,
     mut tabs: Query<(&Toggle, &mut ButtonStyle)>,
-    mut thumbs: Query<(&mut Node, &Thumb), Without<Section>>,
     mut sliders: Query<(Entity, &Setting, &SliderValue, &mut SliderDragState)>,
     mut labels: Query<(&mut Text, &Label)>,
     window: Option<Single<&Window, With<PrimaryWindow>>>,
@@ -768,13 +752,6 @@ fn draw(
                 ButtonStyle::Neutral
             });
         }
-    }
-    for (node, thumb) in &mut thumbs {
-        let (min, max, _, _) = thumb.0.range();
-        node.map_unchanged(|node| &mut node.left)
-            .set_if_neq(Val::Percent(
-                100. * (thumb.0.value(&options, ui_scale_percent) - min) / (max - min),
-            ));
     }
     for (mut text, label) in &mut labels {
         let mut args = fluent_bundle::FluentArgs::new();

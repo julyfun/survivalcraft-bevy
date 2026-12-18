@@ -1,10 +1,7 @@
 //! Desktop layout only; switches and persistence belong to Settings and Library.
 use super::*;
 use crate::{client_options::state_key, option_rows};
-use bevy::ui_widgets::{
-    Slider, SliderPrecision, SliderRange, SliderStep, SliderThumb, SliderValue, TrackClick,
-    ValueChange,
-};
+use bevy::ui_widgets::{SliderRange, SliderStep, SliderValue, ValueChange};
 use sc_core::noise::{BIOME_SIZES, ISLAND_SIZES, SURFACE_BLOCKS};
 use sc_ui_hud::ui::pause;
 use sc_world::calendar::{MAX_YEAR, YEAR_DAYS};
@@ -314,57 +311,29 @@ impl WorldSlider {
         option_rows::row(p, key, label_color(enabled), |p| {
             let gradient = self == Self::Year;
             let range = SliderRange::new(min, max);
-            let left = percent(100. * range.thumb_position(value));
             let controls = (
                 self,
-                Slider {
-                    track_click: TrackClick::Snap,
-                    ..default()
-                },
                 range,
                 SliderStep(if gradient { 0.001 } else { 1. }),
-                SliderPrecision(if gradient { 3 } else { 0 }),
                 SliderValue(value),
             );
-            let track_node = Node {
-                width: percent(100.),
-                height: px(6.),
-                ..default()
-            };
-            let thumb = (self, frontend::slider_thumb_at(left));
             let mut slider = if gradient && enabled {
                 option_rows::slider(
                     p,
                     controls,
-                    (
-                        track_node,
-                        ImageNode {
-                            image: assets.load(SEASON_GRADIENT),
-                            image_mode: NodeImageMode::Stretch,
-                            ..default()
-                        },
-                    ),
-                    thumb,
+                    ImageNode::new(assets.load(SEASON_GRADIENT)),
+                    enabled,
                 )
             } else {
-                option_rows::slider(
-                    p,
-                    controls,
-                    (
-                        track_node,
-                        BackgroundColor(if !enabled {
-                            LABEL_COLOR
-                        } else {
-                            Color::srgb_u8(24, 112, 0)
-                        }),
-                    ),
-                    thumb,
-                )
+                let color = if enabled {
+                    option_rows::TRACK_COLOR
+                } else {
+                    LABEL_COLOR
+                };
+                option_rows::slider(p, controls, BackgroundColor(color), enabled)
             };
             if enabled {
                 slider.observe(slide);
-            } else {
-                slider.insert(InteractionDisabled);
             }
             p.spawn((
                 self,
@@ -390,7 +359,6 @@ fn slide(
     locale: Res<I18n>,
     mut feedback: option_rows::SliderFeedback,
     sliders: Query<(&WorldSlider, &SliderRange, &SliderValue)>,
-    mut thumbs: Query<(&WorldSlider, &mut Node), With<SliderThumb>>,
     mut labels: Query<(&WorldSlider, &mut Text)>,
 ) {
     let Ok((&setting, range, displayed)) = sliders.get(event.source) else {
@@ -418,11 +386,6 @@ fn slide(
         WorldSlider::Humidity => browser.form.humidity = value,
         WorldSlider::Biome => browser.form.biome = BIOME_SIZES[value as usize],
         WorldSlider::SeaLevel => browser.form.sea_level = value as i32,
-    }
-    for (&key, mut thumb) in &mut thumbs {
-        if key == setting {
-            thumb.left = percent(100. * range.thumb_position(value));
-        }
     }
     for (&key, mut label) in &mut labels {
         if key == setting {

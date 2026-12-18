@@ -1,7 +1,15 @@
 use bevy::{
     ecs::system::SystemParam,
+    picking::{
+        events::{PointerDrag, PointerDragEnd},
+        hover::PointerCaptureMap,
+    },
     prelude::*,
-    ui_widgets::{Button, SliderValue},
+    ui::{ComputedUiRenderTargetInfo, InteractionDisabled},
+    ui_widgets::{
+        Button, Slider, SliderDragState, SliderRange, SliderStep, SliderThumb, SliderValue,
+        ValueChange,
+    },
 };
 use sc_client::Session;
 use sc_i18n::i18n::Localized;
@@ -82,11 +90,13 @@ impl SliderFeedback<'_, '_> {
     }
 }
 
+pub const TRACK_COLOR: Color = Color::srgb_u8(24, 112, 0);
+
 pub fn slider<'a>(
     p: &'a mut ChildSpawnerCommands,
     controls: impl Bundle,
     track: impl Bundle,
-    thumb: impl Bundle,
+    enabled: bool,
 ) -> EntityCommands<'a> {
     let mut slider = p.spawn((
         Node {
@@ -98,23 +108,106 @@ pub fn slider<'a>(
             ..default()
         },
         controls,
+        Slider::default(),
+        Pickable::IGNORE,
         bevy::input_focus::tab_navigation::TabIndex(0),
     ));
     slider.with_children(|p| {
-        p.spawn((track, Pickable::IGNORE));
         p.spawn((
             Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(frontend::SLIDER_THUMB_SIZE.x),
-                left: Val::Px(0.),
-                top: Val::Px(0.),
-                bottom: Val::Px(0.),
-                align_items: AlignItems::Center,
+                width: percent(100.),
+                height: px(6.),
                 ..default()
             },
+            track,
             Pickable::IGNORE,
-        ))
-        .with_child((bevy::ui_widgets::SliderThumb, thumb));
+        ));
+        let mut thumb = p.spawn((SliderThumb, frontend::slider_thumb()));
+        if enabled {
+            thumb
+                .insert(Pickable::default())
+                .observe(drag_thumb)
+                .observe(finish_drag);
+        }
     });
+    if !enabled {
+        slider.insert(InteractionDisabled);
+    }
     slider
+}
+
+pub(super) fn position_thumbs(
+    sliders: Query<(&SliderRange, &SliderValue), Changed<SliderValue>>,
+    mut thumbs: Query<(&ChildOf, &mut Node, &mut UiTransform), With<SliderThumb>>,
+) {
+    for (parent, mut node, mut transform) in &mut thumbs {
+        if let Ok((range, value)) = sliders.get(parent.parent()) {
+            // Left is relative to the track, translation to the thumb itself.
+            let x = 100. * range.thumb_position(value.0);
+            node.left = percent(x);
+            transform.translation.x = percent(-x);
+        }
+    }
+}
+
+// Use the thumb's travel area for absolute positioning. Bevy handles drag start,
+// pointer capture and keyboard input on the parent slider.
+fn drag_thumb(
+    mut event: On<PointerDrag>,
+    mut commands: Commands,
+    scale: Res<UiScale>,
+    thumbs: Query<(&ChildOf, &ComputedNode)>,
+    sliders: Query<(
+        &ComputedNode,
+        &UiGlobalTransform,
+        &ComputedUiRenderTargetInfo,
+        &SliderRange,
+        &SliderStep,
+    )>,
+) {
+    event.propagate(false);
+    let Ok((parent, thumb)) = thumbs.get(event.entity) else {
+        return;
+    };
+    let source = parent.parent();
+    let Ok((node, transform, target, range, step)) = sliders.get(source) else {
+        return;
+    };
+    let point = event.pointer.position * target.scale_factor() / scale.0;
+    let Some(local) = node.normalize_point(*transform, point) else {
+        return;
+    };
+    let travel = node.size().x - thumb.size().x;
+    if travel <= 0. {
+        return;
+    }
+    let fraction = 0.5 + local.x * node.size().x / travel;
+    let value = range.start() + (fraction * range.span() / step.0).round() * step.0;
+    commands.trigger(ValueChange {
+        source,
+        value: range.clamp(value),
+        is_final: false,
+    });
+}
+
+fn finish_drag(
+    mut event: On<PointerDragEnd>,
+    mut commands: Commands,
+    thumbs: Query<&ChildOf>,
+    mut sliders: Query<(&SliderValue, &mut SliderDragState)>,
+    mut captures: ResMut<PointerCaptureMap>,
+) {
+    event.propagate(false);
+    if let Ok(parent) = thumbs.get(event.entity)
+        && let Ok((value, mut drag)) = sliders.get_mut(parent.parent())
+        && drag.dragging
+    {
+        drag.dragging = false;
+        captures.release(event.pointer.id);
+        commands.trigger(ValueChange {
+            source: parent.parent(),
+            value: value.0,
+            is_final: true,
+        });
+    }
 }
