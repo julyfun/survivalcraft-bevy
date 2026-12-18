@@ -506,13 +506,13 @@ pub fn model(value: u32) -> Option<&'static Model> {
             .get(&(contents | ((data & 7) << 14)))
             .map(|&i| &extra.models[i]);
     }
-    // Bow/crossbow rendering uses the draw and arrow bits; musket
-    // rendering selects only the hammer. Other packed data remains gameplay data.
-    let key = match contents {
-        191 | 200 => contents | ((data & 255) << 14),
-        212 => contents | ((data & 4) << 14),
+    let mask = match contents {
+        189 => 7,         // Gravestone variant without placement rotation.
+        191 | 200 => 255, // Bow and crossbow draw and arrow bits.
+        212 => 4,         // Musket hammer.
         _ => return None,
     };
+    let key = contents | ((data & mask) << 14);
     if let Some(&index) = d.lookup.get(&key) {
         return Some(&d.models[index]);
     }
@@ -723,6 +723,14 @@ pub fn verify() -> Result<serde_json::Value, String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gravestone_item_models_preserve_variant_and_ignore_rotation() {
+        for data in 0..16 {
+            let value = 189 | (data << 14);
+            assert_eq!(super::model(value).unwrap().value, 189 | ((data & 7) << 14));
+        }
+    }
+
     #[test]
     fn packed_log_values_use_their_species_drawblock_capture() {
         for id in [9, 10, 11, 255, 262] {
